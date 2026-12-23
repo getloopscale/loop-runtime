@@ -5,36 +5,47 @@ package canary
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"strconv"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
-// GenerationAnnotation is set on a weighted object, when the operator creates it, to the
-// recovery generation it is created for.
-const GenerationAnnotation = "runtime.getloopscale.com/canary-generation"
-
 // TraefikService is the kind of the weighted object.
 var TraefikService = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "TraefikService"}
 
+// Workload names the workload behind one of the promotion's Services: a Deployment in the
+// cell, any kind the tests run.
+type Workload struct {
+	GVK  schema.GroupVersionKind
+	Name string
+}
+
 // Promotion names the objects of one promotion, all in Namespace: the weighted object Name,
-// and the Services of the confirmed and the candidate Deployments, on Port.
+// the Services of the confirmed and the candidate workloads, on Port, the two workloads, and
+// Route, the caller's digest of the route the weighted object serves.
 type Promotion struct {
-	Namespace string
-	Name      string
-	Confirmed string
-	Candidate string
-	Port      int64
+	Namespace         string
+	Name              string
+	Confirmed         string
+	Candidate         string
+	Port              int64
+	ConfirmedWorkload Workload
+	CandidateWorkload Workload
+	Route             string
 }
 
 // Weights are the weights of step on each Service, by Service name.
@@ -50,12 +61,20 @@ var (
 	// ErrNotServed: a router does not serve the step yet; Reconcile verifies again on the next
 	// call.
 	ErrNotServed = errors.New("canary: the routers do not serve the step yet")
+	// ErrRaced: the weighted object changed while the state was read; Reconcile reads again on
+	// the next call.
+	ErrRaced = errors.New("canary: the weighted object changed while the state was read")
+	// ErrIdentityChanged: a Service or a workload of the promotion is not the object it
+	// started with, a Service sends traffic elsewhere, or the route changed. The promotion
+	// stops; what replaces it is the caller's decision.
+	ErrIdentityChanged = errors.New("canary: the objects of the promotion are not the ones it started with")
 )
 
 // Routers tells whether every router serves the weights of a TraefikService.
 type Routers interface {
 	// ServesWeights returns nil when every router serves TraefikService namespace/name with
-	// exactly weights, by Service name.
+	// exactly weights, by Service name, through an enabled route that wins over the others of
+	// its rule, and with a usable endpoint behind each Service of nonzero weight.
 	ServesWeights(ctx context.Context, namespace, name string, weights map[string]int64) error
 }
 
@@ -69,20 +88,51 @@ type Canary struct {
 	Reader    client.Reader
 	Routers   Routers
 	Promotion Promotion
+
+	// cluster replaces the API server in the tests.
+	cluster cluster
+}
+
+// cluster is what Reconcile reads and writes.
+type cluster interface {
+	// weighted reads the weighted object; nil when it is absent.
+	weighted(ctx context.Context) (*unstructured.Unstructured, error)
+	// state reads the promotion's state; ok is false before Start.
+	state(ctx context.Context) (s State, ok bool, err error)
+	// change writes the state compute returns from the state read, on condition that the
+	// record did not change since the read and that the caller still leads; on a conflict it
+	// reads and computes again.
+	change(ctx context.Context, compute func(s State, ok bool) (State, error)) error
+	// create creates obj and sets its UID and resourceVersion.
+	create(ctx context.Context, obj *unstructured.Unstructured) error
+	// update writes obj on condition of its UID and resourceVersion.
+	update(ctx context.Context, obj *unstructured.Unstructured) error
+	// remove deletes obj on condition of its UID and resourceVersion.
+	remove(ctx context.Context, obj *unstructured.Unstructured) error
+	// serves tells whether every router serves the weights.
+	serves(ctx context.Context, weights map[string]int64) error
+	// identity reads the promotion's objects as they are now.
+	identity(ctx context.Context) (Identity, error)
+}
+
+func (c *Canary) on() cluster {
+	if c.cluster != nil {
+		return c.cluster
+	}
+	return live{c}
 }
 
 // key is the key of the barrier record that holds the promotion's state. The record is a
-// ConfigMap, whose keys allow letters, digits, '-', '_' and '.': a namespace and a name are
-// DNS labels or subdomains, so the dots keep the key unique.
-func (c *Canary) key() string { return "canary." + c.Promotion.Namespace + "." + c.Promotion.Name }
-
-// State reads the promotion's state; ok is false before Start.
-func (c *Canary) State(ctx context.Context) (State, bool, error) {
-	b, err := c.Writer.Record.Get(ctx, c.Writer.Environment)
-	if err != nil {
-		return State{}, false, err
+// ConfigMap, whose keys allow letters, digits, '-', '_' and '.' up to 253 characters: a
+// namespace and a name are DNS labels or subdomains, so the dots keep the key unique. A key
+// that would be too long is the digest of the namespace and the name.
+func (c *Canary) key() string {
+	k := "canary." + c.Promotion.Namespace + "." + c.Promotion.Name
+	if len(k) <= validation.DNS1123SubdomainMaxLength {
+		return k
 	}
-	return c.stateOf(b.Extra)
+	sum := sha256.Sum256([]byte(c.Promotion.Namespace + "/" + c.Promotion.Name))
+	return "canary." + hex.EncodeToString(sum[:])
 }
 
 func (c *Canary) stateOf(extra map[string]string) (State, bool, error) {
@@ -97,57 +147,33 @@ func (c *Canary) stateOf(extra map[string]string) (State, bool, error) {
 	return s, true, nil
 }
 
-// change writes the state change computes from the state read, on condition that the record
-// did not change since the read and that the caller still leads; on a conflict it reads and
-// computes again, so a change between a decision and its commit is decided again.
-func (c *Canary) change(ctx context.Context, compute func(s State, ok bool) (State, error)) error {
-	return c.Writer.Record.ChangeExtra(ctx, c.Writer.Environment, func(b barrier.Record, extra map[string]string) (bool, error) {
-		if b.Generation != c.Writer.Generation || b.Phase != barrier.PhaseOpen {
-			return false, fmt.Errorf("%w: generation %d on a record of generation %d, %s", ErrStaleLeader, c.Writer.Generation, b.Generation, b.Phase)
-		}
-		s, ok, err := c.stateOf(extra)
-		if err != nil {
-			return false, err
-		}
-		n, err := compute(s, ok)
-		if err != nil {
-			return false, err
-		}
-		v, err := json.Marshal(n)
-		if err != nil {
-			return false, err
-		}
-		extra[c.key()] = string(v)
-		return true, nil
-	})
+// State reads the promotion's state; ok is false before Start.
+func (c *Canary) State(ctx context.Context) (State, bool, error) {
+	return c.on().state(ctx)
 }
 
-// Start records a promotion that has not started yet; a started one is left as it is.
+// Start records a promotion that has not started yet, with the identity of its objects as
+// they are now; a started one is left as it is.
 func (c *Canary) Start(ctx context.Context) error {
-	return c.change(ctx, func(s State, ok bool) (State, error) {
+	cl := c.on()
+	id, err := cl.identity(ctx)
+	if err != nil {
+		return err
+	}
+	return cl.change(ctx, func(s State, ok bool) (State, error) {
 		if ok {
 			return s, nil
 		}
-		return Started(), nil
+		return Started(id), nil
 	})
 }
 
-// read reads the weighted object from the API server; nil when it is absent.
-func (c *Canary) read(ctx context.Context) (*unstructured.Unstructured, Observation, error) {
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(TraefikService)
-	err := c.Reader.Get(ctx, client.ObjectKey{Namespace: c.Promotion.Namespace, Name: c.Promotion.Name}, obj)
-	if apierrors.IsNotFound(err) {
-		return nil, Observation{Step: -1}, nil
+// observe is what obj publishes; obj nil is an absent object.
+func (c *Canary) observe(obj *unstructured.Unstructured) Observation {
+	if obj == nil {
+		return Observation{Step: -1}
 	}
-	if err != nil {
-		return nil, Observation{}, fmt.Errorf("canary: read TraefikService %s/%s: %w", c.Promotion.Namespace, c.Promotion.Name, err)
-	}
-	o := Observation{Present: true, UID: obj.GetUID(), Step: c.stepOf(obj)}
-	if g, err := strconv.ParseInt(obj.GetAnnotations()[GenerationAnnotation], 10, 64); err == nil {
-		o.CreatedFor = g
-	}
-	return obj, o, nil
+	return Observation{Present: true, UID: obj.GetUID(), Step: c.stepOf(obj)}
 }
 
 // stepOf is the step a weighted object publishes: its spec is only a weighted list of
@@ -193,95 +219,234 @@ func (c *Canary) setWeights(obj *unstructured.Unstructured, step int) {
 	}}}
 }
 
-// Reconcile reads the state and the weighted object, takes the next decision and carries it
-// out: at most one write to the cluster or one change of the state. It returns the decision.
-// A Verify whose routers do not serve the step yet returns ErrNotServed and changes nothing.
-func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
-	s, ok, err := c.State(ctx)
+// sameVersion tells whether two reads of the weighted object read the same version of it, or
+// both found it absent.
+func sameVersion(a, b *unstructured.Unstructured) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.GetUID() == b.GetUID() && a.GetResourceVersion() == b.GetResourceVersion()
+}
+
+// snapshot reads the weighted object, the state, and the object again. When the two reads of
+// the object agree, the object did not change while the state was read, so the state and the
+// object are what they both were at the moment the state was read; otherwise ErrRaced.
+func (c *Canary) snapshot(ctx context.Context, cl cluster) (State, *unstructured.Unstructured, error) {
+	first, err := cl.weighted(ctx)
 	if err != nil {
-		return Decision{}, err
+		return State{}, nil, err
+	}
+	s, ok, err := cl.state(ctx)
+	if err != nil {
+		return State{}, nil, err
 	}
 	if !ok {
-		return Decision{}, errors.New("canary: the promotion has not started")
+		return State{}, nil, errors.New("canary: the promotion has not started")
 	}
-	obj, o, err := c.read(ctx)
+	obj, err := cl.weighted(ctx)
 	if err != nil {
-		return Decision{}, err
+		return State{}, nil, err
 	}
-	d := Next(s, o)
+	if !sameVersion(first, obj) {
+		return State{}, nil, ErrRaced
+	}
+	return s, obj, nil
+}
+
+// checkIdentity fails with ErrIdentityChanged when the promotion's objects are not the ones s
+// started with.
+func checkIdentity(ctx context.Context, cl cluster, s State) error {
+	id, err := cl.identity(ctx)
+	if err != nil {
+		return err
+	}
+	if id != s.Identity {
+		return fmt.Errorf("%w: started with %+v, now %+v", ErrIdentityChanged, s.Identity, id)
+	}
+	return nil
+}
+
+// Reconcile reads the state and the weighted object at one moment, takes the next decision
+// and carries it out: at most one write to the cluster and the state change that goes with it.
+// Every state change lands only on the state the decision was taken on (ErrStateMoved
+// otherwise). It returns the decision. A Verify whose routers do not serve the step yet
+// returns ErrNotServed and changes nothing.
+func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
+	cl := c.on()
+	s, obj, err := c.snapshot(ctx, cl)
+	if err != nil {
+		return Decision{}, c.wrap(Decision{}, err)
+	}
+	if err := checkIdentity(ctx, cl, s); err != nil {
+		return Decision{}, c.wrap(Decision{}, err)
+	}
+	d := Next(s, c.observe(obj))
 	switch d.Kind {
 	case Wait:
 		return d, nil
 	case RecordLoss:
-		err = c.change(ctx, func(cur State, _ bool) (State, error) {
-			if cur.Generation != s.Generation || cur.WeightedUID != s.WeightedUID {
-				return cur, nil
-			}
-			return cur.Lost(), nil
-		})
+		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Lost(), nil })
 	case Create:
 		fresh := &unstructured.Unstructured{}
 		fresh.SetGroupVersionKind(TraefikService)
 		fresh.SetNamespace(c.Promotion.Namespace)
 		fresh.SetName(c.Promotion.Name)
-		fresh.SetAnnotations(map[string]string{GenerationAnnotation: strconv.FormatInt(s.Generation, 10)})
 		c.setWeights(fresh, 0)
-		_, err = c.Writer.Create(ctx, fresh)
-	case Bind:
-		err = c.change(ctx, func(cur State, _ bool) (State, error) {
-			if cur.Generation != s.Generation || cur.WeightedUID != "" {
-				return cur, nil
-			}
-			return cur.Bound(d.UID), nil
-		})
-	case Remove:
-		uid, rv := obj.GetUID(), obj.GetResourceVersion()
-		err = c.Writer.Client.Delete(ctx, obj, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
-		if apierrors.IsNotFound(err) {
-			err = nil
+		if err = cl.create(ctx, fresh); err == nil {
+			// A binding that does not land leaves an object no state binds: the next
+			// reconcile removes it.
+			err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Bound(fresh.GetUID()), nil })
 		}
+	case Remove:
+		err = cl.remove(ctx, obj)
 	case Publish:
 		c.setWeights(obj, d.Step)
-		_, err = c.Writer.Update(ctx, obj)
+		err = cl.update(ctx, obj)
 	case Verify:
-		err = c.verify(ctx, s, o, d.Step)
+		err = c.verify(ctx, cl, s, c.observe(obj), d.Step)
 	case Resume:
-		err = c.change(ctx, func(cur State, _ bool) (State, error) {
-			if cur != s {
-				return cur, nil
-			}
-			return cur.Resumed(), nil
-		})
-	case Complete:
-		err = c.change(ctx, func(cur State, _ bool) (State, error) {
-			if cur != s {
-				return cur, nil
-			}
-			return cur.Completed(), nil
-		})
+		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Resumed(), nil })
 	}
-	if err != nil {
-		return d, fmt.Errorf("canary %s/%s: %s: %w", c.Promotion.Namespace, c.Promotion.Name, d, err)
-	}
-	return d, nil
+	return d, c.wrap(d, err)
 }
 
-// verify checks that every router serves step of the bound object, reads the object again,
-// and certifies the step on the evidence. The state is certified on condition that it is
+func (c *Canary) wrap(d Decision, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("canary %s/%s: %s: %w", c.Promotion.Namespace, c.Promotion.Name, d, err)
+}
+
+// commit writes the change next of a decision taken on state s, on condition that the state
+// is still s.
+func (c *Canary) commit(ctx context.Context, cl cluster, s State, next func(State) (State, error)) error {
+	return cl.change(ctx, func(cur State, _ bool) (State, error) { return commit(s, cur, next) })
+}
+
+// verify checks that every router serves step of the bound object, reads the object and the
+// identity again, and certifies the step on the evidence, on condition that the state is
 // still the one the routers were read for.
-func (c *Canary) verify(ctx context.Context, s State, o Observation, step int) error {
-	if err := c.Routers.ServesWeights(ctx, c.Promotion.Namespace, c.Promotion.Name, c.Promotion.Weights(step)); err != nil {
+func (c *Canary) verify(ctx context.Context, cl cluster, s State, o Observation, step int) error {
+	if err := cl.serves(ctx, c.Promotion.Weights(step)); err != nil {
 		return fmt.Errorf("%w: %w", ErrNotServed, err)
 	}
 	e := Evidence{Generation: s.Generation, UID: o.UID, Step: step}
-	_, after, err := c.read(ctx)
+	after, err := cl.weighted(ctx)
 	if err != nil {
 		return err
 	}
-	return c.change(ctx, func(cur State, _ bool) (State, error) {
-		if cur.Generation != s.Generation || cur.WeightedUID != s.WeightedUID {
-			return cur, nil
+	if err := checkIdentity(ctx, cl, s); err != nil {
+		return err
+	}
+	return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Certified(e, c.observe(after)) })
+}
+
+// live is the cluster of a Canary: the API server, through the barrier writer.
+type live struct{ c *Canary }
+
+func (l live) weighted(ctx context.Context) (*unstructured.Unstructured, error) {
+	p := l.c.Promotion
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(TraefikService)
+	err := l.c.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: p.Name}, obj)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("canary: read TraefikService %s/%s: %w", p.Namespace, p.Name, err)
+	}
+	return obj, nil
+}
+
+func (l live) state(ctx context.Context) (State, bool, error) {
+	b, err := l.c.Writer.Record.Get(ctx, l.c.Writer.Environment)
+	if err != nil {
+		return State{}, false, err
+	}
+	return l.c.stateOf(b.Extra)
+}
+
+func (l live) change(ctx context.Context, compute func(State, bool) (State, error)) error {
+	w := l.c.Writer
+	return w.Record.ChangeExtra(ctx, w.Environment, func(b barrier.Record, extra map[string]string) (bool, error) {
+		if b.Generation != w.Generation || b.Phase != barrier.PhaseOpen {
+			return false, fmt.Errorf("%w: generation %d on a record of generation %d, %s", ErrStaleLeader, w.Generation, b.Generation, b.Phase)
 		}
-		return cur.Certified(e, after)
+		s, ok, err := l.c.stateOf(extra)
+		if err != nil {
+			return false, err
+		}
+		n, err := compute(s, ok)
+		if err != nil {
+			return false, err
+		}
+		v, err := json.Marshal(n)
+		if err != nil {
+			return false, err
+		}
+		extra[l.c.key()] = string(v)
+		return true, nil
 	})
+}
+
+func (l live) create(ctx context.Context, obj *unstructured.Unstructured) error {
+	_, err := l.c.Writer.Create(ctx, obj)
+	return err
+}
+
+func (l live) update(ctx context.Context, obj *unstructured.Unstructured) error {
+	_, err := l.c.Writer.Update(ctx, obj)
+	return err
+}
+
+func (l live) remove(ctx context.Context, obj *unstructured.Unstructured) error {
+	uid, rv := obj.GetUID(), obj.GetResourceVersion()
+	err := l.c.Writer.Client.Delete(ctx, obj, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &rv}})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func (l live) serves(ctx context.Context, weights map[string]int64) error {
+	return l.c.Routers.ServesWeights(ctx, l.c.Promotion.Namespace, l.c.Promotion.Name, weights)
+}
+
+// identity reads the two Services and the two workloads from the API server.
+func (l live) identity(ctx context.Context) (Identity, error) {
+	p := l.c.Promotion
+	id := Identity{Route: p.Route}
+	destinations := sha256.New()
+	for _, svc := range []struct {
+		name string
+		uid  *types.UID
+	}{{p.Confirmed, &id.ConfirmedService}, {p.Candidate, &id.CandidateService}} {
+		s := &corev1.Service{}
+		if err := l.c.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: svc.name}, s); err != nil {
+			return Identity{}, fmt.Errorf("canary: read Service %s/%s: %w", p.Namespace, svc.name, err)
+		}
+		*svc.uid = s.UID
+		b, err := json.Marshal(struct {
+			Selector map[string]string    `json:"selector"`
+			Ports    []corev1.ServicePort `json:"ports"`
+		}{s.Spec.Selector, s.Spec.Ports})
+		if err != nil {
+			return Identity{}, err
+		}
+		destinations.Write(b)
+		destinations.Write([]byte{0})
+	}
+	id.Destinations = hex.EncodeToString(destinations.Sum(nil))
+	for _, w := range []struct {
+		workload Workload
+		uid      *types.UID
+	}{{p.ConfirmedWorkload, &id.ConfirmedWorkload}, {p.CandidateWorkload, &id.CandidateWorkload}} {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(w.workload.GVK)
+		if err := l.c.Reader.Get(ctx, client.ObjectKey{Namespace: p.Namespace, Name: w.workload.Name}, obj); err != nil {
+			return Identity{}, fmt.Errorf("canary: read %s %s/%s: %w", w.workload.GVK.Kind, p.Namespace, w.workload.Name, err)
+		}
+		*w.uid = obj.GetUID()
+	}
+	return id, nil
 }

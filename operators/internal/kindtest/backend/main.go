@@ -4,7 +4,8 @@
 // Command backend is the app of the kind tests' backend pods, behind the in-flight sidecar
 // (routes.Sidecar). It listens on -listen and serves HTTP/1.1 and h2c:
 //
-//	/       200, with the protocol that reached it in X-Proto
+//	/       200 and "ok", with the protocol that reached it in X-Proto, the pod in X-Pod and the
+//	        router replica that forwarded it in X-Router
 //	/sse    five server-sent events, 200 ms apart, each flushed on its own
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
 //	/metric {"value": N}, the load KEDA's metrics-api trigger reads; PUT /metric?value=N sets N
@@ -47,6 +48,9 @@ func main() {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Proto", r.Proto)
 		w.Header().Set("X-Pod", pod)
+		// The router replica that forwarded the request: Traefik sets X-Forwarded-Server to
+		// its hostname, the pod's name.
+		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/sse", func(w http.ResponseWriter, _ *http.Request) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,13 +21,20 @@ var ErrNotServing = errors.New("routes: a router does not serve the weights")
 // weightedService is a service of Traefik's /api/rawdata with what ServesWeights reads: its
 // weighted children and the Kubernetes objects it was built from.
 type weightedService struct {
-	Status   string `json:"status"`
+	Status   string   `json:"status"`
+	UsedBy   []string `json:"usedBy"`
 	Weighted *struct {
 		Services []struct {
 			Name   string `json:"name"`
 			Weight *int64 `json:"weight"`
 		} `json:"services"`
 	} `json:"weighted"`
+	LoadBalancer *struct {
+		Servers []struct {
+			URL    string `json:"url"`
+			Fenced bool   `json:"fenced"`
+		} `json:"servers"`
+	} `json:"loadBalancer"`
 	Metadata *struct {
 		Kubernetes *struct {
 			Sources []struct {
@@ -38,6 +46,77 @@ type weightedService struct {
 			} `json:"sources"`
 		} `json:"kubernetes"`
 	} `json:"metadata"`
+}
+
+// usable tells whether svc has a server that is not fenced: Traefik keeps the endpoints of a
+// terminating pod as fenced servers and sends them nothing new, and a balancer with only
+// fenced servers answers 503 (pkg/server/service/loadbalancer/wrr/wrr.go, v3.8.2).
+func (svc weightedService) usable() bool {
+	if svc.LoadBalancer == nil {
+		return false
+	}
+	for _, server := range svc.LoadBalancer.Servers {
+		if !server.Fenced {
+			return true
+		}
+	}
+	return false
+}
+
+// rawRouter is a router of Traefik's /api/rawdata with what ServesWeights reads.
+type rawRouter struct {
+	Rule     string   `json:"rule"`
+	Priority int64    `json:"priority"`
+	Status   string   `json:"status"`
+	Using    []string `json:"using"`
+}
+
+// rank is the router's priority as Traefik orders routers: an unset priority is the length
+// of the rule (pkg/muxer/http/mux.go, v3.8.2).
+func (r rawRouter) rank() int64 {
+	if r.Priority == 0 {
+		return int64(len(r.Rule))
+	}
+	return r.Priority
+}
+
+// competes tells whether r and o match the same requests on a common entry point. Rules are
+// compared as written: the promotion writes its stable and weighted routes with one rule, and
+// a router of another rule matching the same requests is not detected here.
+func (r rawRouter) competes(o rawRouter) bool {
+	if r.Rule != o.Rule {
+		return false
+	}
+	for _, ep := range r.Using {
+		if slices.Contains(o.Using, ep) {
+			return true
+		}
+	}
+	return false
+}
+
+// carried tells why the weighted service carries no traffic on the replica, or nil when one
+// enabled router routes to it and no other enabled router of the same rule, on a common entry
+// point, ranks as high.
+func carried(routers map[string]rawRouter, wrr weightedService) error {
+	err := errors.New("no enabled route uses it")
+	for _, name := range wrr.UsedBy {
+		r, ok := routers[name]
+		if !ok || r.Status != "enabled" {
+			continue
+		}
+		err = nil
+		for other, o := range routers {
+			if other != name && o.Status == "enabled" && r.competes(o) && o.rank() >= r.rank() {
+				err = fmt.Errorf("router %s outranks its route %s", other, name)
+				break
+			}
+		}
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 // builtFrom tells whether svc was built from the object kind namespace/name at path.
@@ -77,7 +156,9 @@ func (svc weightedService) service(namespace string) string {
 // wraps ErrNotServing otherwise. A replica serves the weights when it built one enabled
 // weighted service from the TraefikService, and each of its children was built from a
 // Service of namespace with the weight asked for that Service, a child of weight zero
-// included. Every read error fails closed.
+// included; each child of nonzero weight has a server that is not fenced; and an enabled
+// router routes to the weighted service with no other enabled router of the same rule, on a
+// common entry point, ranking as high. Every read error fails closed.
 //
 // Traefik names a child service after the TraefikService, or after a hash of it (safe
 // naming), and records the Kubernetes objects each service comes from in its metadata
@@ -120,6 +201,7 @@ func (r Routers) ServesWeights(ctx context.Context, namespace, name string, weig
 // TraefikService namespace/name, by Kubernetes Service name.
 func servedWeights(raw []byte, namespace, name string) (map[string]int64, error) {
 	var c struct {
+		Routers  map[string]rawRouter       `json:"routers"`
 		Services map[string]weightedService `json:"services"`
 	}
 	if err := json.Unmarshal(raw, &c); err != nil {
@@ -142,6 +224,9 @@ func servedWeights(raw []byte, namespace, name string) (map[string]int64, error)
 	if wrr.Status == "disabled" {
 		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s is disabled", namespace, name)
 	}
+	if err := carried(c.Routers, *wrr); err != nil {
+		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s carries no traffic: %w", namespace, name, err)
+	}
 	got := map[string]int64{}
 	for _, child := range wrr.Weighted.Services {
 		svc, ok := c.Services[child.Name]
@@ -162,6 +247,9 @@ func servedWeights(raw []byte, namespace, name string) (map[string]int64, error)
 		weight := int64(1)
 		if child.Weight != nil {
 			weight = *child.Weight
+		}
+		if weight > 0 && !svc.usable() {
+			return nil, fmt.Errorf("the Service %s/%s has weight %d in TraefikService %s/%s and no usable endpoint", namespace, service, weight, namespace, name)
 		}
 		got[service] = weight
 	}

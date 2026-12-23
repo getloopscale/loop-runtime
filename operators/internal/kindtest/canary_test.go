@@ -13,34 +13,52 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"sort"
 	"sync"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/canary"
 )
 
-// shareTolerance: Traefik's weighted round robin is deterministic, so a window of a thousand
-// answers lands within a few answers of the weight; five points leave room for the requests in
-// flight when the window opens.
-const shareTolerance = 0.05
+// The measurement, fixed before the run. A window is a thousand answers. Traefik's weighted
+// round robin is deterministic, so each router lands within a few answers of the weight; five
+// points leave room for the requests in flight when the window opens. Each router replica must
+// answer at least minPerRouter of a window, or the window proves nothing about it.
+const (
+	window         = 1000
+	shareTolerance = 0.05
+	minPerRouter   = 100
+)
 
-// load sends requests to host through Traefik's websecure entry point, from four clients, until
-// the test ends, and counts who answered and what failed.
+// load sends requests to host through Traefik's websecure entry point, from four clients, and
+// accounts for each one: answered (status 200, the whole body, from one of the pods the
+// promotion has, through a router that names itself), failed, or cut by the end of the load.
 type load struct {
-	mu       sync.Mutex
-	answers  map[string]int
+	mu sync.Mutex
+	// answers counts the answers by router replica, then by pod.
+	answers  map[string]map[string]int
+	pods     map[string]bool
+	sent     int
+	answered int
+	cut      int
 	failures int
 	first    string
+	stop     func()
 }
 
-func startLoad(t *testing.T, host string) *load {
+func startLoad(t *testing.T, host string, pods ...string) *load {
 	t.Helper()
-	l := &load{answers: map[string]int{}}
+	l := &load{answers: map[string]map[string]int{}, pods: map[string]bool{}}
+	for _, p := range pods {
+		l.pods[p] = true
+	}
 	transport := &http.Transport{
 		TLSClientConfig: tlsTo(host),
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -57,34 +75,53 @@ func startLoad(t *testing.T, host string) *load {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostOf(host)+"/", nil)
-				resp, err := hc.Do(req)
-				if ctx.Err() != nil {
-					return
-				}
 				l.mu.Lock()
-				switch {
-				case err != nil:
-					l.fail(err.Error())
-				case resp.StatusCode != http.StatusOK || resp.Header.Get("X-Pod") == "":
-					l.fail(fmt.Sprintf("status %d from pod %q", resp.StatusCode, resp.Header.Get("X-Pod")))
-				default:
-					l.answers[resp.Header.Get("X-Pod")]++
-				}
+				l.sent++
 				l.mu.Unlock()
-				if resp != nil {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-				}
+				l.account(ctx, hc)
 			}
 		}()
 	}
-	t.Cleanup(func() {
-		cancel()
-		wg.Wait()
-		transport.CloseIdleConnections()
-	})
+	var once sync.Once
+	l.stop = func() {
+		once.Do(func() {
+			cancel()
+			wg.Wait()
+			transport.CloseIdleConnections()
+		})
+	}
+	t.Cleanup(l.stop)
 	return l
+}
+
+// account sends one request and counts how it ended.
+func (l *load) account(ctx context.Context, hc *http.Client) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostOf("web")+"/", nil)
+	resp, err := hc.Do(req)
+	var body []byte
+	if err == nil {
+		body, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case ctx.Err() != nil:
+		l.cut++
+	case err != nil:
+		l.fail(err.Error())
+	case resp.StatusCode != http.StatusOK || string(body) != "ok\n":
+		l.fail(fmt.Sprintf("status %d, body %q", resp.StatusCode, body))
+	case !l.pods[resp.Header.Get("X-Pod")] || resp.Header.Get("X-Router") == "":
+		l.fail(fmt.Sprintf("an answer from pod %q through router %q", resp.Header.Get("X-Pod"), resp.Header.Get("X-Router")))
+	default:
+		router := resp.Header.Get("X-Router")
+		if l.answers[router] == nil {
+			l.answers[router] = map[string]int{}
+		}
+		l.answers[router][resp.Header.Get("X-Pod")]++
+		l.answered++
+	}
 }
 
 func (l *load) fail(why string) {
@@ -94,42 +131,132 @@ func (l *load) fail(why string) {
 	l.failures++
 }
 
-// failuresSince returns the failures counted so far and the first one.
-func (l *load) failuresSince() (int, string) {
+// failed returns the failures counted so far and the first one.
+func (l *load) failed() (int, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.failures, l.first
 }
 
-// share measures, over the next n answers, the share of pod among them, and the failures.
-func (l *load) share(t *testing.T, pod string, n int) (float64, int) {
-	t.Helper()
+func (l *load) counts() (map[string]map[string]int, int) {
 	l.mu.Lock()
-	base, failed := total(l.answers), l.failures
-	start := l.answers[pod]
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	c := map[string]map[string]int{}
+	for r, pods := range l.answers {
+		c[r] = map[string]int{}
+		for p, n := range pods {
+			c[r][p] = n
+		}
+	}
+	return c, l.failures
+}
+
+// next measures the next n answers: by router replica, the answers and the candidate's among
+// them, and the failures.
+func (l *load) next(t *testing.T, candidate string, n int) (map[string][2]int, int) {
+	t.Helper()
+	base, failedBase := l.counts()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		l.mu.Lock()
-		got, of, f := l.answers[pod]-start, total(l.answers)-base, l.failures-failed
-		l.mu.Unlock()
-		if of >= n {
-			return float64(got) / float64(of), f
+		now, failed := l.counts()
+		by, total := map[string][2]int{}, 0
+		for r, pods := range now {
+			for p, k := range pods {
+				d := k - base[r][p]
+				v := by[r]
+				v[0] += d
+				if p == candidate {
+					v[1] += d
+				}
+				by[r] = v
+				total += d
+			}
+		}
+		if total >= n {
+			return by, failed - failedBase
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("only %d answers in two minutes, want %d", of, n)
+			t.Fatalf("only %d answers in two minutes, want %d", total, n)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 }
 
-func total(m map[string]int) int {
-	n := 0
-	for _, v := range m {
-		n += v
+// routerPods are the names of the router replicas serving traffic now.
+func routerPods(t *testing.T, s *served) []string {
+	t.Helper()
+	kube, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return n
+	pods, err := kube.CoreV1().Pods(s.reader.Namespace).List(context.Background(), metav1.ListOptions{LabelSelector: s.reader.Selector})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, p := range pods.Items {
+		if p.Status.PodIP != "" && p.DeletionTimestamp == nil {
+			names = append(names, p.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
+
+// sharesMatch tells why a window does not show weight(router) for each router replica, or
+// nil: every replica answered at least minPerRouter, the candidate's share on each is within
+// shareTolerance of its weight, and nothing failed.
+func sharesMatch(by map[string][2]int, failed int, routers []string, weight func(router string) int64) error {
+	if failed != 0 {
+		return fmt.Errorf("%d requests failed", failed)
+	}
+	for _, r := range routers {
+		v := by[r]
+		if v[0] < minPerRouter {
+			return fmt.Errorf("router %s answered %d of the window, want at least %d (all: %v)", r, v[0], minPerRouter, by)
+		}
+		share := float64(v[1]) / float64(v[0])
+		if math.Abs(share-float64(weight(r))/100) > shareTolerance {
+			return fmt.Errorf("router %s sent %.3f of %d answers to the candidate, want %d%% (all: %v)", r, share, v[0], weight(r), by)
+		}
+	}
+	return nil
+}
+
+// checkShares measures one window and requires weight(router) on every router replica.
+func checkShares(t *testing.T, s *served, l *load, candidate string, weight func(string) int64) {
+	t.Helper()
+	routers := routerPods(t, s)
+	by, failed := l.next(t, candidate, window)
+	if err := sharesMatch(by, failed, routers, weight); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("window of %d answers, by router (answers, candidate's): %v", window, by)
+}
+
+// waitShares measures windows until one shows weight(router) on every router replica, for
+// the moment the routers take to install a change. Every window must be free of failures.
+func waitShares(t *testing.T, s *served, l *load, candidate string, what string, weight func(string) int64) {
+	t.Helper()
+	routers := routerPods(t, s)
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		by, failed := l.next(t, candidate, window)
+		if failed != 0 {
+			t.Fatalf("%s: %d requests failed", what, failed)
+		}
+		err := sharesMatch(by, failed, routers, weight)
+		if err == nil {
+			t.Logf("%s: window of %d answers, by router (answers, candidate's): %v", what, window, by)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: no window shows it within two minutes: %v", what, err)
+		}
+	}
+}
+
+func every(weight int64) func(string) int64 { return func(string) int64 { return weight } }
 
 // weightedRoute routes host to TraefikService service at priority, or straight to the Service
 // stable when service is empty.
@@ -155,6 +282,12 @@ type driver struct {
 	taken []canary.Decision
 }
 
+// retryable are the errors after which a reconcile is simply taken again.
+func retryable(err error) bool {
+	return errors.Is(err, canary.ErrNotServed) || errors.Is(err, canary.ErrStaleEvidence) ||
+		errors.Is(err, canary.ErrStateMoved) || errors.Is(err, canary.ErrRaced)
+}
+
 // until reconciles until stop holds for the state, waiting a moment after a verification the
 // routers do not pass yet.
 func (d *driver) until(within time.Duration, stop func(canary.State) bool) {
@@ -175,7 +308,7 @@ func (d *driver) until(within time.Duration, stop func(canary.State) bool) {
 		dec, err := d.c.Reconcile(ctx)
 		d.taken = append(d.taken, dec)
 		switch {
-		case errors.Is(err, canary.ErrNotServed), errors.Is(err, canary.ErrStaleEvidence):
+		case retryable(err):
 			time.Sleep(500 * time.Millisecond)
 		case err != nil:
 			d.t.Fatal(err)
@@ -189,7 +322,7 @@ func (d *driver) once() canary.Decision {
 	d.t.Helper()
 	dec, err := d.c.Reconcile(context.Background())
 	d.taken = append(d.taken, dec)
-	if err != nil && !errors.Is(err, canary.ErrNotServed) {
+	if err != nil && !retryable(err) {
 		d.t.Fatal(err)
 	}
 	return dec
@@ -201,13 +334,42 @@ func certifiedAt(step int) func(canary.State) bool {
 	}
 }
 
+// heldVerification passes the routers' answer to the canary only when the test lets it: once
+// armed, a verification the routers passed waits, so the test can deliver it late, after
+// the object it was taken on is gone.
+type heldVerification struct {
+	routers canary.Routers
+	mu      sync.Mutex
+	armed   bool
+	passed  chan struct{}
+	release chan struct{}
+}
+
+func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name string, weights map[string]int64) error {
+	if err := h.routers.ServesWeights(ctx, namespace, name, weights); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	armed := h.armed
+	h.armed = false
+	h.mu.Unlock()
+	if armed {
+		close(h.passed)
+		<-h.release
+	}
+	return nil
+}
+
 // The canary of a server published 50 while 20 is its certified step, and the operator stops
 // before it certifies 50. The weighted TraefikService is then deleted from outside, with one
-// router replica's provider lagging, and deleted again during the recovery. The stable route
-// serves throughout, with no request failed from before the first deletion to after the
-// recovery; the recovery certifies nothing while a router has not installed it, and the canary
-// comes back exactly to 20, certified on the recovery generation in force, before it publishes
-// anything above 20. The traffic follows each certified step.
+// router replica's provider lagging, and deleted again during the recovery, while a
+// verification of the recovery is in flight; that verification is delivered after the second
+// loss. The stable route serves throughout, with every request accounted for and none failed
+// from before the first deletion to the end; the recovery certifies nothing while a router has
+// not installed it, the late verification certifies nothing, and the canary comes back
+// exactly to 20, certified on the recovery generation in force, before it publishes anything
+// above 20. Every router replica carries traffic in every window, and each follows the
+// distribution it installed.
 func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	ctx := context.Background()
 	kube, err := kubernetes.NewForConfig(adminCfg)
@@ -221,9 +383,12 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	candidate := s.revision(t, 2, "b")
 	settle(t, s.w)
 
-	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80}
-	newCanary := func() *canary.Canary {
-		return &canary.Canary{Writer: s.w, Reader: operatorClient(t), Routers: s.reader, Promotion: p}
+	pod := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
+	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80,
+		ConfirmedWorkload: canary.Workload{GVK: pod, Name: confirmed}, CandidateWorkload: canary.Workload{GVK: pod, Name: candidate},
+		Route: "Host(web)"}
+	newCanary := func(r canary.Routers) *canary.Canary {
+		return &canary.Canary{Writer: s.w, Reader: operatorClient(t), Routers: r, Promotion: p}
 	}
 	for _, route := range []*unstructured.Unstructured{
 		weightedRoute(s.ns, "web-stable", "web", "", confirmed, 10),
@@ -234,18 +399,18 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		}
 	}
 	settle(t, s.w)
-	l := startLoad(t, "web")
-	if share, _ := l.share(t, confirmed, 200); share != 1 {
-		t.Fatalf("before the canary %.3f of the answers came from %s, want all", share, confirmed)
-	}
+	l := startLoad(t, "web", confirmed, candidate)
+	waitShares(t, s, l, candidate, "before the canary", every(0))
+	// From here on no request may fail.
+	base, _ := l.failed()
 
-	first := &driver{t: t, c: newCanary()}
+	first := &driver{t: t, c: newCanary(s.reader)}
 	if err := first.c.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	first.until(3*time.Minute, certifiedAt(0))
 	first.until(3*time.Minute, certifiedAt(1))
-	checkShare(t, l, candidate, 20)
+	checkShares(t, s, l, candidate, every(20))
 	// The 50 step goes out; the operator stops before it certifies it.
 	if dec := first.once(); dec.Kind != canary.Publish || dec.Step != 2 {
 		t.Fatalf("after certifying 20 the canary decided %v, want to publish 50", dec)
@@ -256,13 +421,25 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// From here on no request may fail.
-	base, _ := l.failuresSince()
+	// The first loss, with the held replica's provider lagging. Until the operator recreates
+	// the object, the replicas that saw the deletion serve the stable route alone, and the
+	// held one still serves 50.
 	lag.shut()
 	deleteWeighted(t, p)
-	second := &driver{t: t, c: newCanary()}
-	second.until(time.Minute, func(st canary.State) bool { return st.WeightedUID != "" && st.Generation == before.Generation+1 })
-	// The held replica has not seen the recreated object: nothing is certified.
+	waitShares(t, s, l, candidate, "the weighted object deleted, one replica held", func(r string) int64 {
+		if r == held.Name {
+			return 50
+		}
+		return 0
+	})
+
+	hv := &heldVerification{routers: s.reader}
+	second := &driver{t: t, c: newCanary(hv)}
+	second.until(time.Minute, func(st canary.State) bool {
+		return st.WeightedUID != "" && st.Generation == before.Generation+1
+	})
+	// The recovery publishes the frozen 20 on the recreated object. The held replica has not
+	// seen it: nothing is certified.
 	for range 10 {
 		second.once()
 		time.Sleep(500 * time.Millisecond)
@@ -274,44 +451,90 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	if st.VerifiedGeneration == st.Generation {
 		t.Fatalf("the recovery certified %d while router %s had not installed the recreated object: %+v", canary.Steps[st.Verified], held.Name, st)
 	}
-	lag.reopen()
-	second.until(3*time.Minute, func(st canary.State) bool { return st.Verified == 0 && st.VerifiedGeneration == st.Generation })
 
-	// A second loss, in the middle of the recovery.
+	// The replica catches up; the next verification of 20 passes the routers and is held.
+	hv.mu.Lock()
+	hv.armed, hv.passed, hv.release = true, make(chan struct{}), make(chan struct{})
+	hv.mu.Unlock()
+	lag.reopen()
+	late := make(chan error, 1)
+	var lateTaken []canary.Decision
+	go func() {
+		for {
+			dec, err := second.c.Reconcile(ctx)
+			lateTaken = append(lateTaken, dec)
+			if dec.Kind == canary.Verify && !errors.Is(err, canary.ErrNotServed) {
+				late <- err
+				return
+			}
+			if err != nil && !retryable(err) {
+				late <- err
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
+	select {
+	case <-hv.passed:
+	case err := <-late:
+		t.Fatalf("the recovery's verification ended before it was held: %v", err)
+	case <-time.After(3 * time.Minute):
+		t.Fatal("no verification of the recovery passed the routers within three minutes")
+	}
+
+	// The second loss, with that verification in flight. Every replica serves the stable route
+	// alone until the operator recreates the object.
 	deleteWeighted(t, p)
-	second.until(5*time.Minute, func(st canary.State) bool { return st.Phase == canary.PhaseProgress })
-	st, _, err = second.c.State(ctx)
+	waitShares(t, s, l, candidate, "the weighted object deleted again", every(0))
+	third := &driver{t: t, c: newCanary(s.reader)}
+	third.until(time.Minute, func(st canary.State) bool {
+		return st.WeightedUID != "" && st.Generation == before.Generation+2
+	})
+	if dec := third.once(); dec.Kind != canary.Publish || dec.Step != 1 {
+		t.Fatalf("on the object recreated again the recovery decided %v, want to publish the frozen 20", dec)
+	}
+	// The late verification is delivered now: it certifies nothing.
+	mid, _, err := third.c.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(hv.release)
+	if err := <-late; !errors.Is(err, canary.ErrStateMoved) && !errors.Is(err, canary.ErrStaleEvidence) {
+		t.Fatalf("the verification delivered after the second loss returned %v, want it refused", err)
+	}
+	if after, _, err := third.c.State(ctx); err != nil || after != mid {
+		t.Fatalf("the verification delivered after the second loss changed the state: %+v, was %+v (%v)", after, mid, err)
+	}
+
+	third.until(5*time.Minute, func(st canary.State) bool { return st.Phase == canary.PhaseProgress })
+	st, _, err = third.c.State(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if st.Verified != 1 || st.Generation != before.Generation+2 || st.VerifiedGeneration != st.Generation {
 		t.Fatalf("the canary resumed from %+v, want 20 certified on generation %d", st, before.Generation+2)
 	}
-	for _, dec := range second.taken {
-		if dec.Kind == canary.Publish && dec.Step > 1 {
-			t.Fatalf("the recovery published step %d before it resumed: %v", canary.Steps[dec.Step], second.taken)
+	recovery := append(append(append([]canary.Decision{}, second.taken...), lateTaken...), third.taken...)
+	for _, dec := range recovery {
+		if (dec.Kind == canary.Publish || dec.Kind == canary.Verify) && dec.Step != 1 {
+			t.Fatalf("the recovery published or verified step %d before it resumed: %v", canary.Steps[dec.Step], recovery)
 		}
 	}
-	checkShare(t, l, candidate, 20)
-	if failed, why := l.failuresSince(); failed != base {
-		t.Fatalf("%d requests failed from the first deletion to the resume; first: %s", failed-base, why)
-	}
+	checkShares(t, s, l, candidate, every(20))
 
-	second.until(3*time.Minute, certifiedAt(2))
-	checkShare(t, l, candidate, 50)
-	if failed, why := l.failuresSince(); failed != base {
-		t.Fatalf("%d requests failed from the first deletion to 50; first: %s", failed-base, why)
-	}
-}
+	third.until(3*time.Minute, certifiedAt(2))
+	checkShares(t, s, l, candidate, every(50))
 
-// checkShare measures a thousand answers and checks that candidate's share is its weight.
-func checkShare(t *testing.T, l *load, candidate string, weight int64) {
-	t.Helper()
-	share, failed := l.share(t, candidate, 1000)
-	if failed != 0 || math.Abs(share-float64(weight)/100) > shareTolerance {
-		t.Fatalf("at weight %d the candidate answered %.3f of a thousand requests, with %d failures", weight, share, failed)
+	l.stop()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.failures != base {
+		t.Fatalf("%d requests failed from the first deletion to the end; first: %s", l.failures-base, l.first)
 	}
-	t.Logf("weight %d: candidate share %.3f over a thousand answers", weight, share)
+	if l.sent != l.answered+l.failures+l.cut || l.cut > 4 {
+		t.Fatalf("requests unaccounted for: %d sent, %d answered, %d failed, %d cut by the end", l.sent, l.answered, l.failures, l.cut)
+	}
+	t.Logf("%d requests sent, %d answered, %d failed, %d cut by the end", l.sent, l.answered, l.failures, l.cut)
 }
 
 // waitServes waits until every router serves step of the promotion.

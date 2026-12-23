@@ -25,6 +25,18 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a child without a weight is weighed zero", Edits: []mutationtest.Edit{
 		{File: "weights.go", From: "weight := int64(1)", To: "weight := int64(0)"}},
 		CaughtBy: []string{"TestServedWeightsGoByTheServicesOfTheChildren"}},
+	{Name: "weights no route carries are served", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "\tif err := carried(c.Routers, *wrr); err != nil {\n", To: "\tif err := carried(c.Routers, *wrr); err != nil && false {\n"}},
+		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
+	{Name: "a route of the same rule that outranks the weighted one is ignored", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "r.competes(o) && o.rank() >= r.rank()", To: "r.competes(o) && o.rank() > r.rank()+1000"}},
+		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
+	{Name: "a route on another entry point competes", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "\tif r.Rule != o.Rule {\n\t\treturn false\n\t}\n", To: "\tif r.Rule != o.Rule {\n\t\treturn false\n\t}\n\tif true {\n\t\treturn true\n\t}\n"}},
+		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
+	{Name: "a Service with only fenced endpoints serves its weight", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "if weight > 0 && !svc.usable() {", To: "if weight > 0 && !svc.usable() && false {"}},
+		CaughtBy: []string{"TestServiceWithOnlyTerminatingEndpointsServesNothing"}},
 	{Name: "a replica that installs a Service no route leads to is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "\t\tif desired[name] {\n\t\t\tcontinue\n\t\t}", To: "\t\tif true {\n\t\t\tcontinue\n\t\t}"}},
 		CaughtBy: []string{"TestRootInstalledOnOneReplicaIsStillRouted", "TestReplicaWhoseRoutesLagIsNotDrained", "TestDisabledServiceOfTheRootIsStillInstalled"},
