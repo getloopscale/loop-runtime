@@ -70,12 +70,24 @@ func SinkAddress(label string, at time.Time) string {
 	return fmt.Sprintf("delivered+%s-%d@resend.dev", label, at.UnixNano())
 }
 
-// SignUp grants the address early access, registers a new identity through the
-// browser registration flow and returns the browser that holds its session.
+// SignUp grants the address early access in the validation's wave, registers a new
+// identity through the browser registration flow and returns the browser that holds its
+// session.
 func SignUp(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
-	if err := GrantEarlyAccess(ctx, email); err != nil {
+	return SignUpInWave(ctx, env, ValidationWave, email, password)
+}
+
+// SignUpInWave is SignUp with the address granted in wave.
+func SignUpInWave(ctx context.Context, env Env, wave, email, password string) (*Browser, Response, error) {
+	if err := GrantEarlyAccess(ctx, wave, email); err != nil {
 		return nil, Response{}, err
 	}
+	return Register(ctx, env, email, password)
+}
+
+// Register registers a new identity through the browser registration flow, with no early
+// access grant, and returns the browser that holds its session.
+func Register(ctx context.Context, env Env, email, password string) (*Browser, Response, error) {
 	browser, err := NewBrowser(env, "")
 	if err != nil {
 		return nil, Response{}, err
@@ -88,13 +100,31 @@ func SignUp(ctx context.Context, env Env, email, password string) (*Browser, Res
 		return nil, started, fmt.Errorf("the registration flow answered HTTP %d", started.Status)
 	}
 	flow := started.JSON()
-	answer, err := browser.Do(ctx, http.MethodPost, FlowAction(flow), "application/json", map[string]any{
+	body := map[string]any{
 		"method":     "password",
 		"password":   password,
 		"csrf_token": FlowField(flow, "csrf_token"),
 		"traits":     map[string]any{"email": email, "name": "Staging Journey"},
-	}, false)
-	return browser, answer, err
+	}
+	// loop-console takes at most 5 registrations a minute per client address, and the journey
+	// groups of a run all come from one host. A 429 is answered before the flow reaches
+	// Kratos, so the same flow is sent again once the window its answer names has passed,
+	// until ctx ends.
+	for {
+		answer, err := browser.Do(ctx, http.MethodPost, FlowAction(flow), "application/json", body, false)
+		if err != nil || answer.Status != http.StatusTooManyRequests {
+			return browser, answer, err
+		}
+		wait := time.Until(answer.RateLimitReset) + time.Second
+		if answer.RateLimitReset.IsZero() || wait < time.Second {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return browser, answer, nil
+		case <-time.After(wait):
+		}
+	}
 }
 
 // NewPassword is a random password for an identity a spec creates and never

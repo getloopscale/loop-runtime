@@ -146,8 +146,14 @@ platformImages:
     # Backend build 3651554 answers 404 to /engine/api/v1/admin without forwarding it
     # (getloopscale/loop-console#875). Dashboard build 3b0d4f8 follows an environment deletion
     # after the API's 202 until it says deleted (getloopscale/loop-console#878, #1031).
-    loopconsole: "develop-3651554"
-    loopconsole-dashboard: "develop-3b0d4f8"
+    # Build 9e0c938 (loopconsole sha256:52ca8c3d7a687d954a1a8c6ae4774b2e985b2d9ae352ff00ee0a5eab15fc6d18,
+    # loopconsole-dashboard sha256:e783d6658e38238307c896b5d7d02855d617d09bd3d2c42c0e6fb7eca2fb6a8c)
+    # gives the first early access wave its account limits (getloopscale/loop-console#879) and
+    # accepts team invites at sign in, with the pending invites on the Team page
+    # (getloopscale/loop-console#880). It reads account_limit_overrides and team_invites
+    # (migrations 000096 and 000097 of #1135) and EARLY_ACCESS_FIRST_WAVE from this chart.
+    loopconsole: "develop-9e0c938"
+    loopconsole-dashboard: "develop-9e0c938"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container

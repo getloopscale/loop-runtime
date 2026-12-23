@@ -30,6 +30,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 const (
@@ -40,6 +41,7 @@ const (
 	finalizer         = "runtime.getloopscale.com/environment-release"
 	deliveryLabel     = "runtime.getloopscale.com/delivery-namespace"
 	digestImage       = "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	envoyDigestImage  = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
 var (
@@ -616,6 +618,14 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	r.Finalizers = nil
 	expectAllowed(t, "operator removes its finalizer", c.operator.Update(ctx, r))
 	expectAllowed(t, "operator creates a workload by digest", c.operator.Create(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil)))
+	// The in-flight sidecar the drain check reads fits the cell's rules for every container.
+	sidecar, err := routes.NewSidecar(envoyDigestImage, 8080, 8081)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectAllowed(t, "operator creates a workload behind the in-flight sidecar", c.operator.Create(ctx, deployment(ns.Name, "api-inflight", tenantA, digestImage, func(d *appsv1.Deployment) {
+		d.Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+	})))
 	expectPolicy(t, "operator creates a workload by tag", c.operator.Create(ctx, deployment(ns.Name, "tagged", tenantA, "registry.example/app:1.0", nil)), writesPolicy, "referenced by digest")
 	expectPolicy(t, "operator creates another tenant's workload", c.operator.Create(ctx, deployment(ns.Name, "foreign", tenantB, digestImage, nil)), writesPolicy, "not labelled with the tenant, project and environment UIDs")
 	expectPolicy(t, "operator creates an unlabelled workload", c.operator.Create(ctx, deployment(ns.Name, "bare", tenantA, digestImage, func(d *appsv1.Deployment) { d.Labels = nil })), writesPolicy, "not labelled with the tenant, project and environment UIDs")

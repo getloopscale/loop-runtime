@@ -13,9 +13,25 @@ import (
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
 	{Name: "a foreign CREATE is admitted", Edits: []mutationtest.Edit{
-		{File: "namespace.go", From: "if req.Operation == admissionv1.Create {", To: "if false {"}},
+		{File: "namespace.go", From: "case admissionv1.Create:\n\t\treturn deny(", To: "case admissionv1.Create:\n\t\treturn allow\n\t\treturn deny("}},
 		CaughtBy: []string{"TestForeignObjectIsNeverTouched"},
 		Cause:    "a foreign CREATE was not refused"},
+	{Name: "a foreign update adds an owner", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: "if barrier.AddsOwner(before, after) {", To: "if false && barrier.AddsOwner(before, after) {"}},
+		CaughtBy: []string{"TestForeignUpdateThatAddsAnOwnerIsRefused"},
+		Cause:    "a foreign update that adds an owner was not refused"},
+	{Name: "updates are not sent to the webhook", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: "Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},", To: "Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},"}},
+		CaughtBy: []string{"TestForeignUpdateThatAddsAnOwnerIsRefused"},
+		Cause:    "a foreign update that adds an owner was not refused"},
+	{Name: "the fenced controllers are refused", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: "|| slices.Contains(a.Controllers, user) {", To: "{"}},
+		CaughtBy: []string{"TestFencedControllerWritesLikeTheOperator"},
+		Cause:    "the fenced controller's CREATE"},
+	{Name: "every update goes to the webhook", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: `Expression: "request.operation == 'CREATE' || (" + barrier.AddsDependentCEL + ")",`, To: `Expression: "true",`}},
+		CaughtBy: []string{"TestExclusionWebhookSelectsOnlyCreatesAndUpdatesThatAddAnOwner"},
+		Cause:    "an update that adds no owner went to the webhook"},
 	{Name: "anyone changes the environment label", Edits: []mutationtest.Edit{
 		{File: "namespace.go", From: "if before != after {", To: "if before != after && false {"}},
 		CaughtBy: []string{"TestForeignObjectIsNeverTouched"},

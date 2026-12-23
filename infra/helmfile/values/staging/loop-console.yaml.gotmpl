@@ -55,6 +55,8 @@ config:
   # with `cloud-api grant-early-access <wave>` creates an account; members of a team are never
   # asked.
   earlyAccessGate: "true"
+  # The accounts of this wave get the first wave's limits (getloopscale/loop-console#879).
+  earlyAccessFirstWave: "2027-01-first"
   consentAllowedResources:
     - {{ printf "%s/mcp" (required "publicMcpUrl is not set" .Values.publicMcpUrl | trimSuffix "/") | quote }}
 
