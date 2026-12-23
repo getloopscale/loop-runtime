@@ -32,6 +32,7 @@ func TestController_IdempotentTransitions(t *testing.T) {
 	buildStore.builds = map[string]*db.Build{
 		"build-idem-1": {
 			ID:          "build-idem-1",
+			ProjectRef:  fakeProjectRef,
 			TenantID:    "tn-idem",
 			ProjectID:   "proj-idem",
 			Environment: "production",

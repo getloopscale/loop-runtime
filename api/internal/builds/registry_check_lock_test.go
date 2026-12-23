@@ -162,7 +162,7 @@ type heldRegistry struct {
 	err     error
 }
 
-func (r heldRegistry) HeldImages(_ context.Context, _, _ string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+func (r heldRegistry) HeldImages(_ context.Context, _ string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
 	if r.err != nil {
 		return nil, r.err
 	}

@@ -49,7 +49,7 @@ func provisionerForDomain(d ports.CustomDomain) (*DomainProvisioner, *fakeGitOps
 		},
 	}}
 	buildStore := &fakeDomainBuildReader{
-		builds: map[string]*db.Build{"build-1": {ID: "build-1", CommitSHA: "abc123"}},
+		builds: map[string]*db.Build{"build-1": {ID: "build-1", ProjectRef: "proj-0a1b2c3d", CommitSHA: "abc123"}},
 		apps:   map[string][]db.BuildAppSpec{"build-1": {{Name: "api", Rendering: "container", Replicas: 1}}},
 	}
 	gitops := &fakeGitOpsProvisioner{}

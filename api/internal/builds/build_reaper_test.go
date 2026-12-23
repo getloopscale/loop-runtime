@@ -33,6 +33,10 @@ func newFakeBuildStoreReaper() *fakeBuildStoreReaper {
 }
 
 func (f *fakeBuildStoreReaper) Create(_ context.Context, _ db.DBTX, b *db.Build) error {
+	// The project row the insert resolves (builds.project_ref).
+	if b.ProjectRef == "" {
+		b.ProjectRef = fakeProjectRef
+	}
 	f.builds[b.ID] = b
 	return nil
 }
@@ -192,7 +196,8 @@ func (f *fakeWorkflowReaper) GetStatus(_ context.Context, _, id string) (*deploy
 func TestBuildReaper_ReapsStaleQueuedBuild(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-1"] = &db.Build{
-		ID: "build-1", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-1", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "QUEUED",
 	}
 
@@ -225,7 +230,8 @@ func TestBuildReaper_ReapsStaleQueuedBuild(t *testing.T) {
 func TestBuildReaper_SkipsTerminalBuilds(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-1"] = &db.Build{
-		ID: "build-1", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-1", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "SUCCEEDED",
 	}
 
@@ -248,7 +254,8 @@ func TestBuildReaper_SkipsTerminalBuilds(t *testing.T) {
 func TestBuildReaper_SkipsBuildBeingReconciled(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-1"] = &db.Build{
-		ID: "build-1", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-1", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "QUEUED",
 	}
 
@@ -273,7 +280,8 @@ func TestBuildReaper_SkipsBuildBeingReconciled(t *testing.T) {
 func TestBuildReaper_SkipsActiveWorkflow(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-1"] = &db.Build{
-		ID: "build-1", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-1", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "RUNNING", WorkflowID: "wf-1",
 	}
 
@@ -315,7 +323,8 @@ func TestBuildReaper_SkipsActiveWorkflow(t *testing.T) {
 func TestBuildReaper_ReapsRunningBuildWhenPodsStuckInImagePullBackOff(t *testing.T) {
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-133"] = &db.Build{
-		ID: "build-133", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-133", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "RUNNING", WorkflowID: "wf-133",
 	}
 
@@ -374,7 +383,8 @@ func TestBuildReaper_RespectsM03GateWhenWorkflowRunningWithoutStuckPods(t *testi
 	// Past the RUNNING budget, still inside the hard deadline (#464).
 	startedAt := time.Now().Add(-(cfg.RunningTimeout + cfg.RunningTimeout/2))
 	bs.builds["build-slow"] = &db.Build{
-		ID: "build-slow", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-slow", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "production", Status: "RUNNING", WorkflowID: "wf-slow",
 		StartedAt: &startedAt,
 	}
@@ -413,7 +423,8 @@ func TestBuildReaper_ReapsRunningBuildPastHardDeadlineEvenWhenWorkflowReportsRun
 	startedAt := time.Now().Add(-(cfg.RunningHardDeadline() + time.Minute))
 	bs := newFakeBuildStoreReaper()
 	bs.builds["build-lost"] = &db.Build{
-		ID: "build-lost", TenantID: "tn-1", ProjectID: "proj-1",
+		ProjectRef: fakeProjectRef,
+		ID:         "build-lost", TenantID: "tn-1", ProjectID: "proj-1",
 		Environment: "gitops-pair-b", Status: "RUNNING", WorkflowID: "wf-lost",
 		StartedAt: &startedAt,
 	}
