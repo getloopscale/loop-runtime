@@ -108,7 +108,7 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the variables of the template are not compared", Edits: []mutationtest.Edit{{File: "health.go", From: "if i < 0 || !apiequality.Semantic.DeepEqual(p.Env[i], e) {", To: "if i < 0 {"}},
 			CaughtBy: []string{"TestReadinessByComponentRole"}, Cause: "TestReadinessByComponentRole/a_pod_reading_a_variable_from_the_previous_ConfigMap"},
 		{Name: "the mounts of the template are not compared", Edits: []mutationtest.Edit{{File: "health.go", From: "if i < 0 || !apiequality.Semantic.DeepEqual(p.VolumeMounts[i], m) {", To: "if i < 0 {"}},
-			CaughtBy: []string{"TestReadinessByComponentRole"}, Cause: "TestReadinessByComponentRole/a_pod_mounting_its_configuration_at_another_path"},
+			CaughtBy: []string{"TestReadinessByComponentRole"}, Cause: "TestReadinessByComponentRole/a_pod_mounting_another_volume_at_the_template's_path"},
 		{Name: "the resources of the template are not compared", Edits: []mutationtest.Edit{{File: "health.go", From: "if !resourcesOf(p.Resources.Limits, c.Resources.Limits) || !resourcesOf(p.Resources.Requests, c.Resources.Requests) {", To: "if false {"}},
 			CaughtBy: []string{"TestReadinessByComponentRole"}, Cause: "TestReadinessByComponentRole/a_pod_with_other_resources_than_the_template's"},
 		{Name: "the volumes of the template are not compared", Edits: []mutationtest.Edit{{File: "health.go", From: "if i < 0 || !apiequality.Semantic.DeepEqual(pod.Spec.Volumes[i], v) {", To: "if i < 0 {"}},

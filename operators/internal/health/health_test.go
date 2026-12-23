@@ -597,6 +597,12 @@ func TestReadinessByComponentRole(t *testing.T) {
 			})
 			o.Pods[1].Spec.Containers[0].VolumeMounts[0].MountPath = "/etc/old"
 		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod mounting another volume at the template's path", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.VolumeMounts = []corev1.VolumeMount{{Name: "config", MountPath: "/etc/app"}}
+			})
+			o.Pods[1].Spec.Containers[0].VolumeMounts[0].Name = "config-v6"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
 		{"a pod in another working directory", worker, func(_ *health.Expectation, o *health.Observation) {
 			o.Pods[1].Spec.Containers[0].WorkingDir = "/old"
 		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
