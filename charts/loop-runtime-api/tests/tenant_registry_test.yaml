@@ -28,10 +28,41 @@ tests:
           path: data.LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT
           value: "10"
 
-  - it: hands a registry that is not ECR its static config
+  - it: reads the static registry config of a registry that is not ECR from a Secret
+    templates:
+      - deployment.yaml
+    set:
+      buildRegistryConfigSecret.name: loop-runtime-build-registry-config
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
+            valueFrom:
+              secretKeyRef:
+                name: loop-runtime-build-registry-config
+                key: config.json
+
+  - it: writes a static registry config given inline into the chart's Secret, never the ConfigMap
+    templates:
+      - secret.yaml
+      - configmap.yaml
+    set:
+      secrets.buildRegistryConfig: '{"auths":{}}'
+    asserts:
+      - equal:
+          path: stringData.LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
+          value: '{"auths":{}}'
+        template: secret.yaml
+      - notExists:
+          path: data.LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
+        template: configmap.yaml
+
+  - it: refuses a registry credential put in the ConfigMap
+    templates:
+      - configmap.yaml
     set:
       config.buildRegistryConfig: '{"auths":{}}'
     asserts:
-      - equal:
-          path: data.LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
-          value: '{"auths":{}}'
+      - failedTemplate:
+          errorPattern: "a registry credential never sits in the ConfigMap"
