@@ -37,12 +37,14 @@ const CleanupWebhookName = "cleanup.barrier.runtime.getloopscale.com"
 // name of the webhook that set it.
 const CleanupAuditAnnotation = "namespaces." + CleanupWebhookName + "/" + auditAnnotationKey
 
-// SystemCreators are the users that create objects in every new namespace, with no owner and
-// on no record: the service account controller (the ServiceAccount "default") and the root CA
-// publisher (the ConfigMap "kube-root-ca.crt"), each as its own ServiceAccount when the
+// SystemCreators are the users that create objects in every new namespace, with no owner: the
+// service account controller (the ServiceAccount "default") and the root CA publisher (the
+// ConfigMap "kube-root-ca.crt"), each as its own ServiceAccount when the
 // controller manager runs with --use-service-account-credentials, or as the controller
 // manager itself when it does not. The kind cell measures that no other user creates in a new
-// namespace (kindtest TestOnlyTheSystemCreatorsWriteInANewNamespace).
+// namespace (kindtest TestOnlyTheSystemCreatorsWriteInANewNamespace). The garbage collector
+// never deletes what they create, so the barrier puts their CREATEs in an environment's
+// namespace on record (WebhookConfig.System, SystemWebhook).
 var SystemCreators = []string{
 	"system:serviceaccount:kube-system:service-account-controller",
 	"system:serviceaccount:kube-system:root-ca-cert-publisher",

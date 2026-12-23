@@ -92,7 +92,13 @@ type WebhookConfig struct {
 	// namespaces on the environments' behalf (cert-manager): in those namespaces their writes
 	// are put on record and refused like the operator's, and elsewhere they pass.
 	Controllers []string
-	Record      Admitter
+	// System are the users that create objects in every namespace with no owner
+	// (SystemCreators). Their CREATEs in the environments' namespaces are put on record and
+	// refused once the environment closes, like a controller's write: the garbage collector
+	// never deletes what they create, so one stored after its namespace is gone would outlive
+	// the proof of absence. SystemWebhook sends the barrier only those CREATEs.
+	System []string
+	Record Admitter
 	// Evidence, when set, ends a pending CREATE when its object is deleted: the DELETE's
 	// admission carries the stored object, and its UID is the one only that CREATE gave it.
 	// cert-manager deletes the next private key Secret it created once the certificate is
@@ -212,6 +218,39 @@ func ControllerWebhook(client admissionregistrationv1.WebhookClientConfig, contr
 		MatchConditions: []admissionregistrationv1.MatchCondition{
 			{Name: "controllers", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]"},
 			{Name: "adds-a-dependent", Expression: AddsDependentCEL},
+		},
+		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}
+}
+
+// SystemWebhookName is the webhook that sends the barrier the CREATEs of the system creators.
+const SystemWebhookName = "system." + WebhookName
+
+// SystemWebhook is the registration of the handler at client for the CREATEs of users (the
+// SystemCreators in a cell) in the namespaces that carry the environment label: the
+// ServiceAccounts and ConfigMaps they create in every namespace, with no owner. It answers
+// within 3 seconds or fails closed: the controllers try again, so a barrier down shows as a
+// new namespace's ServiceAccount and CA late, never as an object on no record.
+func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []string) admissionregistrationv1.ValidatingWebhook {
+	quoted := make([]string, 0, len(users))
+	for _, u := range users {
+		quoted = append(quoted, strconv.Quote(u))
+	}
+	fail, side, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNoneOnDryRun, int32(3)
+	namespaced := admissionregistrationv1.NamespacedScope
+	return admissionregistrationv1.ValidatingWebhook{
+		Name:         SystemWebhookName,
+		ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
+				Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists,
+		}}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{
+			{Name: "system-creators", Expression: "request.userInfo.username in [" + strings.Join(quoted, ", ") + "]"},
 		},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}
@@ -343,7 +382,8 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 		return resp
 	}
 	controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)
-	if req.UserInfo.Username != cfg.Writer && !controller {
+	system := !controller && req.UserInfo.Username != cfg.Writer && slices.Contains(cfg.System, req.UserInfo.Username)
+	if req.UserInfo.Username != cfg.Writer && !controller && !system {
 		return resp
 	}
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
@@ -366,15 +406,16 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 		// The namespace may be an environment's: a write passed now could store a dependent
 		// of a root already retired.
 		return deny(req, fmt.Sprintf("the barrier cannot tell the environment of namespace %q: %v", req.Namespace, err))
-	case !ok && controller:
+	case !ok && (controller || system):
 		// A controller writes outside the environments too (its own namespace, the
-		// platform's certificates); those writes are not an environment's.
+		// platform's certificates), and a system creator in every namespace; those writes
+		// are not an environment's.
 		return resp
 	case !ok:
 		return deny(req, fmt.Sprintf("namespace %q belongs to no environment", req.Namespace))
 	}
 	attempt := AttemptOf
-	if controller {
+	if controller || system {
 		attempt = ControllerAttemptOf
 	}
 	a, err := attempt(req)
@@ -403,7 +444,7 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	// The audit event of the request then names the attempt the webhook recorded for it. A
 	// controller's attempt is not the request's Audit-ID: the audit log is searched for it.
 	key := auditAnnotationKey
-	if controller {
+	if controller || system {
 		key = controllerAuditKey(a.ID)
 	}
 	resp.AuditAnnotations = map[string]string{key: a.ID}
