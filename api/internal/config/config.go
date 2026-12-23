@@ -956,9 +956,15 @@ func (c Config) validateTenantRegistrySession() error {
 		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN is required with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true: the API acts on tenant repositories only through sessions of that role")
 	}
 	session := time.Duration(c.TenantRegistrySessionSeconds) * time.Second
-	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session < need {
-		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is shorter than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
+	// A push credential needs a session that still has the deadline plus the margin left, so a
+	// fresh session must last longer than that.
+	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session <= need {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is not longer than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
 			c.TenantRegistrySessionSeconds, session, buildlimits.StepDeadline, buildlimits.CredentialMargin)
+	}
+	// The API assumes the role from its own role session: AWS caps a chained session at one hour.
+	if session > time.Hour {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d is longer than the one hour AWS allows a session assumed from another role session", c.TenantRegistrySessionSeconds)
 	}
 	if c.TenantRegistryUntaggedExpireDays < 1 {
 		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS=%d: ECR expires untagged images after at least 1 day", c.TenantRegistryUntaggedExpireDays)

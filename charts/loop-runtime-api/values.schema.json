@@ -376,8 +376,8 @@
         },
         "tenantRegistrySessionSeconds": {
           "type": "integer",
-          "minimum": 900,
-          "maximum": 43200
+          "minimum": 2401,
+          "maximum": 3600
         },
         "tenantRegistryKmsKeyArn": {
           "type": "string"

@@ -127,8 +127,9 @@ func (h *BootstrapHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		req.Plan = "starter"
 	}
 
-	// Sanitize the tenant slug to ensure RFC 1123 compliance.
-	req.TenantSlug = naming.Sanitize(req.TenantSlug)
+	// Sanitize the tenant slug to ensure RFC 1123 compliance, and keep its id ("tn-" and the
+	// slug) a Kubernetes label value: the id labels the tenant's build Workflows and Secrets.
+	req.TenantSlug = naming.TenantSlug(req.TenantSlug)
 
 	// MEET-053 D-01: AssignAndExecute runs the cell pick AND the bootstrap
 	// INSERT inside the same serialized transaction. This fixes the TOCTOU

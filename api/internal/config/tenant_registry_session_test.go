@@ -39,14 +39,16 @@ func TestValidate_AnECRTenantRegistryNeedsTheTenantRegistryRole(t *testing.T) {
 // deadline: the session must outlast the deadline plus the margin a credential is minted with.
 func TestValidate_TheSessionMustOutlastTheBuildDeadline(t *testing.T) {
 	cfg := ecrConfig()
-	cfg.TenantRegistrySessionSeconds = int((buildlimits.StepDeadline + buildlimits.CredentialMargin) / time.Second)
+	// A fresh session must last longer than what a push credential asks of it
+	// (tenantregistry.Sessions.Credentials refuses need >= duration).
+	cfg.TenantRegistrySessionSeconds = int((buildlimits.StepDeadline+buildlimits.CredentialMargin)/time.Second) + 1
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("a session exactly as long as the deadline and the margin was refused: %v", err)
+		t.Fatalf("a session one second longer than the deadline and the margin was refused: %v", err)
 	}
 	cfg.TenantRegistrySessionSeconds--
 	err := cfg.Validate()
 	if err == nil {
-		t.Fatal("a session shorter than the build deadline and the margin was accepted")
+		t.Fatal("a session exactly as long as the build deadline and the margin was accepted; no push credential could be minted from it")
 	}
 	for _, want := range []string{"LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", "30m0s", "10m0s"} {
 		if !strings.Contains(err.Error(), want) {
@@ -94,5 +96,20 @@ func TestLoad_ReadsTheTenantRepositoryLifecycleAndTheStaticRegistryConfig(t *tes
 	cfg = Load()
 	if cfg.TenantRegistryUntaggedExpireDays != 3 || cfg.TenantRegistryKeepTaggedCount != 20 || cfg.BuildRegistryConfig != `{"auths":{}}` {
 		t.Errorf("Load() = %d days, %d images, config %q", cfg.TenantRegistryUntaggedExpireDays, cfg.TenantRegistryKeepTaggedCount, cfg.BuildRegistryConfig)
+	}
+}
+
+// The API assumes the tenant-registry role from its own role session, which is role chaining:
+// AWS caps such a session at one hour, whatever the role allows
+// (https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html, DurationSeconds).
+func TestValidate_TheSessionFitsRoleChaining(t *testing.T) {
+	cfg := ecrConfig()
+	cfg.TenantRegistrySessionSeconds = 3600
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a one hour session was refused: %v", err)
+	}
+	cfg.TenantRegistrySessionSeconds = 3601
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("a session longer than role chaining allows was accepted")
 	}
 }

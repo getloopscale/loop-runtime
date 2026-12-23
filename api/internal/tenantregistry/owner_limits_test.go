@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 
@@ -40,15 +41,22 @@ func TestTheLongestTenantGetsASession(t *testing.T) {
 	}
 }
 
-// Two tenant ids longer than a session name that start alike still get different session
-// names, so CloudTrail tells them apart.
-func TestLongTenantsGetDistinctSessionNames(t *testing.T) {
-	a := "tn-" + strings.Repeat("t", naming.MaxTenantIDLength-len("tn-")-1) + "a"
-	b := "tn-" + strings.Repeat("t", naming.MaxTenantIDLength-len("tn-")-1) + "b"
-	if sessionName(a) == sessionName(b) || len(sessionName(a)) > 64 {
-		t.Errorf("session names %q and %q: want distinct, at most 64 characters", sessionName(a), sessionName(b))
+// Provisioning accepts a tenant id with a run of hyphens, and so does ECR's repository name
+// pattern: such a tenant gets sessions too.
+func TestATenantWithARunOfHyphensGetsASession(t *testing.T) {
+	s, _, _ := newSessions(t)
+	if _, err := s.Credentials(context.Background(), "tn-a--b", 0); err != nil {
+		t.Fatalf("tenant tn-a--b got no session: %v", err)
 	}
-	if sessionName("tn-0a1b") != "tn-0a1b" {
-		t.Errorf("a short tenant's session name is %q, want the tenant itself", sessionName("tn-0a1b"))
+}
+
+// Sessions are assumed from the API's own role session (role chaining), which AWS caps at one
+// hour: a longer duration is refused when the sessions are made, not at the first AssumeRole.
+func TestSessionsRefuseADurationRoleChainingDoesNotAllow(t *testing.T) {
+	if _, err := NewSessions(&fakeSTS{}, roleARN, time.Hour+time.Second); err == nil {
+		t.Fatal("a session longer than one hour was accepted")
+	}
+	if _, err := NewSessions(&fakeSTS{}, roleARN, time.Hour); err != nil {
+		t.Fatalf("a one hour session was refused: %v", err)
 	}
 }

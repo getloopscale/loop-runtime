@@ -815,7 +815,7 @@ func TestValidateRepositoryNameFollowsTheECRPattern(t *testing.T) {
 }
 
 func TestTenantRegistryNamesRepositoriesImagesAndTheCacheUnderItsPrefix(t *testing.T) {
-	registry, err := ParseTenantRegistry("172.29.0.1:9597/loop-runtime-tenants/")
+	registry, err := ParseTenantRegistry("172.29.0.1:9597/loop-runtime-tenants")
 	if err != nil {
 		t.Fatalf("ParseTenantRegistry: %v", err)
 	}
