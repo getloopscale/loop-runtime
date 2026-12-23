@@ -64,7 +64,7 @@ group_of() {
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
     StatusBinding)
       case "$2" in
-        status-binding-registration|status-binding-registration-resource|status-binding-liveness-registration|status-without-emit-always|status-without-rebind-any-epoch|status-without-stale-epoch|status-without-rebind-read-epoch|status-binding-registration-mismatch)
+        status-binding-registration|status-binding-registration-resource|status-binding-liveness-registration|status-without-emit-always|status-without-rebind-any-epoch|status-without-stale-epoch|status-without-rebind-read-epoch|status-binding-registration-mismatch|status-binding-liveness-registration-applies|status-without-write-refusal)
           echo status-registration ;;
         *) echo status-binding ;;
       esac ;;
@@ -206,6 +206,8 @@ check status-without-rebind-any-epoch StatusBinding invariant:EpochRefusalsBound
 check status-without-stale-epoch StatusBinding invariant:NoRebindFromUnplacedEpoch 10
 check status-without-rebind-read-epoch StatusBinding invariant:BoundOfAcknowledgedEpoch 10
 check status-binding-registration-mismatch StatusBinding invariant:NoLeaderMismatch 10
+check status-binding-liveness-registration-applies StatusBinding pass 20
+check status-without-write-refusal StatusBinding property:LatestHeard 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
