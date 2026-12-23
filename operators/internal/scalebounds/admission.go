@@ -50,6 +50,8 @@ const (
 	PausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
 	// WebhookName is the name the admission webhook is registered under.
 	WebhookName = "scale-bounds.runtime.getloopscale.com"
+	// ChainWebhookName is the name the webhook of the chain (chain.go) is registered under.
+	ChainWebhookName = "scale-chain.runtime.getloopscale.com"
 	// scaledObjectSuffix makes the canonical ScaledObject's name from its target's, as the
 	// renderer names it (api/internal/manifests/renderer_deployment.go).
 	scaledObjectSuffix = "-scaledobject"
@@ -115,6 +117,20 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 		}},
 		NamespaceSelector: environments(),
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, {
+		// The chain: CREATE and UPDATE of ScaledObjects and HPAs (chain.go).
+		Name: ChainWebhookName, ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{ScaledObjectGVK.Group}, APIVersions: []string{"*"},
+				Resources: []string{"scaledobjects"}, Scope: &namespaced},
+		}, {
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{"autoscaling"}, APIVersions: []string{"*"},
+				Resources: []string{"horizontalpodautoscalers"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: environments(),
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}}
 }
 
@@ -131,7 +147,15 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
 			Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: msg}}
 	}
-	if req.Resource.Group != "apps" || req.Resource.Resource != "deployments" {
+	switch {
+	case req.Resource.Group == ScaledObjectGVK.Group && req.Resource.Resource == "scaledobjects",
+		req.Resource.Group == "autoscaling" && req.Resource.Resource == "horizontalpodautoscalers":
+		if msg := decideChain(req, req.Resource.Group == "autoscaling"); msg != "" {
+			return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
+				Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: ChainWebhookName + ": " + msg}}
+		}
+		return allow
+	case req.Resource.Group != "apps" || req.Resource.Resource != "deployments":
 		return allow
 	}
 	if req.SubResource != "" && req.SubResource != "scale" {

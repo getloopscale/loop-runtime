@@ -258,6 +258,38 @@ var mutants = []mutationtest.Mutant{
 		{File: "pause.go", From: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil {\n\t\treturn 0, err\n", To: "if err := Installed(ctx, p.Reader, p.Registration, p.Guard); err != nil && false {\n\t\treturn 0, err\n"}},
 		CaughtBy: []string{"TestFloorCertificationNeedsTheGuard"},
 		Cause:    "floor certified with registration absent"},
+	{Name: "a second ScaledObject scales the workload", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\t\tif name != ScaledObjectName(target.Name) {\n", To: "\t\tif false {\n"}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain", "TestAutoscalerTargetCannotBeRedirected"},
+		Cause:    "want the chain's refusal"},
+	{Name: "the chain targets any kind", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\tif !target.deployment() {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestAutoscalerTargetCannotBeRedirected"},
+		Cause:    "Rollout"},
+	{Name: "an HPA of its own scales the workload", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\tif name != HPAName(target.Name) {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
+		Cause:    "a second HPA controlled by the canonical ScaledObject"},
+	{Name: "an HPA under the derived name needs no controller", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\tfor _, o := range obj.Metadata.OwnerReferences {\n", To: "\tif true {\n\t\treturn \"\"\n\t}\n\tfor _, o := range obj.Metadata.OwnerReferences {\n"}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
+		Cause:    "an HPA under the derived name that no ScaledObject controls"},
+	{Name: "a ScaledObject names its HPA", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "a.HorizontalPodAutoscalerConfig.Name != \"\" {", To: "a.HorizontalPodAutoscalerConfig.Name != \"\" && false {"}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
+		Cause:    "a ScaledObject that names its HPA"},
+	{Name: "an HPA is judged as a ScaledObject", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: `decideChain(req, req.Resource.Group == "autoscaling")`, To: `decideChain(req, false)`}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain", "TestAutoscalerTargetCannotBeRedirected"},
+		Cause:    "the HPA KEDA derives from the canonical ScaledObject"},
+	{Name: "the chain is not registered for HPAs", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: `Resources: []string{"horizontalpodautoscalers"}, Scope: &namespaced},`, To: `Resources: []string{"replicasets"}, Scope: &namespaced},`}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
+		Cause:    "an HPA of its own for deployment web"},
+	{Name: "the chain is not registered for ScaledObjects", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: `Resources: []string{"scaledobjects"}, Scope: &namespaced},`, To: `Resources: []string{"scaledjobs"}, Scope: &namespaced},`}},
+		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain", "TestAutoscalerTargetCannotBeRedirected"},
+		Cause:    "want the chain's refusal"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -481,3 +481,44 @@ func TestExclusionWebhookSelectsOnlyCreatesAndUpdatesThatAddAnOwner(t *testing.T
 		t.Fatalf("an update that drops an owner went to the webhook: %v", err)
 	}
 }
+
+// The environment label is set when the namespace is created and never changes, for the
+// operator and the fenced controllers too. A namespace that became an environment later could
+// hold what the guards of an environment refuse at admission (a second ScaledObject, an HPA of
+// its own), created before they applied.
+func TestEnvironmentLabelIsSetOnlyAtCreation(t *testing.T) {
+	ctx := context.Background()
+	refused := func(what string, err error) {
+		t.Helper()
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), exclusion.WebhookName) {
+			t.Fatalf("%s was not refused by the exclusion webhook: %v", what, err)
+		}
+	}
+	plain := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "plain-"}}
+	if err := admin.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), plain) })
+	for _, w := range []struct {
+		who string
+		c   client.Client
+	}{{"the operator", operator}, {"a fenced controller", controller}} {
+		ns := &corev1.Namespace{}
+		if err := admin.Get(ctx, client.ObjectKey{Name: plain.Name}, ns); err != nil {
+			t.Fatal(err)
+		}
+		ns.Labels = map[string]string{exclusion.ExclusiveLabel: plain.Name}
+		refused(w.who+" labeling an existing namespace", w.c.Update(ctx, ns))
+
+		env := environment(t, "relabel")
+		labeled := &corev1.Namespace{}
+		if err := admin.Get(ctx, client.ObjectKey{Name: env}, labeled); err != nil {
+			t.Fatal(err)
+		}
+		moved := labeled.DeepCopy()
+		moved.Labels[exclusion.ExclusiveLabel] = "another"
+		refused(w.who+" changing the label", w.c.Update(ctx, moved))
+		delete(labeled.Labels, exclusion.ExclusiveLabel)
+		refused(w.who+" removing the label", w.c.Update(ctx, labeled))
+	}
+}
