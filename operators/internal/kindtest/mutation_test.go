@@ -72,6 +72,20 @@ var mutants = []mutationtest.Mutant{
 		{File: "../routes/sidecar.go", From: "                            path: %[5]s\n", To: "                            prefix: \"/\" # %[5]s\n"}},
 		CaughtBy: []string{"TestOnlyTheOperatorReadsTheSidecarStats"},
 		Cause:    "the admin is reachable from the pod network"},
+	// The code before the guard: the resourceVersion of the HPA's write does not keep the pause.
+	{Name: "the guard admits every change of replicas", Edits: []mutationtest.Edit{
+		{File: "../scalepause/admission.go", From: "\tif after != paused {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause"},
+		Cause:    "the guard admitted the HPA's retry"},
+	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
+		{File: "../scalepause/pause.go", From: "\tannotations[PausedReplicasAnnotation] = \"0\"\n\tso.SetAnnotations(annotations)\n\treturn nil\n}", To: "\tso.SetAnnotations(annotations)\n\treturn nil\n}"},
+		{File: "../scalepause/pause.go", From: "paused && (err != nil || !ok || count != 0) {", To: "paused && (err != nil || !ok || count != 0) && false {"}},
+		CaughtBy: []string{"TestRootCreatedDuringThePauseNeverStarts"},
+		Cause:    "the root created during the pause has"},
+	{Name: "CreateRoot creates the ScaledObject before its Deployment", Edits: []mutationtest.Edit{
+		{File: "../scalepause/pause.go", From: "\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n", To: "\tif _, err := p.Writer.Create(ctx, so); err != nil {\n\t\treturn fmt.Errorf(\"scalepause: create ScaledObject first: %w\", err)\n\t}\n\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n"}},
+		CaughtBy: []string{"TestRootWithACPUTriggerIsCreated"},
+		Cause:    "CreateRoot of a root with a CPU trigger"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

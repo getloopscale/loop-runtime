@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+// Package scalepause keeps a paused workload at its paused count.
+//
+// A workload of an environment is scaled by one canonical ScaledObject. The pause sets
+// PausedReplicasAnnotation on it; KEDA then scales the workload to that count, deletes the HPA
+// it derived and reports Paused=True. That does not stop a write of /scale decided before the
+// pause. The resourceVersion an attempt carries orders it after every write it read; it does
+// not bind the decision to the read it was made on. The HPA controller retries a write that
+// conflicts with a fresh read and the same desired count, and KEDA reads the scale right before
+// it writes, on a decision it made earlier. So a write decided before the pause can be stored
+// after it, whatever resourceVersion it carried.
+//
+// The admission webhook closes that gap: while the canonical ScaledObject of a Deployment
+// carries PausedReplicasAnnotation, it admits a Deployment created, or its replicas changed
+// through the Deployment or its scale subresource, only at the paused count, whoever writes
+// it, and refuses to delete the Deployment. Before the ScaledObject exists, the replicas do
+// not change at all. An attempt refused there drops its decision. An update admitted before
+// the pause still carries the resourceVersion it read, so Pause.Certify ends those with a
+// conditional write before it certifies the pause; a CREATE admitted before it finds the name
+// taken, since the Deployment cannot be deleted during the pause.
+package scalepause
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+
+	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+)
+
+const (
+	// PausedReplicasAnnotation pauses a ScaledObject at its value (KEDA 2.16).
+	PausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
+	// WebhookName is the name the admission webhook is registered under.
+	WebhookName = "paused-scale.runtime.getloopscale.com"
+	// scaledObjectSuffix makes the canonical ScaledObject's name from its target's, as the
+	// renderer names it (api/internal/manifests/renderer_deployment.go).
+	scaledObjectSuffix = "-scaledobject"
+
+	maxReview = 8 << 20
+)
+
+// ScaledObjectGVK is the kind of the canonical ScaledObject.
+var ScaledObjectGVK = schema.GroupVersionKind{Group: "keda.sh", Version: "v1alpha1", Kind: "ScaledObject"}
+
+// ScaledObjectName is the name of the canonical ScaledObject of the workload named target.
+func ScaledObjectName(target string) string { return target + scaledObjectSuffix }
+
+// Admission keeps the Deployments whose canonical ScaledObject is paused at the paused count.
+type Admission struct {
+	// Reader reads the ScaledObject from the API server. A cached read can miss a pause the
+	// operator applied a moment before, and admit a write the pause should refuse.
+	Reader client.Reader
+}
+
+// Handler answers AdmissionReview v1 requests. It must be registered as Webhooks describes.
+func (a Admission) Handler() (http.Handler, error) {
+	if a.Reader == nil {
+		return nil, errors.New("scalepause: the webhook needs a reader of the API server")
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxReview+1))
+		if err != nil {
+			http.Error(w, fmt.Sprintf("read the review: %v", err), http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxReview {
+			http.Error(w, "the review is larger than 8 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+		review := &admissionv1.AdmissionReview{}
+		if err := json.Unmarshal(body, review); err != nil || review.Request == nil {
+			http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+			return
+		}
+		out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: a.Decide(r.Context(), review.Request)}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(out); err != nil {
+			http.Error(w, fmt.Sprintf("encode the answer: %v", err), http.StatusInternalServerError)
+		}
+	}), nil
+}
+
+// Webhooks are the registrations of the handler at client: CREATE, UPDATE and DELETE of
+// Deployments, and UPDATE of their scale subresource (a PATCH reaches admission as an
+// UPDATE), in the namespaces of the environments. They fail closed: while the handler is down,
+// no Deployment is created or deleted there and no replicas change.
+func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
+	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
+	namespaced := admissionregistrationv1.NamespacedScope
+	return []admissionregistrationv1.ValidatingWebhook{{
+		Name: WebhookName, ClientConfig: client,
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete},
+			Rule: admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"},
+				Resources: []string{"deployments", "deployments/scale"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: environments(),
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}}
+}
+
+// environments selects the namespaces of the environments.
+func environments() *metav1.LabelSelector {
+	return &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: barrier.EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}
+}
+
+// Decide answers one admission request.
+func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
+	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
+	deny := func(format string, args ...any) *admissionv1.AdmissionResponse {
+		msg := WebhookName + ": " + fmt.Sprintf(format, args...)
+		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: false,
+			Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden, Message: msg}}
+	}
+	if req.Resource.Group != "apps" || req.Resource.Resource != "deployments" {
+		return allow
+	}
+	if req.SubResource != "" && req.SubResource != "scale" {
+		return allow
+	}
+	name := req.Name
+	var after int32
+	switch req.Operation {
+	case admissionv1.Create:
+		// A Deployment created while its ScaledObject is paused, a recreated one included.
+		// A mutating webhook may have renamed it: the stored name decides.
+		n, err := replicas(req.Object.Raw)
+		if err != nil {
+			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
+		}
+		if stored := objectName(req.Object.Raw); stored != "" {
+			name = stored
+		}
+		after = n
+	case admissionv1.Update:
+		before, err := replicas(req.OldObject.Raw)
+		if err != nil {
+			return deny("the replicas of deployment %s/%s before the write are unreadable: %v", req.Namespace, req.Name, err)
+		}
+		if after, err = replicas(req.Object.Raw); err != nil {
+			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
+		}
+		// An update that removes the last finalizer of a Deployment being deleted deletes it.
+		if before == after && !completesDeletion(req) {
+			return allow
+		}
+	case admissionv1.Delete:
+		if req.SubResource != "" {
+			return allow
+		}
+		// A deletion of a collection names no object in its request, only in OldObject.
+		if name = objectName(req.OldObject.Raw); name == "" {
+			return deny("the deletion of a deployment in %s names no object", req.Namespace)
+		}
+	default:
+		return allow
+	}
+	so, err := ScaledObjectOf(ctx, a.Reader, req.Namespace, name)
+	if err != nil {
+		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, name, err)
+	}
+	if so == nil {
+		// Every workload has its canonical ScaledObject: before it exists, nothing changes the
+		// replicas the Deployment was created with.
+		if req.Operation == admissionv1.Update {
+			return deny("deployment %s/%s has no ScaledObject %s yet; its replicas change only under it", req.Namespace, name, ScaledObjectName(name))
+		}
+		return allow
+	}
+	paused, ok, err := pausedCount(so)
+	if err != nil {
+		return deny("cannot tell whether deployment %s/%s is paused: %v", req.Namespace, name, err)
+	}
+	if !ok {
+		return allow
+	}
+	if req.Operation == admissionv1.Delete || completesDeletion(req) {
+		// A Deployment deleted during the pause would let a CREATE admitted before the pause be
+		// stored: its ScaledObject goes first.
+		return deny("deployment %s/%s is paused by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
+	}
+	if after != paused {
+		return deny("deployment %s/%s is paused at %d replicas by ScaledObject %s; %d is refused",
+			req.Namespace, name, paused, ScaledObjectName(name), after)
+	}
+	return allow
+}
+
+// ScaledObjectOf reads the canonical ScaledObject of the workload named target, or nil when
+// there is none. Absence is only concluded from a listing that succeeded and came back empty:
+// a 404, which is also the answer of a version the API no longer serves, says nothing.
+func ScaledObjectOf(ctx context.Context, reader client.Reader, namespace, target string) (*unstructured.Unstructured, error) {
+	name := ScaledObjectName(target)
+	// An empty namespace would list every namespace.
+	if namespace == "" {
+		return nil, fmt.Errorf("list ScaledObject %s: no namespace", name)
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(ScaledObjectGVK.GroupVersion().WithKind(ScaledObjectGVK.Kind + "List"))
+	err := reader.List(ctx, list, client.InNamespace(namespace),
+		client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)})
+	if err != nil {
+		return nil, fmt.Errorf("list ScaledObject %s/%s: %w", namespace, name, err)
+	}
+	switch len(list.Items) {
+	case 0:
+		return nil, nil
+	case 1:
+		if list.Items[0].GetName() != name {
+			return nil, fmt.Errorf("the listing of ScaledObject %s/%s by name returned %s", namespace, name, list.Items[0].GetName())
+		}
+		return &list.Items[0], nil
+	default:
+		return nil, fmt.Errorf("the listing of ScaledObject %s/%s by name returned %d objects", namespace, name, len(list.Items))
+	}
+}
+
+// pausedCount reads PausedReplicasAnnotation of a ScaledObject.
+func pausedCount(so *unstructured.Unstructured) (int32, bool, error) {
+	value, found := so.GetAnnotations()[PausedReplicasAnnotation]
+	// A ScaledObject being deleted ends its pause: the garbage collector may wait on the
+	// deletion of the Deployment it owns.
+	if !found || so.GetDeletionTimestamp() != nil {
+		return 0, false, nil
+	}
+	n, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || n < 0 {
+		return 0, false, fmt.Errorf("ScaledObject %s/%s: annotation %s is %q, not a replica count",
+			so.GetNamespace(), so.GetName(), PausedReplicasAnnotation, value)
+	}
+	return int32(n), true, nil
+}
+
+// replicas reads spec.replicas of a Deployment or of its Scale. Validating admission runs
+// after defaulting, so a Deployment without it is malformed; a Scale omits it at zero.
+func replicas(raw []byte) (int32, error) {
+	var obj struct {
+		Kind string `json:"kind"`
+		Spec struct {
+			Replicas *int32 `json:"replicas"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return 0, err
+	}
+	if obj.Spec.Replicas == nil {
+		if obj.Kind == "Scale" {
+			return 0, nil
+		}
+		return 0, errors.New("spec.replicas is not set")
+	}
+	return *obj.Spec.Replicas, nil
+}
+
+// objectName reads metadata.name of an object.
+func objectName(raw []byte) string {
+	var obj struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	_ = json.Unmarshal(raw, &obj)
+	return obj.Metadata.Name
+}
+
+// completesDeletion reports whether req is an update of a Deployment being deleted that
+// removes its last finalizer, which the API server stores as the deletion.
+func completesDeletion(req *admissionv1.AdmissionRequest) bool {
+	if req.Operation != admissionv1.Update || req.SubResource != "" {
+		return false
+	}
+	var old, obj struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if json.Unmarshal(req.OldObject.Raw, &old) != nil || json.Unmarshal(req.Object.Raw, &obj) != nil {
+		// Unreadable: treated as a deletion, which the guard refuses during a pause.
+		return true
+	}
+	return old.Metadata.DeletionTimestamp != nil && len(obj.Metadata.Finalizers) == 0
+}
