@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"slices"
 	"strings"
 
@@ -137,6 +138,29 @@ func ImageWithTag(images map[string]RepositoryImage, tag string) (RepositoryImag
 // after lost: a manifest as its digest, a tag as "<digest> tagged <tag>". Both are sorted.
 func RepositoryChanges(before, after map[string]RepositoryImage) (added, lost []string) {
 	return missingFrom(before, after), missingFrom(after, before)
+}
+
+// IsBuildCache reports whether image is the build cache a build exported (naming.BuildCacheTag).
+func IsBuildCache(image RepositoryImage) bool {
+	return slices.Contains(image.Tags, naming.BuildCacheTag)
+}
+
+// RepositoryChangesApartFromCache is RepositoryChanges without the build cache. Every build
+// exports its cache to the buildcache tag, a refused one too, so a cache manifest that is
+// new in after is not an addition, and the tag moving off the old one is not a loss.
+func RepositoryChangesApartFromCache(before, after map[string]RepositoryImage) (added, lost []string) {
+	withoutCacheTag := func(images map[string]RepositoryImage, dropNewCache bool) map[string]RepositoryImage {
+		out := make(map[string]RepositoryImage, len(images))
+		for digest, image := range images {
+			if _, old := before[digest]; dropNewCache && !old && IsBuildCache(image) {
+				continue
+			}
+			image.Tags = slices.DeleteFunc(slices.Clone(image.Tags), func(tag string) bool { return tag == naming.BuildCacheTag })
+			out[digest] = image
+		}
+		return out
+	}
+	return RepositoryChanges(withoutCacheTag(before, false), withoutCacheTag(after, true))
 }
 
 // missingFrom lists the manifests and tags of has that from does not hold.

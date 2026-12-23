@@ -92,7 +92,9 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 	}
 	if !p.NoCache {
 		buildctlArgs = append(buildctlArgs,
-			"--export-cache", fmt.Sprintf("type=registry,ref=%s,mode=max,ignore-error=true", p.CacheRef),
+			// image-manifest and oci-mediatypes: ECR stores the cache only as an image
+			// manifest; it refuses the default, an index of layer blobs.
+			"--export-cache", fmt.Sprintf("type=registry,ref=%s,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true", p.CacheRef),
 			"--import-cache", fmt.Sprintf("type=registry,ref=%s", p.CacheRef),
 		)
 	}
