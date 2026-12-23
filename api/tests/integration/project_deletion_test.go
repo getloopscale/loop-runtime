@@ -52,7 +52,6 @@ func newProjectDeletionFixture(t *testing.T) projectDeletionFixture {
 		for _, q := range []string{
 			`DELETE FROM registry_repository_deletions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM project_deletions WHERE tenant_id IN ($1, $2)`,
-			`DELETE FROM build_apps WHERE build_id IN (SELECT id FROM builds WHERE tenant_id IN ($1, $2))`,
 			`DELETE FROM builds WHERE tenant_id IN ($1, $2)`,
 		} {
 			if _, err := seed.Exec(q, pdTenant, pdOther); err != nil {
@@ -98,10 +97,15 @@ func (f projectDeletionFixture) pushBuild(t *testing.T, tenant, project string, 
 		b.ID, age.Seconds()); err != nil {
 		t.Fatalf("finish build: %v", err)
 	}
+	// The apps are recorded the way a deploy records them (SetAppsSpec at submission), not
+	// as rows nothing in the API writes: the repositories a deletion finds must come from
+	// what a real build leaves behind.
+	specs := make([]db.BuildAppSpec, 0, len(apps))
 	for _, app := range apps {
-		if _, err := f.seed.Exec(`INSERT INTO build_apps (build_id, app_name) VALUES ($1, $2)`, b.ID, app); err != nil {
-			t.Fatalf("build app %s: %v", app, err)
-		}
+		specs = append(specs, db.BuildAppSpec{Name: app, Type: "server", Port: 3000})
+	}
+	if err := f.builds.SetAppsSpec(ctx, nil, b.ID, specs); err != nil {
+		t.Fatalf("record the apps of the build: %v", err)
 	}
 }
 
