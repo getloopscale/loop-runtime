@@ -372,12 +372,17 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 // follows the namespace's parameter, which the tenant controller writes from the
 // registration and may not have caught up with yet, so the command is given back. The API
 // server answers 403 for a failed validation, and 422 Invalid when the parameter is
-// missing ("no params found for policy binding with Deny parameterNotFoundAction"); both
-// name the policy. Any other 422 is a refusal of the content, which no retry fixes.
+// missing. Only that 422 is given back: the policy also answers 422 for a release spec
+// changed under the same revision, a refusal of the content that no retry fixes. The
+// message is the API server's (k8s.io/apiserver policy dispatcher, Kubernetes 1.34), and
+// TestAgentGivesBackAWriteRefusedForAMissingParameter holds it on the envtest version.
 func deniedByPolicy(err error) bool {
-	return apierrors.IsForbidden(err) ||
-		(apierrors.IsInvalid(err) && strings.Contains(err.Error(), "ValidatingAdmissionPolicy"))
+	return apierrors.IsForbidden(err) || (apierrors.IsInvalid(err) && strings.Contains(err.Error(), missingParameter))
 }
+
+// missingParameter is how the API server says that a binding with parameterNotFoundAction
+// Deny found no parameter.
+const missingParameter = "no params found for policy binding"
 
 // readBack is AckAttempt's Read: the release as the API server holds it now.
 func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
