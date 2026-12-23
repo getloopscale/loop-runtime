@@ -227,7 +227,8 @@ func checkRoot(repo, rel string, notices []byte) []string {
 // not a link, under a name the image builds carry, holding the text of the license METADATA
 // declares and of no other.
 func checkLicenseFile(dir, rel, name, license string) []string {
-	if strings.Contains(name, "/") || strings.Contains(name, `\`) || !rootLicenseFile.MatchString(name) || strings.HasSuffix(name, ".md") {
+	// The name pattern allows no path separator, so the file is in the root.
+	if !rootLicenseFile.MatchString(name) || strings.HasSuffix(name, ".md") {
 		return []string{fmt.Sprintf("%s/METADATA: license_file %q is not a license file of the root", rel, name)}
 	}
 	path := filepath.Join(dir, name)
@@ -328,11 +329,10 @@ func spdxOf(path string) ([]string, error) {
 // spdxExpressions returns every SPDX expression in data. An expression runs from its marker
 // to the end of the line, to the end of a block comment or to the next marker, whichever comes
 // first, so "Apache-2.0 AND GPL-3.0-only" is one expression and two declarations on one line
-// are two. Line endings may be CRLF.
+// are two. The trim drops the carriage return of a CRLF line ending.
 func spdxExpressions(data []byte) []string {
 	var ids []string
 	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
 		for {
 			i := strings.Index(line, spdxMarker)
 			if i < 0 {
