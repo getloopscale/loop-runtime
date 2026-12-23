@@ -276,26 +276,22 @@ func setupOrchestrator(
 	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
 	// to a project or environment being deleted.
 	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
-	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
 		// A build resolves its source reference to the archive it downloads.
-		Sources:           stores.SourceArchives,
-		Deletions:         projectDeletionStore,
-		BuildStore:        stores.BuildStore,
-		ReleaseStore:      stores.ReleaseStore,
-		EnvTargetStore:    stores.EnvTargetStore,
-		ProjectStore:      buildProjectStore, // M5: cap-checker-wired store (closes #106)
-		EventStore:        stores.PgEventStore,
-		Workflow:          workflows.WorkflowSubmitter,
-		Sync:              workflows.SyncClient,
-		Locker:            stores.Locker,
-		GitOps:            workflows.GitOpsPusher,
-		Delivery:          delivery,
-		RegistryURL:       cfg.RegistryURL,
-		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
-		PlanCap:           planCap,
-		ScalingResolver:   scalingResolver, // B40
-		// The deploy checks the ScaledObject name of the apps the release renders one for.
-		ProgressiveDelivery: cfg.ProgressiveDelivery,
+		Sources:         stores.SourceArchives,
+		Deletions:       projectDeletionStore,
+		BuildStore:      stores.BuildStore,
+		ReleaseStore:    stores.ReleaseStore,
+		EnvTargetStore:  stores.EnvTargetStore,
+		ProjectStore:    buildProjectStore, // M5: cap-checker-wired store (closes #106)
+		EventStore:      stores.PgEventStore,
+		Workflow:        workflows.WorkflowSubmitter,
+		Sync:            workflows.SyncClient,
+		Locker:          stores.Locker,
+		GitOps:          workflows.GitOpsPusher,
+		Delivery:        delivery,
+		PlanCap:         planCap,
+		ScalingResolver: scalingResolver, // B40
 		// T1.2 mitigation #3 of MEET-2026-05-12: per-sign cosign audit
 		// log. AuditLogger reuses WriteAuditLog as the canonical SQL.
 		AuditLogger: &store.AuditLogger{DB: dbAdapter},
@@ -312,7 +308,7 @@ func setupOrchestrator(
 		// A second build of a commit and source archive reuses the images an
 		// earlier build of them signed, by digest, instead of building them again.
 		SignedImages: signedImages,
-	})
+	}))
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
 		Orch:       orch,
@@ -623,4 +619,17 @@ func metricsPrometheusURL(cfg config.Config) string {
 		return cfg.DataPlanePollerPrometheusURL
 	}
 	return cfg.PrometheusAddress
+}
+
+// orchestratorDeps completes parts with every dependency the build orchestrator takes from
+// the configuration. A field of builds.BuildOrchestratorDeps that comes from the
+// configuration is set here and nowhere else, so the wiring test sees each one.
+func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) builds.BuildOrchestratorDeps {
+	parts.RegistryURL = cfg.RegistryURL
+	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
+	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
+	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
+	return parts
 }
