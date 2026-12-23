@@ -704,6 +704,7 @@ func TestSettlementJudgesTheRowItWrites(t *testing.T) {
 // the environment decide again without recovery.
 func TestRestoreFenceRollbackIsRefusedWhileARestoreIsRecorded(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
+	f.noRestoreRecorded(t)
 	env := f.environment(t, doutTenant, "rollback-refused", "cell-0")
 	f.restore(t, false)
 	tx, _ := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
@@ -858,16 +859,24 @@ func TestRestoreBehindAnAcknowledgementThatHoldsTheCommand(t *testing.T) {
 }
 
 // The rollback of 000103 and a restore in flight: the rollback waits for the restore and
-// then sees its generation, and is refused.
+// then sees its generation, and is refused, under any isolation level: under a snapshot
+// taken before the restore committed, the rollback could not see the generation.
 func TestRestoreFenceRollbackWaitsForARestoreInFlight(t *testing.T) {
+	for _, iso := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
+		t.Run(string(iso), func(t *testing.T) { rollbackBehindARestoreInFlight(t, iso) })
+	}
+}
+
+func rollbackBehindARestoreInFlight(t *testing.T, iso pgx.TxIsoLevel) {
 	f := newDeliveryOutboxFixture(t)
+	f.noRestoreRecorded(t)
 	env := f.environment(t, doutTenant, "rollback-inflight", "cell-0")
 	owner := restoreOwner(t)
 	restoreTx, restorePID := beginOwner(t, owner, pgx.TxOptions{})
 	if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), false); err != nil {
 		t.Fatal(err)
 	}
-	downTx, downPID := beginOwner(t, owner, pgx.TxOptions{})
+	downTx, downPID := beginOwner(t, owner, pgx.TxOptions{IsoLevel: iso})
 	done := make(chan struct{})
 	var downErr error
 	go func() {
@@ -883,5 +892,14 @@ func TestRestoreFenceRollbackWaitsForARestoreInFlight(t *testing.T) {
 	requireLD(t, downErr, "55000")
 	if got := f.recoveryMode(t, env); got != "recovery_required" {
 		t.Fatalf("recovery mode = %q, want recovery_required", got)
+	}
+}
+
+// noRestoreRecorded empties the restores, so a refusal of the rollback can only come from
+// the restore the test itself records.
+func (f deliveryOutboxFixture) noRestoreRecorded(t *testing.T) {
+	t.Helper()
+	if _, err := f.admin.Exec(context.Background(), `DELETE FROM delivery_restores`); err != nil {
+		t.Fatal(err)
 	}
 }
