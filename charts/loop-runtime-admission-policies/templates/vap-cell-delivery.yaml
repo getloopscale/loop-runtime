@@ -244,12 +244,30 @@ spec:
         request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
         (has(object.spec.routes) && object.spec.routes.all(r,
           (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) || m.namespace in [request.namespace, 'traefik'])) &&
-          (!has(r.services) || !r.services.exists(svc, svc.name == 'keda-add-ons-http-interceptor-proxy') || (
+          (!has(r.services) || !r.services.exists(svc, svc.name == 'keda-add-ons-http-interceptor-proxy' &&
+            has(svc.namespace) && svc.namespace == 'keda') || (
             has(r.middlewares) && size(r.middlewares) > 0 &&
             r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
             (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
               r.middlewares[size(r.middlewares) - 1].namespace == request.namespace)))))
       message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
+      reason: Forbidden
+    # Only an IngressRoute route reaches the interceptor, where the rule above holds it to the
+    # route header Middleware. A TraefikService (weighted, highest random weight, mirroring,
+    # failover) or a Middleware (an errors page, a tap) that leads to it would hand the
+    # interceptor a request with the client's X-LoopScale-Route, which picks any app.
+    - expression: >-
+        !(request.resource.resource in ['traefikservices', 'middlewares']) || request.operation == 'DELETE' || !(
+          (has(object.spec.weighted) && (has(object.spec.weighted.services) && object.spec.weighted.services.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.highestRandomWeight) && (has(object.spec.highestRandomWeight.services) && object.spec.highestRandomWeight.services.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.mirroring) && has(object.spec.mirroring.name) && object.spec.mirroring.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.mirroring.namespace) && object.spec.mirroring.namespace == 'keda') ||
+          (has(object.spec.mirroring) && (has(object.spec.mirroring.mirrors) && object.spec.mirroring.mirrors.exists(svc, has(svc.name) && svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))) ||
+          (has(object.spec.failover) && (has(object.spec.failover.service) && has(object.spec.failover.service.name) && object.spec.failover.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.service.namespace) && object.spec.failover.service.namespace == 'keda')) ||
+          (has(object.spec.failover) && (has(object.spec.failover.fallback) && has(object.spec.failover.fallback.name) && object.spec.failover.fallback.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.fallback.namespace) && object.spec.failover.fallback.namespace == 'keda')) ||
+          (has(object.spec.errors) && (has(object.spec.errors.service) && has(object.spec.errors.service.name) && object.spec.errors.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.errors.service.namespace) && object.spec.errors.service.namespace == 'keda')) ||
+          (has(object.spec.tap) && has(object.spec.tap.request) && (has(object.spec.tap.request.service) && has(object.spec.tap.request.service.name) && object.spec.tap.request.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.request.service.namespace) && object.spec.tap.request.service.namespace == 'keda')) ||
+          (has(object.spec.tap) && has(object.spec.tap.response) && (has(object.spec.tap.response.service) && has(object.spec.tap.response.service.name) && object.spec.tap.response.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.response.service.namespace) && object.spec.tap.response.service.namespace == 'keda')))
+      message: "Only an IngressRoute route leads to the KEDA HTTP interceptor; a TraefikService or Middleware does not."
       reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-

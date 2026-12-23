@@ -5,6 +5,7 @@ package manifests
 
 import (
 	"fmt"
+	"strings"
 )
 
 // podBuildIDAnnotation stamps the pod template with the build it was rendered
@@ -226,11 +227,14 @@ func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 }
 
 // utilizationTrigger is a KEDA resource trigger on an average utilization, in
-// percent of the pods' request for that resource.
+// percent of the pods' request for that resource. The metric type is the trigger's
+// metricType: KEDA 2.18 removed metadata.type, and 2.21.2 refuses to build a scaler
+// that sets it (pkg/scalers/cpu_memory_scaler.go).
 func utilizationTrigger(resource string, percent int) kedaTrigger {
 	return kedaTrigger{
-		Type:     resource,
-		Metadata: map[string]string{"type": "Utilization", "value": fmt.Sprintf("%d", percent)},
+		Type:       resource,
+		MetricType: "Utilization",
+		Metadata:   map[string]string{"value": fmt.Sprintf("%d", percent)},
 	}
 }
 
@@ -276,6 +280,22 @@ func buildInterceptorRoute(ri renderScope, app AppManifestInput) kedaInterceptor
 	if healthPath == "" {
 		healthPath = DefaultHealthPath
 	}
+	// The interceptor matches a static route against the request's path alone, as a prefix by
+	// segment, and "/" matches every path (keda-add-ons-http 0.16.1, pkg/routing/match.go,
+	// MatchAnyPath). So the static route takes the health check's path without its query, and
+	// a health check of "/" gets none: it would answer every request while the app is at zero,
+	// and nothing would wake it. That health check wakes the app instead.
+	if i := strings.IndexAny(healthPath, "?#"); i >= 0 {
+		healthPath = healthPath[:i]
+	}
+	var staticRoutes []kedaRouteStaticRule
+	if healthPath != "" && healthPath != "/" {
+		staticRoutes = []kedaRouteStaticRule{{
+			Rules:        []kedaRoutingRule{{Paths: []kedaRoutePath{{Value: healthPath}}}},
+			Response:     kedaRouteStaticBody{StatusCode: 200, Headers: map[string]string{"X-LoopScale-Scaled-To-Zero": "true"}},
+			ResponseMode: "WhenUnavailable",
+		}}
+	}
 	routeName := InterceptorRouteName(ri.ProjectID, app.Name)
 	route := RouteHeaderValue(ri.ns, routeName)
 	maxPending := interceptorMaxPendingRequests
@@ -288,18 +308,14 @@ func buildInterceptorRoute(ri renderScope, app AppManifestInput) kedaInterceptor
 			Labels:    commonLabels(ri, app),
 		},
 		Spec: kedaInterceptorRouteSpec{
-			Target:        kedaRouteTarget{Service: serviceName, Port: port},
-			ColdStart:     &kedaRouteColdStart{MaxPendingRequests: &maxPending, Overflow: "Reject"},
+			Target:    kedaRouteTarget{Service: serviceName, Port: port},
+			ColdStart: &kedaRouteColdStart{MaxPendingRequests: &maxPending, Overflow: "Reject"},
 			// No hosts: the interceptor takes the route header alone, which the edge wrote
 			// after Traefik matched the host, so the route never grows with the domains and no
 			// client-controlled value picks the app.
 			Rules:         []kedaRoutingRule{{Headers: []kedaHeaderMatch{{Name: RouteHeader, Value: &route}}}},
 			ScalingMetric: kedaRouteScaling{Concurrency: &kedaRouteTargetValue{TargetValue: interceptorConcurrencyTarget}},
-			StaticRoutes: []kedaRouteStaticRule{{
-				Rules:        []kedaRoutingRule{{Paths: []kedaRoutePath{{Value: healthPath}}}},
-				Response:     kedaRouteStaticBody{StatusCode: 200, Headers: map[string]string{"X-LoopScale-Scaled-To-Zero": "true"}},
-				ResponseMode: "WhenUnavailable",
-			}},
+			StaticRoutes:  staticRoutes,
 		},
 	}
 }

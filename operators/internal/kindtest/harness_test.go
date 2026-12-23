@@ -654,7 +654,9 @@ type holdPoint struct {
 	namespace string
 	held      chan struct{}
 	release   chan struct{}
-	request   heldRequest
+	// answered closes once the hold point has written its answer to the request it held.
+	answered chan struct{}
+	request  heldRequest
 	// key is the writeKey of the request held last, and retry its retryKey.
 	key, retry string
 }
@@ -720,9 +722,18 @@ func (h *holdPoint) arm(namespace string) (held <-chan struct{}, release func())
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.namespace, h.held, h.release, h.request = namespace, make(chan struct{}), make(chan struct{}), heldRequest{}
+	h.answered = make(chan struct{})
 	r := h.release
 	var once sync.Once
 	return h.held, func() { once.Do(func() { close(r) }) }
+}
+
+// heldAnswered closes once the hold point has answered the request it held since the last arm:
+// from then on the API server has the answer, and the write goes on to storage.
+func (h *holdPoint) heldAnswered() <-chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.answered
 }
 
 // last is the request the hold point held last.
@@ -747,7 +758,7 @@ func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
 	var full admissionv1.AdmissionReview
 	_ = json.Unmarshal(body, &full)
 	h.mu.Lock()
-	held, release := h.held, h.release
+	held, release, answered := h.held, h.release, h.answered
 	if held != nil && (h.namespace == "" || h.namespace == review.Request.Namespace) {
 		h.held, h.release = nil, nil
 		if full.Request != nil {
@@ -784,6 +795,12 @@ func (h *holdPoint) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": review.APIVersion, "kind": review.Kind, "response": resp})
+	if held != nil {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(answered)
+	}
 }
 
 type review struct {

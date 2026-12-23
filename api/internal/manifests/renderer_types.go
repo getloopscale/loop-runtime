@@ -375,8 +375,9 @@ type kedaScaleTargetRef struct {
 }
 
 type kedaTrigger struct {
-	Type     string            `json:"type"`
-	Metadata map[string]string `json:"metadata"`
+	Type       string            `json:"type"`
+	MetricType string            `json:"metricType,omitempty"`
+	Metadata   map[string]string `json:"metadata"`
 }
 
 // kedaInterceptorRoute is a keda-add-ons-http 0.16.1 InterceptorRoute

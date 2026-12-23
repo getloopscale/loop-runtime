@@ -78,8 +78,13 @@ func TestDirectAutoscalingIsOnlyTheCanonicalScaledObject(t *testing.T) {
 					got = append(got, tr.Type+"="+tr.Metadata["interceptorRoute"])
 					continue
 				}
-				if tr.Metadata["type"] != "Utilization" {
-					t.Errorf("trigger %s measures %q, want Utilization", tr.Type, tr.Metadata["type"])
+				// KEDA 2.18 removed metadata.type: 2.21.2 refuses to build the scaler with it
+				// (pkg/scalers/cpu_memory_scaler.go, scalersconfig/typed_config.go setValue).
+				if tr.MetricType != "Utilization" {
+					t.Errorf("trigger %s has metricType %q, want Utilization", tr.Type, tr.MetricType)
+				}
+				if v, ok := tr.Metadata["type"]; ok {
+					t.Errorf("trigger %s sets metadata.type %q, which KEDA 2.21.2 refuses", tr.Type, v)
 				}
 				got = append(got, tr.Type+"="+tr.Metadata["value"])
 			}

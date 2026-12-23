@@ -223,8 +223,18 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	if waited := time.Since(heldAt); waited > 25*time.Second {
 		t.Fatalf("the HPA's write was held for %s, past what the API server waits for", waited)
 	}
+	// Every write of the Deployment's spec raises its generation; KEDA's write of the paused 0
+	// is the last one the pause allows.
+	pausedGeneration := generationOf(t, s.ns, "web")
 	before := scaleRefusals.count()
 	release()
+	// The held write goes on to storage only once the API server has the hold point's answer;
+	// until then neither a deleted HPA nor 0 replicas say anything about it.
+	select {
+	case <-scaleHolds.heldAnswered():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hold point did not answer the held write after its release")
+	}
 
 	// A retry asks for the same replicas of the same workload, with the resourceVersion of
 	// the read after the conflict, not the held one. It comes only while the HPA exists.
@@ -261,6 +271,19 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		}
 		return err == nil
 	})
+	// Nothing wrote the Deployment's spec after KEDA's paused 0: the held write was not stored.
+	if g := generationOf(t, s.ns, "web"); g != pausedGeneration {
+		t.Fatalf("the Deployment's generation moved from %d to %d during the pause: a write off the paused 0 was stored", pausedGeneration, g)
+	}
+}
+
+func generationOf(t *testing.T, ns, name string) int64 {
+	t.Helper()
+	dep := &appsv1.Deployment{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	return dep.Generation
 }
 
 // A root created during the pause never starts: KEDA reads its ScaledObject paused from the

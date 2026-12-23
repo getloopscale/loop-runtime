@@ -57,13 +57,13 @@ var kindRegistry = []KindInfo{
 	{Group: "apps", Kind: "Deployment", Resource: "deployments", Version: "v1", ServedVersions: []string{"v1"}, Namespaced: true, Component: componentKubernetes, ReportsObservedGeneration: true},
 	{Group: "argoproj.io", Kind: "Rollout", Resource: "rollouts", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentRollouts, ReportsObservedGeneration: true},
 	{Group: "", Kind: "Service", Resource: "services", Version: "v1", ServedVersions: []string{"v1"}, Namespaced: true, Component: componentKubernetes},
-	// KEDA 2.21.2 ScaledObject and keda-add-ons-http 0.16.1 InterceptorRoute
-	// conditions carry no observedGeneration the operator can rely on: KEDA's
-	// condition type has no such field (apis/keda/v1alpha1/condition_types.go), and
-	// the add-on sets Ready=True on every reconcile without checking the route
+	// KEDA 2.21.2 ScaledObject conditions carry no observedGeneration: KEDA's
+	// condition type has no such field (apis/keda/v1alpha1/condition_types.go).
+	// keda-add-ons-http 0.16.1 sets the InterceptorRoute's Ready condition with the
+	// generation it reconciled, on every reconcile and without checking the route
 	// (operator/controllers/http/interceptorroute_controller.go).
 	{Group: "keda.sh", Kind: "ScaledObject", Resource: "scaledobjects", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentKEDA},
-	{Group: "http.keda.sh", Kind: "InterceptorRoute", Resource: "interceptorroutes", Version: "v1beta1", ServedVersions: []string{"v1beta1"}, Namespaced: true, Component: componentKEDAHTTP},
+	{Group: "http.keda.sh", Kind: "InterceptorRoute", Resource: "interceptorroutes", Version: "v1beta1", ServedVersions: []string{"v1beta1"}, Namespaced: true, Component: componentKEDAHTTP, ReportsObservedGeneration: true},
 	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Resource: "horizontalpodautoscalers", Version: "v2", ServedVersions: []string{"v2", "v1"}, Namespaced: true, Component: componentKubernetes, ReportsObservedGeneration: true},
 	{Group: "traefik.io", Kind: "IngressRoute", Resource: "ingressroutes", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentTraefik},
 	{Group: "traefik.io", Kind: "Middleware", Resource: "middlewares", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentTraefik},
@@ -252,17 +252,17 @@ var healthEvidence = map[HealthRule][]HealthEvidence{
 	HealthRolloutHealthy:      {EvidenceObservedGeneration, EvidenceRolloutPhase},
 	HealthDeploymentAvailable: {EvidenceObservedGeneration, EvidenceUpdatedAvailable},
 	HealthExists:              {EvidenceContentApplied},
-	// No scaler reports observedGeneration, and the derived objects lose
+	// KEDA reports no observedGeneration, and the derived objects lose
 	// information, so each piece of the configuration is checked where it
 	// lands: the applied spec on the object, the bounds and metrics on the
 	// derived HPA or ScaledObject, and the triggers through the activity.
 	HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
 		EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
-	// The add-on's Ready=True proves only that it reconciled the object, not that a
-	// request reaches the app, so the route is healthy on the routing table and a
-	// functional request.
-	HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHeader,
-		EvidenceFunctionalRequest},
+	// The add-on's Ready=True, at the generation it reconciled, proves only that it read
+	// the object, not that a request reaches the app, so the route is healthy on the
+	// routing table and a functional request.
+	HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceObservedGeneration, EvidenceAppliedSpecMatches,
+		EvidenceInterceptorRoutesHeader, EvidenceFunctionalRequest},
 	HealthCertificateReady: {EvidenceObservedGeneration, EvidenceReadyCondition, EvidenceCertificateHosts},
 	HealthJobTerminal:      {EvidenceJobTerminal},
 	HealthNotChecked:       nil,

@@ -120,6 +120,38 @@ func TestInterceptorRouteServesTheHealthPathWithoutWakingTheApp(t *testing.T) {
 	}
 }
 
+// The interceptor matches a static route's path against the request's path alone, as a prefix
+// by segment, and "/" matches every path (keda-add-ons-http 0.16.1, pkg/routing/match.go,
+// MatchAnyPath). A health path with a query matches by its path; a health path of "/" gets no
+// static route, or the app would answer 200 from the route for every request and never wake.
+func TestInterceptorRouteHealthPathIsTheRequestPath(t *testing.T) {
+	for _, c := range []struct {
+		health string
+		want   []string // the static route's paths; none when nil
+	}{
+		{health: "/api/ping?deep=1", want: []string{"/api/ping"}},
+		{health: "/", want: nil},
+		{health: "/?probe=1", want: nil},
+	} {
+		input := baseInput()
+		app := scaleToZeroServer()
+		app.HealthPath = c.health
+		input.Apps = []AppManifestInput{app}
+		ir := parseInterceptorRoute(t, mustRender(t, input))
+		var got []string
+		for _, sr := range ir.Spec.StaticRoutes {
+			for _, r := range sr.Rules {
+				for _, p := range r.Paths {
+					got = append(got, p.Value)
+				}
+			}
+		}
+		if fmt.Sprint(got) != fmt.Sprint(c.want) {
+			t.Errorf("health path %q: static route paths %v, want %v", c.health, got, c.want)
+		}
+	}
+}
+
 // Every route of an app that scales to zero, its generated host and each custom domain, goes to
 // the interceptor through the app's route Middleware, which writes the route header over any
 // value the client sent. The interceptor then picks the app by that header, whatever the host.
@@ -249,4 +281,3 @@ func TestMinOneServerHasNoInterceptorRoute(t *testing.T) {
 		}
 	}
 }
-

@@ -6,6 +6,7 @@ package manifests
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -136,17 +137,19 @@ const externalPush = "  - type: external-push\n    metadata: {scalerAddress: \"k
 // names them http_<route>_concurrency and http_<route>_rate with the route's target values
 // (scaler/handlers.go, GetMetricSpec; scaler/naming.go), concurrency first.
 func TestExternalPushProjectsTheInterceptorRouteMetrics(t *testing.T) {
-	so := []byte(scaledObjectYAML(0, 5, "  - type: cpu\n    metadata: {type: Utilization, value: \"80\"}\n"+externalPush))
+	so := []byte(scaledObjectYAML(0, 5, "  - type: cpu\n    metricType: Utilization\n    metadata: {value: \"80\"}\n"+externalPush))
 	route := interceptorRouteYAML("web", "    concurrency: {targetValue: 100}\n    requestRate: {targetValue: 20}\n")
 
 	p, err := ProjectScaledObject(so, map[string][]byte{"web": route})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// KEDA sorts the HPA's metrics by type, External before Resource (controllers/keda/hpa.go,
+	// getScaledObjectMetricSpecs); the projection orders them by type, then name.
 	want := []ProjectedMetric{
-		{Source: "Resource", Name: "cpu", TargetType: "Utilization", Target: "80"},
 		{Source: "External", Name: "s1-http_web_concurrency", TargetType: "AverageValue", Target: "100"},
 		{Source: "External", Name: "s1-http_web_rate", TargetType: "AverageValue", Target: "20"},
+		{Source: "Resource", Name: "cpu", TargetType: "Utilization", Target: "80"},
 	}
 	if !reflect.DeepEqual(p.Metrics, want) {
 		t.Errorf("metrics %+v, want %+v", p.Metrics, want)
@@ -174,5 +177,16 @@ func TestCronProjectionRewritesACommaInTheSchedule(t *testing.T) {
 	}
 	if want := "s0-cron-Etc-UTC-08Cm12xxx-018xxx"; len(p.Metrics) != 1 || p.Metrics[0].Name != want {
 		t.Errorf("cron metric %+v, want name %s", p.Metrics, want)
+	}
+}
+
+// KEDA 2.18 removed a resource trigger's metadata.type; 2.21.2 refuses to build the scaler
+// that sets it (pkg/scalers/cpu_memory_scaler.go and scalersconfig/typed_config.go, setValue),
+// and with it every scaler of the ScaledObject. The projection refuses it too.
+func TestResourceTriggerWithMetadataTypeIsRefused(t *testing.T) {
+	_, err := ProjectScaledObject([]byte(scaledObjectYAML(1, 3,
+		"  - type: cpu\n    metadata: {type: Utilization, value: \"70\"}\n")), nil)
+	if err == nil || !strings.Contains(err.Error(), "metadata.type") {
+		t.Fatalf("a cpu trigger with metadata.type: %v, want a refusal that names metadata.type", err)
 	}
 }

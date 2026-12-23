@@ -403,8 +403,8 @@ func (c *cell) await(t *testing.T, ns string, id loopruntimev1.EnvironmentIdenti
 const roleMessage = "An EnvironmentRelease belongs in an App namespace"
 
 // The KEDA HTTP add-on 0.16.1 turns every HTTPScaledObject into a route of its interceptor, and
-// a route with hosts wins over the platform's header routes. No one creates or changes one:
-// not the cell operator, not an administrator.
+// a route with hosts wins over the platform's header routes. No one creates or changes one: the
+// policy refuses an administrator, and the cell operator holds no grant on them.
 func TestNoOneWritesAnHTTPScaledObject(t *testing.T) {
 	c := startCell(t)
 	c.waitForPolicies(t)
@@ -426,7 +426,8 @@ func TestNoOneWritesAnHTTPScaledObject(t *testing.T) {
 		return c.admin.Create(context.Background(), hso("probe"), client.DryRunAll)
 	}, noHTTPScaledObjectsPolicy, "HTTPScaledObjects are not used")
 	expectPolicy(t, "an administrator creates an HTTPScaledObject", c.admin.Create(context.Background(), hso("admin")), noHTTPScaledObjectsPolicy, "HTTPScaledObjects are not used")
-	expectPolicy(t, "the cell operator creates an HTTPScaledObject", c.operator.Create(context.Background(), hso("operator")), noHTTPScaledObjectsPolicy, "HTTPScaledObjects are not used")
+	// The cell operator has no grant on them at all: authorization refuses it before admission.
+	expectRBAC(t, "the cell operator creates an HTTPScaledObject", c.operator.Create(context.Background(), hso("operator")))
 }
 
 func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {

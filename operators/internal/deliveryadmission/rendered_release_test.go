@@ -292,7 +292,67 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
 				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shop-api-route", "namespace": "loop-runtime-other-env"})
 			}))), writesPolicy, ingressRule)
+		// An app's own Service may carry the interceptor's name (project keda-add-ons, app
+		// http-interceptor-proxy): a route to it in its own namespace needs no route header.
+		local := variant("-local", func(o *unstructured.Unstructured) {
+			editMiddlewares(func(m []any) []any { return m[:len(m)-1] })(o)
+			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range rs {
+				rs[i].(map[string]any)["services"] = []any{map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "port": int64(8080)}}
+			}
+			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		expectAllowed(t, "operator writes a route to a Service of its own namespace named as the interceptor", c.operator.Create(ctx, local, client.DryRunAll))
+		refusedPathsToTheInterceptor(t, c, ns, want.GetLabels())
 	}
+}
+
+// refusedPathsToTheInterceptor writes, in namespace ns and with the labels of a rendered object,
+// every TraefikService and Middleware that would lead a request to the interceptor without
+// passing the route header Middleware, and wants each refused by the writes policy.
+func refusedPathsToTheInterceptor(t *testing.T, c *cell, ns string, labels map[string]string) {
+	t.Helper()
+	interceptor := map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}
+	local := map[string]any{"name": "shop-api", "port": int64(8080)}
+	const rule = "Only an IngressRoute route leads to the KEDA HTTP interceptor"
+	for name, spec := range map[string]map[string]any{
+		"weighted":            {"weighted": map[string]any{"services": []any{local, interceptor}}},
+		"highestRandomWeight": {"highestRandomWeight": map[string]any{"services": []any{interceptor}}},
+		"mirroring":           {"mirroring": interceptor},
+		"mirrors":             {"mirroring": map[string]any{"name": "shop-api", "port": int64(8080), "mirrors": []any{interceptor}}},
+		"failover":            {"failover": map[string]any{"service": interceptor, "fallback": local}},
+		"failover fallback":   {"failover": map[string]any{"service": local, "fallback": interceptor}},
+	} {
+		ts := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
+			"metadata": map[string]any{"namespace": ns, "name": "to-interceptor-" + strings.ReplaceAll(strings.ToLower(name), " ", "-")},
+			"spec":     spec,
+		}}
+		ts.SetLabels(labels)
+		expectPolicy(t, "operator writes a TraefikService whose "+name+" leads to the interceptor", c.operator.Create(context.Background(), ts), writesPolicy, rule)
+	}
+	for name, spec := range map[string]map[string]any{
+		"errors":       {"errors": map[string]any{"status": []any{"500-599"}, "service": interceptor, "query": "/"}},
+		"tap request":  {"tap": map[string]any{"request": map[string]any{"service": interceptor}}},
+		"tap response": {"tap": map[string]any{"response": map[string]any{"service": interceptor}}},
+	} {
+		mw := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"namespace": ns, "name": "to-interceptor-" + strings.ReplaceAll(name, " ", "-")},
+			"spec":     spec,
+		}}
+		mw.SetLabels(labels)
+		expectPolicy(t, "operator writes a Middleware whose "+name+" leads to the interceptor", c.operator.Create(context.Background(), mw), writesPolicy, rule)
+	}
+	weighted := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
+		"metadata": map[string]any{"namespace": ns, "name": "weighted-local"},
+		"spec":     map[string]any{"weighted": map[string]any{"services": []any{local}}},
+	}}
+	weighted.SetLabels(labels)
+	expectAllowed(t, "operator writes a TraefikService of its own Services", c.operator.Create(context.Background(), weighted, client.DryRunAll))
 }
 
 // admittedRoutes checks a prepared object against the barrier's admission check of the routes:

@@ -4,7 +4,9 @@
 package manifests
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	"sigs.k8s.io/yaml"
@@ -71,10 +73,13 @@ func ProjectScaledObject(body []byte, routes map[string][]byte) (HPAProjection, 
 	for i, tr := range so.Spec.Triggers {
 		switch tr.Type {
 		case "cpu", "memory":
-			metricType := tr.MetricType
-			if metricType == "" {
-				metricType = tr.Metadata["type"]
+			// KEDA 2.18 removed metadata.type; 2.21.2 refuses to build the scaler that sets
+			// it, and with it every scaler of the ScaledObject (pkg/scalers/cpu_memory_scaler.go,
+			// scalersconfig/typed_config.go setValue).
+			if _, ok := tr.Metadata["type"]; ok {
+				return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d (%s) sets metadata.type, which KEDA 2.21.2 refuses; use metricType", i, tr.Type)
 			}
+			metricType := tr.MetricType
 			if metricType == "" || tr.Metadata["value"] == "" {
 				return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d (%s) has no metric type or value", i, tr.Type)
 			}
@@ -106,6 +111,15 @@ func ProjectScaledObject(body []byte, routes map[string][]byte) (HPAProjection, 
 			return HPAProjection{}, fmt.Errorf("manifests: ScaledObject trigger %d: no known HPA projection for type %q", i, tr.Type)
 		}
 	}
+	// KEDA sorts the HPA's metrics by type, External before Resource (controllers/keda/hpa.go,
+	// getScaledObjectMetricSpecs), with an unstable sort; the projection orders them by type,
+	// then by name, so a comparison with a live HPA sorts its metrics the same way.
+	slices.SortFunc(p.Metrics, func(a, b ProjectedMetric) int {
+		if c := cmp.Compare(a.Source, b.Source); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 	return p, nil
 }
 

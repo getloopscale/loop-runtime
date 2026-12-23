@@ -380,8 +380,11 @@ func TestHealthRulesUseWhatTheKindReports(t *testing.T) {
 	want := map[HealthRule][]HealthEvidence{
 		HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
 			EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
-		HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHeader,
-			EvidenceFunctionalRequest},
+		// keda-add-ons-http 0.16.1 sets the Ready condition with the generation it reconciled
+		// (operator/controllers/http/interceptorroute_controller.go), so a Ready of the previous
+		// spec does not count.
+		HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceObservedGeneration, EvidenceAppliedSpecMatches,
+			EvidenceInterceptorRoutesHeader, EvidenceFunctionalRequest},
 	}
 	for rule, evidence := range want {
 		if got := HealthEvidenceFor(rule); !slices.Equal(got, evidence) {
