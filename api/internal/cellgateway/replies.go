@@ -26,8 +26,6 @@ var outboxRefusals = []struct {
 	{ports.ErrDeliveryUIDRetired, http.StatusConflict, cellapi.CodeUIDRetired},
 	{ports.ErrDeliveryOperationNotSupported, http.StatusConflict, cellapi.CodeOperationNotSupported},
 	{ports.ErrDeliveryStatusStale, http.StatusConflict, cellapi.CodeStatusStale},
-	{ports.ErrDeliveryStatusAheadOfAck, http.StatusConflict, cellapi.CodeStatusAheadOfAck},
-	{ports.ErrDeliveryPairNotBound, http.StatusConflict, cellapi.CodePairNotBound},
 }
 
 // answer writes the outbox's decision: outcome when err is nil, the refusal's code when
@@ -55,16 +53,16 @@ func claimOf(r *http.Request, claimID string) ports.DeliveryClaim {
 	return ports.DeliveryClaim{CellID: id.CellID, CommandID: r.PathValue("id"), ClaimID: claimID}
 }
 
-// acknowledge is AckAttempt's Accept and StatusBinding's Ack: the reply of the attempt,
-// with the release and the record the agent read back after its claim. The same reply sent
-// again, after its answer was lost, is accepted again.
+// acknowledge is AckAttempt's Accept and StatusVersion's Ack: the reply of the attempt,
+// with the release the agent read back after its claim. The same reply sent again, after
+// its answer was lost, is accepted again.
 func (cfg Config) acknowledge(w http.ResponseWriter, r *http.Request) {
 	var req cellapi.Acknowledgement
 	if !cfg.decode(w, r, "acknowledgement", &req) {
 		return
 	}
 	err := cfg.Outbox.Acknowledge(r.Context(), ports.DeliveryAck{
-		Claim: claimOf(r, req.ClaimID), ResourceUID: req.ResourceUID, RecordUID: req.RecordUID,
+		Claim: claimOf(r, req.ClaimID), ResourceUID: req.ResourceUID,
 		Generation: req.Generation, SnapshotDigest: req.SnapshotDigest,
 	})
 	cfg.answer(w, r, "acknowledge", err, cellapi.OutcomeAcknowledged)
@@ -111,21 +109,45 @@ func (cfg Config) validReason(w http.ResponseWriter, reason string) bool {
 	return true
 }
 
-// reportStatus is StatusBinding's Receive and RequestRebind: one status of an environment
-// in the cell of the certificate. A cell reporting an environment of another cell reports
-// into its own state of that environment, which binds nothing it did not acknowledge: it
-// gets pair_not_bound, and no rebind is issued for a cell that never acknowledged.
+// reportStatus is StatusVersion's Receive: one status of an environment in the cell of the
+// certificate, taken only at the version the outbox holds. A cell reporting an environment
+// of another cell reports into its own state of that environment, which it never
+// acknowledged: it gets status_stale.
 func (cfg Config) reportStatus(w http.ResponseWriter, r *http.Request) {
 	var req cellapi.Status
 	if !cfg.decode(w, r, "status", &req) {
 		return
 	}
 	id, _ := IdentityFrom(r.Context())
-	err := cfg.Outbox.ReportStatus(r.Context(), ports.DeliveryStatus{
-		CellID: id.CellID, EnvironmentUID: req.EnvironmentUID, ResourceUID: req.ResourceUID,
-		RecordUID: req.RecordUID, Seq: req.Seq,
+	changed, err := cfg.Outbox.ReportStatus(r.Context(), ports.DeliveryStatus{
+		CellID: id.CellID, EnvironmentUID: req.EnvironmentUID, Version: req.Version, ResourceUID: req.ResourceUID,
 		PlacementEpoch: req.PlacementEpoch, Revision: req.Revision, Generation: req.Generation,
 		ObservedGeneration: req.ObservedGeneration, Ready: req.Ready, SnapshotDigest: req.SnapshotDigest,
 	})
-	cfg.answer(w, r, "report a status", err, cellapi.OutcomeAccepted)
+	outcome := cellapi.OutcomeAccepted
+	if !changed {
+		outcome = cellapi.OutcomeUnchanged
+	}
+	cfg.answer(w, r, "report a status", err, outcome)
+}
+
+// statusVersions is StatusVersion's GetVersion for up to cellapi.MaxVersionsBatch of the
+// cell's environments: the agent gets them before it reads the releases.
+func (cfg Config) statusVersions(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.StatusVersionsRequest
+	if !cfg.decode(w, r, "status versions", &req) {
+		return
+	}
+	if len(req.EnvironmentUIDs) > cellapi.MaxVersionsBatch {
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest,
+			fmt.Sprintf("%d environments, above %d", len(req.EnvironmentUIDs), cellapi.MaxVersionsBatch))
+		return
+	}
+	id, _ := IdentityFrom(r.Context())
+	versions, err := cfg.Outbox.StatusVersions(r.Context(), id.CellID, req.EnvironmentUIDs)
+	if err != nil {
+		cfg.answer(w, r, "status versions", err, "")
+		return
+	}
+	cfg.writeJSON(w, http.StatusOK, cellapi.StatusVersionsResponse{Versions: versions})
 }

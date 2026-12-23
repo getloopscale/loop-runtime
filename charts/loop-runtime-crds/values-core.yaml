@@ -7,7 +7,5 @@ crds:
     enabled: false
   environmentreleases:
     enabled: false
-  environmentstatusrecords:
-    enabled: false
   ownershiproots:
     enabled: false
