@@ -293,11 +293,19 @@ IssueApply ==
 EpochRefused(h) ==
     /\ h.kind = "apply" \/ ~CheckRebindAnyEpoch
     /\ tomb >= h.ep \/ h.ep < regEpoch
+Decided(h) == [h EXCEPT !.ok = IF EpochRefused(h) THEN "refused" ELSE "approved"]
 \*
-\* A claim starts an attempt; Target then reads the registration. An apply of an epoch
-\* the registration has not reached is given back at once (RetryNotRegistered), which
-\* changes nothing here, so it is not claimed; the registration only moves forward, so
-\* it cannot fall behind the apply between the claim and Target.
+\* A claim starts an attempt, and the agent reads the registration once for it
+\* (Agent.target) and keeps what it decided (ok): "refused" can only be refused,
+\* "approved" only written and acknowledged. A later change of the registration
+\* reaches the attempt through the admission policy, which refuses the write
+\* (WriteRefused, WriteFailed); a new claim reads the registration again.
+\* The claim and the read are one step here. Nothing the agent does comes between
+\* them, and a change of the registration in between can be moved before the claim:
+\* the claim does not read the tombstone, and the registration's epoch only grows,
+\* so the claim stays enabled. An apply of an epoch the registration has not reached
+\* is given back at once (RetryNotRegistered), which changes nothing here, so it is
+\* not claimed.
 Claim(g) ==
     /\ Pending /\ cmd.claim = 0
     /\ cmd.kind \in CellGuarded => CellOf(g) = cmd.cell
@@ -305,20 +313,10 @@ Claim(g) ==
     /\ cmd.kind = "apply" => cmd.ep <= regEpoch
     /\ cmd' = [cmd EXCEPT !.claim = nextClaim, !.holder = g]
     /\ LET h == [claim |-> nextClaim, cmd |-> cmd.id, gen |-> cmd.gen,
-                 kind |-> cmd.kind, uid |-> cmd.uid, rec |-> cmd.rec, ep |-> cmd.ep, ok |-> "pending"]
-       IN TidyAgents(cmd', [held EXCEPT ![g] = h], rb, acks)
+                 kind |-> cmd.kind, uid |-> cmd.uid, rec |-> cmd.rec, ep |-> cmd.ep, ok |-> "none"]
+       IN TidyAgents(cmd', [held EXCEPT ![g] = Decided(h)], rb, acks)
     /\ nextClaim' = nextClaim + 1
     /\ UNCHANGED <<applies, fails>>
-    /\ UNCHANGED <<cellVars, emitVars, apiVars, epochVars>>
-
-\* Agent.target: the agent reads the registration once per attempt and keeps what it
-\* decided (ok): "refused" can only be refused, "approved" only written and
-\* acknowledged. A later change of the registration reaches the attempt through the
-\* admission policy, which refuses the write (WriteRefused, WriteFailed).
-Target(g) ==
-    /\ held[g] # NoHeld /\ held[g].ok = "pending"
-    /\ held' = [held EXCEPT ![g].ok = IF EpochRefused(held[g]) THEN "refused" ELSE "approved"]
-    /\ UNCHANGED <<cmd, nextClaim, applies, fails, rb, acks>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars, epochVars>>
 
 \* The attempt's lease runs out. Past MaxClaims attempts the elected agent's
@@ -374,9 +372,10 @@ AgentWrite(g) ==
 
 \* The admission policy refuses the write of an approved apply: the parameter is at
 \* another epoch (403), and the agent gives the command back with RetryRefused. The
-\* next claim runs Target again. Past MaxClaims attempts the elected agent gives it back
-\* only once the parameter has settled on what the registration says (H4), since its
-\* next Target then refuses the apply; before that it keeps the attempt and waits.
+\* next claim reads the registration again. Past MaxClaims attempts the elected agent
+\* gives it back only once the parameter has settled on what the registration says
+\* (H4), since its next claim then refuses the apply; before that it keeps the attempt
+\* and waits.
 Settled == paramEp = IF tomb >= regEpoch THEN 0 ELSE regEpoch
 WriteRefused(g) ==
     /\ CheckWriteRefusal
@@ -548,7 +547,7 @@ Next ==
     \/ CatchUp \/ RunAhead \/ Tombstone \/ SyncParam
     \/ IssueApply \/ Expire
     \/ \E g \in Agents : Claim(g) \/ ReadResource(g) \/ ReadRecord(g) \/ SendAck(g) \/ Fail(g)
-                       \/ Target(g) \/ AgentWrite(g) \/ WriteRefused(g) \/ WriteFailed(g)
+                       \/ AgentWrite(g) \/ WriteRefused(g) \/ WriteFailed(g)
                        \/ Refuse(g) \/ Mismatch(g)
     \/ \E a \in acks : Ack(a)
     \/ \E m \in msgs : Receive(m) \/ RequestRebind(m)
@@ -587,7 +586,7 @@ Fairness ==
     /\ WF_vars(CreateRecord) /\ WF_vars(Emit)
     /\ SF_vars(Claim(Leader)) /\ SF_vars(ReadResource(Leader)) /\ SF_vars(ReadRecord(Leader))
     /\ SF_vars(SendAck(Leader)) /\ SF_vars(AgentWrite(Leader)) /\ WF_vars(Refuse(Leader))
-    /\ WF_vars(Target(Leader)) /\ SF_vars(WriteRefused(Leader)) /\ WF_vars(WriteFailed(Leader))
+    /\ SF_vars(WriteRefused(Leader)) /\ WF_vars(WriteFailed(Leader))
     /\ WF_vars(Mismatch(Leader))
     /\ WF_vars(CatchUp) /\ WF_vars(SyncParam)
 
