@@ -270,11 +270,9 @@ check restore-progress RestoreRecovery pass 3
 check restore-progress-cell-down RestoreRecovery property:RecoveryEnds 2
 check restore-witness-deletion-and-run RestoreRecovery invariant:RestoreBeforeDeletionAndRunUnreached 2
 check restore-witness-gap RestoreRecovery invariant:RecoveryRequiredAfterGapUnreached 2
-check restore-witness-old-effect RestoreRecovery invariant:RecoveryRequiredAfterOldEffectUnreached 2
 check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 2
 check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 2
-check restore-without-gap-check RestoreRecovery invariant:KeyNeverReused 2
-check restore-without-compare RestoreRecovery invariant:RecoveredKnowsCell 2
+check restore-without-gap-check RestoreRecovery invariant:ConfirmedIntentsPreserved 2
 check restore-without-mode RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2

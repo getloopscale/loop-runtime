@@ -108,8 +108,10 @@ Direct ==
 CanaryReady == Supports /\ Canary /\ RunsCanary /\ ~fresh /\ template = Render(leader)
 
 \* The AnalysisRun of the current step is created once its binding is stored.
+\* The step's analysis judges the traffic at that step's weight.
 StartAnalysis ==
     /\ CanaryReady /\ stored.step < MaxStep /\ stored.analysis # stored.step
+    /\ weight = stored.step
     /\ stored' = [stored EXCEPT !.analysis = stored.step]
     /\ created' = [created EXCEPT ![stored.step] = @ + 1]
     /\ UNCHANGED <<template, weight, leader, fresh, handoffs, midway>>
@@ -195,6 +197,9 @@ CanaryMonotone ==
 
 \* Each step's analysis runs once: no handoff starts it again.
 AnalysisOnce == \A s \in 0..MaxStep : created[s] <= 1
+
+\* A step's analysis passed only on traffic at that step's weight or more.
+AnalyzedAtWeight == stored.passed <= weight
 
 \* A canary's candidate never takes more traffic than the step stored for it.
 WeightWithinStep == Canary => weight <= stored.step
