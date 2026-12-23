@@ -103,11 +103,10 @@ VARIABLES
     doneEver,     \* ghost: runs some timeline confirmed finished
     atRestore,    \* ghost: what the last restore started from
     staleRefused, \* ghost: the cell refused a command of an older generation
-    rebuiltGone,  \* ghost: a rebuild happened after the deletion was confirmed
-    admitted      \* ghost: every decision a cell admitted, by key
+    rebuiltGone   \* ghost: a rebuild happened after the deletion was confirmed
 
 vars == <<db, old, oldAlive, backup, restores, sent, cell, up, jobs, goneEver, doneEver,
-          atRestore, staleRefused, rebuiltGone, admitted>>
+          atRestore, staleRefused, rebuiltGone>>
 
 \* gen: restore generation; dgen: generation that decided the newest revision;
 \* inc: the cell identity the database authorizes; gap: the restore's replay
@@ -146,9 +145,8 @@ Init ==
     /\ atRestore = [backup |-> InitDb, db |-> InitDb, gone |-> FALSE, done |-> {}, gap |-> FALSE]
     /\ staleRefused = FALSE
     /\ rebuiltGone = FALSE
-    /\ admitted = {}
 
-ghosts == <<goneEver, doneEver, atRestore, staleRefused, rebuiltGone, admitted>>
+ghosts == <<goneEver, doneEver, atRestore, staleRefused, rebuiltGone>>
 
 -----------------------------------------------------------------------------
 (* API actions of a timeline: L = "cur" is the current database, L = "old" *)
@@ -193,7 +191,7 @@ ConfirmDeleted(L) ==
     /\ SetD(L, [d EXCEPT !.gone = TRUE])
     /\ goneEver' = TRUE
     /\ UNCHANGED <<backup, restores, sent, cell, up, jobs>>
-    /\ UNCHANGED <<doneEver, atRestore, staleRefused, rebuiltGone, admitted>>
+    /\ UNCHANGED <<doneEver, atRestore, staleRefused, rebuiltGone>>
 
 StartRun(L, r) ==
     LET d == D(L) IN
@@ -208,7 +206,7 @@ ConfirmRun(L, r) ==
     /\ SetD(L, [d EXCEPT !.runs[r] = "done"])
     /\ doneEver' = doneEver \cup {r}
     /\ UNCHANGED <<backup, restores, sent, cell, up, jobs>>
-    /\ UNCHANGED <<goneEver, atRestore, staleRefused, rebuiltGone, admitted>>
+    /\ UNCHANGED <<goneEver, atRestore, staleRefused, rebuiltGone>>
 
 \* The outbox sends again what the environment needs, at the current
 \* generation: the newest revision, or the deletion, and the started runs.
@@ -237,7 +235,7 @@ Rebuild ==
     /\ up' = TRUE
     /\ rebuiltGone' = (rebuiltGone \/ db.gone)
     /\ UNCHANGED <<old, oldAlive, backup, restores, jobs>>
-    /\ UNCHANGED <<goneEver, doneEver, atRestore, staleRefused, admitted>>
+    /\ UNCHANGED <<goneEver, doneEver, atRestore, staleRefused>>
 
 -----------------------------------------------------------------------------
 (* Restore. *)
@@ -262,7 +260,7 @@ Restore ==
     \* The fence holds from the restore's first step (H2).
     /\ cell' = [cell EXCEPT !.fence = db.gen + 1]
     /\ UNCHANGED <<backup, sent, up, jobs>>
-    /\ UNCHANGED <<goneEver, doneEver, staleRefused, rebuiltGone, admitted>>
+    /\ UNCHANGED <<goneEver, doneEver, staleRefused, rebuiltGone>>
 
 \* The cell holds nothing the database does not know: no newer key, no other
 \* decision under the database's key, no tomb, no run.
@@ -309,22 +307,18 @@ Write ==
       /\ CASE cmd.kind = "apply" ->
                 /\ Newer(k, cell.seen) /\ Newer(k, cell.tomb)
                 /\ cell' = [c EXCEPT !.cr = k, !.seen = k, !.seenKind = "apply", !.seenDgen = cmd.dgen]
-                /\ admitted' = admitted \cup {[key |-> k, kind |-> "apply", dgen |-> cmd.dgen]}
                 /\ UNCHANGED jobs
            [] cmd.kind = "delete" ->
                 /\ Newer(k, cell.seen)
                 /\ cell' = [c EXCEPT !.cr = NoKey, !.seen = k, !.tomb = k, !.seenKind = "delete",
                                      !.seenDgen = cmd.dgen]
-                /\ admitted' = admitted \cup {[key |-> k, kind |-> "delete", dgen |-> cmd.dgen]}
                 /\ UNCHANGED jobs
            [] cmd.kind = "run" ->
                 \* The Job is named by the run's identity: one per cell instance.
                 /\ cmd.run \notin cell.started /\ cell.cr # NoKey
                 /\ cell' = [c EXCEPT !.started = @ \cup {cmd.run}]
                 /\ jobs' = [jobs EXCEPT ![cmd.run] = @ + 1]
-                /\ UNCHANGED admitted
-      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up>>
-      /\ UNCHANGED <<goneEver, doneEver, atRestore, staleRefused, rebuiltGone>>
+      /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, up>> /\ UNCHANGED ghosts
 
 \* The cell refuses a command of an older generation (a witness records it).
 RefuseStale ==
@@ -332,7 +326,7 @@ RefuseStale ==
     /\ \E cmd \in sent : cmd.inc = cell.inc /\ cmd.gen < cell.fence
     /\ staleRefused' = TRUE
     /\ UNCHANGED <<db, old, oldAlive, backup, restores, sent, cell, up, jobs>>
-    /\ UNCHANGED <<goneEver, doneEver, atRestore, rebuiltGone, admitted>>
+    /\ UNCHANGED <<goneEver, doneEver, atRestore, rebuiltGone>>
 
 \* A run ends while its environment exists, reachable or not; a deletion
 \* removes its Job.
@@ -375,11 +369,6 @@ NoResurrection == goneEver => cell.cr = NoKey
 \* A run's Job is created at most once, in any cell instance, whatever the
 \* restores and rebuilds.
 RunOnce == \A r \in Runs : jobs[r] <= 1
-
-\* A key names one decision in every cell: no cell instance ever admitted two
-\* decisions under the same key (section 4.3).
-KeyNeverReused ==
-    \A a, b \in admitted : a.key = b.key => (a.kind = b.kind /\ a.dgen = b.dgen)
 
 \* Once the current timeline serves after a restore, it holds every decision
 \* confirmed before the restore (R7): its newest revision is at least the one

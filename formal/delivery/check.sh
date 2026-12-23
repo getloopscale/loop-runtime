@@ -314,6 +314,7 @@ else
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
   check restore-recovery-deep RestoreRecovery pass 60
+  check restore-recovery-deep-runs RestoreRecovery pass 60
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
