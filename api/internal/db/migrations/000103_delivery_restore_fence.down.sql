@@ -2,9 +2,21 @@
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- Takes back 000103: the revision and the settlement get the bodies 000098 gave them,
--- and the restores and the recovery mode go.
+-- and the restores, the recovery mode, the command fence and the owner's policies go.
 
 BEGIN;
+
+-- 000098 cannot express a restore: its functions would decide for an environment the
+-- restore took out of Serving. Only a restore takes an environment out of Serving, and each
+-- one is recorded, so the rollback is refused while any restore is recorded.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM delivery_restores) THEN
+        RAISE EXCEPTION '000098 cannot express the restores this database recorded under 000103: roll back only a database without them'
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END
+$$;
 
 CREATE OR REPLACE FUNCTION delivery_record_revision(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID,
     p_operation_kind TEXT, p_request_digest TEXT, p_snapshot BYTEA)
@@ -107,7 +119,11 @@ BEGIN
 END
 $$;
 
+DROP TRIGGER delivery_commands_restore_fence ON delivery_commands;
+DROP FUNCTION delivery_commands_restore_fence();
 DROP FUNCTION delivery_begin_restore(BIGINT, BOOLEAN);
+DROP POLICY delivery_environments_restore ON delivery_environments;
+DROP POLICY delivery_commands_restore ON delivery_commands;
 ALTER TABLE delivery_environments DROP COLUMN recovery_mode;
 DROP TABLE delivery_restores;
 
