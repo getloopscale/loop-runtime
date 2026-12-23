@@ -436,3 +436,9 @@ func ImageDigestRef(registry, tenant string, projectRef ProjectRef, app, digest 
 	}
 	return fmt.Sprintf("%s/%s/%s/%s@%s", registry, tenant, projectRef, app, digest)
 }
+
+// RegistrySecretName is the Secret of one build's registry credential in the build
+// cluster: the BuildKit config its image, signature and SBOM steps read.
+func RegistrySecretName(buildID string) string {
+	return "buildkit-registry-" + buildID
+}
