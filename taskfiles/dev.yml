@@ -9,7 +9,7 @@ tasks:
   # Object storage: the S3 of the AWS emulator
   # ---------------------------------------------------------------------------
   # The platform runs no object store of its own (#1283). Local development uses the S3
-  # of the same AWS emulator release staging runs (its pins live in taskfiles/staging.yml),
+  # of the same AWS emulator release staging runs (pinned as in taskfiles/staging.yml),
   # on the host, bound to the gateway of the k3d network so every cluster reaches it as
   # https://<gateway>:9597, the address host.k3d.internal resolves to. `emulator:up` writes
   # the LOOP_RUNTIME_S3_* variables the helmfiles, generate-secrets.sh, the Tiltfile and
@@ -19,9 +19,11 @@ tasks:
   emulator:install:
     desc: Download the AWS emulator release staging runs, verified against its SHA-256
     vars:
-      EMULATOR_REPOSITORY: {sh: yq -e '.vars.EMULATOR_REPOSITORY' taskfiles/staging.yml}
-      EMULATOR_VERSION: {sh: yq -e '.vars.EMULATOR_VERSION' taskfiles/staging.yml}
-      EMULATOR_SHA256: {sh: yq -e '.vars.EMULATOR_SHA256' taskfiles/staging.yml}
+      # The release staging runs: the same three pins as taskfiles/staging.yml, which
+      # infra/tests/unit/local_emulator_pins_test.go keeps in step.
+      EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
+      EMULATOR_VERSION: v0.5.4
+      EMULATOR_SHA256: b3e1922050cc795bb66fa60365b1d880bb3f320a3c3238ee37381cc35b0ec4b5
       BIN_DIR: '{{.ROOT_DIR}}/.local/aws-emulator/{{.EMULATOR_VERSION}}'
     status:
       - echo "{{.EMULATOR_SHA256}}  {{.BIN_DIR}}/aws-emulator-fork-linux-x64" | sha256sum --check --quiet
@@ -36,7 +38,7 @@ tasks:
     desc: Start the AWS emulator for local development and write .env.s3
     deps: [emulator:install]
     vars:
-      EMULATOR_VERSION: {sh: yq -e '.vars.EMULATOR_VERSION' taskfiles/staging.yml}
+      EMULATOR_VERSION: v0.5.4
       STATE_DIR: '{{.ROOT_DIR}}/.local/aws-emulator'
       PORT: '9597'
     cmds:
