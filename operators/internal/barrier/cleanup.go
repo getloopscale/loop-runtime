@@ -28,6 +28,11 @@ const CleanupLabel = "barrier.runtime.getloopscale.com/cleanup"
 // CleanupWebhookName is the name the cleanup admission is registered under.
 const CleanupWebhookName = "cleanup.barrier.runtime.getloopscale.com"
 
+// CleanupAuditAnnotation is the audit annotation by which the cleanup admission names the
+// attempt of a namespace CREATE it put on record: the API server prefixes the key with the
+// name of the webhook that set it.
+const CleanupAuditAnnotation = "namespaces." + CleanupWebhookName + "/" + auditAnnotationKey
+
 // CleanupAdmission decides three things (CleanupWebhooks registers it for each):
 //   - the operator's CREATE and DELETE of namespaces: only a namespace marked with
 //     CleanupLabel, never with EnvironmentLabel, whose name is marked for cleanup on the
@@ -79,7 +84,7 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 	if environment == "" {
 		return deny(req, fmt.Sprintf("the operator creates and deletes only namespaces with %s", CleanupLabel))
 	}
-	if req.Operation == admissionv1.Create {
+	if req.Operation == admissionv1.Create && (req.DryRun == nil || !*req.DryRun) {
 		// On record, in the update that checks the record: an admitted CREATE can be stored
 		// at any later time, so the record stays undrained until it ends (#1236).
 		attempt, err := AttemptOf(req)
@@ -95,6 +100,9 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 		if err := a.Record.AdmitCleanup(ctx, environment, attempt); err != nil {
 			return deny(req, err.Error())
 		}
+		// The audit event then names the attempt, for when its answer is lost and the
+		// namespace is gone before a read can end it.
+		allow.AuditAnnotations = map[string]string{auditAnnotationKey: attempt.ID}
 		return allow
 	}
 	r, err := a.Record.Get(ctx, environment)
@@ -176,6 +184,9 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	create, update, del := admissionregistrationv1.Create, admissionregistrationv1.Update, admissionregistrationv1.Delete
 	namespaces := hook("namespaces", []admissionregistrationv1.OperationType{create, del},
 		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces"}, Scope: &cluster})
+	// A dry run is checked against the record and leaves it alone.
+	dryRunFree := admissionregistrationv1.SideEffectClassNoneOnDryRun
+	namespaces.SideEffects = &dryRunFree
 	namespaces.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q", operator)}}
 	labels := hook("labels", []admissionregistrationv1.OperationType{update},
 		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}, Scope: &cluster})

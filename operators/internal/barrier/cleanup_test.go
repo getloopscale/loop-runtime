@@ -67,6 +67,22 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 	if err := op.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: env}}}); err == nil {
 		t.Error("the operator created a namespace marked for cleanup without naming its attempt")
 	}
+	// A dry run is checked and leaves the record alone.
+	dry, err := barrier.NewAttemptID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: env}}},
+		client.DryRunAll, client.FieldOwner(barrier.FieldManager(1, dry))); err != nil {
+		t.Fatalf("the dry run of the namespace marked for cleanup: %v", err)
+	}
+	if err := op.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env + "-other", Labels: map[string]string{barrier.CleanupLabel: env}}},
+		client.DryRunAll, client.FieldOwner(barrier.FieldManager(1, dry))); err == nil {
+		t.Error("the dry run of a namespace the record does not name was admitted")
+	}
+	if r, err := adminStore().Get(ctx, env); err != nil || len(r.Pending) != 0 {
+		t.Fatalf("a dry run went on record: %v, %v", err, r.PendingIDs())
+	}
 	if err := create(env, name, map[string]string{barrier.CleanupLabel: env}); err != nil {
 		t.Fatalf("the operator could not create the namespace marked for cleanup: %v", err)
 	}

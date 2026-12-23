@@ -111,6 +111,12 @@ type OwnerRef struct {
 
 // same reports whether b is the request a describes. No owners and an empty list of them
 // are the same.
+// cleanup says whether the attempt is the operator's CREATE of a namespace again for cleanup,
+// the only cluster-scoped write on record.
+func (a Attempt) cleanup() bool {
+	return !a.Controller && a.Verb == VerbCreate && a.Group == "" && a.Resource == "namespaces" && a.Namespace == ""
+}
+
 func (a Attempt) same(b Attempt) bool {
 	if len(a.Owners) == 0 && len(b.Owners) == 0 {
 		a.Owners, b.Owners = nil, nil
@@ -293,10 +299,16 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 // write stores r on condition that the record is still at the version r was read at. A
 // conflict returns an error apierrors.IsConflict recognizes.
 func (s *Store) write(ctx context.Context, environment string, r Record) error {
+	_, err := s.writeVersion(ctx, environment, r)
+	return err
+}
+
+// writeVersion is write, returning the record's version after the write.
+func (s *Store) writeVersion(ctx context.Context, environment string, r Record) (string, error) {
 	data := map[string]string{keyGeneration: strconv.FormatInt(r.Generation, 10), keyPhase: string(r.Phase)}
 	for k, v := range r.Extra {
 		if ownKey(k) {
-			return fmt.Errorf("barrier: extra key %s is the barrier's own", k)
+			return "", fmt.Errorf("barrier: extra key %s is the barrier's own", k)
 		}
 		data[k] = v
 	}
@@ -306,14 +318,14 @@ func (s *Store) write(ctx context.Context, environment string, r Record) error {
 		}
 		b, err := json.Marshal(field)
 		if err != nil {
-			return err
+			return "", err
 		}
 		data[key] = string(b)
 	}
 	for id, a := range r.Pending {
 		b, err := json.Marshal(a)
 		if err != nil {
-			return err
+			return "", err
 		}
 		data[pendingPrefix+id] = string(b)
 	}
@@ -322,9 +334,12 @@ func (s *Store) write(ctx context.Context, environment string, r Record) error {
 		Data:       data,
 	}
 	if r.version == "" {
-		return errors.New("barrier: a record is written only after it was read")
+		return "", errors.New("barrier: a record is written only after it was read")
 	}
-	return s.Client.Update(ctx, cm)
+	if err := s.Client.Update(ctx, cm); err != nil {
+		return "", err
+	}
+	return cm.ResourceVersion, nil
 }
 
 // change reads the record, lets decide compute the next one from it, and writes it on
@@ -548,7 +563,12 @@ func (s *Store) MarkReleased(ctx context.Context, environment, namespace string,
 	if uid == "" {
 		return errors.New("barrier: a release needs the namespace's UID")
 	}
-	return s.change(ctx, environment, func(r *Record) (bool, error) {
+	return s.change(ctx, environment, release(environment, namespace, uid))
+}
+
+// release is the decision of MarkReleased.
+func release(environment, namespace string, uid types.UID) func(*Record) (bool, error) {
+	return func(r *Record) (bool, error) {
 		if !r.Drained() {
 			return false, fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
 		}
@@ -564,7 +584,35 @@ func (s *Store) MarkReleased(ctx context.Context, environment, namespace string,
 		r.Released = append(r.Released, namespace+"/"+string(uid))
 		sort.Strings(r.Released)
 		return true, nil
-	})
+	}
+}
+
+// markReleasedAt is MarkReleased for a proof pass: on condition that the record is still at
+// version, the one the pass read, and with no retry. It returns the record's version after
+// the release, so the pass goes on knowing that only its own write changed the record.
+func (s *Store) markReleasedAt(ctx context.Context, environment, namespace string, uid types.UID, version string) (string, error) {
+	if uid == "" {
+		return "", errors.New("barrier: a release needs the namespace's UID")
+	}
+	r, err := s.Get(ctx, environment)
+	if err != nil {
+		return "", err
+	}
+	if r.version != version {
+		return "", fmt.Errorf("%w: the record of %s changed during the proof, from version %s to %s", ErrNotAbsent, environment, version, r.version)
+	}
+	write, err := release(environment, namespace, uid)(&r)
+	if err != nil || !write {
+		return version, err
+	}
+	next, err := s.writeVersion(ctx, environment, r)
+	if apierrors.IsConflict(err) {
+		return "", fmt.Errorf("%w: the record of %s changed during the proof", ErrNotAbsent, environment)
+	}
+	if err != nil {
+		return "", fmt.Errorf("write the record of %s: %w", environment, err)
+	}
+	return next, nil
 }
 
 // MarkDeleted moves an environment to Deleted with the proof that its namespaces are empty.
