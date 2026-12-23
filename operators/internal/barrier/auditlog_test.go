@@ -75,3 +75,32 @@ func TestAuditFileFailsClosed(t *testing.T) {
 		t.Fatal("an empty annotation key matched every line")
 	}
 }
+
+// A request made by impersonation is the impersonated user's: that is the user the barrier
+// fenced and the attempt names.
+func TestAuditEventOfAnImpersonatedRequestIsTheImpersonatedUsers(t *testing.T) {
+	ev, err := barrier.DecodeAuditEvent([]byte(`{"auditID":"i1","stage":"ResponseComplete","user":{"username":"kubernetes-admin"},"impersonatedUser":{"username":"operator"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.User != "operator" {
+		t.Fatalf("the impersonated request is %q's", ev.User)
+	}
+}
+
+// The API server rotates its log file (100 MiB by default): the events of a request may be
+// in a rotated file, which the source reads as well.
+func TestAuditFileReadsTheRotatedFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "audit-2026-12-23T05-00-00.000.log"), []byte(completeA+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audit.log"), []byte(receivedB+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log := barrier.ScannedAuditLog{Source: barrier.AuditFile{Path: filepath.Join(dir, "audit.log")}}
+	events, err := log.Events(context.Background(), "a1")
+	if err != nil || len(events) != 1 || events[0].Code != 201 {
+		t.Fatalf("the events of a1 in the rotated file: %+v, %v", events, err)
+	}
+}

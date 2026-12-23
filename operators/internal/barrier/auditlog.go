@@ -10,7 +10,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"sort"
+	"strings"
 )
 
 // AuditSource is where the audit log is read from: the API server's log file on kind
@@ -81,6 +84,11 @@ type rawAuditEvent struct {
 	User    struct {
 		Username string `json:"username"`
 	} `json:"user"`
+	// ImpersonatedUser is the user a request was made as by impersonation: the user the
+	// barrier fenced.
+	ImpersonatedUser *struct {
+		Username string `json:"username"`
+	} `json:"impersonatedUser"`
 	ObjectRef struct {
 		APIGroup    string `json:"apiGroup"`
 		Resource    string `json:"resource"`
@@ -105,24 +113,46 @@ func DecodeAuditEvent(raw []byte) (AuditEvent, error) {
 	if r.AuditID == "" || r.Stage == "" {
 		return AuditEvent{}, fmt.Errorf("barrier: an audit event without auditID or stage")
 	}
+	user := r.User.Username
+	if r.ImpersonatedUser != nil && r.ImpersonatedUser.Username != "" {
+		user = r.ImpersonatedUser.Username
+	}
 	return AuditEvent{
 		AuditID: r.AuditID, Stage: r.Stage, Verb: r.Verb, APIGroup: r.ObjectRef.APIGroup,
 		Resource: r.ObjectRef.Resource, Subresource: r.ObjectRef.Subresource, Namespace: r.ObjectRef.Namespace,
-		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, User: r.User.Username, Annotations: r.Annotations,
+		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, User: user, Annotations: r.Annotations,
 	}, nil
 }
 
 // AuditFile is the API server's audit log file, as kube-apiserver writes it with
-// --audit-log-path (the kind cell's install.sh). Rotated files are not read: the kind cell
-// does not rotate its log.
+// --audit-log-path (the kind cell's install.sh), and the files it rotated it to: with no
+// --audit-log-maxsize the API server rotates at 100 MiB, to <name>-<time><ext> beside it.
 type AuditFile struct {
 	Path string
 }
 
-// Scan reads the whole file. A line that holds term but is not an audit event fails the scan:
-// a log the barrier cannot read is not an empty one.
+// Scan reads the rotated files, then the current one. A line that holds term but is not an
+// audit event fails the scan: a log the barrier cannot read is not an empty one.
 func (f AuditFile) Scan(ctx context.Context, term string, keep func(AuditEvent) bool) ([]AuditEvent, error) {
-	file, err := os.Open(f.Path)
+	ext := filepath.Ext(f.Path)
+	rotated, err := filepath.Glob(strings.TrimSuffix(f.Path, ext) + "-*" + ext)
+	if err != nil {
+		return nil, fmt.Errorf("barrier: list the rotated audit logs of %s: %w", f.Path, err)
+	}
+	sort.Strings(rotated)
+	var events []AuditEvent
+	for _, path := range append(rotated, f.Path) {
+		found, err := scanAuditFile(ctx, path, term, keep)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, found...)
+	}
+	return events, nil
+}
+
+func scanAuditFile(ctx context.Context, path, term string, keep func(AuditEvent) bool) ([]AuditEvent, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("barrier: open the audit log: %w", err)
 	}
@@ -139,14 +169,14 @@ func (f AuditFile) Scan(ctx context.Context, term string, keep func(AuditEvent) 
 		}
 		ev, err := DecodeAuditEvent(sc.Bytes())
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Path, err)
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if keep(ev) {
 			events = append(events, ev)
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("barrier: read the audit log %s: %w", f.Path, err)
+		return nil, fmt.Errorf("barrier: read the audit log %s: %w", path, err)
 	}
 	return events, nil
 }
