@@ -51,6 +51,10 @@ func helmfileRun(t *testing.T, extraEnv []string, args ...string) string {
 func helmfileRunResult(t *testing.T, extraEnv []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	full := append([]string{}, args[:len(args)-1]...)
+	// Every OCI chart a render pulls comes from our copies, whatever the environment: an
+	// upstream registry's outage must not fail a chart test (#1191). The value only applies
+	// where the chart mirror is off.
+	full = append(full, "--state-values-set", "ociChartCopies="+ociChartCopies)
 	full = append(full, "--skip-deps", args[len(args)-1])
 	cmd := exec.Command("helmfile", full...)
 	cmd.Dir = repoRoot(t)

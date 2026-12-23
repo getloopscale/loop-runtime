@@ -54,7 +54,7 @@ func TestTenantPodsCannotPreemptAnyPlatformPodOnACell(t *testing.T) {
 				if !r.Installed {
 					continue
 				}
-				if !isLocalChart(r.Chart) && strings.HasPrefix(repos[strings.SplitN(r.Chart, "/", 2)[0]].URL, ourChartRegistry) {
+				if !isLocalChart(r.Chart) && isOurPrivateChart(repos[strings.SplitN(r.Chart, "/", 2)[0]].URL) {
 					key, known := privateChartPriorityClassValue[r.Chart]
 					if !known {
 						t.Errorf("%s %s: %s installs %s from our private registry, which this test cannot render: name the value that sets its pods' PriorityClass in privateChartPriorityClassValue", env, cell, r.Name, r.Chart)

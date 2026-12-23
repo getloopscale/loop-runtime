@@ -108,6 +108,12 @@ func isLocalChart(chart string) bool { return strings.HasPrefix(chart, ".") }
 // pull request has no credential for them.
 const ourChartRegistry = "ghcr.io/getloopscale/"
 
+// isOurPrivateChart says whether a repository URL holds charts of ours, which a pull request
+// cannot pull. The public copies of third-party charts (ociChartCopies) are not.
+func isOurPrivateChart(url string) bool {
+	return url != ociChartCopies && strings.HasPrefix(url, ourChartRegistry)
+}
+
 // isThirdParty says whether a release installs a chart somebody else publishes: directly, or
 // through a chart of ours that only wraps it (velero, opencost).
 func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepository) bool {
@@ -117,7 +123,7 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 	}
 	repo, _, _ := strings.Cut(r.Chart, "/")
 	url := repos[repo].URL
-	return url == ociChartCopies || !strings.HasPrefix(url, ourChartRegistry)
+	return !isOurPrivateChart(url)
 }
 
 // upstreamRepositories returns a helmfile's chart repositories by name. Staging reads the
