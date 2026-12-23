@@ -50,6 +50,10 @@ func TestAnotherModuleCannotImportThisPackage(t *testing.T) {
 
 	cmd := exec.Command("go", "build", "./...")
 	cmd.Dir = dir
+	// The probe names its own workspace: a caller's GOWORK (off, or another go.work) would
+	// otherwise replace it, and the build would fail to resolve the import instead of
+	// meeting the internal rule.
+	cmd.Env = append(os.Environ(), "GOWORK="+filepath.Join(dir, "go.work"))
 	out, err := cmd.CombinedOutput()
 
 	if err == nil {
