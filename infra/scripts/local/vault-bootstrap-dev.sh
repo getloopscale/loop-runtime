@@ -78,7 +78,7 @@ OPENBAO_TRANSIT_ADDR="${OPENBAO_TRANSIT_ADDR:-http://openbao-transit.secrets-sys
 # Secret out of reach of loop-runtime-api Deployment (envFrom reads from
 # loop-runtime-system ns), so a fresh Cleanroom seed left loop-runtime-api in
 # CrashLoopBackOff with "OPENBAO_VAULT_SECRET_ID required" and the
-# downstream master seed Step 2 (`loop-runtime-ops seed minio` (M15 W1) Layer 4 timed
+# downstream master seed Step 2 (then `loop-runtime-ops seed minio`) timed
 # out waiting for loop-runtime-api rollout. Default now points at the
 # canonical consumer ns (loop-runtime-system) so the chain converges on first
 # run. Operators with workloads still bound to external-secrets ns

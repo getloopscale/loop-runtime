@@ -112,9 +112,35 @@ releases:
           credentials: irsa
         cacheBucket: {{ .Values.artifactsBucket | quote }}
 {{- else }}
-        # In-cluster MinIO: the dependency cache has a bucket of its own, apart from the
-        # sources, which never expire by age.
+{{- $objectStoreEndpoint := .Values | get "objectStore.endpoint" "" | default (env "LOOP_RUNTIME_S3_ENDPOINT") }}
+        # The external S3-compatible store of the environment (objectStore.endpoint, else
+        # LOOP_RUNTIME_S3_ENDPOINT), with the keys of loop-runtime-minio-credentials, which
+        # generate-build-secrets.sh writes. The chart's schema refuses an empty endpoint.
+        # The dependency cache has a bucket of its own, apart from the sources, which never
+        # expire by age.
+        objectStorage:
+          credentials: secret
+          endpoint: {{ $objectStoreEndpoint | quote }}
+          region: {{ .Values | get "objectStore.region" "" | default (env "LOOP_RUNTIME_S3_REGION") | default "us-east-1" | quote }}
+{{- if env "LOOP_RUNTIME_S3_CA_FILE" }}
+          # The local emulator's certificate comes from its own authority: `task emulator:up`
+          # publishes the bundle that trusts it as ConfigMap aws-emulator-ca in argo.
+          caConfigMap:
+            name: aws-emulator-ca
+{{- end }}
         cacheBucket: loop-runtime-build-cache
+{{- with $objectStoreEndpoint }}
+{{- $store := urlParse . }}
+{{- $hostPort := splitList ":" $store.host }}
+{{- if gt (len $hostPort) 1 }}
+        # The build egress policy opens 443 only: a store on another port is opened here.
+        networkPolicy:
+          extraEgress:
+            - ports:
+                - protocol: TCP
+                  port: {{ index $hostPort 1 }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- with .Values | get "emulator.endpoint" "" }}
 {{- $emulator := splitList ":" (urlParse .).host }}

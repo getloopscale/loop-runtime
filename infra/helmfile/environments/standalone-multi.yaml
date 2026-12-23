@@ -96,13 +96,21 @@ crossCluster:
   lokiNodePort: 30120
   giteaApi: "http://host.k3d.internal:3000"
   prometheusApi: "http://host.k3d.internal:9090"
+# The external S3-compatible object store of a self-hosted install (README, "Object
+# storage"): source archives, build caches, artifacts, static assets and Velero
+# backups. The platform runs no object store of its own. Empty here: the install
+# names it in LOOP_RUNTIME_S3_ENDPOINT (and LOOP_RUNTIME_S3_REGION), and the charts
+# refuse a release without it. generate-secrets.sh writes its keys from
+# LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY.
+objectStore:
+  endpoint: ""
+  region: ""
 
-# velero-backup-dr-plan v1.0 / T0.2 + ADR D5 — Velero BSL targets in-cluster
-# MinIO. Bucket pre-created by MinIO Helm values (EC-4).
+# velero-backup-dr-plan v1.0 / T0.2 + ADR D5 — Velero BSL targets the external
+# object store above, in its `velero-backups` bucket.
 velero:
   bucket: velero-backups
   region: us-east-1
-  s3Url: http://minio.loop-runtime-system.svc:9000
 
 # Plan v1.2 T2.3 / D4 — kratos+hydra UI base URL placeholder
 uiBaseUrl: "http://localhost:4455"
@@ -168,14 +176,12 @@ ciCronsEnabled: false
 # values the helmfiles read (infra/helmfile/environments.yaml). A helmfile must not
 # switch on the environment NAME.
 profile:
-  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
+  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), KEDA HA overlays
   managedRedis: false           # Gitea uses a managed Redis; the in-cluster gitea-redis release is not installed
   kedaHttpAddon: true           # install the KEDA HTTP add-on on the cells
   staticAssets: true            # install the static-assets server on the cells
   loopRuntimeCloud: true               # install the control plane (loop-console), unless clusterRole is standalone
   smokeTest: true               # run the post-install smoke-test release
-  localObjectStore: true        # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
-  inClusterObjectStore: true    # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: false      # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
   localSecrets: true            # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: false  # install the AWS Load Balancer Controller and publish the edge through an ALB

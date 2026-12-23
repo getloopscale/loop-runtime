@@ -8,6 +8,18 @@
     "replicaCount"
   ],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": { "secrets": { "properties": { "minioAccessKey": { "minLength": 1 } }, "required": ["minioAccessKey"] } },
+        "required": ["secrets"]
+      },
+      "then": {
+        "properties": { "config": { "properties": { "minioEndpoint": { "minLength": 1 } }, "required": ["minioEndpoint"] } },
+        "required": ["config"]
+      }
+    }
+  ],
   "properties": {
     "global": {
       "type": "object",
@@ -294,7 +306,9 @@
           "type": "string"
         },
         "minioEndpoint": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^(https?://[^/\\s]+)?$",
+          "description": "URL of the external S3-compatible store (scheme://host[:port]). Required when secrets.minioAccessKey is set; empty on an IRSA pod that signs for Amazon S3."
         },
         "minioCrossClusterEndpoint": {
           "type": "string"

@@ -36,7 +36,6 @@ var engineImageDockerfiles = map[string]string{
 	// The cells' per-tenant registry token minter (#56).
 	"loopruntime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
 	"loopruntime-cell-operator":         "operators/Dockerfile.cell-operator",
-	"loopruntime-minio":                 "infra/images/minio/Dockerfile",
 	"loopruntime-clone-runner":          "infra/images/clone-runner/Dockerfile",
 	"loopruntime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
 	"loopruntime-cosign-signer":         "infra/images/cosign-signer/Dockerfile",

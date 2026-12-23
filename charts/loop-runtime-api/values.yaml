@@ -70,10 +70,12 @@ config:
   mgmtKubeContext: "k3d-loop-runtime-core"
   buildKubeContext: "k3d-loop-runtime-build"
   runtimeKubeContext: "k3d-loop-runtime-cell-0"
-  # Empty on AWS: with no static key (secrets.minioAccessKey) and an IRSA role on the
-  # ServiceAccount, the API signs with the AWS credential chain and resolves the S3
-  # endpoint from AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL or the region.
-  minioEndpoint: "minio.loop-runtime-system.svc.cluster.local:9000"
+  # URL of the external S3-compatible store the source archives live in. The platform
+  # runs no object store of its own: required with a static key (secrets.minioAccessKey,
+  # or MINIO_ACCESS_KEY from a referenced Secret). Empty on AWS: with no static key and
+  # an IRSA role on the ServiceAccount, the API signs with the AWS credential chain and
+  # resolves the S3 endpoint from AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL or the region.
+  minioEndpoint: ""
   minioCrossClusterEndpoint: ""
   sourceBucket: "loop-runtime-builds"
   # Where builds upload static apps and SBOMs. Empty selects loop-runtime-static-assets.

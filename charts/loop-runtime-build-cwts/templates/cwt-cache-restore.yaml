@@ -32,6 +32,7 @@ spec:
           - name: cache-key-suffix
             description: "Optional suffix appended to cache key (e.g., lockfile hash for precise invalidation)"
             default: ""
+      {{- include "loop-runtime-build-cwts.objectStoreCAVolume" . | nindent 6 }}
       container:
         # The clone runner carries build-object, which copies the cache (#1283).
         image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
@@ -75,6 +76,7 @@ spec:
           - name: workspace
             mountPath: /workspace
             subPath: source
+          {{- include "loop-runtime-build-cwts.objectStoreCAMount" . | nindent 10 }}
         resources:
           requests:
             cpu: "100m"

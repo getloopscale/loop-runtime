@@ -200,7 +200,6 @@ tasks:
     cmds:
       - helm repo add bitnami https://charts.bitnami.com/bitnami || true
       - helm repo add gitea-charts https://dl.gitea.com/charts/ || true
-      - helm repo add minio https://charts.min.io/ || true
       - helm repo add argo https://argoproj.github.io/argo-helm || true
       - helm repo add traefik https://traefik.github.io/charts || true
       - helm repo add jetstack https://charts.jetstack.io || true

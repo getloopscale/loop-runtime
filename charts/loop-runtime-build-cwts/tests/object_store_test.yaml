@@ -79,3 +79,36 @@ tests:
       - notMatchRegex:
           path: spec.templates[0].container.command[2]
           pattern: '(^|\s)mc\s'
+
+  - it: trusts the CA bundle of a store with an authority of its own in every step
+    set:
+      objectStorage:
+        credentials: secret
+        endpoint: https://172.18.0.1:9597
+        caConfigMap:
+          name: aws-emulator-ca
+    asserts:
+      - contains:
+          path: spec.templates[0].container.env
+          content:
+            name: SSL_CERT_FILE
+            value: /etc/object-store-ca/ca-bundle.pem
+      - contains:
+          path: spec.templates[0].container.volumeMounts
+          content:
+            name: object-store-ca
+            mountPath: /etc/object-store-ca
+            readOnly: true
+      - equal:
+          path: spec.templates[0].volumes[0].configMap.name
+          value: aws-emulator-ca
+
+  - it: mounts no CA bundle when the release names none
+    asserts:
+      - notExists:
+          path: spec.templates[0].volumes
+      - notContains:
+          path: spec.templates[0].container.env
+          content:
+            name: SSL_CERT_FILE
+            value: /etc/object-store-ca/ca-bundle.pem

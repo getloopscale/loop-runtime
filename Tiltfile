@@ -5,7 +5,7 @@
 # Ownership Model:
 # - `task setup` owns infrastructure lifecycle (clusters, Helm charts, CRDs, tokens)
 # - `tilt up` owns application lifecycle (API server, TenantController, migrations, dev seed)
-# - `tilt down` does NOT affect infrastructure — PostgreSQL, Gitea, MinIO survive
+# - `tilt down` does NOT affect infrastructure — PostgreSQL, Gitea and the AWS emulator survive
 # - To destroy everything: `task clean:all`
 
 # ---------------------------------------------------------------------------
@@ -43,7 +43,7 @@ if not os.path.exists(GOMOD_TOKEN_PATH):
     )
 
 # ---------------------------------------------------------------------------
-# Helm dependencies (PostgreSQL, Gitea, MinIO)
+# Helm dependencies (PostgreSQL, Gitea)
 # ---------------------------------------------------------------------------
 # These are installed via `task infra:install:core` during `task setup`.
 # Tilt observes them as existing resources for dependency ordering.
@@ -65,12 +65,26 @@ local_resource(
     labels=["infra"],
 )
 
-local_resource(
-    "minio",
-    cmd="kubectl --context k3d-loop-runtime-core -n loop-runtime-system rollout status deployment/minio --timeout=60s",
-    resource_deps=["postgresql"],
-    labels=["infra"],
-)
+# Object storage is the S3 of the AWS emulator on the host (`task emulator:up`), not a
+# release in the cluster: the platform runs no object store of its own. Its endpoint and
+# keys come from .env.s3, which that task writes.
+def _object_store_env():
+    path = ".env.s3"
+    if not os.path.exists(path):
+        fail("No .env.s3: run `task emulator:up` first. Local development keeps its objects in the S3 of the AWS emulator.")
+    env = {}
+    for line in str(read_file(path)).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, value = line.split("=", 1)
+        env[key] = value
+    for key in ["LOOP_RUNTIME_S3_ENDPOINT", "LOOP_RUNTIME_S3_ACCESS_KEY", "LOOP_RUNTIME_S3_SECRET_KEY"]:
+        if not env.get(key):
+            fail(".env.s3 has no " + key + ": run `task emulator:up` again.")
+    return env
+
+OBJECT_STORE_ENV = _object_store_env()
 
 # ---------------------------------------------------------------------------
 # PodDisruptionBudgets — protect stateful services during node drain
@@ -188,12 +202,14 @@ docker_build(
 # file a Tiltfile dependency, and rewriting it on every load reloaded the Tiltfile,
 # which rewrote it again — "(Tiltfile)" never left in_progress (#403). The render is
 # deterministic, so an unchanged file now stays untouched.
-_API_RUNTIME_RENDER = "mkdir -p .tilt-rendered && helm dependency build charts/loop-runtime-api >/dev/null && helm template loop-runtime-api charts/loop-runtime-api -f infra/tilt/loop-runtime-api-values.yaml -s templates/configmap.yaml -s templates/secret.yaml -s templates/clusterrole.yaml -s templates/clusterrolebinding.yaml -n loop-runtime-system > .tilt-rendered/loop-runtime-api-runtime.yaml.next && { cmp -s .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml && rm -f .tilt-rendered/loop-runtime-api-runtime.yaml.next || mv .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml; }"
+_API_RUNTIME_RENDER = "mkdir -p .tilt-rendered && helm dependency build charts/loop-runtime-api >/dev/null && helm template loop-runtime-api charts/loop-runtime-api -f infra/tilt/loop-runtime-api-values.yaml --set-string config.minioEndpoint=\"$LOOP_RUNTIME_S3_ENDPOINT\" --set-string secrets.minioAccessKey=\"$LOOP_RUNTIME_S3_ACCESS_KEY\" --set-string secrets.minioSecretKey=\"$LOOP_RUNTIME_S3_SECRET_KEY\" -s templates/configmap.yaml -s templates/secret.yaml -s templates/clusterrole.yaml -s templates/clusterrolebinding.yaml -n loop-runtime-system > .tilt-rendered/loop-runtime-api-runtime.yaml.next && { cmp -s .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml && rm -f .tilt-rendered/loop-runtime-api-runtime.yaml.next || mv .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml; }"
 
 local_resource(
     "loop-runtime-api-runtime",
     cmd=_API_RUNTIME_RENDER,
+    env=OBJECT_STORE_ENV,
     deps=[
+        ".env.s3",
         "infra/tilt/loop-runtime-api-values.yaml",
         "charts/loop-runtime-api/values.yaml",
         "charts/loop-runtime-api/templates/configmap.yaml",
@@ -214,7 +230,7 @@ local_resource(
 #
 # The `local_resource` still exists and is not redundant: it re-renders when the
 # `deps` change, which is the development loop. This `local()` only guarantees the first render.
-local(_API_RUNTIME_RENDER, quiet=True)
+local(_API_RUNTIME_RENDER, quiet=True, env=OBJECT_STORE_ENV)
 # The chart declares no namespace — a Helm release supplies it — so the raw render
 # would land in `default`, and the loop-runtime-api Deployment in loop-runtime-system then failed with
 # `configmap "loop-runtime-api" not found` (#404). Place every rendered object in loop-runtime-system.
@@ -260,7 +276,7 @@ docker_build(
 k8s_yaml("infra/tilt/tenant-operator-deployment.yaml")
 k8s_resource(
     "tenant-operator",
-    resource_deps=["crds", "loop-runtime-api", "gitea", "minio"],
+    resource_deps=["crds", "loop-runtime-api", "gitea"],
     labels=["loop-runtime"],
 )
 

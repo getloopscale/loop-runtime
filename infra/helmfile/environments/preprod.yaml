@@ -151,7 +151,6 @@ platformImages:
     loopruntime-app-operator: "f5de0bd10e4507d24df248ee41f713cf29d14b05"
     loopruntime-preview-operator: "f5de0bd10e4507d24df248ee41f713cf29d14b05"
     loopruntime-platform-operator: "f5de0bd10e4507d24df248ee41f713cf29d14b05"
-    loopruntime-minio: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-clone-runner: "2ec82451201725550cd0724fddc58ce3ae8e0f9f"
     loopruntime-syft-scanner: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopruntime-cosign-signer: "e275056059a9eb5f7a59c5b9748291810305e5a1"
@@ -463,8 +462,6 @@ profile:
   staticAssets: false
   loopRuntimeCloud: true
   smokeTest: false
-  localObjectStore: false
-  inClusterObjectStore: false
   awsSecretsManager: true
   localSecrets: false           # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: true

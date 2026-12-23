@@ -125,6 +125,12 @@ done
 # Phase 2: loop-runtime platform install
 # ──────────────────────────────────────────────────────────────────────
 log "── Phase 2: loop-runtime platform install"
+# The platform runs no object store of its own: the install points at an external S3
+# (the AWS emulator locally; `task emulator:up` writes LOOP_RUNTIME_S3_ENDPOINT to .env.s3).
+if [[ -z "${LOOP_RUNTIME_S3_ENDPOINT:-}" ]]; then
+  log "  ✗ LOOP_RUNTIME_S3_ENDPOINT is not set: start an external object store (task emulator:up) and export .env.s3"
+  exit 2
+fi
 cat > "$VALUES_FILE" <<EOF
 domain: "$DOMAIN"
 
@@ -139,7 +145,7 @@ auth:
   type: bundled
 
 storage:
-  endpoint: minio.loop-runtime-system.svc.cluster.local:9000
+  endpoint: "$LOOP_RUNTIME_S3_ENDPOINT"
   bucket: loop-runtime-artifacts
 
 profile: minimal

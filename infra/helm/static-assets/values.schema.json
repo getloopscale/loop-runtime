@@ -47,16 +47,16 @@
         "server": {
           "type": "string",
           "minLength": 1,
-          "description": "S3 endpoint host. Local k3d: docker-bridge IP. dev/prod: DO Spaces regional endpoint (sfo3.digitaloceanspaces.com)."
+          "description": "Host of the external S3-compatible store. No default: the cell helmfile fills it from objectStore.endpoint."
         },
         "port": {
           "type": ["integer", "string"],
-          "description": "S3 endpoint port. Local: 32000 (NodePort), DO Spaces: 443. Accepts integer OR numeric string (helmfile may template as either)."
+          "description": "Port of the external store (443 for DO Spaces). Accepts integer OR numeric string (helmfile may template as either)."
         },
         "proto": {
           "type": "string",
           "enum": ["http", "https"],
-          "description": "HTTP for local MinIO over docker bridge. HTTPS for DO Spaces."
+          "description": "Scheme of the external store: http for a local emulator, https otherwise."
         },
         "region": {
           "type": "string",
@@ -67,7 +67,7 @@
         "style": {
           "type": "string",
           "enum": ["path", "virtual"],
-          "description": "URL style. 'path' for MinIO (s3.example.com/bucket/key). 'virtual' for AWS S3 (bucket.s3.example.com/key)."
+          "description": "URL style. 'path' for an S3-compatible store addressed by host (s3.example.com/bucket/key). 'virtual' for AWS S3 (bucket.s3.example.com/key)."
         }
       }
     },

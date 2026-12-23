@@ -122,7 +122,7 @@ if [[ -n "${LOOP_RUNTIME_REGISTRY_ENDPOINT:-}" ]]; then
   log "buildkit-registry-config applied (host-scoped)"
 fi
 
-# 3) MinIO/S3 credentials for artifact upload — passthrough from L1.
+# 3) Object store credentials for artifact upload — passthrough from L1.
 if [[ -n "${LOOP_RUNTIME_BUCKET_NAME:-}" ]]; then
   kubectl create secret generic minio-credentials -n argo \
     --from-literal=accesskey="${LOOP_RUNTIME_SPACES_KEY:-}" \
@@ -133,10 +133,32 @@ if [[ -n "${LOOP_RUNTIME_BUCKET_NAME:-}" ]]; then
   log "minio-credentials applied"
 fi
 
+# 3b) The keys of the external object store for the build steps — IDEMPOTENT.
+# The clone and cache steps (charts/loop-runtime-build-cwts, objectStorage.credentials:
+# secret) read AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY; the SBOM step the API
+# renders (api/internal/builds/argo/syft.go) also reads AWS_DEFAULT_REGION and
+# AWS_ENDPOINT_URL. The platform runs no object store of its own (#1283), so there is
+# no default to fall back on.
+S3_ACCESS_KEY="${LOOP_RUNTIME_S3_ACCESS_KEY:-${LOOP_RUNTIME_SPACES_KEY:-}}"
+S3_SECRET_KEY="${LOOP_RUNTIME_S3_SECRET_KEY:-${LOOP_RUNTIME_SPACES_SECRET:-}}"
+S3_ENDPOINT="${LOOP_RUNTIME_S3_ENDPOINT:-${LOOP_RUNTIME_BUCKET_ENDPOINT:-}}"
+if [[ -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" || -z "$S3_ENDPOINT" ]]; then
+  log "ERROR: the external object store is not named: set LOOP_RUNTIME_S3_ENDPOINT, LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY (the platform runs no object store of its own)"
+  exit 1
+fi
+kubectl create secret generic loop-runtime-minio-credentials -n argo \
+  --from-literal=AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
+  --from-literal=AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+  --from-literal=AWS_DEFAULT_REGION="${LOOP_RUNTIME_S3_REGION:-us-east-1}" \
+  --from-literal=AWS_ENDPOINT_URL="$S3_ENDPOINT" \
+  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+log "loop-runtime-minio-credentials applied (keys of the external object store)"
+
 # 4) Backup all build-cluster Secrets for disaster recovery.
 # The restorable backup lives in generate-secrets.sh; this one used to dump raw
 # `kubectl get -o yaml`, which does not re-apply after the Secret changed.
 KUBECTL_CONTEXT="$KUBECTL_CONTEXT" "$SCRIPT_DIR/generate-secrets.sh" --backup-only \
-  "build-secrets-${ENV}" argo/cosign-signing-key argo/buildkit-registry-config argo/minio-credentials
+  "build-secrets-${ENV}" argo/cosign-signing-key argo/buildkit-registry-config argo/minio-credentials \
+  argo/loop-runtime-minio-credentials
 
 log "build secrets generated for env=$ENV (idempotent — re-runs preserve cosign signing key)"

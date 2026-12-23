@@ -36,8 +36,6 @@ podLabels:
 config:
   # The binary's default is false; ArgoCD is reached over plain HTTP in-cluster.
   argocdInsecure: "false"
-  # The binary's default carries the scheme.
-  minioEndpoint: "http://minio.loop-runtime-system.svc.cluster.local:9000"
   # Unset on this path unless the environment names its issuer (dev-public, drill do).
   # The chart default points at an `ory` namespace that does not exist here.
   jwksUrl: ""
@@ -89,8 +87,8 @@ secrets:
     - name: loop-runtime-api-minio
       optional: true
       reason: >-
-        Object-storage credentials for source bundles, synced by ESO. Absent, uploads use
-        the in-cluster MinIO default of the binary's config.
+        Object-storage credentials for source bundles, synced by ESO. Absent, the API has
+        no object store (it runs none of its own) unless its pod has an IRSA role.
     - name: loop-runtime-api-internal
       optional: true
       reason: >-

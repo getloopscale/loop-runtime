@@ -38,7 +38,6 @@ func helmValues(chart string) ([]byte, string, error) {
 var helmCharts = []string{
 	"postgresql",
 	"gitea",
-	"minio",
 	"argocd",
 	"cert-manager",
 	"argo-workflows",

@@ -52,7 +52,7 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "minio" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" "aws-ebs-csi-driver" "karpenter" }}
+  {{- range list "jetstack" "traefik" "argo" "gitea-charts" "prometheus-community" "grafana" "open-telemetry" "ory" "nfs-ganesha" "metrics-server" "bitnami" "chaos-mesh" "external-secrets" "opencost" "vmware-tanzu" "agentgateway" "eks" "cnpg" "aws-ebs-csi-driver" "karpenter" }}
   - name: {{ . }}
     url: {{ $.Values.chartMirror }}
     oci: true
@@ -66,8 +66,6 @@ repositories:
     url: https://argoproj.github.io/argo-helm
   - name: gitea-charts
     url: https://dl.gitea.com/charts/
-  - name: minio
-    url: https://charts.min.io/
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
   - name: grafana
@@ -98,7 +96,7 @@ repositories:
   - name: opencost
     url: https://opencost.github.io/opencost-helm-chart
   # velero-backup-dr-plan v1.0 / T1.2 — Velero upstream chart for K8s
-  # resource backups (BSL on DO Spaces in cloud, MinIO in standalone).
+  # resource backups (BSL on S3 or the external S3-compatible store).
   - name: vmware-tanzu
     url: https://vmware-tanzu.github.io/helm-charts
   # agentgateway (Linux Foundation / AAIF) fronts every MCP server on the core cluster
@@ -129,7 +127,8 @@ repositories:
 # Helmfile-level hooks were removed because they ran on every command (list,
 # lint, diff) and required cluster connectivity even in offline validation.
 # Required Secrets:
-#   loop-runtime-system/{loop-runtime-db-credentials,gitea-admin,minio-credentials,
+#   loop-runtime-system/{loop-runtime-db-credentials,gitea-admin,minio-credentials (the keys of
+#   the external object store),
 #                loop-runtime-registry-pull}
 # Apply once: bash infra/helmfile/scripts/generate-secrets.sh <env> mgmt
 # ---------------------------------------------------------------------------
@@ -505,79 +504,9 @@ releases:
           rollingUpdate: null
 {{- end }}
 
-  - name: minio
-    continueOnError: true
-    labels:
-      profile: dashboard-only
-    namespace: loop-runtime-system
-    chart: minio/minio
-    version: 5.4.0{{ dig "chartDigests" "minio" "5.4.0" "" $.Values }}
-    # An environment whose buckets are managed S3 runs no MinIO.
-    installed: {{ .Values.profile.inClusterObjectStore }}
-    values:
-      - ../helm/minio/values.yaml
-      # B25 (CHG-2026-04-28-LAYERED-BOOTSTRAP) — Distributed mode (4 pods × 4
-      # drives EC:2) is a LoopRuntime Cloud production posture (CHG-002a Phase D).
-      # Self-hosting (standalone) runs single-cluster on commodity hardware;
-      # forcing 16 minio pods + 200Gi raw storage is anti-Rule-10 and causes
-      # post-install hook timeouts on k3d (4 pods × 60s init > 60s helm wait).
-      # Distributed only applies to LoopRuntime Cloud profiles.
-{{- if .Values.profile.highAvailability }}
-      - ../helm/minio/values-distributed.yaml
-{{- end }}
-    # MinIO withdrew every binary channel of its community edition (#394): the
-    # chart's quay.io/minio defaults can no longer be pulled. Both images are built
-    # here from pinned source (infra/images/minio, infra/images/clone-runner).
-    #
-    # An environment that declares `platformImages` pulls them from that registry,
-    # pinned by the commit CI built them from (#435) — the same rule as every other
-    # platform image. Otherwise a local registry profile gets the ones `task
-    # images:build` pushes, and any other environment takes them from its declared
-    # registry prefix. Never the chart's dead default.
-    #
-    # Inline values rather than `set:` so `helmfile write-values` shows them: the
-    # chart is remote, and a network-free test can only read what reaches values.
-{{- $platformRegistry := .Values | get "platformImages.registry" "" }}
-      - image:
-{{- if $platformRegistry }}
-          repository: "{{ $platformRegistry }}loopruntime-minio"
-          tag: {{ index .Values.platformImages.tags "loopruntime-minio" | quote }}
-{{- else if .Values.profile.localRegistry }}
-          repository: "k3d-loop-runtime-registry:5000/loop-runtime-minio"
-          tag: "RELEASE.2024-12-18T13-15-44Z"
-{{- else }}
-{{- /* The same rule the platform charts follow: an environment that declares a
-       registry prefix pulls from it; one that declares none (standalone self-host)
-       gets the bare image name, as loopruntime-api's `repository: loopruntime-api` does there. */}}
-          repository: "{{ .Values | get "registries.docrPrefix" "" }}loopruntime-minio"
-          tag: "RELEASE.2024-12-18T13-15-44Z"
-{{- end }}
-        mcImage:
-{{- if $platformRegistry }}
-          repository: "{{ $platformRegistry }}loopruntime-clone-runner"
-          tag: {{ index .Values.platformImages.tags "loopruntime-clone-runner" | quote }}
-{{- else if .Values.profile.localRegistry }}
-          repository: "k3d-loop-runtime-registry:5000/loop-runtime-clone-runner"
-          tag: "v0.1.0"
-{{- else }}
-          repository: "{{ .Values | get "registries.docrPrefix" "" }}loopruntime-clone-runner"
-          tag: "v0.1.0"
-{{- end }}
-{{- if .Values.profile.localObjectStore }}
-    # Standalone: pin MinIO root password deterministically. The chart leaves
-    # rootPassword empty (fail-fast for prod), which makes the official chart
-    # auto-generate a RANDOM password — but loop-runtime-api (infra/tilt/api-deployment.yaml)
-    # and static-assets consume the deterministic loop-runtime-dev-password. Random vs
-    # hardcoded => SOURCE_UPLOAD_FAILED (access denied). Same deterministic-creds
-    # pattern as PG (T1.3). rootUser=loop-runtime-admin comes from values.yaml.
-    set:
-      - name: rootPassword
-        value: "loop-runtime-dev-password"
-{{- end }}
-
   # velero-backup-dr-plan v1.0 / T1.2 — Velero server (Wave -1, infra
   # backup component). Bucket/region/s3Url come from environment values
-  # (T0.2). MinIO bucket pre-created in standalone (EC-4 in minio values).
+  # (T0.2). Its bucket is one of those the external store must hold (README).
   # Schedules overlay activated via values-schedules.yaml (T2.1).
   - name: velero
     continueOnError: true
@@ -585,10 +514,6 @@ releases:
     chart: ../helm/velero
     needs:
       - cert-manager/cert-manager
-{{- if .Values.profile.localObjectStore }}
-      # BSL targets in-cluster MinIO. Wait for MinIO up first.
-      - loop-runtime-system/minio
-{{- end }}
     values:
       - ../helm/velero/values.yaml
       - ../helm/velero/values-schedules.yaml
@@ -631,8 +556,9 @@ releases:
         value: {{ .Values.velero.bucket | quote }}
       - name: velero.configuration.backupStorageLocation[0].config.region
         value: {{ .Values.velero.region | quote }}
+      # The environment's own s3Url, else the external object store of the environment.
       - name: velero.configuration.backupStorageLocation[0].config.s3Url
-        value: {{ .Values.velero.s3Url | quote }}
+        value: {{ .Values | get "velero.s3Url" "" | default (.Values | get "objectStore.endpoint" "") | default (env "LOOP_RUNTIME_S3_ENDPOINT") | quote }}
 {{- end }}
 
   # Wave 0: Platform services
@@ -922,9 +848,6 @@ releases:
     needs:
       - argocd/argocd
       - loop-runtime-system/gitea
-{{- if .Values.profile.inClusterObjectStore }}
-      - loop-runtime-system/minio
-{{- end }}
 {{- if .Values.profile.awsSecretsManager }}
       # The schema at the latest migration and the loop_runtime_api role it connects as.
       - loop-runtime-system/database-bootstrap
@@ -993,6 +916,12 @@ releases:
 {{- end }}
       # Layered values per env (T2.2): image channel, pull secret, per-environment
       # config. MUST be LAST in the values list to win merge precedence.
+{{- if not .Values.profile.awsSecretsManager }}
+      # The external S3-compatible store of the environment: the platform runs none of
+      # its own, and the API refuses a key pair without its endpoint.
+      - config:
+          minioEndpoint: {{ .Values | get "objectStore.endpoint" "" | default (env "LOOP_RUNTIME_S3_ENDPOINT") | quote }}
+{{- end }}
       - values/{{ .Environment.Name }}/loop-runtime-api.yaml.gotmpl
     set:
       # Finding 2026-05-12 — wire env-file `replicas.api` to chart

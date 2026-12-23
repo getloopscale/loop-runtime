@@ -13,13 +13,12 @@ export interface PlatformConfig {
   readonly region: string;
   readonly dnsZone: string;
 
-  // Spaces credentials (needed for Loki S3 backend, MinIO credentials)
+  // Spaces credentials (needed for the Loki S3 backend and the object store keys)
   readonly spacesAccessKeyId: pulumi.Output<string>;
   readonly spacesSecretAccessKey: pulumi.Output<string>;
 
   // Service passwords
   readonly giteaAdminPassword?: pulumi.Output<string>;
-  readonly minioRootPassword?: pulumi.Output<string>;
 
   // Cloudflare (optional)
   readonly cfApiToken?: pulumi.Output<string>;
@@ -44,7 +43,6 @@ export function loadPlatformConfig(): PlatformConfig {
     spacesSecretAccessKey: config.requireSecret("spacesSecretAccessKey"),
 
     giteaAdminPassword: config.getSecret("giteaAdminPassword") ?? undefined,
-    minioRootPassword: config.getSecret("minioRootPassword") ?? undefined,
 
     cfApiToken: config.getSecret("cfApiToken") ?? undefined,
     cfAccountId: config.get("cfAccountId") ?? undefined,

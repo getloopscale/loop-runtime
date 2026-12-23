@@ -26,6 +26,7 @@ spec:
           duration: "5s"
           factor: "2"
           maxDuration: "30s"
+      {{- include "loop-runtime-build-cwts.objectStoreCAVolume" . | nindent 6 }}
       container:
         # SEC-004: Custom image with build-object + source-unpack baked in (no runtime downloads, no Git).
         # Built from: infra/images/clone-runner/Dockerfile
@@ -97,6 +98,7 @@ spec:
         volumeMounts:
           - name: workspace
             mountPath: /volume
+          {{- include "loop-runtime-build-cwts.objectStoreCAMount" . | nindent 10 }}
         resources:
           requests:
             cpu: "100m"

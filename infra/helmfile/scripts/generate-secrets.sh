@@ -18,6 +18,9 @@
 #   LOOP_RUNTIME_DB_HOST, LOOP_RUNTIME_DB_PORT, LOOP_RUNTIME_DB_NAME, LOOP_RUNTIME_DB_USER, LOOP_RUNTIME_DB_PASSWORD
 #   LOOP_RUNTIME_REGISTRY_ENDPOINT, LOOP_RUNTIME_BUCKET_NAME, LOOP_RUNTIME_BUCKET_ENDPOINT
 #   LOOP_RUNTIME_SPACES_KEY, LOOP_RUNTIME_SPACES_SECRET
+#
+# Required (core): the keys of the external object store, LOOP_RUNTIME_S3_ACCESS_KEY and
+#   LOOP_RUNTIME_S3_SECRET_KEY (on DigitalOcean the Spaces keys stand in for them).
 #   LOOP_RUNTIME_GITEA_ADMIN_PASSWORD, LOOP_RUNTIME_GITEA_TOKEN
 #
 # Backup: every successful run dumps loop-runtime-platform-secrets to
@@ -480,33 +483,29 @@ if kubectl get namespace argocd >/dev/null 2>&1 && \
   fi
 fi
 
-# 3) MinIO / S3 root creds — IDEMPOTENT.
-# Cloud (DO Spaces): uses LOOP_RUNTIME_SPACES_KEY / LOOP_RUNTIME_SPACES_SECRET from Pulumi.
-# Standalone: MUST match the MinIO chart root (rootUser=loop-runtime-admin from
-# infra/helm/minio/values.yaml + rootPassword=loop-runtime-dev-password pinned in the
-# standalone helmfile set:) AND the loop-runtime-api env (infra/tilt/api-deployment.yaml).
-# Using minioadmin/random here diverged from MinIO's actual root, causing
-# SOURCE_UPLOAD_FAILED (access denied) on every deploy. Deterministic creds,
-# same pattern as PG (T1.3).
-if [[ -n "${LOOP_RUNTIME_SPACES_KEY:-}" ]]; then
-  apply_secret minio-credentials loop-runtime-system \
-    --from-literal=accesskey="${LOOP_RUNTIME_SPACES_KEY}" \
-    --from-literal=secretkey="${LOOP_RUNTIME_SPACES_SECRET:-}"
-else
-  MINIO_ACCESS="${MINIO_ROOT_USER:-loop-runtime-admin}"
-  MINIO_SECRET="${MINIO_ROOT_PASSWORD:-loop-runtime-dev-password}"
-  apply_secret minio-credentials loop-runtime-system \
-    --from-literal=accesskey="$MINIO_ACCESS" \
-    --from-literal=secretkey="$MINIO_SECRET"
+# 3) Object store keys — IDEMPOTENT.
+# The platform runs no object store of its own (#1283): these are the keys of the
+# external S3-compatible store the environment names in objectStore.endpoint (or
+# LOOP_RUNTIME_S3_ENDPOINT): LOOP_RUNTIME_S3_ACCESS_KEY / LOOP_RUNTIME_S3_SECRET_KEY, or
+# on DigitalOcean the Spaces keys Pulumi exports. There is no default key to fall back
+# on, so a missing pair stops the install here instead of at the first upload.
+S3_ACCESS_KEY="${LOOP_RUNTIME_S3_ACCESS_KEY:-${LOOP_RUNTIME_SPACES_KEY:-}}"
+S3_SECRET_KEY="${LOOP_RUNTIME_S3_SECRET_KEY:-${LOOP_RUNTIME_SPACES_SECRET:-}}"
+if [[ -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" ]]; then
+  echo "generate-secrets: the external object store has no keys: set LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY (the platform runs no object store of its own)" >&2
+  exit 1
 fi
+apply_secret minio-credentials loop-runtime-system \
+  --from-literal=accesskey="$S3_ACCESS_KEY" \
+  --from-literal=secretkey="$S3_SECRET_KEY"
 
 # 3b) Velero S3 credentials — IDEMPOTENT.
 # velero-backup-dr-plan v1.0 / T1.3 + EC-3 fix.
 #
 # Velero expects an AWS credentials INI file under key "cloud" in the
-# Secret. Same LOOP_RUNTIME_SPACES_KEY/SECRET (or MinIO root creds in standalone)
-# that drive minio-credentials — DO Spaces uses global API keys so we
-# can't isolate IAM per bucket (documented as EC-6 risk in the plan).
+# Secret. The same keys of the external store that drive minio-credentials — DO
+# Spaces uses global API keys so we can't isolate IAM per bucket (documented as EC-6
+# risk in the plan).
 #
 # ensure_namespace velero-system runs BEFORE the Helmfile installs the
 # velero release (which would create the namespace via createNamespace).
@@ -514,14 +513,7 @@ fi
 # "namespaces not found" because generate-secrets runs before helmfile
 # sync. Idempotent re-runs work because the namespace will already exist.
 ensure_namespace velero-system
-if [[ -n "${LOOP_RUNTIME_SPACES_KEY:-}" ]]; then
-  VELERO_AK="${LOOP_RUNTIME_SPACES_KEY}"
-  VELERO_SK="${LOOP_RUNTIME_SPACES_SECRET:-}"
-else
-  VELERO_AK="${MINIO_ROOT_USER:-loop-runtime-admin}"
-  VELERO_SK="${MINIO_ROOT_PASSWORD:-loop-runtime-dev-password}"
-fi
-VELERO_CLOUD_INI="$(printf '[default]\naws_access_key_id=%s\naws_secret_access_key=%s\n' "$VELERO_AK" "$VELERO_SK")"
+VELERO_CLOUD_INI="$(printf '[default]\naws_access_key_id=%s\naws_secret_access_key=%s\n' "$S3_ACCESS_KEY" "$S3_SECRET_KEY")"
 apply_secret velero-s3-credentials velero-system \
   --from-literal=cloud="$VELERO_CLOUD_INI"
 

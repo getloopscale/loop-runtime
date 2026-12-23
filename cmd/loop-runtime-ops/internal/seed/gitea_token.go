@@ -115,7 +115,7 @@ func (s *GiteaTokenSeed) Run(d Deps) Result {
 	}
 
 	// Layer 4: rollout restart consumers if present.
-	for _, dep := range []string{minioLoopRuntimeAPIDeployment, loopRuntimeTenantOperatorDeploy} {
+	for _, dep := range []string{loopRuntimeAPIDeployment, loopRuntimeTenantOperatorDeploy} {
 		if err := d.Kube.RolloutRestartDeployment(d.Ctx, giteaAdminNamespace, dep); err != nil {
 			// Skip-with-INFO: if the deployment doesn't exist, bash `skip` semantics
 			// (log + continue). We map to a soft continue via an error-swallow only

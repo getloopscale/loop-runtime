@@ -82,25 +82,25 @@ func (s *ArgoCDTokenSeed) Run(d Deps) Result {
 	// the namespace, and the failure is silent on our side: the seed stops, the
 	// chain goes on, and the effect shows up in another system. Idempotent — a
 	// Get when the namespace exists, which is the usual path.
-	if err := d.Kube.EnsureNamespace(d.Ctx, minioNamespace); err != nil {
-		return Result{Verdict: FAIL, Reason: fmt.Sprintf("ensure namespace %s: %v", minioNamespace, err)}
+	if err := d.Kube.EnsureNamespace(d.Ctx, platformNamespace); err != nil {
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("ensure namespace %s: %v", platformNamespace, err)}
 	}
 	// loop-runtime-api-tokens is shared (gitea-token from the gitea-token seed,
 	// cf-api-token from External Secrets): write only the argocd-token key.
-	if err := d.Kube.MergeSecretData(d.Ctx, minioNamespace, loopRuntimeAPITokensSecret,
+	if err := d.Kube.MergeSecretData(d.Ctx, platformNamespace, loopRuntimeAPITokensSecret,
 		map[string][]byte{loopRuntimeAPITokensKey: []byte(token)}); err != nil {
-		return Result{Verdict: FAIL, Reason: fmt.Sprintf("apply %s/%s: %v", minioNamespace, loopRuntimeAPITokensSecret, err)}
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("apply %s/%s: %v", platformNamespace, loopRuntimeAPITokensSecret, err)}
 	}
 	// Step 4: rollout restart loop-runtime-api. A loop-runtime-api not deployed yet reads the
 	// token when it starts, so there is nothing to restart — the same rule the
 	// gitea-token seed applies. Any other error is a real failure.
-	if err := d.Kube.RolloutRestartDeployment(d.Ctx, minioNamespace, minioLoopRuntimeAPIDeployment); err != nil {
+	if err := d.Kube.RolloutRestartDeployment(d.Ctx, platformNamespace, loopRuntimeAPIDeployment); err != nil {
 		if !isNotFoundErr(err) {
-			return Result{Verdict: FAIL, Reason: fmt.Sprintf("rollout %s/%s: %v", minioNamespace, minioLoopRuntimeAPIDeployment, err)}
+			return Result{Verdict: FAIL, Reason: fmt.Sprintf("rollout %s/%s: %v", platformNamespace, loopRuntimeAPIDeployment, err)}
 		}
-		return Result{Verdict: PASS, Reason: fmt.Sprintf("minted argocd token → %s/%s (%s not deployed yet — nothing to restart)", minioNamespace, loopRuntimeAPITokensSecret, minioLoopRuntimeAPIDeployment)}
+		return Result{Verdict: PASS, Reason: fmt.Sprintf("minted argocd token → %s/%s (%s not deployed yet — nothing to restart)", platformNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPIDeployment)}
 	}
-	return Result{Verdict: PASS, Reason: fmt.Sprintf("minted argocd token → %s/%s + rollout %s", minioNamespace, loopRuntimeAPITokensSecret, minioLoopRuntimeAPIDeployment)}
+	return Result{Verdict: PASS, Reason: fmt.Sprintf("minted argocd token → %s/%s + rollout %s", platformNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPIDeployment)}
 }
 
 // Verify probes the Secret exists AND the argocd-token key is non-empty.
@@ -108,14 +108,14 @@ func (s *ArgoCDTokenSeed) Run(d Deps) Result {
 // second port-forward — the empty-value assertion is a strong enough drift
 // probe for the operator use case).
 func (s *ArgoCDTokenSeed) Verify(d Deps) Result {
-	got, err := d.Kube.GetSecret(d.Ctx, minioNamespace, loopRuntimeAPITokensSecret)
+	got, err := d.Kube.GetSecret(d.Ctx, platformNamespace, loopRuntimeAPITokensSecret)
 	if err != nil {
-		return Result{Verdict: FAIL, Reason: fmt.Sprintf("get %s/%s: %v", minioNamespace, loopRuntimeAPITokensSecret, err)}
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("get %s/%s: %v", platformNamespace, loopRuntimeAPITokensSecret, err)}
 	}
 	if len(got.Data[loopRuntimeAPITokensKey]) == 0 {
-		return Result{Verdict: FAIL, Reason: fmt.Sprintf("%s/%s.%s missing/empty", minioNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPITokensKey)}
+		return Result{Verdict: FAIL, Reason: fmt.Sprintf("%s/%s.%s missing/empty", platformNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPITokensKey)}
 	}
-	return Result{Verdict: PASS, Reason: fmt.Sprintf("%s/%s.%s present", minioNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPITokensKey)}
+	return Result{Verdict: PASS, Reason: fmt.Sprintf("%s/%s.%s present", platformNamespace, loopRuntimeAPITokensSecret, loopRuntimeAPITokensKey)}
 }
 
 // argocdSessionLogin POSTs /api/v1/session with admin credentials and returns

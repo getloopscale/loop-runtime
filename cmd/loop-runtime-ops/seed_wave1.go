@@ -18,7 +18,7 @@ func init() {
 	seedRegistry.Register(seed.NewStripeWebhookSecretSeed())
 	seedRegistry.Register(seed.NewStripeAPIKeysSeed())
 	seedRegistry.Register(seed.NewArgoCDGiteaCredsSeed())
-	seedRegistry.Register(seed.NewMinioCanonicalSeed())
+	seedRegistry.Register(seed.NewObjectStoreBucketsSeed())
 	// Wave 2 — HTTP-API (port-forward-based)
 	seedRegistry.Register(seed.NewArgoCDTokenSeed())
 	seedRegistry.Register(seed.NewGiteaTokenSeed())

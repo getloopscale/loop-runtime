@@ -42,8 +42,6 @@ chartDigests:
     "0.5.0-sha-4d1f326": "@sha256:fdca004c7cc11793956a6f0d783fdfd61b02fae4d2504bc20ae2dd53f9521046"
   metrics-server:
     "3.12.1": "@sha256:86dd1e35e00e9103af557ba1edd283136d855fff7ca323442e95a9fcd3031c16"
-  minio:
-    "5.4.0": "@sha256:a6f2c81fce999978d4e4c67f0e62e2e269660576c694d3d83701b296d9214148"
   nfs-server-provisioner:
     "1.8.0": "@sha256:08b47e1ded5afc5b3cae62625a153748fb51c5b29dbaac6b24e2c1d4f2e0c171"
   openbao:

@@ -127,28 +127,6 @@ func TestB23ServiceMonitorDisabled(t *testing.T) {
 	}
 }
 
-func TestB25MinioDistributedConditional(t *testing.T) {
-	data, err := os.ReadFile("../../helmfile/core.helmfile.yaml.gotmpl")
-	if err != nil {
-		t.Fatalf("read mgmt helmfile: %v", err)
-	}
-	s := string(data)
-	idx := strings.Index(s, "../helm/minio/values-distributed.yaml")
-	if idx < 0 {
-		t.Fatal("B25: values-distributed.yaml include not found")
-	}
-	// Walk back ~400 chars and assert one of: legacy negation OR positive allowlist.
-	start := idx - 400
-	if start < 0 {
-		start = 0
-	}
-	context := s[start:idx]
-	if !strings.Contains(context, `{{- if .Values.profile.highAvailability }}`) {
-		t.Errorf("B25 regression: minio values-distributed.yaml must be gated by profile.highAvailability")
-	}
-	assertHighAvailabilityOnlyInCloudProfiles(t, "B25")
-}
-
 func TestB26MetricsServerInstalledFalse(t *testing.T) {
 	data, err := os.ReadFile("../../helmfile/core.helmfile.yaml.gotmpl")
 	if err != nil {

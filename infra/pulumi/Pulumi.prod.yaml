@@ -29,7 +29,6 @@ config:
   #   pulumi config set --secret spacesSecretAccessKey <value> --stack prod
   #   pulumi config set --secret digitaloceanToken <value> --stack prod
   #   pulumi config set --secret giteaAdminPassword <strong-password> --stack prod
-  #   pulumi config set --secret minioRootPassword <strong-password> --stack prod
   # Observability — Tempo trace storage (MEET-020)
   loop-runtime-infra:tempoStorageBucket: loop-runtime-traces
   # Cloudflare (required for CF Tunnel + static delivery):

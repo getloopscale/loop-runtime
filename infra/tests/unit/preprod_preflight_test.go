@@ -35,7 +35,7 @@ releases:
 - name: agentgateway
   chart: agentgateway/agentgateway
   version: v1.5.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-- name: minio
+- name: disabled-addon
   chart: jetstack/not-installed
   version: 1.0.0
   installed: false

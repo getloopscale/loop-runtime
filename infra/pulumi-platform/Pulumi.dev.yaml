@@ -13,4 +13,3 @@ config:
   # loop-runtime-platform:spacesSecretAccessKey
   # loop-runtime-platform:cfApiToken
   # loop-runtime-platform:giteaAdminPassword
-  # loop-runtime-platform:minioRootPassword

@@ -141,7 +141,7 @@ var _ = Describe("Journey 12: Velero Backup & DR", Label("journey"), func() {
 		}, 2*time.Minute, 5*time.Second).Should(
 			Equal("Available"),
 			"BackupStorageLocation default must be Available "+
-				"(check S3/MinIO connectivity + credentials Secret)",
+				"(check S3 connectivity + credentials Secret)",
 		)
 	})
 

@@ -84,15 +84,26 @@ spec:
             # The binary has no default mode: local development is named explicitly.
             - name: LOOP_RUNTIME_ENV
               value: "development"
-            # MinIO for source operations
+            # The S3 of the AWS emulator for source operations: the same endpoint and keys
+            # the Tiltfile renders into the loop-runtime-api ConfigMap and Secret from .env.s3.
             - name: MINIO_ENDPOINT
-              value: "http://minio.loop-runtime-system.svc.cluster.local:9000"
-            - name: MINIO_CROSS_CLUSTER_ENDPOINT
-              value: "http://172.18.0.3:32000"
+              valueFrom:
+                configMapKeyRef:
+                  name: loop-runtime-api
+                  key: MINIO_ENDPOINT
             - name: MINIO_ACCESS_KEY
-              value: "loop-runtime-admin"
+              valueFrom:
+                secretKeyRef:
+                  name: loop-runtime-api
+                  key: MINIO_ACCESS_KEY
             - name: MINIO_SECRET_KEY
-              value: "loop-runtime-dev-password"
+              valueFrom:
+                secretKeyRef:
+                  name: loop-runtime-api
+                  key: MINIO_SECRET_KEY
+            # The system roots plus the emulator's CA (ConfigMap aws-emulator-ca).
+            - name: SSL_CERT_FILE
+              value: /etc/aws-emulator/ca-bundle.pem
             # Gitea for gitops operations
             - name: GITEA_URL
               value: "http://gitea-http.loop-runtime-system.svc.cluster.local:3000"
@@ -165,6 +176,9 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: aws-emulator-ca
+              mountPath: /etc/aws-emulator
+              readOnly: true
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
@@ -175,6 +189,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        - name: aws-emulator-ca
+          configMap:
+            name: aws-emulator-ca
         - name: build-kubeconfig
           configMap:
             name: loop-runtime-build-kubeconfig

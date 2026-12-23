@@ -50,7 +50,7 @@ func TestASkippedSeedIsCountedAsSkippedNotPassed(t *testing.T) {
 }
 
 func TestAPassingSeedIsStillCountedAsPassed(t *testing.T) {
-	got := runStepOutcome(t, "seed minio: PASS — bucket ready", 0)
+	got := runStepOutcome(t, "seed object-store-buckets: PASS — 6 buckets ready", 0)
 	if !strings.HasPrefix(got, "PASS: 9-stub") || !strings.Contains(got, "PASS=1 FAIL=0 SKIP=0") {
 		t.Errorf("a passing seed was not recorded as PASS: %q", got)
 	}

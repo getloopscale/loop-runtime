@@ -64,16 +64,21 @@ func TestLoad_StaticKeysWinOverTheIRSARole(t *testing.T) {
 	}
 }
 
-func TestLoad_WithoutARoleTheObjectStoreKeepsTheInClusterDefaults(t *testing.T) {
+// The platform runs no object store of its own: without a role and without a
+// configured store there is no endpoint and no key to fall back on.
+func TestLoad_WithoutARoleOrAConfiguredStoreThereIsNoObjectStore(t *testing.T) {
 	clearIRSARole(t)
+	t.Setenv("MINIO_ENDPOINT", "")
+	t.Setenv("MINIO_ACCESS_KEY", "")
+	t.Setenv("MINIO_SECRET_KEY", "")
 
 	cfg := Load()
 
 	if cfg.ObjectStoreAWSCredentials {
 		t.Error("ObjectStoreAWSCredentials = true without a role")
 	}
-	if cfg.MinIOAccessKey != devDefaultMinIOAccessKey || cfg.MinIOEndpoint == "" {
-		t.Errorf("got key %q endpoint %q, want the in-cluster MinIO defaults", cfg.MinIOAccessKey, cfg.MinIOEndpoint)
+	if cfg.MinIOEndpoint != "" || cfg.MinIOAccessKey != "" || cfg.MinIOSecretKey != "" {
+		t.Errorf("got endpoint %q key %q, want no object store default", cfg.MinIOEndpoint, cfg.MinIOAccessKey)
 	}
 }
 
@@ -120,5 +125,22 @@ func TestValidate_ProductionRefusesAnObjectStoreWithNoCredentials(t *testing.T) 
 
 	if err == nil || !strings.Contains(err.Error(), "object store") {
 		t.Fatalf("err = %v, want an error saying the object store has no credentials", err)
+	}
+}
+
+// A key pair is the external store's, and there is no in-cluster store to
+// guess an address for: production refuses keys without an endpoint instead of
+// starting with no object store.
+func TestValidate_ProductionRefusesStaticKeysWithoutAnEndpoint(t *testing.T) {
+	cfg := Config{Env: "production", MinIOAccessKey: "store-key", MinIOSecretKey: "store-secret"}
+
+	err := cfg.validateProductionCredentials()
+
+	if err == nil || !strings.Contains(err.Error(), "MINIO_ENDPOINT") {
+		t.Fatalf("want an error naming MINIO_ENDPOINT, got %v", err)
+	}
+	cfg.MinIOEndpoint = "https://s3.example.test"
+	if err := cfg.validateProductionCredentials(); err != nil && strings.Contains(err.Error(), "MINIO_") {
+		t.Fatalf("keys with an endpoint must pass the object store check: %v", err)
 	}
 }

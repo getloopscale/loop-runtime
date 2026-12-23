@@ -176,7 +176,7 @@ const stagingPins = `platformImages:
   registry: "ghcr.io/getloopscale/"
   tags:
     loopruntime-api: "develop-1111111"
-    loopruntime-minio: "develop-1111111"
+    loopruntime-syft-scanner: "develop-1111111"
     loopconsole: "develop-ccccccc"
 `
 
@@ -316,7 +316,7 @@ func TestStagingDeployPinsTheImagesTheCommitPublishedAndKeepsTheOthers(t *testin
 	if len(calls) != 1 {
 		t.Fatalf("the platform ran %d times, want 1\n%s", len(calls), out)
 	}
-	want := map[string]string{"loopruntime-api": "develop-" + sha[:7], "loopruntime-minio": "develop-1111111", "loopconsole": "develop-ccccccc"}
+	want := map[string]string{"loopruntime-api": "develop-" + sha[:7], "loopruntime-syft-scanner": "develop-1111111", "loopconsole": "develop-ccccccc"}
 	for image, tag := range want {
 		if calls[0][image] != tag {
 			t.Errorf("%s deployed as %q, want %q", image, calls[0][image], tag)
@@ -440,7 +440,7 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 		t.Fatalf("first deploy failed: %v\n%s", err, out)
 	}
 	second := h.commit(stagingPins + "# second\n")
-	h.github.published["loopruntime-minio:develop-"+second[:7]] = true
+	h.github.published["loopruntime-syft-scanner:develop-"+second[:7]] = true
 
 	if out, err := h.deploy(); err != nil {
 		t.Fatalf("second deploy failed: %v\n%s", err, out)
@@ -450,7 +450,7 @@ func TestStagingDeployKeepsThePreviousDeploysTagForAnImageTheCommitDidNotBuild(t
 	if len(calls) != 2 {
 		t.Fatalf("the platform ran %d times, want 2", len(calls))
 	}
-	if calls[1]["loopruntime-api"] != "develop-"+first[:7] || calls[1]["loopruntime-minio"] != "develop-"+second[:7] {
+	if calls[1]["loopruntime-api"] != "develop-"+first[:7] || calls[1]["loopruntime-syft-scanner"] != "develop-"+second[:7] {
 		t.Errorf("second deploy pinned %v", calls[1])
 	}
 }

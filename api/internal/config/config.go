@@ -39,9 +39,6 @@ import (
 // cmd/loop-runtime-ops/internal/quality/ finds neither this path nor `devDefault`. The
 // claim was removed rather than left to be trusted.)
 const (
-	devDefaultMinIOAccessKey = "loop-runtime-admin"
-	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
-	devDefaultMinIOSecretKey = "loop-runtime-dev-password"
 	//nolint:gosec // G101: dev default, refused outside development by validateArgoCallbackSecret
 	devDefaultArgoCallbackSecret = "loop-runtime-dev-callback-secret"
 	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
@@ -499,8 +496,7 @@ func Load() Config {
 	defaultKubeconfig := home + "/.kube/config"
 
 	l := &envLoader{}
-	// An IRSA role means AWS S3 is the object store unless one is configured:
-	// no in-cluster MinIO default endpoint and no dev default key.
+	// An IRSA role means AWS S3 is the object store unless one is configured.
 	awsRole := hasAWSWebIdentity()
 	cfg := Config{
 		// Server
@@ -562,7 +558,9 @@ func Load() Config {
 		// dogfood discovered this when the API silently swallowed the
 		// upload error and returned 200 to the CLI, then the build
 		// pipeline failed downstream because the bundle was missing.
-		MinIOEndpoint:             envOr("MINIO_ENDPOINT", objectStoreDefault(awsRole, "http://minio.loop-runtime-system.svc.cluster.local:9000")),
+		// The platform runs no object store of its own (#1283): the endpoint and keys are
+		// the external store's, or empty on an IRSA pod that signs for Amazon S3.
+		MinIOEndpoint:             os.Getenv("MINIO_ENDPOINT"),
 		MinIOCrossClusterEndpoint: envOr("MINIO_CROSS_CLUSTER_ENDPOINT", ""),
 		SourceBucket:              envOr("SOURCE_BUCKET", "loop-runtime-builds"),
 		StaticAssetsBucket:        os.Getenv("STATIC_ASSETS_BUCKET"),
@@ -599,8 +597,8 @@ func Load() Config {
 		// Credentials
 		GiteaToken:          os.Getenv("GITEA_TOKEN"),
 		ArgocdToken:         os.Getenv("ARGOCD_TOKEN"),
-		MinIOAccessKey:      envOr("MINIO_ACCESS_KEY", objectStoreDefault(awsRole, devDefaultMinIOAccessKey)),
-		MinIOSecretKey:      envOr("MINIO_SECRET_KEY", objectStoreDefault(awsRole, devDefaultMinIOSecretKey)),
+		MinIOAccessKey:      os.Getenv("MINIO_ACCESS_KEY"),
+		MinIOSecretKey:      os.Getenv("MINIO_SECRET_KEY"),
 		ArgoCallbackSecret:  os.Getenv("LOOP_RUNTIME_ARGO_CALLBACK_SECRET"),
 		BootstrapSecret:     envOr("LOOP_RUNTIME_BOOTSTRAP_SECRET", devDefaultBootstrapSecret),
 		SecretEncryptionKey: os.Getenv("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY"), // SEC-001: empty = no encryption (dev only)
@@ -746,15 +744,6 @@ func Load() Config {
 // ServiceAccount annotated with eks.amazonaws.com/role-arn.
 func hasAWSWebIdentity() bool {
 	return os.Getenv("AWS_ROLE_ARN") != "" && os.Getenv("AWS_WEB_IDENTITY_TOKEN_FILE") != ""
-}
-
-// objectStoreDefault is the in-cluster object store default, or nothing when
-// the pod has an IRSA role and the object store is AWS S3.
-func objectStoreDefault(awsRole bool, inCluster string) string {
-	if awsRole {
-		return ""
-	}
-	return inCluster
 }
 
 // Validate logs warnings about insecure defaults and returns an error for
@@ -1048,12 +1037,6 @@ func (c Config) validateProductionCredentials() error {
 	if err := c.validateObjectStoreCredentials(); err != nil {
 		return err
 	}
-	if c.MinIOAccessKey == devDefaultMinIOAccessKey {
-		return fmt.Errorf("MINIO_ACCESS_KEY using default dev credentials in production — override via MINIO_ACCESS_KEY env var")
-	}
-	if c.MinIOSecretKey == devDefaultMinIOSecretKey {
-		return fmt.Errorf("MINIO_SECRET_KEY using default dev credentials in production — override via MINIO_SECRET_KEY env var")
-	}
 	if c.BootstrapSecret == devDefaultBootstrapSecret {
 		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
 	}
@@ -1071,6 +1054,8 @@ func (c Config) validateObjectStoreCredentials() error {
 		return fmt.Errorf("MINIO_SECRET_KEY is set without MINIO_ACCESS_KEY: set both, or neither to sign with the pod's IRSA role")
 	case c.MinIOAccessKey == "" && !c.ObjectStoreAWSCredentials:
 		return fmt.Errorf("the object store has no credentials in production: set MINIO_ACCESS_KEY and MINIO_SECRET_KEY, or run the API with an IRSA role (AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE)")
+	case c.MinIOAccessKey != "" && c.MinIOEndpoint == "":
+		return fmt.Errorf("MINIO_ACCESS_KEY is set without MINIO_ENDPOINT: the key pair is for an external S3-compatible store, so name its URL (the platform runs no object store of its own)")
 	}
 	return nil
 }

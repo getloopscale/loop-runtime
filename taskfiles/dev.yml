@@ -5,6 +5,131 @@ version: "3"
 # (CLI extracted to standalone github.com/getloopscale/loop-runtime-cli — M2 decomposition.)
 
 tasks:
+  # ---------------------------------------------------------------------------
+  # Object storage: the S3 of the AWS emulator
+  # ---------------------------------------------------------------------------
+  # The platform runs no object store of its own (#1283). Local development uses the S3
+  # of the same AWS emulator release staging runs (its pins live in taskfiles/staging.yml),
+  # on the host, bound to the gateway of the k3d network so every cluster reaches it as
+  # https://<gateway>:9597, the address host.k3d.internal resolves to. `emulator:up` writes
+  # the LOOP_RUNTIME_S3_* variables the helmfiles, generate-secrets.sh, the Tiltfile and
+  # `seed object-store-buckets` read into .env.s3 (gitignored), and the CA bundle that
+  # trusts the emulator into ConfigMap aws-emulator-ca of loop-runtime-system (core) and
+  # argo (build).
+  emulator:install:
+    desc: Download the AWS emulator release staging runs, verified against its SHA-256
+    vars:
+      EMULATOR_REPOSITORY: {sh: yq -e '.vars.EMULATOR_REPOSITORY' taskfiles/staging.yml}
+      EMULATOR_VERSION: {sh: yq -e '.vars.EMULATOR_VERSION' taskfiles/staging.yml}
+      EMULATOR_SHA256: {sh: yq -e '.vars.EMULATOR_SHA256' taskfiles/staging.yml}
+      BIN_DIR: '{{.ROOT_DIR}}/.local/aws-emulator/{{.EMULATOR_VERSION}}'
+    status:
+      - echo "{{.EMULATOR_SHA256}}  {{.BIN_DIR}}/aws-emulator-fork-linux-x64" | sha256sum --check --quiet
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - curl -fsSLo "{{.BIN_DIR}}/aws-emulator-fork-linux-x64.part" "https://github.com/{{.EMULATOR_REPOSITORY}}/releases/download/{{.EMULATOR_VERSION}}/aws-emulator-fork-linux-x64"
+      - echo "{{.EMULATOR_SHA256}}  {{.BIN_DIR}}/aws-emulator-fork-linux-x64.part" | sha256sum --check
+      - chmod 0755 "{{.BIN_DIR}}/aws-emulator-fork-linux-x64.part"
+      - mv "{{.BIN_DIR}}/aws-emulator-fork-linux-x64.part" "{{.BIN_DIR}}/aws-emulator-fork-linux-x64"
+
+  emulator:up:
+    desc: Start the AWS emulator for local development and write .env.s3
+    deps: [emulator:install]
+    vars:
+      EMULATOR_VERSION: {sh: yq -e '.vars.EMULATOR_VERSION' taskfiles/staging.yml}
+      STATE_DIR: '{{.ROOT_DIR}}/.local/aws-emulator'
+      PORT: '9597'
+    cmds:
+      - |
+        set -euo pipefail
+        gateway=$(docker network inspect k3d-loop-runtime -f '{{"{{"}}range .IPAM.Config{{"}}"}}{{"{{"}}.Gateway{{"}}"}}{{"{{"}}end{{"}}"}}')
+        if [ -z "$gateway" ]; then
+          echo "ERROR: no k3d-loop-runtime network: run task clusters:create first" >&2
+          exit 1
+        fi
+        state="{{.STATE_DIR}}"
+        pidfile="$state/emulator.pid"
+        if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+          echo "AWS emulator already running (pid $(cat "$pidfile"))"
+        else
+          mkdir -p "$state/home"
+          HOME="$state/home" RUST_LOG=info EMULATOR_IAM_ENFORCE=off \
+            nohup "$state/{{.EMULATOR_VERSION}}/aws-emulator-fork-linux-x64" \
+            -b "$gateway" -p {{.PORT}} --telemetry off >"$state/emulator.log" 2>&1 &
+          echo $! >"$pidfile"
+        fi
+        # The emulator writes its CA and keys when it starts listening.
+        emulator="$state/home/.aws/emulator/{{.PORT}}"
+        for _ in $(seq 1 60); do
+          [ -s "$emulator/ca.pem" ] && [ -s "$emulator/emulator_credentials" ] && break
+          kill -0 "$(cat "$pidfile")" 2>/dev/null || { echo "ERROR: the AWS emulator exited, see $state/emulator.log" >&2; exit 1; }
+          sleep 1
+        done
+        if [ ! -s "$emulator/ca.pem" ] || [ ! -s "$emulator/emulator_credentials" ]; then
+          echo "ERROR: the AWS emulator wrote no CA or keys under $emulator in 60s, see $state/emulator.log" >&2
+          exit 1
+        fi
+        key() { awk -F' *= *' -v k="$1" '$1 == k { print $2; exit }' "$emulator/emulator_credentials"; }
+        access=$(key aws_access_key_id)
+        secret=$(key aws_secret_access_key)
+        if [ -z "$access" ] || [ -z "$secret" ]; then
+          echo "ERROR: no key pair in $emulator/emulator_credentials" >&2
+          exit 1
+        fi
+        # The system roots plus the emulator's CA: pods that set SSL_CERT_FILE to it keep
+        # trusting public endpoints (GitHub, registries) and trust the emulator too.
+        cat /etc/ssl/certs/ca-certificates.crt "$emulator/ca.pem" >"$state/ca-bundle.pem"
+        umask 077
+        cat >"{{.ROOT_DIR}}/.env.s3" <<ENV
+        LOOP_RUNTIME_S3_ENDPOINT=https://$gateway:{{.PORT}}
+        LOOP_RUNTIME_S3_REGION=us-east-1
+        LOOP_RUNTIME_S3_ACCESS_KEY=$access
+        LOOP_RUNTIME_S3_SECRET_KEY=$secret
+        LOOP_RUNTIME_S3_CA_FILE=$state/ca-bundle.pem
+        ENV
+        echo "AWS emulator S3 at https://$gateway:{{.PORT}}; variables in .env.s3"
+      - task: emulator:ca
+      - task: emulator:buckets
+
+  emulator:ca:
+    desc: Publish the CA bundle that trusts the AWS emulator to the core and build clusters
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
+    cmds:
+      - |
+        set -euo pipefail
+        : "${LOOP_RUNTIME_S3_CA_FILE:?no .env.s3: run task emulator:up}"
+        for target in "{{.CORE_CONTEXT}} loop-runtime-system" "{{.BUILD_CONTEXT}} argo"; do
+          set -- $target
+          kubectl --context "$1" create namespace "$2" --dry-run=client -o yaml | kubectl --context "$1" apply -f - >/dev/null
+          kubectl --context "$1" -n "$2" create configmap aws-emulator-ca \
+            --from-file=ca-bundle.pem="$LOOP_RUNTIME_S3_CA_FILE" --dry-run=client -o yaml \
+            | kubectl --context "$1" apply -f -
+        done
+
+  emulator:buckets:
+    desc: Create the platform buckets on the AWS emulator's S3
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
+    dir: cmd/loop-runtime-ops
+    cmds:
+      - |
+        set -euo pipefail
+        : "${LOOP_RUNTIME_S3_CA_FILE:?no .env.s3: run task emulator:up}"
+        SSL_CERT_FILE="$LOOP_RUNTIME_S3_CA_FILE" GOWORK=off go run . seed object-store-buckets
+
+  emulator:down:
+    desc: Stop the AWS emulator of local development (its state is in memory and goes with it)
+    cmds:
+      - |
+        set -euo pipefail
+        pidfile="{{.ROOT_DIR}}/.local/aws-emulator/emulator.pid"
+        if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+          kill "$(cat "$pidfile")"
+          echo "AWS emulator stopped"
+        else
+          echo "AWS emulator not running"
+        fi
+        rm -f "$pidfile"
+
   doctor:
     desc: Check all prerequisites and environment health (run this first!)
     cmds:
@@ -174,12 +299,12 @@ tasks:
 
         echo ""
         echo "=== Core Services (mgmt cluster) ==="
-        for SVC in postgresql gitea-http minio argocd-server; do
+        for SVC in postgresql gitea-http argocd-server; do
           NS="loop-runtime-system"
           if [ "$SVC" = "argocd-server" ]; then NS="argocd"; fi
-          # minio and argocd-server are optional until Sprint 2
+          # argocd-server is optional until Sprint 2
           IS_OPTIONAL=false
-          if [ "$SVC" = "minio" ] || [ "$SVC" = "argocd-server" ]; then IS_OPTIONAL=true; fi
+          if [ "$SVC" = "argocd-server" ]; then IS_OPTIONAL=true; fi
           if kubectl --context {{.CORE_CONTEXT}} -n "$NS" get svc "$SVC" >/dev/null 2>&1; then
             READY=$(kubectl --context {{.CORE_CONTEXT}} -n "$NS" get endpoints "$SVC" -o jsonpath='{.subsets[0].addresses}' 2>/dev/null)
             if [ -n "$READY" ]; then
@@ -197,6 +322,17 @@ tasks:
             FAIL=$((FAIL+1))
           fi
         done
+
+        echo ""
+        echo "=== Object storage (the AWS emulator's S3) ==="
+        EMULATOR_PIDFILE="{{.ROOT_DIR}}/.local/aws-emulator/emulator.pid"
+        if [ -f "$EMULATOR_PIDFILE" ] && kill -0 "$(cat "$EMULATOR_PIDFILE")" 2>/dev/null && [ -s "{{.ROOT_DIR}}/.env.s3" ]; then
+          echo "  [PASS] AWS emulator running (pid $(cat "$EMULATOR_PIDFILE")), .env.s3 written"
+          PASS=$((PASS+1))
+        else
+          echo "  [FAIL] AWS emulator not running. Run: task emulator:up"
+          FAIL=$((FAIL+1))
+        fi
 
         echo ""
         echo "=== API Health ==="
@@ -401,8 +537,7 @@ tasks:
           wait --for=condition=ready pod -l app.kubernetes.io/name=postgresql --timeout=5s
         smoke "gitea pod running" kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system \
           wait --for=condition=ready pod -l app.kubernetes.io/name=gitea --timeout=5s
-        smoke "minio pod running" kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system \
-          wait --for=condition=ready pod -l app=minio --field-selector=status.phase=Running --timeout=5s
+        smoke "AWS emulator running" sh -c 'kill -0 "$(cat "{{.ROOT_DIR}}/.local/aws-emulator/emulator.pid")"'
 
         # 3. CRDs installed
         smoke "Tenant CRD exists" kubectl --context {{.CORE_CONTEXT}} get crd tenants.runtime.getloopscale.com
@@ -601,6 +736,9 @@ tasks:
     desc: Full teardown — delete clusters, registry, and all artifacts
     cmds:
       - task: clean
+      # The emulator is bound to the gateway of the k3d network the clusters leave with.
+      - task: emulator:down
+      - rm -f "{{.ROOT_DIR}}/.env.s3"
       - |
         echo ""
         echo "Deleting k3d clusters and registry..."

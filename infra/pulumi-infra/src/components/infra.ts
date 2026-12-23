@@ -85,7 +85,7 @@ export function resolveProvider(provider: CloudProvider): CloudProviderFactory {
  * Creates the complete infrastructure topology:
  *
  *   VPC (shared network)
- *   ├── Management Cluster (ArgoCD, Gitea, API, Traefik, cert-manager, Prometheus, Grafana, MinIO)
+ *   ├── Management Cluster (ArgoCD, Gitea, API, Traefik, cert-manager, Prometheus, Grafana)
  *   ├── Build Cluster (Argo Workflows + BuildKit — isolated resource consumption for builds)
  *   ├── Runtime Cluster (user applications only, managed by ArgoCD)
  *   ├── Managed PostgreSQL (platform state)

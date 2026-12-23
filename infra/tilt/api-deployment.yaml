@@ -86,6 +86,10 @@ spec:
           value: /etc/loop-runtime/build-kubeconfig
         - name: CELL_0_KUBECONFIG
           value: /etc/loop-runtime/runtime/kubeconfig
+        # The system roots plus the CA of the AWS emulator, whose S3 holds the sources
+        # (ConfigMap aws-emulator-ca, published by `task emulator:up`).
+        - name: SSL_CERT_FILE
+          value: /etc/aws-emulator/ca-bundle.pem
         envFrom:
         - secretRef:
             name: loop-runtime-openbao-approle
@@ -134,6 +138,9 @@ spec:
           readOnly: true
         - name: tmp
           mountPath: /tmp
+        - name: aws-emulator-ca
+          mountPath: /etc/aws-emulator
+          readOnly: true
         securityContext:
           runAsNonRoot: true
           allowPrivilegeEscalation: false
@@ -147,6 +154,9 @@ spec:
       - name: tmp
         emptyDir:
           sizeLimit: 512Mi
+      - name: aws-emulator-ca
+        configMap:
+          name: aws-emulator-ca
       - name: build-kubeconfig
         configMap:
           name: loop-runtime-build-kubeconfig

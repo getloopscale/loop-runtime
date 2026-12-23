@@ -239,7 +239,8 @@ check_minio_credentials() {
   local id="T0.3.minio-credentials"
   local missing=()
   local key
-  for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY MINIO_ENDPOINT AWS_DEFAULT_REGION AWS_ENDPOINT_URL; do
+  # The external object store's keys, region and endpoint (infra:install:build writes them).
+  for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION AWS_ENDPOINT_URL; do
     if ! kubectl --context "$BUILD_CTX" -n argo get secret loop-runtime-minio-credentials \
       -o jsonpath="{.data.${key}}" 2>/dev/null | grep -q .; then
       missing+=("$key")
@@ -249,7 +250,7 @@ check_minio_credentials() {
     record "$id" "FAIL" "loop-runtime-minio-credentials missing keys: ${missing[*]}"
     return
   fi
-  record "$id" "PASS" "loop-runtime-minio-credentials has all 5 required keys"
+  record "$id" "PASS" "loop-runtime-minio-credentials has all 4 required keys"
 }
 
 # -----------------------------------------------------------------------------
@@ -291,10 +292,13 @@ check_deploy_env() {
 
   local issues=()
   [[ "$registry_insecure" != "true" ]] && issues+=("REGISTRY_INSECURE=$registry_insecure (expected true)")
-  if [[ -n "$minio_endpoint" ]] && [[ ! "$minio_endpoint" =~ ^https?:// ]]; then
+  # The platform runs no object store of its own, so MINIO_ENDPOINT must name the
+  # external one (the AWS emulator locally).
+  if [[ -z "$minio_endpoint" ]]; then
+    issues+=("MINIO_ENDPOINT unset (no external object store; run task emulator:up)")
+  elif [[ ! "$minio_endpoint" =~ ^https?:// ]]; then
     issues+=("MINIO_ENDPOINT=$minio_endpoint missing scheme")
   fi
-  # NOTE: empty MINIO_ENDPOINT is OK (config.go default has scheme). Only fail if set+broken.
 
   if [[ ${#issues[@]} -gt 0 ]]; then
     record "$id" "FAIL" "${issues[*]}"

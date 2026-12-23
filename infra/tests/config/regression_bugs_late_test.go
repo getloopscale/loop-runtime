@@ -240,23 +240,9 @@ func TestB79LoopRuntimeApiHasTmpVolume(t *testing.T) {
 	}
 }
 
-func TestB75MinioBucketsCompleteness(t *testing.T) {
-	required := []string{"loop-runtime-builds", "loop-runtime-artifacts", "loop-runtime-logs", "loop-runtime-static-assets"}
-	for _, f := range []string{
-		"../../helm/minio/values.yaml",
-		"../../helm/minio/values-distributed.yaml",
-	} {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		s := string(data)
-		for _, b := range required {
-			if !strings.Contains(s, "name: "+b) {
-				t.Errorf("B75 regression: %s missing required bucket %q", f, b)
-			}
-		}
-	}
+// The static assets bucket is one of those the external object store must hold
+// (README, "Object storage"); the build steps upload static apps to it by name.
+func TestStaticAssetsBucketIsNamedByTheBuildConstants(t *testing.T) {
 	// Cross-reference: loop-runtime-static-assets must be named in the argo constants.
 	//
 	// The path is SEARCHED, not hardcoded. It used to read

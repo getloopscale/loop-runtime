@@ -34,8 +34,9 @@ set -euo pipefail
 #
 #   H6 — removed: the build install renders buildkit-registry-config.
 #
-#   H7 — `loop-runtime-minio-credentials` MINIO_ENDPOINT must point to the mgmt
-#        cluster NodePort 32000 reachable on the shared k3d-loop-runtime network.
+#   H7 — removed: the object store is the AWS emulator on the k3d network gateway,
+#        whose address does not move with the clusters, and infra:install:build
+#        writes its keys from .env.s3.
 #
 #   H8, H9 — removed: the install renders loop-runtime-api's attestation images
 #        and loop-runtime-build-cwts' local clone runner.
@@ -269,30 +270,6 @@ done
 # with config.json AND the local registry's buildkitd.toml; H6 recreated it
 # with config.json alone, dropping the insecure-registry setting.
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# H7 — loop-runtime-minio-credentials with mgmt NodePort URL reachable from build.
-# ---------------------------------------------------------------------------
-log "H7: ensuring loop-runtime-minio-credentials in build cluster"
-MINIO_AK=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio \
-  -o jsonpath='{.data.rootUser}' 2>/dev/null | base64 -d 2>/dev/null || true)
-MINIO_SK=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio \
-  -o jsonpath='{.data.rootPassword}' 2>/dev/null | base64 -d 2>/dev/null || true)
-MINIO_EP="http://${MGMT_IP}:32000"
-if [[ -n "$MINIO_AK" && -n "$MINIO_SK" ]]; then
-  kubectl --context "$BUILD_CTX" get ns argo >/dev/null 2>&1 || \
-    kubectl --context "$BUILD_CTX" create ns argo >/dev/null
-  kubectl --context "$BUILD_CTX" -n argo create secret generic loop-runtime-minio-credentials \
-    --from-literal=AWS_ACCESS_KEY_ID="$MINIO_AK" \
-    --from-literal=AWS_SECRET_ACCESS_KEY="$MINIO_SK" \
-    --from-literal=MINIO_ENDPOINT="$MINIO_EP" \
-    --from-literal=AWS_DEFAULT_REGION=us-east-1 \
-    --from-literal=AWS_ENDPOINT_URL="$MINIO_EP" \
-    --dry-run=client -o yaml | kubectl --context "$BUILD_CTX" apply -f - >/dev/null
-  log "  loop-runtime-minio-credentials → $MINIO_EP"
-else
-  warn "MinIO root creds not found in mgmt — H7 skipped"
-fi
 
 # ---------------------------------------------------------------------------
 # H8, H9 — REMOVED (principle_violations#243). The install renders both:

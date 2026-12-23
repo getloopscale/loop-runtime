@@ -5,6 +5,7 @@ package unit
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,41 +43,28 @@ func loadAllCWTs(t *testing.T) map[string]map[string]interface{} {
 
 	cwts := make(map[string]map[string]interface{})
 	for _, f := range files {
-		data, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("cannot read %s: %v", f, err)
-		}
-		// Skip Helm template files — they contain {{ .Values }} syntax
-		// that is not valid YAML until rendered by Helm.
-		if strings.Contains(string(data), "{{ .Values") || strings.Contains(string(data), "{{- if") {
-			t.Logf("skipping Helm template: %s (contains Go template syntax)", filepath.Base(f))
-			continue
-		}
-		var tmpl map[string]interface{}
-		if err := yaml.Unmarshal(data, &tmpl); err != nil {
-			t.Fatalf("invalid YAML in %s: %v", f, err)
-		}
 		name := filepath.Base(f)
-		cwts[name] = tmpl
+		cwts[name] = loadCWT(t, name)
 	}
 	return cwts
 }
 
-// loadCWT reads and parses a single CWT file by its base name (e.g., "cwt-clone.yaml").
-// Returns nil if the file is a Helm template (contains Go template syntax).
+// loadCWT renders one template of the chart with its default values and parses it.
+// The templates are Helm templates, so the raw file is not YAML; reading the rendered
+// document checks what Argo receives, every template included.
 func loadCWT(t *testing.T, filename string) map[string]interface{} {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(cwtDir(), filename))
+	chart := filepath.Dir(cwtDir())
+	out, err := exec.Command("helm", "template", "cwts", chart, "--show-only", "templates/"+filename).CombinedOutput()
 	if err != nil {
-		t.Fatalf("cannot read %s: %v", filename, err)
-	}
-	if strings.Contains(string(data), "{{ .Values") || strings.Contains(string(data), "{{- if") {
-		t.Skipf("skipping Helm template: %s", filename)
-		return nil
+		t.Fatalf("render %s: %v\n%s", filename, err, out)
 	}
 	var tmpl map[string]interface{}
-	if err := yaml.Unmarshal(data, &tmpl); err != nil {
-		t.Fatalf("invalid YAML in %s: %v", filename, err)
+	if err := yaml.Unmarshal(out, &tmpl); err != nil {
+		t.Fatalf("invalid YAML in rendered %s: %v", filename, err)
+	}
+	if tmpl == nil {
+		t.Fatalf("%s rendered no document", filename)
 	}
 	return tmpl
 }
@@ -87,8 +75,6 @@ func loadCWT(t *testing.T, filename string) map[string]interface{} {
 
 func TestCWTs_AllAreValidYAML(t *testing.T) {
 	// Verify expected CWT files exist on disk.
-	// These are Helm templates (contain {{ .Values }}) so they can't be parsed as raw YAML.
-	// YAML validity is validated by kubeconform after Helm rendering in the validate-manifests CI job.
 	expectedCWTs := []string{
 		"cwt-clone.yaml",
 		"cwt-cache-restore.yaml",
@@ -101,7 +87,7 @@ func TestCWTs_AllAreValidYAML(t *testing.T) {
 		}
 	}
 
-	// Parse non-Helm CWTs as YAML (if any exist)
+	// Every CWT renders to one YAML document.
 	cwts := loadAllCWTs(t)
 	for name, tmpl := range cwts {
 		if tmpl == nil {
@@ -291,11 +277,11 @@ func TestCWTs_NoHardcodedValues(t *testing.T) {
 
 func TestCWT_Clone_HasRequiredParams(t *testing.T) {
 	tmpl := loadCWT(t, "cwt-clone.yaml")
-	// BLOCKER-1 fix: Clone now uses MinIO (source bundle), not Gitea.
-	// Parameters: tenant-id + build-id (for MinIO path).
-	// MinIO credentials come from K8s Secret (envFrom), not workflow params.
+	// The clone fetches the build's source archive from the object store, addressed by
+	// tenant, digest and stored object, and checks its size. Object store credentials
+	// come from IRSA or a K8s Secret, not workflow params.
 	assertCWTHasParams(t, tmpl, "cwt-clone.yaml", []string{
-		"tenant-id", "build-id",
+		"tenant-id", "source-digest", "source-object", "source-size",
 	})
 }
 

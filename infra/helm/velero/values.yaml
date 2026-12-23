@@ -7,7 +7,7 @@
 
 velero:
   # Plugin: velero-plugin-for-aws is the canonical S3-compatible plugin.
-  # Works against DO Spaces, MinIO, and AWS S3 with the same config — only
+  # Works against DO Spaces, an S3-compatible store and AWS S3 with the same config — only
   # the s3Url and credentials differ per environment.
   initContainers:
     - name: velero-plugin-for-aws
@@ -24,8 +24,8 @@ velero:
     existingSecret: velero-s3-credentials
 
   configuration:
-    # BackupStorageLocation — provider must be "aws" for both DO Spaces and
-    # MinIO since both are S3-compatible. The actual bucket/region/s3Url
+    # BackupStorageLocation — provider must be "aws" for DO Spaces and any
+    # S3-compatible store. The actual bucket/region/s3Url
     # are templated by the Helmfile env values (T0.2).
     backupStorageLocation:
       - name: default
@@ -35,7 +35,7 @@ velero:
         config:
           region: REPLACE-AT-INSTALL-TIME
           s3Url: REPLACE-AT-INSTALL-TIME
-          # Required for MinIO and DO Spaces; AWS S3 ignores this.
+          # Required for S3-compatible stores and DO Spaces; AWS S3 ignores this.
           s3ForcePathStyle: "true"
           # Disable checksumming on uploads (DO Spaces returns 400 on
           # x-amz-content-sha256 mismatch with chunked uploads — Velero

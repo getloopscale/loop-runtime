@@ -7,10 +7,8 @@
 #
 # Components patched:
 #   - K8s ConfigMap loop-runtime-api@loop-runtime-system on mgmt cluster (Tilt-rendered from charts/loop-runtime-api):
-#       MINIO_CROSS_CLUSTER_ENDPOINT, GITEA_CROSS_CLUSTER_URL,
-#       API_CROSS_CLUSTER_URL, WORKLOAD_INGRESS_URL
+#       GITEA_CROSS_CLUSTER_URL, API_CROSS_CLUSTER_URL, WORKLOAD_INGRESS_URL
 #       (post-T1.1.b commit 3fbde9a13: api-deployment.yaml uses envFrom now)
-#   - Build cluster secrets                 (loop-runtime-minio-credentials MINIO_ENDPOINT)
 #   - infra/helm/promtail/values.yaml       (Loki cross-cluster endpoint)
 #
 # It edits no file git tracks (#264): the committed cross-cluster addresses are
@@ -39,14 +37,14 @@ get_ip() {
   docker inspect "$1" --format "{{(index .NetworkSettings.Networks \"${SHARED_NETWORK}\").IPAddress}}" 2>/dev/null || true
 }
 
-# Mgmt server node IP (NodePorts: 30000=Gitea, 30001=API, 32000=MinIO)
+# Mgmt server node IP (NodePorts: 30000=Gitea, 30001=API)
 MGMT_SERVER=$(get_ip k3d-loop-runtime-core-server-0)
 if [ -z "$MGMT_SERVER" ]; then
   echo "ERROR: Cannot find mgmt server IP on ${SHARED_NETWORK}."
   echo "  Are all clusters running? Run: k3d cluster list"
   exit 1
 fi
-echo "  Mgmt server: $MGMT_SERVER (Gitea:30000, API:30001, MinIO:32000)"
+echo "  Mgmt server: $MGMT_SERVER (Gitea:30000, API:30001)"
 
 # Workload LB IP (HTTP/HTTPS traffic via Traefik)
 WORKLOAD_LB=$(get_ip k3d-loop-runtime-cell-0-serverlb)
@@ -99,7 +97,6 @@ patch_cm_key() {
 }
 
 if kubectl --context "$MGMT_CTX" get configmap "$API_CM_NAME" -n "$API_CM_NS" >/dev/null 2>&1; then
-  patch_cm_key "MINIO_CROSS_CLUSTER_ENDPOINT" "http://${MGMT_SERVER}:32000"
   patch_cm_key "GITEA_CROSS_CLUSTER_URL"      "http://${MGMT_SERVER}:30000"
   patch_cm_key "API_CROSS_CLUSTER_URL"        "http://${MGMT_SERVER}:30001"
   patch_cm_key "WORKLOAD_INGRESS_URL"         "http://${WORKLOAD_LB}:80"
@@ -117,30 +114,6 @@ else
   echo "WARNING: ConfigMap ${API_CM_NAME} not found in ${API_CM_NS} on ${MGMT_CTX}"
   echo "  Skipping API runtime URL patches — Tilt apply will create the ConfigMap separately"
   echo "  (the ConfigMap source is charts/loop-runtime-api/templates/configmap.yaml, rendered by the Tiltfile)"
-fi
-
-# ---------------------------------------------------------------------------
-# Build cluster MinIO credentials (cross-cluster endpoint)
-# ---------------------------------------------------------------------------
-echo ""
-echo "=== Patching build cluster secrets ==="
-
-BUILD_KUBECONFIG=$(k3d kubeconfig write loop-runtime-build 2>/dev/null || true)
-if [ -n "$BUILD_KUBECONFIG" ]; then
-  # loop-runtime-minio-credentials — MINIO_ENDPOINT used by CWTs
-  CURRENT_MINIO=$(kubectl --kubeconfig="$BUILD_KUBECONFIG" get secret loop-runtime-minio-credentials -n argo \
-    -o jsonpath='{.data.MINIO_ENDPOINT}' 2>/dev/null | base64 -d 2>/dev/null || true)
-  NEW_MINIO="http://${MGMT_SERVER}:32000"
-  if [ -n "$CURRENT_MINIO" ] && [ "$CURRENT_MINIO" != "$NEW_MINIO" ]; then
-    ENCODED=$(echo -n "$NEW_MINIO" | base64 -w0)
-    kubectl --kubeconfig="$BUILD_KUBECONFIG" patch secret loop-runtime-minio-credentials -n argo \
-      -p "{\"data\":{\"MINIO_ENDPOINT\":\"${ENCODED}\"}}" 2>&1
-    echo "  loop-runtime-minio-credentials MINIO_ENDPOINT: $CURRENT_MINIO → $NEW_MINIO"
-  else
-    echo "  loop-runtime-minio-credentials MINIO_ENDPOINT: already correct ($NEW_MINIO)"
-  fi
-else
-  echo "WARNING: Cannot get kubeconfig for loop-runtime-build — skipping"
 fi
 
 # ---------------------------------------------------------------------------

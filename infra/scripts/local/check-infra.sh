@@ -15,8 +15,8 @@
 #            cluster that has no Workflow CRD.
 #        (b) gitea-admin.token holding the 32-char chart default
 #            instead of a 40-char real API token with required scopes.
-#        (c) minio-credentials.secretkey out of sync with MinIO
-#            rootPassword → SignatureDoesNotMatch.
+#        (c) minio-credentials (the external object store's keys) out of
+#            sync with the store → SignatureDoesNotMatch.
 #        (d) operator chart networkPolicy.extraEgress pointing at
 #            namespace `gitea` when gitea is in `loop-runtime-system`.
 #
@@ -78,7 +78,6 @@ check_in_cluster C1.3  "$MGMT_CTX" loop-runtime-system loop-runtime-app-operator
 check_in_cluster C1.4  "$MGMT_CTX" loop-runtime-system loop-runtime-platform-operator   deploy
 check_in_cluster C1.5  "$MGMT_CTX" loop-runtime-system loop-runtime-preview-operator    deploy
 check_in_cluster C1.6  "$MGMT_CTX" loop-runtime-system gitea                    deploy
-check_in_cluster C1.7  "$MGMT_CTX" loop-runtime-system minio                    deploy
 check_in_cluster C1.8  "$MGMT_CTX" loop-runtime-auth   ory-kratos               deploy
 check_in_cluster C1.9  "$MGMT_CTX" loop-runtime-auth   ory-hydra                deploy
 check_in_cluster C1.10 "$MGMT_CTX" loop-runtime-system postgresql               sts
@@ -162,17 +161,20 @@ else
   fi
 fi
 
-# C3.4 — MinIO rootPassword + minio-credentials.secretkey must MATCH
-minio_root=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio \
-  -o go-template='{{.data.rootPassword | base64decode}}' 2>/dev/null || true)
-minio_cred=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio-credentials \
+# C3.4 — minio-credentials must hold the keys of the external object store (the AWS
+# emulator locally), the LOOP_RUNTIME_S3_* pair `task emulator:up` writes to .env.s3.
+store_ak=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio-credentials \
+  -o go-template='{{.data.accesskey | base64decode}}' 2>/dev/null || true)
+store_sk=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get secret minio-credentials \
   -o go-template='{{.data.secretkey | base64decode}}' 2>/dev/null || true)
-if [[ -z "$minio_root" || -z "$minio_cred" ]]; then
-  record "C3.4" "FAIL" "MinIO root password OR minio-credentials.secretkey MISSING"
-elif [[ "$minio_root" != "$minio_cred" ]]; then
-  record "C3.4" "FAIL" "MinIO rootPassword (${#minio_root}c) != minio-credentials.secretkey (${#minio_cred}c) — SignatureDoesNotMatch will fire"
+if [[ -z "${LOOP_RUNTIME_S3_ACCESS_KEY:-}" || -z "${LOOP_RUNTIME_S3_SECRET_KEY:-}" ]]; then
+  record "C3.4" "FAIL" "LOOP_RUNTIME_S3_ACCESS_KEY/SECRET_KEY not set — run task emulator:up (it writes .env.s3)"
+elif [[ -z "$store_ak" || -z "$store_sk" ]]; then
+  record "C3.4" "FAIL" "minio-credentials accesskey OR secretkey MISSING"
+elif [[ "$store_ak" != "$LOOP_RUNTIME_S3_ACCESS_KEY" || "$store_sk" != "$LOOP_RUNTIME_S3_SECRET_KEY" ]]; then
+  record "C3.4" "FAIL" "minio-credentials differs from the object store keys in LOOP_RUNTIME_S3_* — SignatureDoesNotMatch will fire"
 else
-  record "C3.4" "PASS" "MinIO rootPassword matches minio-credentials.secretkey (${#minio_root} chars)"
+  record "C3.4" "PASS" "minio-credentials holds the object store keys of LOOP_RUNTIME_S3_*"
 fi
 
 # C3.5 — Kratos ConfigMap OIDC clients must have REAL client_id (not REPLACE_VIA_PULUMI)
@@ -188,7 +190,7 @@ fi
 # -----------------------------------------------------------------------------
 # C4 — NetworkPolicy cross-namespace egress correctness
 # -----------------------------------------------------------------------------
-heading "C4: NetworkPolicy egress targets (loop-runtime-system ns where gitea/minio actually live)"
+heading "C4: NetworkPolicy egress targets (loop-runtime-system ns where gitea actually lives)"
 
 for op in loop-runtime-tenant-operator loop-runtime-app-operator loop-runtime-platform-operator loop-runtime-preview-operator; do
   np=$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get netpol "$op" -o yaml 2>/dev/null || true)

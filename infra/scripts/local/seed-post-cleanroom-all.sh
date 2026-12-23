@@ -15,7 +15,8 @@
 #
 # 1. vault-bootstrap-dev.sh        — OpenBao init + unseal + AppRole +
 #                                    transit chain + SPKI pin
-# 2. loop-runtime-ops seed minio (M15 W1)        — MinIO password reset (mgmt + build)
+# 2. loop-runtime-ops seed object-store-buckets  — the platform buckets in the external
+#                                    object store (the AWS emulator locally)
 # 3. seed-admin-loop-runtime-dev.sh     — Kratos identity + tenant + session JWT
 # 5. loop-runtime-ops seed github-app-dev (M15 W1)         — GitHub App PEM + webhook secret
 # 5b. seed-github-webhook-fixture-canonical.sh — repo-level webhook config
@@ -288,7 +289,9 @@ if [[ "$DRY_RUN" != "1" ]]; then
   ensure_loop_runtime_cli
 fi
 
-run_step "2-seed-minio" "(cd $REPO_ROOT/cmd/loop-runtime-ops && go run . seed minio ${VERIFY_FLAG:+--verify})"
+# The object store is external (LOOP_RUNTIME_S3_*, which `task emulator:up` writes to
+# .env.s3); LOOP_RUNTIME_S3_CA_FILE is the trust bundle for the emulator's own CA.
+run_step "2-seed-object-store-buckets" "(cd $REPO_ROOT/cmd/loop-runtime-ops && SSL_CERT_FILE=${LOOP_RUNTIME_S3_CA_FILE:-} go run . seed object-store-buckets ${VERIFY_FLAG:+--verify})"
 
 # Step 3 — the admin login submit needs the dev-public Kratos URLs, which
 # `helmfile sync` renders (it used to wait on the patch-kratos and hydra-urls

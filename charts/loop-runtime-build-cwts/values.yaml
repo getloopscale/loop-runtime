@@ -28,6 +28,12 @@ objectStorage:
   endpoint: ""
   region: us-east-1
   existingSecret: "loop-runtime-minio-credentials"
+  # A store whose certificate comes from an authority of its own (the local AWS emulator):
+  # the ConfigMap holding a CA bundle with that authority and the system roots. The build
+  # steps read it as SSL_CERT_FILE. Empty name: the image's system roots.
+  caConfigMap:
+    name: ""
+    key: ca-bundle.pem
 
 # The Argo Workflows controller, server and workflow defaults (parallelism, probes,
 # podGC, volumeClaimGC) are configured where that chart is installed:

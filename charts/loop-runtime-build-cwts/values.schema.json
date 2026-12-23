@@ -51,6 +51,21 @@
         "existingSecret": {
           "type": "string",
           "description": "Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Required when credentials is secret."
+        },
+        "caConfigMap": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "ConfigMap with the CA bundle of a store whose certificate comes from an authority of its own. Empty: the system roots."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Key of the bundle in the ConfigMap."
+            }
+          }
         }
       },
       "if": {

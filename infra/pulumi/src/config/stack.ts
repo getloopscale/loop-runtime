@@ -70,7 +70,6 @@ export interface PlatformStackConfig {
   // When not set, falls back to dev defaults from Helm values (only acceptable in dev).
   // Set via: pulumi config set --secret giteaAdminPassword <password>
   readonly giteaAdminPassword?: pulumi.Output<string>;
-  readonly minioRootPassword?: pulumi.Output<string>;
 
   // Database role separation (MEET-2026-03-31-024)
   // When set, the API connects as loop_runtime_api role (DML only, no DDL).
@@ -218,7 +217,6 @@ export function loadStackConfig(): PlatformStackConfig {
     // Service passwords — optional, override Helm defaults for production.
     // Dev uses defaults from values.yaml; prod MUST set these via --secret.
     giteaAdminPassword: config.getSecret("giteaAdminPassword") ?? undefined,
-    minioRootPassword: config.getSecret("minioRootPassword") ?? undefined,
 
     // Database role separation (MEET-2026-03-31-024)
     loopRuntimeApiDbPassword: config.getSecret("loopRuntimeApiDbPassword") ?? undefined,

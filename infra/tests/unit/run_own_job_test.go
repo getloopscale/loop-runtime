@@ -69,7 +69,7 @@ esac
 const ownJobManifest = `apiVersion: batch/v1
 kind: Job
 metadata:
-  name: minio-lifecycle-setup
+  name: bucket-lifecycle-setup
   labels:
     app.kubernetes.io/component: lifecycle
 spec:
@@ -130,11 +130,11 @@ func TestARunRefusesToStartWhileTheJobOfAnotherRunHasNotFinished(t *testing.T) {
 		"running": "uid-other img:1 none 1",
 	} {
 		t.Run(state, func(t *testing.T) {
-			r := runOwnJob(t, map[string]string{"minio-lifecycle-setup": line})
+			r := runOwnJob(t, map[string]string{"bucket-lifecycle-setup": line})
 			if r.err == nil {
 				t.Fatalf("a run started beside a %s Job of another run:\n%s", state, r.out)
 			}
-			if len(r.jobs) != 1 || r.jobs["minio-lifecycle-setup"] != line {
+			if len(r.jobs) != 1 || r.jobs["bucket-lifecycle-setup"] != line {
 				t.Fatalf("the Jobs are now %v, want only the other run's, untouched", r.jobs)
 			}
 		})
@@ -145,7 +145,7 @@ func TestARunRefusesToStartWhileTheJobOfAnotherRunHasNotFinished(t *testing.T) {
 func TestARunReplacesTheFinishedJobOfAnEarlierRun(t *testing.T) {
 	for _, state := range []string{"Complete", "Failed"} {
 		t.Run(state, func(t *testing.T) {
-			r := runOwnJob(t, map[string]string{"minio-lifecycle-setup": "uid-old img:0 " + state + " 0"})
+			r := runOwnJob(t, map[string]string{"bucket-lifecycle-setup": "uid-old img:0 " + state + " 0"})
 			if r.err != nil {
 				t.Fatalf("run-own-job: %v\n%s", r.err, r.out)
 			}
@@ -176,14 +176,14 @@ func TestARunDeletesItsJobByItsUID(t *testing.T) {
 // ends, and with backoffLimit 0 its Job is Failed meanwhile. A run refuses to
 // start beside it, and leaves the Jobs as they are.
 func TestARunRefusesToStartWhileAPodOfTheJobStillRuns(t *testing.T) {
-	terminating := `{"items":[{"metadata":{"name":"minio-lifecycle-setup-x","deletionTimestamp":"2026-12-22T00:00:00Z"},"status":{"phase":"Running"}}]}`
+	terminating := `{"items":[{"metadata":{"name":"bucket-lifecycle-setup-x","deletionTimestamp":"2026-12-22T00:00:00Z"},"status":{"phase":"Running"}}]}`
 	for name, existing := range map[string]map[string]string{
-		"its Job failed":  {"minio-lifecycle-setup": "uid-old img:1 Failed 0"},
+		"its Job failed":  {"bucket-lifecycle-setup": "uid-old img:1 Failed 0"},
 		"its Job is gone": nil,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := runOwnJob(t, existing, "FAKE_PODS="+terminating)
-			if r.err == nil || !strings.Contains(r.out, "minio-lifecycle-setup-x") {
+			if r.err == nil || !strings.Contains(r.out, "bucket-lifecycle-setup-x") {
 				t.Fatalf("a run started beside a pod still running the job: %v\n%s", r.err, r.out)
 			}
 			if strings.Contains(r.calls, " create -f - ") || strings.Contains(r.calls, " delete --raw ") {
@@ -192,8 +192,8 @@ func TestARunRefusesToStartWhileAPodOfTheJobStillRuns(t *testing.T) {
 		})
 	}
 	t.Run("a pod that ended does not stop it", func(t *testing.T) {
-		ended := `{"items":[{"metadata":{"name":"minio-lifecycle-setup-y"},"status":{"phase":"Failed"}}]}`
-		r := runOwnJob(t, map[string]string{"minio-lifecycle-setup": "uid-old img:1 Failed 0"}, "FAKE_PODS="+ended)
+		ended := `{"items":[{"metadata":{"name":"bucket-lifecycle-setup-y"},"status":{"phase":"Failed"}}]}`
+		r := runOwnJob(t, map[string]string{"bucket-lifecycle-setup": "uid-old img:1 Failed 0"}, "FAKE_PODS="+ended)
 		if r.err != nil {
 			t.Fatalf("run-own-job: %v\n%s", r.err, r.out)
 		}

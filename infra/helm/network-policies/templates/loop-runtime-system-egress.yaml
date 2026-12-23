@@ -16,7 +16,7 @@ Egress targets (consolidated):
   - kube-dns (UDP/53, TCP/53)
   - kube-apiserver (TCP/443 → ClusterIP — represented as 10.0.0.0/8 + 0.0.0.0/0
     fallback for cells where the API server lives off-cluster)
-  - In-namespace ports 5432 (PostgreSQL), 3000 (Gitea), 9000 (MinIO),
+  - In-namespace ports 5432 (PostgreSQL), 3000 (Gitea),
     4444 (Hydra public), 4445 (Hydra admin), 4433 (Kratos public)
   - External HTTPS (TCP/443) for DOCR, GitHub API, Cloudflare API,
     workload cluster APIs, build cluster Argo Workflows API
@@ -53,7 +53,7 @@ spec:
           port: 53
 
     # 2. In-namespace traffic — pods can reach each other within loop-runtime-system
-    # (PostgreSQL 5432, Gitea 3000, MinIO 9000, Hydra 4444/4445, Kratos 4433/4434,
+    # (PostgreSQL 5432, Gitea 3000, Hydra 4444/4445, Kratos 4433/4434,
     # ArgoCD 8080, Tempo 4317, Loki 3100). Trusted by tenancy boundary.
     - to:
         - namespaceSelector:

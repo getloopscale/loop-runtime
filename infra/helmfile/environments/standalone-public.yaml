@@ -100,6 +100,15 @@ loki:
 policyMode: warn
 inClusterPostgres: true
 underlyingStorageClass: ""
+# The external S3-compatible object store of a self-hosted install (README, "Object
+# storage"): source archives, build caches, artifacts, static assets and Velero
+# backups. The platform runs no object store of its own. Empty here: the install
+# names it in LOOP_RUNTIME_S3_ENDPOINT (and LOOP_RUNTIME_S3_REGION), and the charts
+# refuse a release without it. generate-secrets.sh writes its keys from
+# LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY.
+objectStore:
+  endpoint: ""
+  region: ""
 
 crossCluster:
   argoApi: "http://host.k3d.internal:30093"
@@ -115,7 +124,6 @@ crossCluster:
 velero:
   bucket: velero-backups
   region: us-east-1
-  s3Url: http://minio.loop-runtime-system.svc:9000
 
 # UI: dashboard served by vite dev (5173) behind Caddy on https://app.getloopscale.com
 uiBaseUrl: "https://app.getloopscale.com"
@@ -149,14 +157,12 @@ dashboardRoute:
 # values the helmfiles read (infra/helmfile/environments.yaml). A helmfile must not
 # switch on the environment NAME.
 profile:
-  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
+  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), KEDA HA overlays
   managedRedis: false           # Gitea uses a managed Redis; the in-cluster gitea-redis release is not installed
   kedaHttpAddon: true           # install the KEDA HTTP add-on on the cells
   staticAssets: true            # install the static-assets server on the cells
   loopRuntimeCloud: true               # install the control plane (loop-console), unless clusterRole is standalone
   smokeTest: true               # run the post-install smoke-test release
-  localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
-  inClusterObjectStore: true    # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: false      # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
   localSecrets: true            # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: false  # install the AWS Load Balancer Controller and publish the edge through an ALB

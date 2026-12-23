@@ -84,7 +84,7 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 const pinnedRunner = "ghcr.io/getloopscale/loopruntime-clone-runner:develop-abc1234"
 
 // releaseValues are the values a staging sync installs the release with: the pinned
-// runner, the sources bucket and the cache bucket of the in-cluster MinIO.
+// runner, the sources bucket and the cache bucket of the object store.
 var releaseValues = `{"images":{"cloneRunner":"` + pinnedRunner + `"},"sourceBucket":"loop-runtime-builds","cacheBucket":"loop-runtime-build-cache"}`
 
 func withRunner(image string) string {

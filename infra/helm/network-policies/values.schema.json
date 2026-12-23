@@ -27,6 +27,11 @@
         "description": "K8s namespace name — RFC 1123 lowercase DNS label (1-63 chars, [a-z0-9-], no leading/trailing dash)."
       },
       "description": "Namespaces where these policies apply. At least one required (otherwise chart installs no resources)."
+    },
+    "objectStoreExtraPorts": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1, "maximum": 65535 },
+      "description": "Ports of the external object store other than 80 and 443, which the static-assets gateway may reach."
     }
   },
   "required": ["defaultDenyIngress", "defaultDenyEgress", "loopRuntimeSystemAllowEgress", "namespaces"],

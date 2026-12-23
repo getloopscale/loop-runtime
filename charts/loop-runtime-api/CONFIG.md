@@ -38,7 +38,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `CORE_KUBE_CONTEXT` | `k3d-loop-runtime-core` | N | - | mgmt cluster context name |
 | `BUILD_KUBE_CONTEXT` | `k3d-loop-runtime-build` | N | - | build cluster context name |
 | `CELL_0_KUBE_CONTEXT` | `k3d-loop-runtime-cell-0` | N | - | runtime cluster context name |
-| `MINIO_ENDPOINT` | `minio.loop-runtime-system.svc.cluster.local:9000` | N | internal-url | MinIO endpoint |
+| `MINIO_ENDPOINT` | (empty) | N | url | Endpoint of the external S3-compatible store; empty means AWS S3 through the pod identity. Required with a key pair |
 | `MINIO_CROSS_CLUSTER_ENDPOINT` | (empty) | N | internal-url | MinIO endpoint reachable from build cluster |
 | `SOURCE_BUCKET` | `loop-runtime-builds` | N | - | S3 bucket for source bundles |
 | `REGISTRY_URL` | (empty) | N | - | container registry URL |

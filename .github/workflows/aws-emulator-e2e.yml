@@ -10,7 +10,7 @@
 # with the image built here, and checks the deep health check through the ALB. It is
 # infra/tests/awsemulator (build tag awsemulator).
 #
-# WHAT IT DOES NOT COVER. Argo Workflows, ArgoCD, Gitea, MinIO and the other cells are not
+# WHAT IT DOES NOT COVER. Argo Workflows, ArgoCD, Gitea and the other cells are not
 # installed: a deploy does not run here. Only the database and the load balancer path are
 # under test.
 #

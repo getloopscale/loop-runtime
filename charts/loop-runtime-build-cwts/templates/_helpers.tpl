@@ -34,6 +34,33 @@ a step with a key pair gets the endpoint and region of the external store here.
 - name: AWS_REGION
   value: {{ .Values.objectStorage.region | default "us-east-1" | quote }}
 {{- end }}
+{{- with .Values.objectStorage.caConfigMap.name }}
+- name: SSL_CERT_FILE
+  value: /etc/object-store-ca/{{ $.Values.objectStorage.caConfigMap.key }}
+{{- end }}
+{{- end }}
+
+{{/*
+loop-runtime-build-cwts.objectStoreCAMount and objectStoreCAVolume — the CA bundle a store
+with a certificate authority of its own presents (a local emulator), from
+objectStorage.caConfigMap. The bundle replaces the system roots (SSL_CERT_FILE), so it
+must carry them too. Nothing is mounted when no ConfigMap is named.
+*/}}
+{{- define "loop-runtime-build-cwts.objectStoreCAMount" -}}
+{{- if .Values.objectStorage.caConfigMap.name }}
+- name: object-store-ca
+  mountPath: /etc/object-store-ca
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "loop-runtime-build-cwts.objectStoreCAVolume" -}}
+{{- with .Values.objectStorage.caConfigMap.name }}
+volumes:
+  - name: object-store-ca
+    configMap:
+      name: {{ . }}
+{{- end }}
 {{- end }}
 
 {{/*

@@ -193,6 +193,9 @@ tasks:
       - task: ecr:credential-provider
       - task: clusters:create
       - task: images:build
+      # The external object store: the S3 of the AWS emulator, on the host. It writes
+      # .env.s3, which the install tasks below read, publishes its CA and creates the buckets.
+      - task: emulator:up
       # Vendors dependencies BEFORE the install: `charts/*/charts/` is gitignored, so
       # a fresh clone has none. Without this step, `task setup` failed on a clean
       # clone (measured 2026-08-10 on the app-dev droplet: loop-runtime-crds, then opencost).
@@ -255,6 +258,9 @@ tasks:
       replaced the stale partial B9-B24 enumeration that used to live here
       with this canonical pointer — the comment was missing 80%+ of the
       actual patches (B14, B15, B17-19, B22, B23, B25-82+).
+    # The external object store's endpoint and keys, which `task emulator:up` writes;
+    # generate-secrets.sh and generate-build-secrets.sh require them.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     cmds:
       - bash infra/helmfile/scripts/generate-secrets.sh standalone core
       - task: k3d:bootstrap-cell
@@ -315,6 +321,9 @@ tasks:
       Steps that write to DB tables — MUST run AFTER db:migrate has created
       schema (users, tenants, etc.). Idempotent: re-running on existing
       rows is safe (UPSERT semantics + ON CONFLICT).
+    # The external object store's endpoint and keys, which `task emulator:up` writes;
+    # generate-secrets.sh and generate-build-secrets.sh require them.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     cmds:
       - HYDRA_NAMESPACE=loop-runtime-auth bash infra/helmfile/scripts/seed-local-user.sh
       - bash infra/scripts/local/bootstrap-seed-tenant-cr.sh
@@ -399,7 +408,6 @@ tasks:
         H4 — add k3d-loop-runtime-registry hostAlias to /etc/hosts on build + runtime nodes
         H5 — bind kube-system:default SA to cluster-admin in build + runtime (LOCAL-ONLY)
         H6 — empty buildkit-registry-config when DOCR creds absent
-        H7 — loop-runtime-minio-credentials with mgmt NodePort URL
         H8 — LOOP_RUNTIME_*_IMAGE env overrides on loop-runtime-api Deployment
         H9 — loop-runtime-build-cwts release with images.cloneRunner local registry override
       Production has scoped SAs + permanent helmfile values; this is a LOCAL-DEV recovery only.

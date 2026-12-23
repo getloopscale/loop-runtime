@@ -13,7 +13,6 @@ tasks:
       Catches the bug class that fooled cleanroom 2026-06-04:
         - loop-runtime-cluster-kubeconfigs build slot pointing at mgmt cluster
         - gitea-admin.token holding 32-char placeholder
-        - MinIO rootPassword out of sync with minio-credentials.secretkey
         - operator NetworkPolicy egress to wrong ns
 
       Goes BEYOND `task doctor` (pod-state smoke) with:
@@ -25,11 +24,15 @@ tasks:
         task check:infra -- --json    # JSON summary
 
       Exit 0 if all PASS or only WARN; 1 if any FAIL.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     cmds:
       - bash infra/scripts/local/check-infra.sh {{.CLI_ARGS}}
 
   infra:install:core:
     desc: Install platform components in mgmt cluster via Helmfile (T2.3 of plan 2026-05-22)
+    # The external object store (the AWS emulator locally): LOOP_RUNTIME_S3_*, written by
+    # `task emulator:up`, read by generate-secrets.sh and the helmfiles.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     deps: [helm:repos]
     cmds:
       # T2.3.a (EC-01) MASTER SYNC — single `helmfile sync` per cluster. Helmfile
@@ -119,7 +122,7 @@ tasks:
             env PGPASSWORD="$PG_ADMIN_PASS" psql -U postgres -c "CREATE DATABASE $DB OWNER {{.PG_USER}}"
           echo "$DB database: ensured"
         done
-      # No MinIO lifecycle job: the sources in loop-runtime-builds are collected by
+      # No bucket lifecycle job: the sources in loop-runtime-builds are collected by
       # reference and never expire by age, and the dependency cache in
       # loop-runtime-build-cache has no expiry yet (#1095).
       # Post-sync: the Ory edge NodePorts. infra/k3d/core-cluster.yaml reserves host
@@ -142,6 +145,8 @@ tasks:
     deps: [helm:repos]
     requires:
       vars: [ENV]
+    # The external object store (LOOP_RUNTIME_S3_*, written by `task emulator:up`).
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     cmds:
       # v1.1 EC-01 guard: helmfile sync --selector exits 0 even when zero
       # releases match. Block silent-empty installs.
@@ -188,6 +193,9 @@ tasks:
 
   infra:install:build:
     desc: Install platform components in build cluster via Helmfile (T2.3 of plan 2026-05-22)
+    # The external object store (the AWS emulator locally): LOOP_RUNTIME_S3_*, written by
+    # `task emulator:up`, read by generate-secrets.sh and the helmfiles.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     deps: [helm:repos]
     cmds:
       # T2.3.a (EC-01) MASTER SYNC — single helmfile sync per cluster.
@@ -199,8 +207,9 @@ tasks:
         -e "${LOOP_RUNTIME_HELMFILE_ENV:-standalone-multi}"
         --kube-context {{.BUILD_CONTEXT}}
         sync --skip-deps
-      # Post-sync: MinIO credentials Secret for cache CWTs (envFrom.secretRef)
-      - kubectl --context {{.BUILD_CONTEXT}} apply -f infra/helm/minio/minio-credentials-secret.yaml
+      # The object store keys of the build steps (Secret loop-runtime-minio-credentials in
+      # argo) are written by generate-build-secrets.sh in bootstrap:standalone:post-db, from
+      # the same LOOP_RUNTIME_S3_* variables, before any build runs.
       # Post-sync: BuildKit registry config (insecure k3d registry) — non-helm Secret
       - |
         kubectl --context {{.BUILD_CONTEXT}} -n argo create secret generic buildkit-registry-config \
@@ -218,16 +227,20 @@ tasks:
     # the divergence between the cells was born.
     requires:
       vars: [CELL_CTX]
+    # The external object store (the AWS emulator locally): LOOP_RUNTIME_S3_*, written by
+    # `task emulator:up`, read by generate-secrets.sh and the helmfiles.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     deps: [helm:repos]
     cmds:
       # Pre-sync: runtime secrets on the workload cluster. The master sync below
       # deploys `static-assets` (nginx-s3-gateway), which mounts the Secret
       # `static-assets-s3` (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY). Without it
       # the pod stays in CreateContainerConfigError and the sync wait stalls.
-      # In standalone-multi the S3 backend is core-cluster MinIO, so source the
-      # real creds from the mgmt `minio-credentials` Secret and run
-      # generate-runtime-secrets.sh against the workload context (KUBECONFIG,
-      # no global current-context mutation). Idempotent.
+      # The S3 backend is the external object store (the AWS emulator locally), whose
+      # keys `task emulator:up` writes to .env.s3 (LOOP_RUNTIME_S3_ACCESS_KEY and
+      # LOOP_RUNTIME_S3_SECRET_KEY, loaded by dotenv above). generate-runtime-secrets.sh
+      # runs against the workload context (KUBECONFIG, no global current-context
+      # mutation). Idempotent.
       - |
         # THE CLUSTER COMES FROM THE PARAMETER. While it was a fixed `loop-runtime-cell-0`, this step
         # generated the `static-assets-s3` Secret ALWAYS on the first cell — and the second
@@ -235,11 +248,10 @@ tasks:
         # measured on 2026-08-10. It is the same class as the fixed-context defect, one layer
         # down: installing on every cell is not enough if the secrets are only born on one of them.
         CELL_CTX_K3D="{{.CELL_CTX}}"; CELL_CTX_K3D="${CELL_CTX_K3D#k3d-}"
-        S3_KEY=$(kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system get secret minio-credentials -o jsonpath='{.data.accesskey}' | openssl base64 -d -A)
-        S3_SECRET=$(kubectl --context {{.CORE_CONTEXT}} -n loop-runtime-system get secret minio-credentials -o jsonpath='{.data.secretkey}' | openssl base64 -d -A)
+        : "${LOOP_RUNTIME_S3_ACCESS_KEY:?no object store keys: run task emulator:up}"
+        : "${LOOP_RUNTIME_S3_SECRET_KEY:?no object store keys: run task emulator:up}"
         KUBECONFIG=$(k3d kubeconfig write "${CELL_CTX_K3D}") \
           LOOP_RUNTIME_PROFILE=standalone-multi \
-          LOOP_RUNTIME_S3_ACCESS_KEY="$S3_KEY" LOOP_RUNTIME_S3_SECRET_KEY="$S3_SECRET" \
           bash infra/helmfile/scripts/generate-runtime-secrets.sh standalone-multi workload
       # T2.3.a (EC-01) MASTER SYNC — runtime helmfile declares:
       # cert-manager, traefik, keda, keda-http-addon, argo-rollouts, policy-controller,
@@ -336,14 +348,13 @@ tasks:
         grafana_dashboard=1 |
         kubectl --context {{.CORE_CONTEXT}} apply --server-side --force-conflicts
         --field-manager=loop-runtime-task -f -
-      # ServiceMonitors for mgmt cluster components (loop-runtime-api, gitea, minio, loop-runtime operators).
+      # ServiceMonitors for mgmt cluster components (loop-runtime-api, gitea, loop-runtime operators).
       # CHG-2026-05-05 (charts-sota dogfood): tenant-controller ServiceMonitor
       # consolidated into servicemonitor-loop-runtime-operators.yaml after ADR-0023 operator split.
       - >-
         kubectl --context {{.CORE_CONTEXT}} apply
         -f infra/helm/monitoring/manifests/servicemonitor.yaml
         -f infra/helm/monitoring/manifests/servicemonitor-gitea.yaml
-        -f infra/helm/monitoring/manifests/servicemonitor-minio.yaml
         -f infra/helm/monitoring/manifests/servicemonitor-loop-runtime-operators.yaml
       # Cross-cluster metrics services (NodePort for Prometheus to scrape via additionalScrapeConfigs)
       - >-
@@ -943,17 +954,6 @@ tasks:
         docker push localhost:5000/loop-runtime-clone-runner:v0.1.0
         echo "  Pushed: localhost:5000/loop-runtime-clone-runner:{latest,v0.1.0}"
 
-  images:build:minio:
-    desc: Build + push loop-runtime-minio, the MinIO server built from pinned source (#394)
-    cmds:
-      - |
-        echo "=== Building loop-runtime-minio (from source — MinIO publishes no community images) ==="
-        # The tag is the upstream release the image is built from; the core helmfile
-        # pins the same one for a local-registry profile.
-        docker build -t localhost:5000/loop-runtime-minio:RELEASE.2024-12-18T13-15-44Z infra/images/minio/
-        docker push localhost:5000/loop-runtime-minio:RELEASE.2024-12-18T13-15-44Z
-        echo "  Pushed: localhost:5000/loop-runtime-minio:RELEASE.2024-12-18T13-15-44Z"
-
   images:build:syft-scanner:
     desc: Build + push loop-runtime-syft-scanner (Sprint 6 SBOM generation)
     cmds:
@@ -986,7 +986,6 @@ tasks:
     # lint path (T2.2) are gone; the build uses canonical in-process Dockerfiles.
     cmds:
       - task: images:build:clone-runner
-      - task: images:build:minio
       - task: images:build:syft-scanner
       - task: images:build:cosign-signer
 

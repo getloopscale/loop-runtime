@@ -18,8 +18,10 @@ config:
   loopRuntimeDisableLegacyLoops: "false"
   # The binary's default is false; this chart's default is true.
   argocdInsecure: "false"
-  minioEndpoint: "http://minio.loop-runtime-system.svc.cluster.local:9000"
-  minioCrossClusterEndpoint: "http://172.18.0.3:32000"
+  # The S3 of the AWS emulator on the host. The Tiltfile sets minioEndpoint and the
+  # minioAccessKey/minioSecretKey secrets from .env.s3, which `task emulator:up` writes;
+  # the emulator's address and keys are known only once it runs.
+  minioEndpoint: ""
   giteaUrl: "http://gitea-http.loop-runtime-system.svc.cluster.local:3000"
   giteaCrossClusterUrl: "http://172.18.0.3:30000"
   apiCrossClusterUrl: "http://172.18.0.3:30001"
@@ -53,14 +55,12 @@ secrets:
   # and `loop-runtime-ops seed vault-role-id-sync` writes it into Secret loop-runtime-openbao-approle. The
   # Tilt Deployment lists this Secret AFTER that one in envFrom, so a literal here would
   # silently win with a stale value.
-  minioAccessKey: "loop-runtime-admin"
   # #396 — the request pool connects as the non-owner loop_runtime_api role and the
   # cross-tenant loops as loop_runtime_worker; loop-runtime-api refuses to boot on the owner. Both
   # passwords are the standalone default `task db:roles` sets.
   databaseUrl: "postgres://loop_runtime_api:loop-runtime-dev-password@postgresql.loop-runtime-system.svc.cluster.local:5432/loop_runtime?sslmode=disable"
   loopRuntimeWorkerDatabaseUrl: "postgres://loop_runtime_worker:loop-runtime-dev-password@postgresql.loop-runtime-system.svc.cluster.local:5432/loop_runtime?sslmode=disable"
   loopRuntimeArgoCallbackSecret: "dev-callback-secret"
-  minioSecretKey: "loop-runtime-dev-password"
   loopRuntimeServiceAuthSecret: "cleanroom-service-auth-secret-do-not-use-in-prod"
   # #413 — config.loopRuntimeAdminApi is on, and every /api/v1/admin/* route is gated by this
   # secret alone; without it the admin routes answer 403 to everyone. Dev-only value.

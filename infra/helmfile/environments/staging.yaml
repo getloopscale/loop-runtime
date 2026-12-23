@@ -108,7 +108,6 @@ platformImages:
     loopruntime-app-operator: "develop-056ad23"
     loopruntime-preview-operator: "develop-056ad23"
     loopruntime-platform-operator: "develop-056ad23"
-    loopruntime-minio: "develop-954b713"
     loopruntime-clone-runner: "develop-954b713"
     loopruntime-syft-scanner: "develop-954b713"
     loopruntime-cosign-signer: "develop-954b713"
@@ -569,7 +568,7 @@ customDomainEdge:
     - getloopscale.app
 
 profile:
-  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
+  highAvailability: false       # multi-replica Gitea on NFS (values-ha.yaml), KEDA HA overlays
   managedRedis: true            # Gitea uses a managed Redis; the in-cluster gitea-redis release is not installed
   kedaHttpAddon: false          # install the KEDA HTTP add-on on the cells
   staticAssets: false           # install the static-assets server on the cells
@@ -578,8 +577,6 @@ profile:
   # aws.imagePullSecret names.
   loopRuntimeCloud: true           # install the control plane (loop-console), unless clusterRole is standalone
   smokeTest: false              # run the post-install smoke-test release
-  localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
-  inClusterObjectStore: false   # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: true       # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
   localSecrets: false           # true: secrets are read from the sync's environment or are the published development values, and land in the release values Helm stores. Only for clusters thrown away after use; false reads every secret from a Kubernetes Secret
   awsLoadBalancerController: true  # install the AWS Load Balancer Controller and publish the edge through an ALB; the build Loki through an internal ALB

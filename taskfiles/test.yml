@@ -1182,6 +1182,8 @@ tasks:
       orchestration moves to Taskfile composition.
       Wall-clock budget ~60-90min (~30-45min cleanroom + ~5min seeds + ~30-45min dogfood + ~15min counter-proof).
       Pre-condition: dev-public infra UP + JWT seeded.
+    # The seed chain creates the platform buckets in the external object store.
+    dotenv: ['{{.ROOT_DIR}}/.env.s3']
     cmds:
       - task: cleanroom:v2  # T3.1 6 phases
       - bash infra/scripts/local/seed-post-cleanroom-all.sh --verify

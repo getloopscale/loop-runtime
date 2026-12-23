@@ -14,7 +14,7 @@
 //
 //	LOOP_RUNTIME_API_IMAGE=localhost/loop-runtime-api:e2e go test -tags=awsemulator -v -timeout 30m ./awsemulator/
 //
-// Argo Workflows, ArgoCD, Gitea, MinIO and the other cells are not installed: the test covers the
+// Argo Workflows, ArgoCD, Gitea and the other cells are not installed: the test covers the
 // database and the load balancer path only.
 package awsemulator
 

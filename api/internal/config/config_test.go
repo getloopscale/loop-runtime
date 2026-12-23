@@ -592,6 +592,7 @@ func minProdConfig(t *testing.T) Config {
 		DatabaseURL:         "postgres://loop_runtime:pass@db:5432/loop_runtime?sslmode=require",
 		MinIOAccessKey:      "non-default-minio-access",
 		MinIOSecretKey:      "non-default-minio-secret",
+		MinIOEndpoint:       "https://s3.example.test",
 		RegistryURL:         "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
 }

@@ -44,7 +44,6 @@ describe("config.ts — PlatformConfig schema", () => {
     // pattern. Drift to require() would force users to set values that aren't needed.
     const optionalGetters = [
       "config.getSecret(\"giteaAdminPassword\") ?? undefined",
-      "config.getSecret(\"minioRootPassword\") ?? undefined",
       "config.getSecret(\"cfApiToken\") ?? undefined",
       "config.get(\"cfAccountId\") ?? undefined",
       "config.get(\"cfZoneId\") ?? undefined",

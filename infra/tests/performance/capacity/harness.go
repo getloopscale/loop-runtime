@@ -15,7 +15,7 @@
 // baseline measurement.
 //
 // Structure:
-//   - One Go test file per subsystem (gitea_test.go, minio_test.go, ...)
+//   - One Go test file per subsystem (gitea_test.go, argocd_test.go, ...)
 //   - Each test is a `BenchmarkFoo` with configurable concurrency + duration
 //   - Results written to /tmp/capacity-bench/{subsystem}-{timestamp}.json
 //   - Baselines documented in capacity-baselines

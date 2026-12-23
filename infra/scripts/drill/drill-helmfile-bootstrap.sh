@@ -340,7 +340,7 @@ log "  ✓ 4 DSN secrets reconciled to drill mgmt cluster"
 #   velero-system/velero-s3-credentials
 #   loop-runtime-system/loop-runtime-db-credentials (loop-runtime-api uses .data.uri)
 #   loop-runtime-system/gitea-admin (gitea chart admin password)
-#   loop-runtime-system/minio-credentials (rootUser/rootPassword)
+#   loop-runtime-system/minio-credentials (the external object store keys: accesskey/secretkey)
 #   loop-runtime-system/loop-runtime-registry-pull
 #
 # Without these, velero install times out at 900s ("Error: context deadline
@@ -419,7 +419,7 @@ export GITEA_REDIS_PASSWORD="$REDIS_PASSWORD_VAL"
 log "  ✓ Managed Valkey env exported (gitea will use $REDIS_HOST_VAL:$REDIS_PORT_VAL)"
 
 bash "$HELMFILE_DIR/scripts/generate-secrets.sh" drill mgmt
-log "  ✓ Platform Secrets generated (loop-runtime-db, gitea, minio, velero, registry-pull)"
+log "  ✓ Platform Secrets generated (loop-runtime-db, gitea, object store keys, velero, registry-pull)"
 
 # Bug #19 LIVE FIX (caught 2026-05-17 iter 12 on loop-runtime-api CrashLoopBackOff):
 # loop-runtime-api startup calls setupCellRouter which requires >=1 ClusterCredential

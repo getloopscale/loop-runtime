@@ -64,7 +64,6 @@ const (
 	tenantCluster   = "loopdatabases opens a tenant cluster when it creates or serves a database there; 0 restarts on preprod's first install"
 	perConnection   = "resolved for each client connection the proxy accepts"
 	pollerTick      = "the data-plane poller queries the store on each tick"
-	veleroLocation  = "Velero validates its backup storage location on an interval and marks it Unavailable until it answers"
 )
 
 // notNeeded are client -> Service pairs that are exempt from the rule, with the reason.
@@ -98,7 +97,6 @@ var notNeeded = map[string]string{
 	"loop-runtime-data-plane/loopdatabases -> loop-runtime-tenant-databases/tenant-postgres-1-rw":                 tenantCluster,
 	"loop-runtime-tenant-databases/loopdatabases-proxy -> loop-runtime-data-plane/loopdatabases":                  perConnection,
 	"loop-runtime-tenant-databases/loopdatabases-proxy -> loop-runtime-tenant-databases/tenant-postgres-1-pooler": perConnection,
-	"velero-system/velero -> loop-runtime-system/minio":                                                           veleroLocation,
 }
 
 // skippedKeys hold text that names a Service without calling it: a CRD's documentation and

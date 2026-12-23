@@ -40,7 +40,7 @@ var seedsRequiringTheirNamespace = map[string]string{
 	// declares at the top (giteaAdminNamespace) is not the one it writes with
 	// (argocdNamespace, via repoCredsSecretOf).
 	"argocd_gitea_creds.go":    "B-108 — step 6b; writes into `argocd`, whose lifecycle is the ArgoCD release's",
-	"argocd_token.go":          "B-108 — step 13; writes into loop-runtime-system via minioNamespace",
+	"argocd_token.go":          "B-108 — step 13; writes into loop-runtime-system via platformNamespace",
 	"stripe_webhook_secret.go": "B-108 — step 15",
 	"stripe_api_keys.go":       "B-108 — step 16",
 	"cluster_kubeconfigs.go":   "#236 — run by k3d:heal and provision-api-tokens.sh, and on its own as a repair",

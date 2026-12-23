@@ -207,12 +207,8 @@ var _ = Describe("Dogfood 2026-04-29 findings repro", Label("dogfood-repro", "li
 		Expect(code).To(Or(Equal("200"), Equal("404")), "loop-console unreachable (regression F-06)")
 	})
 
-	It("F-07: MinIO Ready", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		phase := checkPodPhase(ctx, mgmtKube, "loop-runtime-system", "minio-0")
-		Expect(phase).To(Equal("Running"), "MinIO not Running (regression F-07)")
-	})
+	// F-07 checked an in-cluster MinIO pod; the platform runs no object store of its own
+	// now, and the seed object-store-buckets verifies the external store's buckets.
 
 	It("F-08: ESO SecretStore not stuck 401 (loop-runtime-cluster-kubeconfigs)", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

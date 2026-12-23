@@ -100,6 +100,13 @@ cell1Id: cell-1
 # cells.status, so production traffic routes to cell-0 only until
 # canary promotion.
 dynamicRouter: true
+# The S3-compatible object store of the platform: source archives, build caches,
+# artifacts and static assets. The platform runs no object store of its own; here
+# it is DigitalOcean Spaces, with the keys generate-secrets.sh writes from
+# LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY.
+objectStore:
+  endpoint: https://sfo3.digitaloceanspaces.com
+  region: sfo3
 
 # velero-backup-dr-plan v1.0 / T0.2 — Velero BSL config. Bucket name comes
 # from Pulumi L1 (InfraOutputs.veleroBackupsBucketName) and is protected
@@ -139,14 +146,12 @@ dashboardRoute:
 # values the helmfiles read (infra/helmfile/environments.yaml). A helmfile must not
 # switch on the environment NAME.
 profile:
-  highAvailability: true        # multi-replica Gitea on NFS (values-ha.yaml), distributed MinIO, KEDA HA overlays
+  highAvailability: true        # multi-replica Gitea on NFS (values-ha.yaml), KEDA HA overlays
   managedRedis: false           # Gitea uses a managed Redis; the in-cluster gitea-redis release is not installed
   kedaHttpAddon: true           # install the KEDA HTTP add-on on the cells
   staticAssets: true            # install the static-assets server on the cells
   loopRuntimeCloud: true               # install the control plane (loop-console), unless clusterRole is standalone
   smokeTest: true               # run the post-install smoke-test release
-  localObjectStore: false       # in-cluster MinIO is the object store: deterministic dev root password, Velero waits for it
-  inClusterObjectStore: true    # the in-cluster MinIO release is the object store (false: the buckets are managed S3)
   awsSecretsManager: false      # secrets come from AWS Secrets Manager through External Secrets with IRSA; also bootstraps the managed database
   # prod has no secret store yet (awsSecretsManager is off until production gets its AWS
   # environment), so the Secrets its releases read by name (ory-kratos-credentials,

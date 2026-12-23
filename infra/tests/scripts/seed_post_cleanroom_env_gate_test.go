@@ -38,7 +38,7 @@ func TestSeedPostCleanroomAll_DevPublicStepsGatedByEnv(t *testing.T) {
 
 	// Env-agnostic steps must stay unconditional — gating them would be an
 	// over-scoped fix that silently stops seeding every other environment.
-	for _, step := range []string{"seed minio", "seed github-app-dev"} {
+	for _, step := range []string{"seed object-store-buckets", "seed github-app-dev"} {
 		if stepIsInsideEnvGate(body, step) {
 			t.Errorf("step %s is inside the env-gate but should remain unconditional — over-scoped fix", step)
 		}

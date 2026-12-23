@@ -1,7 +1,7 @@
 # Grafana Loki — log aggregation for build logs
 # Chart: grafana/loki
 # Purpose: Stores build output from Argo Workflows pods, queried by loop-runtime API
-# Storage: MinIO (S3-compatible) — bucket loop-runtime-logs
+# Storage: filesystem on the build cluster (see below); the platform runs no object store of its own
 #
 # LOCAL DEVELOPMENT (k3d) ONLY.
 # Production: Pulumi (infra/pulumi/src/components/build-loki.ts) overrides S3

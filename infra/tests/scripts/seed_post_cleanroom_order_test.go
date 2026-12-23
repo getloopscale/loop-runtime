@@ -58,7 +58,7 @@ func TestSeedPostCleanroomAll_StepOrderCanonical(t *testing.T) {
 		earlier, later string
 		why            string
 	}{
-		{"1", "2", "vault must finish before minio (Kratos uses minio for cloud assets)"},
+		{"1", "2", "vault must finish before the object store buckets: loop-runtime-api, which the seeds below call, needs the OpenBao AppRole Secret to start"},
 	}
 
 	for _, r := range requiredBefore {
@@ -85,5 +85,17 @@ func TestSeedPostCleanroomAll_StepOrderCanonical(t *testing.T) {
 			t.Errorf("step %q is back in the chain; the Kratos/Hydra URLs are rendered by helmfile, and a seed "+
 				"patching them re-creates the Finding #4 ordering dependency", id)
 		}
+	}
+}
+
+// The platform runs no object store of its own: the chain creates the platform buckets
+// in the external store (the AWS emulator locally) and seeds no in-cluster MinIO.
+func TestSeedPostCleanroomAllCreatesTheObjectStoreBuckets(t *testing.T) {
+	body := readScript(t, "seed-post-cleanroom-all.sh")
+	if !regexp.MustCompile(`(?m)^\s*run_step\s+"2-seed-object-store-buckets"\s+"[^"]*go run \. seed object-store-buckets\b`).MatchString(body) {
+		t.Error("step 2 does not run `loop-runtime-ops seed object-store-buckets`")
+	}
+	if regexp.MustCompile(`go run \. seed minio\b`).MatchString(body) {
+		t.Error("the chain still seeds an in-cluster MinIO, which the platform no longer runs")
 	}
 }

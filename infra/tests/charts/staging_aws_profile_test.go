@@ -85,14 +85,13 @@ func stagingInstalledReleases(t *testing.T, helmfile string) map[string]bool {
 	return installed
 }
 
-// Staging runs production's managed data services: RDS, ElastiCache and S3 replace the
-// in-cluster PostgreSQL, Redis and MinIO, and AWS Secrets Manager replaces OpenBao.
+// Staging runs production's managed data services: RDS and ElastiCache replace the
+// in-cluster PostgreSQL and Redis, and AWS Secrets Manager replaces OpenBao.
 func TestStagingRunsNoInClusterDataServices(t *testing.T) {
 	installed := stagingInstalledReleases(t, "core.helmfile.yaml.gotmpl")
 	for _, release := range []string{
 		"loop-runtime-system/postgresql",
 		"loop-runtime-system/gitea-redis",
-		"loop-runtime-system/minio",
 	} {
 		if installed[release] {
 			t.Errorf("%s is installed on staging; the AWS profile uses the managed service instead", release)

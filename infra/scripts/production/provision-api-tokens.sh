@@ -237,12 +237,12 @@ export CORE_CONTEXT="$MGMT_CTX"
 loop_runtime_ops seed cluster-kubeconfigs
 
 # ---------------------------------------------------------------------------
-# 8. MinIO buckets — not here
+# 8. Object store buckets — not here
 # ---------------------------------------------------------------------------
-# MinIO buckets are declared once, in infra/helm/minio/values.yaml (`buckets:`), and
-# created by the chart's own job during infra:install. This step used to create them a
-# third time by running `mc` inside the server pod; loop-runtime-minio carries no client since
-# MinIO withdrew its images (#394), so it failed a cold setup and added nothing.
+# The object store is external: the platform runs none of its own. Its buckets are
+# created by `loop-runtime-ops seed object-store-buckets` (step 2 of
+# seed-post-cleanroom-all.sh, and `task emulator:up` locally). This step used to create
+# them by running `mc` inside an in-cluster server pod.
 
 echo ""
 echo "=== Done ==="
@@ -251,4 +251,3 @@ echo "ConfigMap 'loop-runtime-build-kubeconfig' created in $NAMESPACE"
 echo "ConfigMap 'loop-runtime-cell-0-kubeconfig' created in $NAMESPACE"
 echo "loop-runtime-cluster-kubeconfigs build + cell-0 keys written"
 echo "ArgoCD repo + cluster secrets configured"
-echo "MinIO buckets ensured"

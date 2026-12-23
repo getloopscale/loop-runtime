@@ -2,8 +2,9 @@
 
 // Package staticassets_test — Plan 2026-05-20 v1.1 T3.2 (8/8).
 //
-// static-assets is the helper chart that wraps MinIO for static-app
-// hosting (CHG-2026-10 Static Frontend Delivery sprint).
+// static-assets is the helper chart that proxies static apps from the
+// environment's external S3-compatible store (CHG-2026-10 Static Frontend
+// Delivery sprint).
 package staticassets_test
 
 import (
@@ -20,13 +21,33 @@ const (
 	releaseName = "sa"
 )
 
-func TestStaticAssets_HasDeployment(t *testing.T) {
+// renderWithStore renders the chart with the external store the cell helmfile
+// names from the environment's objectStore.endpoint.
+func renderWithStore(t *testing.T, cp string) string {
+	t.Helper()
+	opts, err := chartrender.NewOptions(cp, "")
+	require.NoError(t, err)
+	opts.SetValues = map[string]string{"s3.server": "s3.example.test"}
+	return chartrender.RenderTemplate(t, opts, cp, releaseName, nil)
+}
+
+// The platform runs no object store of its own, so a release that names none
+// fails at render instead of proxying to an address nobody serves.
+func TestStaticAssets_RefusesAReleaseWithoutAnObjectStore(t *testing.T) {
 	t.Parallel()
 	cp, err := chartrender.ChartPath(chartName)
 	require.NoError(t, err)
 	opts, err := chartrender.NewOptions(cp, "")
 	require.NoError(t, err)
-	out := chartrender.RenderTemplate(t, opts, cp, releaseName, nil)
+	_, err = chartrender.RenderTemplateE(t, opts, cp, releaseName, nil)
+	require.ErrorContains(t, err, "s3/server")
+}
+
+func TestStaticAssets_HasDeployment(t *testing.T) {
+	t.Parallel()
+	cp, err := chartrender.ChartPath(chartName)
+	require.NoError(t, err)
+	out := renderWithStore(t, cp)
 
 	docs := chartrender.SplitYAMLByKind(out, "Deployment")
 	require.NotEmpty(t, docs, "must emit at least one Deployment")
@@ -36,9 +57,7 @@ func TestStaticAssets_HasService(t *testing.T) {
 	t.Parallel()
 	cp, err := chartrender.ChartPath(chartName)
 	require.NoError(t, err)
-	opts, err := chartrender.NewOptions(cp, "")
-	require.NoError(t, err)
-	out := chartrender.RenderTemplate(t, opts, cp, releaseName, nil)
+	out := renderWithStore(t, cp)
 
 	docs := chartrender.SplitYAMLByKind(out, "Service")
 	require.NotEmpty(t, docs, "must emit Service for the Deployment")
@@ -48,9 +67,7 @@ func TestStaticAssets_ServicePortMatchesContainerPort(t *testing.T) {
 	t.Parallel()
 	cp, err := chartrender.ChartPath(chartName)
 	require.NoError(t, err)
-	opts, err := chartrender.NewOptions(cp, "")
-	require.NoError(t, err)
-	out := chartrender.RenderTemplate(t, opts, cp, releaseName, nil)
+	out := renderWithStore(t, cp)
 
 	var deploy appsV1.Deployment
 	chartrender.MustUnmarshalK8SYamlByKind(t, out, "Deployment", &deploy)

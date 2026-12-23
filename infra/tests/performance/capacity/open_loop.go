@@ -20,7 +20,7 @@ type Request func(ctx context.Context, seq int64) (status int, err error)
 
 // StatusIsError decides whether a response counts as an error for a bench.
 // Each subsystem answers differently — a rejected build submit is the expected
-// 4xx, a MinIO 403 is a real failure — so the bench passes its rule in, and the
+// 4xx, an S3 403 is a real failure — so the bench passes its rule in, and the
 // runner applies it the same way everywhere.
 type StatusIsError func(status int) bool
 

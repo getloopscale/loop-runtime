@@ -98,9 +98,9 @@ fi
 # Static frontend deploys (api/internal/manifests/renderer_static.go) target
 # `Service loop-runtime-system/static-assets`; this Secret feeds AWS_ACCESS_KEY_ID +
 # AWS_SECRET_ACCESS_KEY into the gateway. In standalone-multi the values come
-# from LOOP_RUNTIME_S3_ACCESS_KEY / LOOP_RUNTIME_S3_SECRET_KEY (see generate-secrets.sh, which
-# already exports MinIO root credentials). In dev/prod ESO replaces this Secret
-# with values pulled from DO Spaces creds.
+# from LOOP_RUNTIME_S3_ACCESS_KEY / LOOP_RUNTIME_S3_SECRET_KEY, the keys of the external
+# object store. In dev/prod ESO replaces this Secret with values pulled from DO Spaces
+# creds.
 S3_KEY="${LOOP_RUNTIME_S3_ACCESS_KEY:-}"
 S3_SECRET="${LOOP_RUNTIME_S3_SECRET_KEY:-}"
 if [[ -z "$S3_KEY" ]]; then
@@ -111,17 +111,12 @@ if [[ -z "$S3_SECRET" ]]; then
 fi
 if [[ -z "$S3_KEY" || -z "$S3_SECRET" ]]; then
   if [[ "${LOOP_RUNTIME_PROFILE:-${ENV:-}}" == *standalone* ]]; then
-    # Standalone uses MinIO root creds (helm/minio/values.yaml defaults).
-    # Real production never hits this branch.
-    # T1.3: pull credentials from minio-credentials Secret if it exists
-    # (created by generate-secrets.sh earlier in the bootstrap chain), else
-    # generate fresh random values. No hardcoded literal.
-    S3_KEY="${S3_KEY:-$(kubectl -n loop-runtime-system get secret minio-credentials -o jsonpath='{.data.accesskey}' 2>/dev/null | base64 -d 2>/dev/null || openssl rand -hex 8)}"
-    S3_SECRET="${S3_SECRET:-$(kubectl -n loop-runtime-system get secret minio-credentials -o jsonpath='{.data.secretkey}' 2>/dev/null | base64 -d 2>/dev/null || openssl rand -base64 24 | tr -d '/+=')}"
-    log "B82: standalone fallback — using MinIO root credentials for static-assets-s3"
-  else
-    log "WARNING: static-assets-s3 credentials missing — static frontend delivery will fail"
+    # The platform runs no object store of its own (#1283): a self-hosted install
+    # names the keys of its external store, and there is nothing to fall back on.
+    log "ERROR: static-assets-s3 needs the keys of the external object store: set LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY"
+    exit 1
   fi
+  log "WARNING: static-assets-s3 credentials missing — static frontend delivery will fail"
 fi
 if [[ -n "$S3_KEY" && -n "$S3_SECRET" ]]; then
   kubectl create secret generic static-assets-s3 -n loop-runtime-system \

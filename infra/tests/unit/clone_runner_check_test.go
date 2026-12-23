@@ -112,10 +112,11 @@ func TestTheRunnerIsCheckedBeforeThePlatformMoves(t *testing.T) {
 			t.Fatalf("applied manifest: %v\n%s", err, r.applied)
 		}
 		c := job.Spec.Template.Spec.Containers
-		if job.Kind != "Job" || job.Metadata.Namespace != "argo" || len(c) != 1 ||
-			c[0].Image != "ghcr.io/getloopscale/loopruntime-clone-runner:develop-abc1234" ||
-			strings.Join(c[0].Command, " ") != "source-unpack --self-check" {
-			t.Fatalf("applied %+v; want the hook's Job in argo running source-unpack --self-check on the pinned runner", job)
+		const runner = "ghcr.io/getloopscale/loopruntime-clone-runner:develop-abc1234"
+		if job.Kind != "Job" || job.Metadata.Namespace != "argo" || len(c) != 2 ||
+			c[0].Image != runner || strings.Join(c[0].Command, " ") != "source-unpack --self-check" ||
+			c[1].Image != runner || strings.Join(c[1].Command, " ") != "build-object --self-check" {
+			t.Fatalf("applied %+v; want the hook's Job in argo running source-unpack --self-check and build-object --self-check on the pinned runner", job)
 		}
 		if !strings.Contains(r.calls, "--context build") {
 			t.Fatalf("the check did not run on the build cluster:\n%s", r.calls)

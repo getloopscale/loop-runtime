@@ -26,7 +26,7 @@ import (
 //     steps actually ran, which passed, and which failed.
 //
 //  2. Downstream steps that DID NOT depend on the failing step were
-//     never attempted. E.g., if Step 2 (minio) timed out because
+//     never attempted. E.g., if Step 2 (object store buckets) timed out because
 //     Step 1 vault wrote the wrong Secret namespace (Finding #2), the
 //     operator could not see that Step 5 (github-app) and Step 6
 //     (gitea-token) would have passed independently. Triage required

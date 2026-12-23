@@ -162,9 +162,9 @@ func TestArtifactsPlanBuildsEverythingWithoutAUsableBase(t *testing.T) {
 func TestArtifactsPlanBuildsOnlyTheImageWhoseDirectoryChanged(t *testing.T) {
 	r := newArtifactsRepo(t, liveWorkflow(t))
 	base := r.git("rev-parse", "HEAD")
-	r.commit(map[string]string{"infra/images/minio/Dockerfile": "FROM scratch"})
+	r.commit(map[string]string{"infra/images/syft-scanner/Dockerfile": "FROM scratch"})
 	images, charts := r.selectSince(base)
-	expectImages(t, images, charts, []string{"loopruntime-minio"}, "false")
+	expectImages(t, images, charts, []string{"loopruntime-syft-scanner"}, "false")
 }
 
 // A filter may name one file: the clone runner is built from the API module, so a

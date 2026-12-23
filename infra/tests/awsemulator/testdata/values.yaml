@@ -1,5 +1,5 @@
 # charts/loop-runtime-api on the AWS emulator: one replica on an RDS database, no Argo, ArgoCD,
-# Gitea, MinIO or other cell. The image is set on the command line.
+# Gitea or other cell. The image is set on the command line.
 replicaCount: 1
 priorityClassName: ""
 service:
