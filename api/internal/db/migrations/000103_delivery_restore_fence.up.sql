@@ -21,13 +21,16 @@
 -- evidence recovery compares; their bindings change only through a command.
 --
 -- Order with the serving roles. The restore takes the restores, the environments and the
--- commands in SHARE ROW EXCLUSIVE mode before it reads or locks a row. Every writer of an
--- environment or a command holds ROW EXCLUSIVE on its table from its first write until it
--- commits, so the restore waits for each writer that already wrote, whatever rows it holds
--- (one transaction of the request role may hold several environments), and a writer that
--- comes after waits for the restore and then finds its environment out of Serving. The
--- generation check runs under READ COMMITTED only: a snapshot taken before the lock could
--- miss a generation committed while the restore waited.
+-- commands in EXCLUSIVE mode before it reads or locks a row, and it never waits while it
+-- holds any of them: it asks for all three without waiting and, when any is held, gives
+-- back what it took, sleeps and asks again. EXCLUSIVE conflicts with every row lock and
+-- every write, so once it holds them no serving role holds a row of those tables and its
+-- updates wait for nobody; a serving role that comes after waits for the restore and then
+-- finds its environment out of Serving. A serving role may lock a row before its first
+-- write (a replayed revision, an acknowledgement waiting for the cell's state), and a
+-- restore that waited holding a table lock would close a cycle with it. The generation
+-- check runs under READ COMMITTED only: a snapshot taken before the locks could miss a
+-- generation committed while the restore waited.
 --
 -- Row security binds the owner (FORCE, 000092), and an owner session scoped to a tenant
 -- sees only that tenant. The restore must reach every tenant: the policies below open
@@ -83,6 +86,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     newest BIGINT;
+    deadline TIMESTAMPTZ;
 BEGIN
     IF num_nulls(p_restore_generation, p_history_complete) > 0 THEN
         RAISE EXCEPTION 'delivery_begin_restore takes no NULL argument' USING ERRCODE = 'LD006';
@@ -91,9 +95,22 @@ BEGIN
         RAISE EXCEPTION 'delivery_begin_restore runs under READ COMMITTED, not %', current_setting('transaction_isolation')
             USING ERRCODE = 'LD022';
     END IF;
-    -- One restore at a time, after every writer that already wrote and before any other.
-    LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
-        IN SHARE ROW EXCLUSIVE MODE;
+    -- One restore at a time, alone on the three tables, and never waiting while it holds
+    -- part of them.
+    deadline := clock_timestamp() + interval '5 minutes';
+    LOOP
+        BEGIN
+            LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
+                IN EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION 'delivery_begin_restore could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
     SELECT COALESCE(max(r.restore_generation), 1) INTO newest FROM public.delivery_restores r;
     IF p_restore_generation <= newest THEN
         RAISE EXCEPTION 'restore generation % is not above the newest recorded, %', p_restore_generation, newest

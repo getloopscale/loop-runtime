@@ -235,6 +235,7 @@ CREATE FUNCTION public.delivery_begin_restore(p_restore_generation bigint, p_his
     AS $$
 DECLARE
     newest BIGINT;
+    deadline TIMESTAMPTZ;
 BEGIN
     IF num_nulls(p_restore_generation, p_history_complete) > 0 THEN
         RAISE EXCEPTION 'delivery_begin_restore takes no NULL argument' USING ERRCODE = 'LD006';
@@ -243,9 +244,22 @@ BEGIN
         RAISE EXCEPTION 'delivery_begin_restore runs under READ COMMITTED, not %', current_setting('transaction_isolation')
             USING ERRCODE = 'LD022';
     END IF;
-    -- One restore at a time, after every writer that already wrote and before any other.
-    LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
-        IN SHARE ROW EXCLUSIVE MODE;
+    -- One restore at a time, alone on the three tables, and never waiting while it holds
+    -- part of them.
+    deadline := clock_timestamp() + interval '5 minutes';
+    LOOP
+        BEGIN
+            LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
+                IN EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION 'delivery_begin_restore could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
     SELECT COALESCE(max(r.restore_generation), 1) INTO newest FROM public.delivery_restores r;
     IF p_restore_generation <= newest THEN
         RAISE EXCEPTION 'restore generation % is not above the newest recorded, %', p_restore_generation, newest
