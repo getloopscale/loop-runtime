@@ -52,6 +52,7 @@ var (
 
 // cell is one envtest API server with the chart's delivery contract installed.
 type cell struct {
+	cell      *celltest.Cell
 	clientset kubernetes.Interface
 	admin     client.Client
 	agent     client.Client
@@ -70,7 +71,7 @@ func startCell(t *testing.T) *cell {
 	}
 	as := func(user string) client.Client { return k.As(t, user) }
 	return &cell{
-		clientset: cs, admin: k.Admin, as: as,
+		cell: k, clientset: cs, admin: k.Admin, as: as,
 		agent:    as(celltest.ServiceAccount(agentSA)),
 		operator: as(celltest.ServiceAccount(operatorSA)),
 		registry: as(celltest.ServiceAccount(registrySA)),

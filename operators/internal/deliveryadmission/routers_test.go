@@ -7,10 +7,13 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
@@ -77,5 +80,67 @@ func TestOperatorClusterRoleGrantsNoPortForward(t *testing.T) {
 				t.Errorf("the cell operator's ClusterRole grants %v on %s", rule.Verbs, r)
 			}
 		}
+	}
+}
+
+// A review asked before the authorizer sees a binding is refused, whatever the binding says:
+// the router Role's binding is created again a second after the review is due, as a slow
+// informer would deliver it. celltest.AwaitBindings returns only once the authorizer answers
+// from it, and the review asked then is allowed (#1190).
+func TestReviewsWaitForTheAuthorizerToSeeTheBinding(t *testing.T) {
+	c := startCell(t)
+	ctx := context.Background()
+	rb := &rbacv1.RoleBinding{}
+	key := client.ObjectKey{Namespace: celltest.RouterNamespace, Name: "loop-runtime-delivery-operator-routers"}
+	if err := c.admin.Get(ctx, key, rb); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.admin.Delete(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	review := func() bool {
+		r, err := c.clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{
+				User:   celltest.ServiceAccount(operatorSA),
+				Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + platformNamespace, "system:authenticated"},
+				ResourceAttributes: &authorizationv1.ResourceAttributes{
+					Namespace: celltest.RouterNamespace, Verb: "create", Resource: "pods", Subresource: "portforward",
+				},
+			},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Status.Allowed
+	}
+	eventuallyRefused := time.Now().Add(celltest.BindingDeadline)
+	for review() {
+		if time.Now().After(eventuallyRefused) {
+			t.Fatal("the authorizer still answers from the deleted binding")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	again := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: rb.Namespace, Name: rb.Name}, RoleRef: rb.RoleRef, Subjects: rb.Subjects}
+	created := make(chan error, 1)
+	go func() {
+		time.Sleep(time.Second)
+		created <- c.admin.Create(ctx, again)
+	}()
+	if review() {
+		t.Fatal("a review asked before the binding exists was allowed")
+	}
+	obj, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	u.SetKind("RoleBinding")
+	celltest.AwaitBindings(t, c.cell, []*unstructured.Unstructured{u})
+	allowed := review()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if !allowed {
+		t.Fatal("the review asked as soon as AwaitBindings returned was refused")
 	}
 }
