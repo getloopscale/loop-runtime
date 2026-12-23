@@ -426,8 +426,8 @@ type heldVerification struct {
 	release chan struct{}
 }
 
-func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name, rule string, weights map[string]int64) error {
-	if err := h.routers.ServesWeights(ctx, namespace, name, rule, weights); err != nil {
+func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name, rule, entryPoint string, weights map[string]int64) error {
+	if err := h.routers.ServesWeights(ctx, namespace, name, rule, entryPoint, weights); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -627,7 +627,7 @@ func waitServes(t *testing.T, s *served, p canary.Promotion, step int, generatio
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		err := s.reader.ServesWeights(context.Background(), p.Namespace, p.Name, p.Rule, p.Weights(step, generation))
+		err := s.reader.ServesWeights(context.Background(), p.Namespace, p.Name, p.Rule, p.EntryPoint, p.Weights(step, generation))
 		if err == nil {
 			return
 		}
