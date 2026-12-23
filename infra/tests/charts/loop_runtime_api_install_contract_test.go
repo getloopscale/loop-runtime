@@ -50,7 +50,13 @@ func chartSecretKeys(t *testing.T, c string) []string {
 	if len(set) == 0 {
 		return nil
 	}
-	keys := renderedKeys(t, renderChart(t, c, defaultRelease, set), "Secret")
+	withStore := map[string]string{}
+	for k, v := range set {
+		withStore[k] = v
+	}
+	// The schema refuses an object store key pair with no endpoint to send it to.
+	withStore["config.minioEndpoint"] = "https://objects.example.test"
+	keys := renderedKeys(t, renderChart(t, c, defaultRelease, withStore), "Secret")
 	for _, k := range keys {
 		if _, ok := set["secrets."+camelAPI(k)]; !ok {
 			t.Errorf("%s: rendered Secret key %q has no secrets.%s value in values.yaml", c, k, camelAPI(k))

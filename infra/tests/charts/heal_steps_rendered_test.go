@@ -14,7 +14,7 @@ const localCloneRunner = "k3d-loop-runtime-registry:5000/loop-runtime-clone-runn
 
 func cloneRunnerImage(t *testing.T, env string) string {
 	t.Helper()
-	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", env, "loop-runtime-build-cwts", "charts/loop-runtime-build-cwts")
+	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", env, "loop-runtime-build-cwts", "charts/loop-runtime-build-cwts", selfHostedStoreEnv...)
 	cwt := renderedObject(t, rendered, "ClusterWorkflowTemplate", "loop-runtime-clone")
 	if cwt == nil {
 		t.Fatalf("no loop-runtime-clone ClusterWorkflowTemplate in the %s render", env)

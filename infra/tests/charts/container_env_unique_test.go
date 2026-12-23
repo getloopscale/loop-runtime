@@ -33,6 +33,8 @@ func uniqueEnvOutputs(env string) []string {
 		outputs = append(outputs, "OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:000000000000:key/test")
 	case "preprod", "prod":
 		outputs = append(outputs, preprodOutputs...)
+	case "standalone", "standalone-multi", "standalone-public":
+		outputs = append(outputs, selfHostedStoreEnv...)
 	}
 	return append(outputs, "LOOP_RUNTIME_CELL_CONTEXT=cell-0")
 }
