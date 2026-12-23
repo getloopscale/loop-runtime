@@ -162,7 +162,7 @@ func buildkitIndex(t *testing.T, image, attestation string) string {
 	return string(body)
 }
 
-const sizeRepo = "loop-runtime-tenants/tn-1/shop-api"
+const sizeRepo = "loop-runtime-tenants/tn-1/proj-0a1b2c3d/api"
 
 // The size of a BuildKit push is the size of the image inside its index; the provenance
 // attestation next to it is not part of what a node pulls.
