@@ -65,22 +65,55 @@ func run(cfg config) error {
 		return err
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme:                 scheme,
-		Metrics:                metricsserver.Options{BindAddress: cfg.metricsAddr},
-		HealthProbeBindAddress: cfg.healthProbeAddr,
-		// Always elected: one agent works at a time, which saves duplicate claims. The
-		// protocol does not rest on it: two agents of a cell take different commands from
-		// the outbox, and the release's version precondition fences two writes of one
-		// environment (#1136).
-		LeaderElection:                true,
-		LeaderElectionID:              "delivery-agent.runtime.getloopscale.com",
-		LeaderElectionNamespace:       cfg.platformNamespace,
-		LeaderElectionReleaseOnCancel: true,
-	})
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), managerOptions(cfg, scheme))
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
+	if err := addDelivery(mgr, cfg, gateway); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("add health check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return fmt.Errorf("add ready check: %w", err)
+	}
+	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "cell", cfg.cellID,
+		"gateway", cfg.gatewayURL, "platformNamespace", cfg.platformNamespace)
+	return mgr.Start(ctrl.SetupSignalHandler())
+}
+
+// managerOptions is the manager of a cell's delivery agent: always elected, on one lease
+// in the platform namespace.
+func managerOptions(cfg config, scheme *runtime.Scheme) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                 scheme,
+		Metrics:                metricsserver.Options{BindAddress: cfg.metricsAddr},
+		HealthProbeBindAddress: cfg.healthProbeAddr,
+		// Always elected. The claims do not rest on it: two agents of a cell take
+		// different commands from the outbox, and the release's version precondition
+		// fences two writes of one environment (#1136). The status reports do: only the
+		// elected agent runs each step to the send (H2 in formal/delivery
+		// StatusVersion.tla). A lost lease ends the manager, and with it the process.
+		LeaderElection:                true,
+		LeaderElectionID:              LeaseName,
+		LeaderElectionNamespace:       cfg.platformNamespace,
+		LeaderElectionReleaseOnCancel: true,
+	}
+}
+
+// LeaseName is the lease the agents of a cell elect on.
+const LeaseName = "delivery-agent.runtime.getloopscale.com"
+
+// cellGateway is what the agent and the reporter ask of the cell gateway.
+type cellGateway interface {
+	deliveryagent.Gateway
+	deliveryagent.StatusGateway
+}
+
+// addDelivery adds the delivery agent and the status reporter to mgr, both under its
+// election.
+func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) error {
 	agent, err := deliveryagent.New(deliveryagent.Config{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
@@ -101,15 +134,14 @@ func run(cfg config) error {
 	if err := mgr.Add(agent); err != nil {
 		return fmt.Errorf("add the delivery agent: %w", err)
 	}
-	// The reporter shares the agent's election: the status model rests on it (H2 in
-	// formal/delivery StatusVersion.tla). A lost lease ends the manager, and the process.
 	reporter, err := deliveryagent.NewReporter(deliveryagent.ReporterConfig{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
 		Gateway:           gateway,
 		Reader:            mgr.GetAPIReader(),
+		ReadTimeout:       cfg.requestTimeout,
 		Interval:          cfg.statusInterval,
-		MaxBackoff:        cfg.maxBackoff,
+		MaxBackoff:        max(cfg.maxBackoff, cfg.statusInterval),
 		Log:               ctrl.Log.WithName("status-reporter"),
 	})
 	if err != nil {
@@ -118,13 +150,5 @@ func run(cfg config) error {
 	if err := mgr.Add(reporter); err != nil {
 		return fmt.Errorf("add the status reporter: %w", err)
 	}
-	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
-		return fmt.Errorf("add health check: %w", err)
-	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
-		return fmt.Errorf("add ready check: %w", err)
-	}
-	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "cell", cfg.cellID,
-		"gateway", cfg.gatewayURL, "platformNamespace", cfg.platformNamespace)
-	return mgr.Start(ctrl.SetupSignalHandler())
+	return nil
 }

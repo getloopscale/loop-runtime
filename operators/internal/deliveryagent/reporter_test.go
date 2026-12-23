@@ -85,7 +85,7 @@ func newReporter(t *testing.T, g *statusGateway, mutate func(*deliveryagent.Repo
 	t.Helper()
 	cfg := deliveryagent.ReporterConfig{
 		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent,
-		Interval: time.Second, MaxBackoff: time.Minute,
+		ReadTimeout: 30 * time.Second, Interval: time.Second, MaxBackoff: time.Minute,
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Log:   logr.Discard(),
 	}
@@ -447,23 +447,121 @@ func TestReporterRunsOnlyUnderTheElection(t *testing.T) {
 
 func TestNewReporterRefusesAConfigurationItCannotRun(t *testing.T) {
 	ok := deliveryagent.ReporterConfig{
-		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent, Interval: time.Second, MaxBackoff: time.Second,
+		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent, ReadTimeout: time.Second,
+		Interval: time.Second, MaxBackoff: time.Second,
 	}
 	if _, err := deliveryagent.NewReporter(ok); err != nil {
 		t.Fatalf("NewReporter = %v", err)
 	}
 	for name, mutate := range map[string]func(*deliveryagent.ReporterConfig){
-		"no cell":       func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
-		"no namespace":  func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
-		"no gateway":    func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
-		"no reader":     func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
-		"no interval":   func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
-		"short backoff": func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
+		"no cell":         func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
+		"no namespace":    func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
+		"no gateway":      func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
+		"no reader":       func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
+		"no read timeout": func(c *deliveryagent.ReporterConfig) { c.ReadTimeout = 0 },
+		"no interval":     func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
+		"short backoff":   func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
 	} {
 		cfg := ok
 		mutate(&cfg)
 		if _, err := deliveryagent.NewReporter(cfg); err == nil {
 			t.Errorf("%s: NewReporter succeeded", name)
 		}
+	}
+}
+
+// stuckReader answers nothing to a read of the namespaces in stuck until the read's
+// context ends: an answer that never comes, on a connection still open.
+type stuckReader struct {
+	client.Reader
+	t     *testing.T
+	stuck map[string]bool
+	list  bool
+}
+
+func (r stuckReader) wait(ctx context.Context) error {
+	guard := time.NewTimer(time.Minute)
+	defer guard.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-guard.C:
+		r.t.Error("a read of the reporter has no bound")
+		return errors.New("unbounded read")
+	}
+}
+
+func (r stuckReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if r.stuck[key.Namespace] {
+		return r.wait(ctx)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func (r stuckReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if r.list {
+		return r.wait(ctx)
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+// A read of the API server that never answers costs one environment its report, not the
+// environments after it nor the reports after this one: each read has its own bound.
+func TestReporterBoundsEachRead(t *testing.T) {
+	a := delivered(t, "stuck a")
+	b := delivered(t, "stuck b")
+	g := &statusGateway{versions: map[string]int64{a.id.EnvironmentUID: 2, b.id.EnvironmentUID: 2}}
+	first, second := a, b
+	if b.id.EnvironmentUID < a.id.EnvironmentUID {
+		first, second = b, a
+	}
+	stuck := stuckReader{Reader: agent, t: t, stuck: map[string]bool{first.namespace: true}}
+	report(t, newReporter(t, g, func(c *deliveryagent.ReporterConfig) {
+		c.Reader, c.ReadTimeout = stuck, 100*time.Millisecond
+	}))
+	if got := g.reportsOf(first.id.EnvironmentUID); len(got) != 0 {
+		t.Fatalf("reports of the environment whose read never answered: %+v", got)
+	}
+	onlyReport(t, g, second.id.EnvironmentUID)
+
+	stuck.list = true
+	r := newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Reader, c.ReadTimeout = stuck, 100*time.Millisecond })
+	if _, err := r.Report(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Report with a list that never answers = %v, want its deadline", err)
+	}
+}
+
+// The reporter reads again on every report: after the release is deleted and created
+// again, with the same key and snapshot, the same reporter reports the new UID and its
+// own conditions at the version it got for it, not what it read of the old one.
+func TestReporterReadsARecreatedReleaseAgain(t *testing.T) {
+	e := delivered(t, "recreated")
+	old := e.release(t)
+	e.setConditions(t, ready(metav1.ConditionTrue, old.Generation))
+	uid := e.id.EnvironmentUID
+	g := &statusGateway{versions: map[string]int64{uid: 4}, next: []map[string]int64{{uid: 5}}}
+	r := newReporter(t, g, nil)
+	report(t, r)
+	if err := cell.Admin.Delete(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	ga := &gateway{}
+	again := e.command(1, 1, "recreated")
+	wantAck(t, e, again, roundOn(t, newAgent(t, ga, nil), ga, again))
+	recreated := e.release(t)
+	if recreated.UID == old.UID {
+		t.Fatal("the release was not created again")
+	}
+	report(t, r)
+	got := g.reportsOf(uid)
+	if len(got) != 2 {
+		t.Fatalf("reports %+v, want two", got)
+	}
+	want := cellapi.Status{
+		EnvironmentUID: uid, Version: 5, ResourceUID: string(recreated.UID), PlacementEpoch: 1, Revision: 1,
+		Generation: recreated.Generation, SnapshotDigest: digest([]byte("recreated")),
+	}
+	if got[1] != want {
+		t.Fatalf("report after the recreation %+v, want %+v", got[1], want)
 	}
 }

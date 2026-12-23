@@ -64,13 +64,18 @@ func ServiceAccount(name string) string {
 // As returns a client that impersonates a ServiceAccount user name.
 func (c *Cell) As(t testing.TB, user string) client.Client {
 	t.Helper()
+	return newClient(t, c.ConfigAs(user), c.Scheme)
+}
+
+// ConfigAs returns the API server's config impersonating a ServiceAccount user name.
+func (c *Cell) ConfigAs(user string) *rest.Config {
 	ns := strings.Split(user, ":")[2]
 	cfg := rest.CopyConfig(c.Config)
 	cfg.Impersonate = rest.ImpersonationConfig{
 		UserName: user,
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + ns, "system:authenticated"},
 	}
-	return newClient(t, cfg, c.Scheme)
+	return cfg
 }
 
 // Start starts the API server with the cell's CRDs, the CRDs in extraCRDDirs, and the
