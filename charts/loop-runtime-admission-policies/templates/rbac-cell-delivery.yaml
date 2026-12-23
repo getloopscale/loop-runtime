@@ -192,6 +192,14 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list"]
+  # A namespace of an environment gone with something still stored under its name (the hold
+  # among them) is created again and deleted, only for the namespace controller to collect it
+  # (barrier.Verifier, #1202). The policy loop-runtime-cell-operator-cleanup-namespaces lets only a
+  # namespace marked for cleanup through, and the barrier's cleanup webhook checks it against
+  # the environment's record.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create", "delete"]
   # The hold of each namespace of an environment (barrier.Writer.Hold): the operator creates
   # the RoleBinding of the inventory there, which it may only because it can bind that one
   # ClusterRole, reads it, and removes its finalizer to release it.

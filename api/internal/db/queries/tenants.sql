@@ -55,12 +55,6 @@ DELETE FROM releases
 WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]));
 
 -- tenantpredicate:exempt
--- name: AdminEvictBuildApps :execrows
--- Step 3 of 8 — build_apps reference builds; same sub-SELECT pattern.
-DELETE FROM build_apps
-WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]));
-
--- tenantpredicate:exempt
 -- name: AdminEvictBuilds :execrows
 -- Step 4 of 8 — builds directly tenant-owned.
 DELETE FROM builds

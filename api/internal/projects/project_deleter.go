@@ -50,8 +50,11 @@ type ProjectDeleteDemands interface {
 // ProjectDeleteRegistry is the tenant image registry as project deletion needs it (#1018):
 // the repositories the project's builds pushed to, by their path under the registry prefix,
 // and deleting one with its images. A repository already gone counts as deleted.
+// UnnamedPushes counts the project's own succeeded builds that pushed to a repository no
+// path can be derived for.
 type ProjectDeleteRegistry interface {
 	RepositoriesOf(ctx context.Context, tenantID, projectName, projectID string) ([]string, error)
+	UnnamedPushes(ctx context.Context, tenantID, projectName, projectID string) (int, error)
 	DeleteRepository(ctx context.Context, repositoryPath string) error
 }
 
@@ -259,6 +262,18 @@ func (d *ProjectDeleter) environmentsToDelete(ctx context.Context, req ProjectDe
 func (d *ProjectDeleter) deleteRegistryRepositories(ctx context.Context, req ProjectDeleteInput, name string) error {
 	if d.registry == nil {
 		return nil
+	}
+	// A repository is named from the apps its build recorded. A succeeded build that records
+	// none pushed somewhere this step cannot name, and ending done would leave that
+	// repository behind unseen, as every deletion did while the names came from a table
+	// nothing wrote (#1018). Checked before anything is deleted.
+	unnamed, err := d.registry.UnnamedPushes(ctx, req.TenantID, name, req.ProjectID)
+	if err != nil {
+		return fmt.Errorf("project delete: count the builds of %s that name no app: %w", name, err)
+	}
+	if unnamed > 0 {
+		return fmt.Errorf("project delete: %d succeeded builds of %s name no app, so their image repositories cannot be named and would stay; the project row is kept",
+			unnamed, name)
 	}
 	repositories, err := d.registry.RepositoriesOf(ctx, req.TenantID, name, req.ProjectID)
 	if err != nil {
