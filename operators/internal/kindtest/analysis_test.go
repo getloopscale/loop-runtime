@@ -109,7 +109,11 @@ func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writes().Open(ctx, env, 1, ns); err != nil {
+	// The record is the operator's own write in the platform namespace.
+	switch err := writes().Open(ctx, env, 1, ns); {
+	case refusal(err):
+		t.Fatalf("the barrier refused the operator's write in the platform namespace, its record: %v", err)
+	case err != nil:
 		t.Fatal(err)
 	}
 	unlabeled, err := namespace(ctx, "reach-unlabeled", "")

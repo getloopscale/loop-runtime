@@ -480,9 +480,9 @@ func probe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := writes().Open(ctx, env, 1, ns); err != nil {
-		return err
-	}
+	// No record is opened: the barrier refuses a write without an attempt before it reads
+	// one, and the record is the operator's write that TestEveryOperatorWriteReachesTheBarrier
+	// checks the barrier lets through.
 	op, err := client.New(operatorCfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return err
