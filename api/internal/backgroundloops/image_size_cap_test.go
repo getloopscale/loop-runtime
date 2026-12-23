@@ -30,7 +30,7 @@ func TestBuildRefusesAnECRRegistryWithoutTheImageSizeCap(t *testing.T) {
 }
 
 func TestNewImageSizeCapIsNilWithoutAnECRRegistry(t *testing.T) {
-	sizeCap, err := NewImageSizeCap(context.Background(), config.Config{}, &db.PgxAdapter{}, discardLogger())
+	sizeCap, err := NewImageSizeCap(config.Config{}, nil, &db.PgxAdapter{}, discardLogger())
 	if err != nil || sizeCap != nil {
 		t.Fatalf("NewImageSizeCap = (%v, %v), want (nil, nil)", sizeCap, err)
 	}
@@ -38,7 +38,7 @@ func TestNewImageSizeCapIsNilWithoutAnECRRegistry(t *testing.T) {
 
 // On ECR the cap measures the tenant registry the build pushes to and names the
 // configured upgrade address.
-// It reads and deletes through tenant sessions, so it starts by reading the API's account.
+// It reads and deletes through tenant sessions of the clients the process opened once.
 func TestNewImageSizeCapOnECRUsesTheTenantRegistry(t *testing.T) {
 	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/xml")
@@ -54,7 +54,11 @@ func TestNewImageSizeCapOnECRUsesTheTenantRegistry(t *testing.T) {
 		TenantRegistryRoleARN: "arn:aws:iam::123456789012:role/staging-tenant-registry", TenantRegistrySessionSeconds: 3600,
 	}
 
-	sizeCap, err := NewImageSizeCap(context.Background(), cfg, &db.PgxAdapter{}, discardLogger())
+	clients, err := NewTenantRegistry(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("NewTenantRegistry error = %v", err)
+	}
+	sizeCap, err := NewImageSizeCap(cfg, clients, &db.PgxAdapter{}, discardLogger())
 
 	if err != nil {
 		t.Fatalf("NewImageSizeCap error = %v", err)
@@ -62,5 +66,22 @@ func TestNewImageSizeCapOnECRUsesTheTenantRegistry(t *testing.T) {
 	got, ok := sizeCap.(*imagecheck.SizeCap)
 	if !ok || got.RegistryURL != cfg.RegistryURL || got.UpgradeURL != cfg.BillingUpgradeURL || got.Limits == nil || got.RegistryFor == nil || got.RegistryFor("tn-1").API == nil {
 		t.Fatalf("NewImageSizeCap = %#v, want a SizeCap on the configured registry with plan limits", sizeCap)
+	}
+}
+
+// A process that skipped NewTenantRegistry on ECR is refused at startup, not at the first build.
+func TestNewImageSizeCapOnECRRefusesMissingClients(t *testing.T) {
+	if _, err := NewImageSizeCap(config.Config{TenantRegistryECR: true}, nil, &db.PgxAdapter{}, discardLogger()); err == nil {
+		t.Fatal("NewImageSizeCap accepted an ECR registry without its clients")
+	}
+	if _, err := NewTenantRepositories(config.Config{TenantRegistryECR: true}, nil); err == nil {
+		t.Fatal("NewTenantRepositories accepted an ECR registry without its clients")
+	}
+}
+
+func TestNewTenantRegistryIsNilWithoutAnECRRegistry(t *testing.T) {
+	clients, err := NewTenantRegistry(context.Background(), config.Config{})
+	if err != nil || clients != nil {
+		t.Fatalf("NewTenantRegistry = (%v, %v), want (nil, nil)", clients, err)
 	}
 }
