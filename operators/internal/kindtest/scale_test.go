@@ -24,7 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
-	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // scaled is an environment with a load source: a backend pod whose /metric the ScaledObjects
@@ -97,14 +97,14 @@ func (s *scaled) scaledObject(target string, minReplicas int64) *unstructured.Un
 			}},
 		},
 	}}
-	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+	so.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
 	so.SetNamespace(s.ns)
-	so.SetName(scalepause.ScaledObjectName(target))
+	so.SetName(scalebounds.ScaledObjectName(target))
 	return so
 }
 
-func (s *scaled) pause() scalepause.Pause {
-	return scalepause.Pause{Writer: s.w, Reader: admin, Registration: scaleGuard, Guard: guardHooks}
+func (s *scaled) chain() scalebounds.Chain {
+	return scalebounds.Chain{Writer: s.w, Reader: operatorAPI, Registration: scaleGuard, Guard: guardHooks}
 }
 
 func backendDeployment(t *testing.T, ns, name string, replicas int32) *appsv1.Deployment {
@@ -185,7 +185,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	if err := admin.Create(ctx, s.scaledObject("web", 1)); err != nil {
 		t.Fatal(err)
 	}
-	hpa := "keda-hpa-" + scalepause.ScaledObjectName("web")
+	hpa := "keda-hpa-" + scalebounds.ScaledObjectName("web")
 	eventually(t, "KEDA derives the HPA", 2*time.Minute, func() bool {
 		return admin.Get(ctx, client.ObjectKey{Namespace: s.ns, Name: hpa}, &autoscalingv2.HorizontalPodAutoscaler{}) == nil
 	})
@@ -210,7 +210,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		return ok
 	})
 
-	if err := s.pause().Apply(ctx, s.ns, "web"); err != nil {
+	if err := s.chain().Pause(ctx, s.ns, "web"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "KEDA scales the paused workload to 0", 20*time.Second, func() bool { return replicasOf(t, s.ns, "web") == 0 })
@@ -246,8 +246,8 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		t.Fatalf("the paused workload has %d replicas", n)
 	}
 	eventually(t, "the pause is certified", time.Minute, func() bool {
-		err := s.pause().Certify(ctx, s.ns, "web")
-		var notYet *scalepause.NotPausedError
+		err := s.chain().CertifyPause(ctx, s.ns, "web")
+		var notYet *scalebounds.NotCertifiedError
 		if err != nil && !errors.As(err, &notYet) {
 			t.Fatalf("certify: %v", err)
 		}
@@ -262,7 +262,7 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 	s := scaledEnvironment(t, "scalecreate")
 	s.setLoad(t, 10)
 	dep, so := backendDeployment(t, s.ns, "web", 1), s.scaledObject("web", 1)
-	if err := s.pause().CreateRoot(ctx, dep, so, true); err != nil {
+	if err := s.chain().CreateRoot(ctx, dep, so, true); err != nil {
 		t.Fatal(err)
 	}
 	// KEDA reports the pause once it has read the ScaledObject; from then on it runs no scale
@@ -270,7 +270,7 @@ func TestRootCreatedDuringThePauseNeverStarts(t *testing.T) {
 	// the workload from 0 to its minimum on the load.
 	eventually(t, "KEDA reports the ScaledObject paused", 2*time.Minute, func() bool {
 		stored := &unstructured.Unstructured{}
-		stored.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+		stored.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(so), stored); err != nil {
 			t.Fatal(err)
 		}
@@ -314,7 +314,7 @@ func TestRootWithACPUTriggerIsCreated(t *testing.T) {
 	}}, "spec", "triggers"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pause().CreateRoot(ctx, dep, so, false); err != nil {
+	if err := s.chain().CreateRoot(ctx, dep, so, false); err != nil {
 		t.Fatalf("CreateRoot of a root with a CPU trigger: %v", err)
 	}
 }

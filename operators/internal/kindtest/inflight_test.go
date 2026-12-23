@@ -94,7 +94,7 @@ func serve(t *testing.T, prefix string) *served {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &served{reader: routes.Routers{Kube: kube, Dynamic: dyn, Config: adminCfg, Namespace: routerNamespace, Selector: routerSelector, Port: routerAPIPort}}
+	s := &served{reader: operatorRouters(t)}
 	list, err := kube.CoreV1().Pods(routerNamespace).List(ctx, metav1.ListOptions{LabelSelector: routerSelector})
 	if err != nil {
 		t.Fatal(err)
