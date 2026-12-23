@@ -1,10 +1,11 @@
 {{- /*
-The clone template runs `source-unpack` from the runner image (cwt-clone.yaml), and
-that image no longer carries Git. A template applied with a runner that lacks the
-command would fail every build; a runner without Git under the previous template
-would too. So before this release applies or upgrades anything, it runs the selected
-runner image once with `source-unpack --self-check`, which packs, verifies and unpacks
-a small archive. A failed check fails the release, and the templates already in the
+The clone template runs `source-unpack` and `build-object` from the runner image
+(cwt-clone.yaml), and the cache templates run `build-object`. A template applied with
+a runner that lacks either command would fail every build. So before this release
+applies or upgrades anything, it runs the selected runner image once with
+`source-unpack --self-check`, which packs, verifies and unpacks a small archive, and
+once with `build-object --self-check`, which puts a file and gets it back through a
+store inside the process. A failed check fails the release, and the templates already in the
 cluster stay as they were, in step with the runner they were applied with.
 */ -}}
 apiVersion: batch/v1
@@ -48,6 +49,27 @@ spec:
         - name: check
           image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
           command: ["source-unpack", "--self-check"]
+          env:
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+        - name: check-build-object
+          image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
+          command: ["build-object", "--self-check"]
           env:
             - name: TMPDIR
               value: /tmp

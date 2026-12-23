@@ -324,3 +324,20 @@ func FromConfig(endpoint, accessKey, secretKey string, awsCredentials bool) (*S3
 	}
 	return nil, nil
 }
+
+// IsNotFound reports whether err says the object or its bucket does not exist,
+// as opposed to a store that refused or could not be reached.
+func IsNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var response minio.ErrorResponse
+	if !errors.As(err, &response) {
+		return false
+	}
+	switch response.Code {
+	case "NoSuchKey", "NoSuchBucket", "NotFound":
+		return true
+	}
+	return false
+}

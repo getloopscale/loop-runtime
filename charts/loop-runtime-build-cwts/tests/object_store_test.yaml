@@ -1,0 +1,81 @@
+# helm-unittest: the build steps reach an S3-compatible store with build-object. The
+# platform runs no store of its own, so a release with a key pair must name the
+# external endpoint, and the schema refuses one that does not.
+
+suite: the build steps reach the object store the release names
+templates:
+  - cwt-clone.yaml
+  - cwt-cache-save.yaml
+  - cwt-cache-restore.yaml
+
+tests:
+  - it: refuses a key-pair release with no endpoint
+    template: cwt-clone.yaml
+    set:
+      objectStorage:
+        credentials: secret
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an endpoint that is not a URL
+    template: cwt-clone.yaml
+    set:
+      objectStorage:
+        credentials: secret
+        endpoint: minio.loop-runtime-system.svc:9000
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a key-pair release with no Secret
+    template: cwt-clone.yaml
+    set:
+      objectStorage:
+        credentials: secret
+        endpoint: https://s3.example.test
+        existingSecret: ""
+    asserts:
+      - failedTemplate: {}
+
+  - it: hands the endpoint and the Secret of a key-pair release to every step
+    set:
+      objectStorage:
+        credentials: secret
+        endpoint: https://s3.example.test
+        region: eu-west-1
+        existingSecret: build-store-keys
+    asserts:
+      - contains:
+          path: spec.templates[0].container.env
+          content:
+            name: AWS_ENDPOINT_URL_S3
+            value: https://s3.example.test
+      - contains:
+          path: spec.templates[0].container.env
+          content:
+            name: AWS_REGION
+            value: eu-west-1
+      - equal:
+          path: spec.templates[0].container.envFrom[0].secretRef.name
+          value: build-store-keys
+
+  - it: gives an IRSA step no Secret and no endpoint, so the pod's AWS environment decides
+    asserts:
+      - notExists:
+          path: spec.templates[0].container.envFrom
+      - notContains:
+          path: spec.templates[0].container.env
+          content:
+            name: AWS_ENDPOINT_URL_S3
+            value: ""
+      - matchRegex:
+          path: spec.templates[0].container.command[2]
+          pattern: 'AWS_WEB_IDENTITY_TOKEN_FILE:\?no IRSA token'
+
+  - it: copies with build-object and never with the MinIO client
+    asserts:
+      - matchRegex:
+          path: spec.templates[0].container.command[2]
+          pattern: 'build-object (get|put) --bucket'
+      - notMatchRegex:
+          path: spec.templates[0].container.command[2]
+          pattern: '(^|\s)mc\s'

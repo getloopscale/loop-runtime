@@ -93,6 +93,8 @@ jobs:
               - 'api/cmd/source-unpack/**'
               - 'api/internal/sourcearchive/**'
               - 'api/internal/archive/**'
+              - 'api/cmd/build-object/**'
+              - 'api/internal/objectstore/**'
               - 'api/go.mod'
               - 'api/go.sum'
               - 'pkg/go.mod'
@@ -747,9 +749,9 @@ jobs:
           npm run check
 
   # The clone-runner image, built from its Dockerfile as the release builds it,
-  # and source-unpack run inside it as the user the clone step runs as. The
-  # Go tests compile source-unpack with the whole module at hand; only this
-  # build proves the image's offline stage still has every package it needs.
+  # and source-unpack and build-object run inside it as the user the build steps
+  # run as. The Go tests compile both with the whole module at hand; only this
+  # build proves the image's stages still have every package they need.
   clone-runner-image:
     needs: changes
     if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
@@ -761,13 +763,17 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
-      - name: Build the image and run source-unpack --self-check as UID 1000
+      - name: Build the image and run both self-checks as UID 1000 on a read-only root
         run: |
           set -euo pipefail
           docker build -f infra/images/clone-runner/Dockerfile -t clone-runner:ci .
-          docker run --rm --user 1000 --entrypoint source-unpack clone-runner:ci --self-check
-          # The MinIO lifecycle job runs its jq in this image.
-          docker run --rm --user 1000 --entrypoint jq clone-runner:ci --version
+          docker run --rm --user 1000 --read-only --tmpfs /tmp --entrypoint source-unpack clone-runner:ci --self-check
+          docker run --rm --user 1000 --read-only --tmpfs /tmp --entrypoint build-object clone-runner:ci --self-check
+          # mc is AGPL-3.0 and left the image (#1283); it must not come back.
+          if docker run --rm --entrypoint sh clone-runner:ci -c 'command -v mc'; then
+            echo "::error::the clone-runner image carries mc" >&2
+            exit 1
+          fi
 
   # The final images of the API (with the controller) and of the tenant operator,
   # built from their Dockerfiles as the release builds them and run as their pods

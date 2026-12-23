@@ -27,13 +27,12 @@ spec:
           factor: "2"
           maxDuration: "30s"
       container:
-        # SEC-004: Custom image with mc + source-unpack baked in (no runtime downloads, no Git).
+        # SEC-004: Custom image with build-object + source-unpack baked in (no runtime downloads, no Git).
         # Built from: infra/images/clone-runner/Dockerfile
         # CI builds via build-images.yml, local via task images:build.
         image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
         env:
-          - name: HOME
-            value: /tmp
+          {{- include "loop-runtime-build-cwts.objectStoreEnv" . | trim | nindent 10 }}
         {{- include "loop-runtime-build-cwts.secretEnv" . | trim | nindent 8 }}
         command:
           - sh
@@ -79,13 +78,9 @@ spec:
             ARCHIVE_KEY="{{ "{{inputs.parameters.tenant-id}}" }}/source/sha256/${DIGEST}/${OBJECT}.tar.gz"
             echo "Downloading source archive: ${ARCHIVE_KEY} (${SIZE} bytes)"
 
-            {{- include "loop-runtime-build-cwts.mcAlias" . | trim | nindent 12 }}
+            {{- include "loop-runtime-build-cwts.objectStoreCheck" . | trim | nindent 12 }}
 
-            mc cp \
-              {{- if .Values.minio.insecure }}
-              --insecure \
-              {{- end }}
-              "storage/{{ .Values.sourceBucket }}/${ARCHIVE_KEY}" /tmp/source.tar.gz 2>&1 || {
+            build-object get --bucket "{{ .Values.sourceBucket }}" --key "${ARCHIVE_KEY}" --file /tmp/source.tar.gz 2>&1 || {
               echo "ERROR: Failed to download source archive"
               echo '::loop-runtime:: phase=clone step=clone-repo level=error msg="The source of this build could not be downloaded"'
               exit 1

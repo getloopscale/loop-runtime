@@ -494,7 +494,7 @@ func TestStagingBuildRegistryCredentialIsAnECRTokenRefreshedByTheBuildCluster(t 
 	}
 }
 
-// Staging has no MinIO and no loop-runtime-minio-credentials Secret: the clone and cache
+// Staging has no loop-runtime-minio-credentials Secret: the clone and cache
 // steps of every build reach S3 as the IRSA role of loop-runtime-build-sa. The first tenant
 // build on staging waited on that missing Secret (CreateContainerConfigError) until it
 // was cancelled. The role reads the builds bucket only, so the dependency cache goes to
@@ -526,22 +526,16 @@ func TestStagingBuildStepsReachS3AsTheBuildWorkflowsRole(t *testing.T) {
 					}
 					return out
 				}(), "\n")
-				// A shell refuses to export a name with a hyphen, and the step dies before
-				// it reads a byte: the alias, which mc appends to its variables, has none.
-				for _, export := range regexp.MustCompile(`(?m)^\s*export\s+([^=\s]+)=`).FindAllStringSubmatch(script, -1) {
-					if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`).MatchString(export[1]) {
-						t.Errorf("%s exports %q, which is not a shell variable name", cwt, export[1])
-					}
-				}
-				for _, want := range []string{"MC_WEB_IDENTITY_TOKEN_FILE_storage", "MC_ROLE_ARN_storage", "MC_STS_ENDPOINT_storage"} {
+				// The step names its missing role or token before build-object reaches S3.
+				for _, want := range []string{`"${AWS_WEB_IDENTITY_TOKEN_FILE:?`, `"${AWS_ROLE_ARN:?`} {
 					if !strings.Contains(script, want) {
-						t.Errorf("%s does not set %s: mc would sign with no credentials", cwt, want)
+						t.Errorf("%s does not check %s: a pod without the role would fail with AccessDenied", cwt, want)
 					}
 				}
-				if regexp.MustCompile(`(?m)^\s*--insecure\b`).MatchString(script) {
-					t.Errorf("%s passes --insecure to mc; staging's S3 has a verifiable certificate", cwt)
+				if !regexp.MustCompile(`build-object (get|put) --bucket`).MatchString(script) {
+					t.Errorf("%s does not copy with build-object", cwt)
 				}
-				if cwt != "loop-runtime-clone" && !strings.Contains(script, "storage/loop-runtime-staging-artifacts-000000000000/") {
+				if cwt != "loop-runtime-clone" && !strings.Contains(script, `CACHE_BUCKET="loop-runtime-staging-artifacts-000000000000"`) {
 					t.Errorf("%s does not keep the cache in the artifacts bucket, the one the build role can write", cwt)
 				}
 			}

@@ -1,27 +1,39 @@
 {{/*
-Shell fragments shared by the cache and clone ClusterWorkflowTemplates. They are
+Fragments shared by the cache and clone ClusterWorkflowTemplates. The shell ones are
 emitted inside a `sh -c` block, so each one is plain shell; the caller indents it.
 */}}
 
 {{/*
-loop-runtime-build-cwts.mcAlias — configure the `storage` mc alias for MinIO.
-MOD-6: --insecure is a Helm value, never hardcoded.
+loop-runtime-build-cwts.objectStoreCheck — fail the step at once, naming the cause,
+when the pod has no way to sign: build-object would otherwise reach the store and
+come back with an AccessDenied that hides why.
 */}}
-{{- define "loop-runtime-build-cwts.mcAlias" -}}
-{{- if eq (.Values.objectStorage.credentials | default "secret") "irsa" }}
-# mc exchanges the pod's IRSA token for credentials at STS (its MC_*_<alias> variables).
-# The alias is part of a shell variable name, so it carries no hyphen.
-export MC_STS_ENDPOINT_storage="${AWS_ENDPOINT_URL_STS:-https://sts.${AWS_REGION}.amazonaws.com}"
-export MC_WEB_IDENTITY_TOKEN_FILE_storage="${AWS_WEB_IDENTITY_TOKEN_FILE:?no IRSA token: the workflow ServiceAccount has no eks.amazonaws.com/role-arn}"
-export MC_ROLE_ARN_storage="${AWS_ROLE_ARN:?no IRSA role: the workflow ServiceAccount has no eks.amazonaws.com/role-arn}"
-mc alias set storage "${AWS_ENDPOINT_URL_S3:-${AWS_ENDPOINT_URL:-https://s3.${AWS_REGION}.amazonaws.com}}" "" "" \
+{{- define "loop-runtime-build-cwts.objectStoreCheck" -}}
+{{- if eq (.Values.objectStorage.credentials | default "irsa") "irsa" }}
+# build-object exchanges the pod's IRSA token for credentials at STS.
+: "${AWS_WEB_IDENTITY_TOKEN_FILE:?no IRSA token: the workflow ServiceAccount has no eks.amazonaws.com/role-arn}"
+: "${AWS_ROLE_ARN:?no IRSA role: the workflow ServiceAccount has no eks.amazonaws.com/role-arn}"
 {{- else }}
-mc alias set storage "$MINIO_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" \
+# build-object signs with the key pair of the Secret objectStorage.existingSecret.
+: "${AWS_ACCESS_KEY_ID:?no access key: the Secret {{ .Values.objectStorage.existingSecret }} has no AWS_ACCESS_KEY_ID}"
+: "${AWS_SECRET_ACCESS_KEY:?no secret key: the Secret {{ .Values.objectStorage.existingSecret }} has no AWS_SECRET_ACCESS_KEY}"
 {{- end }}
-{{- if .Values.minio.insecure }}
-  --insecure \
 {{- end }}
-  --api S3v4 >/dev/null 2>&1
+
+{{/*
+loop-runtime-build-cwts.objectStoreEnv — the env entries of a step that reaches the
+object store. An IRSA step takes its region, role and endpoint from what EKS injects;
+a step with a key pair gets the endpoint and region of the external store here.
+*/}}
+{{- define "loop-runtime-build-cwts.objectStoreEnv" -}}
+- name: HOME
+  value: /tmp
+{{- if eq (.Values.objectStorage.credentials | default "irsa") "secret" }}
+- name: AWS_ENDPOINT_URL_S3
+  value: {{ .Values.objectStorage.endpoint | quote }}
+- name: AWS_REGION
+  value: {{ .Values.objectStorage.region | default "us-east-1" | quote }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -29,10 +41,10 @@ loop-runtime-build-cwts.secretEnv — the envFrom of a step, when the object sto
 from a Secret. An IRSA step reads none.
 */}}
 {{- define "loop-runtime-build-cwts.secretEnv" -}}
-{{- if ne (.Values.objectStorage.credentials | default "secret") "irsa" }}
+{{- if eq (.Values.objectStorage.credentials | default "irsa") "secret" }}
 envFrom:
   - secretRef:
-      name: {{ .Values.minio.existingSecret | default "loop-runtime-minio-credentials" }}
+      name: {{ .Values.objectStorage.existingSecret }}
 {{- end }}
 {{- end }}
 
@@ -70,7 +82,8 @@ if [ -n "$SUFFIX" ]; then
 else
   CACHE_KEY="{{ "{{inputs.parameters.tenant-id}}" }}/{{ "{{inputs.parameters.project-id}}" }}/{{ "{{inputs.parameters.cache-key}}" }}"
 fi
-CACHE_PATH="storage/{{ .Values.cacheBucket | default .Values.sourceBucket }}/{{ "{{inputs.parameters.tenant-id}}" }}/cache/deps/${CACHE_KEY}.tar.gz"
+CACHE_BUCKET="{{ .Values.cacheBucket | default .Values.sourceBucket }}"
+CACHE_OBJECT="{{ "{{inputs.parameters.tenant-id}}" }}/cache/deps/${CACHE_KEY}.tar.gz"
 {{- end }}
 
 {{/*

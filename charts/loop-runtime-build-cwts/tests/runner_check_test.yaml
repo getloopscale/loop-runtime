@@ -1,5 +1,6 @@
-# helm-unittest: the clone step needs source-unpack in the runner image it names.
-# A release whose runner lacks it must not apply the clone template.
+# helm-unittest: the clone step needs source-unpack and build-object in the runner image
+# it names, and the cache steps need build-object. A release whose runner lacks either
+# must not apply the templates.
 
 suite: the selected clone runner is checked before the clone template is applied
 templates:
@@ -31,6 +32,12 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].command
           value: ["source-unpack", "--self-check"]
+      - equal:
+          path: spec.template.spec.containers[1].image
+          value: registry.example.test/loopruntime-clone-runner:sha-new
+      - equal:
+          path: spec.template.spec.containers[1].command
+          value: ["build-object", "--self-check"]
 
   - it: the clone template runs that image
     template: cwt-clone.yaml

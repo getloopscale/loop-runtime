@@ -15,13 +15,16 @@ helm install loop-runtime-build-cwts oci://ghcr.io/getloopscale/charts/loop-runt
 
 ## Required secret (by reference)
 
-The build CWTs read MinIO/S3 credentials from an operator-provided K8s Secret via
+The build CWTs copy sources and caches with `build-object`. On Amazon S3 they sign as
+the IRSA role of the workflow ServiceAccount and read no Secret. With an external
+S3-compatible store (`objectStorage.credentials: secret`), `objectStorage.endpoint` is
+required and the key pair comes from an operator-provided K8s Secret via
 `envFrom: secretRef`. See [`SECRETS.md`](SECRETS.md) for the required keys and
 [`examples/eso-minio.yaml`](examples/eso-minio.yaml) for an ESO recipe.
 
 - Default referenced secret: `loop-runtime-minio-credentials`.
-- Override: `--set minio.existingSecret=<your-secret-name>` (existingSecret floor — any
-  backend supplies it; no secret value ever lives in git/artifact).
+- Override: `--set objectStorage.existingSecret=<your-secret-name>` (existingSecret floor:
+  any backend supplies it; no secret value ever lives in git/artifact).
 
 ## Schema fail-fast
 

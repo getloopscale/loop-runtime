@@ -4,14 +4,14 @@
 # sops / `kubectl create secret` work equally. Pick ONE backend below.
 #
 # Apply order: ClusterSecretStore first, then ExternalSecret. ESO then creates/refreshes
-# the K8s Secret named `loop-runtime-minio-credentials` (= .Values.minio.existingSecret) in the
-# build namespace with the keys from SECRETS.md.
+# the K8s Secret named `loop-runtime-minio-credentials` (= .Values.objectStorage.existingSecret)
+# in the build namespace with the keys of the external store from SECRETS.md.
 ---
 # OpenBao / Vault backend (kv-v2). Swap provider block for AWS SM / GCP SM as needed.
 apiVersion: external-secrets.io/v1
 kind: ClusterSecretStore
 metadata:
-  name: loop-runtime-build-minio
+  name: loop-runtime-build-object-store
 spec:
   provider:
     vault:
@@ -31,21 +31,17 @@ metadata:
 spec:
   refreshInterval: "1h"
   secretStoreRef:
-    name: loop-runtime-build-minio
+    name: loop-runtime-build-object-store
     kind: ClusterSecretStore
   target:
-    name: loop-runtime-minio-credentials   # must equal .Values.minio.existingSecret
+    name: loop-runtime-minio-credentials   # must equal .Values.objectStorage.existingSecret
     creationPolicy: Owner
   data:
     - secretKey: AWS_ACCESS_KEY_ID
       remoteRef:
-        key: loop-runtime/build/minio
+        key: loop-runtime/build/object-store
         property: access_key_id
     - secretKey: AWS_SECRET_ACCESS_KEY
       remoteRef:
-        key: loop-runtime/build/minio
+        key: loop-runtime/build/object-store
         property: secret_access_key
-    - secretKey: MINIO_ENDPOINT
-      remoteRef:
-        key: loop-runtime/build/minio
-        property: endpoint

@@ -9,7 +9,7 @@ metadata:
 spec:
   templates:
     - name: restore-cache
-      # Cache hops talk to MinIO over the network. A transient error here failed
+      # Cache hops talk to the object store over the network. A transient error here failed
       # the whole build with no attempt to recover (SD-10.5, audit 2026-09-07).
       # Bounded tighter than clone: a cache miss is recoverable by rebuilding,
       # so this retries briefly and gets out of the way rather than holding a
@@ -33,15 +33,12 @@ spec:
             description: "Optional suffix appended to cache key (e.g., lockfile hash for precise invalidation)"
             default: ""
       container:
-        # MOD-4 fix: Replaced amazon/aws-cli (~200MB) with minio/mc (~30MB).
-        # Faster image pull on the hot path (cache hit).
-        # The clone runner carries mc, built from pinned source (#394).
-        image: {{ .Values.images.cloneRunner | default "registry.digitalocean.com/loop-runtime-system/loop-runtime-clone-runner:v0.1.0" }}
-        # Credentials injected from K8s Secret via envFrom — never as workflow parameters.
-        # Secret loop-runtime-minio-credentials provides: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, MINIO_ENDPOINT
+        # The clone runner carries build-object, which copies the cache (#1283).
+        image: {{ include "loop-runtime-build-cwts.cloneRunnerImage" . }}
+        # Credentials come from the IRSA role or from a Secret via envFrom, never as
+        # workflow parameters (see SECRETS.md).
         env:
-          - name: HOME
-            value: /tmp
+          {{- include "loop-runtime-build-cwts.objectStoreEnv" . | trim | nindent 10 }}
         {{- include "loop-runtime-build-cwts.secretEnv" . | trim | nindent 8 }}
         command:
           - sh
@@ -49,9 +46,7 @@ spec:
           - |
             set -euo pipefail
 
-            # Configure mc alias for MinIO
-            # MOD-6 fix: --insecure flag parametrized via Helm values (not hardcoded).
-            {{- include "loop-runtime-build-cwts.mcAlias" . | trim | nindent 12 }}
+            {{- include "loop-runtime-build-cwts.objectStoreCheck" . | trim | nindent 12 }}
 
             # Compute lockfile hash for cache key precision.
             # If an explicit suffix is provided, use it. Otherwise, auto-detect
@@ -59,14 +54,18 @@ spec:
             # and hash it. This ensures cache invalidates when dependencies change.
             {{- include "loop-runtime-build-cwts.cacheKey" . | nindent 12 }}
 
-            mc cp "${CACHE_PATH}" /tmp/cache.tar.gz \
-              {{- if .Values.minio.insecure }}
-              --insecure \
-              {{- end }}
-              2>&1 || {
+            # build-object exits 3 when the object does not exist: that is a miss. Any
+            # other failure is logged as one, and the build goes on without the cache.
+            STATUS=0
+            build-object get --bucket "${CACHE_BUCKET}" --key "${CACHE_OBJECT}" --file /tmp/cache.tar.gz 2>&1 || STATUS=$?
+            if [ "$STATUS" -eq 3 ]; then
               echo "Cache miss — no cached dependencies found for ${CACHE_KEY}"
               exit 0
-            }
+            fi
+            if [ "$STATUS" -ne 0 ]; then
+              echo "Cache restore failed (exit ${STATUS}) — building without the cache"
+              exit 0
+            fi
 
             cd /workspace
             tar xzf /tmp/cache.tar.gz 2>&1 || echo "Cache extraction failed — treating as miss"
@@ -91,7 +90,7 @@ spec:
             drop: [ALL]
       # Cache restore is best-effort — failure should not block the build.
       # Bumped 120s→600s for L3+ scale: with 100 concurrent builds pulling from
-      # MinIO standalone, even tuned, cold-cache restores can queue past 120s.
-      # Failure at 600s is a real MinIO problem worth investigating (not a
-      # false-positive from queue pressure).
+      # one store, cold-cache restores can queue past 120s. Failure at 600s is a
+      # real store problem worth investigating (not a false-positive from queue
+      # pressure).
       activeDeadlineSeconds: 600

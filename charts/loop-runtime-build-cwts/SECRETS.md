@@ -6,23 +6,33 @@ The `loop-runtime-build-cwts` chart owns NO secret. Its build steps (Argo `Clust
 contract is "a Secret with these keys must exist", not "the chart creates the secret". Any
 backend (ESO / CSI / sops / `kubectl create secret`) may supply it.
 
-**Referenced Secret:** `loop-runtime-minio-credentials`
+An IRSA release (`objectStorage.credentials: irsa`, the default and the Amazon S3
+profile) reads no Secret: the steps sign as the role of the workflow ServiceAccount.
 
-Override the name with `--set minio.existingSecret=<name>` (default `loop-runtime-minio-credentials`).
+A release with a key pair (`objectStorage.credentials: secret`) reaches an external
+S3-compatible store at `objectStorage.endpoint`, which the schema requires, and reads
+the keys from:
+
+**Referenced Secret:** `loop-runtime-minio-credentials` (the name the API's SBOM step
+also reads; it holds the keys of the external store, not of an in-cluster MinIO)
+
+Override the name with `--set objectStorage.existingSecret=<name>`.
 
 ## Required keys
 
-The referenced Secret MUST provide these keys (consumed via `envFrom` by the clone runner —
-`mc alias set "$MINIO_ENDPOINT" "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY"`, `cwt-clone.yaml:45`):
+The referenced Secret MUST provide these keys, consumed via `envFrom` by `build-object`
+(`api/cmd/build-object`) in the clone and cache steps:
 
 | Key | Plane | Description |
 |---|---|---|
-| `AWS_ACCESS_KEY_ID` | secret | MinIO/S3 access key id the build runner authenticates with |
-| `AWS_SECRET_ACCESS_KEY` | secret | MinIO/S3 secret access key |
-| `MINIO_ENDPOINT` | config (same secret) | MinIO/S3 endpoint URL the runner targets (delivered in the same referenced secret via envFrom) |
+| `AWS_ACCESS_KEY_ID` | secret | Access key id of the external store |
+| `AWS_SECRET_ACCESS_KEY` | secret | Secret access key of the external store |
+
+The endpoint and region are chart values (`objectStorage.endpoint`, `objectStorage.region`),
+not Secret keys.
 
 ## How to provide it
 
 - **ESO (recommended):** see [`examples/eso-minio.yaml`](examples/eso-minio.yaml) — a `ClusterSecretStore` + `ExternalSecret` materializing `loop-runtime-minio-credentials` from your backend (OpenBao / AWS SM / GCP SM).
-- **Direct:** `kubectl create secret generic loop-runtime-minio-credentials --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=... --from-literal=MINIO_ENDPOINT=...`
+- **Direct:** `kubectl create secret generic loop-runtime-minio-credentials --from-literal=AWS_ACCESS_KEY_ID=... --from-literal=AWS_SECRET_ACCESS_KEY=...`
 - **Never** commit secret values to git/artifact — the secret lives in the target cluster's native store (anti-lock-in ADR).

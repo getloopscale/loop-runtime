@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -62,7 +63,7 @@ var journeyFiles = map[string]string{
 }
 
 // dirObjects is object storage in a directory: <root>/<bucket>/<key>. The
-// stand-in mc of the clone step copies from the same directory.
+// clone step's build-object reads the same directory through objectsServer.
 type dirObjects struct {
 	root string
 	mu   sync.Mutex
@@ -451,6 +452,10 @@ func renderedCloneScript(t *testing.T) string {
 	}
 	out, err := exec.Command(helm, "template", "journey", filepath.Join(repoRoot(t), "charts", "loop-runtime-build-cwts"),
 		"--set", "images.cloneRunner=registry.test/loopruntime-clone-runner:journey",
+		// The key-pair profile: the test hands build-object a key and the endpoint
+		// of objectsServer in its environment.
+		"--set", "objectStorage.credentials=secret",
+		"--set", "objectStorage.endpoint=http://objects.invalid",
 		"--set", "sourceBucket="+journeyBucket).Output()
 	if err != nil {
 		t.Fatalf("helm template: %v", err)
@@ -504,9 +509,53 @@ type cloneRun struct {
 	workspace string
 }
 
+// buildObjectBinary builds cmd/build-object, the command the runner image
+// carries to reach the object store.
+func buildObjectBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "build-object")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/build-object")
+	build.Dir = filepath.Join(repoRoot(t), "api")
+	build.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build build-object: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// objectsServer answers the path-style GET and HEAD build-object sends with the
+// files of the directory object store.
+func objectsServer(t *testing.T, objects *dirObjects) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		data, err := os.ReadFile(objects.path(bucket, key))
+		if err != nil {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusNotFound)
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, `<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`)
+			}
+			return
+		}
+		w.Header().Set("ETag", `"journey"`)
+		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(data)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
 // runCloneStep runs the rendered clone script as the pod would, with the
-// parameters of the workflow's clone task, the real source-unpack, and an mc
-// that copies from the directory object store. /volume (the workspace
+// parameters of the workflow's clone task, the real source-unpack, and the
+// real build-object reading the directory object store over S3. /volume (the workspace
 // volume) and /tmp move into a temporary directory; nothing else in the script
 // changes. The step publishes the tree as /volume/source, the subdirectory the
 // later steps mount as /workspace.
@@ -522,6 +571,9 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	if err := os.Symlink(unpack, filepath.Join(bin, "source-unpack")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(buildObjectBinary(t), filepath.Join(bin, "build-object")); err != nil {
+		t.Fatal(err)
+	}
 	// The PATH holds only what the runner image has and the step uses: the host's git, or
 	// any tool of the host, cannot stand in for the archive the step downloads.
 	for _, tool := range []string{"sh", "bash", "rm", "ls", "cp", "cat"} {
@@ -535,8 +587,6 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	}
 	tools := map[string]string{
 		"sleep": "exit 0",
-		// mc cp storage/<bucket>/<key> <dest>; any other subcommand (alias) succeeds.
-		"mc": `if [ "$1" = cp ]; then shift; while [ "${1#--}" != "$1" ]; do shift; done; cp "$FAKE_OBJECTS/${1#storage/}" "$2"; exit $?; fi; exit 0`,
 	}
 	for name, body := range tools {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil { //nolint:gosec // an executable stand-in
@@ -550,8 +600,10 @@ func runCloneStep(t *testing.T, script, unpack string, objects *dirObjects, para
 	if strings.Contains(rendered, "{{inputs.parameters.") {
 		t.Fatalf("the clone script names a parameter the workflow does not pass:\n%s", rendered)
 	}
-	env := []string{"PATH=" + bin, "HOME=" + root, "FAKE_OBJECTS=" + objects.root,
-		"MINIO_ENDPOINT=http://store.invalid", "AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=s"}
+	env := []string{"PATH=" + bin, "HOME=" + root, "TMPDIR=" + filepath.Join(root, "tmp"),
+		"AWS_ENDPOINT_URL_S3=" + objectsServer(t, objects), "AWS_REGION=us-east-1",
+		"AWS_ACCESS_KEY_ID=k", "AWS_SECRET_ACCESS_KEY=s",
+		"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(root, "no-credentials-file")}
 	probe := exec.Command(filepath.Join(bin, "bash"), "-c", "command -v git")
 	probe.Env = env
 	if out, err := probe.CombinedOutput(); err == nil {

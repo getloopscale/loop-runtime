@@ -34,21 +34,47 @@
         "credentials": {
           "type": "string",
           "enum": [
-            "secret",
-            "irsa"
+            "irsa",
+            "secret"
           ],
-          "description": "secret: keys from minio.existingSecret. irsa: the IRSA role of the workflow ServiceAccount."
-        }
-      }
-    },
-    "minio": {
-      "type": "object",
-      "properties": {
-        "existingSecret": {
-          "type": "string"
+          "description": "irsa: the IRSA role of the workflow ServiceAccount (Amazon S3). secret: an external S3-compatible store at endpoint, with the key pair of existingSecret."
         },
-        "insecure": {
-          "type": "boolean"
+        "endpoint": {
+          "type": "string",
+          "description": "URL of the external S3-compatible store (scheme://host[:port]). Required when credentials is secret."
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Signing region of the external store."
+        },
+        "existingSecret": {
+          "type": "string",
+          "description": "Secret with AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Required when credentials is secret."
+        }
+      },
+      "if": {
+        "properties": {
+          "credentials": {
+            "const": "secret"
+          }
+        },
+        "required": [
+          "credentials"
+        ]
+      },
+      "then": {
+        "required": [
+          "endpoint",
+          "existingSecret"
+        ],
+        "properties": {
+          "endpoint": {
+            "pattern": "^https?://[^/\\s]+$"
+          },
+          "existingSecret": {
+            "minLength": 1
+          }
         }
       }
     },

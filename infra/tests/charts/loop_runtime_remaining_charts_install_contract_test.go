@@ -95,24 +95,36 @@ func renderedSecretRefNames(out string) []string {
 	return names
 }
 
-// buildCwtsDefaultSecret is the Secret loop-runtime-build-cwts reads MinIO
-// credentials from when minio.existingSecret is not overridden.
+// buildCwtsDefaultSecret is the Secret loop-runtime-build-cwts reads the key pair of an
+// external object store from when objectStorage.existingSecret is not overridden.
 const buildCwtsDefaultSecret = "loop-runtime-minio-credentials"
 
-// TestBuildCwtsSecretContract — loop-runtime-build-cwts consumes loop-runtime-minio-credentials by
-// reference. Asserts (EC-4): (a) the default render references exactly that Secret by
-// name; (b) the minio.existingSecret seam overrides the rendered name.
+// TestBuildCwtsSecretContract — with a key pair (objectStorage.credentials: secret),
+// loop-runtime-build-cwts consumes loop-runtime-minio-credentials by reference. Asserts
+// (EC-4): (a) the render references exactly that Secret by name; (b) the
+// objectStorage.existingSecret seam overrides the rendered name; (c) an IRSA release,
+// the default, references none.
 func TestBuildCwtsSecretContract(t *testing.T) {
 	c := operatorChartDir(t, "loop-runtime-build-cwts")
+	external := map[string]string{
+		"objectStorage.credentials": "secret",
+		"objectStorage.endpoint":    "https://s3.example.test",
+	}
 
 	// (a) NAME — the rendered secretRef name is the default Secret.
-	refs := renderedSecretRefNames(renderChart(t, c, defaultRelease, nil))
+	refs := renderedSecretRefNames(renderChart(t, c, defaultRelease, external))
 	if len(refs) == 0 {
 		t.Fatalf("loop-runtime-build-cwts: no secretRef name rendered (guard vacuous)")
 	}
 	setEqual(t, "loop-runtime-build-cwts referenced secret name", []string{buildCwtsDefaultSecret}, refs)
 
 	// (b) SEAM — existingSecret override changes the rendered name to exactly the override.
-	custom := renderedSecretRefNames(renderChart(t, c, defaultRelease, map[string]string{"minio.existingSecret": "probe-secret"}))
+	external["objectStorage.existingSecret"] = "probe-secret"
+	custom := renderedSecretRefNames(renderChart(t, c, defaultRelease, external))
 	setEqual(t, "loop-runtime-build-cwts existingSecret override", []string{"probe-secret"}, custom)
+
+	// (c) IRSA — the default release signs as the workflow role and reads no Secret.
+	if irsa := renderedSecretRefNames(renderChart(t, c, defaultRelease, nil)); len(irsa) != 0 {
+		t.Fatalf("an IRSA release references Secrets %v", irsa)
+	}
 }
