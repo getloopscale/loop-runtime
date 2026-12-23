@@ -122,6 +122,14 @@ echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.ge
 exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	// A test that runs the screen pass's container names its own stand-in in DOCKER_DOUBLE.
 	write("bin/docker", `[[ -z "$DOCKER_DOUBLE" ]] || exec "$DOCKER_DOUBLE" "$@"`)
+	// A test that sets PRESSURE_SEQUENCE to a directory of numbered files has each read of
+	// PRESSURE_SEQUENCE_TARGET by awk see the next of them (the last one from then on), as
+	// /proc/pressure changes between reads; PRESSURE_SEQUENCE/count says how many reads there were.
+	write("bin/awk", `if [[ -n "$PRESSURE_SEQUENCE" && "${!#}" == "$PRESSURE_SEQUENCE_TARGET" ]]; then
+  n=$(( $(cat "$PRESSURE_SEQUENCE/count" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$PRESSURE_SEQUENCE/count"
+  last=$(cat "$PRESSURE_SEQUENCE/last"); cp "$PRESSURE_SEQUENCE/$(( n < last ? n : last ))" "$PRESSURE_SEQUENCE_TARGET"
+fi
+exec `+lookPath(t, "awk")+` "$@"`)
 	// A test that sets SLEEP_DOUBLE has every sleep recorded and skipped, so a five minute wait
 	// takes no time.
 	write("bin/sleep", `[[ -z "$SLEEP_DOUBLE" ]] || { echo "$*" >>"$RECORD/sleeps"; exit 0; }
@@ -143,8 +151,8 @@ echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
 true`)
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), script)}, args...)...)
 	for _, v := range os.Environ() {
-		// SLEEP_DOUBLE too: inherited from the shell, it would skip the waits of every test.
-		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") && !strings.HasPrefix(v, "SLEEP_DOUBLE=") {
+		// SLEEP_DOUBLE and PRESSURE_SEQUENCE too: inherited from the shell, they would change every test.
+		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") && !strings.HasPrefix(v, "SLEEP_DOUBLE=") && !strings.HasPrefix(v, "PRESSURE_SEQUENCE") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}

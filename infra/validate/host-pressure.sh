@@ -18,10 +18,11 @@ if (( $# != 3 )); then
   exit 2
 fi
 dir=$1 max_memory=$2 max_io=$3
-# A maximum like "5%" or "5,0" would be compared as text and admit any pressure.
+# A maximum like "5%" or "5,0" would be compared as text and admit any pressure; one above
+# 100 admits every host and 0 none.
 for max in "$max_memory" "$max_io"; do
-  if [[ ! "$max" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-    echo "the pressure maximum '$max' is not a number of percent" >&2
+  if [[ ! "$max" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v m="$max" 'BEGIN { exit !(m > 0 && m <= 100) }'; then
+    echo "the pressure maximum '$max' is not a percent above 0 and up to 100" >&2
     exit 2
   fi
 done

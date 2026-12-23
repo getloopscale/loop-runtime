@@ -10,11 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"sync/atomic"
-	"syscall"
 	"testing"
-	"time"
 )
 
 // The staging screen pass waits for the host's memory and IO pressure, not for its load
@@ -22,8 +20,10 @@ import (
 // host, while every 5xx the pass met came with memory and IO stalls.
 
 // measuredWindow is the host's pressure at the most favourable of the gate's eleven checks
-// in one validate of 2026-12-19 to 2026-12-23: avg300 of the some lines of /proc/pressure/io
-// and /proc/pressure/memory, from the host's node-exporter, and the load the old gate read.
+// in one validate of 2026-12-19 to 2026-12-23, and the load the old gate read. The pressure is
+// the rate over five minutes of node-exporter's node_pressure_{io,memory}_waiting_seconds_total
+// on the host, in percent: a stand-in for the kernel's avg300, which decays exponentially and
+// was not recorded.
 type measuredWindow struct {
 	commit, at string
 	io, memory float64
@@ -163,8 +163,9 @@ func TestTheScreenPassGateFailsWhenThePressureCannotBeRead(t *testing.T) {
 	}
 }
 
-// The maximums are strict, and a maximum that is not a plain number is refused rather than
-// compared as text ("2%" against 19.90 compared as strings and admitted it).
+// The maximums are strict, and a maximum that is not a percent above 0 and up to 100 is
+// refused: "2%" against 19.90 compared as text and admitted it, 101 admits everything and 0
+// nothing.
 func TestTheScreenPassGateLimitsAreStrictNumbers(t *testing.T) {
 	for _, c := range []struct {
 		io, memory    float64
@@ -179,6 +180,9 @@ func TestTheScreenPassGateLimitsAreStrictNumbers(t *testing.T) {
 		{0.10, 19.90, "2%", "5", 2},
 		{0.10, 0.10, "", "5", 2},
 		{0.10, 0.10, "2", "", 2},
+		{99.99, 0.10, "2", "101", 2},
+		{0.00, 0.00, "0", "5", 2},
+		{99.99, 0.10, "2", "100", 0},
 	} {
 		if out, code := hostPressure(t, writePressure(t, c.io, c.memory, 1), c.maxMem, c.maxIO); code != c.want {
 			t.Errorf("IO %.2f%%, memory %.2f%%, maximums %q and %q: exit %d, want %d\n%s", c.io, c.memory, c.maxMem, c.maxIO, code, c.want, out)
@@ -186,53 +190,25 @@ func TestTheScreenPassGateLimitsAreStrictNumbers(t *testing.T) {
 	}
 }
 
-// servePressure turns <dir>/<name> into a FIFO that answers each read with the next of
-// contents, and the last one from then on, as the kernel's file changes between reads. It
-// returns how many reads it answered.
-func servePressure(t *testing.T, dir, name string, contents []string) *atomic.Int32 {
+// pressureSequence makes each read of <dir>/io during the run see the next of contents, and
+// the last one from then on, through the awk stand-in of runValidate. It returns the extra
+// environment and a function that says how many reads there were.
+func pressureSequence(t *testing.T, dir string, contents []string) ([]string, func() int) {
 	t.Helper()
-	path := filepath.Join(dir, name)
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+	seq := t.TempDir()
+	for i, c := range contents {
+		if err := os.WriteFile(filepath.Join(seq, strconv.Itoa(i+1)), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seq, "last"), []byte(strconv.Itoa(len(contents))), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(path, 0o644); err != nil {
-		t.Fatal(err)
+	reads := func() int {
+		n, _ := strconv.Atoi(strings.TrimSpace(readOrEmpty(filepath.Join(seq, "count"))))
+		return n
 	}
-	var reads atomic.Int32
-	var done atomic.Bool
-	go func() {
-		for i := 0; ; i++ {
-			f, err := os.OpenFile(path, os.O_WRONLY, 0)
-			if err != nil {
-				return
-			}
-			if done.Load() {
-				f.Close()
-				return
-			}
-			_, _ = f.WriteString(contents[min(i, len(contents)-1)])
-			f.Close()
-			reads.Add(1)
-			// A writer opens at once while the reader still holds the FIFO, so wait until it
-			// lets go: each read gets one content.
-			for !done.Load() {
-				probe, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-				if err != nil {
-					break
-				}
-				probe.Close()
-				time.Sleep(time.Millisecond)
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		done.Store(true)
-		// Unblock a writer waiting for its next reader.
-		if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			f.Close()
-		}
-	})
-	return &reads
+	return []string{"PRESSURE_SEQUENCE=" + seq, "PRESSURE_SEQUENCE_TARGET=" + filepath.Join(dir, "io")}, reads
 }
 
 func ioPressure(values ...float64) []string {
@@ -245,7 +221,7 @@ func ioPressure(values ...float64) []string {
 
 // pressureGateRun runs the staging validation up to the screen pass with the host's pressure
 // of the test, a stand-in Playwright container and every sleep skipped.
-func pressureGateRun(t *testing.T, pressureDir string) (validateRun, *validateHarness) {
+func pressureGateRun(t *testing.T, pressureDir string, extraEnv ...string) (validateRun, *validateHarness) {
 	t.Helper()
 	double := filepath.Join(t.TempDir(), "docker")
 	if err := os.WriteFile(double, []byte("#!/usr/bin/env bash\n"+playwrightContainer), 0o755); err != nil {
@@ -260,10 +236,10 @@ func pressureGateRun(t *testing.T, pressureDir string) (validateRun, *validateHa
 	if err := os.WriteFile(password, []byte("pw\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL,
-		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT="+seedCheckout(t),
-		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="+password,
-		"VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE="+double, "SLEEP_DOUBLE=yes", "VALIDATE_PRESSURE_DIR="+pressureDir)
+	env := []string{"DEPLOY_GITHUB_API=" + h.server.URL, "DEPLOY_STATUS_TOKEN_FILE=" + token, "VALIDATE_TOKEN_CMD=seed_token",
+		"VALIDATE_CHECKOUT=" + seedCheckout(t), "LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE=" + password,
+		"VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE=" + double, "SLEEP_DOUBLE=yes", "VALIDATE_PRESSURE_DIR=" + pressureDir}
+	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, append(env, extraEnv...)...)
 	return run, h
 }
 
@@ -308,8 +284,8 @@ func TestTheStagingScreenPassRunsOnAHostWithRoomWhateverItsLoad(t *testing.T) {
 func TestTheStagingScreenPassDoesNotRunOnASaturatedHost(t *testing.T) {
 	w := windowOf(t, "7d9f860ea")
 	dir := writePressure(t, w.io, w.memory, w.load)
-	reads := servePressure(t, dir, "io", ioPressure(w.io))
-	run, _ := pressureGateRun(t, dir)
+	env, reads := pressureSequence(t, dir, ioPressure(w.io))
+	run, _ := pressureGateRun(t, dir, env...)
 	text := run.out + run.stagingLog
 	if screensRan(run) {
 		t.Fatalf("the screen pass ran on a saturated host:\n%s", text)
@@ -320,7 +296,7 @@ func TestTheStagingScreenPassDoesNotRunOnASaturatedHost(t *testing.T) {
 	if n := waits(run); n != 10 {
 		t.Errorf("the pass waited %d times 30 s, want 10", n)
 	}
-	if n := reads.Load(); n != 11 {
+	if n := reads(); n != 11 {
 		t.Errorf("the gate checked the pressure %d times, want 11", n)
 	}
 	if got := screensStatus(run); got != "failure" {
@@ -332,12 +308,12 @@ func TestTheStagingScreenPassDoesNotRunOnASaturatedHost(t *testing.T) {
 // host with no wait when IO crossed the maximum between the two (review of #1288).
 func TestTheStagingScreenPassStartsOnTheCheckThatAdmitsIt(t *testing.T) {
 	dir := writePressure(t, 0, 0.22, 14.5)
-	reads := servePressure(t, dir, "io", ioPressure(4.99, 5.12))
-	run, _ := pressureGateRun(t, dir)
+	env, reads := pressureSequence(t, dir, ioPressure(4.99, 5.12))
+	run, _ := pressureGateRun(t, dir, env...)
 	if !screensRan(run) {
 		t.Fatalf("the pass did not run after a check admitted the host:\n%s", run.out+run.stagingLog)
 	}
-	if n := reads.Load(); n != 1 {
+	if n := reads(); n != 1 {
 		t.Errorf("the gate read the pressure %d times after admitting the host, want 1", n)
 	}
 	if n := waits(run); n != 0 {
@@ -348,8 +324,8 @@ func TestTheStagingScreenPassStartsOnTheCheckThatAdmitsIt(t *testing.T) {
 // Pressure that drops during the wait lets the pass start at the next check.
 func TestTheStagingScreenPassStartsWhenThePressureDropsDuringTheWait(t *testing.T) {
 	dir := writePressure(t, 0, 0.22, 14.5)
-	servePressure(t, dir, "io", ioPressure(9, 9, 9, 1))
-	run, _ := pressureGateRun(t, dir)
+	env, _ := pressureSequence(t, dir, ioPressure(9, 9, 9, 1))
+	run, _ := pressureGateRun(t, dir, env...)
 	if !screensRan(run) {
 		t.Fatalf("the pass did not run once the pressure dropped:\n%s", run.out+run.stagingLog)
 	}
@@ -364,14 +340,17 @@ func TestTheStagingScreenPassSaysWhenThePressureCannotBeRead(t *testing.T) {
 	dir := writePressure(t, 0, 0.22, 14.5)
 	contents := ioPressure(9, 9, 9, 9, 9, 9, 9, 9, 9, 9)
 	contents = append(contents, "some nothing\n")
-	servePressure(t, dir, "io", contents)
-	run, _ := pressureGateRun(t, dir)
+	env, reads := pressureSequence(t, dir, contents)
+	run, _ := pressureGateRun(t, dir, env...)
 	text := run.out + run.stagingLog
 	if screensRan(run) {
 		t.Fatalf("the pass ran without a readable pressure:\n%s", text)
 	}
 	if !strings.Contains(text, "the host's pressure could not be checked; the screen pass did not run") || strings.Contains(text, "stayed under pressure") {
 		t.Errorf("the run does not say the pressure could not be read:\n%s", text)
+	}
+	if n, r := waits(run), reads(); n != 10 || r != 11 {
+		t.Errorf("the gate waited %d times and read %d times, want 10 and 11: it gave up before the last check", n, r)
 	}
 	if got := screensStatus(run); got != "failure" {
 		t.Errorf("staging/screens is %q, want failure", got)
@@ -387,4 +366,22 @@ func windowOf(t *testing.T, commit string) measuredWindow {
 	}
 	t.Fatalf("no measured window for %s", commit)
 	return measuredWindow{}
+}
+
+// A read that prints a value and then fails is not taken for that value.
+func TestTheScreenPassGateDoesNotTrustAFailedRead(t *testing.T) {
+	stub := t.TempDir()
+	dir := writePressure(t, 0.10, 0.10, 1)
+	body := `if [[ "${!#}" == "` + filepath.Join(dir, "io") + `" ]]; then echo 0.10; exit 1; fi
+exec ` + lookPath(t, "awk") + ` "$@"`
+	if err := os.WriteFile(filepath.Join(stub, "awk"), []byte("#!/usr/bin/env bash\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra/validate/host-pressure.sh"), dir, "2", "5")
+	cmd.Env = append(os.Environ(), "PATH="+stub+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Errorf("a failed read of the io file: %v, want exit 2\n%s", err, out)
+	}
 }
