@@ -175,6 +175,7 @@ check status-version-without-activation-uid StatusVersion invariant:ActivatedOnA
 check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
+check status-version-without-reactivation-once StatusVersion pass 15
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
