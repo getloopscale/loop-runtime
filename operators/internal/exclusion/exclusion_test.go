@@ -520,5 +520,21 @@ func TestEnvironmentLabelIsSetOnlyAtCreation(t *testing.T) {
 		refused(w.who+" changing the label", w.c.Update(ctx, moved))
 		delete(labeled.Labels, exclusion.ExclusiveLabel)
 		refused(w.who+" removing the label", w.c.Update(ctx, labeled))
+
+		// An empty value is a label: the webhooks select the environments by the key.
+		emptied := &corev1.Namespace{}
+		if err := admin.Get(ctx, client.ObjectKey{Name: plain.Name}, emptied); err != nil {
+			t.Fatal(err)
+		}
+		emptied.Labels = map[string]string{exclusion.ExclusiveLabel: ""}
+		refused(w.who+" labeling an existing namespace with an empty value", w.c.Update(ctx, emptied))
+		refused(w.who+" labeling an existing namespace with an empty value through the status", w.c.Status().Update(ctx, emptied))
 	}
+	empty := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "empty-", Labels: map[string]string{exclusion.ExclusiveLabel: ""}}}
+	if err := operator.Create(ctx, empty); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), empty) })
+	delete(empty.Labels, exclusion.ExclusiveLabel)
+	refused("the operator removing an empty label", operator.Update(ctx, empty))
 }

@@ -22,12 +22,24 @@ import (
 //     target, is refused;
 //   - a ScaledObject cannot name its HPA, so the derived HPA keeps KEDA's default name.
 //
-// A name squatted before KEDA creates the HPA does not widen what the replicas may become: the
-// bounds of the ScaledObject still hold every write.
+// An UPDATE that only takes owner references away from an HPA is admitted, so the garbage
+// collector can release an HPA that has another owner when its ScaledObject goes. An HPA left
+// without its controller that way, or one squatted under the derived name with a made-up
+// owner UID, is still the only HPA of its workload, and does not widen what the replicas may
+// become: the bounds of the ScaledObject hold every write, and without a ScaledObject the
+// replicas do not move.
+//
+// The status of a ScaledObject is KEDA's alone, and the guard trusts it (see the threat model
+// of #1071): KEDA reads its scale target and HPA name there.
 
 // hpaPrefix is the prefix of the name KEDA 2.16 gives the HPA of a ScaledObject that does not
 // name it (controllers/keda/hpa.go, getDefaultHpaName).
 const hpaPrefix = "keda-hpa-"
+
+// maxScaledObjectName is the longest ScaledObject name KEDA 2.16 can reconcile: it copies the
+// name into a label value (controllers/keda/scaledobject_controller.go,
+// ensureScaledObjectLabel), which holds 63 characters at most.
+const maxScaledObjectName = 63
 
 // HPAName is the name of the HPA KEDA derives from the canonical ScaledObject of the workload
 // named target.
@@ -50,8 +62,12 @@ type ownerReference struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
+	UID        string `json:"uid"`
 	Controller *bool  `json:"controller"`
 }
+
+// controller is whether the reference is the controller reference.
+func (o ownerReference) controller() bool { return o.Controller != nil && *o.Controller }
 
 // chainObject is what the guard reads of a ScaledObject or an HPA.
 type chainObject struct {
@@ -92,6 +108,9 @@ func decideChain(req *admissionv1.AdmissionRequest, hpa bool) string {
 		if name != ScaledObjectName(target.Name) {
 			return fmt.Sprintf("ScaledObject %s/%s targets deployment %s, whose only ScaledObject is %s", req.Namespace, name, target.Name, ScaledObjectName(target.Name))
 		}
+		if len(name) > maxScaledObjectName {
+			return fmt.Sprintf("ScaledObject %s/%s has a name of %d characters; KEDA reconciles at most %d, so deployment %s needs a shorter name", req.Namespace, name, len(name), maxScaledObjectName, target.Name)
+		}
 		if a := obj.Spec.Advanced; a != nil && a.HorizontalPodAutoscalerConfig != nil && a.HorizontalPodAutoscalerConfig.Name != "" {
 			return fmt.Sprintf("ScaledObject %s/%s names its HPA %s; its HPA keeps KEDA's name %s", req.Namespace, name, a.HorizontalPodAutoscalerConfig.Name, HPAName(target.Name))
 		}
@@ -100,11 +119,38 @@ func decideChain(req *admissionv1.AdmissionRequest, hpa bool) string {
 	if name != HPAName(target.Name) {
 		return fmt.Sprintf("HPA %s/%s targets deployment %s, whose only HPA is %s, derived from ScaledObject %s", req.Namespace, name, target.Name, HPAName(target.Name), ScaledObjectName(target.Name))
 	}
+	if req.Operation == admissionv1.Update {
+		var old chainObject
+		if err := json.Unmarshal(req.OldObject.Raw, &old); err != nil {
+			return fmt.Sprintf("HPA %s/%s: the stored object is unreadable: %v", req.Namespace, name, err)
+		}
+		if ownersRemovedOnly(old.Metadata.OwnerReferences, obj.Metadata.OwnerReferences) {
+			return ""
+		}
+	}
 	for _, o := range obj.Metadata.OwnerReferences {
-		if o.Controller != nil && *o.Controller && o.Kind == ScaledObjectGVK.Kind &&
+		if o.controller() && o.Kind == ScaledObjectGVK.Kind &&
 			o.APIVersion == ScaledObjectGVK.GroupVersion().String() && o.Name == ScaledObjectName(target.Name) {
 			return ""
 		}
 	}
 	return fmt.Sprintf("HPA %s/%s is not controlled by ScaledObject %s, the only controller of deployment %s", req.Namespace, name, ScaledObjectName(target.Name), target.Name)
+}
+
+// ownersRemovedOnly is whether every owner reference in after was already in before, the same
+// owner the same way: an UPDATE that adds or changes none.
+func ownersRemovedOnly(before, after []ownerReference) bool {
+	for _, a := range after {
+		found := false
+		for _, b := range before {
+			if a.UID == b.UID && a.APIVersion == b.APIVersion && a.Kind == b.Kind && a.Name == b.Name && a.controller() == b.controller() {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

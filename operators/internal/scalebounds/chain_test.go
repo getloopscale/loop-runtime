@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -95,4 +96,102 @@ func TestAutoscalerTargetCannotBeRedirected(t *testing.T) {
 	admitted(t, "the HPA KEDA derives from the canonical ScaledObject", admin.Create(ctx, h))
 	refusedByChain(t, "the HPA redirected to deployment api",
 		admin.Patch(ctx, h, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"scaleTargetRef":{"name":"api"}}}`))))
+}
+
+// Each rule of the chain on its own: a request that breaks one field, and only that one, is
+// refused.
+func TestChainRefusesEachOffRuleField(t *testing.T) {
+	ns := environment(t, "fields")
+	ctx := context.Background()
+	_, so := served(t, ns, "web", 2)
+	served(t, ns, "api", 2)
+	_, other := served(t, ns, "other", 2)
+	derived := func(change func(h *autoscalingv2.HorizontalPodAutoscaler)) *autoscalingv2.HorizontalPodAutoscaler {
+		h := hpa(ns, scalebounds.HPAName("web"), "web", so)
+		change(h)
+		return h
+	}
+	for _, c := range []struct {
+		what string
+		obj  client.Object
+	}{
+		{"an HPA controlled by the ScaledObject of another workload", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			h.OwnerReferences[0].Name, h.OwnerReferences[0].UID = other.GetName(), other.GetUID()
+		})},
+		{"an HPA controlled by an owner of another kind under the ScaledObject's name", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			h.OwnerReferences[0].Kind = "ScaledJob"
+		})},
+		{"an HPA controlled by an owner of another apiVersion under the ScaledObject's name", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			h.OwnerReferences[0].APIVersion = "keda.sh/v1beta1"
+		})},
+		{"an HPA the ScaledObject owns without controlling it", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			no := false
+			h.OwnerReferences[0].Controller = &no
+		})},
+		{"an HPA of a Deployment of another apiVersion", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			h.Spec.ScaleTargetRef.APIVersion = "apps/v1beta2"
+		})},
+		{"an HPA of a StatefulSet", derived(func(h *autoscalingv2.HorizontalPodAutoscaler) {
+			h.Spec.ScaleTargetRef.Kind = "StatefulSet"
+		})},
+		{"an HPA of its own through autoscaling/v1", &autoscalingv1.HorizontalPodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-v1"},
+			Spec: autoscalingv1.HorizontalPodAutoscalerSpec{
+				ScaleTargetRef: autoscalingv1.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "web"}, MaxReplicas: 3,
+			},
+		}},
+	} {
+		refusedByChain(t, c.what, admin.Create(ctx, c.obj))
+	}
+	for _, ref := range []string{
+		`{"spec":{"scaleTargetRef":{"apiVersion":"apps/v1beta2"}}}`,
+		`{"spec":{"scaleTargetRef":{"kind":"StatefulSet"}}}`,
+	} {
+		refusedByChain(t, "the ScaledObject changed by "+ref,
+			admin.Patch(ctx, so.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(ref))))
+	}
+}
+
+// KEDA copies the name of a ScaledObject into a label value, which holds 63 characters: a
+// ScaledObject with a longer name is refused when it is created, with what to shorten, rather
+// than left for KEDA to fail on.
+func TestScaledObjectNameFitsKEDALabel(t *testing.T) {
+	ns := environment(t, "longname")
+	ctx := context.Background()
+	fits := strings.Repeat("a", 63-len(scalebounds.ScaledObjectName("")))
+	served(t, ns, fits, 1)
+	long := fits + "b"
+	if err := admin.Create(ctx, deployment(ns, long, 1)); err != nil {
+		t.Fatal(err)
+	}
+	err := admin.Create(ctx, scaledObject(ns, long))
+	refusedByChain(t, "a ScaledObject of 64 characters", err)
+	if !strings.Contains(err.Error(), "deployment "+long+" needs a shorter name") {
+		t.Fatalf("the refusal does not say what to shorten: %v", err)
+	}
+}
+
+// The garbage collector releases an HPA that has another live owner when its ScaledObject is
+// deleted: it takes the ScaledObject's reference away. That update is admitted, and so is
+// KEDA's update of an HPA whose owners it does not change; adding a reference is judged as a
+// create.
+func TestHPAOwnersCanBeTakenAway(t *testing.T) {
+	ns := environment(t, "owners")
+	ctx := context.Background()
+	dep, so := served(t, ns, "web", 2)
+	h := hpa(ns, scalebounds.HPAName("web"), "web", so)
+	h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{
+		APIVersion: "apps/v1", Kind: "Deployment", Name: dep.Name, UID: dep.UID,
+	})
+	admitted(t, "the derived HPA with a second owner", admin.Create(ctx, h))
+	h.Spec.MaxReplicas = 2
+	admitted(t, "an update of the HPA that keeps its owners", admin.Update(ctx, h))
+	h.OwnerReferences = h.OwnerReferences[1:]
+	admitted(t, "the garbage collector taking the ScaledObject's reference away", admin.Update(ctx, h))
+	yes := true
+	h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{
+		APIVersion: "keda.sh/v1alpha1", Kind: "ScaledObject", Name: "web-extra", UID: "made-up", Controller: &yes,
+	})
+	h.OwnerReferences[0].Controller = nil
+	refusedByChain(t, "an owner added that is not the canonical ScaledObject", admin.Update(ctx, h))
 }

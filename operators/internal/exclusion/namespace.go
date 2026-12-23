@@ -129,15 +129,16 @@ func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.Admiss
 		if req.Operation != admissionv1.Update {
 			return allow
 		}
-		before, err := label(req.OldObject.Raw)
+		before, had, err := label(req.OldObject.Raw)
 		if err != nil {
 			return deny("the old namespace is unreadable: %v", err)
 		}
-		after, err := label(req.Object.Raw)
+		after, has, err := label(req.Object.Raw)
 		if err != nil {
 			return deny("the namespace is unreadable: %v", err)
 		}
-		if before != after {
+		// An empty value is a label too: the webhooks select the environments by the key.
+		if before != after || had != has {
 			return deny("the label %s of namespace %s is set when the namespace is created and does not change", ExclusiveLabel, req.Name)
 		}
 		return allow
@@ -176,13 +177,14 @@ func owners(raw []byte) ([]metav1.OwnerReference, error) {
 	return obj.Metadata.OwnerReferences, nil
 }
 
-// label returns the value of ExclusiveLabel on a namespace, or "" without it.
-func label(raw []byte) (string, error) {
+// label returns the value of ExclusiveLabel on a namespace and whether the namespace has it.
+func label(raw []byte) (string, bool, error) {
 	var ns struct {
 		Metadata metav1.ObjectMeta `json:"metadata"`
 	}
 	if err := json.Unmarshal(raw, &ns); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return ns.Metadata.Labels[ExclusiveLabel], nil
+	value, ok := ns.Metadata.Labels[ExclusiveLabel]
+	return value, ok, nil
 }

@@ -33,9 +33,13 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestExclusionWebhookSelectsOnlyCreatesAndUpdatesThatAddAnOwner"},
 		Cause:    "an update that adds no owner went to the webhook"},
 	{Name: "anyone changes the environment label", Edits: []mutationtest.Edit{
-		{File: "namespace.go", From: "if before != after {", To: "if before != after && false {"}},
+		{File: "namespace.go", From: "if before != after || had != has {", To: "if false && (before != after || had != has) {"}},
 		CaughtBy: []string{"TestForeignObjectIsNeverTouched"},
 		Cause:    "removing the label was not refused"},
+	{Name: "an empty environment label counts as none", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: "if before != after || had != has {", To: "if before != after || false && had != has {"}},
+		CaughtBy: []string{"TestEnvironmentLabelIsSetOnlyAtCreation"},
+		Cause:    "with an empty value was not refused"},
 	{Name: "the operator changes the environment label", Edits: []mutationtest.Edit{
 		{File: "namespace.go", From: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" {`, To: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" && req.UserInfo.Username != a.Operator {`}},
 		CaughtBy: []string{"TestEnvironmentLabelIsSetOnlyAtCreation"},

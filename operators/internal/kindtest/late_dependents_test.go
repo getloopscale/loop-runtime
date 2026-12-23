@@ -18,8 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // blockerFinalizer keeps the blocking dependent of a root, and with it the root's foreground
@@ -81,7 +79,7 @@ func producers() []producer {
 				})
 			},
 			root: func(_ *testing.T, ns string) *unstructured.Unstructured {
-				return cronScaledObject(ns, scalebounds.ScaledObjectName("target"), "target")
+				return cronScaledObject(ns, "scaler", "target")
 			},
 			rootGVR: schema.GroupVersionResource{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"},
 			depGVR:  schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"},

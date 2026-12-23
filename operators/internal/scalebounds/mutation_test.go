@@ -278,6 +278,42 @@ var mutants = []mutationtest.Mutant{
 		{File: "chain.go", From: "a.HorizontalPodAutoscalerConfig.Name != \"\" {", To: "a.HorizontalPodAutoscalerConfig.Name != \"\" && false {"}},
 		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain"},
 		Cause:    "a ScaledObject that names its HPA"},
+	{Name: "an HPA may be controlled by the ScaledObject of another workload", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: " && o.Name == ScaledObjectName(target.Name) {", To: " {"}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "an HPA controlled by the ScaledObject of another workload"},
+	{Name: "an HPA may be controlled by an owner of any kind", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "if o.controller() && o.Kind == ScaledObjectGVK.Kind &&", To: "if o.controller() &&"}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "an owner of another kind"},
+	{Name: "an HPA may be controlled by an owner of any apiVersion", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\t\t\to.APIVersion == ScaledObjectGVK.GroupVersion().String() && o.Name", To: "\t\t\to.Name"}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "an owner of another apiVersion"},
+	{Name: "an HPA may be owned without being controlled", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "if o.controller() && o.Kind == ScaledObjectGVK.Kind &&", To: "if o.Kind == ScaledObjectGVK.Kind &&"}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "owns without controlling it"},
+	{Name: "the chain targets a Deployment of any apiVersion", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: ` && (t.APIVersion == "" || t.APIVersion == "apps/v1")`, To: ""}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "an HPA of a Deployment of another apiVersion"},
+	{Name: "the chain targets any kind of apps/v1", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: `(t.Kind == "" || t.Kind == "Deployment") && `, To: ""}},
+		CaughtBy: []string{"TestChainRefusesEachOffRuleField"},
+		Cause:    "StatefulSet"},
+	{Name: "a ScaledObject name too long for KEDA is admitted", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "if len(name) > maxScaledObjectName {", To: "if false {"}},
+		CaughtBy: []string{"TestScaledObjectNameFitsKEDALabel"},
+		Cause:    "a ScaledObject of 64 characters"},
+	{Name: "the garbage collector cannot take an owner away", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "if ownersRemovedOnly(old.Metadata.OwnerReferences, obj.Metadata.OwnerReferences) {", To: "if false {"}},
+		CaughtBy: []string{"TestHPAOwnersCanBeTakenAway"},
+		Cause:    "taking the ScaledObject's reference away"},
+	{Name: "an update may add any owner", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "\t\tif !found {\n\t\t\treturn false", To: "\t\tif !found && false {\n\t\t\treturn false"}},
+		CaughtBy: []string{"TestHPAOwnersCanBeTakenAway"},
+		Cause:    "an owner added that is not the canonical ScaledObject"},
 	{Name: "an HPA is judged as a ScaledObject", Edits: []mutationtest.Edit{
 		{File: "admission.go", From: `decideChain(req, req.Resource.Group == "autoscaling")`, To: `decideChain(req, false)`}},
 		CaughtBy: []string{"TestScaleModeChangesKeepOneControlChain", "TestAutoscalerTargetCannotBeRedirected"},
