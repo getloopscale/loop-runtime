@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
@@ -19,10 +21,10 @@ import (
 
 // The worker role runs each delivery function in a transaction of its own: a transaction
 // that already wrote or locked a row (it holds a transaction ID) is refused with LD007
-// before the function locks anything. A worker that held a command or a cell state and
-// then asked for the environment's row could close a cycle with a new revision, which
-// locks that row and then waits for the command. The request role records a revision
-// inside its business transaction and is not held to this.
+// before the function locks anything (migration 000098). A worker that held a command or
+// a cell state and then asked for the environment's row could close a cycle with a new
+// revision, which locks that row and then waits for the command. The request role records
+// a revision inside its business transaction and is not held to this.
 
 // workerRefusal is the SQLSTATE of a worker's second delivery call in one transaction.
 const workerRefusal = "LD007"
@@ -77,58 +79,116 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 	}
 }
 
-// The cycle a status in the claim's transaction closed with a new revision that waits for
-// the claimed command: the status is refused before it asks for the environment's row,
-// and the revision goes on once the claim's transaction ends. Nobody gets 40P01.
-func TestDeliveryStatusInTheClaimsTransactionIsRefusedBeforeItWaits(t *testing.T) {
-	f, env := heldCommand(t, "worker-claim-status")
+// 000092's cycle: a claim holds a command; a new revision locks the environment's row and
+// waits for that command; a replay of a recorded operation in the claim's transaction
+// then waited for the environment's row. Through the outbox the replay now gets
+// ErrDeliveryWorkerCallNotAlone without waiting, and the revision goes on once the claim's
+// transaction ends. Nobody gets 40P01.
+func TestDeliveryReplayInTheClaimsTransactionIsRefusedBeforeItWaits(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "worker-claim-replay", "cell-0")
+	op := uuid.NewString()
+	f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, op, "a"))
 	ctx := context.Background()
 	claimTx, claimPID := f.beginWorker(t)
 	if held := claimInTx(t, claimTx, "cell-0", doutLease, 1); len(held) != 1 {
-		t.Fatalf("claim = %+v, want R2's command", held)
+		t.Fatalf("claim = %+v, want R1's command", held)
 	}
 	recTx, recPID := f.begin(t, doutTenant)
 	done := make(chan struct{})
 	var recErr error
 	go func() {
 		defer close(done)
-		if _, recErr = f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, env, uuid.NewString(), "c")); recErr == nil {
+		if _, recErr = f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); recErr == nil {
 			recErr = recTx.Tx.Commit(asTenant(doutTenant))
 		}
 	}()
 	waitBlockedBehind(t, f.worker, recPID, claimPID, done)
-	st := f.status(t, env, "uid-1", 31, 1, true)
-	if _, err := claimTx.Exec(ctx, `SELECT delivery_report_status($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		st.CellID, env.UID, st.ResourceUID, st.Seq, st.PlacementEpoch, st.Revision, st.Generation,
-		st.ObservedGeneration, st.Ready, st.SnapshotDigest); !isDeliverySQLState(err, workerRefusal) {
-		t.Fatalf("status in the claim's transaction while a revision waits: %v, want %s", err, workerRefusal)
+	_, err := f.dispatch.RecordRevision(ctx, &db.PgxTxAdapter{Tx: claimTx}, deliveryRequest(doutTenant, env, op, "a"))
+	if !errors.Is(err, ports.ErrDeliveryWorkerCallNotAlone) {
+		t.Fatalf("replay in the claim's transaction while a revision waits: %v, want ErrDeliveryWorkerCallNotAlone", err)
 	}
 	_ = claimTx.Rollback(ctx)
 	<-done
 	if recErr != nil {
 		t.Fatalf("the revision behind the claim: %v", recErr)
 	}
-	if got := f.commands(t, doutTenant, env); got[len(got)-1].Revision != 3 || got[len(got)-1].State != ports.DeliveryCommandPending {
-		t.Fatalf("commands = %+v, want revision 3's apply pending", got)
+	if got := f.commands(t, doutTenant, env); len(got) != 2 || got[1].Revision != 2 || got[1].State != ports.DeliveryCommandPending {
+		t.Fatalf("commands = %+v, want revision 2's apply pending", got)
 	}
 }
 
-// Before this guard, 000092 let a claim and a replay of a recorded operation share a
-// transaction, and the replay waited for the environment's row a new revision held while
-// that revision waited for the claimed command. Through the outbox the replay now gets
-// ErrDeliveryWorkerCallNotAlone.
-func TestDeliveryReplayInTheClaimsTransactionIsRefused(t *testing.T) {
+// One acknowledgement and one revision, a call each: the acknowledgement holds its command
+// and its rows take the environment's row FOR KEY SHARE through their foreign keys, and
+// the revision holds the environment's row and then supersedes the command. The revision
+// locks the row FOR NO KEY UPDATE, so the acknowledgement goes through without waiting,
+// and the revision then finds the command acknowledged. The revision's transaction holds
+// the row first with a replay of the settled operation (the request role may make several
+// calls in its business transaction).
+func TestDeliveryAcknowledgementGoesThroughARevisionHoldingTheEnvironment(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
-	env := f.environment(t, doutTenant, "worker-claim-replay", "cell-0")
+	env := f.environment(t, doutTenant, "ack-through-revision", "cell-0")
 	op := uuid.NewString()
 	f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, op, "a"))
-	tx, _ := f.beginWorker(t)
-	if held := claimInTx(t, tx, "cell-0", doutLease, 1); len(held) != 1 {
+	held := f.claim(t, "cell-0")
+	if len(held) != 1 {
 		t.Fatalf("claim = %+v, want R1's command", held)
 	}
-	_, err := f.outbox.RecordRevision(context.Background(), &db.PgxTxAdapter{Tx: tx}, deliveryRequest(doutTenant, env, op, "a"))
-	if !errors.Is(err, ports.ErrDeliveryWorkerCallNotAlone) {
-		t.Fatalf("replay in the claim's transaction: %v, want ErrDeliveryWorkerCallNotAlone", err)
+	ctx := context.Background()
+	tx, pid := f.begin(t, doutTenant)
+	if rev, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, op, "a")); err != nil || !rev.Replayed {
+		t.Fatalf("replay of the settled operation: %+v, %v", rev, err)
+	}
+	ackTx, ackPID := f.beginWorker(t)
+	done := make(chan struct{})
+	var outcome string
+	var ackErr error
+	go func() {
+		defer close(done)
+		outcome, ackErr = generated.New().AcknowledgeDeliveryCommand(ctx, ackTx, generated.AcknowledgeDeliveryCommandParams{
+			CellID: "cell-0", ID: pgUUID(t, held[0].ID), ClaimID: pgUUID(t, held[0].ClaimID), ResourceUid: "uid-1",
+			Generation: 1, SnapshotDigest: held[0].SnapshotDigest,
+		})
+	}()
+	if waitDoneOrBlocked(t, f.worker, ackPID, pid, done) {
+		t.Fatal("the acknowledgement waits for the revision that holds the environment's row")
+	}
+	if ackErr != nil || outcome != "acknowledged" {
+		t.Fatalf("the acknowledgement: %q, %v", outcome, ackErr)
+	}
+	if err := ackTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); err != nil {
+		t.Fatalf("the new revision after the acknowledgement: %v", err)
+	}
+	if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.commands(t, doutTenant, env); len(got) != 2 || got[0].State != ports.DeliveryCommandAcknowledged || got[1].State != ports.DeliveryCommandPending {
+		t.Fatalf("commands = %+v, want R1 acknowledged and R2 pending", got)
+	}
+}
+
+// waitDoneOrBlocked waits until done closes, reporting false, or until the waiter waits
+// for a lock the holder has, reporting true.
+func waitDoneOrBlocked(t *testing.T, pool *pgxpool.Pool, waiter, holder int32, done <-chan struct{}) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT $2::int = ANY(pg_blocking_pids($1::int))`, waiter, holder).Scan(&blocked); err != nil {
+			t.Fatalf("pg_blocking_pids(%d): %v", waiter, err)
+		}
+		if blocked {
+			return true
+		}
 	}
 }
 
@@ -154,11 +214,10 @@ func TestDeliveryTwoStatusesInOneTransactionAreRefused(t *testing.T) {
 	}
 }
 
-// One cell call in an explicit transaction still runs after reads alone; the write path
-// still runs as several calls in one business transaction, the request role's (a revision
-// and its replay) as the worker's (TestDeliveryWorkerRoleRecordsAndSettles). Any second
-// cell call is refused, even after a claim that locked nothing, and so is a cell call
-// after the write path in the worker's transaction.
+// A worker call in an explicit transaction still runs after reads alone, and after a call
+// that locked nothing (an empty claim), since nothing is held to wait behind. The request
+// role still records a revision and replays it in one business transaction. The worker's
+// revision is followed in its transaction by neither a claim nor a settlement.
 func TestDeliveryOneWorkerCallPerTransactionStillRuns(t *testing.T) {
 	f, env := heldCommand(t, "worker-one-call")
 	ctx := context.Background()
@@ -195,8 +254,8 @@ func TestDeliveryOneWorkerCallPerTransactionStillRuns(t *testing.T) {
 		CellID: st.CellID, EnvironmentUid: pgUUID(t, env.UID), ResourceUid: st.ResourceUID, Seq: st.Seq,
 		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
 		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
-	}); !isDeliverySQLState(err, workerRefusal) {
-		t.Fatalf("a status after a claim that locked nothing: %v, want %s", err, workerRefusal)
+	}); err != nil {
+		t.Fatalf("a status after a claim that locked nothing: %v", err)
 	}
 	_ = empty.Rollback(ctx)
 
@@ -205,8 +264,19 @@ func TestDeliveryOneWorkerCallPerTransactionStillRuns(t *testing.T) {
 	if _, err := f.dispatch.RecordRevision(ctx, &db.PgxTxAdapter{Tx: write}, deliveryRequest(doutTenant, third, uuid.NewString(), "a")); err != nil {
 		t.Fatalf("the worker's revision: %v", err)
 	}
-	if _, err := write.Exec(ctx, `SELECT delivery_claim_commands('cell-0', 60, 1)`); !isDeliverySQLState(err, workerRefusal) {
-		t.Fatalf("a claim after the worker's revision in its transaction: %v, want %s", err, workerRefusal)
+	for name, call := range map[string]string{
+		"claim":  `SELECT delivery_claim_commands('cell-0', 60, 1)`,
+		"settle": `SELECT delivery_settle_operation('` + doutTenant + `', '` + third.UID + `', '` + uuid.NewString() + `')`,
+	} {
+		if _, err := write.Exec(ctx, `SAVEPOINT next_call`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := write.Exec(ctx, call); !isDeliverySQLState(err, workerRefusal) {
+			t.Errorf("a %s after the worker's revision in its transaction: %v, want %s", name, err, workerRefusal)
+		}
+		if _, err := write.Exec(ctx, `ROLLBACK TO SAVEPOINT next_call`); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

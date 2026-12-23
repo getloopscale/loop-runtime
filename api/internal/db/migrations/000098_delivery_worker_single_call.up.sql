@@ -1,68 +1,47 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- One delivery call per transaction for the cells' side of the worker role (#1094, #1194).
+-- One delivery call per transaction for the worker role, and a revision lock that an
+-- acknowledgement never waits for (#1094, #1194).
 --
--- Each delivery function is free of lock cycles when it runs alone in its transaction. A
--- worker transaction that held a command or a cell state from one call and then asked
--- for an environment's row in the next could close a cycle with a new revision, which
--- locks that row and then waits for the command; PostgreSQL then aborted one of them with
--- 40P01. Two rules close every such composition:
+-- Each delivery function locks the rows of one environment in one order. A worker
+-- transaction that held a command or a cell state from one call and then asked for the
+-- environment's row in the next could close a cycle with a new revision, which locks that
+-- row and then waits for the pending command; PostgreSQL then aborted one of them with
+-- 40P01. Every function the worker may execute now starts with
+-- delivery_worker_call_alone, which refuses with LD007, before the function reads its
+-- arguments, when the worker's transaction already holds a transaction ID. Every row write
+-- and every row lock assigns one, and nothing takes it back, so a worker call never starts
+-- while its transaction holds a row from an earlier call; a call that locked nothing leaves
+-- nothing to wait behind. The request role (and the schema's owner) is not held to it: the
+-- write path runs inside its business transaction, and a revision locks the environment's
+-- row before anything else it locks.
 --
---   - A cell call (claim, defer, fail, acknowledge, status) runs only as the first call
---     of its transaction that writes or locks a row: it is refused when the transaction
---     already holds a transaction ID, which every row write or row lock assigns and
---     nothing takes back, or when another cell call already ran in it.
---   - A write-path call (register, record, settle) is refused after a cell call in the
---     same transaction. The write path itself keeps running inside a business
---     transaction, the request role's and the worker's platform operations alike: a
---     revision locks the environment's row before anything else it locks.
+-- The rows an acknowledgement inserts take the environment's row FOR KEY SHARE through
+-- their foreign keys, after the acknowledgement locked its command. A revision took that
+-- row FOR UPDATE and then waited for the command, so one acknowledgement and one revision
+-- could deadlock with a call each. delivery_record_revision now takes the row FOR NO KEY
+-- UPDATE, which still excludes every other revision and settlement (both take the row
+-- FOR NO KEY UPDATE) and does not conflict with FOR KEY SHARE.
 --
--- Both refusals raise LD007 before the function reads its arguments. Only the worker
--- role (session_user, as the outbox's policies decide) is held to the cell rule. The mark
--- of a cell call is a setting local to the transaction; a worker that clears it with
--- set_config only lets its own next call wait in a cycle that PostgreSQL still breaks.
 -- The functions keep their owner, grants and bodies, with one PERFORM added first.
 
 BEGIN;
 
-CREATE FUNCTION delivery_cell_call_alone(p_function TEXT)
+CREATE FUNCTION delivery_worker_call_alone(p_function TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-    IF session_user <> 'loop_runtime_worker' THEN
-        RETURN;
-    END IF;
-    IF COALESCE(current_setting('loop_runtime.delivery_cell_call', true), '') <> '' THEN
-        RAISE EXCEPTION '% runs in a transaction of its own: % already ran in this one', p_function,
-            current_setting('loop_runtime.delivery_cell_call', true)
-            USING ERRCODE = 'LD007';
-    END IF;
-    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
-        RAISE EXCEPTION '% runs in a transaction of its own: this one already wrote or locked a row', p_function
-            USING ERRCODE = 'LD007';
-    END IF;
-    PERFORM set_config('loop_runtime.delivery_cell_call', p_function, true);
-END
-$$;
-
-CREATE FUNCTION delivery_write_after_cell_call(p_function TEXT)
-RETURNS VOID
-LANGUAGE plpgsql
-SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-    IF COALESCE(current_setting('loop_runtime.delivery_cell_call', true), '') <> '' THEN
-        RAISE EXCEPTION '% cannot follow % in one transaction', p_function,
-            current_setting('loop_runtime.delivery_cell_call', true)
+    IF session_user = 'loop_runtime_worker' AND pg_current_xact_id_if_assigned() IS NOT NULL THEN
+        RAISE EXCEPTION '% runs in a transaction of its own for the worker: this one already wrote or locked a row', p_function
             USING ERRCODE = 'LD007';
     END IF;
 END
 $$;
 
-REVOKE ALL ON FUNCTION delivery_cell_call_alone(TEXT), delivery_write_after_cell_call(TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION delivery_worker_call_alone(TEXT) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION delivery_claim_commands(p_cell_id TEXT, p_lease_seconds FLOAT8, p_batch INTEGER)
 RETURNS TABLE (id UUID, tenant_id TEXT, environment_uid UUID, cell_id TEXT, placement_epoch BIGINT,
@@ -73,7 +52,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 #variable_conflict use_column
 BEGIN
-    PERFORM public.delivery_cell_call_alone('delivery_claim_commands');
+    PERFORM public.delivery_worker_call_alone('delivery_claim_commands');
     IF num_nulls(p_cell_id, p_lease_seconds, p_batch) > 0 THEN
         RAISE EXCEPTION 'delivery_claim_commands takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -114,7 +93,7 @@ AS $$
 DECLARE
     cmd public.delivery_commands;
 BEGIN
-    PERFORM public.delivery_cell_call_alone('delivery_defer_command');
+    PERFORM public.delivery_worker_call_alone('delivery_defer_command');
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_retry_seconds, p_last_error) > 0 THEN
         RAISE EXCEPTION 'delivery_defer_command takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -142,7 +121,7 @@ AS $$
 DECLARE
     cmd public.delivery_commands;
 BEGIN
-    PERFORM public.delivery_cell_call_alone('delivery_fail_command');
+    PERFORM public.delivery_worker_call_alone('delivery_fail_command');
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_last_error) > 0 THEN
         RAISE EXCEPTION 'delivery_fail_command takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -168,7 +147,7 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
-    PERFORM public.delivery_cell_call_alone('delivery_acknowledge_command');
+    PERFORM public.delivery_worker_call_alone('delivery_acknowledge_command');
     -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
@@ -269,7 +248,7 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
-    PERFORM public.delivery_cell_call_alone('delivery_report_status');
+    PERFORM public.delivery_worker_call_alone('delivery_report_status');
     IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
                  p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
@@ -327,7 +306,7 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-    PERFORM public.delivery_write_after_cell_call('delivery_register_environment');
+    PERFORM public.delivery_worker_call_alone('delivery_register_environment');
     IF num_nulls(p_tenant_id, p_project_id, p_environment, p_cell_id) > 0 THEN
         RAISE EXCEPTION 'delivery_register_environment takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -352,7 +331,7 @@ DECLARE
     env public.delivery_environments;
     rev public.delivery_revisions;
 BEGIN
-    PERFORM public.delivery_write_after_cell_call('delivery_record_revision');
+    PERFORM public.delivery_worker_call_alone('delivery_record_revision');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest, p_snapshot) > 0 THEN
         RAISE EXCEPTION 'delivery_record_revision takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
@@ -366,7 +345,7 @@ BEGIN
     END IF;
     SELECT * INTO env FROM public.delivery_environments e
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid AND e.deleted_at IS NULL
-    FOR UPDATE;
+    FOR NO KEY UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
             USING ERRCODE = 'LD001';
@@ -426,7 +405,7 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
-    PERFORM public.delivery_write_after_cell_call('delivery_settle_operation');
+    PERFORM public.delivery_worker_call_alone('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;

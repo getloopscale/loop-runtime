@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Takes back the one-call rule of 000098: the delivery functions get the bodies 000092
--- and 000093 gave them, and the two checks are dropped.
+-- Takes back 000098: the delivery functions get the bodies 000092 and 000093 gave them,
+-- the revision locks the environment's row FOR UPDATE again, and the check is dropped.
 
 BEGIN;
 
@@ -375,7 +375,6 @@ BEGIN
 END
 $$;
 
-DROP FUNCTION delivery_write_after_cell_call(TEXT);
-DROP FUNCTION delivery_cell_call_alone(TEXT);
+DROP FUNCTION delivery_worker_call_alone(TEXT);
 
 COMMIT;
