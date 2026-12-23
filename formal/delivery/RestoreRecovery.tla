@@ -43,21 +43,28 @@
 (*   installation's trust anchor, before it takes any command or sends    *)
 (*   any report, whatever identity the restored database knows. An        *)
 (*   unreachable cell takes nothing, so the fence holds from the restore. *)
+(* - H3: a rebuild enrolls a new identity only once the replaced instance *)
+(*   is proven destroyed (its cluster deleted, not only unreachable), so  *)
+(*   what the replaced identity held is gone with it. Without that proof  *)
+(*   the cell is lost for good and its retirement stays pending, as in    *)
+(*   DeliveryProtocol.LoseCell.                                           *)
 (*                                                                         *)
 (* Failure model: every command ever sent stays deliverable, more than    *)
 (* once, in any order; the cell can be unreachable at any time and come   *)
 (* back (or never, with ReconnectAllowed = FALSE); any actor can stop     *)
 (* between two steps; a run finishes in the cell whether or not it is     *)
-(* reachable; a deletion cancels the runs still started. Bounds:          *)
+(* reachable; a deletion marks the open runs cancelling, and the cell's  *)
+(* confirmation resolves each to done or cancelled. Bounds:               *)
 (* MaxRestores, MaxRebuilds, MaxRev.                                      *)
 (*                                                                         *)
 (* Not modeled, and where it is: the operator's child objects and the     *)
 (* finalizer's steps (DeliveryProtocol, ApplyDesign); a second cell and    *)
 (* moves (DeliveryProtocol.Move; with the history complete the database   *)
 (* tracks every cell, and recovery repeats this comparison per cell); a   *)
-(* replaced instance that survives the rebuild (a cell lost for good whose *)
-(* retirement stays pending, DeliveryProtocol.LoseCell); the steps inside *)
-(* a run (section 6.9, phase 6.1).                                        *)
+(* replaced instance that survives the rebuild (excluded by H3); the      *)
+(* steps inside a run (section 6.9, phase 6.1). RecoveryEnds says the     *)
+(* recovery ends; that the recovered intent then converges is the outbox  *)
+(* liveness of DeliveryProtocol, not checked here.                        *)
 (*                                                                         *)
 (* Each Check* constant switches one guard. The safe models set all of    *)
 (* them; each mutant clears one and must produce a counterexample.        *)
@@ -73,6 +80,7 @@ CONSTANTS
     ReconnectAllowed, \* an unreachable cell may come back
     CheckFence,       \* the cell refuses commands and reports of an older generation
     CheckGap,         \* a restore whose replay has a gap ends in RecoveryRequired
+    CheckCancelConfirmed, \* a run is cancelled only once the cell confirms the deletion
     CheckMode,        \* the restored API decides and sends nothing while it recovers
     CheckIdentity,    \* the cell admits only commands addressed to its identity
     CheckRunLost      \* a rebuild ends the runs it lost as lost, never starts them again
@@ -83,10 +91,13 @@ Key(e, r) == [epoch |-> e, rev |-> r]
 NoKey == Key(0, 0)
 Newer(a, b) == a.epoch > b.epoch \/ (a.epoch = b.epoch /\ a.rev > b.rev)
 
-\* A run in the database: not started, started, finished, cancelled by the
-\* deletion, or lost with the cell instance that ran it (terminal: its outcome
-\* is unknown and it is never started again).
-RunStates == {"none", "started", "done", "cancelled", "lost"}
+\* A run in the database: not started, started, cancelling (the deletion was
+\* decided and the cell has not confirmed it), finished, cancelled (the cell
+\* confirmed the deletion and the run had not finished), or lost with the cell
+\* instance that ran it (terminal: its outcome is unknown and it is never
+\* started again).
+RunStates == {"none", "started", "cancelling", "done", "cancelled", "lost"}
+Open == {"started", "cancelling"}
 Modes == {"Serving", "Recovering", "RecoveryRequired"}
 
 VARIABLES
@@ -176,22 +187,32 @@ Deploy(L) ==
 Delete(L) ==
     LET d == D(L)
         n == [d EXCEPT !.rev = @ + 1, !.dgen = d.gen, !.deleting = TRUE,
-                       !.runs = [r \in Runs |-> IF @[r] = "started" THEN "cancelled" ELSE @[r]]]
+                       !.runs = [r \in Runs |-> IF @[r] = "started"
+                                                 THEN IF CheckCancelConfirmed THEN "cancelling"
+                                                      ELSE "cancelled"
+                                                 ELSE @[r]]]
     IN /\ Acts(L) /\ ~d.deleting /\ d.rev <= MaxRev
        /\ SetD(L, n)
        /\ sent' = sent \cup {Cmd("delete", n, None)}
        /\ UNCHANGED <<backup, restores, cell, up, jobs>> /\ UNCHANGED ghosts
 
 \* The deletion is confirmed from the cell's records: the resource is gone and
-\* the tomb covers the deletion key.
+\* the tomb covers the deletion key. Each run still cancelling resolves from
+\* the same records: finished if the cell holds its end, cancelled otherwise
+\* (the deletion removed its Job before it ended).
 ConfirmDeleted(L) ==
-    LET d == D(L) IN
+    LET d == D(L)
+        fin == {r \in Runs : d.runs[r] = "cancelling" /\ r \in cell.done}
+    IN
     /\ Acts(L) /\ d.deleting /\ ~d.gone /\ Reaches(d)
     /\ cell.cr = NoKey /\ ~Newer(DbKey(d), cell.tomb)
-    /\ SetD(L, [d EXCEPT !.gone = TRUE])
+    /\ SetD(L, [d EXCEPT !.gone = TRUE,
+                         !.runs = [r \in Runs |-> IF @[r] # "cancelling" THEN @[r]
+                                                 ELSE IF r \in fin THEN "done" ELSE "cancelled"]])
     /\ goneEver' = TRUE
+    /\ doneEver' = doneEver \cup fin
     /\ UNCHANGED <<backup, restores, sent, cell, up, jobs>>
-    /\ UNCHANGED <<doneEver, atRestore, staleRefused, rebuiltGone>>
+    /\ UNCHANGED <<atRestore, staleRefused, rebuiltGone>>
 
 StartRun(L, r) ==
     LET d == D(L) IN
@@ -224,7 +245,7 @@ Rebuild ==
     /\ Acts("cur") /\ cell.inc <= MaxRebuilds
     /\ LET d == [db EXCEPT !.inc = cell.inc + 1, !.epoch = @ + 1, !.rev = @ + 1, !.dgen = db.gen,
                            !.runs = [r \in Runs |->
-                                       IF CheckRunLost /\ @[r] = "started" THEN "lost" ELSE @[r]]]
+                                       IF CheckRunLost /\ @[r] \in Open THEN "lost" ELSE @[r]]]
            needs == IF db.gone THEN {}
                     ELSE {Cmd(IF db.deleting THEN "delete" ELSE "apply", d, None)}
            reruns == IF CheckRunLost THEN {}
@@ -270,7 +291,7 @@ Known(d, c) ==
          (c.seenDgen = d.dgen /\ c.seenKind = IF d.deleting THEN "delete" ELSE "apply")
     /\ c.tomb # NoKey => d.deleting
     /\ \A r \in c.started : d.runs[r] # "none"
-    /\ \A r \in c.done : d.runs[r] \in {"started", "done", "cancelled"}
+    /\ \A r \in c.done : d.runs[r] \in Open \cup {"done"}
 
 Fenced == cell.fence = db.gen
 
@@ -283,10 +304,12 @@ Recover ==
 
 \* A gap, an identity the restored database does not know (a rebuild lost with
 \* the history, and with it the records that were the evidence), or a cell
-\* that holds something unknown: nothing is sent until someone decides.
+\* that holds something unknown: nothing is sent until someone decides. A gap
+\* is known from the history alone (H1), so it needs no answer from the cell.
 RequireRecovery ==
-    /\ db.mode = "Recovering" /\ Fenced /\ up
-    /\ db.gap \/ cell.inc # db.inc \/ ~Known(db, cell)
+    /\ db.mode = "Recovering"
+    /\ \/ db.gap
+       \/ Fenced /\ up /\ (cell.inc # db.inc \/ ~Known(db, cell))
     /\ db' = [db EXCEPT !.mode = "RecoveryRequired"]
     /\ UNCHANGED <<old, oldAlive, backup, restores, sent, cell, up, jobs>> /\ UNCHANGED ghosts
 
@@ -369,6 +392,14 @@ NoResurrection == goneEver => cell.cr = NoKey
 \* A run's Job is created at most once, in any cell instance, whatever the
 \* restores and rebuilds.
 RunOnce == \A r \in Runs : jobs[r] <= 1
+
+\* A run recorded as cancelled did not finish on the cell instance the database
+\* authorizes, and nothing of it runs there (section 6.9: Cancelled only after
+\* the Job is gone).
+CancelledNeverFinished ==
+    \A r \in Runs : (db.runs[r] = "cancelled" /\ cell.inc = db.inc) =>
+        /\ r \notin cell.done
+        /\ (r \in cell.started => cell.cr = NoKey)
 
 \* Once the current timeline serves after a restore, it holds every decision
 \* confirmed before the restore (R7): its newest revision is at least the one

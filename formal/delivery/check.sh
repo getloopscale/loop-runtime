@@ -273,6 +273,7 @@ check restore-witness-gap RestoreRecovery invariant:RecoveryRequiredAfterGapUnre
 check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 2
 check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 2
 check restore-without-gap-check RestoreRecovery invariant:ConfirmedIntentsPreserved 2
+check restore-without-cancel-confirmation RestoreRecovery invariant:CancelledNeverFinished 2
 check restore-without-mode RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
@@ -284,6 +285,7 @@ check operator-upgrade-without-lossless OperatorUpgrade invariant:AnalysisOnce 2
 check operator-upgrade-without-required OperatorUpgrade invariant:WeightWithinStep 2
 check operator-upgrade-without-persist-first OperatorUpgrade property:CanaryMonotone 2
 check operator-upgrade-without-verbatim OperatorUpgrade invariant:SnapshotServed 2
+check operator-upgrade-without-analysis-weight OperatorUpgrade invariant:AnalyzedAtWeight 2
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20

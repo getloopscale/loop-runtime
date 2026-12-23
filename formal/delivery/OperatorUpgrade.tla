@@ -38,7 +38,8 @@ CONSTANTS
     CheckLossless,    \* a status write keeps the fields its writer does not know
     CheckRequired,    \* an operator below the snapshot's level does not act on it
     CheckPersistFirst,\* the step is persisted before the weight moves
-    CheckVerbatim     \* the pod template is the snapshot's, whatever the operator level
+    CheckVerbatim,    \* the pod template is the snapshot's, whatever the operator level
+    CheckAnalysisWeight \* a step's analysis starts only at that step's weight
 
 Levels == 1..3
 NoRun == -1
@@ -51,7 +52,7 @@ VARIABLES
     fresh,     \* the leader took over and has not set the weight yet
     handoffs,  \* leader changes so far
     created,   \* ghost: AnalysisRuns created for each step of the current revision
-    midway     \* ghost: a handoff happened while the current canary was between steps
+    midway     \* ghost: the latest handoff came while the current canary was between steps
 
 vars == <<stored, template, weight, leader, fresh, handoffs, created, midway>>
 
@@ -111,7 +112,7 @@ CanaryReady == Supports /\ Canary /\ RunsCanary /\ ~fresh /\ template = Render(l
 \* The step's analysis judges the traffic at that step's weight.
 StartAnalysis ==
     /\ CanaryReady /\ stored.step < MaxStep /\ stored.analysis # stored.step
-    /\ weight = stored.step
+    /\ CheckAnalysisWeight => weight = stored.step
     /\ stored' = [stored EXCEPT !.analysis = stored.step]
     /\ created' = [created EXCEPT ![stored.step] = @ + 1]
     /\ UNCHANGED <<template, weight, leader, fresh, handoffs, midway>>
@@ -173,7 +174,7 @@ Handoff ==
     /\ \E v \in Levels \ {leader} : leader' = v
     /\ fresh' = TRUE
     /\ handoffs' = handoffs + 1
-    /\ midway' = (midway \/ (Canary /\ 0 < stored.step /\ stored.step < MaxStep))
+    /\ midway' = (Canary /\ 0 < stored.step /\ stored.step < MaxStep)
     /\ UNCHANGED <<stored, template, weight, created>>
 
 Next ==
@@ -215,9 +216,10 @@ TypeOK ==
 (* Witnesses: each must be violated, which shows the safe model reaches the  *)
 (* case within the bounds.                                                   *)
 
-\* Handoffs between canary steps, the last one to level 3, and the canary
-\* still ends with all the traffic on the candidate.
+\* Two handoffs or more, the latest to level 3 while the canary was between
+\* steps; level 3 took over and the canary still ends with all the traffic on
+\* the candidate.
 CanaryAcrossHandoffsUnreached ==
     ~(midway /\ handoffs >= 2 /\ Canary /\ weight = MaxStep /\ stored.step = MaxStep
-      /\ leader = 3)
+      /\ leader = 3 /\ ~fresh)
 =============================================================================
