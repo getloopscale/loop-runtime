@@ -198,6 +198,11 @@ check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey
 check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
 check status-version-without-read-after StatusVersion property:NeverOlder 10
 check status-version-without-resend StatusVersion property:LatestHeard 10
+check status-version-certification StatusVersion pass 15
+check status-version-certification-liveness StatusVersion pass 15
+check status-version-without-activation-uid StatusVersion invariant:ActivatedOnAckedUID 10
+check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
+check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
