@@ -29,6 +29,16 @@
 #   chart-mirror.sh login   logs helm in to the environment's mirror: on GHCR with the read
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
+#   chart-mirror.sh share   copies the third-party charts the environment's lock pins by their
+#                           source digest (the ones from an OCI registry, versions staged ahead
+#                           included) to CHART_MIRROR as they are, under that digest, after
+#                           checking each package against the lock, and then reads each copy
+#                           without a login. CI renders the helmfiles from these copies, on
+#                           GHCR, instead of pulling from public ECR and the other upstream
+#                           registries (#1191). CHART_MIRROR must not be staging's mirror, whose
+#                           tags helm push wrote under other digests. Our own charts
+#                           (ghcr.io/getloopscale) are private and are not copied. Runs in CI
+#                           (chart-mirror.yml) with CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
 #   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
@@ -94,8 +104,10 @@ upstream_charts() {
     file="infra/helmfile/$h.helmfile.yaml.gotmpl"
     # A selector that matches nothing renders the repositories without pulling a chart;
     # helmfile exits 3 for the empty selection.
+    local status=0
     repos=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= \
-      --selector name=no-release-has-this-name build --skip-deps 2>/dev/null || true)
+      --selector name=no-release-has-this-name build --skip-deps 2>/dev/null) || status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || fail "rendering the repositories of $file for $ENV: helmfile exited $status"
     releases=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= list --output json --skip-charts) ||
       fail "listing the releases of $file for $ENV"
     python3 -c '
@@ -126,7 +138,7 @@ for rel in json.loads(sys.argv[2]):
 # On staging a chart no staging helmfile installs is preprod's alone, and is left out.
 mirrored_charts() {
   local installed
-  installed=$(upstream_charts)
+  installed=$(upstream_charts) || return 1
   [ -z "$installed" ] || printf '%s\n' "$installed"
   [ -f "$AHEAD_LOCK" ] || return 0
   SKIP_UNINSTALLED=$([ "$ENV" = staging ] && echo 1 || echo 0) python3 -c '
@@ -171,10 +183,11 @@ copy_by_digest() {
     [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but its source is $src: it was repackaged before the copy by digest, and the tag is immutable. Remove the tag from the mirror and run again"
     return 1
   fi
-  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null
-  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }')
+  # Called as an if condition, where set -e does not stop it: every step fails explicitly.
+  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null || fail "$chart $version cannot be pulled from $url@$src"
+  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }') || fail "no package of $chart $version was pulled"
   [ "$got" = "$want" ] || fail "$chart $version from $url@$src has sha256 $got, but $LOCK records $want; nothing of it was copied"
-  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null
+  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null || fail "$chart $version could not be copied to $target"
   held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
   [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
 }
@@ -245,10 +258,45 @@ push() {
   log "$copied copied, $present already in $target"
 }
 
+share() {
+  local target user dir url oci chart version want src charts copied=0 present=0
+  target="${CHART_MIRROR:?CHART_MIRROR names the mirror to copy the charts to}"
+  user="${CHART_MIRROR_USERNAME:?CHART_MIRROR_USERNAME is required to push to the mirror}"
+  : "${CHART_MIRROR_TOKEN:?CHART_MIRROR_TOKEN is required to push to the mirror}"
+  [ -f "$LOCK" ] || fail "$LOCK is missing: share copies only the charts it pins by their source digest"
+  printf '%s' "$CHART_MIRROR_TOKEN" | oras login "${target%%/*}" -u "$user" --password-stdin >/dev/null
+  dir=$(mktemp -d)
+  # shellcheck disable=SC2064
+  trap "rm -rf '$dir'" EXIT
+  printf '{}' >"$dir/anonymous.json"
+  charts=$(mirrored_charts) || exit 1
+  while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    [ "$url" != - ] || fail "$chart $version is in $LOCK, but no helmfile installs $chart: its repository is unknown"
+    [ "$oci" = true ] || continue
+    case "$url" in ghcr.io/getloopscale/*) continue ;; esac
+    want=$(locked_sha256 "$chart" "$version")
+    src=$(locked_source_digest "$chart" "$version")
+    [ -n "$want" ] && [ -n "$src" ] || fail "$chart $version comes from $url, and $LOCK records no sha256 and source digest for it: run chart-mirror.sh lock and review the change"
+    rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
+    if copy_by_digest "$url" "$chart" "$version" "$src" "$want" "$target" "$dir/chart"; then
+      log "copied $chart $version from $url@$src"
+      copied=$((copied + 1))
+    else
+      present=$((present + 1))
+    fi
+    oras resolve --registry-config "$dir/anonymous.json" "$target/$chart@$src" >/dev/null ||
+      fail "$target/$chart@$src cannot be read without a login: make the package public"
+  done <<<"$charts"
+  log "$copied copied, $present already in $target"
+}
+
 # lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
 # per line, followed, for a chart from an OCI registry, by its source manifest digest. A change of the file is a change of what the environment installs: review it.
 lock() {
-  local dir url oci chart version tmp
+  local dir url oci chart version tmp charts
+  # Read before the loop: a failure inside a process substitution would not stop the lock.
+  charts=$(upstream_charts) || exit 1
   dir=$(mktemp -d)
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
@@ -260,6 +308,7 @@ lock() {
   } >"$tmp"
   local src
   while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
     src=""
     if [ "$oci" = true ] && [ "$ENV" != staging ]; then
@@ -269,7 +318,7 @@ lock() {
       pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
     fi
     printf '%s %s %s%s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" "${src:+ $src}" >>"$tmp"
-  done < <(upstream_charts)
+  done <<<"$charts"
   mv "$tmp" "$LOCK"
   log "wrote $LOCK"
 }
@@ -352,6 +401,7 @@ case "${1:-}" in
   login) login ;;
   lock) lock ;;
   digests) digests ;;
+  share) share ;;
   list) upstream_charts ;;
-  *) fail "usage: chart-mirror.sh push|lock|digests|login|list" ;;
+  *) fail "usage: chart-mirror.sh push|share|lock|digests|login|list" ;;
 esac
