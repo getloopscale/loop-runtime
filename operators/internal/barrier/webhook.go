@@ -18,6 +18,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // WebhookName is the name the barrier webhook must have in its ValidatingWebhookConfiguration:
@@ -29,6 +30,16 @@ const WebhookName = "barrier.runtime.getloopscale.com"
 const AuditAnnotation = WebhookName + "/" + auditAnnotationKey
 
 const auditAnnotationKey = "attempt"
+
+// ControllerAuditAnnotation is the key, in the audit event of a controller's admitted request,
+// of the attempt the controllers' webhook put on record for it. The key holds the attempt's ID:
+// one request can be admitted more than once (an apply that creates and then, having lost the
+// race for the name, updates), and the API server keeps the first value a key is given.
+func ControllerAuditAnnotation(attempt string) string {
+	return ControllersWebhookName + "/" + controllerAuditKey(attempt)
+}
+
+func controllerAuditKey(attempt string) string { return auditAnnotationKey + "." + attempt }
 
 // fieldManagerPrefix starts the field manager of every write of the operator. The field
 // manager is a request option: no mutating webhook can change it, unlike the object.
@@ -268,6 +279,11 @@ func ControllerAttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	if req.UID == "" {
 		return Attempt{}, errors.New("the admission request has no UID")
 	}
+	// The attempt is found in the audit log by the annotation that names it: a UID that
+	// makes no valid annotation key would leave it pending for good.
+	if errs := validation.IsQualifiedName(ControllerAuditAnnotation(string(req.UID))); len(errs) > 0 {
+		return Attempt{}, fmt.Errorf("the admission request's UID %q makes no audit annotation key: %s", req.UID, strings.Join(errs, "; "))
+	}
 	a, err := attemptOf(req)
 	a.ID, a.Controller = string(req.UID), true
 	return a, err
@@ -376,8 +392,13 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if err := cfg.Record.Admit(ctx, env, a); err != nil {
 		return deny(req, fmt.Sprintf("attempt %s is not admitted: %v", a.ID, err))
 	}
-	// The audit event of the request then names the attempt the webhook recorded for it.
-	resp.AuditAnnotations = map[string]string{auditAnnotationKey: a.ID}
+	// The audit event of the request then names the attempt the webhook recorded for it. A
+	// controller's attempt is not the request's Audit-ID: the audit log is searched for it.
+	key := auditAnnotationKey
+	if controller {
+		key = controllerAuditKey(a.ID)
+	}
+	resp.AuditAnnotations = map[string]string{key: a.ID}
 	return resp
 }
 

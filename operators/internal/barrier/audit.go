@@ -39,12 +39,17 @@ const (
 	StagePanic            = "Panic"
 )
 
-// AuditLog returns the events the API server logged for one Audit-ID. An empty answer means
-// the log holds none yet: the source may be late (EKS delivers control plane logs to
-// CloudWatch minutes later, best effort), and that is never read as "the request did not
-// happen".
+// AuditLog reads the API server's audit log. An empty answer means the log holds none yet:
+// the source may be late (EKS delivers control plane logs to CloudWatch minutes later, best
+// effort), and that is never read as "the request did not happen".
 type AuditLog interface {
+	// Events returns the events the API server logged for one Audit-ID.
 	Events(ctx context.Context, auditID string) ([]AuditEvent, error)
+	// Annotated returns every event, at every stage, of the requests whose audit event
+	// carries the annotation key. A controller's attempt is found this way: its ID is the
+	// admission request's UID, which the audit log does not carry, and the controllers'
+	// webhook names it in an annotation (ControllerAuditAnnotation).
+	Annotated(ctx context.Context, key string) ([]AuditEvent, error)
 }
 
 // ErrSecondAttempt is returned by the transport instead of sending a second request for one

@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,7 +254,7 @@ type hold struct {
 }
 
 // holdCreate makes the holding webhook keep the operator's next write of name (a CREATE or
-// an update) waiting, after the barrier saw it, until the returned release is called.
+// an update), or the controller's next CREATE of it, waiting, after the barrier saw it, until the returned release is called.
 func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	h := &hold{reached: make(chan struct{}), release: make(chan struct{})}
@@ -359,6 +360,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			TimeoutSeconds: ptr.To(timeout), AdmissionReviewVersions: []string{"v1"},
 		}
 	}
+	// The controller's CREATEs of ConfigMaps go to the holding webhook too, so a test can hold
+	// one after the barrier saw it. Its updates do not: a request that creates and then, having
+	// lost the race for the name, updates is held at its CREATE only.
+	controllerCreateHold := hook("hold-controller.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone,
+		[]admissionregistrationv1.MatchCondition{{Name: "controller", Expression: fmt.Sprintf("request.userInfo.username == '%s'", controllerName)}})
+	controllerCreateHold.Rules = []admissionregistrationv1.RuleWithOperations{{
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+		Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
+			Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}}}
 	// The controllers' registration is production's, narrowed to the test namespaces.
 	controllersURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
@@ -378,6 +388,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, operatorOnly),
 			controllers,
 			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
+			controllerCreateHold,
 			deletions,
 		},
 	}
@@ -579,6 +590,38 @@ type rawAuditEvent struct {
 }
 
 func (auditLog) Events(_ context.Context, auditID string) ([]barrier.AuditEvent, error) {
+	return scanAudit(auditID, func(ev barrier.AuditEvent) bool { return ev.AuditID == auditID })
+}
+
+func (auditLog) Annotated(_ context.Context, key string) ([]barrier.AuditEvent, error) {
+	annotated, err := scanAudit(key, func(ev barrier.AuditEvent) bool { _, ok := ev.Annotations[key]; return ok })
+	if err != nil {
+		return nil, err
+	}
+	var events []barrier.AuditEvent
+	for _, id := range uniqueAuditIDs(annotated) {
+		of, err := scanAudit(id, func(ev barrier.AuditEvent) bool { return ev.AuditID == id })
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, of...)
+	}
+	return events, nil
+}
+
+func uniqueAuditIDs(events []barrier.AuditEvent) []string {
+	var ids []string
+	for _, ev := range events {
+		if !slices.Contains(ids, ev.AuditID) {
+			ids = append(ids, ev.AuditID)
+		}
+	}
+	return ids
+}
+
+// scanAudit returns the events of the audit log file whose line holds needle and that keep
+// says to keep.
+func scanAudit(needle string, keep func(barrier.AuditEvent) bool) ([]barrier.AuditEvent, error) {
 	f, err := os.Open(auditPath)
 	if err != nil {
 		return nil, err
@@ -588,21 +631,21 @@ func (auditLog) Events(_ context.Context, auditID string) ([]barrier.AuditEvent,
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	for sc.Scan() {
-		if !bytes.Contains(sc.Bytes(), []byte(auditID)) {
+		if !bytes.Contains(sc.Bytes(), []byte(needle)) {
 			continue
 		}
-		var ev rawAuditEvent
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+		var raw rawAuditEvent
+		if err := json.Unmarshal(sc.Bytes(), &raw); err != nil {
 			return nil, fmt.Errorf("audit line: %w", err)
 		}
-		if ev.AuditID != auditID {
-			continue
+		ev := barrier.AuditEvent{
+			AuditID: raw.AuditID, Stage: raw.Stage, Verb: raw.Verb, APIGroup: raw.ObjectRef.APIGroup,
+			Resource: raw.ObjectRef.Resource, Subresource: raw.ObjectRef.Subresource, Namespace: raw.ObjectRef.Namespace,
+			Name: raw.ObjectRef.Name, Code: raw.ResponseStatus.Code, User: raw.User.Username, Annotations: raw.Annotations,
 		}
-		events = append(events, barrier.AuditEvent{
-			AuditID: ev.AuditID, Stage: ev.Stage, Verb: ev.Verb, APIGroup: ev.ObjectRef.APIGroup,
-			Resource: ev.ObjectRef.Resource, Subresource: ev.ObjectRef.Subresource, Namespace: ev.ObjectRef.Namespace,
-			Name: ev.ObjectRef.Name, Code: ev.ResponseStatus.Code, User: ev.User.Username, Annotations: ev.Annotations,
-		})
+		if keep(ev) {
+			events = append(events, ev)
+		}
 	}
 	return events, sc.Err()
 }
