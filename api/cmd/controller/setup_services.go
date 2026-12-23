@@ -148,5 +148,7 @@ func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) bui
 	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
 	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
 	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
 	return parts
 }

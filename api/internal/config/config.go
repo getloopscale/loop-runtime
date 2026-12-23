@@ -52,6 +52,9 @@ const (
 type Config struct {
 	// loadErrors are the variables Load could not parse; Validate reports them.
 	loadErrors []error
+	// loaded is set by Load: the configuration of a process starting from its environment,
+	// where Validate also refuses what no process may start with (validateProgressiveDelivery).
+	loaded bool
 
 	// Server
 	Port        string
@@ -247,7 +250,7 @@ type Config struct {
 
 	// ProgressiveDelivery selects Rollout (canary) manifests over the legacy
 	// Deployment (argo-rollouts-progressive-delivery D8). On by default; set
-	// LOOP_RUNTIME_PROGRESSIVE_DELIVERY to "false" or "0" to revert to the legacy
+	// LOOP_RUNTIME_PROGRESSIVE_DELIVERY to "false" or "0" selects the legacy
 	// Deployment during an incident rollback.
 	ProgressiveDelivery bool
 
@@ -734,6 +737,7 @@ func Load() Config {
 		cfg.ArgoCallbackSecret = devDefaultArgoCallbackSecret
 	}
 	cfg.loadErrors = l.errs
+	cfg.loaded = true
 	return cfg
 }
 
@@ -792,6 +796,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: unparseable environment variables: %w", errors.Join(c.loadErrors...))
 	}
 	if err := c.validateEnv(); err != nil {
+		return err
+	}
+	if err := c.validateProgressiveDelivery(); err != nil {
 		return err
 	}
 	if err := validateServiceAccounts("LOOP_RUNTIME_PLAN_LIMITS_READERS", c.PlanLimitsReaders); err != nil {
@@ -876,6 +883,23 @@ func (c Config) validateDataPlanePoller() error {
 // validateEnv enforces the LOOP_RUNTIME_ENV allowlist (Sprint A T2.1, closes
 // sec-008). MUST run first — all downstream IsProduction() checks
 // trust c.Env after this gate.
+// ErrDirectDeliveryRefused is the refusal of LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false.
+// Without progressive delivery the renderer scales an autoscaled app with its canonical
+// ScaledObject, and the delivery path that runs today cannot move an app from the HPA of its
+// own it had before: KEDA's admission webhook refuses the ScaledObject while that HPA exists,
+// and Argo CD prunes the HPA only after (PruneLast). The refusal goes when the cell operator
+// prunes the conflicting autoscaler before it creates the new one (#1212).
+var ErrDirectDeliveryRefused = errors.New("LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false is refused until the cell operator prunes before it creates (#1212)")
+
+// validateProgressiveDelivery refuses to start a process loaded without progressive delivery
+// (#1212). Both binaries that render (the API and the controller) validate what Load returns.
+func (c Config) validateProgressiveDelivery() error {
+	if c.loaded && !c.ProgressiveDelivery {
+		return ErrDirectDeliveryRefused
+	}
+	return nil
+}
+
 func (c Config) validateEnv() error {
 	if c.Env == "" {
 		return fmt.Errorf("LOOP_RUNTIME_ENV is not set; set it to development, staging or production (only development allows the public development defaults)")

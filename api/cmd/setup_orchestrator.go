@@ -485,6 +485,7 @@ func setupOrchestrator(
 		return changed, err
 	}
 	scaleHandler := scalinghttp.NewScaleHandler(projectStore, scaleApply, cfg.KEDAEnabled)
+	scaleHandler.SetProgressiveDelivery(cfg.ProgressiveDelivery)
 	// Refuse a scale of an app the environment's active release does not declare:
 	// such a config scales nothing, yet the request answered 200.
 	scaleHandler.SetAppLookup(scaling.ReleaseAppLookup{Releases: stores.ReleaseStore})
@@ -628,5 +629,7 @@ func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) bui
 	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
 	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
 	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
 	return parts
 }

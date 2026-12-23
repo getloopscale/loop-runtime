@@ -380,22 +380,6 @@ func TestBuildHPA_TargetsRollout_Progressive(t *testing.T) {
 	}
 }
 
-func TestBuildHPA_TargetsDeployment_Legacy(t *testing.T) {
-	input := rolloutBaseInput()
-	input.ProgressiveDelivery = false
-	app := AppManifestInput{
-		Name:        "api",
-		Type:        "server",
-		Port:        3000,
-		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
-		Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 5, TargetCPU: 70},
-	}
-	hpa := buildHPA(scopeFor(t, input), app)
-	if hpa.Spec.ScaleTargetRef.Kind != "Deployment" {
-		t.Errorf("HPA Kind = %q, want Deployment when ProgressiveDelivery=false", hpa.Spec.ScaleTargetRef.Kind)
-	}
-}
-
 func TestBuildScaledObject_TargetsRollout_Progressive(t *testing.T) {
 	input := rolloutBaseInput()
 	app := AppManifestInput{

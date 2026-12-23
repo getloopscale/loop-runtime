@@ -91,6 +91,10 @@ type BuildOrchestratorDeps struct {
 	PlanCap PlanCapChecker
 	// KEDAEnabled gates scale-to-zero (MinReplicas=0). When false, min:0 is rejected.
 	KEDAEnabled bool
+	// ProgressiveDelivery is Config.ProgressiveDelivery, the mode the release renders in: it
+	// decides which autoscaled apps get a ScaledObject, whose name the deploy checks. False
+	// checks every autoscaled app, the stricter answer.
+	ProgressiveDelivery bool
 	// B40: ScalingResolver merges yaml AppSpecs with persisted scaling config
 	// (app_scaling_config). When non-nil, Submit calls Resolve before
 	// enforceScaling + BuildAppSpec persistence so DB rows take precedence
@@ -160,6 +164,7 @@ type BuildOrchestrator struct {
 	argocdSyncTimeout   time.Duration
 	planCap             PlanCapChecker          // B15: nil = enforcement disabled
 	kedaEnabled         bool                    // gates scale-to-zero (min=0)
+	progressiveDelivery bool                    // the render mode the ScaledObject name check follows
 	scalingResolver     scaling.ScalingResolver // B40: nil = yaml-only (backward-compat)
 	auditLogger         ports.AuditLogger       // T1.2 mitigation #3: per-sign cosign audit
 	deployTimelineSpawn DeployTimelineSpawner   // plan T5.1 — nil-safe
@@ -200,6 +205,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		argocdSyncTimeout:   syncTimeout,
 		planCap:             deps.PlanCap, // B15: optional plan-cap enforcement
 		kedaEnabled:         deps.KEDAEnabled,
+		progressiveDelivery: deps.ProgressiveDelivery,
 		scalingResolver:     deps.ScalingResolver,     // B40: nil-safe (resolveScaling handles)
 		auditLogger:         deps.AuditLogger,         // T1.2 mitigation #3: nil = no-op
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op

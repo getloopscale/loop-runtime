@@ -16,7 +16,7 @@ import (
 // Starter deploy with min 0 inside its replica cap is refused with PLAN_UPGRADE_REQUIRED.
 func TestEnforceScalingRefusesScaleToZeroBelowPro(t *testing.T) {
 	apps := []deploycontracts.AppSpec{{Name: "web", Autoscaling: &deploycontracts.AppAutoscalingSpec{MinReplicas: 0, MaxReplicas: 2}}}
-	err := enforceScaling(context.Background(), apps, &fakePlanCapChecker{planName: "starter", cap: 3}, "tn-starter", true)
+	err := enforceScaling(context.Background(), "demo", apps, &fakePlanCapChecker{planName: "starter", cap: 3}, "tn-starter", true, false)
 
 	var lre *loopruntimeerrors.LoopRuntimeError
 	if !errors.As(err, &lre) || lre.Code != "PLAN_UPGRADE_REQUIRED" {
@@ -26,7 +26,7 @@ func TestEnforceScalingRefusesScaleToZeroBelowPro(t *testing.T) {
 
 func TestEnforceScalingAcceptsScaleToZeroOnPro(t *testing.T) {
 	apps := []deploycontracts.AppSpec{{Name: "web", Autoscaling: &deploycontracts.AppAutoscalingSpec{MinReplicas: 0, MaxReplicas: 2}}}
-	if err := enforceScaling(context.Background(), apps, &fakePlanCapChecker{planName: "pro", cap: 5}, "tn-pro", true); err != nil {
+	if err := enforceScaling(context.Background(), "demo", apps, &fakePlanCapChecker{planName: "pro", cap: 5}, "tn-pro", true, false); err != nil {
 		t.Fatalf("enforceScaling refused scale to zero on Pro: %v", err)
 	}
 }
