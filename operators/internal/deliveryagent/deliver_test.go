@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -224,6 +225,23 @@ func TestAgentActsOnTheAPIServersRefusal(t *testing.T) {
 	e2 := newEnv(t, 1)
 	bad := e2.command(1, 1, "bad")
 	wantReply(t, roundOn(t, invalid, g, bad), "fail", bad, "refuses the release")
+
+	// The policy's own 422, for a spec changed under the same revision, is a refusal of
+	// the content too: only the 422 of a missing parameter is given back.
+	e3 := newEnv(t, 1)
+	first := e3.command(1, 1, "one")
+	wantAck(t, e3, first, roundOn(t, a, g, first))
+	r := e3.release(t)
+	r.Spec.Snapshot = []byte("changed under the same revision")
+	refused := agent.Update(context.Background(), r)
+	if !apierrors.IsInvalid(refused) || !strings.Contains(refused.Error(), "ValidatingAdmissionPolicy") {
+		t.Fatalf("a spec changed under the same revision: %v, want the policy's 422", refused)
+	}
+	byPolicy := newAgent(t, g, func(c *deliveryagent.Config) {
+		c.Writer = &writer{Client: agent, after: func(error) error { return refused }}
+	})
+	changed := e3.command(1, 2, "two")
+	wantReply(t, roundOn(t, byPolicy, g, changed), "fail", changed, "refuses the release")
 }
 
 // What the cell's registration says about a command: where its release goes, for which
