@@ -14,7 +14,7 @@ GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWei
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
-GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer""".split()
+GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -48,7 +48,7 @@ SCEN = {
  'progress-canary':   (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
  'progress-issuance-deep': (["promote", "issuance"], 2, 1, 0, 1, True, True),
  'analysis-deletion': (["promote", "canary", "analysis", "deletion"], 2, 1, 0, 1, True, True),
- 'scale-pause-two':   (["scale", "pause"], 2, 1, 0, 1, True, True),
+ 'scale-pause-two':   (["scale", "pause", "opwrite"], 2, 1, 0, 1, True, True),
  'scale-objects':     (["scale", "pause", "objects"], 1, 1, 0, 1, True, True),
 }
 
@@ -100,7 +100,9 @@ MUTANTS = [
  ('GCanonicalChain', 'scale', 'inv', 'SingleScaleChain', 'mode change without the canonical controller'),
  ('GScaleOrder', 'scale', 'inv', 'ScaleCapacity', 'floor raised before the capacity is there'),
  ('GHttpZeroProven', 'scale', 'inv', 'ScaleCapacity', 'zero without the interceptor proven'),
- ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised with an older write in flight'),
+ ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised without the conditional write that ends older attempts'),
+ ('GScaleBounds', 'scale', 'inv', 'ScaleCapacity', 'the admission checks the pause and not the minimum of the ScaledObject'),
+ ('GNoWriterExemption', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds'),
  ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified without the conditional write on the zero it read'),
  ('GScaleAdmit', 'scale', 'inv', 'ScaleTransitionSafe', 'an autoscaler write off the paused count admitted during the pause'),
  ('GAttemptRV', 'scale', 'inv', 'ScaleTransitionSafe', 'a write stored without the resourceVersion its attempt carries'),

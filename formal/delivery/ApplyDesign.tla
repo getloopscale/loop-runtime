@@ -42,7 +42,9 @@ CONSTANTS
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
   GDeleteCollection, \* ... and by collection, whose request names no object
-  GLastFinalizer \* ... and the update that removes its last finalizer
+  GLastFinalizer, \* ... and the update that removes its last finalizer
+  GScaleBounds,  \* the admission checks the ScaledObject's minimum, not only the pause
+  GNoWriterExemption \* the admission applies the bounds to the operator's writes too
                  \* its attempt carries (FALSE is a mutant of the environment, not of ours)
 
 On(m) == m \in Mechanisms
@@ -274,12 +276,13 @@ Init ==
   /\ rt = [x \in Routers |-> [w |-> 0, step |-> 0, stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit]]
   /\ inflight = {}
   /\ sc = [u \in Units |-> [rep |-> IF u[1] = 1 THEN 2 ELSE 0, mode |-> "manual",
-                            kd |-> -1, hd |-> -1, gen |-> 0, kdg |-> 0, hdg |-> 0, srv |-> 0, kdv |-> 0, hdv |-> 0,
+                            kd |-> -1, hd |-> -1, gen |-> 0, srv |-> 0, kdv |-> 0, hdv |-> 0,
                             ka |-> -1, ha |-> -1, hr |-> FALSE,
                             floor |-> IF u[1] = 1 THEN 2 ELSE 0,
                             chains |-> IF u[1] = 1 THEN 1 ELSE 0,
                             target |-> u, icpt |-> FALSE,
-                            dep |-> "present", cr |-> -1, cu |-> FALSE, sod |-> FALSE]]
+                            dep |-> "present", cr |-> -1, cu |-> FALSE, sod |-> FALSE,
+                            od |-> -1, odv |-> 0, oa |-> -1, ou |-> FALSE]]
   /\ pz = [req |-> FALSE, eff |-> FALSE, cert |-> FALSE, resuming |-> FALSE]
   /\ att = [a \in Attempts |-> NoAtt]
   /\ pend = {}
@@ -1075,11 +1078,19 @@ MinOf(m) == IF m = "manual" THEN 2 ELSE IF m = "hpa" THEN 1 ELSE 0
 \* The floor of a mode while the interceptor does not route: HTTP at zero
 \* keeps one replica until the interceptor is proven.
 FloorOf(m) == IF m = "http0" THEN 1 ELSE MinOf(m)
+\* The minimum the operator configures in the ScaledObject: under HTTP at
+\* zero, 1 until the interceptor's routing is proven.
+MinCfg(u) == IF sc[u].mode = "http0" /\ ~sc[u].icpt /\ GHttpZeroProven THEN 1 ELSE MinOf(sc[u].mode)
 Min2(a, b) == IF a < b THEN a ELSE b
 \* Pause and resume are new configurations of every chain; a chain observed
 \* its configuration when no write decided under an older one is on its way.
 NewScaleGen == [u \in Units |-> IF u[2] = "srv" THEN [sc[u] EXCEPT !.gen = @ + 1] ELSE sc[u]]
-Observed(u) == GScaleObserved => (sc[u].kd = -1 \/ sc[u].kdg = sc[u].gen) /\ (sc[u].hd = -1 \/ sc[u].hdg = sc[u].gen)
+\* The operator does not see the writes in flight. It ends the attempts decided
+\* under an older configuration with a conditional write on the workload
+\* (GScaleObserved): an attempt admitted earlier carries an older
+\* resourceVersion and conflicts; its retry meets the admission under the
+\* current bounds.
+Fence(x) == IF GScaleObserved THEN [x EXCEPT !.srv = @ + 1] ELSE x
 
 
 \* A mode change is a new configuration of the chain; lowering the floor is
@@ -1109,8 +1120,7 @@ Retarget(u, v) ==
 RaiseFloor(u) ==
   /\ ScaleUnit(u) /\ sc[u].floor < FloorOf(sc[u].mode)
   /\ GScaleOrder => sc[u].rep >= FloorOf(sc[u].mode)
-  /\ Observed(u)
-  /\ sc' = [sc EXCEPT ![u].floor = FloorOf(sc[u].mode)]
+  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.floor = FloorOf(sc[u].mode)])]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1121,20 +1131,20 @@ Idle(u) == u \notin InFlightUnits
 KedaDecide(u) ==
   /\ ScaleUnit(u) /\ sc[u].kd = -1 /\ InBudget(u)
   /\ \/ /\ pz.eff /\ sc[u].rep > 0
-        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdg = sc[u].gen, ![u].kdv = sc[u].srv]
+        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdv = sc[u].srv]
      \/ /\ ~pz.eff /\ sc[u].mode = "http0" /\ Idle(u) /\ sc[u].rep > 0
-        /\ GHttpZeroProven => sc[u].icpt
-        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdg = sc[u].gen, ![u].kdv = sc[u].srv]
+        /\ MinCfg(u) = 0
+        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdv = sc[u].srv]
      \/ /\ ~pz.eff /\ sc[u].rep < FloorOf(sc[u].mode) /\ ~(sc[u].mode = "http0" /\ Idle(u))
-        /\ sc' = [sc EXCEPT ![u].kd = FloorOf(sc[u].mode), ![u].kdg = sc[u].gen, ![u].kdv = sc[u].srv]
+        /\ sc' = [sc EXCEPT ![u].kd = FloorOf(sc[u].mode), ![u].kdv = sc[u].srv]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
 \* The HPA computes the load's demand within the mode's limits.
 HpaDecide(u, n) ==
   /\ ScaleUnit(u) /\ sc[u].hd = -1 /\ InBudget(u) /\ ~pz.eff /\ sc[u].rep > 0
-  /\ n # sc[u].rep /\ n >= MinOf(sc[u].mode)
-  /\ sc' = [sc EXCEPT ![u].hd = n, ![u].hdg = sc[u].gen, ![u].hdv = sc[u].srv]
+  /\ n # sc[u].rep /\ n >= MinCfg(u)
+  /\ sc' = [sc EXCEPT ![u].hd = n, ![u].hdv = sc[u].srv]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1152,7 +1162,11 @@ HpaDecide(u, n) ==
 CanLand(u, v) == Live(st[u]) /\ st[u] # "Terminating" /\ sc[u].dep # "absent"
 \* A ScaledObject being deleted no longer pauses (sod): its pause ends there.
 PausedFor(u) == pz.eff /\ ~sc[u].sod
-Refused(u, n) == GScaleAdmit /\ PausedFor(u) /\ n # 0
+\* One rule for every writer of the replicas: within the bounds of the
+\* canonical ScaledObject (MinCfg), 0..0 while it is paused.
+Lo(u) == IF PausedFor(u) \/ ~GScaleBounds THEN 0 ELSE MinCfg(u)
+Hi(u) == IF PausedFor(u) THEN 0 ELSE 2
+Refused(u, n) == GScaleAdmit /\ (n < Lo(u) \/ n > Hi(u))
 Stores(u, rv) == ~GAttemptRV \/ rv = sc[u].srv
 
 KedaAdmit(u) ==
@@ -1186,6 +1200,31 @@ HpaLand(u) ==
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
+\* The operator writes the replicas only through the same admission: it
+\* raises a workload to its mode's floor on what it read, with a write
+\* conditional on that read. It does not know of a pause decided since. The
+\* model bounds one such write per workload.
+OpDecide(u) ==
+  /\ On("opwrite") /\ ScaleUnit(u) /\ sc[u].od = -1 /\ ~sc[u].ou /\ InBudget(u) /\ sc[u].rep < FloorOf(sc[u].mode)
+  /\ sc' = [sc EXCEPT ![u].od = FloorOf(sc[u].mode), ![u].odv = sc[u].srv, ![u].ou = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+OpAdmit(u) ==
+  /\ sc[u].od # -1 /\ sc[u].oa = -1
+  /\ sc' = [sc EXCEPT ![u] = IF GNoWriterExemption /\ Refused(u, sc[u].od) THEN [@ EXCEPT !.od = -1]
+                               ELSE [@ EXCEPT !.oa = sc[u].odv]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+OpLand(u) ==
+  /\ sc[u].oa # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].oa) /\ CanLand(u, sc[u].odv)
+                               THEN [@ EXCEPT !.rep = sc[u].od, !.srv = @ + 1, !.od = -1, !.oa = -1]
+                               ELSE [@ EXCEPT !.od = -1, !.oa = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
 \* The interceptor's routing to the workload is proven under HTTP at zero;
 \* leaving that mode keeps the interceptor until the capacity is back.
 ProveInterceptor(u) ==
@@ -1198,8 +1237,7 @@ ProveInterceptor(u) ==
 \* no write decided under an older generation is still on its way.
 DropInterceptor(u) ==
   /\ ScaleUnit(u) /\ sc[u].mode # "http0" /\ sc[u].icpt /\ sc[u].rep >= sc[u].floor
-  /\ Observed(u)
-  /\ sc' = [sc EXCEPT ![u].icpt = FALSE]
+  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.icpt = FALSE])]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1293,9 +1331,10 @@ Unpause ==
 \* The resumed workloads are back in traffic once their capacity is back.
 ResumeDone ==
   /\ pz.resuming
-  /\ \A u \in Units : (u[2] = "srv" /\ st[u] = "Retained") => sc[u].rep >= Required(u) /\ Observed(u)
+  /\ \A u \in Units : (u[2] = "srv" /\ st[u] = "Retained") => sc[u].rep >= Required(u)
   /\ pz' = [pz EXCEPT !.resuming = FALSE]
-  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, sc, barVars, worldVars>>
+  /\ sc' = [u \in Units |-> IF u[2] = "srv" /\ st[u] = "Retained" THEN Fence(sc[u]) ELSE sc[u]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
   /\ Mon
 
 -----------------------------------------------------------------------------
@@ -1402,6 +1441,7 @@ Next ==
                       \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
                       \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
                       \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
+                      \/ OpDecide(u) \/ OpAdmit(u) \/ OpLand(u)
                       \/ \E m \in {"manual", "hpa", "http0"} : SetMode(u, m)
                       \/ CreateAdmit(u, 0) \/ CreateAdmit(u, 2) \/ CreateLand(u) \/ RemoveLastFinalizer(u)
                       \/ DeleteScaledObject(u) \/ \E b, f \in BOOLEAN : DeleteObject(u, b, f)
@@ -1442,7 +1482,7 @@ TypeOK ==
   /\ \A u \in Units : st[u] \in UnitStates /\ sc[u].rep \in 0..2 /\ sc[u].chains \in 0..2 /\ sc[u].floor \in 0..2
                       /\ sc[u].ka >= -1 /\ sc[u].ha >= -1 /\ sc[u].hr \in BOOLEAN
                       /\ sc[u].dep \in {"present", "deleting", "absent"} /\ sc[u].cr \in {-1, 0, 2}
-                      /\ sc[u].cu \in BOOLEAN /\ sc[u].sod \in BOOLEAN
+                      /\ sc[u].cu \in BOOLEAN /\ sc[u].sod \in BOOLEAN /\ sc[u].od \in -1..2 /\ sc[u].oa >= -1 /\ sc[u].ou \in BOOLEAN
   /\ retired \subseteq Units
   /\ \A r \in Revs : \A c \in Comps : snap[r][c] \in UnitsOrNone
   /\ cn.pub \in Steps /\ cn.vstep \in -1..NSteps /\ cn.frozen \in -1..NSteps

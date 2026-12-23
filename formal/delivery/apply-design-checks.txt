@@ -40,6 +40,8 @@ quick apply-design-mutant-canonicalchain invariant:SingleScaleChain
 quick apply-design-mutant-scaleorder invariant:ScaleCapacity
 quick apply-design-mutant-httpzeroproven invariant:ScaleCapacity
 quick apply-design-mutant-scaleobserved invariant:ScaleCapacity
+quick apply-design-mutant-scalebounds invariant:ScaleCapacity
+quick apply-design-mutant-nowriterexemption invariant:ScaleTransitionSafe
 quick apply-design-mutant-pausedrain invariant:ScaleTransitionSafe
 quick apply-design-mutant-scaleadmit invariant:ScaleTransitionSafe
 quick apply-design-mutant-attemptrv invariant:ScaleTransitionSafe
