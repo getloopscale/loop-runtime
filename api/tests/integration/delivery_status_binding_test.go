@@ -19,7 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// The API as the only authority of the status binding (migration 000098, #1094;
+// The API as the only authority of the status binding (migration 000099, #1094;
 // formal/delivery/StatusBinding.tla). A status of a pair (resource UID, record UID) that
 // is not bound issues a rebind of that pair when a pair is bound and nothing is pending
 // (RequestRebind, CheckNoPending); the rebind is claimed and acknowledged like an apply,
@@ -430,7 +430,7 @@ func TestDeliveryRebindKeepsItsPair(t *testing.T) {
 	}
 }
 
-// Migration 000098 rolls back only a database where nothing it introduced was recorded:
+// Migration 000099 rolls back only a database where nothing it introduced was recorded:
 // 000093 binds the resource UID alone, so a binding a rebind moved under the same key, or
 // a record, has no form there that 000093's functions would go on from. Over a binding it
 // refuses, says why, and changes nothing; on a database with none it rolls back, and
@@ -442,9 +442,9 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 	ctx := context.Background()
 
 	tx, _ := f.beginAdmin(t)
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); !isDeliverySQLState(err, "55000") ||
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000099_delivery_status_binding.down.sql")); !isDeliverySQLState(err, "55000") ||
 		!strings.Contains(err.Error(), "000093 cannot express") {
-		t.Fatalf("roll back 000098 over a binding a rebind moved: %v, want it refused with its reason", err)
+		t.Fatalf("roll back 000099 over a binding a rebind moved: %v, want it refused with its reason", err)
 	}
 	_ = tx.Rollback(ctx)
 
@@ -455,10 +455,10 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 			t.Fatal(err)
 		}
 	}
-	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); err != nil {
-		t.Fatalf("roll back 000098 with no binding: %v", err)
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000099_delivery_status_binding.down.sql")); err != nil {
+		t.Fatalf("roll back 000099 with no binding: %v", err)
 	}
-	// A binding 000093 recorded names no record: 000098 refuses to run over it.
+	// A binding 000093 recorded names no record: 000099 refuses to run over it.
 	if _, err := empty.Exec(ctx, `SAVEPOINT before_binding`); err != nil {
 		t.Fatal(err)
 	}
@@ -466,15 +466,15 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 		VALUES ($1, 'cell-0', $2, 'uid-1', 1, 1)`, env.UID, doutTenant); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); !isDeliverySQLState(err, "55000") ||
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000099_delivery_status_binding.up.sql")); !isDeliverySQLState(err, "55000") ||
 		!strings.Contains(err.Error(), "holds bindings recorded without one") {
-		t.Fatalf("000098 over a binding of 000093: %v, want it refused with its reason", err)
+		t.Fatalf("000099 over a binding of 000093: %v, want it refused with its reason", err)
 	}
 	if _, err := empty.Exec(ctx, `ROLLBACK TO SAVEPOINT before_binding`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); err != nil {
-		t.Fatalf("000098 again after its rollback: %v", err)
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000099_delivery_status_binding.up.sql")); err != nil {
+		t.Fatalf("000099 again after its rollback: %v", err)
 	}
 }
 
@@ -527,10 +527,11 @@ func TestDeliveryRebindAcknowledgementGoesThroughANewRevision(t *testing.T) {
 	}
 }
 
-// The worker may claim a command and acknowledge it in one transaction. A new revision
-// that waits for the claimed command while it holds the environment's row must not make
-// that acknowledgement wait for the row: the acknowledgement commits, and the revision
-// then finds the command acknowledged. Neither ends in a deadlock.
+// A worker that claims a command and acknowledges it in the same transaction, while a new
+// revision holds the environment's row and waits for the claimed command, is refused with
+// LD007 before the acknowledgement locks anything (000098: each worker call runs in a
+// transaction of its own). The revision then supersedes the command once the claim's
+// transaction ends. Neither ends in a deadlock.
 func TestDeliveryAcknowledgementInTheClaimsTransactionAndANewRevision(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "claim-ack-revision", "cell-0")
@@ -550,22 +551,23 @@ func TestDeliveryAcknowledgementInTheClaimsTransactionAndANewRevision(t *testing
 	}
 	recordPID, done, recordErr := f.recordInBackground(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c"))
 	waitBlockedBehind(t, f.worker, recordPID, claimPID, done)
-	outcome, err := q.AcknowledgeDeliveryCommand(ctx, claimTx, generated.AcknowledgeDeliveryCommandParams{
+	_, err = q.AcknowledgeDeliveryCommand(ctx, claimTx, generated.AcknowledgeDeliveryCommandParams{
 		CellID: "cell-0", ID: claimed[0].ID, ClaimID: claimed[0].ClaimID, ResourceUid: "uid-1", RecordUid: testRecord,
 		Generation: 2, SnapshotDigest: claimed[0].SnapshotDigest,
 	})
-	if err != nil || outcome != "acknowledged" {
-		t.Fatalf("acknowledgement in the claim's transaction while a revision waits: %q, %v", outcome, err)
+	if !isDeliverySQLState(err, "LD007") {
+		t.Fatalf("acknowledgement in the claim's transaction while a revision waits: %v, want LD007", err)
 	}
-	if err := claimTx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	_ = claimTx.Rollback(ctx)
 	<-done
 	if *recordErr != nil {
 		t.Fatalf("the revision behind the claimed command: %v", *recordErr)
 	}
-	if cs := f.cellState(t, env); cs.AckedRevision != 2 || cs.BindingGeneration != 2 {
-		t.Fatalf("cell state = %+v, want revision 2 acknowledged at generation 2", cs)
+	if cs := f.cellState(t, env); cs.AckedRevision != 1 {
+		t.Fatalf("cell state = %+v, want revision 1 still the acknowledged one", cs)
+	}
+	if got := f.claim(t, "cell-0"); len(got) != 1 || got[0].Revision != 3 {
+		t.Fatalf("claimed %+v, want revision 3's apply", got)
 	}
 }
 

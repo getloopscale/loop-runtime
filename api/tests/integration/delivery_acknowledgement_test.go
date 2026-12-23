@@ -22,7 +22,7 @@ import (
 )
 
 // Verified acknowledgements and statuses of the delivery outbox (migrations 000093 and
-// 000098, #1094) against a real PostgreSQL, on the roles production uses. The guards are the
+// 000099, #1094) against a real PostgreSQL, on the roles production uses. The guards are the
 // ones formal/delivery/AckAttempt.tla (Accept needs the current lease and the expected
 // digest) and StatusBinding.tla (Ack, Receive, RequestRebind) rely on; the rebind's own
 // tests are in delivery_status_binding_test.go. The fixture is the outbox's

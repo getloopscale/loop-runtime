@@ -1778,7 +1778,8 @@ func TestDeliveryEnvironmentKeepsItsIdentity(t *testing.T) {
 
 // The worker role runs the outbox's whole write path with the privileges it is granted:
 // registering an environment, recording and superseding revisions, and settling them, as
-// the platform's own operations do across tenants.
+// the platform's own operations do across tenants. Each call runs in a transaction of its
+// own, as every worker call does (migration 000098).
 func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env, err := f.dispatch.RegisterEnvironment(context.Background(), doutTenant, "p-worker", "worker", "cell-0")
@@ -1787,20 +1788,26 @@ func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 	}
 	for _, content := range []string{"a", "b"} {
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), content)
-		tx, err := f.worker.Begin(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.dispatch.RecordRevision(context.Background(), &db.PgxTxAdapter{Tx: tx}, in); err != nil {
-			_ = tx.Rollback(context.Background())
-			t.Fatalf("record %s on the worker role: %v", content, err)
-		}
-		if err := f.dispatch.SettleOperation(context.Background(), &db.PgxTxAdapter{Tx: tx}, doutTenant, env.UID, in.OperationID); err != nil {
-			_ = tx.Rollback(context.Background())
-			t.Fatalf("settle %s on the worker role: %v", content, err)
-		}
-		if err := tx.Commit(context.Background()); err != nil {
-			t.Fatal(err)
+		for step, call := range []func(*db.PgxTxAdapter) error{
+			func(tx *db.PgxTxAdapter) error {
+				_, err := f.dispatch.RecordRevision(context.Background(), tx, in)
+				return err
+			},
+			func(tx *db.PgxTxAdapter) error {
+				return f.dispatch.SettleOperation(context.Background(), tx, doutTenant, env.UID, in.OperationID)
+			},
+		} {
+			tx, err := f.worker.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := call(&db.PgxTxAdapter{Tx: tx}); err != nil {
+				_ = tx.Rollback(context.Background())
+				t.Fatalf("step %d of %s on the worker role: %v", step, content, err)
+			}
+			if err := tx.Commit(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	cmds := f.commands(t, doutTenant, env)

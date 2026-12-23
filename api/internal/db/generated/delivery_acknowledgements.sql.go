@@ -28,7 +28,7 @@ type AcknowledgeDeliveryCommandParams struct {
 }
 
 // queries/delivery_acknowledgements.sql: acknowledgements and statuses of the delivery
-// outbox (migrations 000093 and 000098, #1094). The writes are calls to the migration's functions, on
+// outbox (migrations 000093 and 000099, #1094). The writes are calls to the migration's functions, on
 // the worker pool that serves the cells' agents, bound to the cell the agent authenticated
 // as; each returns its outcome.
 // tenantpredicate:exempt

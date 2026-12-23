@@ -14,7 +14,7 @@ import (
 )
 
 // Acknowledge records the agent's reply after it took a claimed command, wrote it when it
-// is an apply, and read back the release and the record (migrations 000093 and 000098,
+// is an apply, and read back the release and the record (migrations 000093 and 000099,
 // delivery_acknowledge_command; formal/delivery/AckAttempt.tla Accept and
 // StatusBinding.tla Ack). It runs only on the worker pool, as one statement the database
 // commits, so what an outcome writes (a blocked command, a dropped claim) is durable before
@@ -86,7 +86,7 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 const maxResourceUIDBytes = 128
 
 // ReportStatus judges one status of an environment's EnvironmentRelease in the agent's cell
-// (migration 000098, delivery_report_status; StatusBinding.tla Receive and RequestRebind),
+// (migration 000099, delivery_report_status; StatusBinding.tla Receive and RequestRebind),
 // only on the worker pool, as one statement the database commits. The pair (resource UID,
 // record UID) is judged first: a status of a pair that is not bound returns
 // ErrDeliveryPairNotBound, and the same statement issues a rebind of that pair when a pair

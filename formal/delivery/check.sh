@@ -22,6 +22,12 @@
 #   states). Health that flaps is checked for safety in safety-flapping, and
 #   progress across two epochs in progress-deep, without flapping.
 #
+# FORMAL_GROUP runs only the checks of one group of models (group_of below), so
+# CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
+# prints the group of every check the profile has, one per line, for CI to
+# compare with its jobs. A model without a group fails the run, and so does a
+# group that selects no check.
+#
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
 # success). TLC is downloaded at a pinned version and checked against its SHA-256.
@@ -47,7 +53,20 @@ case "$profile" in
   *) echo "usage: $0 [quick|deep]" >&2; exit 2 ;;
 esac
 
+group=${FORMAL_GROUP:-}
+listing=${FORMAL_LIST_GROUPS:-false}
+
+# group_of <module> prints the CI job that checks the module.
+group_of() {
+  case "$1" in
+    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress) echo delivery ;;
+    StatusBinding) echo status-binding ;;
+    *) echo "" ;;
+  esac
+}
+
 jar="$work/tla2tools.jar"
+if [ "$listing" != true ]; then
 curl --fail --silent --show-error --location --retry 3 \
   --connect-timeout 20 --max-time 300 \
   --output "$jar" \
@@ -55,14 +74,31 @@ curl --fail --silent --show-error --location --retry 3 \
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
-echo "TLC ${TLA_VERSION}, $(nproc) processors, profile ${profile}"
+echo "TLC ${TLA_VERSION}, $(nproc) processors, profile ${profile}, group ${group:-all}"
+fi
 
 failures=0
+ran=0
 
 # check <config> <module> <expected> <minutes>, where expected is "pass",
 # "invariant:<Name>" or "property:<Name>" (an action or temporal property).
 check() {
   local config=$1 module=$2 expected=$3 minutes=$4
+  local in
+  in=$(group_of "$module")
+  if [ -z "$in" ]; then
+    echo "FAIL  ${config}: module ${module} has no group in group_of, so no CI job checks it"
+    failures=$((failures + 1))
+    return
+  fi
+  if [ "$listing" = true ]; then
+    echo "$in"
+    return
+  fi
+  if [ -n "$group" ] && [ "$in" != "$group" ]; then
+    return
+  fi
+  ran=$((ran + 1))
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
@@ -177,6 +213,11 @@ if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
   kept=$(mktemp -d)
   cp -r "$logs" "$kept/"
   echo "logs kept in ${kept}/logs"
+fi
+
+if [ "$listing" != true ] && [ "$ran" -eq 0 ]; then
+  echo "FAIL  group ${group:-all} selects no check in profile ${profile}"
+  failures=$((failures + 1))
 fi
 
 exit "$failures"
