@@ -54,6 +54,10 @@ const (
 	platformNamespace = "loop-runtime-system"
 	operatorName      = "loop-runtime-operator"
 	intruderName      = "someone-else"
+	// controllerName is a controller the barrier fences (cert-manager in a cell).
+	controllerName = "system:serviceaccount:cert-manager:cert-manager"
+	// deadLabel marks the namespace of a test that runs with the webhook down.
+	deadLabel = "exclusion-test.runtime.getloopscale.com/down"
 )
 
 var (
@@ -61,6 +65,7 @@ var (
 	admin       client.Client
 	operator    client.Client
 	intruder    client.Client
+	controller  client.Client
 	adminCfg    *rest.Config
 	namespaceSq atomic.Int64
 )
@@ -94,7 +99,7 @@ func run(m *testing.M) (int, error) {
 	for _, u := range []struct {
 		name string
 		c    *client.Client
-	}{{operatorName, &operator}, {intruderName, &intruder}} {
+	}{{operatorName, &operator}, {intruderName, &intruder}, {controllerName, &controller}} {
 		user, err := env.AddUser(envtest.User{Name: u.name, Groups: []string{"system:masters"}}, cfg)
 		if err != nil {
 			return 0, fmt.Errorf("user %s: %w", u.name, err)
@@ -126,7 +131,7 @@ func startWebhook(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	handler, err := exclusion.Admission{Operator: operatorName}.Handler()
+	handler, err := exclusion.Admission{Operator: operatorName, Controllers: []string{controllerName}}.Handler()
 	if err != nil {
 		return nil, err
 	}
