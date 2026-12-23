@@ -126,7 +126,9 @@ check status-binding StatusBinding pass 10
 check status-binding-resource StatusBinding pass 10
 check status-binding-commands StatusBinding pass 10
 check status-binding-records StatusBinding pass 10
+check status-binding-pair StatusBinding pass 10
 check status-binding-unreduced StatusBinding pass 10
+check status-binding-attempts-unreduced StatusBinding pass 10
 check status-binding-liveness StatusBinding pass 10
 check status-binding-liveness-resource StatusBinding pass 10
 check status-binding-liveness-records StatusBinding pass 10

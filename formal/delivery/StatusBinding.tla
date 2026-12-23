@@ -58,7 +58,7 @@ CONSTANTS
     CheckRebindRequest,  \* a status of a pair not bound makes the API issue a rebind
     CheckNoPending,      \* a rebind is issued only when no command is pending
     AttemptGuarded,      \* kinds whose acknowledgement needs the current attempt
-    CommandGuarded,      \* kinds whose acknowledgement needs at least the pending command
+    HolderGuarded,       \* kinds whose acknowledgement needs at least the pending command and its holder
     CellGuarded,         \* kinds an agent claims only in its own cell
     CheckReadAfterClaim, \* what an acknowledgement binds was read after its attempt began
     CheckInvalidate,     \* a new binding forgets what was accepted
@@ -67,7 +67,7 @@ CONSTANTS
 AllGuards ==
     /\ CheckDurableSeq /\ CheckBoundUID /\ CheckRecordMatch /\ CheckRebindRequest
     /\ CheckNoPending /\ CheckReadAfterClaim /\ CheckInvalidate
-    /\ AttemptGuarded = {"apply", "rebind"} /\ CommandGuarded = {"apply", "rebind"}
+    /\ AttemptGuarded = {"apply", "rebind"} /\ HolderGuarded = {"apply", "rebind"}
     /\ CellGuarded = {"apply", "rebind"}
 ASSUME Reduce => AllGuards
 
@@ -109,8 +109,10 @@ NoHeld == [claim |-> 0, cmd |-> 0, gen |-> 0, kind |-> "none", uid |-> 0, rec |-
 NoRb == [claim |-> 0, uid |-> 0, rec |-> 0]
 Pending == cmd.state = "pending"
 
-\* With Reduce, a state keeps only what can still act; this removes no behavior that
-\* the guards allow, so it changes no property, and it keeps the state space small.
+\* With Reduce, a state keeps only what can still have an effect, which keeps the
+\* state space small. It disables steps of an agent on an attempt that is no longer
+\* current (its reads, and an acknowledgement the API would refuse), and nothing
+\* else, so every step of the API, the outbox and the cell stays as it was.
 \* status-binding-unreduced and status-binding-liveness-unreduced check the same
 \* model without it. An attempt is alive while it is the pending command's current
 \* one: attempt identities only grow, so one that is not current never counts
@@ -266,7 +268,7 @@ SendAck(g) ==
     /\ held[g] # NoHeld /\ rb[g].uid # 0 /\ rb[g].rec # 0
     /\ CheckReadAfterClaim => rb[g].claim = held[g].claim
     /\ TidyAgents(cmd, [held EXCEPT ![g] = NoHeld], [rb EXCEPT ![g] = NoRb],
-                  acks \cup {[claim |-> held[g].claim, cmd |-> held[g].cmd, gen |-> held[g].gen,
+                  acks \cup {[claim |-> held[g].claim, cmd |-> held[g].cmd, gen |-> held[g].gen, agent |-> g,
                               kind |-> held[g].kind, tuid |-> held[g].uid, trec |-> held[g].rec,
                               uid |-> rb[g].uid, rec |-> rb[g].rec]})
     /\ UNCHANGED <<cmd, nextClaim, applies, fails>>
@@ -292,13 +294,14 @@ Current(a) == Pending /\ cmd.claim = a.claim
 
 \* An acknowledgement reaches the API. For the kinds in AttemptGuarded it counts
 \* only under the command's current attempt. The mutants drop that to any attempt
-\* of the pending command (CommandGuarded), or to any command at all. It binds what was read back at the command's
+\* of the pending command by the agent that holds it now (HolderGuarded), or to
+\* any command at all. It binds what was read back at the command's
 \* generation, retires what that replaces, and, for a rebind, retires what of the
 \* rebind's pair it did not find live: that was read after the status that named
 \* it, and a resource or record that is gone never comes back.
 Ack(a) ==
     /\ IF a.kind \in AttemptGuarded THEN Current(a)
-       ELSE IF a.kind \in CommandGuarded THEN Pending /\ cmd.id = a.cmd
+       ELSE IF a.kind \in HolderGuarded THEN Pending /\ cmd.id = a.cmd /\ cmd.holder = a.agent
        ELSE TRUE
     /\ LET u == a.uid
            k == a.rec
@@ -367,7 +370,10 @@ SafetySpec == Init /\ [][Next]_vars
 \*  H3. The elected agent keeps working: its claim, reads and acknowledgement,
 \*      enabled again and again, are eventually taken (strong fairness); it emits,
 \*      and creates the record when there is none (weak fairness). Commands end
-\*      without an acknowledgement at most MaxFail times. The agent that lost its
+\*      without an acknowledgement at most MaxFail times. The agent keeps sending
+\*      its newest status, even when nothing changed, so a status of the live pair
+\*      refused by the API is sent again (the model keeps every status
+\*      deliverable). The agent that lost its
 \*      lease, the other cell's agent and anyone with access to the cell get no
 \*      fairness.
 Fairness ==
