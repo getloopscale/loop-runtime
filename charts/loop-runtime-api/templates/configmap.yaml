@@ -1,5 +1,5 @@
 {{- if .Values.config.buildRegistryConfig }}
-{{- fail "loop-runtime-api: config.buildRegistryConfig is set, but a registry credential never sits in the ConfigMap: give it as secrets.buildRegistryConfig or buildRegistryConfigSecret" }}
+{{- fail "loop-runtime-api: config.buildRegistryConfig is set, but a registry credential never sits in the ConfigMap: give it as secrets.loopRuntimeBuildRegistryConfig or buildRegistryConfigSecret" }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
