@@ -1,0 +1,13 @@
+suite: build registry credential
+# A suite of its own: the Deployment renders the ConfigMap for its checksum, so with the
+# Deployment in the suite the refusal is reported on it and not on the ConfigMap.
+templates:
+  - configmap.yaml
+
+tests:
+  - it: refuses a registry credential put in the ConfigMap
+    set:
+      config.buildRegistryConfig: '{"auths":{}}'
+    asserts:
+      - failedTemplate:
+          errorPattern: "a registry credential never sits in the ConfigMap"

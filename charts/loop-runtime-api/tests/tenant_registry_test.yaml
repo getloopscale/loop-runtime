@@ -62,12 +62,3 @@ tests:
       - notExists:
           path: data.LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
         template: configmap.yaml
-
-  - it: refuses a registry credential put in the ConfigMap
-    templates:
-      - configmap.yaml
-    set:
-      config.buildRegistryConfig: '{"auths":{}}'
-    asserts:
-      - failedTemplate:
-          errorPattern: "a registry credential never sits in the ConfigMap"
