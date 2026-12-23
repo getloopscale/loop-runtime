@@ -229,7 +229,8 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 				return
 			}
 			for digest, image := range now {
-				if _, before := baseline[digest]; !before {
+				// The build's cache is not the refused image: every build exports one.
+				if _, before := baseline[digest]; !before && !IsBuildCache(image) {
 					pushed[digest] = image
 				}
 			}
@@ -243,12 +244,12 @@ var _ = Describe("Image size cap", Label("live", "dogfood", "image-size-cap"), O
 
 	// The size in the refusal is read from the registry, so the refused image was there; the
 	// listing after it must be the listing after the first release, manifest for manifest
-	// and tag for tag.
+	// and tag for tag, apart from the build cache, which the refused build exports too.
 	It("spec 4: the registry no longer holds the refused image, its manifests or its signature, and keeps the first release's", func() {
 		Expect(refusedTag).ToNot(BeEmpty(), "spec 4 needs the build of spec 3")
 		after, err := ListRepository(ctx, registry, repo)
 		Expect(err).ToNot(HaveOccurred(), "spec 4: list %s", repo)
-		added, lost := RepositoryChanges(baseline, after)
+		added, lost := RepositoryChangesApartFromCache(baseline, after)
 		Expect(added).To(BeEmpty(), "spec 4: the refused build left these in %s", repo)
 		Expect(lost).To(BeEmpty(), "spec 4: the refusal took these from %s", repo)
 		_, left := ImageWithTag(after, refusedTag)
