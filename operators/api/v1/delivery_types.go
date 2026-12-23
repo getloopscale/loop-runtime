@@ -295,8 +295,8 @@ const (
 
 // Status bounds. The whole release, status and managedFields included, must stay under
 // the 1.5 MiB the API server's etcd accepts per request, with the largest spec the
-// dispatcher sends (768 KiB, §6.7) and every message made of characters JSON escapes to
-// six bytes each. Only messages may hold such characters: names, roles and reasons have
+// dispatcher sends (768 KiB, §6.7), labels and annotations at MaxReleaseMetadataBytes, and
+// every message and annotation made of characters JSON escapes to six bytes each. Only messages may hold such characters: names, roles and reasons have
 // patterns.
 const (
 	// MaxReleaseConditions bounds status.conditions.
@@ -311,6 +311,10 @@ const (
 	MaxComponentMessageLength = 256
 	// MaxReleaseComponents bounds status.components.
 	MaxReleaseComponents = 64
+	// MaxReleaseMetadataBytes bounds the labels and annotations of a release, keys and
+	// values, in UTF-8 bytes. The schema cannot reach them: the release admission policy
+	// (charts/loop-runtime-admission-policies, vap-cell-delivery.yaml) holds the same number.
+	MaxReleaseMetadataBytes = 32 << 10
 )
 
 // ReleaseIntent is the revision the operator committed to apply. The operator writes it,

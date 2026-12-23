@@ -452,6 +452,18 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	}
 	r.Spec.Revision = 3
 	expectAllowed(t, "agent raises the revision", c.agent.Update(ctx, r))
+	// Labels and annotations share one budget in UTF-8 bytes of keys and values, so the
+	// release with its largest status still fits in one etcd request.
+	budget := loopruntimev1.MaxReleaseMetadataBytes - len("example.com/padding")
+	for k, v := range r.Labels {
+		budget -= len(k) + len(v)
+	}
+	r.Annotations = map[string]string{"example.com/padding": strings.Repeat("\x01", budget)}
+	expectAllowed(t, "agent writes labels and annotations at the budget", c.agent.Update(ctx, r))
+	r.Annotations["example.com/padding"] += "é"
+	expectPolicy(t, "agent writes labels and annotations two bytes over the budget", c.agent.Update(ctx, r), releasePolicy, "at most 32768 fit")
+	r.Annotations = nil
+	expectAllowed(t, "agent removes the annotations", c.agent.Update(ctx, r))
 	r.Spec.Revision = 2
 	expectPolicy(t, "agent lowers the revision", c.agent.Update(ctx, r), releasePolicy, "must carry a higher revision")
 	r.Spec.Revision, r.Spec.Snapshot = 3, []byte("another snapshot")

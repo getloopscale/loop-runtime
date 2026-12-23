@@ -429,14 +429,16 @@ func TestStatusBoundsAreEnforcedByTheAPIServer(t *testing.T) {
 }
 
 // The largest release the bounds allow fits in one etcd request: the largest spec the
-// dispatcher sends (768 KiB serialized), annotations at the API server's limit, and a status
-// at every bound whose messages are all characters JSON escapes to six bytes.
+// dispatcher sends (768 KiB serialized), annotations at the release admission policy's budget,
+// and a status at every bound, with every annotation and message made of characters JSON
+// escapes to six bytes.
 func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 	r := newRelease(t, 1, 1, "snapshot-1")
 	key := client.ObjectKeyFromObject(r)
-	const maxSpec, maxAnnotations, etcdRequest = 768 << 10, 256 << 10, 3 << 19
+	const maxSpec, etcdRequest = 768 << 10, 3 << 19
+	escaped := func(n int) string { return strings.Repeat("\x01", n) }
 	held := read(t, key)
-	held.Annotations = map[string]string{"example.com/padding": strings.Repeat("a", maxAnnotations-len("example.com/padding"))}
+	held.Annotations = map[string]string{"example.com/padding": escaped(loopruntimev1.MaxReleaseMetadataBytes - len("example.com/padding") - metadataBytes(held.Labels))}
 	held.Spec.Snapshot = nil
 	spec, err := json.Marshal(held.Spec)
 	if err != nil {
@@ -450,7 +452,6 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 	if err := admin.Update(context.Background(), held); err != nil {
 		t.Fatalf("the largest spec and annotations were refused: %v", err)
 	}
-	escaped := func(n int) string { return strings.Repeat("\x01", n) }
 	held = read(t, key)
 	intent := releaseapply.IntentOf(held)
 	held.Status = loopruntimev1.EnvironmentReleaseStatus{ObservedGeneration: held.Generation, ObservedRevision: 1, Intent: &intent,
@@ -481,6 +482,15 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 		t.Fatalf("the largest release serializes to %d bytes (%v), want under the %d of one etcd request", len(stored), err, etcdRequest)
 	}
 	t.Logf("the largest release serializes to %d bytes, %d under the etcd request limit", len(stored), etcdRequest-len(stored))
+}
+
+// metadataBytes counts labels or annotations as the release admission policy does.
+func metadataBytes(m map[string]string) int {
+	n := 0
+	for k, v := range m {
+		n += len(k) + len(v)
+	}
+	return n
 }
 
 func TestStatusWriteKeepsWhatOtherWritersOwn(t *testing.T) {
