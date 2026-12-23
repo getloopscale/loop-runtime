@@ -28,6 +28,7 @@ import (
 var (
 	certificates = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
 	secrets      = schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	issuers      = schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "issuers"}
 )
 
 // certificateNameKey is the annotation cert-manager writes on a Secret: the Certificate whose
@@ -70,7 +71,8 @@ func issuingEnvironment(t *testing.T, prefix string) (*barrier.Writer, string) {
 		"metadata":   map[string]any{"namespace": ns, "name": "self-signed"},
 		"spec":       map[string]any{"selfSigned": map[string]any{}},
 	}}
-	if _, err := w.Create(ctx, issuer); err != nil {
+	// The cell's issuers are the platform's: the operator writes Certificates, not Issuers.
+	if _, err := adminDyn.Resource(issuers).Namespace(ns).Create(ctx, issuer, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("the Issuer: %v", err)
 	}
 	return w, ns
