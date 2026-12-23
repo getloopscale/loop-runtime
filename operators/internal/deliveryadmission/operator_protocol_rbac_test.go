@@ -5,12 +5,14 @@ package deliveryadmission_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -202,41 +204,63 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
 	expectPolicy(t, "the operator deletes a delivery namespace", c.operator.Delete(ctx, delivery), cleanupNamespacesPolicy, "only namespaces marked for cleanup")
 
+	// A namespace marked for cleanup takes no object. Its name is new to the API server, so the
+	// policy finds it whether or not the server's namespace cache has seen it yet: a cache miss
+	// is read from the API server (#1249).
 	expectAllowed(t, "the operator creates a namespace marked for cleanup", c.operator.Create(ctx, marked("shop-production-c", nil)))
+	expectPolicy(t, "the admin creates a Deployment in a namespace marked for cleanup",
+		c.admin.Create(ctx, deployment("shop-production-c", "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 	expectAllowed(t, "the operator deletes the namespace it created for cleanup", c.operator.Delete(ctx, marked("shop-production-c", nil)))
 
-	// The hold stored under the name while the namespace was gone: here, created by the admin
-	// before the namespace is marked, since nothing is created in a namespace marked for cleanup.
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-production-b"}}
-	mustCreate(t, c.admin, ns)
+	// The way production gets there: a delivery namespace goes with its hold and a late
+	// Deployment still stored under its name, and the operator creates it again for cleanup.
+	// The API server's namespace cache may still show the namespace gone before, so what this
+	// asserts holds for either: the operator releases its hold, and writes nothing else.
+	ns := c.namespace(t, "shop-production-b", tenantA, 1, loopruntimev1.NamespaceRoleApp)
 	rb := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: operatorSA, Namespace: platformNamespace}},
 	}
-	mustCreate(t, c.admin, rb)
+	mustCreate(t, c.operator, rb)
 	late := deployment(ns.Name, "late", tenantA, digestImage, nil)
-	mustCreate(t, c.admin, late)
-	ns.Labels = map[string]string{barrier.CleanupLabel: "shop-production"}
-	expectAllowed(t, "the namespace is marked for cleanup", c.admin.Update(ctx, ns))
+	mustCreate(t, c.operator, late)
+	c.leaveUnderName(t, ns)
+	expectAllowed(t, "the operator creates the namespace gone with its hold again for cleanup", c.operator.Create(ctx, marked(ns.Name, nil)))
 	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(late), late); err != nil {
 		t.Fatal(err)
 	}
 	late.Labels["changed"] = "true"
-	expectPolicy(t, "the operator updates a Deployment in a namespace marked for cleanup", c.operator.Update(ctx, late), namespacesPolicy, "writes only into the delivery namespaces")
-	expectPolicy(t, "the admin creates a Deployment in a namespace marked for cleanup",
-		c.admin.Create(ctx, deployment(ns.Name, "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	expectRefusedBy(t, "the operator updates the late Deployment in the namespace created again for cleanup", c.operator.Update(ctx, late), namespacesPolicy, writesPolicy)
 	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil {
 		t.Fatal(err)
 	}
 	rb.Finalizers = nil
-	expectAllowed(t, "the operator releases its hold in a namespace marked for cleanup", c.operator.Update(ctx, rb))
+	expectAllowed(t, "the operator releases its hold in the namespace created again for cleanup", c.operator.Update(ctx, rb))
 
-	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); err != nil {
+	again := &corev1.Namespace{}
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), again); err != nil {
 		t.Fatal(err)
 	}
-	ns.Labels[deliveryLabel] = "true"
-	expectPolicy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, ns), cleanupStaysClosedPolicy, "never takes the delivery label")
+	again.Labels[deliveryLabel] = "true"
+	expectPolicy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, again), cleanupStaysClosedPolicy, "never takes the delivery label")
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), again); err != nil {
+		t.Fatal(err)
+	}
+	delete(again.Labels, barrier.CleanupLabel)
+	expectPolicy(t, "the admin takes the cleanup label off a namespace marked for cleanup", c.admin.Update(ctx, again), cleanupStaysClosedPolicy, "set only when the cell operator creates")
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), again); err != nil {
+		t.Fatal(err)
+	}
+	again.Labels[barrier.CleanupLabel] = "other-environment"
+	expectPolicy(t, "the admin changes the cleanup label of a namespace", c.admin.Update(ctx, again), cleanupStaysClosedPolicy, "set only when the cell operator creates")
+
+	// The label is set only by the operator's CREATE: a namespace marked by an update would be
+	// marked before the API server's namespace cache sees it (#1249).
+	plain := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-relabel"}}
+	mustCreate(t, c.admin, plain)
+	plain.Labels = map[string]string{barrier.CleanupLabel: "shop-production"}
+	expectPolicy(t, "the admin marks an existing namespace for cleanup", c.admin.Update(ctx, plain), cleanupStaysClosedPolicy, "set only when the cell operator creates")
 	expectAllowed(t, "the operator deletes the namespace it marked for cleanup", c.operator.Delete(ctx, marked("shop-production-b", nil)))
 }
 
@@ -281,4 +305,39 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 	expectPolicy(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}),
 		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+}
+
+// leaveUnderName ends a namespace as the namespace controller does when something was stored
+// after its last check: its parameter and releases are deleted, it is finalized, and the hold
+// and whatever else is still there stay under its name.
+func (c *cell) leaveUnderName(t *testing.T, ns *corev1.Namespace) {
+	t.Helper()
+	ctx := context.Background()
+	for _, obj := range []client.Object{&loopruntimev1.EnvironmentRelease{}, &loopruntimev1.CellEnvironment{}} {
+		if err := c.admin.DeleteAllOf(ctx, obj, client.InNamespace(ns.Name)); err != nil {
+			t.Fatalf("empty namespace %s: %v", ns.Name, err)
+		}
+	}
+	if err := c.admin.Delete(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	current := &corev1.Namespace{}
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), current); err != nil {
+		t.Fatal(err)
+	}
+	current.Spec.Finalizers = nil
+	if _, err := c.clientset.CoreV1().Namespaces().Finalize(ctx, current, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("finalize namespace %s: %v", ns.Name, err)
+	}
+	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("namespace %s after its finalization: %v, want not found", ns.Name, err)
+	}
+}
+
+// expectRefusedBy wants the write refused by one of the named policies.
+func expectRefusedBy(t *testing.T, what string, err error, policies ...string) {
+	t.Helper()
+	if v := classify(err); v.cause != "admission" || !slices.Contains(policies, v.policy) {
+		t.Errorf("%s: %s, want a refusal by one of %v", what, v, policies)
+	}
 }

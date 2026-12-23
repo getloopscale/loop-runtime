@@ -393,7 +393,11 @@ spec:
   validationActions: [Deny]
 ---
 # A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
-# cell operator's writes in it again (loop-runtime-cell-operator-namespaces).
+# cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup
+# label is never added, removed or changed by an update: a namespace carries it only from the
+# operator's CREATE, so it is never marked before the API server's namespace cache, which the
+# selectors of these policies read, sees it so (#1249). The object selector matches an update
+# whose old or new namespace carries the label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -413,6 +417,13 @@ spec:
   validations:
     - expression: "!has(object.metadata.labels) || !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)"
       message: "A namespace created again for cleanup never takes the delivery label."
+      reason: Forbidden
+    - expression: >-
+        has(oldObject.metadata.labels) && has(object.metadata.labels) &&
+        'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+        'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
+        object.metadata.labels['barrier.runtime.getloopscale.com/cleanup'] == oldObject.metadata.labels['barrier.runtime.getloopscale.com/cleanup']
+      message: "The cleanup label is set only when the cell operator creates a namespace, and never changes."
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
