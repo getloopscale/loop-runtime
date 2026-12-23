@@ -64,6 +64,7 @@ group_of() {
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
     StatusBinding) echo status-binding ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
+    RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -261,6 +262,26 @@ check absence-recreate-open-record AbsenceProof pass 10
 check absence-recreate-off-record AbsenceProof invariant:NoNamespaceAfterAbsent 10
 check absence-proof-unstable AbsenceProof invariant:NoNamespaceAfterAbsent 10
 
+# Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
+# witnesses must be violated: each shows the safe model reaches its case.
+check restore-recovery RestoreRecovery pass 10
+check restore-witness-deletion-and-run RestoreRecovery invariant:RestoreBeforeDeletionAndRunUnreached 10
+check restore-witness-recovery-required RestoreRecovery invariant:RecoveryRequiredUnreached 10
+check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 10
+check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 10
+check restore-without-evidence RestoreRecovery invariant:TerminalsPreserved 10
+check restore-without-mode RestoreRecovery invariant:NoResurrection 10
+check rebuild-without-identity RestoreRecovery invariant:NoResurrection 10
+check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 10
+
+# Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
+check operator-upgrade OperatorUpgrade pass 10
+check operator-upgrade-witness OperatorUpgrade invariant:CanaryAcrossHandoffsUnreached 10
+check operator-upgrade-without-lossless OperatorUpgrade property:CanaryMonotone 10
+check operator-upgrade-without-required OperatorUpgrade invariant:WeightWithinStep 10
+check operator-upgrade-without-persist-first OperatorUpgrade property:CanaryMonotone 10
+check operator-upgrade-without-verbatim OperatorUpgrade invariant:SnapshotApplied 10
+
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
 check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
@@ -289,6 +310,7 @@ else
   check status-binding-deep StatusBinding pass 240
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
+  check restore-recovery-deep RestoreRecovery pass 60
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
