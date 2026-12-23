@@ -292,6 +292,16 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
 				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shop-api-route", "namespace": "loop-runtime-other-env"})
 			}))), writesPolicy, ingressRule)
+		// Each rule alone: another environment's Middleware before the route header, and a route
+		// header Middleware of the shared traefik namespace at the end.
+		expectPolicy(t, "operator writes a route through another environment's Middleware before its route header",
+			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
+				return append(append(m[:len(m)-1:len(m)-1], map[string]any{"name": "tap", "namespace": "loop-runtime-other-env"}), m[len(m)-1])
+			}))), writesPolicy, ingressRule)
+		expectPolicy(t, "operator writes a route to the interceptor ending with a traefik namespace -route Middleware",
+			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
+				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shared-route", "namespace": "traefik"})
+			}))), writesPolicy, ingressRule)
 		// An app's own Service may carry the interceptor's name (project keda-add-ons, app
 		// http-interceptor-proxy): a route to it in its own namespace needs no route header.
 		local := variant("-local", func(o *unstructured.Unstructured) {
