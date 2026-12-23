@@ -14,7 +14,6 @@ import (
 	"fmt"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
@@ -34,16 +33,6 @@ type RegistryAPI interface {
 // ECR answers questions about the images in the repositories of the tenant registry.
 type ECR struct {
 	API RegistryAPI
-}
-
-// NewECRFromEnvironment returns the check with the default AWS configuration: the pod's
-// IRSA role, AWS_REGION, and AWS_ENDPOINT_URL when it is set (the AWS emulator on staging).
-func NewECRFromEnvironment(ctx context.Context) (ECR, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return ECR{}, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	return ECR{API: ecr.NewFromConfig(cfg)}, nil
 }
 
 // Holds reports whether repository holds digest. A missing image or repository is false;
@@ -72,7 +61,9 @@ func (e ECR) Holds(ctx context.Context, repository, digest string) (bool, error)
 // It asks the registry over the network, so the orchestrator calls it before it takes the
 // environment lock and checks the answer against the database under the lock (#820).
 type PresentImages struct {
-	Registry    ECR
+	// RegistryFor is the registry of a tenant's session: the API reads a tenant repository
+	// only as that tenant.
+	RegistryFor func(tenant string) ECR
 	RegistryURL string // REGISTRY_URL: "<host>/<repository prefix>"
 }
 
@@ -91,7 +82,7 @@ func (p *PresentImages) HeldImages(ctx context.Context, tenantID string, images 
 		if err != nil {
 			return nil, err
 		}
-		ok, err := p.Registry.Holds(ctx, image.Repository, img.Digest)
+		ok, err := p.RegistryFor(tenantID).Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}

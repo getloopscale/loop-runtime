@@ -25,6 +25,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statusadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 
@@ -277,13 +278,13 @@ func setupOrchestrator(
 	if cfg.TenantRegistryECR {
 		// The lifecycle policy of the tenant repositories expires old images; a reused
 		// digest the registry no longer holds is built again (#73).
-		registry, err := imagecheck.NewECRFromEnvironment(context.Background())
+		clients, err := tenantregistry.NewAWSFromEnvironment(context.Background(), cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 		if err != nil {
 			// Building without the check would reuse expired digests again: refuse to start.
 			logger.Error("the tenant registry check cannot start", "error", err)
 			os.Exit(1)
 		}
-		imageRegistry = &imagecheck.PresentImages{Registry: registry, RegistryURL: cfg.RegistryURL}
+		imageRegistry = &imagecheck.PresentImages{RegistryFor: clients.ImageCheck, RegistryURL: cfg.RegistryURL}
 	}
 	// Every build ensures its repositories and gets a push credential of its own tenant.
 	buildRegistry, err := newBuildRegistry(context.Background(), cfg)

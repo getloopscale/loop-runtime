@@ -13,6 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+
+	"github.com/getloopscale/loop-runtime/api/internal/builds/imagecheck"
 )
 
 // AWS holds the clients of an ECR tenant registry: the API's own (it lists the registry and
@@ -49,6 +51,9 @@ func (a *AWS) Own() *ecr.Client { return ecr.NewFromConfig(a.Config) }
 func (a *AWS) Tenant(tenant string) *ecr.Client {
 	return a.with(a.Sessions.Provider(tenant))
 }
+
+// ImageCheck is the image check (imagecheck.ECR) of tenant's session.
+func (a *AWS) ImageCheck(tenant string) imagecheck.ECR { return imagecheck.ECR{API: a.Tenant(tenant)} }
 
 // WithCredentials is an ECR client that signs with creds.
 func (a *AWS) WithCredentials(creds aws.Credentials) *ecr.Client {
