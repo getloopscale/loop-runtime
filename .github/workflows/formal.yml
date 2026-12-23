@@ -41,16 +41,18 @@ jobs:
             script: formal/sources/check.sh
             minutes: 5
             job-minutes: 8
-          # Measured on run 51251074762: apply-protocol 30s, apply-design 7m29s,
-          # apply-design-scale 5m06s and apply-design-scale-pause-two 5m46s.
+          # Measured on run 51251074762 and on the first run of the pull request
+          # that moved the models to develop, the slower of the two: apply-protocol
+          # 33s, apply-design 10m57s, apply-design-scale 6m03s and
+          # apply-design-scale-pause-two 5m46s.
           - group: apply-protocol
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
           - group: apply-design
             script: formal/delivery/check.sh
-            minutes: 15
-            job-minutes: 18
+            minutes: 22
+            job-minutes: 25
           - group: apply-design-scale
             script: formal/delivery/check.sh
             minutes: 11
