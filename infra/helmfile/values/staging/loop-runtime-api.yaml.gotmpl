@@ -63,6 +63,9 @@ config:
   # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
   # lifecycle journey goes through the check on every validation.
   tenantRegistryEcr: true
+  # Tenant repositories are created and pushed to through sessions of this role, one per
+  # tenant (infra-live identity/tenant-registry).
+  tenantRegistryRoleArn: {{ printf "arn:aws:iam::%s:role/%s-tenant-registry" .Values.aws.accountId .Values.aws.namePrefix | quote }}
   # Staging fills the emulated registry in a few runs (#1018): the sweep deletes.
   registrySweepDryRun: false
   # loopdatabases reads a tenant's plan and limits here to cap the size of its customer

@@ -436,6 +436,16 @@ type Config struct {
 	// TenantRegistryKMSKeyARN encrypts the tenant repositories the API creates
 	// (LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN); empty is AES256.
 	TenantRegistryKMSKeyARN string
+	// TenantRegistryUntaggedExpireDays and TenantRegistryKeepTaggedCount are the lifecycle
+	// the API puts on every tenant repository it creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS, 7 by default, and
+	// LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT, 10 by default).
+	TenantRegistryUntaggedExpireDays int
+	TenantRegistryKeepTaggedCount    int
+	// BuildRegistryConfig is the BuildKit registry config every build gets when the tenant
+	// registry is not ECR (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for the
+	// k3d development registry. The API refuses to start without one in that case.
+	BuildRegistryConfig string
 	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
 	// A project's deletion and a team's purge delete their repositories either way.
@@ -701,22 +711,25 @@ func Load() Config {
 			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
 			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
 		},
-		EnvReadinessChecker:          os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:                  os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:                 os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:               os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		PlanLimitsReaders:            listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
-		TenantProvisioners:           listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
-		PlatformEventSourcesJSON:     os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
-		EdgeKVSARN:                   os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		EdgeCanaryCells:              os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
-		TenantRegistryECR:            os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		TenantRegistryRoleARN:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"),
-		TenantRegistrySessionSeconds: l.int("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", 3600),
-		TenantRegistryKMSKeyARN:      os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"),
-		RegistrySweepDryRun:          os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
-		TrustedProxyCIDRs:            os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:            os.Getenv("BILLING_UPGRADE_URL"),
+		EnvReadinessChecker:              os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:                      os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:                     os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:                   os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:                listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:               listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
+		PlatformEventSourcesJSON:         os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:                       os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:                  os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:                os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		TenantRegistryRoleARN:            os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"),
+		TenantRegistrySessionSeconds:     l.int("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", 3600),
+		TenantRegistryKMSKeyARN:          os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"),
+		TenantRegistryUntaggedExpireDays: l.int("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS", 7),
+		TenantRegistryKeepTaggedCount:    l.int("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT", 10),
+		BuildRegistryConfig:              os.Getenv("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG"),
+		RegistrySweepDryRun:              os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TrustedProxyCIDRs:                os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:                os.Getenv("BILLING_UPGRADE_URL"),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -945,6 +958,12 @@ func (c Config) validateTenantRegistrySession() error {
 	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session < need {
 		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is shorter than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
 			c.TenantRegistrySessionSeconds, session, buildlimits.StepDeadline, buildlimits.CredentialMargin)
+	}
+	if c.TenantRegistryUntaggedExpireDays < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS=%d: ECR expires untagged images after at least 1 day", c.TenantRegistryUntaggedExpireDays)
+	}
+	if c.TenantRegistryKeepTaggedCount < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT=%d: a tenant repository keeps at least 1 tagged image", c.TenantRegistryKeepTaggedCount)
 	}
 	return nil
 }
