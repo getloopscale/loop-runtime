@@ -111,7 +111,12 @@ func (w *Writer) ResolvePending(ctx context.Context) ([]OpenAttempt, error) {
 			}
 		}
 		if !ok && w.Audit != nil {
-			events, err := w.Audit.Events(ctx, a.ID)
+			var events []AuditEvent
+			if a.Controller {
+				events, err = w.Audit.Annotated(ctx, ControllerAuditAnnotation(a.ID))
+			} else {
+				events, err = w.Audit.Events(ctx, a.ID)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("audit events of %s: %w", a.ID, err)
 			}

@@ -53,3 +53,51 @@ func TestAuditEvidenceNeedsOneDefiniteEndOfThisAttempt(t *testing.T) {
 		})
 	}
 }
+
+// A controller's attempt ends on the audit log only through the one request the controllers'
+// webhook annotated with it: every event of that request must match the attempt, and its
+// definite end must name the attempt, whatever its code.
+func TestControllerAuditEvidenceNeedsTheRequestThatNamesIt(t *testing.T) {
+	a := Attempt{ID: "admission-uid", Writer: "cert-manager", Verb: VerbCreate, Version: "v1", Resource: "secrets",
+		Namespace: "env", Name: "tls-r1", UID: "u1", Controller: true}
+	event := func(auditID, stage, verb string, code int, annotated bool) AuditEvent {
+		ev := AuditEvent{AuditID: auditID, Stage: stage, Verb: verb, Resource: a.Resource, Namespace: a.Namespace,
+			Name: a.Name, Code: code, User: a.Writer}
+		if annotated {
+			ev.Annotations = map[string]string{ControllerAuditAnnotation(a.ID): a.ID}
+		}
+		return ev
+	}
+	received := event("req-1", StageRequestReceived, "create", 0, false)
+	generated := event("req-1", StageResponseComplete, "create", 201, true)
+	generated.Name = ""
+	otherUser := event("req-1", StageResponseComplete, "create", 201, true)
+	otherUser.User = "someone"
+	cases := []struct {
+		name      string
+		events    []AuditEvent
+		evidence  bool
+		contradic bool
+	}{
+		{"stored", []AuditEvent{received, event("req-1", StageResponseComplete, "create", 201, true)}, true, false},
+		{"refused after admission", []AuditEvent{received, event("req-1", StageResponseComplete, "create", 409, true)}, true, false},
+		{"an apply that created", []AuditEvent{event("req-1", StageResponseComplete, "patch", 200, true)}, true, false},
+		{"created under a generated name", []AuditEvent{received, generated}, true, false},
+		{"refused without naming the attempt", []AuditEvent{received, event("req-1", StageResponseComplete, "create", 409, false)}, false, false},
+		{"504", []AuditEvent{received, event("req-1", StageResponseComplete, "create", 504, true)}, false, false},
+		{"not logged yet", nil, false, false},
+		{"two requests", []AuditEvent{event("req-1", StageResponseComplete, "create", 201, true), event("req-2", StageRequestReceived, "create", 0, false)}, false, true},
+		{"another writer", []AuditEvent{otherUser}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok, err := FromAudit(a, tc.events)
+			if tc.contradic != errors.Is(err, ErrContradictoryEvidence) {
+				t.Fatalf("error %v, want contradiction %v", err, tc.contradic)
+			}
+			if ok != tc.evidence {
+				t.Fatalf("evidence %v (%s), want %v", ok, ev, tc.evidence)
+			}
+		})
+	}
+}
