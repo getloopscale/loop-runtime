@@ -254,7 +254,7 @@ check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
 # labeled for cleanup only, and the namespace controller collects what was left under its name.
 check absence-late-hold AbsenceProof pass 10
 check absence-late-hold-no-recreate AbsenceProof property:Ends 10
-check absence-recreate-env-label AbsenceProof invariant:NothingFencedAtRelease 10
+check absence-recreate-env-label AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-recreate-open-record AbsenceProof pass 10
 
 # The delivery protocol, one mutant per guard.

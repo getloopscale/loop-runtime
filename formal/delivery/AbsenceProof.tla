@@ -64,12 +64,13 @@ VARIABLES
     fAtRelease,   \* fenced objects in the namespace when the release was put on record
     absent,       \* the operator declared the environment absent
     label,        \* the namespace's label: "env" (the environment's) or "cleanup"
-    recreated     \* the operator created the gone namespace again
+    recreated,    \* the operator created the gone namespace again
+    sys           \* a system write in the recreated namespace: "none", "pending", "done" or "orphan"
 
 writers == <<fAdmitted, fPending, uAdmitted, uPending>>
 content == <<fObjects, uObjects, fOrphans, uOrphans>>
 operator == <<seenTerm, drained, listedEmpty, released, fAtRelease, absent>>
-nsv == <<label, recreated>>
+nsv == <<label, recreated, sys>>
 vars == <<phase, closed, writers, content, binding, sawEmpty, operator, nsv>>
 
 Init ==
@@ -77,7 +78,7 @@ Init ==
     /\ fAdmitted = 0 /\ fPending = 0 /\ uAdmitted = 0 /\ uPending = 0
     /\ fObjects = 0 /\ uObjects = 0 /\ fOrphans = 0 /\ uOrphans = 0
     /\ binding = (IF LateHold THEN "pending" ELSE "held") /\ sawEmpty = FALSE
-    /\ label = "env" /\ recreated = FALSE
+    /\ label = "env" /\ recreated = FALSE /\ sys = "none"
     /\ seenTerm = FALSE /\ drained = FALSE /\ listedEmpty = FALSE /\ released = FALSE
     /\ fAtRelease = 0 /\ absent = FALSE
 
@@ -158,8 +159,9 @@ SeeTerminating ==
     /\ phase = "terminating" /\ ~seenTerm /\ seenTerm' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, drained, listedEmpty, released, fAtRelease, absent>>
 
+\* The hold's own CREATE is a barrier write: on record until it ends, like any other.
 SeeDrained ==
-    /\ seenTerm /\ ~drained /\ closed /\ fPending = 0
+    /\ seenTerm /\ ~drained /\ closed /\ fPending = 0 /\ binding # "pending"
     /\ drained' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, listedEmpty, released, fAtRelease, absent>>
 
@@ -197,7 +199,7 @@ StoreHold ==
 Recreate ==
     /\ CanRecreate /\ ~recreated /\ phase = "gone" /\ binding = "orphan"
     /\ CheckRecreateClosed => (closed /\ fPending = 0)
-    /\ phase' = "active" /\ label' = RecreateLabel /\ recreated' = TRUE /\ binding' = "held"
+    /\ phase' = "active" /\ label' = RecreateLabel /\ recreated' = TRUE /\ binding' = "held" /\ sys' = sys
     /\ fObjects' = fOrphans /\ uObjects' = uOrphans /\ fOrphans' = 0 /\ uOrphans' = 0
     /\ seenTerm' = FALSE /\ listedEmpty' = FALSE /\ sawEmpty' = FALSE
     /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent>>
@@ -205,13 +207,18 @@ Recreate ==
 \* ... and deletes it at once.
 DeleteRecreated == recreated /\ DeleteNamespace /\ UNCHANGED nsv
 
-\* A live namespace with the environment's label lets its environment be opened again (a
-\* tenant reconcile, a deploy of the same name): only the recreated namespace can be one
-\* after the record closed.
-Reopen ==
-    /\ closed /\ recreated /\ label = "env" /\ phase = "active" /\ ~absent
-    /\ closed' = FALSE
-    /\ UNCHANGED <<phase, writers, content, binding, sawEmpty, operator, nsv>>
+\* The service account controller and the root CA publisher create in every new namespace,
+\* and their objects name no owner. The exclusion admits them in a namespace with the
+\* environment's label; nothing is created in one marked for cleanup. Like any admitted
+\* write, theirs can be stored after the namespace is gone.
+AdmitSystem ==
+    /\ recreated /\ phase = "active" /\ label = "env" /\ sys = "none" /\ sys' = "pending"
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated>>
+
+\* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
+StoreSystem ==
+    /\ sys = "pending" /\ sys' = IF phase = "gone" THEN "orphan" ELSE "done"
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated>>
 
 Kept(A) == A /\ UNCHANGED nsv
 
@@ -220,14 +227,14 @@ Next ==
     \/ Kept(Close) \/ Kept(DeleteNamespace) \/ Kept(DeleteContent) \/ Kept(CheckEmpty) \/ Kept(Finalize)
     \/ Kept(SeeTerminating) \/ Kept(SeeDrained) \/ Kept(List) \/ Kept(MarkRelease) \/ Kept(RemoveFinalizer)
     \/ Kept(DeclareAbsent)
-    \/ StoreHold \/ Recreate \/ DeleteRecreated \/ Reopen
+    \/ StoreHold \/ Recreate \/ DeleteRecreated \/ AdmitSystem \/ StoreSystem
 
 Fairness ==
     /\ WF_vars(Kept(StoreFenced) \/ Kept(FailFenced)) /\ WF_vars(Kept(StoreUnfenced))
     /\ WF_vars(Kept(DeleteContent)) /\ WF_vars(Kept(CheckEmpty)) /\ WF_vars(Kept(Finalize))
     /\ WF_vars(Kept(SeeTerminating)) /\ WF_vars(Kept(SeeDrained)) /\ WF_vars(Kept(List))
     /\ WF_vars(Kept(MarkRelease)) /\ WF_vars(Kept(RemoveFinalizer)) /\ WF_vars(Kept(DeclareAbsent))
-    /\ WF_vars(StoreHold) /\ WF_vars(Recreate) /\ WF_vars(DeleteRecreated)
+    /\ WF_vars(StoreHold) /\ WF_vars(Recreate) /\ WF_vars(DeleteRecreated) /\ WF_vars(StoreSystem)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -235,12 +242,13 @@ TypeOK ==
     /\ phase \in {"active", "terminating", "gone"}
     /\ binding \in {"pending", "held", "released", "absent", "orphan"}
     /\ label \in {"env", "cleanup"}
+    /\ sys \in {"none", "pending", "done", "orphan"}
     /\ fPending <= fAdmitted /\ fAdmitted <= MaxFenced
     /\ uPending <= uAdmitted /\ uAdmitted <= MaxUnfenced
 
 \* Once the environment is declared absent, nothing of it is left in etcd, then or
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
-NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0)
+NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan")
 
 \* The listing is what shows the namespace held nothing fenced when the release went on
 \* record: the drain and the hold alone keep orphans out, and leave the namespace controller
