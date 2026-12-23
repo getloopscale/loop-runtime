@@ -609,6 +609,7 @@ func newOrchestratorFakes() *orchestratorFakes {
 
 func (f *orchestratorFakes) buildOrchestrator() *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
@@ -1898,6 +1899,7 @@ func TestBuildOrchestrator_SubmitBuild_LockReleasedBeforeWorkflowSubmit(t *testi
 	fakes := newOrchestratorFakes()
 	// Build orchestrator directly with tracking deps
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        newFakeSourceRegistry(),
 		BuildStore:     fakes.buildStore,

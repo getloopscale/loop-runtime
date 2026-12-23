@@ -56,6 +56,10 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		))
 	defer span.End()
 
+	if o.buildRegistry == nil {
+		return nil, errors.New("builds: the orchestrator has no build registry: it cannot create a build's repositories or mint its push credential")
+	}
+
 	// The reference is resolved before anything is reserved, so one with no
 	// archive is refused with no build row behind it. The build row records the
 	// archive it resolves to; the archive the build downloads is the one the
@@ -280,6 +284,12 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 	}
 
+	registryConfig, err := o.prepareRegistry(ctx, req.TenantID, projectRef, plan)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("registry: %v", err))
+		return nil, wrapSubmitBuildError(StagePrepareRegistry, err)
+	}
+
 	wfSpec := deploycontracts.WorkflowSpec{
 		BuildID:        buildID,
 		TenantID:       req.TenantID,
@@ -294,6 +304,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		Plan:           &plan,
 		CorrelationID:  req.CorrelationID,
 		Namespace:      "argo",
+		RegistryConfig: registryConfig,
 	}
 	workflowID, submitErr := o.workflow.Submit(ctx, wfSpec)
 	if submitErr != nil {
@@ -557,4 +568,22 @@ func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref str
 		return sourcearchive.Record{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
 	}
 	return rec, nil
+}
+
+// prepareRegistry creates the repository of every app of the build, when missing, and
+// mints the build's push credential. A reused app's repository is ensured too: the call
+// is idempotent and confirms the repository is still the tenant's. Both run
+// under the tenant's identity, so a build cannot create or write another tenant's
+// repository; and nothing relies on the registry creating a repository on push.
+func (o *BuildOrchestrator) prepareRegistry(ctx context.Context, tenant string, projectRef naming.ProjectRef, plan deploycontracts.BuildPlan) ([]byte, error) {
+	for _, app := range plan.Apps {
+		if err := o.buildRegistry.EnsureRepository(ctx, tenant, projectRef, app.AppName); err != nil {
+			return nil, fmt.Errorf("the repository of app %q: %w", app.AppName, err)
+		}
+	}
+	config, err := o.buildRegistry.PushCredential(ctx, tenant)
+	if err != nil {
+		return nil, fmt.Errorf("the push credential: %w", err)
+	}
+	return config, nil
 }

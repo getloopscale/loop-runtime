@@ -11,8 +11,8 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
-	"github.com/getloopscale/loop-runtime/api/internal/statemachine"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
+	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
 // recordingBuildRegistry records the repositories ensured and the credentials minted.

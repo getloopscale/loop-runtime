@@ -53,6 +53,7 @@ const (
 
 func orchestratorWithFinder(f *orchestratorFakes, finder builds.SignedImageFinder) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		RegistryURL:    testRegistryURL,
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,

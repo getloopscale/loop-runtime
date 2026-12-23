@@ -307,6 +307,7 @@ func (c *capturedWorkflows) last(t *testing.T) deploycontracts.WorkflowSpec {
 
 func journeyOrchestrator(adapter *loopruntimedb.PgxAdapter, sources sourcearchive.Registry, workflows *capturedWorkflows) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(adapter),

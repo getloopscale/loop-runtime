@@ -60,6 +60,9 @@ const (
 	StageSetAppsSpec       SubmitBuildStage = "set_apps_spec"
 	StageNormalizeApp      SubmitBuildStage = "normalize_app"
 	StageSubmitWorkflow    SubmitBuildStage = "submit_workflow"
+	// StagePrepareRegistry creates the build's repositories and mints its push
+	// credential; it fails as a workflow submission, which it precedes.
+	StagePrepareRegistry SubmitBuildStage = "prepare_registry"
 )
 
 // stageToReason maps canonical stage labels to the typed reason consumed by
@@ -73,6 +76,7 @@ var stageToReason = map[SubmitBuildStage]SubmitBuildErrorReason{
 	StageSetAppsSpec:       ReasonBuildSubmitDBWriteFailed,
 	StageNormalizeApp:      ReasonBuildSubmitAppNormalizeFailed,
 	StageSubmitWorkflow:    ReasonBuildSubmitWorkflowFailed,
+	StagePrepareRegistry:   ReasonBuildSubmitWorkflowFailed,
 }
 
 // reasonStrings is the canonical wire-form lookup table. EC-6 absorption:
