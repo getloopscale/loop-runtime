@@ -43,7 +43,7 @@ func reserve(t *testing.T, envUID string, read *loopruntimev1.EnvironmentStatusR
 }
 
 // The agent that lost its lease and its successor read the record at the same
-// version, and both reserve from that read (StatusBinding Reserve with
+// version, and both reserve from that read (StatusEmission Reserve with
 // CheckConditional): one lands, the other is refused and nothing is reserved twice.
 // The same holds for two creations where neither read a record.
 func TestStatusReservationIsConditional(t *testing.T) {
@@ -72,7 +72,7 @@ func TestStatusReservationIsConditional(t *testing.T) {
 	}
 }
 
-// Someone deletes the record and the agent creates another (StatusBinding
+// Someone deletes the record and the agent creates another (StatusEmission
 // DeleteRecord, CreateRecord): a reservation from a read of the old record lands on
 // neither, even when the new record's resourceVersion is the one read. The new record
 // starts at 1 under its own UID, which the API binds.

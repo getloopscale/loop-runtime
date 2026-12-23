@@ -22,7 +22,7 @@ import (
 var ErrRecordContended = errors.New("the status record changed since it was read")
 
 // StatusRecords reserves status sequences in the cell's EnvironmentStatusRecords
-// (formal/delivery/StatusBinding.tla, Reserve). Two agents can run at once around a
+// (formal/delivery/StatusEmission.tla, Reserve). Two agents can run at once around a
 // change of leader, so a reservation is an update conditional on the record that was
 // read: its UID and resourceVersion. A record is created only where none was read,
 // and starts at 1; it is never deleted by the agent.
