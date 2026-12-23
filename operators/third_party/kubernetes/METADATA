@@ -1,0 +1,26 @@
+name: kubernetes
+url: https://github.com/kubernetes/kubernetes
+version: v1.34.1
+commit: 93248f9ae092f571eb870b7664c534bfc7d00f03
+license: Apache-2.0
+license_file: LICENSE
+notice: none (the source repository ships no NOTICE file)
+copyright: Copyright 2014, 2015 and 2016 The Kubernetes Authors (controller_utils.go,
+  deployment_util_test.go and deployment_util.go)
+
+copied:
+  deploymentutil/deploymentutil.go
+    from pkg/controller/deployment/util/deployment_util.go: EqualIgnoreHash, FindNewReplicaSet
+    from pkg/controller/controller_utils.go: ReplicaSetsByCreationTimestamp
+  deploymentutil/deploymentutil_test.go
+    from pkg/controller/deployment/util/deployment_util_test.go: TestEqualIgnoreHash,
+    TestFindNewReplicaSet and the helpers they use
+
+why copied: the Deployment controller's choice of a Deployment's new ReplicaSet lives in
+k8s.io/kubernetes, which is not meant to be imported as a library.
+
+modifications:
+  - the three functions are gathered in one package named deploymentutil;
+  - import aliases follow this module;
+  - the tests use fixed names and UIDs in place of the random name generator and random UIDs.
+  The logic of the functions is as the source has it.

@@ -180,7 +180,7 @@ tasks:
       - /tmp/loop-runtime-ops quality gomod-auth-org
       - /tmp/loop-runtime-ops quality argo-app-identity
       # Issue #255 — gates that were implemented, registered and unit-tested but
-      # never actually run. Each of the nine below was executed on 2026-07-30 and
+      # never actually run. Each one below was executed on 2026-07-30 and
       # exits 0 against the current tree, so wiring them costs nothing today and
       # makes them enforce from here on. The rest of the #255 backlog stays out on
       # purpose: nine more report real findings (wiring them would turn this task
@@ -188,7 +188,7 @@ tasks:
       # budget, and three pass vacuously. Their status is recorded per gate, as
       # the Wiring field of each spec under cmd/loop-runtime-ops/internal/qualitycli/,
       # rather than left as a silent `-`.
-      - /tmp/loop-runtime-ops quality agpl-isolation
+      - /tmp/loop-runtime-ops quality third-party-code
       - /tmp/loop-runtime-ops quality contract-consumers
       - /tmp/loop-runtime-ops quality no-migrate-force
       - /tmp/loop-runtime-ops quality no-shell-wrap

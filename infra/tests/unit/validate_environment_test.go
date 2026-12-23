@@ -93,7 +93,9 @@ case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) 
   *" logs pod/"*) echo "a line of the service with a-secret-of-the-environment ${PLANTED_IN_LOGS:-}" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
-while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; -d) data=$2; shift ;; https://* | http://*) url=$1 ;; esac; shift; done
+# Commit statuses are recorded, one JSON body per line.
+[[ "$url" != */statuses/* ]] || { echo "$data" | tr -d "\n" >>"$RECORD/statuses"; echo >>"$RECORD/statuses"; exit 0; }
 case "$url" in
   */repos/getloopscale/preprod-fixture-app/installation)
     answer='{"id":7,"account":{"login":"getloopscale"}}'; [[ -z "$APP_NOT_INSTALLED" ]] || { code=404 answer='{}'; } ;;
@@ -120,6 +122,19 @@ echo '{"data":[{"status":"'"${WEBHOOK:-enabled}"'","url":"https://app.preprod.ge
 exec `+lookPath(t, "python3")+` "$(dirname "$0")/python39.py" "$@"`)
 	// A test that runs the screen pass's container names its own stand-in in DOCKER_DOUBLE.
 	write("bin/docker", `[[ -z "$DOCKER_DOUBLE" ]] || exec "$DOCKER_DOUBLE" "$@"`)
+	// A test that sets PRESSURE_SEQUENCE to a directory of numbered files has each read of
+	// PRESSURE_SEQUENCE_TARGET by awk see the next of them (the last one from then on), as
+	// /proc/pressure changes between reads; PRESSURE_SEQUENCE/count says how many reads there were.
+	write("bin/awk", `if [[ -n "${PRESSURE_SEQUENCE:-}" && "${!#}" == "${PRESSURE_SEQUENCE_TARGET:-}" ]]; then
+  n=$(( $(cat "$PRESSURE_SEQUENCE/count" 2>/dev/null || echo 0) + 1 ))
+  last=$(cat "$PRESSURE_SEQUENCE/last") && cp "$PRESSURE_SEQUENCE/$(( n < last ? n : last ))" "$PRESSURE_SEQUENCE_TARGET" &&
+    echo "$n" >"$PRESSURE_SEQUENCE/count" || { echo "the pressure sequence could not give read $n" >&2; exit 3; }
+fi
+exec `+lookPath(t, "awk")+` "$@"`)
+	// A test that sets SLEEP_DOUBLE has every sleep recorded and skipped, so a five minute wait
+	// takes no time.
+	write("bin/sleep", `[[ -z "$SLEEP_DOUBLE" ]] || { echo "$*" >>"$RECORD/sleeps"; exit 0; }
+exec `+lookPath(t, "sleep")+` "$@"`)
 	// The seed seed_token builds: it records, for each identity, its address, where its
 	// password came from and its arguments, and writes a session.
 	write("bin/go", `[[ "$1" == build ]] || exit 1
@@ -137,7 +152,8 @@ echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
 true`)
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), script)}, args...)...)
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") {
+		// SLEEP_DOUBLE and PRESSURE_SEQUENCE too: inherited from the shell, they would change every test.
+		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") && !strings.HasPrefix(v, "SLEEP_DOUBLE=") && !strings.HasPrefix(v, "PRESSURE_SEQUENCE") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}

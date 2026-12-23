@@ -23,6 +23,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 	"github.com/getloopscale/loop-runtime/operators/internal/operatorboot"
 	"github.com/getloopscale/loop-runtime/operators/operatortest"
 )
@@ -54,7 +55,7 @@ func TestCellAwareFactory_ResolvesACellWithSecretReadGrantedOnlyInThePlatformNam
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: operatortest.BinaryAssetsDirectory(),
 	}
-	adminCfg, err := testEnv.Start()
+	adminCfg, err := envtestguard.Start(testEnv)
 	if err != nil {
 		t.Fatalf("envtest start: %v", err)
 	}

@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- M3 Phase-2 enforce: account_id NOT NULL on tenants + loop_runtime_api_keys after the

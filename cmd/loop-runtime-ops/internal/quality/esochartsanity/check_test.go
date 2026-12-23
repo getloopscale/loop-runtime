@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/helmrender"
@@ -43,5 +44,28 @@ func TestCheck_RealRepoWithHelm(t *testing.T) {
 	outcome, err := violationOf(Check(Config{RepoRoot: root}))
 	if err != nil {
 		t.Fatalf("real-repo violation: %v; %v", err, outcome.Failures)
+	}
+}
+
+// The tenant operator refuses to start without GITEA_TOKEN, and reads it from the
+// api binary's path. Another key resolving under api/secrets/ does not stand in for it.
+func TestTenantOperatorGiteaTokenResolvesFromTheAPIPath(t *testing.T) {
+	cr := func(secretKey, key string) []byte {
+		return []byte("kind: ExternalSecret\nmetadata:\n  name: loop-runtime-tenant-operator\nspec:\n  data:\n" +
+			"    - secretKey: " + secretKey + "\n      remoteRef:\n        key: " + key + "\n        property: value\n---\n")
+	}
+	if !tenantOperatorGiteaTokenFromAPI(cr("GITEA_TOKEN", "loop-runtime/vault-local/api/secrets/gitea/token"), "vault-local") {
+		t.Error("GITEA_TOKEN from api/secrets/gitea/token was not recognised")
+	}
+	if tenantOperatorGiteaTokenFromAPI(cr("OTHER_TOKEN", "loop-runtime/vault-local/api/secrets/gitea/token"), "vault-local") {
+		t.Error("a key other than GITEA_TOKEN passed for it")
+	}
+	if tenantOperatorGiteaTokenFromAPI(cr("GITEA_TOKEN", "loop-runtime/vault-local/operators/secrets/gitea/token"), "vault-local") {
+		t.Error("GITEA_TOKEN from the operators path passed for the api path")
+	}
+	twice := []byte(strings.Replace(string(cr("GITEA_TOKEN", "loop-runtime/vault-local/api/secrets/gitea/token")), "---\n",
+		"    - secretKey: GITEA_TOKEN\n      remoteRef:\n        key: loop-runtime/vault-local/operators/secrets/digitalocean/token\n---\n", 1))
+	if tenantOperatorGiteaTokenFromAPI(twice, "vault-local") {
+		t.Error("a second GITEA_TOKEN mapping to another path passed")
 	}
 }

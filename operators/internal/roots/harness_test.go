@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
@@ -61,7 +62,7 @@ func run(m *testing.M) (int, error) {
 		return 0, err
 	}
 	env := &envtest.Environment{}
-	cfg, err := env.Start()
+	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return 0, fmt.Errorf("start envtest: %w", err)
 	}
