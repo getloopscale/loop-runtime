@@ -45,6 +45,8 @@ type recordingOutbox struct {
 	calls []any
 	// refuse is what every reply gets back.
 	refuse error
+	// unchanged makes every status one the outbox already held.
+	unchanged bool
 }
 
 func (o *recordingOutbox) record(call any) error {
@@ -77,8 +79,28 @@ func (o *recordingOutbox) Fail(_ context.Context, claim ports.DeliveryClaim, rea
 	return o.record(failCall{claim, reason})
 }
 
-func (o *recordingOutbox) ReportStatus(_ context.Context, st ports.DeliveryStatus) error {
-	return o.record(st)
+func (o *recordingOutbox) ReportStatus(_ context.Context, st ports.DeliveryStatus) (bool, error) {
+	err := o.record(st)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return err == nil && !o.unchanged, err
+}
+
+type versionsCall struct {
+	cellID string
+	uids   []string
+}
+
+// StatusVersions answers version i+1 for the i-th environment.
+func (o *recordingOutbox) StatusVersions(_ context.Context, cellID string, uids []string) ([]int64, error) {
+	if err := o.record(versionsCall{cellID, uids}); err != nil {
+		return nil, err
+	}
+	out := make([]int64, len(uids))
+	for i := range out {
+		out[i] = int64(i + 1)
+	}
+	return out, nil
 }
 
 func (o *recordingOutbox) recorded() []any {

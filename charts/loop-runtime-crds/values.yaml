@@ -26,8 +26,6 @@ crds:
     enabled: true
   environmentreleases:
     enabled: true
-  environmentstatusrecords:
-    enabled: true
   ownershiproots:
     enabled: true
 

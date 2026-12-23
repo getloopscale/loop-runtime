@@ -95,33 +95,6 @@ subjects:
     name: {{ .Values.cellDelivery.agentServiceAccount }}
     namespace: loop-runtime-system
 ---
-# The agent's status records: it reserves each status sequence by an update
-# conditional on the record it read, and creates a record when there is none. It
-# never deletes one: a deleted record would start its count again.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: loop-runtime-delivery-agent-status-records
-  namespace: loop-runtime-system
-rules:
-  - apiGroups: ["runtime.getloopscale.com"]
-    resources: ["environmentstatusrecords"]
-    verbs: ["get", "create", "update"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: loop-runtime-delivery-agent-status-records
-  namespace: loop-runtime-system
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: loop-runtime-delivery-agent-status-records
-subjects:
-  - kind: ServiceAccount
-    name: {{ .Values.cellDelivery.agentServiceAccount }}
-    namespace: loop-runtime-system
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
