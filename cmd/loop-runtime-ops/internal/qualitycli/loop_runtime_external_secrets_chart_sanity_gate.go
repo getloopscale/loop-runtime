@@ -13,7 +13,7 @@ import (
 func init() {
 	register(Gate{
 		Name:    "loop-runtime-external-secrets-chart-sanity",
-		Summary: "iter 23 chart-sanity contract for infra/helm/loop-runtime-external-secrets: renders 5 canonical envs (vault-local/standalone-multi/dev/drill/prod) + inventory-based ExternalSecret count parity + metadata.name uniqueness + refreshInterval + loop-runtime-secrets-secrets ClusterSecretStore refs + vaultBinaryOverride api/secrets/* resolution (≥1) + envName empty fail-fast + no operators/gitea path leak. 8 assertions. Advisory when helm absent. M-Migrate2 2026-07-10 M16 T3.5 Wave 2 replaces infra/tests/check-loop-runtime-external-secrets-chart-sanity_test.sh.",
+		Summary: "iter 23 chart-sanity contract for infra/helm/loop-runtime-external-secrets: renders 5 canonical envs (vault-local/standalone-multi/dev/drill/prod) + inventory-based ExternalSecret count parity + metadata.name uniqueness + refreshInterval + loop-runtime-secrets-secrets ClusterSecretStore refs + tenant-operator GITEA_TOKEN from api/secrets/gitea/token + envName empty fail-fast + no operators/gitea path leak. 8 assertions. Advisory when helm absent. M-Migrate2 2026-07-10 M16 T3.5 Wave 2 replaces infra/tests/check-loop-runtime-external-secrets-chart-sanity_test.sh.",
 		Setup:   setupLoopRuntimeExternalSecretsChartSanity,
 	})
 }
