@@ -64,7 +64,7 @@ func issuingEnvironment(t *testing.T, prefix string) (*barrier.Writer, string) {
 	if err := writes().Open(ctx, env, 1, ns); err != nil {
 		t.Fatal(err)
 	}
-	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1, Audit: auditLog}
 	issuer := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "cert-manager.io/v1",
 		"kind":       "Issuer",
