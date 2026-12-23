@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -91,6 +93,29 @@ func TestDeliveryTablesRefuseAResourceUIDAbove128Bytes(t *testing.T) {
 
 // migrationStatements reads a migration and drops its BEGIN and COMMIT, so a test runs it
 // inside a transaction it rolls back.
+// migrationsDownAbove names the down files of every migration numbered above n, newest
+// first: what a test that rolls back to migration n runs before it.
+func migrationsDownAbove(t *testing.T, n int) []string {
+	t.Helper()
+	names, err := filepath.Glob(filepath.Join("..", "..", "internal", "db", "migrations", "*.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var above []string
+	for _, path := range names {
+		base := filepath.Base(path)
+		number, err := strconv.Atoi(strings.SplitN(base, "_", 2)[0])
+		if err != nil {
+			t.Fatalf("migration %s has no number: %v", base, err)
+		}
+		if number > n {
+			above = append(above, base)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(above)))
+	return above
+}
+
 func migrationStatements(t *testing.T, name string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "db", "migrations", name))

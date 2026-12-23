@@ -65,12 +65,14 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 // not carry) and LD006 (a claim without a lease or batch, a negative delay) are refused by
 // the outbox before any statement; the functions refuse them again for a direct call.
 // LD007 is a worker's call in a transaction that already held another (migration 000098).
+// LD020 is an environment that left Serving after a database restore (migration 000103).
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,
 	"LD003": ports.ErrDeliveryOperationInFlight,
 	"LD004": ports.ErrDeliveryOperationNotInFlight,
 	"LD007": ports.ErrDeliveryWorkerCallNotAlone,
+	"LD020": ports.ErrDeliveryEnvironmentRecovering,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a

@@ -498,6 +498,9 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
 		exec(q, q)
 	}
+	for _, down := range migrationsDownAbove(t, 99) {
+		exec("roll back "+down, migrationStatements(t, down))
+	}
 	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
 	restored := deliveryFunctions(t, tx)
 	exec("roll back 000098", migrationStatements(t, "000098_delivery_worker_single_call.down.sql"))

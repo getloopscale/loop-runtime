@@ -227,6 +227,38 @@ BEGIN
 END
 $_$;
 
+-- Name: delivery_begin_restore(bigint, boolean); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_begin_restore(p_restore_generation bigint, p_history_complete boolean) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    newest BIGINT;
+BEGIN
+    IF num_nulls(p_restore_generation, p_history_complete) > 0 THEN
+        RAISE EXCEPTION 'delivery_begin_restore takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    -- One restore at a time, and each one above every generation recorded.
+    LOCK TABLE public.delivery_restores IN EXCLUSIVE MODE;
+    SELECT COALESCE(max(r.restore_generation), 1) INTO newest FROM public.delivery_restores r;
+    IF p_restore_generation <= newest THEN
+        RAISE EXCEPTION 'restore generation % is not above the newest recorded, %', p_restore_generation, newest
+            USING ERRCODE = 'LD021';
+    END IF;
+    INSERT INTO public.delivery_restores (restore_generation, history_complete)
+    VALUES (p_restore_generation, p_history_complete);
+    UPDATE public.delivery_environments e
+    SET recovery_mode = CASE WHEN p_history_complete THEN 'recovering' ELSE 'recovery_required' END
+    WHERE e.deleted_at IS NULL;
+    -- After the environments: a revision that held a row above committed its command
+    -- before this statement started.
+    UPDATE public.delivery_commands c
+    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.state = 'pending';
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -474,6 +506,12 @@ BEGIN
         RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
             USING ERRCODE = 'LD001';
     END IF;
+    -- A restored database decides nothing until recovery compared it with the cell: not
+    -- even the replay of an operation, which the restore may have lost.
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no revision until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
 
     SELECT * INTO rev FROM public.delivery_revisions r
     WHERE r.tenant_id = p_tenant_id AND r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id;
@@ -537,10 +575,12 @@ CREATE TABLE public.delivery_environments (
     inflight_operation_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
+    recovery_mode text DEFAULT 'serving'::text NOT NULL,
     CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
-    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1))
+    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_environments_recovery_mode_check CHECK ((recovery_mode = ANY (ARRAY['serving'::text, 'recovering'::text, 'recovery_required'::text])))
 );
 
 ALTER TABLE ONLY public.delivery_environments FORCE ROW LEVEL SECURITY;
@@ -667,10 +707,20 @@ CREATE FUNCTION public.delivery_settle_operation(p_tenant_id text, p_environment
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+    mode TEXT;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    SELECT e.recovery_mode INTO mode FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+      AND e.inflight_operation_id = p_operation_id
+    FOR NO KEY UPDATE;
+    IF FOUND AND mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no operation settles until recovery ends', p_environment_uid, mode
+            USING ERRCODE = 'LD020';
     END IF;
     UPDATE public.delivery_environments e
     SET inflight_operation_id = NULL, inflight_operation_kind = NULL
@@ -1077,6 +1127,15 @@ CREATE TABLE public.delivery_cell_states (
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_restores; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_restores (
+    restore_generation bigint NOT NULL,
+    history_complete boolean NOT NULL,
+    began_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_restores_restore_generation_check CHECK ((restore_generation >= 2))
+);
 
 -- Name: delivery_retired_records; Type: TABLE; Schema: public; Owner: -
 
@@ -2187,6 +2246,11 @@ ALTER TABLE ONLY public.delivery_environments
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
+
+-- Name: delivery_restores delivery_restores_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_restores
+    ADD CONSTRAINT delivery_restores_pkey PRIMARY KEY (restore_generation);
 
 -- Name: delivery_retired_records delivery_retired_records_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
