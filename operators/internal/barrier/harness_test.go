@@ -4,7 +4,6 @@
 package barrier_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -23,7 +22,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -463,7 +461,7 @@ func writer(t *testing.T, env string) *barrier.Writer {
 		t.Fatal(err)
 	}
 	return &barrier.Writer{Client: operatorClient(t), Dynamic: reader, Environment: env, Generation: 1,
-		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace}, Audit: auditLog{}}
+		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace}, Audit: auditLog()}
 }
 
 func record(t *testing.T, env string) barrier.Record {
@@ -576,88 +574,9 @@ func (t faultTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		Body: io.NopCloser(bytes.NewReader(b)), Request: req}, nil
 }
 
-// auditLog reads the API server's audit log file.
-type auditLog struct{}
-
-type rawAuditEvent struct {
-	AuditID string `json:"auditID"`
-	Stage   string `json:"stage"`
-	Verb    string `json:"verb"`
-	User    struct {
-		Username string `json:"username"`
-	} `json:"user"`
-	ObjectRef struct {
-		APIGroup    string `json:"apiGroup"`
-		Resource    string `json:"resource"`
-		Subresource string `json:"subresource"`
-		Namespace   string `json:"namespace"`
-		Name        string `json:"name"`
-	} `json:"objectRef"`
-	ResponseStatus struct {
-		Code int `json:"code"`
-	} `json:"responseStatus"`
-	Annotations map[string]string `json:"annotations"`
-}
-
-func (auditLog) Events(_ context.Context, auditID string) ([]barrier.AuditEvent, error) {
-	return scanAudit(auditID, func(ev barrier.AuditEvent) bool { return ev.AuditID == auditID })
-}
-
-func (auditLog) Annotated(_ context.Context, key string) ([]barrier.AuditEvent, error) {
-	annotated, err := scanAudit(key, func(ev barrier.AuditEvent) bool { _, ok := ev.Annotations[key]; return ok })
-	if err != nil {
-		return nil, err
-	}
-	var events []barrier.AuditEvent
-	for _, id := range uniqueAuditIDs(annotated) {
-		of, err := scanAudit(id, func(ev barrier.AuditEvent) bool { return ev.AuditID == id })
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, of...)
-	}
-	return events, nil
-}
-
-func uniqueAuditIDs(events []barrier.AuditEvent) []string {
-	var ids []string
-	for _, ev := range events {
-		if !slices.Contains(ids, ev.AuditID) {
-			ids = append(ids, ev.AuditID)
-		}
-	}
-	return ids
-}
-
-// scanAudit returns the events of the audit log file whose line holds needle and that keep
-// says to keep.
-func scanAudit(needle string, keep func(barrier.AuditEvent) bool) ([]barrier.AuditEvent, error) {
-	f, err := os.Open(auditPath)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var events []barrier.AuditEvent
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
-	for sc.Scan() {
-		if !bytes.Contains(sc.Bytes(), []byte(needle)) {
-			continue
-		}
-		var raw rawAuditEvent
-		if err := json.Unmarshal(sc.Bytes(), &raw); err != nil {
-			return nil, fmt.Errorf("audit line: %w", err)
-		}
-		ev := barrier.AuditEvent{
-			AuditID: raw.AuditID, Stage: raw.Stage, Verb: raw.Verb, APIGroup: raw.ObjectRef.APIGroup,
-			Resource: raw.ObjectRef.Resource, Subresource: raw.ObjectRef.Subresource, Namespace: raw.ObjectRef.Namespace,
-			Name: raw.ObjectRef.Name, Code: raw.ResponseStatus.Code, User: raw.User.Username, Annotations: raw.Annotations,
-		}
-		if keep(ev) {
-			events = append(events, ev)
-		}
-	}
-	return events, sc.Err()
+// auditLog reads the test API server's audit log file through the barrier's own file source.
+func auditLog() barrier.AuditLog {
+	return barrier.ScannedAuditLog{Source: barrier.AuditFile{Path: auditPath}}
 }
 
 // hookedClient runs before ahead of every update of a record: the point between a decision's

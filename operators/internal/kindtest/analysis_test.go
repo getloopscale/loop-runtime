@@ -123,7 +123,7 @@ func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
 	}
 	op := operatorClient(t)
 	refusedByBarrier(t, "an AnalysisRun without an attempt", op.Create(ctx, analysisRun(ns, "no-attempt")))
-	w := &barrier.Writer{Client: op, Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	w := &barrier.Writer{Client: op, Dynamic: dyn, Record: writes(), Environment: env, Generation: 1, Audit: auditLog}
 	_, err = w.Create(ctx, analysisRun(unlabeled, "unlabeled"))
 	refusedByBarrier(t, "an AnalysisRun in a namespace without the environment label", err)
 	platform := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "reach-" + runID}}
@@ -158,7 +158,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if err := writes().Open(ctx, env, 1, app, exec); err != nil {
 		t.Fatal(err)
 	}
-	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1, Audit: auditLog}
 	for _, ns := range []string{app, exec} {
 		if err := w.Hold(ctx, ns, operatorSubject()[0]); err != nil {
 			t.Fatalf("the operator holds %s: %v", ns, err)
@@ -320,7 +320,7 @@ func TestObjectStoredInAGoneNamespaceCanBeDeleted(t *testing.T) {
 	if err := writes().Open(ctx, env, 1, ns); err != nil {
 		t.Fatal(err)
 	}
-	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1, Audit: auditLog}
 	held, release := holds.arm(ns)
 	t.Cleanup(release)
 	created := make(chan struct{})
