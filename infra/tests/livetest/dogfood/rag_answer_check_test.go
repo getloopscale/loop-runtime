@@ -14,7 +14,9 @@ import (
 // 741193f71 failed on (#1224).
 const (
 	recordedDocumentID = "doc_fb31894cd7mrsjl0lfj2dv3k"
+	recordedChunkID    = "chk_aac0v8g05i6qjr7xlvbggxq8"
 	recordedCodeName   = "Quillfeather2C7E"
+	secondChunkID      = "chk_secondchunk00000000000"
 )
 
 func recordedAnswer(t *testing.T, name string) map[string]any {
@@ -30,6 +32,14 @@ func recordedAnswer(t *testing.T, name string) map[string]any {
 	return out
 }
 
+func chunkAt(out map[string]any, i int) map[string]any {
+	return out["retrieved_chunks"].([]any)[i].(map[string]any)
+}
+
+func cite(out map[string]any, documentID, chunkID string) {
+	out["citations"] = []any{map[string]any{"document_id": documentID, "chunk_id": chunkID}}
+}
+
 // The model wrote Quillfeather2C7 for Quillfeather2C7E, and looprag retrieved the chunk
 // holding the code name and the answer cited that chunk. The platform did its part, and
 // the copy of a random suffix measures the model: the answer passes.
@@ -40,32 +50,53 @@ func TestARAGAnswerThatCitesThePassageWithTheCodeNamePasses(t *testing.T) {
 	}
 }
 
-// An answer that carries the whole code name and cites the document, but cites a chunk that
-// does not hold the code name, points at the wrong passage: it is refused.
-func TestARAGAnswerThatCitesAnotherPassageFails(t *testing.T) {
+// With two retrieved chunks of the document, an answer citing the one that holds the code
+// name passes, and the same answer citing the other one, which the old check accepted, fails.
+func TestARAGAnswerMustCiteThePassageThatHoldsTheCodeName(t *testing.T) {
 	out := recordedAnswer(t, "rag_answer_cites_another_chunk.json")
 	if err := checkRAGAnswer(out, recordedDocumentID, recordedCodeName); err == nil {
 		t.Error("an answer citing a chunk without the code name was accepted")
 	}
-}
 
-// An answer that names the document-only word nowhere did not use the document.
-func TestARAGAnswerWithoutTheDocumentWordFails(t *testing.T) {
-	out := recordedAnswer(t, "rag_answer_short_code_name.json")
-	out["answer"] = "I do not know the code name of that project [vbggxq8]."
-	if err := checkRAGAnswer(out, recordedDocumentID, recordedCodeName); err == nil {
-		t.Error("an answer without Quillfeather was accepted")
+	cite(out, recordedDocumentID, recordedChunkID)
+	out["answer"] = "The code name of the validation project kb2c7eeb6abd9e is Quillfeather2C7E [vbggxq8]."
+	if err := checkRAGAnswer(out, recordedDocumentID, recordedCodeName); err != nil {
+		t.Errorf("the same two chunks, citing the one with the code name, were refused: %v", err)
 	}
 }
 
-// No retrieved chunk of the document holds the code name: retrieval failed, whatever the
-// answer says.
-func TestARAGAnswerWithoutTheRetrievedPassageFails(t *testing.T) {
-	out := recordedAnswer(t, "rag_answer_short_code_name.json")
-	chunks := out["retrieved_chunks"].([]any)
-	chunks[0].(map[string]any)["text"] = "Release notes with no code name."
-	out["answer"] = "The code name is Quillfeather2C7E [vbggxq8]."
-	if err := checkRAGAnswer(out, recordedDocumentID, recordedCodeName); err == nil {
-		t.Error("an answer whose retrieved chunks hold no code name was accepted")
+// Each thing the platform owes is checked on its own: a change that breaks one is refused
+// even when everything else in the recorded answer stays right.
+func TestARAGAnswerRefusesEachBrokenPart(t *testing.T) {
+	for name, breakIt := range map[string]func(map[string]any){
+		"the retrieved chunk holds no code name": func(out map[string]any) {
+			chunkAt(out, 0)["text"] = "Release notes with no code name."
+		},
+		"the retrieved chunk holds a shorter code name": func(out map[string]any) {
+			chunkAt(out, 0)["text"] = "The project is code-named Quillfeather2C7."
+		},
+		"the chunk with the code name belongs to another document": func(out map[string]any) {
+			chunkAt(out, 0)["document_id"] = "doc_another0000000000000000"
+		},
+		"the citation names the chunk under another document": func(out map[string]any) {
+			cite(out, "doc_another0000000000000000", recordedChunkID)
+		},
+		"the answer cites nothing": func(out map[string]any) {
+			out["citations"] = []any{}
+		},
+		"the answer does not name Quillfeather": func(out map[string]any) {
+			out["answer"] = "I do not know the code name of that project [vbggxq8]."
+		},
+		"the answer text carries another run's marker": func(out map[string]any) {
+			out["answer"] = "The code name of the validation project is QuillfeatherFFFF [zzzzzzz]."
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := recordedAnswer(t, "rag_answer_short_code_name.json")
+			breakIt(out)
+			if err := checkRAGAnswer(out, recordedDocumentID, recordedCodeName); err == nil {
+				t.Error("accepted")
+			}
+		})
 	}
 }

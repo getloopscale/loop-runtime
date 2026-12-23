@@ -45,9 +45,24 @@ func checkRAGAnswer(out map[string]any, documentID, codeName string) error {
 			if !strings.Contains(strings.ToLower(answer), strings.ToLower(documentOnlyWord)) {
 				return fmt.Errorf("the answer does not name %s, which only the document holds: %q", documentOnlyWord, answer)
 			}
+			// The marker looprag put before the chunk in the prompt is its id's last 7
+			// characters, or 8 when two chunks share them (shortIdFor in looprag's
+			// citations.ts), and the citation was extracted from it. The chunk id is new on
+			// every run, so the marker in the text ties the answer to this run's passage.
+			if !strings.Contains(answer, "["+tail(chunkID, 7)+"]") && !strings.Contains(answer, "["+tail(chunkID, 8)+"]") {
+				return fmt.Errorf("the answer text carries no marker of the cited chunk %s: %q", chunkID, answer)
+			}
 			return nil
 		}
 		cited = append(cited, doc+"/"+chunkID)
 	}
 	return fmt.Errorf("the answer cites %v, none of them the chunk of %s holding the code name", cited, documentID)
+}
+
+// tail is the last n bytes of s, or s when it is shorter.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
 }
