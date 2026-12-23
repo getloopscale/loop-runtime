@@ -25,7 +25,7 @@ import (
 type shopBuilds struct{}
 
 func (shopBuilds) GetByID(_ context.Context, id string) (*db.Build, error) {
-	return &db.Build{ID: id, TenantID: "tn-1", ProjectID: "shop", Environment: "production", CommitSHA: "abc"}, nil
+	return &db.Build{ID: id, TenantID: "tn-1", ProjectID: "shop", ProjectRef: "proj-0a1b2c3d", Environment: "production", CommitSHA: "abc"}, nil
 }
 
 func (shopBuilds) GetBuildApps(_ context.Context, id string) ([]db.BuildAppSpec, error) {
@@ -105,7 +105,7 @@ func deployed(t *testing.T, releaseID, buildID, digest string, port int, secrets
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer",
 		Apps: []manifests.AppManifestInput{{
 			Name: "web", Type: "server", Port: port, Replicas: 3, Secrets: secrets,
-			ImageRef:      "registry.example.test/tn-1/shop-web@" + digest,
+			ImageRef:      "registry.example.test/tn-1/proj-0a1b2c3d/web@" + digest,
 			CustomDomains: []manifests.CustomDomainInput{{Domain: "www.customer.test", ID: "dom-production"}},
 		}},
 	})
