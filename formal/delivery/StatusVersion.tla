@@ -98,7 +98,8 @@ vars == <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
           ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
 NoAct == [uid |-> 0, ackedUID |-> 0, hrev |-> 0, rev |-> 0, rq |-> 0, req |-> 0]
-NoCert == [uid |-> 0, req |-> 0, reqs |-> 0, reqVer |-> 0, act |-> NoAct]
+\* acts counts activations, as a ghost for the mutant without-reactivation.
+NoCert == [uid |-> 0, req |-> 0, reqs |-> 0, reqVer |-> 0, act |-> NoAct, acts |-> 0]
 Idle == [phase |-> "idle", ver |-> 0, obs |-> NoStatus, sent |-> NoStatus]
 \* An emitter starts over keeping what it last sent (tracked for the mutant
 \* without CheckResend only, which sends an observation once).
@@ -300,8 +301,8 @@ Activate ==
     /\ CheckActUID => st.uid = cert.uid
     /\ CheckActGeneration => st.og = st.gen
     /\ CheckActFresh => st.base >= cert.reqVer
-    /\ ~CheckReactivate => cert.reqs = 1
-    /\ cert' = [cert EXCEPT !.act = [uid |-> st.uid, ackedUID |-> cert.uid, hrev |-> st.hrev,
+    /\ ~CheckReactivate => cert.acts = 0
+    /\ cert' = [cert EXCEPT !.acts = cert.acts + 1, !.act = [uid |-> st.uid, ackedUID |-> cert.uid, hrev |-> st.hrev,
                                      rev |-> ackedRev, rq |-> st.rq, req |-> cert.req]]
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
 
@@ -359,6 +360,9 @@ Activatable == Stable /\ rel.uid = cert.uid /\ rel.h /\ rel.og = rel.gen
 \* The activation that holds in the end is of the last intention: an earlier
 \* activation, which the next Issue drops, does not count.
 ActivatedEventually == <>[]Activatable => <>[](cert.act # NoAct)
+\* The property before the second review of #1256, which an earlier activation met:
+\* the mutant without-reactivation passes it and violates ActivatedEventually.
+ActivatedOnce == <>[]Activatable => <>(cert.act # NoAct)
 
 TypeOK ==
     /\ rel.uid \in 0..MaxUID /\ nextUID \in 1..MaxUID + 1
