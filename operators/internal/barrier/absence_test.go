@@ -558,10 +558,45 @@ func TestHoldStoredAfterItsNamespaceIsGoneDoesNotBlockTheEnd(t *testing.T) {
 	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "late"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.Finish(ctx, adminStore(), ns); err != nil {
-		t.Fatalf("the environment did not end once the namespace created again was emptied: %v", err)
+	if _, err := v.Verify(ctx, adminStore(), ns); err != nil {
+		t.Fatalf("the namespace created again was emptied and still not proven: %v", err)
 	}
 	if rb := holdOf(t, ns); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
 		t.Fatal("the hold of the namespace created again was not released")
 	}
+	finalize(t, ns)
+	// A second CREATE of the namespace for cleanup, admitted by an earlier pass, lands after
+	// the release: the operator deletes it, though the release is on record, and the
+	// environment still ends.
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{barrier.CleanupLabel: ns}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Finish(ctx, adminStore(), ns); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the pass over the namespace created again after the release: %v", err)
+	}
+	finalize(t, ns)
+	if err := v.Finish(ctx, adminStore(), ns); err != nil {
+		t.Fatalf("the environment did not end once the late namespace was deleted: %v", err)
+	}
+}
+
+// finalize plays the namespace controller's last step for a deleted namespace: it removes
+// the namespace's finalizers and waits for it to be gone.
+func finalize(t *testing.T, name string) {
+	t.Helper()
+	ctx := context.Background()
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		t.Fatal(err)
+	}
+	if ns.DeletionTimestamp == nil {
+		t.Fatalf("namespace %s is not being deleted", name)
+	}
+	ns.Spec.Finalizers = nil
+	if err := admin.SubResource("finalize").Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "namespace "+name+" to be gone", func() bool {
+		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{}))
+	})
 }

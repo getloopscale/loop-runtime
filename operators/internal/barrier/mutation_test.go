@@ -82,6 +82,8 @@ var mutants = []mutant{
 		[]string{"TestOperatorCreatesOnlyANamespaceMarkedForCleanup"}},
 	{"a cleanup goes on the record of an open environment", []edit{{"record.go", "func (r Record) cleanable(environment, namespace string) error {\n\tif !r.Drained() {", "func (r Record) cleanable(environment, namespace string) error {\n\tif false {"}},
 		[]string{"TestOperatorCreatesOnlyANamespaceMarkedForCleanup"}},
+	{"a namespace created again for cleanup after the release cannot be deleted", []edit{{"cleanup.go", "\tif req.Operation == admissionv1.Create {\n\t\tif err := r.cleanable(", "\tif true {\n\t\tif err := r.cleanable("}},
+		[]string{"TestHoldStoredAfterItsNamespaceIsGoneDoesNotBlockTheEnd"}},
 	{"a namespace created again for cleanup takes writes", []edit{{"cleanup.go", "if req.Operation == admissionv1.Update && releasesOnly(req) {", "if true {"}},
 		[]string{"TestOperatorCreatesOnlyANamespaceMarkedForCleanup"}},
 	{"the cleanup label can change", []edit{{"cleanup.go", "if now, ok := after.Metadata.Labels[CleanupLabel]; !ok || now != old {", "if now, ok := after.Metadata.Labels[CleanupLabel]; false && (!ok || now != old) {"}},

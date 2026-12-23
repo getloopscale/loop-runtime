@@ -30,8 +30,9 @@ const CleanupWebhookName = "cleanup.barrier.runtime.getloopscale.com"
 
 // CleanupAdmission decides three things (CleanupWebhooks registers it for each):
 //   - the operator's CREATE and DELETE of namespaces: only a namespace marked with
-//     CleanupLabel, never with EnvironmentLabel, whose name is on the record of its
-//     environment, drained, marked for cleanup and not released;
+//     CleanupLabel, never with EnvironmentLabel, whose name is marked for cleanup on the
+//     record of its environment; a CREATE also needs that record drained and the name not
+//     released;
 //   - every UPDATE of a namespace marked with CleanupLabel, by anyone: the label stays as it
 //     was set at creation, and EnvironmentLabel is never added;
 //   - every write in a namespace marked with CleanupLabel, by anyone: refused, but an update
@@ -83,8 +84,13 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 	if err != nil {
 		return deny(req, fmt.Sprintf("read the record of %s: %v", environment, err))
 	}
-	if err := r.cleanable(environment, req.Name); err != nil {
-		return deny(req, err.Error())
+	// A CREATE needs the record still where the cleanup was put on it. A DELETE of a
+	// namespace marked for cleanup is always safe, and is the way out for a second CREATE,
+	// admitted by an earlier pass, that lands after the release.
+	if req.Operation == admissionv1.Create {
+		if err := r.cleanable(environment, req.Name); err != nil {
+			return deny(req, err.Error())
+		}
 	}
 	if !slices.Contains(r.Cleanup, req.Name) {
 		return deny(req, fmt.Sprintf("namespace %s is not marked for cleanup on the record of %s", req.Name, environment))
