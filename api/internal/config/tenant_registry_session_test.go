@@ -14,9 +14,11 @@ import (
 func ecrConfig() Config {
 	return Config{
 		Env: "development", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell",
-		TenantRegistryECR:            true,
-		TenantRegistryRoleARN:        "arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-registry",
-		TenantRegistrySessionSeconds: 3600,
+		TenantRegistryECR:                true,
+		TenantRegistryRoleARN:            "arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-registry",
+		TenantRegistrySessionSeconds:     3600,
+		TenantRegistryUntaggedExpireDays: 7,
+		TenantRegistryKeepTaggedCount:    10,
 	}
 }
 
@@ -63,5 +65,34 @@ func TestLoad_ReadsTheTenantRegistrySession(t *testing.T) {
 	cfg := Load()
 	if cfg.TenantRegistryRoleARN != "arn:aws:iam::123456789012:role/r" || cfg.TenantRegistrySessionSeconds != 2700 || cfg.TenantRegistryKMSKeyARN != "arn:aws:kms:us-east-1:123456789012:key/k" {
 		t.Errorf("Load() = role %q, session %d, key %q", cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds, cfg.TenantRegistryKMSKeyARN)
+	}
+}
+
+// The lifecycle the API puts on every tenant repository it creates keeps at least one day of
+// untagged images and at least one tagged image; ECR refuses a rule with a count below 1.
+func TestValidate_TheTenantRepositoryLifecycleCountsAtLeastOne(t *testing.T) {
+	for name, mutate := range map[string]func(*Config){
+		"LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS": func(c *Config) { c.TenantRegistryUntaggedExpireDays = 0 },
+		"LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT":    func(c *Config) { c.TenantRegistryKeepTaggedCount = 0 },
+	} {
+		cfg := ecrConfig()
+		mutate(&cfg)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("err = %v, want one naming %s", err, name)
+		}
+	}
+}
+
+func TestLoad_ReadsTheTenantRepositoryLifecycleAndTheStaticRegistryConfig(t *testing.T) {
+	cfg := Load()
+	if cfg.TenantRegistryUntaggedExpireDays != 7 || cfg.TenantRegistryKeepTaggedCount != 10 || cfg.BuildRegistryConfig != "" {
+		t.Errorf("defaults = %d days, %d images, config %q", cfg.TenantRegistryUntaggedExpireDays, cfg.TenantRegistryKeepTaggedCount, cfg.BuildRegistryConfig)
+	}
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS", "3")
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT", "20")
+	t.Setenv("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG", `{"auths":{}}`)
+	cfg = Load()
+	if cfg.TenantRegistryUntaggedExpireDays != 3 || cfg.TenantRegistryKeepTaggedCount != 20 || cfg.BuildRegistryConfig != `{"auths":{}}` {
+		t.Errorf("Load() = %d days, %d images, config %q", cfg.TenantRegistryUntaggedExpireDays, cfg.TenantRegistryKeepTaggedCount, cfg.BuildRegistryConfig)
 	}
 }
