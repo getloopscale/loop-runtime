@@ -272,6 +272,7 @@ const (
 	releasePolicy    = "loop-runtime-environment-release"
 	writesPolicy     = "loop-runtime-cell-operator-writes"
 	namespacesPolicy = "loop-runtime-cell-operator-namespaces"
+	holdsPolicy      = "loop-runtime-cell-operator-holds"
 )
 
 // noParameter is how the API server says the binding found no CellEnvironment.

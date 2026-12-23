@@ -1,0 +1,51 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the held
+# namespace of a deleted environment fires after 15 minutes, and only for an environment's
+# namespace.
+rule_files:
+  - rules/delivery.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeEnvironmentNamespaceHeld: an environment's namespace terminating for 20 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_status_phase{cluster="cell-0",namespace="shop-production-a",phase="Terminating"}'
+        values: '1x25'
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="shop-production-a",label_runtime_getloopscale_com_environment="shop-production"}'
+        values: '1x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeEnvironmentNamespaceHeld
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoopRuntimeEnvironmentNamespaceHeld
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              cluster: "cell-0"
+              namespace: "shop-production-a"
+            exp_annotations:
+              summary: "Namespace shop-production-a of a deleted environment is still held"
+              description: "Namespace shop-production-a on cell-0 has been terminating for 15 minutes. The cell operator releases it only after the environment is drained and a listing finds nothing left."
+              runbook: "Check that the cell operator runs. Read the environment's barrier record (ConfigMap barrier-<environment> in loop-runtime-system) for pending writes, and list what is left in the namespace. Never remove the finalizer barrier.runtime.getloopscale.com/absence by hand: that ends the environment without proof."
+  # Silent: a terminating namespace that belongs to no environment.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_status_phase{cluster="cell-0",namespace="scratch",phase="Terminating"}'
+        values: '1x25'
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="scratch"}'
+        values: '1x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeEnvironmentNamespaceHeld
+        exp_alerts: []
+  # Silent: an environment's namespace that is active.
+  - interval: 1m
+    input_series:
+      - series: 'kube_namespace_status_phase{cluster="cell-0",namespace="shop-production-a",phase="Terminating"}'
+        values: '0x25'
+      - series: 'kube_namespace_labels{cluster="cell-0",namespace="shop-production-a",label_runtime_getloopscale_com_environment="shop-production"}'
+        values: '1x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeEnvironmentNamespaceHeld
+        exp_alerts: []

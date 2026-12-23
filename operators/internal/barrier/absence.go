@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -49,9 +50,19 @@ type Verifier struct {
 
 // Verify proves that a drained environment's namespaces are empty. The namespaces are the
 // ones on the environment's record; a namespace labeled for the environment that the record
-// does not name refuses the proof. The listing starts only after the drain: from then on no
-// write of the operator can land. The proof holds for the record as it was read: any change
-// to the record makes MarkDeleted refuse it.
+// does not name refuses the proof.
+//
+// A namespace's 404 proves nothing by itself: the API server stores a CREATE admitted before
+// the deletion into a namespace already gone. Each namespace is held (Writer.Hold) until the
+// operator releases it here, which it does only once the namespace terminates, the record is
+// drained (from then on no write of the operator can land) and a listing through the hold
+// finds nothing else. The release is put on record before the hold's finalizer is removed;
+// a namespace counts as empty once its release is on record, and a namespace gone without
+// one refuses the proof. A pass that releases a namespace returns the proof only if every
+// namespace is released; the caller verifies again until it does.
+//
+// The proof holds for the record as it was read: any change to the record makes MarkDeleted
+// refuse it.
 func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string) (Absence, error) {
 	r, err := writes.Get(ctx, environment)
 	if err != nil {
@@ -72,8 +83,58 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			return Absence{}, fmt.Errorf("%w: namespace %s is labeled for %s but not on its record", ErrNotAbsent, ns.Name, environment)
 		}
 	}
-	if err := v.VerifyAbsence(ctx, r.GVRs(), r.Namespaces...); err != nil {
+	var resources []schema.GroupVersionResource
+	for _, name := range r.Namespaces {
+		ns := &corev1.Namespace{}
+		err := v.Client.Get(ctx, client.ObjectKey{Name: name}, ns)
+		released := slices.Contains(r.Released, name)
+		switch {
+		case apierrors.IsNotFound(err) && released:
+			continue
+		case apierrors.IsNotFound(err):
+			return Absence{}, fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)
+		case err != nil:
+			return Absence{}, fmt.Errorf("read namespace %s: %w", name, err)
+		case ns.Status.Phase != corev1.NamespaceTerminating:
+			return Absence{}, fmt.Errorf("%w: namespace %s is %s", ErrNotAbsent, name, ns.Status.Phase)
+		}
+		hold := &rbacv1.RoleBinding{}
+		err = v.Client.Get(ctx, client.ObjectKey{Namespace: name, Name: HoldName}, hold)
+		switch {
+		case apierrors.IsNotFound(err) && released:
+			continue
+		case apierrors.IsNotFound(err):
+			return Absence{}, fmt.Errorf("%w: %w: namespace %s has no hold", ErrNotAbsent, ErrNotHeld, name)
+		case err != nil:
+			return Absence{}, fmt.Errorf("read the hold of %s: %w", name, err)
+		}
+		if !released {
+			if err := held(hold); err != nil {
+				return Absence{}, fmt.Errorf("%w: %w", ErrNotAbsent, err)
+			}
+			if resources == nil {
+				if resources, err = v.resources(r.GVRs()); err != nil {
+					return Absence{}, err
+				}
+			}
+			if err := v.empty(ctx, resources, name); err != nil {
+				return Absence{}, err
+			}
+			if err := writes.MarkReleased(ctx, environment, name); err != nil {
+				return Absence{}, err
+			}
+		}
+		if err := v.release(ctx, hold); err != nil {
+			return Absence{}, err
+		}
+	}
+	if r, err = writes.Get(ctx, environment); err != nil {
 		return Absence{}, err
+	}
+	for _, name := range r.Namespaces {
+		if !slices.Contains(r.Released, name) || !r.Drained() {
+			return Absence{}, fmt.Errorf("%w: the record of %s changed during the proof", ErrNotAbsent, environment)
+		}
 	}
 	return Absence{environment: environment, version: r.version}, nil
 }
@@ -87,46 +148,45 @@ func (v *Verifier) Finish(ctx context.Context, writes *Store, environment string
 	return writes.MarkDeleted(ctx, proof)
 }
 
-// VerifyAbsence returns nil only if every namespace is gone or terminating, and a complete
-// listing of each finds nothing: every namespaced resource the API discovers, and every
-// resource in recorded (the ones the operator wrote to, at the version it wrote through). A
-// terminating namespace takes no new object; a gone one may still hold objects if it was
-// finalized by force, so it is listed too.
+// release removes HoldFinalizer from the hold, conditional on the version read.
+func (v *Verifier) release(ctx context.Context, hold *rbacv1.RoleBinding) error {
+	if !slices.Contains(hold.Finalizers, HoldFinalizer) {
+		return nil
+	}
+	hold.Finalizers = slices.DeleteFunc(hold.Finalizers, func(f string) bool { return f == HoldFinalizer })
+	if err := v.Client.Update(ctx, hold); err != nil {
+		return fmt.Errorf("release the hold of %s: %w", hold.Namespace, err)
+	}
+	return nil
+}
+
+// empty returns nil only if a complete listing of a terminating namespace finds nothing but
+// its hold: every namespaced resource the API discovers, and every resource the operator
+// wrote to, at the version it wrote through.
 //
 // Premise: the writes the proof must see are the operator's, and they all go through the
 // barrier, which the drain waits for. The control-plane users that exclusion.Admission lets
 // create in every namespace (the publisher of kube-root-ca.crt, the service account
-// controller) write outside the barrier: a CREATE of theirs admitted before the namespace
-// started terminating can be stored after its collection was listed. What they create is the
-// namespace's own scaffolding, which the namespace controller removes, never an object of the
-// environment.
-func (v *Verifier) VerifyAbsence(ctx context.Context, recorded []schema.GroupVersionResource, namespaces ...string) error {
-	resources, err := v.resources(recorded)
+// controller, the workload controllers) write outside the barrier: a CREATE of theirs
+// admitted before the namespace started terminating can be stored after its collection was
+// listed. What the first create is the namespace's own scaffolding, which the namespace
+// controller removes; what the workload controllers create names a root as owner by UID, and
+// is removed with it (TestLateDependentOfARootIsRemoved).
+func (v *Verifier) empty(ctx context.Context, resources []schema.GroupVersionResource, namespace string) error {
+	objects, err := v.list(ctx, resources, namespace)
 	if err != nil {
 		return err
 	}
-	for _, name := range namespaces {
-		ns := &corev1.Namespace{}
-		err := v.Client.Get(ctx, client.ObjectKey{Name: name}, ns)
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return fmt.Errorf("read namespace %s: %w", name, err)
-		case ns.Status.Phase != corev1.NamespaceTerminating:
-			return fmt.Errorf("%w: namespace %s is %s", ErrNotAbsent, name, ns.Status.Phase)
+	var remaining []string
+	for _, o := range objects {
+		if o.GetObjectKind().GroupVersionKind().Group == rbacv1.GroupName && o.resource == "rolebindings" && o.GetName() == HoldName {
+			continue
 		}
-		objects, err := v.list(ctx, resources, name)
-		if err != nil {
-			return err
-		}
-		if len(objects) > 0 {
-			var remaining []string
-			for _, o := range objects {
-				remaining = append(remaining, o.resource+"/"+o.GetName())
-			}
-			sort.Strings(remaining)
-			return fmt.Errorf("%w: namespace %s holds %s", ErrNotAbsent, name, strings.Join(remaining, ", "))
-		}
+		remaining = append(remaining, o.resource+"/"+o.GetName())
+	}
+	if len(remaining) > 0 {
+		sort.Strings(remaining)
+		return fmt.Errorf("%w: namespace %s holds %s", ErrNotAbsent, namespace, strings.Join(remaining, ", "))
 	}
 	return nil
 }

@@ -134,20 +134,23 @@ func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
 	}
 }
 
-// The operator creates the AnalysisRun of a canary step in the environment's execution
-// namespace, and the CREATE is held after admission while the environment closes and its
-// namespaces are deleted and finalized. The CREATE is on the barrier's record, so the
-// environment is not deleted while it is held. Released, it is stored in the gone namespace:
-// an orphan, which the end sees. The environment ends only once that AnalysisRun is gone, and
-// none is left after the ACK (GAnalysisBarrier).
+// The operator holds the environment's namespaces, creates the AnalysisRun of a canary step in
+// the execution namespace, and the CREATE is held after admission while the environment
+// closes and its namespaces are deleted. Without the holds the namespace controller finalizes
+// the empty namespaces while the CREATE is held, and the AnalysisRun is then stored in a
+// namespace already gone (the 404 that proves nothing). With them the namespaces stay
+// terminating; the CREATE is on the barrier's record, so the environment is not deleted while
+// it is held; released, the AnalysisRun is stored in the terminating namespace, which the
+// namespace controller empties. The environment ends once the operator released the holds
+// after the drain, and no AnalysisRun outlives it (GAnalysisBarrier, #1180).
 func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	ctx := context.Background()
 	env := "analysis-" + runID
-	app, err := namespace(ctx, "analysis-app", env)
+	app, err := unheldNamespace(ctx, "analysis-app", env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec, err := namespace(ctx, "analysis-exec", env)
+	exec, err := unheldNamespace(ctx, "analysis-exec", env)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +158,11 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	for _, ns := range []string{app, exec} {
+		if err := w.Hold(ctx, ns, operatorSubject()[0]); err != nil {
+			t.Fatalf("the operator holds %s: %v", ns, err)
+		}
+	}
 
 	held, release := holds.arm("")
 	t.Cleanup(release)
@@ -180,51 +188,55 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	deleted := time.Now()
 	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotDrained) {
 		t.Fatalf("the environment ended with the AnalysisRun CREATE held: %v", err)
 	}
-	// The namespace controller finalizes the empty namespaces while the CREATE is held. The
-	// hold point answers within the webhook's 30 seconds. With app gone too, only the stored
-	// AnalysisRun can keep the environment from being absent.
-	waitGone(t, exec, 20*time.Second)
-	waitGone(t, app, 5*time.Second)
+	// Without the holds the empty namespaces are finalized well within this time; the hold
+	// point answers within the webhook's 30 seconds.
+	time.Sleep(20 * time.Second)
+	for _, ns := range []string{app, exec} {
+		if gone(t, ns) {
+			t.Fatalf("namespace %s was finalized while the operator held it and a CREATE in it was pending", ns)
+		}
+	}
 
 	release()
 	within(t, "the end of the held CREATE", time.Minute, created)
 	if createErr != nil {
 		t.Fatalf("the held CREATE was not stored: %v", createErr)
 	}
-	open, err := w.ResolvePending(ctx)
-	if err != nil {
+	if open, err := w.ResolvePending(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if len(open) != 0 {
+	} else if len(open) != 0 {
 		t.Fatalf("the stored CREATE is still pending: %+v", open)
 	}
+	// The operator ends the environment as soon as a listing of each held namespace finds
+	// nothing but the hold, and releases the holds.
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		err := verifier().Finish(ctx, writes(), env)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, barrier.ErrNotAbsent) || time.Now().After(deadline) {
+			t.Fatalf("the end of the environment after the drain: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+	ended := time.Now()
+	waitGone(t, exec, 2*time.Minute)
+	waitGone(t, app, 2*time.Minute)
+	// The held time the namespace alert's threshold is weighed against
+	// (prometheusrule-delivery.yaml).
+	t.Logf("the namespaces were held %s after their deletion; gone %s after the end of the environment",
+		ended.Sub(deleted).Round(time.Second), time.Since(ended).Round(time.Second))
 	orphan, err := adminDyn.Resource(analysisRuns).Namespace(exec).Get(ctx, "step-1", metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("the AnalysisRun stored in the gone namespace: %v", err)
+	if err == nil {
+		t.Fatalf("the AnalysisRun %s (attempt UID %s) outlived the deletion of %s in its gone namespace", orphan.GetUID(), attempt.UID, env)
 	}
-	if orphan.GetUID() != attempt.UID {
-		t.Fatalf("the AnalysisRun in %s has UID %s, the attempt stored %s", exec, orphan.GetUID(), attempt.UID)
-	}
-	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "namespace "+exec+" holds") {
-		t.Fatalf("the environment ended with the AnalysisRun %s left in its gone namespace: %v", orphan.GetUID(), err)
-	}
-	// An administrator removes the orphan, by its UID.
-	uid := orphan.GetUID()
-	if err := adminDyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
-		t.Fatalf("the administrator's DELETE of the orphan in the gone namespace %s: %v", exec, err)
-	}
-	if err := verifier().Finish(ctx, writes(), env); err != nil {
-		t.Fatalf("the end of the environment once the AnalysisRun is gone: %v", err)
-	}
-	left, err := adminDyn.Resource(analysisRuns).Namespace(exec).List(ctx, metav1.ListOptions{})
-	if err != nil {
+	if !apierrors.IsNotFound(err) {
 		t.Fatal(err)
-	}
-	if len(left.Items) > 0 {
-		t.Fatalf("an AnalysisRun outlived the deletion of %s: %s", env, left.Items[0].GetName())
 	}
 }
 

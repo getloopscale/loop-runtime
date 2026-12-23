@@ -17,7 +17,9 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
@@ -347,6 +349,12 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return resp
 	}
+	if !controller && releasesOnly(req) {
+		// Removing a finalizer ends something the operator decided on; stored late, it still
+		// only lets go what it decided to let go. The hold of a namespace is released this way
+		// once its environment is closed.
+		return resp
+	}
 	// A dry run stores nothing, and the record is a side effect: the webhook is registered
 	// with sideEffects NoneOnDryRun and leaves the record alone.
 	if req.DryRun != nil && *req.DryRun {
@@ -400,6 +408,34 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	}
 	resp.AuditAnnotations = map[string]string{key: a.ID}
 	return resp
+}
+
+// releasesOnly reports whether an update only removes finalizers: the object is the same as
+// before but for fewer finalizers. The webhook cannot tell a conditional update from an
+// unconditional one (the API server fills in the resourceVersion of the latter before
+// admission); the operator's release carries the version it read (Verifier.release).
+func releasesOnly(req *admissionv1.AdmissionRequest) bool {
+	if req.Operation != admissionv1.Update || req.SubResource != "" {
+		return false
+	}
+	var before, after unstructured.Unstructured
+	if before.UnmarshalJSON(req.OldObject.Raw) != nil || after.UnmarshalJSON(req.Object.Raw) != nil {
+		return false
+	}
+	kept, had := after.GetFinalizers(), before.GetFinalizers()
+	if len(kept) >= len(had) {
+		return false
+	}
+	for _, f := range kept {
+		if !slices.Contains(had, f) {
+			return false
+		}
+	}
+	for _, o := range []*unstructured.Unstructured{&before, &after} {
+		unstructured.RemoveNestedField(o.Object, "metadata", "finalizers")
+		unstructured.RemoveNestedField(o.Object, "metadata", "managedFields")
+	}
+	return equality.Semantic.DeepEqual(before.Object, after.Object)
 }
 
 // addsDependent reports whether a write names an owner its object did not name before: a

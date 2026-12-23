@@ -275,7 +275,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: ["", "apps", "batch", "policy", "autoscaling", "argoproj.io", "keda.sh", "http.keda.sh", "traefik.io", "cert-manager.io", "runtime.getloopscale.com"]
+      - apiGroups: ["", "apps", "batch", "policy", "autoscaling", "argoproj.io", "keda.sh", "http.keda.sh", "traefik.io", "cert-manager.io", "runtime.getloopscale.com", "rbac.authorization.k8s.io"]
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["*"]
@@ -299,5 +299,43 @@ metadata:
   name: loop-runtime-cell-operator-namespaces
 spec:
   policyName: loop-runtime-cell-operator-namespaces
+  validationActions: [Deny]
+---
+# The only RoleBinding the cell operator writes is the hold of a delivery namespace
+# (barrier.Writer.Hold): the inventory ClusterRole bound to the operator itself. It may bind
+# that ClusterRole, so without this policy it could grant the listing to anyone; the
+# namespaces policy above keeps the hold in delivery namespaces.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-holds
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+        scope: Namespaced
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        object.metadata.name == 'loop-runtime-delivery-operator-inventory' &&
+        object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'loop-runtime-delivery-operator-inventory' &&
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == '{{ .Values.cellDelivery.operatorServiceAccount }}' &&
+        object.subjects[0].namespace == 'loop-runtime-system'
+      message: "The cell operator binds only the inventory ClusterRole, to itself, in the hold of a delivery namespace."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-holds
+spec:
+  policyName: loop-runtime-cell-operator-holds
   validationActions: [Deny]
 {{- end }}

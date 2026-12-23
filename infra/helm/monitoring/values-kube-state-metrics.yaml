@@ -22,9 +22,11 @@ service:
 # app and environment (tenant-app-recording-rules.yml).
 #
 # The namespace label tells a tenant app's namespace from a platform one: the workload
-# alerts (prometheusrule-warning.yaml) join on kube_namespace_labels.
+# alerts (prometheusrule-warning.yaml) join on kube_namespace_labels. The environment label
+# marks a namespace the cell operator holds until its environment is proven empty: the
+# delivery alerts (prometheusrule-delivery.yaml) join on it.
 metricLabelsAllowlist:
-  - namespaces=[runtime.getloopscale.com/managed-by]
+  - namespaces=[runtime.getloopscale.com/managed-by,runtime.getloopscale.com/environment]
   - pods=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
   - services=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
 

@@ -33,6 +33,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -348,6 +349,9 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
 		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{widgetGroup}, APIVersions: []string{"*"},
 			Resources: []string{"widgets"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
+		// The hold of each environment's namespace, made and released by the operator.
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{rbacv1.GroupName}, APIVersions: []string{"v1"},
+			Resources: []string{"rolebindings"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
 	}
 	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
@@ -442,8 +446,14 @@ func environment(t *testing.T, prefix string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := writer(t, ns).Hold(context.Background(), ns, operatorSubject); err != nil {
+		t.Fatal(err)
+	}
 	return ns
 }
+
+// operatorSubject is the operator, as a binding names it.
+var operatorSubject = rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorName}
 
 // writer is the operator's writer for an environment, at generation 1.
 func writer(t *testing.T, env string) *barrier.Writer {

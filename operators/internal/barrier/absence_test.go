@@ -6,10 +6,14 @@ package barrier_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
@@ -132,5 +136,116 @@ func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	env := "platform-env"
 	if err := adminStore().Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
 		t.Fatalf("an environment was opened in the platform namespace: %v", err)
+	}
+}
+
+func holdOf(t *testing.T, ns string) *rbacv1.RoleBinding {
+	t.Helper()
+	rb := &rbacv1.RoleBinding{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: barrier.HoldName}, rb); err != nil {
+		t.Fatal(err)
+	}
+	return rb
+}
+
+// The operator releases the hold of a terminating namespace only once the environment is
+// drained and a listing through the hold finds nothing else; the release goes on record
+// before the finalizer is removed, and the removal passes the closed barrier.
+func TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing(t *testing.T) {
+	ctx := context.Background()
+	env := environment(t, "release")
+	w := writer(t, env)
+	left := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "left"}}
+	if _, err := w.Create(ctx, left); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
+		t.Fatalf("the environment ended with a ConfigMap left in its namespace: %v", err)
+	}
+	if rb := holdOf(t, env); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatal("the hold was released with a ConfigMap left")
+	}
+	if r := record(t, env); len(r.Released) != 0 {
+		t.Fatalf("the release is on record with a ConfigMap left: %v", r.Released)
+	}
+	if err := admin.Delete(ctx, left); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Finish(ctx, adminStore(), env); err != nil {
+		t.Fatalf("the end of the emptied environment: %v", err)
+	}
+	if rb := holdOf(t, env); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatal("the environment ended and its namespace is still held")
+	}
+	if r := record(t, env); !slices.Equal(r.Released, []string{env}) || r.Phase != barrier.PhaseDeleted {
+		t.Fatalf("the record is %s with %v released", r.Phase, r.Released)
+	}
+}
+
+// A release on record whose finalizer removal was lost (the operator stopped in between) is
+// completed by the next pass: the namespace is not left held for ever.
+func TestReleaseOnRecordIsCompleted(t *testing.T) {
+	ctx := context.Background()
+	env := closedAndEmpty(t, "completed")
+	if err := adminStore().MarkReleased(ctx, env, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier(t).Finish(ctx, adminStore(), env); err != nil {
+		t.Fatal(err)
+	}
+	if rb := holdOf(t, env); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatal("the release on record was not completed")
+	}
+}
+
+// A namespace of an environment without its hold proves nothing either.
+func TestUnheldNamespaceIsNoProof(t *testing.T) {
+	ctx := context.Background()
+	env := closedAndEmpty(t, "unheld")
+	rb := holdOf(t, env)
+	rb.Finalizers = nil
+	if err := admin.Update(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, rb); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifier(t).Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotHeld) {
+		t.Fatalf("an unheld namespace proved the environment absent: %v", err)
+	}
+}
+
+// Once the environment is closed, the operator's update of its hold passes the barrier only
+// when it does nothing but remove finalizers.
+func TestClosedBarrierAdmitsOnlyTheRelease(t *testing.T) {
+	ctx := context.Background()
+	env := closedAndEmpty(t, "only-release")
+	op := operatorClient(t)
+	rb := &rbacv1.RoleBinding{}
+	if err := op.Get(ctx, client.ObjectKey{Namespace: env, Name: barrier.HoldName}, rb); err != nil {
+		t.Fatal(err)
+	}
+	changed := rb.DeepCopy()
+	changed.Finalizers = nil
+	changed.Labels = map[string]string{"changed": "true"}
+	if err := op.Update(ctx, changed); err == nil {
+		t.Fatal("the closed barrier admitted an update of the hold that changes its labels")
+	}
+	renamed := rb.DeepCopy()
+	renamed.Subjects = append(renamed.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "someone"})
+	if err := op.Update(ctx, renamed); err == nil {
+		t.Fatal("the closed barrier admitted an update of the hold that keeps its finalizers and adds a subject")
+	}
+	rb.Finalizers = nil
+	if err := op.Update(ctx, rb); err != nil {
+		t.Fatalf("the closed barrier refused the release of the hold: %v", err)
 	}
 }
