@@ -125,7 +125,7 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		}, "charts/vendored: license file LICENSE is missing or empty"},
 		{"another project's license text sits outside a root", func(f map[string]string) {
 			f["mod/copied.go"] = "/*\n" + apacheText + "\n*/\npackage mod\n"
-		}, `mod/copied.go: carries "Licensed under the Apache License"`},
+		}, `mod/copied.go: carries "Licensed under the Apache ` + "License\""},
 		{"an MIT grant sits outside a root", func(f map[string]string) {
 			f["web/vendor.js"] = "// Permission is hereby granted, " + "free of charge, to any person\n"
 		}, "web/vendor.js: carries"},
@@ -134,10 +134,10 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		}, "mod/bsd.go: carries"},
 		{"another SPDX identifier sits outside a root", func(f map[string]string) {
 			f["db/001.up.sql"] = "-- " + spdx + "Apache-2.0\n"
-		}, "db/001.up.sql: SPDX-License-Identifier: Apache-2.0 outside a third-party root"},
+		}, "db/001.up.sql: " + spdx + "Apache-2.0 outside a third-party root"},
 		{"a second SPDX line in an own file names another license", func(f map[string]string) {
 			f["mod/own.go"] = "// " + spdx + OwnLicense + "\n// " + spdx + "MIT\n"
-		}, "mod/own.go: SPDX-License-Identifier: MIT outside"},
+		}, "mod/own.go: " + spdx + "MIT outside"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := good()

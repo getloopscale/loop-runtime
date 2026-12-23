@@ -868,8 +868,14 @@ jobs:
             cid=$(docker create "$image")
             docker cp "$cid:/licenses" "$dir/licenses"
             docker rm "$cid" >/dev/null
-            cmp THIRD_PARTY_NOTICES "$dir/licenses/THIRD_PARTY_NOTICES"
-            grep -q "BSD" "$dir/licenses/go/LICENSE"
+            if ! cmp THIRD_PARTY_NOTICES "$dir/licenses/THIRD_PARTY_NOTICES"; then
+              echo "::error::$image carries a THIRD_PARTY_NOTICES other than the repository's" >&2
+              exit 1
+            fi
+            if ! grep -q "The Go Authors" "$dir/licenses/go/LICENSE"; then
+              echo "::error::$image carries no license of the Go standard library" >&2
+              exit 1
+            fi
             for f in "$@"; do
               if [ ! -s "$dir/licenses/$f" ]; then
                 echo "::error::$image has no /licenses/$f" >&2
