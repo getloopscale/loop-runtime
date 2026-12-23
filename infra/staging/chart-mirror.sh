@@ -138,7 +138,7 @@ for rel in json.loads(sys.argv[2]):
 # On staging a chart no staging helmfile installs is preprod's alone, and is left out.
 mirrored_charts() {
   local installed
-  installed=$(upstream_charts)
+  installed=$(upstream_charts) || return 1
   [ -z "$installed" ] || printf '%s\n' "$installed"
   [ -f "$AHEAD_LOCK" ] || return 0
   SKIP_UNINSTALLED=$([ "$ENV" = staging ] && echo 1 || echo 0) python3 -c '

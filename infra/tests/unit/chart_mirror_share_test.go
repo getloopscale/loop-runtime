@@ -133,15 +133,18 @@ func TestChartMirrorShareRefusesACopyThatNeedsALogin(t *testing.T) {
 	}
 }
 
-// A helmfile that cannot render its repositories is a failure, not a list with no chart in it.
+// A helmfile that cannot render its repositories is a failure, not a shorter list of charts,
+// even when the helmfiles before it already named every chart of the lock.
 func TestChartMirrorShareFailsWhenTheRepositoriesDoNotRender(t *testing.T) {
 	bin, calls := shareHarness(t, "the reviewed package")
 	writeStub(t, bin, "helmfile", `case " $* " in
+  *secrets.helmfile*" build "*) exit 1 ;;
   *" list "*) echo '[{"chart":"karpenter/karpenter-crd","version":"`+shareVersion+`"}]' ;;
-  *" build "*) exit 1 ;;
+  *" build "*) printf 'repositories:\n- name: karpenter\n  url: public.ecr.aws/karpenter\n  oci: true\n' ;;
 esac
 `)
-	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+shareLock(t, "the reviewed package")), "share")
+	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock), "share")
 	if err == nil || !strings.Contains(out, "helmfile exited 1") {
 		t.Fatalf("a failed render must fail the run, got err %v:\n%s", err, out)
 	}
