@@ -11,13 +11,14 @@ import (
 
 // The cell delivery contract (#1066) lives on the cells: the tenant controller writes
 // EnvironmentRegistration and CellEnvironment there, and the delivery agent writes
-// EnvironmentRelease there. Its admission policies take CellEnvironment as their
+// EnvironmentRelease and EnvironmentStatusRecord there. Its admission policies take CellEnvironment as their
 // parameter, so a cell needs those three CRDs before the policies install. Core keeps
 // the CRDs of its own controllers and installs none of the delivery ones.
 var deliveryCRDs = []string{
 	"cellenvironments.runtime.getloopscale.com",
 	"environmentregistrations.runtime.getloopscale.com",
 	"environmentreleases.runtime.getloopscale.com",
+	"environmentstatusrecords.runtime.getloopscale.com",
 }
 
 var coreCRDs = []string{
