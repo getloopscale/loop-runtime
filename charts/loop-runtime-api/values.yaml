@@ -102,6 +102,21 @@ config:
   # deleted before any release (#681). The API's role needs ecr:DescribeImages,
   # ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant repositories.
   tenantRegistryEcr: false
+  # With tenantRegistryEcr the API creates tenant repositories and mints each build's push
+  # credential through sessions of this role, tagged with the tenant (infra-live
+  # identity/tenant-registry). Required then.
+  tenantRegistryRoleArn: ""
+  # How long such a session lasts: at least a build's deadline plus the credential margin
+  # (40 minutes), at most the role's maximum session duration.
+  tenantRegistrySessionSeconds: 3600
+  # The KMS key the tenant repositories are encrypted with; empty is AES256.
+  tenantRegistryKmsKeyArn: ""
+  # The lifecycle every tenant repository the API creates carries.
+  tenantRegistryUntaggedExpireDays: 7
+  tenantRegistryKeepTaggedCount: 10
+  # Without tenantRegistryEcr, the registry config every build pushes with, such as
+  # {"auths":{}} for a development registry that takes anonymous pushes. Required then.
+  buildRegistryConfig: ""
   # With tenantRegistryEcr, the hourly sweep for image repositories of deleted projects
   # only logs and counts what it would delete until this is false (#1018).
   registrySweepDryRun: true
