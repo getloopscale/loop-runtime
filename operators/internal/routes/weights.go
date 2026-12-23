@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"slices"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -60,16 +62,20 @@ func (svc weightedService) usable(ready map[string]bool) bool {
 	if svc.LoadBalancer == nil {
 		return false
 	}
+	// The balancer sends to every server not fenced, so each of them must be ready at the
+	// address and port it is sent to; one ready server does not cover another that is gone.
+	usable := false
 	for _, server := range svc.LoadBalancer.Servers {
-		u, err := url.Parse(server.URL)
-		if err != nil || server.Fenced {
+		if server.Fenced {
 			continue
 		}
-		if ready[u.Hostname()] {
-			return true
+		u, err := url.Parse(server.URL)
+		if err != nil || !ready[u.Host] {
+			return false
 		}
+		usable = true
 	}
-	return false
+	return usable
 }
 
 // rawRouter is a router of Traefik's /api/rawdata with what ServesWeights reads.
@@ -108,11 +114,11 @@ func (r rawRouter) competes(o rawRouter) bool {
 // when an enabled router of rule routes to it and no other enabled router of the same rule, on
 // a common entry point, ranks as high. A router of another rule (another host) proves nothing
 // about the promoted one.
-func carried(routers map[string]rawRouter, wrr weightedService, rule string) error {
-	err := fmt.Errorf("no enabled route of rule %s uses it", rule)
+func carried(routers map[string]rawRouter, wrr weightedService, rule, entryPoint string) error {
+	err := fmt.Errorf("no enabled route of rule %s on entry point %s uses it", rule, entryPoint)
 	for _, name := range wrr.UsedBy {
 		r, ok := routers[name]
-		if !ok || r.Status != "enabled" || r.Rule != rule {
+		if !ok || r.Status != "enabled" || r.Rule != rule || !slices.Contains(r.Using, entryPoint) {
 			continue
 		}
 		err = nil
@@ -175,7 +181,7 @@ func (svc weightedService) service(namespace string) string {
 // naming), and records the Kubernetes objects each service comes from in its metadata
 // (pkg/provider/kubernetes/crd/kubernetes_http.go, buildServicesLB, in v3.8.2): the reader
 // goes by the metadata, whatever the names.
-func (r Routers) ServesWeights(ctx context.Context, namespace, name, rule string, weights map[string]int64) error {
+func (r Routers) ServesWeights(ctx context.Context, namespace, name, rule, entryPoint string, weights map[string]int64) error {
 	ready, err := r.readyEndpoints(ctx, namespace, weights)
 	if err != nil {
 		return err
@@ -197,7 +203,7 @@ func (r Routers) ServesWeights(ctx context.Context, namespace, name, rule string
 		if err != nil {
 			return fmt.Errorf("%w: router pod %s/%s did not answer: %v", ErrNotServing, pod.Namespace, pod.Name, err)
 		}
-		got, err := servedWeights(raw, namespace, name, rule, ready)
+		got, err := servedWeights(raw, namespace, name, rule, entryPoint, ready)
 		if err != nil {
 			return fmt.Errorf("%w: router pod %s/%s: %v", ErrNotServing, pod.Namespace, pod.Name, err)
 		}
@@ -232,7 +238,11 @@ func (r Routers) readyEndpoints(ctx context.Context, namespace string, weights m
 					continue
 				}
 				for _, address := range ep.Addresses {
-					ready[service][address] = true
+					for _, port := range slice.Ports {
+						if port.Port != nil {
+							ready[service][net.JoinHostPort(address, strconv.Itoa(int(*port.Port)))] = true
+						}
+					}
 				}
 			}
 		}
@@ -246,7 +256,7 @@ func (r Routers) readyEndpoints(ctx context.Context, namespace string, weights m
 // servedWeights reads, from one replica's runtime configuration, the weights it serves for
 // TraefikService namespace/name through a route of rule, by Kubernetes Service name; ready
 // are the ready endpoint addresses of each Service of nonzero weight.
-func servedWeights(raw []byte, namespace, name, rule string, ready map[string]map[string]bool) (map[string]int64, error) {
+func servedWeights(raw []byte, namespace, name, rule, entryPoint string, ready map[string]map[string]bool) (map[string]int64, error) {
 	var c struct {
 		Routers  map[string]rawRouter       `json:"routers"`
 		Services map[string]weightedService `json:"services"`
@@ -271,7 +281,7 @@ func servedWeights(raw []byte, namespace, name, rule string, ready map[string]ma
 	if wrr.Status == "disabled" {
 		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s is disabled", namespace, name)
 	}
-	if err := carried(c.Routers, *wrr, rule); err != nil {
+	if err := carried(c.Routers, *wrr, rule, entryPoint); err != nil {
 		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s carries no traffic: %w", namespace, name, err)
 	}
 	got := map[string]int64{}

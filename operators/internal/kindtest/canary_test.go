@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -51,9 +52,12 @@ type load struct {
 	answered int
 	cut      int
 	failures int
-	// streams counts the streams answered whole; open, the streams in flight now.
+	// streams counts the streams answered whole. marks counts the marks set (each right after
+	// a change), and crossed the streams answered whole that had their headers before a mark
+	// and ended after it: requests in flight across a change.
 	streams int
-	open    int
+	marks   int
+	crossed int
 	first   string
 	stop    func()
 }
@@ -96,12 +100,8 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 			for ctx.Err() == nil {
 				l.mu.Lock()
 				l.sent++
-				l.open++
 				l.mu.Unlock()
 				l.account(ctx, hc, "/sse")
-				l.mu.Lock()
-				l.open--
-				l.mu.Unlock()
 			}
 		}()
 	}
@@ -127,7 +127,11 @@ func (l *load) account(ctx context.Context, hc *http.Client, path string) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostOf("web")+path, nil)
 	resp, err := hc.Do(req)
 	var body []byte
+	mark := -1
 	if err == nil {
+		l.mu.Lock()
+		mark = l.marks
+		l.mu.Unlock()
 		body, err = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 	}
@@ -138,16 +142,22 @@ func (l *load) account(ctx context.Context, hc *http.Client, path string) {
 		want = stream
 	}
 	switch {
+	// A status already received is judged even when the end of the load cuts its body.
+	case resp != nil && resp.StatusCode != http.StatusOK:
+		l.fail(fmt.Sprintf("%s: status %d, body %q", path, resp.StatusCode, body))
 	case err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled):
 		l.cut++
 	case err != nil:
 		l.fail(path + ": " + err.Error())
-	case resp.StatusCode != http.StatusOK || string(body) != want:
+	case string(body) != want:
 		l.fail(fmt.Sprintf("%s: status %d, body %q", path, resp.StatusCode, body))
 	case !l.pods[resp.Header.Get("X-Pod")] || resp.Header.Get("X-Router") == "":
 		l.fail(fmt.Sprintf("%s: an answer from pod %q through router %q", path, resp.Header.Get("X-Pod"), resp.Header.Get("X-Router")))
 	case path == "/sse":
 		l.streams++
+		if l.marks > mark {
+			l.crossed++
+		}
 	default:
 		router := resp.Header.Get("X-Router")
 		if l.answers[router] == nil {
@@ -158,31 +168,30 @@ func (l *load) account(ctx context.Context, hc *http.Client, path string) {
 	}
 }
 
-// streaming waits until a stream is in flight and returns the streams answered whole so far.
-func (l *load) streaming(t *testing.T) int {
+// marked sets a mark right after a change and returns the streams that crossed one so far.
+func (l *load) marked() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.marks++
+	return l.crossed
+}
+
+// crossedSince waits until a stream that had its headers before the mark crossed was set is
+// answered whole after it.
+func (l *load) crossedSince(t *testing.T, crossed int, what string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		l.mu.Lock()
-		open, done := l.open, l.streams
+		n := l.crossed
 		l.mu.Unlock()
-		if open > 0 {
-			return done
+		if n > crossed {
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("no stream in flight for ten seconds")
+			t.Fatalf("%s: no stream open across it was answered whole", what)
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// streamedSince checks that streams were answered whole since done.
-func (l *load) streamedSince(t *testing.T, done int, what string) {
-	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.streams <= done {
-		t.Fatalf("%s: no stream answered whole since it", what)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
@@ -299,10 +308,16 @@ func checkShares(t *testing.T, s *served, l *load, candidate string, weight func
 // waitShares measures windows until one shows weight(router) on every router replica, for
 // the moment the routers take to install a change. Every window must be free of failures,
 // unless tolerant: before the measured run starts, a replica may still be installing the
-// routes, and the wait is for a clean window.
-func waitShares(t *testing.T, s *served, l *load, candidate string, what string, tolerant bool, weight func(string) int64) {
+// routes, and the wait is for a clean window. Each replica in present must be among the
+// measured ones, along with at least one other.
+func waitShares(t *testing.T, s *served, l *load, candidate string, what string, tolerant bool, weight func(string) int64, present ...string) {
 	t.Helper()
 	routers := routerPods(t, s)
+	for _, r := range present {
+		if !slices.Contains(routers, r) || len(routers) < 2 {
+			t.Fatalf("%s: router replica %s is not measured with another one, the replicas are %v", what, r, routers)
+		}
+	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		by, failed := l.next(t, candidate, window)
@@ -316,7 +331,8 @@ func waitShares(t *testing.T, s *served, l *load, candidate string, what string,
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s: no window shows it within two minutes: %v", what, err)
+			total, first := l.failed()
+			t.Fatalf("%s: no clean window within two minutes: %v; %d requests failed in all, the first: %s", what, err, total, first)
 		}
 	}
 }
@@ -449,7 +465,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	settle(t, s.w)
 
 	pod := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
-	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80,
+	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80, EntryPoint: "websecure",
 		ConfirmedWorkload: canary.Workload{GVK: pod, Name: confirmed}, CandidateWorkload: canary.Workload{GVK: pod, Name: candidate},
 		Rule: "Host(`" + hostOf("web") + "`)"}
 	newCanary := func(r canary.Routers) *canary.Canary {
@@ -490,23 +506,23 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	// the object, the replicas that saw the deletion serve the stable route alone, and the
 	// held one still serves 50.
 	lag.shut()
-	streamed := l.streaming(t)
 	deleteWeighted(t, p)
+	streamed := l.marked()
 	waitShares(t, s, l, candidate, "the weighted object deleted, one replica held", false, func(r string) int64 {
 		if r == held.Name {
 			return 50
 		}
 		return 0
-	})
+	}, held.Name)
 
-	l.streamedSince(t, streamed, "the first deletion")
+	l.crossedSince(t, streamed, "the first deletion")
 	hv := &heldVerification{routers: s.reader}
 	second := &driver{t: t, c: newCanary(hv)}
 	second.until(time.Minute, func(st canary.State) bool {
 		return st.WeightedUID != "" && st.Generation == before.Generation+1
 	})
-	// The recovery publishes the frozen 20 on the recreated object. The held replica has not
-	// seen it: nothing is certified.
+	// The recovery publishes the frozen 20 only once every replica serves the recreated object
+	// at step 0. The held replica has not seen it: nothing is published or certified.
 	for range 10 {
 		second.once()
 		time.Sleep(500 * time.Millisecond)
@@ -551,10 +567,10 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 
 	// The second loss, with that verification in flight. Every replica serves the stable route
 	// alone until the operator recreates the object.
-	streamedAgain := l.streaming(t)
 	deleteWeighted(t, p)
+	streamedAgain := l.marked()
 	waitShares(t, s, l, candidate, "the weighted object deleted again", false, every(0))
-	l.streamedSince(t, streamedAgain, "the second deletion")
+	l.crossedSince(t, streamedAgain, "the second deletion")
 	third := &driver{t: t, c: newCanary(s.reader)}
 	third.until(time.Minute, func(st canary.State) bool {
 		return st.WeightedUID != "" && st.Generation == before.Generation+2

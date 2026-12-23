@@ -47,6 +47,11 @@ type Promotion struct {
 	ConfirmedWorkload Workload
 	CandidateWorkload Workload
 	Rule              string
+	// EntryPoint is the Traefik entry point the promoted traffic comes in by.
+	EntryPoint string
+	// Labels are set on the weighted object: the identity of the tenant, project and
+	// environment the cell's admission requires on every object the operator writes.
+	Labels map[string]string
 }
 
 // Weights are the weights of step on each Service, by Service name, in recovery generation
@@ -79,14 +84,19 @@ var (
 // Routers tells whether every router serves the weights of a TraefikService.
 type Routers interface {
 	// ServesWeights returns nil when every router serves TraefikService namespace/name with
-	// exactly weights, by Service name, through an enabled route of rule that wins over the
-	// others of that rule, and with a ready endpoint behind each Service of nonzero weight.
-	ServesWeights(ctx context.Context, namespace, name, rule string, weights map[string]int64) error
+	// exactly weights, by Service name, through an enabled route of rule on entryPoint that
+	// wins over the others of that rule there, and with only ready endpoints behind each
+	// Service of nonzero weight.
+	ServesWeights(ctx context.Context, namespace, name, rule, entryPoint string, weights map[string]int64) error
 }
 
 // Canary drives one promotion. Its state lives in the environment's barrier record, so a new
-// process, or a new leader, goes on from the last write that landed. One Canary runs one
-// reconcile at a time; a deposed leader's state changes are refused by the record.
+// process, or a new leader, goes on from the last write that landed. Across replicas the
+// guard is the leader election and the conditional writes: every state change is conditional
+// on the record's resourceVersion and on the caller's leader generation (a deposed leader's is
+// refused), and every write to the weighted object on its UID and resourceVersion. The mutex
+// only keeps two reconciles of one Canary in one process from interleaving; it guards nothing
+// between processes.
 type Canary struct {
 	// Writer sends the operator's writes through the barrier; Writer.Generation is the
 	// leader generation every state change is conditional on.
@@ -98,7 +108,8 @@ type Canary struct {
 
 	// cluster replaces the API server in the tests.
 	cluster cluster
-	mu      sync.Mutex
+	// mu serializes the reconciles of this Canary within the process.
+	mu sync.Mutex
 }
 
 // cluster is what Reconcile reads and writes.
@@ -312,6 +323,13 @@ func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
 			err = cl.remove(ctx, obj)
 		}
 	case Publish:
+		// The weights move only from weights the routers serve now: in the progress, the
+		// certified step, whose route may have gone since; in the start and the recovery,
+		// step 0 of the object just created, before the frozen step goes out (plan section
+		// 6.2). The proof is not a certification: a recovery verifies only the frozen step.
+		if err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); err != nil {
+			return d, c.wrap(d, fmt.Errorf("%w: step %d before publishing step %d: %w", ErrNotServed, o.Step, d.Step, err))
+		}
 		c.setWeights(obj, d.Step, s.Generation)
 		if err = cl.update(ctx, obj); err == nil {
 			// The objects of the promotion may change between the check and the write; the
@@ -346,6 +364,7 @@ func (c *Canary) create(ctx context.Context, cl cluster, s State) error {
 	fresh.SetGroupVersionKind(TraefikService)
 	fresh.SetNamespace(c.Promotion.Namespace)
 	fresh.SetName(c.Promotion.Name)
+	fresh.SetLabels(maps.Clone(c.Promotion.Labels))
 	c.setWeights(fresh, 0, s.Generation)
 	if err := cl.create(ctx, fresh); err != nil {
 		return err
@@ -445,13 +464,13 @@ func (l live) remove(ctx context.Context, obj *unstructured.Unstructured) error 
 }
 
 func (l live) serves(ctx context.Context, weights map[string]int64) error {
-	return l.c.Routers.ServesWeights(ctx, l.c.Promotion.Namespace, l.c.Promotion.Name, l.c.Promotion.Rule, weights)
+	return l.c.Routers.ServesWeights(ctx, l.c.Promotion.Namespace, l.c.Promotion.Name, l.c.Promotion.Rule, l.c.Promotion.EntryPoint, weights)
 }
 
 // identity reads the two Services and the two workloads from the API server.
 func (l live) identity(ctx context.Context) (Identity, error) {
 	p := l.c.Promotion
-	id := Identity{Rule: p.Rule}
+	id := Identity{Rule: p.Rule + " on " + p.EntryPoint}
 	destinations := sha256.New()
 	for _, svc := range []struct {
 		name string

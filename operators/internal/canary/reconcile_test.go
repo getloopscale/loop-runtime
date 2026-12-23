@@ -341,3 +341,51 @@ func TestRemovalNeverDeletesAnObjectBoundAfterTheSnapshot(t *testing.T) {
 		t.Fatalf("the removal returned %v, want %v", bErr, ErrStateMoved)
 	}
 }
+
+// The weighted object carries the promotion's labels, the identity of the tenant, project and
+// environment the cell's admission requires on every TraefikService the operator writes.
+func TestCreatedObjectCarriesThePromotionLabels(t *testing.T) {
+	c, f := fakeCanary(t)
+	c.Promotion.Labels = map[string]string{"runtime.getloopscale.com/environment-uid": "e1"}
+	if d, err := c.Reconcile(context.Background()); d.Kind != Create || err != nil {
+		t.Fatalf("the first reconcile decided %v, %v; want to create the object", d, err)
+	}
+	if got := f.obj.GetLabels()["runtime.getloopscale.com/environment-uid"]; got != "e1" {
+		t.Fatalf("the created object has labels %v, want the promotion's", f.obj.GetLabels())
+	}
+}
+
+// The recovery publishes the frozen step only once every router serves the recreated object
+// at step 0: the stable distribution is proven on the new object before it moves.
+func TestRecoveryProvesTheRecreatedObjectBeforeRepublishing(t *testing.T) {
+	c, f := fakeCanary(t)
+	run(t, c, f, certified(1))
+	f.deleteObject()
+	f.served = nil
+	ctx := context.Background()
+	for _, want := range []Kind{RecordLoss, Create} {
+		if d, err := c.Reconcile(ctx); d.Kind != want || err != nil {
+			t.Fatalf("the recovery decided %v, %v; want %s", d, err, want)
+		}
+	}
+	version := f.obj.GetResourceVersion()
+	if d, err := c.Reconcile(ctx); d.Kind != Publish || !errors.Is(err, ErrNotServed) || f.obj.GetResourceVersion() != version {
+		t.Fatalf("with no router serving the recreated object the recovery decided %v, %v and wrote it; want to wait", d, err)
+	}
+	f.propagate(c)
+	if d, err := c.Reconcile(ctx); d.Kind != Publish || d.Step != 1 || err != nil {
+		t.Fatalf("with the recreated object served the recovery decided %v, %v; want to publish 20", d, err)
+	}
+}
+
+// A certified step whose route the routers no longer serve does not move: the next step goes
+// out only while the routers still serve the step it follows.
+func TestStepThatStoppedBeingServedDoesNotAdvance(t *testing.T) {
+	c, f := fakeCanary(t)
+	run(t, c, f, certified(1))
+	f.served = nil
+	version := f.obj.GetResourceVersion()
+	if d, err := c.Reconcile(context.Background()); d.Kind != Publish || !errors.Is(err, ErrNotServed) || f.obj.GetResourceVersion() != version {
+		t.Fatalf("with step 20 no longer served the promotion decided %v, %v and wrote the object; want to wait", d, err)
+	}
+}

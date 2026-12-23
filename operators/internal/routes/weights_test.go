@@ -72,23 +72,23 @@ func router(c map[string]any, key string) map[string]any {
 func ptr(v int64) *int64 { return &v }
 
 // readyAll: every Service rawWeighted builds has its endpoint 10.0.0.1 ready.
-var readyAll = map[string]map[string]bool{"srv-r1": {"10.0.0.1": true}, "srv-r2": {"10.0.0.1": true}}
+var readyAll = map[string]map[string]bool{"srv-r1": {"10.0.0.1:8080": true}, "srv-r2": {"10.0.0.1:8080": true}}
 
 // A replica serves the weights of the TraefikService's children by the Service each child was
 // built from, a child of weight zero included, whatever Traefik named the children.
 func TestServedWeightsGoByTheServicesOfTheChildren(t *testing.T) {
 	raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, nil)
-	got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll)
+	got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll)
 	if err != nil || !maps.Equal(got, map[string]int64{"srv-r1": 80, "srv-r2": 20}) {
 		t.Fatalf("servedWeights = %v, %v; want srv-r1 80 and srv-r2 20", got, err)
 	}
 	raw = rawWeighted(t, map[string]*int64{"srv-r1": ptr(100), "srv-r2": ptr(0)}, nil)
-	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll); err != nil || got["srv-r2"] != 0 || len(got) != 2 {
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err != nil || got["srv-r2"] != 0 || len(got) != 2 {
 		t.Fatalf("servedWeights = %v, %v; want srv-r2 at 0 among two", got, err)
 	}
 	// Traefik weighs a child without a weight 1.
 	raw = rawWeighted(t, map[string]*int64{"srv-r1": nil}, nil)
-	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll); err != nil || got["srv-r1"] != 1 {
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err != nil || got["srv-r1"] != 1 {
 		t.Fatalf("servedWeights = %v, %v; want srv-r1 at 1", got, err)
 	}
 }
@@ -113,7 +113,7 @@ func TestReplicaThatCannotShowItsWeightsServesNone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, tc.mutate)
-			got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll)
+			got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("servedWeights = %v, %v; want an error with %q", got, err, tc.want)
 			}
@@ -139,18 +139,25 @@ func TestWeightsNoRouteCarriesAreNotServed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, tc.mutate)
-			got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll)
+			got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("servedWeights = %v, %v; want an error with %q", got, err, tc.want)
 			}
 		})
+	}
+	// A weighted route on another entry point than the promoted traffic's carries none of it.
+	raw0 := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, func(c map[string]any) {
+		router(c, "app-web@kubernetescrd")["using"] = []any{"web"}
+	})
+	if _, err := servedWeights(raw0, "app", "split", "Host(`web`)", "websecure", readyAll); err == nil || !strings.Contains(err.Error(), "no enabled route") {
+		t.Fatalf("a weighted route on entry point web served the promoted traffic of websecure: %v", err)
 	}
 	// A route of the same rule on another entry point does not compete.
 	raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, func(c map[string]any) {
 		router(c, "app-web-stable@kubernetescrd")["priority"] = 30
 		router(c, "app-web-stable@kubernetescrd")["using"] = []any{"web"}
 	})
-	if _, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll); err != nil {
+	if _, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err != nil {
 		t.Fatalf("a route on another entry point blocked the weights: %v", err)
 	}
 }
@@ -165,11 +172,11 @@ func TestServiceWithOnlyTerminatingEndpointsServesNothing(t *testing.T) {
 		}
 	}
 	raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, fence("app-split-wrr-srv-r2@kubernetescrd"))
-	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
 		t.Fatalf("servedWeights = %v, %v; want srv-r2 without a usable endpoint", got, err)
 	}
 	raw = rawWeighted(t, map[string]*int64{"srv-r1": ptr(100), "srv-r2": ptr(0)}, fence("app-split-wrr-srv-r2@kubernetescrd"))
-	if _, err := servedWeights(raw, "app", "split", "Host(`web`)", readyAll); err != nil {
+	if _, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err != nil {
 		t.Fatalf("a fenced Service of weight zero blocked the weights: %v", err)
 	}
 }
@@ -179,9 +186,24 @@ func TestServiceWithOnlyTerminatingEndpointsServesNothing(t *testing.T) {
 // Traefik does not mark the address fenced.
 func TestServerOfAnEndpointNoLongerReadyServesNothing(t *testing.T) {
 	raw := rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, nil)
-	ready := map[string]map[string]bool{"srv-r1": {"10.0.0.1": true}, "srv-r2": {"10.0.0.9": true}}
-	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", ready); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
+	ready := map[string]map[string]bool{"srv-r1": {"10.0.0.1:8080": true}, "srv-r2": {"10.0.0.9:8080": true}}
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", ready); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
 		t.Fatalf("servedWeights = %v, %v; want srv-r2 without a usable endpoint", got, err)
+	}
+	// The address is ready on another port: a pod that reused the address does not listen
+	// where the replica sends.
+	ready = map[string]map[string]bool{"srv-r1": {"10.0.0.1:8080": true}, "srv-r2": {"10.0.0.1:9090": true}}
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", ready); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
+		t.Fatalf("servedWeights = %v, %v; want srv-r2 without a usable endpoint on its port", got, err)
+	}
+	// One server of the Service is ready and another is gone: the replica still sends part of
+	// the share to the one that is gone.
+	raw = rawWeighted(t, map[string]*int64{"srv-r1": ptr(80), "srv-r2": ptr(20)}, func(c map[string]any) {
+		service(c, "app-split-wrr-srv-r2@kubernetescrd")["loadBalancer"] = map[string]any{"servers": []any{
+			map[string]any{"url": "http://10.0.0.1:8080"}, map[string]any{"url": "http://10.0.0.5:8080"}}}
+	})
+	if got, err := servedWeights(raw, "app", "split", "Host(`web`)", "websecure", readyAll); err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
+		t.Fatalf("servedWeights = %v, %v; want srv-r2 refused with a server that is gone", got, err)
 	}
 }
 
@@ -190,10 +212,12 @@ func TestServerOfAnEndpointNoLongerReadyServesNothing(t *testing.T) {
 // weight zero is not read.
 func TestReadyEndpointsAreTheReadyOnes(t *testing.T) {
 	yes, no := true, false
+	port := int32(8080)
 	slice := func(service string, eps ...discoveryv1.Endpoint) *discoveryv1.EndpointSlice {
 		return &discoveryv1.EndpointSlice{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: service + "-x", Labels: map[string]string{discoveryv1.LabelServiceName: service}},
 			Endpoints:  eps,
+			Ports:      []discoveryv1.EndpointPort{{Port: &port}},
 		}
 	}
 	kube := fake.NewClientset(
@@ -205,8 +229,8 @@ func TestReadyEndpointsAreTheReadyOnes(t *testing.T) {
 	)
 	r := Routers{Kube: kube}
 	got, err := r.readyEndpoints(context.Background(), "app", map[string]int64{"srv-r1": 80, "srv-r2": 0})
-	if err != nil || !maps.Equal(got["srv-r1"], map[string]bool{"10.0.0.1": true}) || got["srv-r2"] != nil {
-		t.Fatalf("readyEndpoints = %v, %v; want only 10.0.0.1 of srv-r1", got, err)
+	if err != nil || !maps.Equal(got["srv-r1"], map[string]bool{"10.0.0.1:8080": true}) || got["srv-r2"] != nil {
+		t.Fatalf("readyEndpoints = %v, %v; want only 10.0.0.1:8080 of srv-r1", got, err)
 	}
 	if _, err := r.readyEndpoints(context.Background(), "app", map[string]int64{"srv-r1": 80, "srv-r2": 20}); err == nil || !strings.Contains(err.Error(), "no ready endpoint") {
 		t.Fatalf("readyEndpoints with srv-r2 at 20 = %v, want no ready endpoint", err)

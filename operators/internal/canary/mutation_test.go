@@ -81,6 +81,12 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the weights are the same in every generation", Edits: []mutationtest.Edit{
 		{File: "canary.go", From: "(100 - Steps[step]) * generation, p.Candidate: Steps[step] * generation}", To: "(100 - Steps[step]) + 0*generation, p.Candidate: Steps[step]}"}},
 		CaughtBy: []string{"TestWeightsTellTheGenerationsApart"}},
+	{Name: "the weighted object is created without the promotion's labels", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tfresh.SetLabels(maps.Clone(c.Promotion.Labels))\n", To: "\t_ = maps.Clone(c.Promotion.Labels)\n"}},
+		CaughtBy: []string{"TestCreatedObjectCarriesThePromotionLabels"}},
+	{Name: "the weights move without the routers serving the step they leave", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); err != nil {\n", To: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); false {\n\t\t\t_ = err\n"}},
+		CaughtBy: []string{"TestRecoveryProvesTheRecreatedObjectBeforeRepublishing", "TestStepThatStoppedBeingServedDoesNotAdvance"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
