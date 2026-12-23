@@ -356,6 +356,9 @@ func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
 		applied <- err
 	}()
 	wait(t, "the apply's CREATE to reach the hold", reached)
+	// The API server calls the validating webhooks in parallel: the barrier may record the
+	// CREATE after the hold was reached.
+	waitFor(t, "the barrier to record the held CREATE", func() bool { return len(pendingFor(t, env, "raced")) == 1 })
 	// The request is still in flight: its audit events carry no end, and it stays pending.
 	open, err := writer(t, env).ResolvePending(ctx)
 	if err != nil {
