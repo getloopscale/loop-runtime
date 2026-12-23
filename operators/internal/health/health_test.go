@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -20,14 +21,15 @@ import (
 )
 
 const (
-	depUID     = types.UID("dep-uid")
-	svcUID     = types.UID("svc-uid")
-	currentRS  = types.UID("rs-current")
-	previousRS = types.UID("rs-previous")
-	newImage   = "registry.example/web@sha256:3333333333333333333333333333333333333333333333333333333333333333"
-	oldImage   = "registry.example/web@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	newHash    = "h3"
-	oldHash    = "h2"
+	depUID      = types.UID("dep-uid")
+	svcUID      = types.UID("svc-uid")
+	currentRS   = types.UID("rs-current")
+	previousRS  = types.UID("rs-previous")
+	newImage    = "registry.example/web@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	oldImage    = "registry.example/web@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	newHash     = "h3"
+	routeDigest = "route-7"
+	oldHash     = "h2"
 )
 
 var (
@@ -127,7 +129,7 @@ func slice(name string, owner types.UID, family discoveryv1.AddressType, endpoin
 // healthy is a server at two replicas of its current template, both ready and behind its
 // Service, with the route proven, and the ReplicaSet of the previous template scaled to zero.
 func healthy() (health.Expectation, health.Observation) {
-	exp := health.Expectation{Component: "web", Role: health.RoleServerDirect, Release: release, MinReplicas: 2, DeploymentUID: depUID, ServiceUID: svcUID}
+	exp := health.Expectation{Component: "web", Role: health.RoleServerDirect, Release: release, MinReplicas: 2, DeploymentUID: depUID, ServiceUID: svcUID, RouteDigest: routeDigest}
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: depUID, Generation: 4, Annotations: map[string]string{"deployment.kubernetes.io/revision": "3"}},
 		Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
@@ -147,7 +149,7 @@ func healthy() (health.Expectation, health.Observation) {
 			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, TargetPort: intstr.FromInt32(8080)}}, IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}}},
 		EndpointSlices: []discoveryv1.EndpointSlice{slice("web-x", svcUID, discoveryv1.AddressTypeIPv4,
 			endpoint("web-a", "10.0.0.1", ptr.To(true)), endpoint("web-b", "10.0.0.2", ptr.To(true)))},
-		Evidence: health.Evidence{TemplateApplied: release, RouteProven: release},
+		Evidence: health.Evidence{TemplateApplied: release, RouteProven: proof(exp)},
 		Stable:   true,
 	}
 	return exp, obs
@@ -155,9 +157,29 @@ func healthy() (health.Expectation, health.Observation) {
 
 func worker() (health.Expectation, health.Observation) {
 	exp, obs := healthy()
-	exp.Component, exp.Role, exp.ServiceUID = "worker", health.RoleWorkerReplicas, ""
-	obs.Service, obs.EndpointSlices, obs.Evidence.RouteProven = nil, nil, health.Release{}
+	exp.Component, exp.Role, exp.ServiceUID, exp.RouteDigest = "worker", health.RoleWorkerReplicas, "", ""
+	obs.Service, obs.EndpointSlices, obs.Evidence.RouteProven = nil, nil, health.RouteProof{}
 	return exp, obs
+}
+
+// proof is the route proof B27 gives the server of exp.
+func proof(exp health.Expectation) health.RouteProof {
+	return health.RouteProof{Release: exp.Release, Component: exp.Component, DeploymentUID: exp.DeploymentUID, ServiceUID: exp.ServiceUID, RouteDigest: exp.RouteDigest}
+}
+
+// eachPod changes the first container of the template, of both ReplicaSets and of every pod.
+func everywhere(o *health.Observation, change func(*corev1.Container)) {
+	change(&o.Deployment.Spec.Template.Spec.Containers[0])
+	for i := range o.ReplicaSets {
+		change(&o.ReplicaSets[i].Spec.Template.Spec.Containers[0])
+	}
+	for i := range o.Pods {
+		change(&o.Pods[i].Spec.Containers[0])
+	}
+}
+
+func execProbe(command ...string) *corev1.Probe {
+	return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: command}}, PeriodSeconds: 10}
 }
 
 // TestReadinessByComponentRole takes each rule of a role and its negation: only the component
@@ -190,7 +212,7 @@ func TestReadinessByComponentRole(t *testing.T) {
 			health.StatusUnknown, health.ReasonInvalidExpectation},
 		{"an expectation with no environment", healthy, func(e *health.Expectation, o *health.Observation) {
 			e.Release.Environment = ""
-			o.Evidence = health.Evidence{TemplateApplied: e.Release, RouteProven: e.Release}
+			o.Evidence = health.Evidence{TemplateApplied: e.Release, RouteProven: proof(*e)}
 		}, health.StatusUnknown, health.ReasonInvalidExpectation},
 		// The autoscaler's floor may be zero (scalebounds.CertifyFloor): a server it keeps at two
 		// replicas is ready all the same.
@@ -337,6 +359,14 @@ func TestReadinessByComponentRole(t *testing.T) {
 		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
 		{"an image named by tag that the node reports by the same name", worker, func(_ *health.Expectation, o *health.Observation) {
 			byTag(o, "registry.example/web:v3")
+		}, health.StatusReady, health.ReasonReady},
+		{"an image named by tag whose pods pulled different digests", worker, func(_ *health.Expectation, o *health.Observation) {
+			byTag(o, "registry.example/web:v3")
+			o.Pods[1].Status.ContainerStatuses[0].ImageID = "registry.example/web@" + oldImage[len("registry.example/web@"):]
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"an image named by tag whose nodes name the one digest they pulled differently", worker, func(_ *health.Expectation, o *health.Observation) {
+			byTag(o, "registry.example/web:v3")
+			o.Pods[1].Status.ContainerStatuses[0].ImageID = "docker.io/mirror/web@" + newImage[len("registry.example/web@"):]
 		}, health.StatusReady, health.ReasonReady},
 		{"an image named by tag that the node reports by another", worker, func(_ *health.Expectation, o *health.Observation) {
 			byTag(o, "registry.example/web:v3")
@@ -505,11 +535,95 @@ func TestReadinessByComponentRole(t *testing.T) {
 			o.Pods[1].Status.PodIPs = append(o.Pods[1].Status.PodIPs, corev1.PodIP{IP: "fd00::2"})
 			o.EndpointSlices = append(o.EndpointSlices, slice("web-6", svcUID, discoveryv1.AddressTypeIPv6, endpoint("web-b", "fd00::2", ptr.To(true))))
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
-		{"a route not proven for the release", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.RouteProven = health.Release{} },
+		{"a route not proven for the release", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.RouteProven = health.RouteProof{} },
 			health.StatusProgressing, health.ReasonRouteNotProven},
 		{"a route proven for the previous release", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Evidence.RouteProven = health.Release{Environment: release.Environment, Epoch: 1, Revision: 6}
+			o.Evidence.RouteProven.Release = health.Release{Environment: release.Environment, Epoch: 1, Revision: 6}
 		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a route proven for another server of the release", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.RouteProven.Component = "api"
+		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a route proven to another Deployment", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.RouteProven.DeploymentUID = "other-dep"
+		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a route proven through another Service", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.RouteProven.ServiceUID = "other-svc"
+		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a route proven with another route digest", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.RouteProven.RouteDigest = "route-6"
+		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a server expectation with no route digest", healthy, func(e *health.Expectation, o *health.Observation) {
+			e.RouteDigest = ""
+			o.Evidence.RouteProven.RouteDigest = ""
+		}, health.StatusUnknown, health.ReasonInvalidExpectation},
+		{"an ExternalName Service with slices of the pods", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Type, o.Service.Spec.ExternalName = corev1.ServiceTypeExternalName, "old.example.com"
+		}, health.StatusUnknown, health.ReasonServiceNotProxied},
+		{"a pod with another readiness probe", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) { c.ReadinessProbe = execProbe("/bin/false") })
+			o.Pods[1].Spec.Containers[0].ReadinessProbe = execProbe("/bin/true")
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod without the probes of the template", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.ReadinessProbe, c.LivenessProbe = execProbe("/bin/ready"), execProbe("/bin/live")
+			})
+			o.Pods[1].Spec.Containers[0].ReadinessProbe, o.Pods[1].Spec.Containers[0].LivenessProbe = nil, nil
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod consuming the ConfigMap of the previous release", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.EnvFrom = []corev1.EnvFromSource{{ConfigMapRef: &corev1.ConfigMapEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "jobs-v7"}}}}
+			})
+			o.Pods[1].Spec.Containers[0].EnvFrom[0].ConfigMapRef.Name = "jobs-v6"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod reading a variable from the previous ConfigMap", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.Env = []corev1.EnvVar{{Name: "MODE", ValueFrom: &corev1.EnvVarSource{ConfigMapKeyRef: &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "jobs-v7"}, Key: "mode"}}}}
+			})
+			o.Pods[1].Spec.Containers[0].Env[0].ValueFrom.ConfigMapKeyRef.Name = "jobs-v6"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod mounting the volume of the previous ConfigMap", worker, func(_ *health.Expectation, o *health.Observation) {
+			vol := func(name string) []corev1.Volume {
+				return []corev1.Volume{{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}}
+			}
+			o.Deployment.Spec.Template.Spec.Volumes = vol("jobs-v7")
+			for i := range o.ReplicaSets {
+				o.ReplicaSets[i].Spec.Template.Spec.Volumes = vol("jobs-v7")
+			}
+			o.Pods[0].Spec.Volumes, o.Pods[1].Spec.Volumes = vol("jobs-v7"), vol("jobs-v6")
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod mounting its configuration at another path", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.VolumeMounts = []corev1.VolumeMount{{Name: "config", MountPath: "/etc/app"}}
+			})
+			o.Pods[1].Spec.Containers[0].VolumeMounts[0].MountPath = "/etc/old"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod in another working directory", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].WorkingDir = "/old"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod whose port of the template has another number", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].Ports[0].ContainerPort = 9090
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod with resources the template does not set", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}
+		}, health.StatusReady, health.ReasonReady},
+		{"a pod with other resources than the template's", worker, func(_ *health.Expectation, o *health.Observation) {
+			everywhere(o, func(c *corev1.Container) {
+				c.Resources.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")}
+			})
+			o.Pods[1].Spec.Containers[0].Resources.Limits[corev1.ResourceMemory] = resource.MustParse("256Mi")
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod with the variables, mounts and volumes an admission added", worker, func(_ *health.Expectation, o *health.Observation) {
+			for i := range o.Pods {
+				c := &o.Pods[i].Spec.Containers[0]
+				c.Env = append(c.Env, corev1.EnvVar{Name: "AWS_ROLE_ARN", Value: "arn:aws:iam::1:role/r"})
+				c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: "aws-token", MountPath: "/var/run/secrets/eks"})
+				o.Pods[i].Spec.Volumes = append(o.Pods[i].Spec.Volumes, corev1.Volume{Name: "aws-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{}}})
+			}
+		}, health.StatusReady, health.ReasonReady},
+		{"a pod ready with a container that is not", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Status.ContainerStatuses[0].Ready = false
+			o.Pods[1].Status.ContainerStatuses[0].State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}
+		}, health.StatusProgressing, health.ReasonReplicasNotReady},
 		{"a worker with a pod not ready", worker, func(_ *health.Expectation, o *health.Observation) {
 			o.Pods[0] = pod("web-a", currentRS, newImage, newHash, "10.0.0.1", false)
 		}, health.StatusProgressing, health.ReasonReplicasNotReady},
@@ -589,7 +703,7 @@ func TestReleaseNeedsEveryComponent(t *testing.T) {
 }
 
 // Argo CD's health checks of a Deployment (gitops-engine pkg/health, Apache-2.0), on its own
-// test objects (testdata/gitops-engine, see NOTICE there): what Argo CD calls Progressing is
+// test objects (testdata/gitops-engine, see METADATA there): what Argo CD calls Progressing is
 // progressing here, what it calls Degraded or Suspended does not get there without a change.
 func TestArgoCDDeploymentVerdicts(t *testing.T) {
 	for _, tc := range []struct {

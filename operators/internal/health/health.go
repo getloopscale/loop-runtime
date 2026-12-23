@@ -107,6 +107,7 @@ const (
 	ReasonServiceReplaced           Reason = "ServiceReplaced"
 	ReasonServiceDeleting           Reason = "ServiceDeleting"
 	ReasonServiceWithoutPorts       Reason = "ServiceWithoutPorts"
+	ReasonServiceNotProxied         Reason = "ServiceNotProxied"
 	ReasonEndpointsServeOtherPods   Reason = "EndpointsServeOtherPods"
 	ReasonEndpointsNotReady         Reason = "EndpointsNotReady"
 	ReasonRouteNotProven            Reason = "RouteNotProven"
@@ -127,6 +128,21 @@ type Expectation struct {
 	// object of the same name with another UID is not the component.
 	DeploymentUID types.UID
 	ServiceUID    types.UID
+	// RouteDigest identifies the route the release publishes to a server (B27): hostname,
+	// TLS, rules, middlewares, destination and port. Required for a server.
+	RouteDigest string
+}
+
+// RouteProof is what the route prover of B27 certified: a request with the customer's host
+// reached, for one release and one component, the workload and the Service the operator
+// applied, through the route of the digest it found published. A proof of another component,
+// workload, Service or route proves nothing about this one.
+type RouteProof struct {
+	Release       Release
+	Component     string
+	DeploymentUID types.UID
+	ServiceUID    types.UID
+	RouteDigest   string
 }
 
 // Evidence is what was proven about the component beyond its objects, each for the release
@@ -135,9 +151,9 @@ type Evidence struct {
 	// TemplateApplied is the release whose Deployment a server-side dry-run apply, by the
 	// operator's field manager, found nothing to change in.
 	TemplateApplied Release
-	// RouteProven is the release the route proof of B27 certified this workload for. It is
-	// produced by the route prover, not here.
-	RouteProven Release
+	// RouteProven is what the route proof of B27 certified. It is produced by the route
+	// prover, not here.
+	RouteProven RouteProof
 }
 
 // Observation is what Reader read of one component.
@@ -197,8 +213,8 @@ func Evaluate(exp Expectation, obs Observation) Result {
 	if exp.Role != RoleServerDirect && exp.Role != RoleWorkerReplicas {
 		return set(StatusUnknown, ReasonUnsupportedRole, "role %q has no rule here", exp.Role)
 	}
-	if exp.Component == "" || !exp.Release.valid() || exp.MinReplicas < 0 {
-		return set(StatusUnknown, ReasonInvalidExpectation, "the expectation needs a component, a release of an environment and a replica floor of zero or more")
+	if exp.Component == "" || !exp.Release.valid() || exp.MinReplicas < 0 || (exp.Role == RoleServerDirect && exp.RouteDigest == "") {
+		return set(StatusUnknown, ReasonInvalidExpectation, "the expectation needs a component, a release of an environment, a replica floor of zero or more and, for a server, the digest of its route")
 	}
 	dep := obs.Deployment
 	if dep == nil {
@@ -275,7 +291,8 @@ func Evaluate(exp Expectation, obs Observation) Result {
 		if r, ok := serviceServes(exp, obs, pods, set); !ok {
 			return r
 		}
-		if obs.Evidence.RouteProven != exp.Release {
+		if obs.Evidence.RouteProven != (RouteProof{Release: exp.Release, Component: exp.Component, DeploymentUID: exp.DeploymentUID,
+			ServiceUID: exp.ServiceUID, RouteDigest: exp.RouteDigest}) {
 			return set(StatusProgressing, ReasonRouteNotProven, "the route to Deployment %s is not proven for %s", dep.Name, exp.Release)
 		}
 	}
@@ -333,6 +350,7 @@ func podsOf(dep *appsv1.Deployment, current appsv1.ReplicaSet, sets []appsv1.Rep
 	hash := current.Labels[appsv1.DefaultDeploymentUniqueLabelKey]
 	ready := map[types.UID]corev1.Pod{}
 	running := 0
+	pulled := map[string]string{}
 	for _, p := range pods {
 		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
 			continue
@@ -346,8 +364,11 @@ func podsOf(dep *appsv1.Deployment, current appsv1.ReplicaSet, sets []appsv1.Rep
 		if p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] != hash || !runsTemplate(p, current.Spec.Template.Spec) {
 			return nil, set(StatusProgressing, ReasonPodsNotOfTemplate, "pod %s of ReplicaSet %s does not run its template", p.Name, current.Name), true
 		}
+		if !samePulls(p, pulled) {
+			return nil, set(StatusProgressing, ReasonPodsNotOfTemplate, "pod %s of ReplicaSet %s runs another image under the tag of its template than its other pods", p.Name, current.Name), true
+		}
 		running++
-		if p.DeletionTimestamp == nil && podReady(p) {
+		if p.DeletionTimestamp == nil && podReady(p) && containersReady(p) {
 			ready[p.UID] = p
 		}
 	}
@@ -375,17 +396,22 @@ func ofDeployment(p corev1.Pod, dep *appsv1.Deployment, sets []appsv1.ReplicaSet
 }
 
 // runsTemplate: the pod runs what the template runs. Each container and init container of
-// the template is in the pod under its name with the template's image, command, arguments
-// and restart policy (a restartable init container is a sidecar that runs beside the others),
-// and the pod has no other. The rest of a container may differ: admission adds to it (the
-// environment and mounts of a pod identity, for one). A pod the ReplicaSet adopted with its
-// labels but another program does not run the template. A pod whose spec changed after it was
+// the template is in the pod under its name, equal to the template's (sameContainer), the
+// pod has no other container, and every volume of the template is in the pod as the template
+// declares it. A pod the ReplicaSet adopted with its labels but another program,
+// configuration or probe does not run the template. A pod whose spec changed after it was
 // created (the image of a pod can be updated) runs it only once the kubelet reported its
 // readiness for that spec. And the spec says what should run, not what runs: each container
 // must also report, in its status, the image the template names (runsImage).
 func runsTemplate(pod corev1.Pod, tmpl corev1.PodSpec) bool {
 	if !sameContainers(pod.Spec.Containers, tmpl.Containers) || !sameContainers(pod.Spec.InitContainers, tmpl.InitContainers) {
 		return false
+	}
+	for _, v := range tmpl.Volumes {
+		i := slices.IndexFunc(pod.Spec.Volumes, func(p corev1.Volume) bool { return p.Name == v.Name })
+		if i < 0 || !apiequality.Semantic.DeepEqual(pod.Spec.Volumes[i], v) {
+			return false
+		}
 	}
 	if !runsImages(pod.Status.ContainerStatuses, tmpl.Containers) || !runsImages(pod.Status.InitContainerStatuses, tmpl.InitContainers) {
 		return false
@@ -395,6 +421,25 @@ func runsTemplate(pod corev1.Pod, tmpl corev1.PodSpec) bool {
 	}
 	c := readyCondition(pod)
 	return c != nil && c.ObservedGeneration == pod.Generation
+}
+
+// samePulls: an image the template names by tag alone is one image in every pod of the
+// template, the digest the first of them reports in its imageID: a tag moved between two
+// pulls runs two programs under one template. The repository the node names may differ
+// (normalization, a mirror); the digest may not. pulled holds, by container, the digest
+// seen so far.
+func samePulls(pod corev1.Pod, pulled map[string]string) bool {
+	for _, st := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if strings.Contains(st.Image, "@") {
+			continue
+		}
+		_, digest, _ := strings.Cut(st.ImageID, "@")
+		if seen, ok := pulled[st.Name]; ok && seen != digest {
+			return false
+		}
+		pulled[st.Name] = digest
+	}
+	return true
 }
 
 func runsImages(statuses []corev1.ContainerStatus, containers []corev1.Container) bool {
@@ -428,9 +473,45 @@ func sameContainers(pod, tmpl []corev1.Container) bool {
 		if i < 0 {
 			return false
 		}
-		p := pod[i]
-		if p.Image != c.Image || !slices.Equal(p.Command, c.Command) || !slices.Equal(p.Args, c.Args) ||
-			!apiequality.Semantic.DeepEqual(p.RestartPolicy, c.RestartPolicy) {
+		if !sameContainer(pod[i], c) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameContainer: the container of the pod is the template's, field for field (image, command,
+// arguments, working directory, ports, probes, lifecycle, configuration references, restart
+// policy and the rest), but for what admission adds to a pod and not to its template: other
+// variables and mounts (the identity of a pod, for one), and resources the template leaves
+// unset (a LimitRange default). Every variable, mount and resource the template declares must
+// be in the pod as the template declares it.
+func sameContainer(p, c corev1.Container) bool {
+	for _, e := range c.Env {
+		i := slices.IndexFunc(p.Env, func(v corev1.EnvVar) bool { return v.Name == e.Name })
+		if i < 0 || !apiequality.Semantic.DeepEqual(p.Env[i], e) {
+			return false
+		}
+	}
+	for _, m := range c.VolumeMounts {
+		i := slices.IndexFunc(p.VolumeMounts, func(v corev1.VolumeMount) bool { return v.MountPath == m.MountPath })
+		if i < 0 || !apiequality.Semantic.DeepEqual(p.VolumeMounts[i], m) {
+			return false
+		}
+	}
+	if !resourcesOf(p.Resources.Limits, c.Resources.Limits) || !resourcesOf(p.Resources.Requests, c.Resources.Requests) {
+		return false
+	}
+	rest := p.DeepCopy()
+	rest.Env, rest.VolumeMounts, rest.Resources = c.Env, c.VolumeMounts, c.Resources
+	return apiequality.Semantic.DeepEqual(*rest, c)
+}
+
+// resourcesOf: every resource the template sets has the same quantity in the pod.
+func resourcesOf(pod, tmpl corev1.ResourceList) bool {
+	for name, q := range tmpl {
+		got, ok := pod[name]
+		if !ok || got.Cmp(q) != 0 {
 			return false
 		}
 	}
@@ -444,6 +525,17 @@ func readyCondition(p corev1.Pod) *corev1.PodCondition {
 		}
 	}
 	return nil
+}
+
+// containersReady: every container reports itself ready, as the pod's Ready condition says it
+// should. A pod that says it is ready while one of its containers does not is not counted.
+func containersReady(p corev1.Pod) bool {
+	for _, st := range p.Status.ContainerStatuses {
+		if !st.Ready {
+			return false
+		}
+	}
+	return len(p.Status.ContainerStatuses) == len(p.Spec.Containers)
 }
 
 func podReady(p corev1.Pod) bool {
@@ -468,6 +560,8 @@ func serviceServes(exp Expectation, obs Observation, pods map[types.UID]corev1.P
 		return set(StatusUnknown, ReasonServiceReplaced, "Service %s has UID %s, not %s", svc.Name, svc.UID, exp.ServiceUID), false
 	case svc.DeletionTimestamp != nil:
 		return set(StatusUnknown, ReasonServiceDeleting, "Service %s is being deleted", svc.Name), false
+	case svc.Spec.Type == corev1.ServiceTypeExternalName:
+		return set(StatusUnknown, ReasonServiceNotProxied, "Service %s is an ExternalName, which DNS resolves and kube-proxy does not route to its slices", svc.Name), false
 	case len(svc.Spec.Ports) == 0:
 		return set(StatusUnknown, ReasonServiceWithoutPorts, "Service %s declares no port, which kube-proxy routes nothing to", svc.Name), false
 	}
