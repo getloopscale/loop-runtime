@@ -18,6 +18,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // WebhookName is the name the barrier webhook must have in its ValidatingWebhookConfiguration:
@@ -277,6 +278,11 @@ func AttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 func ControllerAttemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	if req.UID == "" {
 		return Attempt{}, errors.New("the admission request has no UID")
+	}
+	// The attempt is found in the audit log by the annotation that names it: a UID that
+	// makes no valid annotation key would leave it pending for good.
+	if errs := validation.IsQualifiedName(ControllerAuditAnnotation(string(req.UID))); len(errs) > 0 {
+		return Attempt{}, fmt.Errorf("the admission request's UID %q makes no audit annotation key: %s", req.UID, strings.Join(errs, "; "))
 	}
 	a, err := attemptOf(req)
 	a.ID, a.Controller = string(req.UID), true

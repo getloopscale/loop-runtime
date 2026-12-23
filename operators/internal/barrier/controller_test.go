@@ -382,6 +382,25 @@ func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
 	if verbs[barrier.VerbCreate] != 1 || verbs[barrier.VerbUpdate] != 1 {
 		t.Fatalf("the apply put %+v on record, want its CREATE and its update", pending)
 	}
+	// The request's end names both admissions, each under its own key: the update would end
+	// on its moved resourceVersion anyway, so the audit event is read here.
+	var request string
+	for _, a := range pending {
+		events, err := auditLog{}.Annotated(ctx, barrier.ControllerAuditAnnotation(a.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ends []barrier.AuditEvent
+		for _, ev := range events {
+			if ev.Stage == barrier.StageResponseComplete && ev.Annotations[barrier.ControllerAuditAnnotation(a.ID)] == a.ID {
+				ends = append(ends, ev)
+			}
+		}
+		if len(ends) != 1 || (request != "" && ends[0].AuditID != request) {
+			t.Fatalf("the %s attempt %s is named by %+v, want the one end of the apply's request", a.Verb, a.ID, ends)
+		}
+		request = ends[0].AuditID
+	}
 	if open, err = writer(t, env).ResolvePending(ctx); err != nil {
 		t.Fatal(err)
 	}
