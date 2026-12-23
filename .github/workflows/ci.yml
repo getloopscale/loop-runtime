@@ -812,7 +812,8 @@ jobs:
   # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
   # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
   # that keeps a paused workload at its paused count (operators/internal/scalebounds), and the cell's delivery
-  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent), and the health
+  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent) and electing on
+  # one lease in the binary's manager (operators/cmd/cell-operator), and the health
   # of a component by its role, with the template checked by a dry-run apply (operators/internal/health), and the
   # policy that refuses a rollback of the CRDs, against a real helm rollback (operators/internal/crdgeneration). All run on the
   # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;

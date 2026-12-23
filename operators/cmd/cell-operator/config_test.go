@@ -36,16 +36,16 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		set  map[string]string
 		want string
 	}{
-		"no controller":                     {map[string]string{"controller": ""}, "--controller"},
-		"another controller":                {map[string]string{"controller": "operator"}, "the controllers are"},
-		"no cell":                           {map[string]string{"cell-id": ""}, "--cell-id is required"},
-		"no gateway":                        {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
-		"no credentials":                    {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
-		"no namespace":                      {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
-		"batch of zero":                     {map[string]string{"batch": "0"}, "outside 1 to 1000"},
-		"batch too large":                   {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
-		"no status interval":                {map[string]string{"status-interval": "0s"}, "--status-interval"},
-		"status interval above the backoff": {map[string]string{"status-interval": "2m"}, "--status-interval"},
+		"no controller":      {map[string]string{"controller": ""}, "--controller"},
+		"another controller": {map[string]string{"controller": "operator"}, "the controllers are"},
+		"no cell":            {map[string]string{"cell-id": ""}, "--cell-id is required"},
+		"no gateway":         {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
+		"no credentials":     {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
+		"no namespace":       {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
+		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1000"},
+		"batch too large":    {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
+		"no status interval": {map[string]string{"status-interval": "0s"}, "--status-interval"},
+		"no request timeout": {map[string]string{"request-timeout": "0s"}, "--request-timeout"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []string
@@ -68,6 +68,15 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 	stray := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "stray"}
 	if _, err := loadConfig(stray); !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), "unexpected arguments") {
 		t.Fatalf("loadConfig with a stray argument = %v, want it refused", err)
+	}
+}
+
+// The status interval is its own: a backoff below it, valid before the reporter came, is
+// still valid.
+func TestLoadConfigKeepsABackoffBelowTheStatusInterval(t *testing.T) {
+	args := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "--poll-interval=5s", "--max-backoff=5s"}
+	if _, err := loadConfig(args); err != nil {
+		t.Fatalf("loadConfig = %v", err)
 	}
 }
 

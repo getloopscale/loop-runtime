@@ -37,6 +37,10 @@ type ReporterConfig struct {
 	// Reader reads straight from the API server, never from an informer cache: an
 	// observation must be read after its status version was handed out.
 	Reader client.Reader
+	// ReadTimeout bounds each read from the API server, so a read that never answers
+	// costs one environment one report, not every report after it while the lease is
+	// still renewed. It only schedules: the outbox's version decides what is taken.
+	ReadTimeout time.Duration
 	// Interval is the pause between two reports of every environment.
 	Interval time.Duration
 	// MaxBackoff bounds the pause after a report that could not run.
@@ -52,6 +56,8 @@ func (c ReporterConfig) validate() error {
 		return errors.New("status reporter: no cell ID or platform namespace")
 	case c.Gateway == nil || c.Reader == nil:
 		return errors.New("status reporter: no gateway or reader")
+	case c.ReadTimeout <= 0:
+		return fmt.Errorf("status reporter: read timeout %s is not positive", c.ReadTimeout)
 	case c.Interval <= 0 || c.MaxBackoff < c.Interval:
 		return fmt.Errorf("status reporter: interval %s and max backoff %s", c.Interval, c.MaxBackoff)
 	}
@@ -154,7 +160,9 @@ func (r *Reporter) Report(ctx context.Context) (int, error) {
 // agent leaves out its commands.
 func (r *Reporter) registered(ctx context.Context) ([]registered, error) {
 	var regs loopruntimev1.EnvironmentRegistrationList
-	if err := r.cfg.Reader.List(ctx, &regs, client.InNamespace(r.cfg.PlatformNamespace)); err != nil {
+	listCtx, cancel := context.WithTimeout(ctx, r.cfg.ReadTimeout)
+	defer cancel()
+	if err := r.cfg.Reader.List(listCtx, &regs, client.InNamespace(r.cfg.PlatformNamespace)); err != nil {
 		return nil, fmt.Errorf("list the cell's registrations: %w", err)
 	}
 	count := map[string]int{}
@@ -225,6 +233,8 @@ func (r *Reporter) reportOne(ctx context.Context, e registered, version int64) (
 
 // read returns the release in ns, or nil when there is none.
 func (r *Reporter) read(ctx context.Context, ns string) (*loopruntimev1.EnvironmentRelease, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.cfg.ReadTimeout)
+	defer cancel()
 	return readRelease(ctx, r.cfg.Reader, ns)
 }
 
