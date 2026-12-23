@@ -202,20 +202,7 @@ var _ = Describe("Knowledge Base on the app host", Label("live", "dogfood", "rag
 		})
 		Expect(status).To(Equal(200), "POST /v1/rag/answers: %s (a refused OPENAI_API_KEY shows here; read the looprag log)", raw)
 		Expect(out["status"]).To(Equal("completed"), "the answer did not complete: %s", raw)
-		answer, _ := out["answer"].(string)
-		Expect(strings.ToLower(answer)).To(ContainSubstring(strings.ToLower(codeName)),
-			"the answer does not carry the code name that only the document holds: %s", raw)
-
-		var cited []string
-		citations, _ := out["citations"].([]any)
-		for _, c := range citations {
-			if m, ok := c.(map[string]any); ok {
-				if id, ok := m["document_id"].(string); ok {
-					cited = append(cited, id)
-				}
-			}
-		}
-		Expect(cited).To(ContainElement(documentID), "the answer does not cite the document it came from: %s", raw)
+		Expect(checkRAGAnswer(out, documentID, codeName)).To(Succeed(), "%s", raw)
 	})
 
 	It("writes a wiki page in the collection and reads it back", func() {
