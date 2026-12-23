@@ -39,3 +39,16 @@ func TestDeliveryErrorMarksWhatTheDatabaseRefusesForGood(t *testing.T) {
 		t.Errorf("an error without a SQLSTATE is malformed: %v", err)
 	}
 }
+
+// An environment that left Serving after a database restore (LD020, migration 000103)
+// reaches the caller as ErrDeliveryEnvironmentRecovering, not as a malformed request:
+// the same call succeeds once the recovery ends.
+func TestDeliveryErrorNamesARecoveringEnvironment(t *testing.T) {
+	err := deliveryError("record", fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "LD020", Message: "m"}))
+	if !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Errorf("LD020 = %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	if errors.Is(err, ports.ErrDeliveryInvalidRequest) {
+		t.Errorf("LD020 counted as malformed: %v", err)
+	}
+}

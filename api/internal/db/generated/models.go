@@ -221,6 +221,13 @@ type DeliveryEnvironment struct {
 	InflightOperationKind *string            `json:"inflight_operation_kind"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	RecoveryMode          string             `json:"recovery_mode"`
+}
+
+type DeliveryRestore struct {
+	RestoreGeneration int64              `json:"restore_generation"`
+	HistoryComplete   bool               `json:"history_complete"`
+	BeganAt           pgtype.Timestamptz `json:"began_at"`
 }
 
 type DeliveryRetiredUid struct {
