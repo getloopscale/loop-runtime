@@ -10,10 +10,14 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // CleanupLabel marks a namespace the operator created again only to delete it (#1202): a
@@ -33,27 +37,69 @@ const CleanupWebhookName = "cleanup.barrier.runtime.getloopscale.com"
 // name of the webhook that set it.
 const CleanupAuditAnnotation = "namespaces." + CleanupWebhookName + "/" + auditAnnotationKey
 
-// CleanupAdmission decides three things (CleanupWebhooks registers it for each):
+// SystemCreators are the users that create objects in every new namespace, with no owner and
+// on no record: the service account controller (the ServiceAccount "default") and the root CA
+// publisher (the ConfigMap "kube-root-ca.crt"), each as its own ServiceAccount when the
+// controller manager runs with --use-service-account-credentials, or as the controller
+// manager itself when it does not. The kind cell measures that no other user creates in a new
+// namespace (kindtest TestOnlyTheSystemCreatorsWriteInANewNamespace).
+var SystemCreators = []string{
+	"system:serviceaccount:kube-system:service-account-controller",
+	"system:serviceaccount:kube-system:root-ca-cert-publisher",
+	"system:kube-controller-manager",
+}
+
+// CleanupAdmission decides four things (CleanupWebhooks registers it for each):
 //   - the operator's CREATE and DELETE of namespaces: only a namespace marked with
 //     CleanupLabel, never with EnvironmentLabel, whose name is marked for cleanup on the
 //     drained record of its environment;
-//   - every UPDATE of a namespace marked with CleanupLabel, by anyone: the label stays as it
-//     was set at creation, and EnvironmentLabel is never added;
+//   - every UPDATE of a namespace: CleanupLabel is never added nor removed nor changed, so a
+//     namespace carries it only from the operator's CREATE, and EnvironmentLabel is never
+//     added to one marked with it;
 //   - every write in a namespace marked with CleanupLabel, by anyone: refused, but an update
 //     that only removes finalizers (the release of the hold, the garbage collector's). A
-//     DELETE is not sent here.
+//     DELETE is not sent here;
+//   - the CREATEs of SystemCreators in any namespace: refused in one marked with CleanupLabel.
+//
+// The API server picks the namespaces a registration's namespaceSelector matches from its
+// namespace cache, which can still hold the namespace gone before when the operator creates
+// the name again (#1249). So the writes in a namespace are decided on the namespace as
+// Namespaces reads it from the API server, and the CREATEs of the controllers that write in
+// every new namespace are sent here whatever the cache says. The selector only keeps the other
+// writes from being sent here for every namespace.
 type CleanupAdmission struct {
 	Operator string
 	Record   *Store
+	// Namespaces reads namespaces from the API server, never from a cache.
+	Namespaces client.Reader
+	// Refused, if set, is told of each write refused in a namespace marked for cleanup: a
+	// refusal of SystemCreators shows as a new namespace's ServiceAccount or CA late. A write
+	// refused because its namespace could not be read is logged, not told; a webhook the API
+	// server could not reach refuses without this handler seeing the request at all, and shows
+	// only in the API server's admission metrics and the audit log.
+	Refused func(user, namespace string)
 }
 
 // Decide answers one admission request.
 func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
 	if req.Resource.Group != "" || req.Resource.Resource != "namespaces" {
-		// Registered for the namespaces marked with CleanupLabel only.
 		if req.Operation == admissionv1.Update && releasesOnly(req) {
 			return allow
+		}
+		ns := &corev1.Namespace{}
+		if err := a.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
+			log.FromContext(ctx).Error(err, "refused a write whose namespace could not be read",
+				"user", req.UserInfo.Username, "namespace", req.Namespace, "resource", req.Resource.Resource, "name", req.Name)
+			return deny(req, fmt.Sprintf("read namespace %s: %v", req.Namespace, err))
+		}
+		if _, marked := ns.Labels[CleanupLabel]; !marked {
+			return allow
+		}
+		log.FromContext(ctx).Info("refused a write in a namespace created again for cleanup",
+			"user", req.UserInfo.Username, "namespace", req.Namespace, "resource", req.Resource.Resource, "name", req.Name)
+		if a.Refused != nil {
+			a.Refused(req.UserInfo.Username, req.Namespace)
 		}
 		return deny(req, fmt.Sprintf("namespace %s was created again for cleanup only: nothing is written in it but the removal of finalizers", req.Namespace))
 	}
@@ -134,6 +180,9 @@ func decideCleanupLabel(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 	}
 	old, marked := before.Metadata.Labels[CleanupLabel]
 	if !marked {
+		if _, added := after.Metadata.Labels[CleanupLabel]; added {
+			return deny(req, fmt.Sprintf("the label %s is set only when the operator creates a namespace, never on %s", CleanupLabel, req.Name))
+		}
 		return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
 	}
 	if now, ok := after.Metadata.Labels[CleanupLabel]; !ok || now != old {
@@ -146,8 +195,8 @@ func decideCleanupLabel(req *admissionv1.AdmissionRequest) *admissionv1.Admissio
 }
 
 func (a CleanupAdmission) Handler() (http.Handler, error) {
-	if a.Operator == "" || a.Record == nil {
-		return nil, fmt.Errorf("barrier: the cleanup admission needs the operator and the record")
+	if a.Operator == "" || a.Record == nil || a.Namespaces == nil {
+		return nil, fmt.Errorf("barrier: the cleanup admission needs the operator, the record and a reader of namespaces")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxReview+1))
@@ -167,9 +216,13 @@ func (a CleanupAdmission) Handler() (http.Handler, error) {
 }
 
 // CleanupWebhooks are the registrations of the cleanup admission at client, all failing
-// closed: the operator's CREATE and DELETE of namespaces; every UPDATE of a namespace marked
-// with CleanupLabel and of its status and finalize subresources; every CREATE and UPDATE in
-// such a namespace.
+// closed: the operator's CREATE and DELETE of namespaces; every UPDATE of a namespace that is
+// or becomes marked with CleanupLabel and of its status and finalize subresources; every
+// CREATE and UPDATE in such a namespace, as the API server's cache sees it; and the CREATEs of
+// ServiceAccounts and ConfigMaps by SystemCreators in every namespace, whatever the cache sees.
+// The last answers within 3 seconds or fails: the controllers try again, so a webhook down
+// shows as a new namespace's ServiceAccount and CA late. The others wait the API server's
+// default of 10 seconds, and a write both match waits for both.
 func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operator string) []admissionregistrationv1.ValidatingWebhook {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	cluster, namespaced := admissionregistrationv1.ClusterScope, admissionregistrationv1.NamespacedScope
@@ -194,5 +247,15 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	objects := hook("objects", []admissionregistrationv1.OperationType{create, update},
 		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced})
 	objects.NamespaceSelector = marked
-	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects}
+	system := hook("system", []admissionregistrationv1.OperationType{create},
+		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced})
+	creators := make([]string, len(SystemCreators))
+	for i, u := range SystemCreators {
+		creators[i] = fmt.Sprintf("%q", u)
+	}
+	system.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "system-creators",
+		Expression: fmt.Sprintf("request.userInfo.username in [%s]", strings.Join(creators, ", "))}}
+	short := int32(3)
+	system.TimeoutSeconds = &short
+	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, system}
 }

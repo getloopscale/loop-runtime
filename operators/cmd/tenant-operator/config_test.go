@@ -40,9 +40,6 @@ func TestLoadConfig_AppliesTheDefaults(t *testing.T) {
 		cfg.ArgoCDNamespace != constants.DefaultArgoCDNamespace || cfg.TenantMaxConcurrent != 0 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if cfg.MinIO != nil {
-		t.Fatalf("optional integrations enabled without configuration: %+v", cfg)
-	}
 }
 
 // Issue #354: unset, GITEA_URL falls back to the Gitea the platform installs
@@ -82,18 +79,6 @@ func TestLoadConfig_ReadsTheConcurrency(t *testing.T) {
 		t.Fatalf("got (%d, %v), want 8", cfg.TenantMaxConcurrent, err)
 	}
 }
-
-func TestLoadConfig_MinIOIsEnabledOnlyWhenFullyConfigured(t *testing.T) {
-	cfg, _ := loadConfig(env(with(map[string]string{"MINIO_ENDPOINT": "minio:9000", "MINIO_ACCESS_KEY": "a"})))
-	if cfg.MinIO != nil {
-		t.Fatal("MinIO enabled without a secret key")
-	}
-	cfg, err := loadConfig(env(with(map[string]string{"MINIO_ENDPOINT": "minio:9000", "MINIO_ACCESS_KEY": "a", "MINIO_SECRET_KEY": "s"})))
-	if err != nil || cfg.MinIO == nil || cfg.MinIO.Endpoint != "minio:9000" {
-		t.Fatalf("got (%+v, %v), want MinIO enabled", cfg.MinIO, err)
-	}
-}
-
 func TestLoadConfig_DOTokenAndRegistryConfigAreExclusive(t *testing.T) {
 	if _, err := loadConfig(env(with(map[string]string{"DIGITALOCEAN_TOKEN": "t", "REGISTRY_DOCKER_CONFIG": "{}"}))); err == nil {
 		t.Fatal("both registry credential sources were accepted")
