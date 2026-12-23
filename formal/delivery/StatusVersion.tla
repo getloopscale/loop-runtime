@@ -55,6 +55,7 @@ CONSTANTS
     CheckActUID,       \* activation wants the UID the acknowledgement read back
     CheckActGeneration,\* ... a Ready condition with observedGeneration = generation
     CheckActFresh,     \* ... an observation read after the certification request
+    CheckReactivate,   \* every acknowledged apply can be activated, not only the first
     TrackAge           \* keep the ghost hv for NeverOlder (off in liveness checks)
 
 Emitters == {"leader", "old"}
@@ -299,6 +300,7 @@ Activate ==
     /\ CheckActUID => st.uid = cert.uid
     /\ CheckActGeneration => st.og = st.gen
     /\ CheckActFresh => st.base >= cert.reqVer
+    /\ ~CheckReactivate => cert.reqs = 1
     /\ cert' = [cert EXCEPT !.act = [uid |-> st.uid, ackedUID |-> cert.uid, hrev |-> st.hrev,
                                      rev |-> ackedRev, rq |-> st.rq, req |-> cert.req]]
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
@@ -354,7 +356,9 @@ ActivatedOnFreshObservation == cert.act # NoAct => cert.act.rq = cert.act.req
 \* An acknowledged release that stays healthy, under the UID the acknowledgement
 \* read back, is activated.
 Activatable == Stable /\ rel.uid = cert.uid /\ rel.h /\ rel.og = rel.gen
-ActivatedEventually == <>[]Activatable => <>(cert.act # NoAct)
+\* The activation that holds in the end is of the last intention: an earlier
+\* activation, which the next Issue drops, does not count.
+ActivatedEventually == <>[]Activatable => <>[](cert.act # NoAct)
 
 TypeOK ==
     /\ rel.uid \in 0..MaxUID /\ nextUID \in 1..MaxUID + 1
