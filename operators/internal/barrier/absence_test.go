@@ -1015,11 +1015,13 @@ func TestCleanupReleaseKeepsTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 		if err := admin.Create(ctx, again); err != nil {
 			t.Fatal(err)
 		}
-		createInNamespaceCreatedAgain(t, again, &rbacv1.RoleBinding{
+		if err := createInNamespaceCreatedAgain(ctx, admin, again, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
 			Subjects:   []rbacv1.Subject{operatorSubject},
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	base, err := client.NewWithWatch(operatorCfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -1051,28 +1053,30 @@ func TestCleanupReleaseKeepsTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 // pkg/admission/plugin/namespace/lifecycle/admission.go:146-180). No client can observe that
 // informer, so the create is sent again while that refusal, and only it, comes back over the
 // new namespace. Any other error, or that refusal once the namespace stored is not the new
-// one or is not Active, fails the test (#1262).
-func createInNamespaceCreatedAgain(t *testing.T, ns *corev1.Namespace, obj client.Object) {
-	t.Helper()
-	ctx := context.Background()
-	waitFor(t, "the API server's namespace cache to admit a create in "+ns.Name, func() bool {
-		err := admin.Create(ctx, obj.DeepCopyObject().(client.Object))
+// one or is not Active, is returned (#1262).
+func createInNamespaceCreatedAgain(ctx context.Context, c client.Client, ns *corev1.Namespace, obj client.Object) error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := c.Create(ctx, obj.DeepCopyObject().(client.Object))
 		if err == nil {
-			return true
+			return nil
 		}
 		if !apierrors.IsForbidden(err) || !apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause) {
-			t.Fatalf("create %s in namespace %s, created again: %v", obj.GetName(), ns.Name, err)
+			return fmt.Errorf("create %s in namespace %s, created again: %w", obj.GetName(), ns.Name, err)
 		}
 		stored := &corev1.Namespace{}
-		if gerr := admin.Get(ctx, client.ObjectKey{Name: ns.Name}, stored); gerr != nil {
-			t.Fatalf("read namespace %s after a refusal of a create in it: %v", ns.Name, gerr)
+		if gerr := c.Get(ctx, client.ObjectKey{Name: ns.Name}, stored); gerr != nil {
+			return fmt.Errorf("read namespace %s after a refusal of a create in it: %w", ns.Name, gerr)
 		}
 		if stored.UID != ns.UID || stored.Status.Phase != corev1.NamespaceActive {
-			t.Fatalf("create in namespace %s refused as terminating, and the namespace stored is %s in phase %s, not the new %s Active: %v",
+			return fmt.Errorf("create in namespace %s refused as terminating, and the namespace stored is %s in phase %s, not the new %s Active: %w",
 				ns.Name, stored.UID, stored.Status.Phase, ns.UID, err)
 		}
-		return false
-	})
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the API server's namespace cache still refuses a create in %s after 30s: %w", ns.Name, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // controllerDeletesHold plays the namespace controller's listing of a terminating namespace:
