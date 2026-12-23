@@ -33,6 +33,8 @@ config:
   lokiUrl: "http://host.k3d.internal:30120"
   registryUrl: "k3d-loop-runtime-registry:5000"
   registryInsecure: "true"
+  # The k3d registry takes anonymous pushes: builds carry an empty registry config.
+  buildRegistryConfig: '{"auths":{}}'
   loopRuntimeSyftImage: "k3d-loop-runtime-registry:5000/loop-runtime-syft-scanner:v0.1.0"
   loopRuntimeCosignImage: "k3d-loop-runtime-registry:5000/loop-runtime-cosign-signer:v0.1.0"
   loopRuntimeAdminApi: "true"
