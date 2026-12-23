@@ -350,20 +350,11 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", serveHold)
-	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countRefusal}.Handler()
+	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: namespaceReads{admin}, Refused: countRefusal}.Handler()
 	if err != nil {
 		return nil, err
 	}
 	mux.Handle("/cleanup", holdCleanupAnswer(cleanup))
-	// The same admission behind a registration that stands for a replica whose namespace
-	// cache shows the namespace gone before (TestCleanupWritesAreRefusedWhicheverIncarnationTheCacheShows).
-	oldView, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countOldViewRefusal}.Handler()
-	if err != nil {
-		return nil, err
-	}
-	mux.Handle("/cleanup-old-view", oldView)
-	cleanupBase = fmt.Sprintf("https://%s", ln.Addr())
-	cleanupCA = caPEM
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -427,7 +418,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			systemCreates,
 		},
 	}
-	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM}, operatorName)...)
+	// The barrier's server runs in the platform namespace, as in a cell; cleanupExempt stands
+	// for a namespace a cell adds to the list.
+	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM},
+		operatorName, barrier.ExemptNamespaces(platformNamespace, append(burstBaseline(), cleanupExempt)...))...)
 	if err := admin.Create(ctx, cfg); err != nil {
 		_ = srv.Close()
 		return nil, fmt.Errorf("webhook configuration: %w", err)
@@ -460,11 +454,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 
 var namespaceSeq atomic.Int64
 
-// cleanupBase and cleanupCA reach the webhook server the harness runs.
-var (
-	cleanupBase string
-	cleanupCA   []byte
-)
+// cleanupExempt is a namespace the cleanup admission is not sent CREATEs in.
+const cleanupExempt = "cleanup-exempt"
 
 // newNamespace creates a test namespace (the barrier fences it) and opens its record for
 // generation 1. The namespace is its own environment.

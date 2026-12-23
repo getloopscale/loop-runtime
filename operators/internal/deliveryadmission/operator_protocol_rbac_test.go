@@ -315,8 +315,8 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	}
 	// The name was in use a moment ago, and the API server's namespace cache may still show
 	// the namespace gone before, with the environment's label: the policies then read that
-	// one. The cleanup admission is sent the CREATE whichever incarnation the cache shows,
-	// and refuses it on the namespace read from the API server (#1298).
+	// one. The cleanup admission is sent every CREATE by a registration that reads no label of
+	// the namespace, and refuses it on the namespace read from the API server (#1298).
 	expectCleanupRefusal(t, "the agent creates a release in a namespace marked for cleanup", c.agent.Create(ctx, release(name, "r2", tenantA, 1, 1)))
 	expectCleanupRefusal(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}))
 }
@@ -330,10 +330,10 @@ func expectCleanupRefusal(t *testing.T, what string, err error) {
 	}
 }
 
-// serveCleanupWrites serves the barrier's cleanup admission and registers it, as a cell does,
-// for the writes in a namespace marked for cleanup and the CREATEs in one the API server's
-// namespace cache shows with the environment's label. It returns once the API server sends
-// the admission a CREATE in a namespace with the environment's label.
+// serveCleanupWrites serves the barrier's cleanup admission and registers it as a cell does for
+// the writes in namespaces: every CREATE outside the exempt namespaces, and the UPDATEs in a
+// namespace marked for cleanup. It returns once the API server sends the admission a CREATE in
+// a namespace with the environment's label.
 func (c *cell) serveCleanupWrites(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -358,10 +358,10 @@ func (c *cell) serveCleanupWrites(t *testing.T) {
 		h.ServeHTTP(w, r)
 	}))
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-writes"}}
-	for _, hook := range barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &srv.Base, CABundle: srv.CA}, operator) {
+	for _, hook := range barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &srv.Base, CABundle: srv.CA}, operator, barrier.ExemptNamespaces(platformNamespace)) {
 		// The operator's CREATE and DELETE of namespaces are checked against the record,
 		// which these tests do not keep.
-		if hook.Name == "objects."+barrier.CleanupWebhookName || hook.Name == "stale."+barrier.CleanupWebhookName {
+		if hook.Name == "objects."+barrier.CleanupWebhookName || hook.Name == "creates."+barrier.CleanupWebhookName {
 			cfg.Webhooks = append(cfg.Webhooks, hook)
 		}
 	}

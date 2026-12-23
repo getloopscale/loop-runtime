@@ -256,6 +256,7 @@ check absence-late-hold AbsenceProof pass 10
 check absence-system-cached AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-system-unfenced AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-cleanup-cached AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-cleanup-two-selectors AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-late-hold-no-recreate AbsenceProof property:Ends 10
 check absence-recreate-env-label AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-recreate-env-label-fenced AbsenceProof pass 10
