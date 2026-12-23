@@ -322,8 +322,8 @@ func refusedPathsToTheInterceptor(t *testing.T, c *cell, ns string, labels map[s
 		"highestRandomWeight": {"highestRandomWeight": map[string]any{"services": []any{interceptor}}},
 		"mirroring":           {"mirroring": interceptor},
 		"mirrors":             {"mirroring": map[string]any{"name": "shop-api", "port": int64(8080), "mirrors": []any{interceptor}}},
-		"failover":            {"failover": map[string]any{"service": interceptor, "fallback": local}},
-		"failover fallback":   {"failover": map[string]any{"service": local, "fallback": interceptor}},
+		"failover":            {"failover": map[string]any{"service": interceptor, "fallback": local, "errors": map[string]any{"status": []any{"500-599"}}}},
+		"failover fallback":   {"failover": map[string]any{"service": local, "fallback": interceptor, "errors": map[string]any{"status": []any{"500-599"}}}},
 	} {
 		ts := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
