@@ -111,6 +111,7 @@ test-skip-absent-path	gates	B-180/B-183/B-186/B-188: a test under infra/tests/ o
 test-skip-unconditional	gates	B-184: a test under infra/tests/ or api/ may not open with a BARE t.Skip — no guard at all — and carry statements underneath it. A skip aborts the function, so everything below it is unreachable code that reads like a live assertion; two such tests had asserted nothing since T1.4 and six more sat in t.Run subtests. The unguarded half of the class test-skip-absent-path guards. Its pin holds live anchors, so a detector that stops recognising the shape goes red rather than quiet.
 test-target-coverage	gates	Every PACKAGE with tests is run by a Taskfile target, or carries a NAMED exemption with a reason and a sunset. Package granularity, not module: a `./unit/...` marked the whole module covered while 41 files in three subtrees never ran (B-114). `go build` does not count (B-087/B-088).
 test-targets	gates	Verifies Taskfile test targets exist and are wired.
+third-party-code	gates	Code copied from other projects sits in a third-party root with its license, METADATA and SPDX lines, and THIRD_PARTY_NOTICES names it.
 transit-coverage	gates	Enforces the OpenBao transit dispatcher invariant (encrypt/decrypt-for-store).
 trivy-scan	gates	Runs Trivy CVE scanning on filesystem/images.
 trufflehog-scan	gates	Refuses a new unadjudicated secret candidate, a live secret, or a scan that could not run.

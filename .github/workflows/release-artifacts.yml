@@ -87,19 +87,19 @@ jobs:
           BASE: ${{ steps.base.outputs.base }}
           # The directories each image is built from. `charts` selects the chart publish.
           FILTERS: |
-            loopruntime-api: ['api/**', 'pkg/**']
-            loopruntime-app-operator: ['operators/**', 'pkg/**']
-            loopruntime-platform-operator: ['operators/**', 'pkg/**']
-            loopruntime-tenant-operator: ['operators/**', 'pkg/**']
-            loopruntime-preview-operator: ['operators/**', 'pkg/**']
-            loopruntime-registry-token-minter: ['operators/**', 'pkg/**']
-            loopruntime-cell-operator: ['operators/**', 'pkg/**']
+            loopruntime-api: ['api/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-app-operator: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-platform-operator: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-tenant-operator: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-preview-operator: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-registry-token-minter: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
+            loopruntime-cell-operator: ['operators/**', 'pkg/**', 'THIRD_PARTY_NOTICES']
             loopruntime-minio: ['infra/images/minio/**']
             loopruntime-clone-runner: ['infra/images/clone-runner/**', 'api/cmd/source-unpack/**', 'api/internal/sourcearchive/**', 'api/internal/archive/**', 'api/go.mod', 'api/go.sum', 'pkg/go.mod', 'operators/api/go.mod']
             loopruntime-syft-scanner: ['infra/images/syft-scanner/**']
             loopruntime-cosign-signer: ['infra/images/cosign-signer/**']
             loopedge: ['infra/images/loop-edge/**']
-            loopruntime-ops: ['cmd/loop-runtime-ops/**', 'infra/images/loop-runtime-ops/**', 'pkg/**', 'infra/scripts/**']
+            loopruntime-ops: ['cmd/loop-runtime-ops/**', 'infra/images/loop-runtime-ops/**', 'pkg/**', 'infra/scripts/**', 'THIRD_PARTY_NOTICES']
             charts: ['charts/**']
         run: |
           set -euo pipefail
