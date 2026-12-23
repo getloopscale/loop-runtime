@@ -118,6 +118,10 @@ func (o *BuildOrchestrator) OnBuildCompleted(ctx context.Context, buildID string
 		CreatedBy: build.CreatedBy,
 	}, result.Apps, build.CorrelationID)
 
+	// The cache export runs with ignore-error: say when this build's did not reach the
+	// registry. Observability only; the build goes on either way.
+	o.checkCacheExports(ctx, build, result.Apps)
+
 	// If build was cancelled concurrently during Phase 1, skip activation
 	if statemachine.IsBuildPhaseTerminal(statemachine.BuildPhase(build.Status)) {
 		return nil
