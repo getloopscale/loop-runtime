@@ -61,7 +61,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress) echo delivery ;;
+    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
     StatusBinding) echo status-binding ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
     ApplyDesign)
@@ -241,6 +241,15 @@ while read -r scope config expected; do
     check "$config" ApplyDesign "$expected" 240
   fi
 done < "$here/apply-design-checks.txt"
+
+# Proof of absence: the listing binding holds the namespace until the drain (#1180). The
+# drain and the hold keep orphans out; the listing is what shows nothing fenced was left
+# when the release went on record.
+check absence-proof AbsenceProof pass 10
+check absence-without-list AbsenceProof invariant:NothingFencedAtRelease 10
+check absence-without-hold AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-without-drain AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20

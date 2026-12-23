@@ -95,12 +95,21 @@ func TestPolicyControllerChartAcceptsOurValuesAndIsScraped(t *testing.T) {
 }
 
 // The workload alerts join on kube_namespace_labels, which kube-state-metrics exports only
-// for the labels its allowlist names.
+// for the labels its allowlist names: the managed-by label (prometheusrule-warning.yaml) and
+// the environment label (prometheusrule-delivery.yaml).
 func TestKubeStateMetricsExportsTheNamespaceLabelTheWorkloadAlertsJoinOn(t *testing.T) {
 	values := helmfileValues(t, "cell.helmfile.yaml.gotmpl", "staging", "kube-state-metrics", append([]string{"LOOP_RUNTIME_CELL_CONTEXT=cell-0"}, stagingOutputs...)...)
 	allowed, _ := dig(values, "metricLabelsAllowlist").([]any)
-	if !slices.Contains(allowed, any("namespaces=[runtime.getloopscale.com/managed-by]")) {
-		t.Errorf("metricLabelsAllowlist = %v", allowed)
+	var namespaces []string
+	for _, a := range allowed {
+		if list, ok := strings.CutPrefix(fmt.Sprint(a), "namespaces=["); ok {
+			namespaces = strings.Split(strings.TrimSuffix(list, "]"), ",")
+		}
+	}
+	for _, label := range []string{"runtime.getloopscale.com/managed-by", "runtime.getloopscale.com/environment"} {
+		if !slices.Contains(namespaces, label) {
+			t.Errorf("metricLabelsAllowlist = %v exports no namespace label %s", allowed, label)
+		}
 	}
 }
 
