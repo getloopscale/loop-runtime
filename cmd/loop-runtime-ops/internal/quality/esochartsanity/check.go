@@ -12,8 +12,8 @@
 //  3. all CRs have refreshInterval set
 //  4. all CRs reference the loop-runtime-secrets-secrets ClusterSecretStore
 //  5. chart renders successfully for standalone-multi + dev + drill + prod
-//  6. vaultBinaryOverride: loop-runtime-tenant-operator CR data block has ≥ 3
-//     api/secrets/* path entries (GITEA_TOKEN + MINIO_ACCESS_KEY + MINIO_SECRET_KEY)
+//  6. vaultBinaryOverride: loop-runtime-tenant-operator CR data block resolves
+//     GITEA_TOKEN from an api/secrets/* path
 //  7. envName empty fail-fast: rendering without envName → helm error
 //  8. no unwanted `operators/secrets/gitea/token` path leak
 //
@@ -139,9 +139,9 @@ func Check(cfg Config) (Outcome, error) {
 		}
 	}
 
-	// (6) vaultBinaryOverride: ≥ 3 api/secrets/* entries under loop-runtime-tenant-operator.
-	if got := countAPIOverridesInTenantOperator(renderVL, "vault-local"); got < 3 {
-		failures = append(failures, fmt.Sprintf("vaultBinaryOverride api resolutions=%d expected ≥ 3", got))
+	// (6) vaultBinaryOverride: GITEA_TOKEN of loop-runtime-tenant-operator resolves under api/secrets/*.
+	if got := countAPIOverridesInTenantOperator(renderVL, "vault-local"); got < 1 {
+		failures = append(failures, fmt.Sprintf("vaultBinaryOverride api resolutions=%d expected ≥ 1", got))
 	}
 
 	// (7) envName empty fail-fast.

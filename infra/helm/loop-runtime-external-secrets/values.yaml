@@ -191,18 +191,8 @@ externalSecrets:
       - secretKey: GITEA_TOKEN  # shared with loop-runtime-api (D6 path: api/secrets/gitea/token)
         vaultKey: gitea/token
         vaultBinaryOverride: api  # explicit override: uses path api/secrets/gitea/token
-      - secretKey: MINIO_ACCESS_KEY
-        vaultKey: minio/access_key
-        vaultBinaryOverride: api
-      - secretKey: MINIO_SECRET_KEY
-        vaultKey: minio/secret_key
-        vaultBinaryOverride: api
       - secretKey: DIGITALOCEAN_TOKEN
         vaultKey: digitalocean/token
-      - secretKey: SPACES_ACCESS_KEY_ID
-        vaultKey: spaces/access_key_id
-      - secretKey: SPACES_SECRET_ACCESS_KEY
-        vaultKey: spaces/secret_access_key
 
   # === platform binary — Vault SPKI cert pin (T2.5 of openbao-adoption v1.3) ===
   # Written by openbao-init/templates/spki-extractor-cronjob.yaml every 5 min.

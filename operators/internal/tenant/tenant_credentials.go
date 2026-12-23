@@ -19,14 +19,6 @@ import (
 // Extracted from TenantReconciler to avoid a God Struct with 12+ fields
 // and to separate credential concerns from reconciliation logic.
 type BuildCredentials struct {
-	// MinIOEndpoint is the S3-compatible endpoint for source bundles and build cache.
-	MinIOEndpoint string
-
-	// SpacesAccessKeyID and SpacesSecretAccessKey are global storage credentials
-	// used when per-tenant MinIO provisioner is disabled.
-	SpacesAccessKeyID     string
-	SpacesSecretAccessKey string
-
 	// DOToken is the DigitalOcean API token for generating registry credentials.
 	// Mutually exclusive with RegistryDockerConfig.
 	DOToken string
@@ -38,19 +30,6 @@ type BuildCredentials struct {
 	// HTTPClient is used for external API calls (DO registry). If nil, a default
 	// client with HTTPTimeoutExternal is used.
 	HTTPClient *http.Client
-}
-
-// StorageSecretData returns the StringData map for the storage credentials Secret.
-// Returns nil if no storage credentials are configured.
-func (c *BuildCredentials) StorageSecretData() map[string]string {
-	if c.SpacesAccessKeyID == "" || c.SpacesSecretAccessKey == "" {
-		return nil
-	}
-	return map[string]string{
-		k.KeyAWSAccessKeyID:     c.SpacesAccessKeyID,
-		k.KeyAWSSecretAccessKey: c.SpacesSecretAccessKey,
-		k.KeyMinIOEndpoint:      c.MinIOEndpoint,
-	}
 }
 
 // FetchRegistryDockerConfig returns the Docker config.json for registry authentication.
