@@ -7,11 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -355,10 +358,14 @@ func TestReporterActsOnTheGatewaysAnswers(t *testing.T) {
 		t.Fatalf("Report with the versions lost = %v, want the loss", err)
 	}
 
-	for name, refusal := range map[string]error{
-		"stale":   &cellapi.RefusalError{StatusCode: 409, Code: cellapi.CodeStatusStale, Message: "moved"},
-		"refused": &cellapi.RefusalError{StatusCode: 400, Code: cellapi.CodeInvalidRequest, Message: "bad"},
-		"lost":    errLost,
+	// A stale status is the protocol at work, not a fault: it is not logged as an error.
+	for name, tc := range map[string]struct {
+		refusal   error
+		wantError bool
+	}{
+		"stale":   {&cellapi.RefusalError{StatusCode: 409, Code: cellapi.CodeStatusStale, Message: "moved"}, false},
+		"refused": {&cellapi.RefusalError{StatusCode: 400, Code: cellapi.CodeInvalidRequest, Message: "bad"}, true},
+		"lost":    {errLost, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := &statusGateway{versions: versions, reportErr: map[string]error{}}
@@ -366,11 +373,21 @@ func TestReporterActsOnTheGatewaysAnswers(t *testing.T) {
 			if b.id.EnvironmentUID < a.id.EnvironmentUID {
 				first, second = b, a
 			}
-			g.reportErr[first.id.EnvironmentUID] = refusal
-			if _, err := newReporter(t, g, nil).Report(context.Background()); err != nil {
+			g.reportErr[first.id.EnvironmentUID] = tc.refusal
+			var errorsLogged atomic.Int64
+			sink := funcr.New(func(prefix, args string) {
+				if strings.Contains(args, `"error"`) {
+					errorsLogged.Add(1)
+				}
+			}, funcr.Options{})
+			r := newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Log = sink })
+			if _, err := r.Report(context.Background()); err != nil {
 				t.Fatalf("Report = %v, want the other environments reported", err)
 			}
 			onlyReport(t, g, second.id.EnvironmentUID)
+			if logged := errorsLogged.Load() > 0; logged != tc.wantError {
+				t.Fatalf("an error logged: %v, want %v", logged, tc.wantError)
+			}
 		})
 	}
 
