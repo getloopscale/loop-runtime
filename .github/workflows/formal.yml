@@ -39,6 +39,13 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 25
             job-minutes: 28
+          # The certification of ACTIVE: its safety check took 18 minutes on the
+          # test runner host (4 workers on 2 processors, 40,717,797 distinct
+          # states); the three liveness checks of the group about 6 minutes each.
+          - group: status-version-certification
+            script: formal/delivery/check.sh
+            minutes: 50
+            job-minutes: 53
           # Postgres restore, cell rebuild and operator upgrade (phase 8 of
           # #1062): about 2 minutes on 2 workers off CI, under 1 MB of states.
           - group: evolution
