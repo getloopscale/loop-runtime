@@ -14,9 +14,9 @@
 // the webhooks of the run that started it.
 //
 // The operator holds what production grants it and nothing more: each run binds its user to the
-// operator's roles of the cell delivery chart (install.sh applies them), and binds the listing
-// role in each environment namespace as the tenant controller does. The record, the webhooks'
-// reads, the verifier, the retirement and every Writer run as that user. The namespace
+// operator's roles of the cell delivery chart (install.sh applies them), as the chart binds
+// them to the operator's ServiceAccount. The record, the webhooks' reads, the verifier, the
+// retirement and every Writer run as that user. The namespace
 // exclusion webhook guards this run's environment namespaces, as it guards a cell's.
 package kindtest
 
@@ -218,6 +218,8 @@ func bindOperator(ctx context.Context) (func(), error) {
 	bindings := []client.Object{
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorRole}, Subjects: operatorSubject()},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name + "-listing"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorListingRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: name},
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRecordRole}, Subjects: operatorSubject()},
 		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: name},
@@ -564,16 +566,6 @@ func namespace(ctx context.Context, prefix, env string) (string, error) {
 	}
 	if err := admin.Create(ctx, n); err != nil {
 		return "", fmt.Errorf("namespace %s: %w", name, err)
-	}
-	if env == "" {
-		return name, nil
-	}
-	// The tenant controller binds the operator's listing in each environment namespace it
-	// creates, and nowhere else.
-	listing := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: operatorListingRole},
-		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorListingRole}, Subjects: operatorSubject()}
-	if err := admin.Create(ctx, listing); err != nil {
-		return "", fmt.Errorf("bind the operator's listing in %s: %w", name, err)
 	}
 	return name, nil
 }
