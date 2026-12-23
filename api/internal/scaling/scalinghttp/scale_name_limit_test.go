@@ -116,3 +116,15 @@ func TestScaleWithoutProgressiveDeliveryChecksEveryAutoscaledApp(t *testing.T) {
 		t.Fatalf("fixed replicas: want 200, got %d body=%s", w.Code, w.Body.String())
 	}
 }
+
+// Equal bounds are stored as fixed replicas (scaling.applyScalingRow), so they make no
+// ScaledObject in either mode.
+func TestScaleWithoutProgressiveDeliveryAcceptsEqualBoundsForLongAppName(t *testing.T) {
+	w, applied := scaleNamedIn(t, false, `{"environment":"production","app":"`+strings.Repeat("a", 46)+`","min":2,"max":2}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if !applied {
+		t.Error("the scaling config was not written")
+	}
+}

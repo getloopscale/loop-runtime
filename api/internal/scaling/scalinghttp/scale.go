@@ -28,7 +28,6 @@ import (
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
-	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -315,12 +314,12 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decision := h.buildScaleResult(&req, hasFixed, planTier, uc.TenantID, name, uc.UserID)
-	if !hasFixed {
-		as := &manifests.AutoscalingConfig{MinReplicas: int(decision.cfg.MinReplicas), MaxReplicas: int(decision.cfg.MaxReplicas)}
-		if nerr := scaling.CheckScaledObjectName(name, req.App, h.progressiveDelivery, as); nerr != nil {
-			httpio.WriteLoopRuntimeError(w, nerr)
-			return
-		}
+	// The check reads the config as a release renders it, equal bounds as fixed replicas.
+	c := decision.cfg
+	as := scaling.StoredAutoscaling(c.MinReplicas, c.MaxReplicas, c.ScaleToZero)
+	if nerr := scaling.CheckScaledObjectName(name, req.App, h.progressiveDelivery, as); nerr != nil {
+		httpio.WriteLoopRuntimeError(w, nerr)
+		return
 	}
 
 	// Plan T2.2 fallback: when no apply closure wired (tests), return stub

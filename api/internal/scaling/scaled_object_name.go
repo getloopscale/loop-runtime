@@ -6,6 +6,8 @@ package scaling
 import (
 	"fmt"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -30,4 +32,17 @@ func CheckScaledObjectName(project, app string, progressive bool, as *manifests.
 	return loopruntimeerrors.NewLoopRuntimeError("SCALED_OBJECT_NAME_TOO_LONG", fmt.Sprintf(
 		"app '%s' of project '%s' cannot scale this way: its ScaledObject %s has %d characters, and KEDA reconciles at most %d. Shorten the app or project name by %d %s, or use fixed replicas.",
 		app, project, name, len(name), manifests.MaxScaledObjectName, excess, unit))
+}
+
+// StoredAutoscaling is the autoscaling a release renders for a saved scaling config, as
+// applyScalingRow hands it to the renderer: nil when the bounds are equal, which renders fixed
+// replicas.
+func StoredAutoscaling(minReplicas, maxReplicas int32, scaleToZero bool) *manifests.AutoscalingConfig {
+	app := applyScalingRow(deploycontracts.AppSpec{}, &store.ScalingConfig{
+		MinReplicas: minReplicas, MaxReplicas: maxReplicas, ScaleToZero: scaleToZero,
+	})
+	if app.Autoscaling == nil {
+		return nil
+	}
+	return &manifests.AutoscalingConfig{MinReplicas: app.Autoscaling.MinReplicas, MaxReplicas: app.Autoscaling.MaxReplicas}
 }
