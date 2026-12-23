@@ -552,11 +552,14 @@ BEGIN
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
     FOR UPDATE;
-    IF NOT FOUND OR st.status_version <> p_version
-       OR (st.acked_epoch, st.acked_revision) <> (p_epoch, p_revision) THEN
+    IF NOT FOUND OR st.status_version <> p_version OR st.acked_revision <> p_revision THEN
         RETURN 'stale';
     END IF;
     -- The revision stands for the manifests: the key's apply was acknowledged with them.
+    -- This lookup also holds the epoch (StatusVersion CheckEpoch): a revision has one epoch
+    -- (the primary key of delivery_revisions, which delivery_commands_revision references),
+    -- so an acknowledged command of (p_epoch, p_revision) exists only when p_epoch is the
+    -- acknowledged epoch of the revision acknowledged above.
     IF NOT EXISTS (SELECT 1 FROM public.delivery_commands c
                    WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
                      AND c.placement_epoch = p_epoch AND c.revision = p_revision
