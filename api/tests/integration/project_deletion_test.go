@@ -429,11 +429,10 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 	}
 }
 
-// A succeeded build that names no app, or names something no app is called, pushed to a
-// repository no path names; the deletion counts it and refuses to end done (#1018). So does
-// one of a live project whose repositories could share the project's paths ("web-api" for
-// "web"). A build of a deleted project of the same name does not count, nor does one of an
-// unrelated project or another team.
+// A succeeded build of the project that names no app, or names something no app is called,
+// pushed to a repository no path names; the deletion counts it and refuses before deleting
+// anything (#1018). A build of a deleted project of the same name does not count, nor does one
+// of another project or another team.
 func TestProjectDeletionCountsSucceededBuildsThatNameNoApp(t *testing.T) {
 	f := newProjectDeletionFixture(t)
 	f.pushBuild(t, pdTenant, "web", 0) // a deleted predecessor's build
@@ -443,15 +442,14 @@ func TestProjectDeletionCountsSucceededBuildsThatNameNoApp(t *testing.T) {
 	f.pushBuild(t, pdTenant, "web", 0)
 	f.pushBuild(t, pdTenant, "web", 0, "backend/api")
 	f.pushBuild(t, pdTenant, "web-api", 0)
-	f.pushBuild(t, pdTenant, "shop", 0)
 	f.pushBuild(t, pdOther, "web", 0)
 
 	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 3 {
-		t.Errorf("builds that push where no path names = %d, want 3 (web's two and web-api's one)", got)
+	if got != 2 {
+		t.Errorf("builds of web that push where no path names = %d, want 2", got)
 	}
 	repositories, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
 	if err != nil {

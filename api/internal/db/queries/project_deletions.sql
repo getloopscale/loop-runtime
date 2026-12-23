@@ -94,24 +94,15 @@ WHERE b.tenant_id = @tenant_id AND b.project_id = @project_name
 ORDER BY 1;
 
 -- name: ProjectBuildsWithoutApps :one
--- Request pool, tenant scoped. Succeeded builds that pushed to a repository the deletion
--- cannot name: their apps_spec names no app, or names one that is not an app name
--- (validation.ValidateAppName), which the listing above leaves out. Counted for the
--- project's own builds (project_ref), and for the builds of a live project whose
--- repositories could be the same paths (one name is the other's followed by "-"), whose
--- shared repository the listing could then not hold back. Builds of a deleted project of
--- the same name do not count: that deletion is over, and its repositories are the sweep's.
+-- Request pool, tenant scoped. The project's own succeeded builds (project_ref) that pushed
+-- to a repository the deletion cannot name: their apps_spec names no app, or names one that
+-- is not an app name (validation.ValidateAppName), which the listing above leaves out. A
+-- submission records apps_spec in the transaction that inserts the build, so such a build is
+-- one from before apps_spec existed or a GitHub descriptor's unchecked name (#1228). Builds
+-- of a deleted project of the same name do not count: that deletion is over.
 SELECT count(*)::bigint AS unnamed
 FROM builds b
-WHERE b.tenant_id = @tenant_id AND b.status = 'SUCCEEDED'
-  AND (
-    b.project_ref = @project_id::text
-    OR EXISTS (
-      SELECT 1 FROM projects p
-      WHERE p.tenant_id = b.tenant_id AND p.id = b.project_ref AND p.id <> @project_id::text
-        AND (starts_with(p.name, @project_name::text || '-') OR starts_with(@project_name::text, p.name || '-'))
-    )
-  )
+WHERE b.tenant_id = @tenant_id AND b.project_ref = @project_id::text AND b.status = 'SUCCEEDED'
   AND (
     NOT EXISTS (
       SELECT 1

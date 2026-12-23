@@ -171,7 +171,7 @@ func (s *PostgresProjectDeletionStore) Counts(ctx context.Context) (int64, time.
 // project's builds pushed to and no other live project of the tenant pushed to.
 func (s *PostgresProjectDeletionStore) ProjectRegistryRepositories(ctx context.Context, tenantID, projectName, projectID string) ([]string, error) {
 	paths, err := generated.New().ProjectRegistryRepositories(ctx, db.Generated(s.DB), generated.ProjectRegistryRepositoriesParams{
-		TenantID: tenantID, ProjectName: projectName, ProjectID: projectID,
+		TenantID: tenantID, ProjectID: projectID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("project deletion store: the image repositories of %s: %w", projectName, err)
@@ -179,12 +179,11 @@ func (s *PostgresProjectDeletionStore) ProjectRegistryRepositories(ctx context.C
 	return paths, nil
 }
 
-// ProjectBuildsWithoutApps counts the succeeded builds, of the project or of a live project
-// whose repositories could share its paths, that pushed to a repository the deletion cannot
-// name.
+// ProjectBuildsWithoutApps counts the project's own succeeded builds that pushed to a
+// repository the deletion cannot name.
 func (s *PostgresProjectDeletionStore) ProjectBuildsWithoutApps(ctx context.Context, tenantID, projectName, projectID string) (int, error) {
 	n, err := generated.New().ProjectBuildsWithoutApps(ctx, db.Generated(s.DB), generated.ProjectBuildsWithoutAppsParams{
-		TenantID: tenantID, ProjectName: projectName, ProjectID: projectID,
+		TenantID: tenantID, ProjectID: projectID,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("project deletion store: the builds of %s that record no app: %w", projectName, err)

@@ -367,15 +367,7 @@ func (q *Queries) MarkRegistryRepositoryDeleted(ctx context.Context, db DBTX, ar
 const projectBuildsWithoutApps = `-- name: ProjectBuildsWithoutApps :one
 SELECT count(*)::bigint AS unnamed
 FROM builds b
-WHERE b.tenant_id = $1 AND b.status = 'SUCCEEDED'
-  AND (
-    b.project_ref = $2::text
-    OR EXISTS (
-      SELECT 1 FROM projects p
-      WHERE p.tenant_id = b.tenant_id AND p.id = b.project_ref AND p.id <> $2::text
-        AND (starts_with(p.name, $3::text || '-') OR starts_with($3::text, p.name || '-'))
-    )
-  )
+WHERE b.tenant_id = $1 AND b.project_ref = $2::text AND b.status = 'SUCCEEDED'
   AND (
     NOT EXISTS (
       SELECT 1
@@ -391,20 +383,18 @@ WHERE b.tenant_id = $1 AND b.status = 'SUCCEEDED'
 `
 
 type ProjectBuildsWithoutAppsParams struct {
-	TenantID    string `json:"tenant_id"`
-	ProjectID   string `json:"project_id"`
-	ProjectName string `json:"project_name"`
+	TenantID  string `json:"tenant_id"`
+	ProjectID string `json:"project_id"`
 }
 
-// Request pool, tenant scoped. Succeeded builds that pushed to a repository the deletion
-// cannot name: their apps_spec names no app, or names one that is not an app name
-// (validation.ValidateAppName), which the listing above leaves out. Counted for the
-// project's own builds (project_ref), and for the builds of a live project whose
-// repositories could be the same paths (one name is the other's followed by "-"), whose
-// shared repository the listing could then not hold back. Builds of a deleted project of
-// the same name do not count: that deletion is over, and its repositories are the sweep's.
+// Request pool, tenant scoped. The project's own succeeded builds (project_ref) that pushed
+// to a repository the deletion cannot name: their apps_spec names no app, or names one that
+// is not an app name (validation.ValidateAppName), which the listing above leaves out. A
+// submission records apps_spec in the transaction that inserts the build, so such a build is
+// one from before apps_spec existed or a GitHub descriptor's unchecked name (#1228). Builds
+// of a deleted project of the same name do not count: that deletion is over.
 func (q *Queries) ProjectBuildsWithoutApps(ctx context.Context, db DBTX, arg ProjectBuildsWithoutAppsParams) (int64, error) {
-	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectID, arg.ProjectName)
+	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectID)
 	var unnamed int64
 	err := row.Scan(&unnamed)
 	return unnamed, err
