@@ -104,7 +104,7 @@ func (s *scaled) scaledObject(target string, minReplicas int64) *unstructured.Un
 }
 
 func (s *scaled) chain() scalebounds.Chain {
-	return scalebounds.Chain{Writer: s.w, Reader: admin, Registration: scaleGuard, Guard: guardHooks}
+	return scalebounds.Chain{Writer: s.w, Reader: operatorAPI, Registration: scaleGuard, Guard: guardHooks}
 }
 
 func backendDeployment(t *testing.T, ns, name string, replicas int32) *appsv1.Deployment {

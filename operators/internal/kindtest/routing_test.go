@@ -292,7 +292,7 @@ func TestRetirementWaitsForEveryRouterInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := routes.Routers{Kube: kube, Dynamic: dyn, Config: adminCfg, Namespace: routerNamespace, Selector: routerSelector, Port: routerAPIPort}
+	reader := operatorRouters(t)
 	endpoint, lag := apiProxy(t)
 	held := heldRouter(t, kube, endpoint)
 	list, err := kube.CoreV1().Pods(routerNamespace).List(ctx, metav1.ListOptions{LabelSelector: routerSelector})
@@ -438,4 +438,16 @@ func mustSidecar(t *testing.T, image string, listen, appPort int32) corev1.Conta
 		t.Fatal(err)
 	}
 	return c
+}
+
+// operatorRouters reads the router replicas as the operator does in a cell: its clientset and
+// its port forward hold the production RBAC only, so a read the chart does not grant fails
+// the test.
+func operatorRouters(t *testing.T) routes.Routers {
+	t.Helper()
+	kube, err := kubernetes.NewForConfig(operatorCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routes.Routers{Kube: kube, Dynamic: dyn, Config: operatorCfg, Namespace: routerNamespace, Selector: routerSelector, Port: routerAPIPort}
 }
