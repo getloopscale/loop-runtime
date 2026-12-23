@@ -187,6 +187,11 @@ rules:
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
+  # A server's health reads the EndpointSlices of its Service, as kube-proxy does
+  # (health.Reader).
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
   # The barrier and the retirement find an environment's namespaces by its label and read
   # their phase (barrier.Verifier).
   - apiGroups: [""]

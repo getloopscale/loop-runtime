@@ -33,6 +33,13 @@ infra/helm/traefik-crds
   License:   Apache License, Version 2.0
   Use:       the traefik.io CRDs, unmodified
 
+operators/internal/health/testdata/gitops-engine
+  Project:   gitops-engine (Argo CD), https://github.com/argoproj/gitops-engine
+  Version:   commit 5baed5604d2dd970619fc9b91e8d31724662ab3e
+  Copyright: Copyright The Argo Authors
+  License:   Apache License, Version 2.0
+  Use:       test data, three Deployment manifests, unmodified; no image carries them
+
 operators/internal/deliveryadmission/testdata/crds/argo-rollouts
   Project:   Argo Rollouts, https://github.com/argoproj/argo-rollouts
   Version:   v1.7.2 (commit 59e5bd385c031600f86075beb9d77620f8d7915e)
