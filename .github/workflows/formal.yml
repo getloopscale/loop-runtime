@@ -33,10 +33,6 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 10
             job-minutes: 13
-          - group: status-binding
-            script: formal/delivery/check.sh
-            minutes: 14
-            job-minutes: 17
           # StatusVersion: safety and liveness took about 6 minutes each on 4
           # local workers.
           - group: status-version

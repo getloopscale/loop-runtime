@@ -65,8 +65,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
-    StatusBinding) echo status-binding ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
     StatusVersion) echo status-version ;;
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     AlternationReach) echo apply-design ;;
@@ -164,35 +163,7 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
-# Status emission: two emitters, a record and a resource that are created again.
-check status-emission StatusEmission pass 10
-check status-emission-without-durable-seq StatusEmission invariant:ReservationUnique 10
-check status-emission-without-conditional StatusEmission invariant:ReservationUnique 10
-check status-emission-without-validation StatusEmission invariant:ObservationOrder 10
-
-# Status binding: the API binds only through an acknowledged apply or rebind.
-check status-binding StatusBinding pass 10
-check status-binding-resource StatusBinding pass 10
-check status-binding-commands StatusBinding pass 10
-check status-binding-records StatusBinding pass 10
-check status-binding-pair StatusBinding pass 10
-check status-binding-unreduced StatusBinding pass 10
-check status-binding-attempts-unreduced StatusBinding pass 10
-check status-binding-liveness StatusBinding pass 10
-check status-binding-liveness-resource StatusBinding pass 10
-check status-binding-liveness-records StatusBinding pass 10
-check status-binding-liveness-commands StatusBinding pass 10
-check status-binding-liveness-unreduced StatusBinding pass 10
-check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
-check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-read-after-claim StatusBinding invariant:LiveNeverRetired 10
-check status-without-rebind-attempt StatusBinding invariant:AckUnderCurrentAttempt 10
-check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
-check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
-check status-without-no-pending StatusBinding property:ApplyKept 10
-check status-without-rebind-request StatusBinding property:LatestHeard 10
+# Status version: the outbox orders statuses by a version it keeps, and certifies ACTIVE.
 check status-version StatusVersion pass 15
 check status-version-liveness StatusVersion pass 15
 check status-version-without-version StatusVersion property:NeverOlder 10
@@ -359,10 +330,7 @@ else
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
-  check status-binding-deep StatusBinding pass 240
   check status-version-liveness-deep StatusVersion pass 240
-  check status-binding-resources-deep StatusBinding pass 240
-  check status-binding-liveness-deep StatusBinding pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
 fi
