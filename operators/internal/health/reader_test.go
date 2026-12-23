@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
@@ -63,7 +64,7 @@ func apiServer(t *testing.T) {
 			return
 		}
 		env = &envtest.Environment{}
-		cfg, err := env.Start()
+		cfg, err := envtestguard.Start(env)
 		if err != nil {
 			env, startup = nil, fmt.Errorf("start envtest: %w", err)
 			return
