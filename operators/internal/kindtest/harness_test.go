@@ -94,6 +94,8 @@ var (
 	// adminDyn is the administrator's dynamic client, for what a test sets up or checks.
 	adminDyn dynamic.Interface
 	// operatorAPI, dyn and disc are the operator's clients: they hold the production RBAC only.
+	// auditLog is the barrier's file audit source on the API server's log (KIND_AUDIT_LOG).
+	auditLog    barrier.AuditLog
 	operatorAPI client.Client
 	dyn         dynamic.Interface
 	disc        discovery.DiscoveryInterface
@@ -139,6 +141,16 @@ func run(m *testing.M) (int, error) {
 	if os.Getenv("KIND_NODE") == "" {
 		return 0, errors.New("KIND_NODE must name the kind node container (install.sh <cluster> makes <cluster>-control-plane)")
 	}
+	auditPath := os.Getenv("KIND_AUDIT_LOG")
+	if auditPath == "" {
+		return 0, errors.New("KIND_AUDIT_LOG must name the API server's audit log as the runner sees it (install.sh shares /tmp/loop-runtime-kind-audit)")
+	}
+	if f, err := os.Open(auditPath); err != nil {
+		return 0, fmt.Errorf("the audit log the barrier reads: %w", err)
+	} else {
+		f.Close()
+	}
+	auditLog = barrier.ScannedAuditLog{Source: barrier.AuditFile{Path: auditPath}}
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return 0, err
 	}

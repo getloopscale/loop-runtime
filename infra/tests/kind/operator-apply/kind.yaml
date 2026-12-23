@@ -1,7 +1,8 @@
 # The kind cluster of the operator apply tests: one node at the Kubernetes version of the
 # cells (v1.34.11, staging cell-0 on 2026-12-21), pinned by digest from the kind v0.33.0 release
 # notes. Traefik's websecure NodePort is published on the runner's loopback, where the tests
-# measure traffic.
+# measure traffic. The API server's audit log directory is shared with the runner, where the
+# tests read it as the barrier's file audit source (install.sh, KIND_AUDIT_LOG).
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
@@ -12,3 +13,6 @@ nodes:
         hostPort: 30443
         listenAddress: 127.0.0.1
         protocol: TCP
+    extraMounts:
+      - hostPath: /tmp/loop-runtime-kind-audit
+        containerPath: /var/log/kubernetes/audit

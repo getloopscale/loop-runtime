@@ -51,6 +51,9 @@ fetch() {
   echo "$3  $work/$1" | sha256sum --check --quiet
 }
 
+# The audit log directory kind.yaml shares with the runner.
+audit_dir=/tmp/loop-runtime-kind-audit
+mkdir -p "$audit_dir"
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
@@ -84,6 +87,10 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 docker exec "$node" test -s /var/log/kubernetes/audit/audit.log || { echo "the API server writes no audit log" >&2; exit 1; }
+# The API server creates its log readable by root only; the tests read it on the runner. The
+# log is not rotated, so the mode holds for the whole run.
+docker exec "$node" chmod 0644 /var/log/kubernetes/audit/audit.log
+test -r "$audit_dir/audit.log" && grep -q '"auditID"' "$audit_dir/audit.log" || { echo "the runner cannot read the audit log at $audit_dir/audit.log" >&2; exit 1; }
 kubectl get --raw /readyz >/dev/null
 
 cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)
