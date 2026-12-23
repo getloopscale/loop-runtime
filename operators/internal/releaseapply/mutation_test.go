@@ -67,8 +67,8 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "a status computed from generation 0"},
 	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) {", To: "|| st.Intent == nil {"}},
-		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a_status_of_an_older_generation"},
+		CaughtBy: []string{"TestReadyNeedsTheIntentOfTheSpec"},
+		Cause:    "revision 4 with the intent of revision 3"},
 	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case obs[0].State != loopruntimev1.ComponentReady:", To: "case obs[0].State == \"\":"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},

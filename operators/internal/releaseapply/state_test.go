@@ -200,6 +200,19 @@ func TestReadyNeedsTheObservedGenerationOfTheRelease(t *testing.T) {
 	}
 }
 
+func TestReadyNeedsTheIntentOfTheSpec(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	// The spec moved to revision 4 and the status claims the new generation, with the intent
+	// and the observations of revision 3.
+	r.Spec.Revision, r.Spec.Snapshot, r.Generation = 4, []byte("snapshot-4"), 2
+	r.Status.ObservedGeneration = 2
+	Certify(r, &r.Status, []string{"web"})
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
+		t.Fatalf("revision 4 with the intent of revision 3: Ready %+v, want False/%s", c, ReasonGenerationChanged)
+	}
+}
+
 func TestStatusMessagesStayWithinTheirBound(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
 	long := strings.Repeat("é", 3*loopruntimev1.MaxStatusMessageLength)
