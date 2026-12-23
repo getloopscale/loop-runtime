@@ -323,12 +323,16 @@ type TenantRegistry struct {
 }
 
 // ParseTenantRegistry reads a registry URL "<host>/<prefix>", the form REGISTRY_URL takes. A
-// URL with no prefix, or with a prefix of more than one path level, is refused: tenant
-// repositories are "<prefix>/<tenant>/<project ref>/<app>".
+// URL with no prefix, with a prefix of more than one path level, or with a prefix longer than
+// MaxTenantRepositoryPrefixLength is refused: tenant repositories are
+// "<prefix>/<tenant>/<project ref>/<app>".
 func ParseTenantRegistry(url string) (TenantRegistry, error) {
 	host, prefix, found := strings.Cut(strings.TrimSuffix(url, "/"), "/")
 	if !found || host == "" || prefix == "" || strings.Contains(prefix, "/") || ValidateRepositoryName(prefix+"/x") != nil {
 		return TenantRegistry{}, fmt.Errorf("tenant registry URL %q must be <host>/<one repository path level>", url)
+	}
+	if len(prefix) > MaxTenantRepositoryPrefixLength {
+		return TenantRegistry{}, fmt.Errorf("tenant registry prefix %q is %d characters; at most %d leave room for the longest tenant, project id and app in an ECR repository name", prefix, len(prefix), MaxTenantRepositoryPrefixLength)
 	}
 	return TenantRegistry{Host: host, Prefix: prefix}, nil
 }
@@ -368,6 +372,22 @@ type ProjectRef string
 // MaxRepositoryNameLength is the longest repository name ECR accepts (RepositoryName,
 // "length": {"min": 2, "max": 256}).
 const MaxRepositoryNameLength = 256
+
+// MaxTenantIDLength is the longest tenant id the platform creates: "tn-" and a slug the
+// bootstrap path cuts to MaxKubernetesNameLength (Sanitize). Tenant provisioning accepts
+// shorter ids (63 characters).
+const MaxTenantIDLength = len("tn-") + MaxKubernetesNameLength
+
+// ProjectRefLength is the length of every project id: "proj-" and 8 hex digits.
+const ProjectRefLength = len("proj-") + 8
+
+// MaxAppNameLength is the longest app name a deploy accepts (an RFC 1123 label).
+const MaxAppNameLength = MaxKubernetesNameLength
+
+// MaxTenantRepositoryPrefixLength is the longest tenant registry prefix under which the
+// longest tenant, project id and app still make a repository name ECR accepts: the 256
+// characters of MaxRepositoryNameLength less the three separators and the longest owners.
+const MaxTenantRepositoryPrefixLength = MaxRepositoryNameLength - len("///") - MaxTenantIDLength - ProjectRefLength - MaxAppNameLength
 
 // repositoryNamePattern is ECR's RepositoryName pattern: path levels of lowercase letters and
 // digits, joined inside a level by ".", "_", "__" or a run of "-".
