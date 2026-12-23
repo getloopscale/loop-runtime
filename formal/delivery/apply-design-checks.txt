@@ -23,6 +23,7 @@ quick apply-design-scale-pause-two-safety pass
 quick apply-design-scale-objects-safety pass
 deep apply-design-scale-objects-deep-safety pass
 quick apply-design-scale-alternate-safety pass
+quick apply-design-scale-alternate-traffic-safety pass
 quick apply-design-mutant-activationintent property:ActivationSound
 quick apply-design-mutant-certcurrent property:ActivationSound
 quick apply-design-mutant-barriercas invariant:NoResurrection
@@ -43,8 +44,9 @@ quick apply-design-mutant-scaleorder invariant:ScaleCapacity
 quick apply-design-mutant-routeaftertable invariant:InterceptorRoutesItsHosts
 quick apply-design-mutant-minafterroute invariant:ScaleCapacity
 quick apply-design-mutant-dropafterroute invariant:InterceptorRoutesItsHosts
-quick apply-design-mutant-skipaddonso invariant:SingleScaleChain
+quick apply-design-mutant-nohttpscaledobject invariant:SingleScaleChain
 quick apply-design-mutant-wakefirst invariant:ScaleCapacity
+quick apply-design-mutant-fencefresh invariant:ScaleCapacity
 quick apply-design-mutant-scaleobserved invariant:ScaleCapacity
 quick apply-design-mutant-scalebounds invariant:ScaleCapacity
 quick apply-design-mutant-nowriterexemption invariant:ScaleTransitionSafe

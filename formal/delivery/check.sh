@@ -246,6 +246,9 @@ done < "$here/apply-design-checks.txt"
 # Witness that scale-alternate-safety is not vacuous: under HTTP at zero the route
 # goes to zero behind the interceptor and back to the Service (#1071).
 check alternation-reach AlternationReach invariant:AlternationUnreached 10
+# Negative control: without the HTTP wake of KEDA there is no round trip, so the
+# witness above stands on the request the interceptor held.
+check alternation-without-http-wake AlternationReach pass 10
 
 # Proof of absence: the listing binding holds the namespace until the drain (#1180). The
 # drain and the hold keep orphans out; the listing is what shows nothing fenced was left
@@ -273,6 +276,9 @@ check route-without-quiet-interceptor RouteHysteresis property:RouteSettles 5
 check route-without-quiet-doze RouteHysteresis property:RouteSettles 5
 check route-without-load-wake RouteHysteresis property:RouteSettles 5
 check route-without-load-service RouteHysteresis property:RouteSettles 5
+# Negative control of Reachable: the route goes back to the Service on a written
+# minimum, before a replica is ready.
+check route-without-replica-service RouteHysteresis invariant:Reachable 5
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20

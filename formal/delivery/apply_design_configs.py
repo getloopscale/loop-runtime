@@ -15,7 +15,7 @@ GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLive
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
-GRouteAfterTable GMinAfterRoute GDropAfterRoute GSkipAddonSO GWakeFirst""".split()
+GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -57,6 +57,9 @@ SCEN = {
  # The objects mechanism joins them in scale-objects-deep.
  'scale-alternate':   (["scale", "pause", "opwrite", "alternate"], 1, 1, 0, 1, True, True),
  'scale-objects-three': (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
+ # The alternation with requests in flight on two routers that install the route
+ # on their own: the capacity invariants then speak about real requests.
+ 'scale-alternate-traffic': (["scale", "alternate", "traffic", "routers"], 1, 1, 0, 1, True, True),
 }
 
 # A Deployment deleted from outside the operator takes its capacity with it:
@@ -73,7 +76,7 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     # three in the deep one. The deletion mutants violate with two; the
     # operator's exemption from the bounds needs three, and its mutant finds
     # the violation in seconds (scale-objects-three).
-    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3, 'scale-alternate': 4,
+    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3, 'scale-alternate': 4, 'scale-alternate-traffic': 4,
           'scale-objects-three': 3}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
@@ -113,9 +116,10 @@ MUTANTS = [
  ('GScaleOrder', 'scale', 'inv', 'ScaleCapacity', 'floor raised before the capacity is there'),
  ('GRouteAfterTable', 'scale', 'inv', 'InterceptorRoutesItsHosts', 'route moved to the interceptor before it routes the host'),
  ('GMinAfterRoute', 'scale', 'inv', 'ScaleCapacity', 'minimum dropped to zero while the route is on the Service'),
- ('GDropAfterRoute', 'scale', 'inv', 'InterceptorRoutesItsHosts', 'HTTPScaledObject removed while the route is on the interceptor'),
- ('GSkipAddonSO', 'scale', 'inv', 'SingleScaleChain', 'the add-on creates a ScaledObject of its own'),
+ ('GDropAfterRoute', 'scale', 'inv', 'InterceptorRoutesItsHosts', 'InterceptorRoute removed while the route is on the interceptor'),
+ ('GNoHttpScaledObject', 'scale', 'inv', 'SingleScaleChain', 'an HTTPScaledObject makes the add-on create a ScaledObject of its own'),
  ('GWakeFirst', 'scale-alternate', 'inv', 'ScaleCapacity', 'route back on the Service with the minimum still 0'),
+ ('GFenceFresh', 'scale-alternate', 'inv', 'ScaleCapacity', 'route written on a fence taken before a Doze'),
  ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised without the conditional write that ends older attempts'),
  ('GScaleBounds', 'scale', 'inv', 'ScaleCapacity', 'the admission checks the pause and not the minimum of the ScaledObject'),
  ('GNoWriterExemption', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds'),
