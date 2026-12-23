@@ -50,6 +50,7 @@ CONSTANTS
     CheckRevision,     \* ... only of the acknowledged revision
     CheckEpoch,        \* ... only of the acknowledged epoch
     CheckReadAfter,    \* the emitter reads the release after it got the version
+    CheckResend,       \* the emitter sends its observation again, changed or not
     TrackAge           \* keep the ghost hv for NeverOlder (off in liveness checks)
 
 Emitters == {"leader", "old"}
@@ -81,7 +82,10 @@ VARIABLES
 vars == <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
           ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
 
-Idle == [phase |-> "idle", ver |-> 0, obs |-> NoStatus]
+Idle == [phase |-> "idle", ver |-> 0, obs |-> NoStatus, sent |-> NoStatus]
+\* An emitter starts over keeping what it last sent (tracked for the mutant
+\* without CheckResend only, which sends an observation once).
+Again(e) == [Idle EXCEPT !.sent = IF CheckResend THEN NoStatus ELSE e.sent]
 
 Init ==
     /\ rel = NoRel /\ nextUID = 1 /\ hv = 0 /\ flips = 0
@@ -155,7 +159,7 @@ EmFrame == UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, api
 
 GetVersion(g) ==
     /\ \/ /\ CheckReadAfter /\ em[g].phase = "idle"
-          /\ em' = [em EXCEPT ![g] = [phase |-> "version", ver |-> ver, obs |-> NoStatus]]
+          /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "version", !.ver = ver]]
        \/ /\ ~CheckReadAfter /\ em[g].phase = "read"
           /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "ready", !.ver = ver]]
     /\ UNCHANGED msgs /\ EmFrame
@@ -165,23 +169,32 @@ Read(g) ==
     /\ \/ /\ CheckReadAfter /\ em[g].phase = "version"
           /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "ready", !.obs = Observe]]
        \/ /\ ~CheckReadAfter /\ em[g].phase = "idle"
-          /\ em' = [em EXCEPT ![g] = [phase |-> "read", ver |-> 0, obs |-> Observe]]
+          /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "read", !.obs = Observe]]
     /\ UNCHANGED msgs /\ EmFrame
 
 \* Sending puts the status in flight and starts over. An emitter can send the
 \* same status again later only by reading again.
 Send(g) ==
     /\ em[g].phase = "ready" /\ Cardinality(msgs) < MaxInFlight
+    /\ CheckResend \/ Content(em[g].obs) # Content(em[g].sent)
     /\ msgs' = msgs \cup {[ver |-> em[g].ver, obs |-> em[g].obs]}
-    /\ em' = [em EXCEPT ![g] = Idle]
+    /\ em' = [em EXCEPT ![g] = Again([@ EXCEPT !.sent = em[g].obs])]
     /\ EmFrame
 
 \* The agent that lost its lease stops between any two steps and starts over.
-\* The elected agent's steps always run to the send (H2); one that stops is the
-\* other agent here.
+\* The elected agent's steps always run to the send (H2). An elected agent that
+\* stops is, for the outbox, an agent that lost its lease: its process may still
+\* finish any step later, which is what "old" does, and the agent elected next
+\* starts from the first step. This holds in the code when the reporter runs
+\* only under the manager's leader election, the lease runs out once its holder
+\* stops renewing it, and each report gets the version again instead of keeping
+\* one from an earlier report. In the mutant without CheckResend the elected
+\* agent drops an observation it already sent.
 Restart(g) ==
-    /\ g = "old" /\ em[g].phase # "idle"
-    /\ em' = [em EXCEPT ![g] = Idle]
+    /\ em[g].phase # "idle"
+    /\ \/ g = "old"
+       \/ ~CheckResend /\ em[g].phase = "ready" /\ Content(em[g].obs) = Content(em[g].sent)
+    /\ em' = [em EXCEPT ![g] = Again(@)]
     /\ UNCHANGED msgs /\ EmFrame
 
 EmitterStep(g) == GetVersion(g) \/ Read(g) \/ Send(g) \/ Restart(g)
