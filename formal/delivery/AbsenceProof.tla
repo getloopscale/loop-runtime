@@ -291,6 +291,13 @@ DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
 \* and their objects name no owner. The exclusion admits them in a namespace with the
 \* environment's label; nothing is created in one marked for cleanup. Like any admitted
 \* write, theirs can be stored after the namespace is gone.
+\* Premises of this abstraction. sys stands only for their writes in the namespace created again
+\* for cleanup. Their writes in the first incarnation, admitted while it is active and stored
+\* after it is gone, are not modeled here: that is #1235, still open. And a system object stored
+\* while the namespace exists is deleted by the namespace controller with the namespace, so
+\* StoreSystem takes it to "done" there; only one stored after the namespace is gone stays
+\* ("orphan"). CheckEmpty and List do not see sys: the proof must not need them to, and
+\* NoObjectAfterAbsent checks it directly.
 AdmitSystem ==
     \* A stale cache shows the namespace gone before: active, with the environment's label.
     /\ recreated /\ phase = "active" /\ (label = "env" \/ (stale /\ ~CheckSystemLive)) /\ sys = "none" /\ sys' = "pending"

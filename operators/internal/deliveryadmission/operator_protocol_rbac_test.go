@@ -225,7 +225,7 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	mustCreate(t, c.operator, rb)
 	late := deployment(ns.Name, "late", tenantA, digestImage, nil)
 	mustCreate(t, c.operator, late)
-	c.leaveUnderName(t, ns)
+	c.leaveUnderName(t, ns, false)
 	expectAllowed(t, "the operator creates the namespace gone with its hold again for cleanup", c.operator.Create(ctx, marked(ns.Name, nil)))
 	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(late), late); err != nil {
 		t.Fatal(err)
@@ -279,17 +279,15 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	mustCreate(t, c.registry, p)
 	c.awaitParameter(t, name, tenantA, 1)
 	expectAllowed(t, "the agent creates a release", c.agent.Create(ctx, release(name, "r1", tenantA, 1, 1)))
-	// The release outlived its namespace and its parameter: here, the parameter is deleted and
-	// the namespace marked as the operator creates it again.
+	// The release outlived its namespace and its parameter, and the operator creates the
+	// namespace again for cleanup: a namespace carries the cleanup label only from that CREATE.
 	if err := c.registry.Delete(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	c.awaitNoParameter(t, name)
-	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); err != nil {
-		t.Fatal(err)
-	}
-	ns.Labels = map[string]string{barrier.CleanupLabel: name}
-	expectAllowed(t, "the namespace is marked for cleanup", c.admin.Update(ctx, ns))
+	c.leaveUnderName(t, ns, true)
+	expectAllowed(t, "the operator creates the namespace again for cleanup",
+		c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: name}}}))
 	deadline := time.Now().Add(propagationDeadline)
 	for {
 		err := namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll)
@@ -308,12 +306,17 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 }
 
 // leaveUnderName ends a namespace as the namespace controller does when something was stored
-// after its last check: its parameter and releases are deleted, it is finalized, and the hold
-// and whatever else is still there stay under its name.
-func (c *cell) leaveUnderName(t *testing.T, ns *corev1.Namespace) {
+// after its last check: its parameter is deleted, and with it its releases unless one is left
+// late (lateRelease); it is finalized, and the hold and whatever else is still there stay
+// under its name.
+func (c *cell) leaveUnderName(t *testing.T, ns *corev1.Namespace, lateRelease bool) {
 	t.Helper()
 	ctx := context.Background()
-	for _, obj := range []client.Object{&loopruntimev1.EnvironmentRelease{}, &loopruntimev1.CellEnvironment{}} {
+	gone := []client.Object{&loopruntimev1.CellEnvironment{}}
+	if !lateRelease {
+		gone = append(gone, &loopruntimev1.EnvironmentRelease{})
+	}
+	for _, obj := range gone {
 		if err := c.admin.DeleteAllOf(ctx, obj, client.InNamespace(ns.Name)); err != nil {
 			t.Fatalf("empty namespace %s: %v", ns.Name, err)
 		}

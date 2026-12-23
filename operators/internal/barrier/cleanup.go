@@ -73,7 +73,10 @@ type CleanupAdmission struct {
 	// Namespaces reads namespaces from the API server, never from a cache.
 	Namespaces client.Reader
 	// Refused, if set, is told of each write refused in a namespace marked for cleanup: a
-	// refusal of SystemCreators shows as a new namespace's ServiceAccount or CA late.
+	// refusal of SystemCreators shows as a new namespace's ServiceAccount or CA late. A write
+	// refused because its namespace could not be read is logged, not told; a webhook the API
+	// server could not reach refuses without this handler seeing the request at all, and shows
+	// only in the API server's admission metrics and the audit log.
 	Refused func(user, namespace string)
 }
 
@@ -86,6 +89,8 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 		}
 		ns := &corev1.Namespace{}
 		if err := a.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
+			log.FromContext(ctx).Error(err, "refused a write whose namespace could not be read",
+				"user", req.UserInfo.Username, "namespace", req.Namespace, "resource", req.Resource.Resource, "name", req.Name)
 			return deny(req, fmt.Sprintf("read namespace %s: %v", req.Namespace, err))
 		}
 		if _, marked := ns.Labels[CleanupLabel]; !marked {
@@ -215,8 +220,9 @@ func (a CleanupAdmission) Handler() (http.Handler, error) {
 // or becomes marked with CleanupLabel and of its status and finalize subresources; every
 // CREATE and UPDATE in such a namespace, as the API server's cache sees it; and the CREATEs of
 // ServiceAccounts and ConfigMaps by SystemCreators in every namespace, whatever the cache sees.
-// The last answers in a few seconds or fails: the controllers try again, so a webhook down
-// shows as a new namespace's ServiceAccount and CA late, and the refusals are logged.
+// The last answers within 3 seconds or fails: the controllers try again, so a webhook down
+// shows as a new namespace's ServiceAccount and CA late. The others wait the API server's
+// default of 10 seconds, and a write both match waits for both.
 func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operator string) []admissionregistrationv1.ValidatingWebhook {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	cluster, namespaced := admissionregistrationv1.ClusterScope, admissionregistrationv1.NamespacedScope

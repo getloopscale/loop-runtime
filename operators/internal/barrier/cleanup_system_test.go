@@ -172,6 +172,48 @@ func TestWriteIsRefusedWhenItsNamespaceCannotBeRead(t *testing.T) {
 	}
 }
 
+// A write in a namespace is decided on the namespace the reader returns, whatever the request
+// or the registration that sent it says: a reader that returns the namespace marked refuses it,
+// and one that returns it unmarked admits it.
+func TestWritesAreDecidedOnTheNamespaceTheReaderReturns(t *testing.T) {
+	req := &admissionv1.AdmissionRequest{
+		UID: "write", Operation: admissionv1.Create, Namespace: "shop-production-b", Name: "kube-root-ca.crt",
+		Resource: metav1.GroupVersionResource{Version: "v1", Resource: "configmaps"},
+		UserInfo: authenticationv1.UserInfo{Username: barrier.SystemCreators[1]},
+	}
+	for _, tc := range []struct {
+		name   string
+		labels map[string]string
+		allow  bool
+	}{
+		{"marked for cleanup", map[string]string{barrier.CleanupLabel: "shop-production"}, false},
+		{"not marked", map[string]string{"other": "label"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: req.Namespace, Labels: tc.labels}}
+			a := barrier.CleanupAdmission{Operator: operatorName, Record: adminStore(), Namespaces: returning{ns}}
+			if got := a.Decide(context.Background(), req); got.Allowed != tc.allow {
+				t.Fatalf("a system creator's CREATE in a namespace the reader returns %s: allowed %v, want %v (%v)", tc.name, got.Allowed, tc.allow, got.Result)
+			}
+		})
+	}
+}
+
+// returning is a reader that returns one namespace.
+type returning struct{ ns *corev1.Namespace }
+
+func (r returning) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if key.Name != r.ns.Name {
+		return fmt.Errorf("namespace %s is not %s", key.Name, r.ns.Name)
+	}
+	r.ns.DeepCopyInto(obj.(*corev1.Namespace))
+	return nil
+}
+
+func (returning) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("not listed")
+}
+
 // unreachable is a reader of an API server that does not answer.
 type unreachable struct{}
 
