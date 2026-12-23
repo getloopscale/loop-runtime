@@ -225,7 +225,7 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	}
 	// Every write of the Deployment's spec raises its generation; KEDA's write of the paused 0
 	// is the last one the pause allows.
-	pausedGeneration := generationOf(t, s.ns, "web")
+	pausedGeneration, pausedAt := generationOf(t, s.ns, "web"), time.Now().UTC()
 	before := scaleRefusals.count()
 	release()
 	// The held write goes on to storage only once the API server has the hold point's answer;
@@ -273,8 +273,28 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	})
 	// Nothing wrote the Deployment's spec after KEDA's paused 0: the held write was not stored.
 	if g := generationOf(t, s.ns, "web"); g != pausedGeneration {
-		t.Fatalf("the Deployment's generation moved from %d to %d during the pause: a write off the paused 0 was stored", pausedGeneration, g)
+		t.Fatalf("the Deployment's generation moved from %d (read at %s) to %d during the pause: a write off the paused 0 was stored; %s",
+			pausedGeneration, pausedAt.Format(time.RFC3339), g, deploymentWriters(t, s.ns, "web"))
 	}
+}
+
+// deploymentWriters says who last wrote the Deployment: its replicas and each manager's last
+// write, by operation, subresource and time.
+func deploymentWriters(t *testing.T, ns, name string) string {
+	t.Helper()
+	dep := &appsv1.Deployment{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, dep); err != nil {
+		t.Fatal(err)
+	}
+	out := fmt.Sprintf("replicas %d, generation %d, observed %d; writers:", *dep.Spec.Replicas, dep.Generation, dep.Status.ObservedGeneration)
+	for _, f := range dep.ManagedFields {
+		at := ""
+		if f.Time != nil {
+			at = f.Time.UTC().Format(time.RFC3339)
+		}
+		out += fmt.Sprintf(" [%s %s %s %s]", f.Manager, f.Operation, f.Subresource, at)
+	}
+	return out
 }
 
 func generationOf(t *testing.T, ns, name string) int64 {
