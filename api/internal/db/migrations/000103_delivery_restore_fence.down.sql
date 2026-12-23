@@ -9,10 +9,16 @@ BEGIN;
 -- 000098 cannot express a restore: its functions would decide for an environment the
 -- restore took out of Serving. Only a restore takes an environment out of Serving, and each
 -- one is recorded, so the rollback is refused while any restore is recorded. The lock
--- comes first: a restore in flight commits its generation before the check reads it.
+-- comes first, so a restore in flight commits its generation before the check reads it,
+-- and the check runs under READ COMMITTED only: a snapshot taken before the lock would not
+-- see that generation.
 LOCK TABLE delivery_restores IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'the rollback of 000103 runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
     IF EXISTS (SELECT 1 FROM delivery_restores) THEN
         RAISE EXCEPTION '000098 cannot express the restores this database recorded under 000103: roll back only a database without them'
             USING ERRCODE = 'object_not_in_prerequisite_state';
