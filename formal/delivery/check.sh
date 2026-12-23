@@ -278,6 +278,7 @@ else
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-version-liveness-deep StatusVersion pass 240
   check status-version-certification-deep StatusVersion pass 240
+  check status-version-certification-liveness-deep StatusVersion pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
