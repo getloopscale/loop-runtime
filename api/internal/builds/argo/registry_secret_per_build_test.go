@@ -18,6 +18,7 @@ func TestEveryRegistryStepMountsTheBuildsOwnSecret(t *testing.T) {
 	for _, keyless := range []bool{false, true} {
 		params := testInfraParams()
 		params.CosignKeyless = keyless
+		params.Env = "staging"
 		wf, err := NewWorkflowBuilder(params).Build(testSpec())
 		if err != nil {
 			t.Fatal(err)
@@ -32,9 +33,9 @@ func TestEveryRegistryStepMountsTheBuildsOwnSecret(t *testing.T) {
 		if strings.Contains(rendered, `"secretName":"buildkit-registry-config"`) {
 			t.Errorf("keyless=%v: a step mounts the registry Secret every build shared", keyless)
 		}
-		// buildkit, cosign sign and syft each mount it.
-		if got := strings.Count(rendered, own); got < 3 {
-			t.Errorf("keyless=%v: %d mounts of %s, want one per registry step (at least 3)", keyless, got, own)
+		// One pod-level volume, which buildkit, cosign and syft mount by name.
+		if got := strings.Count(rendered, own); got != 1 {
+			t.Errorf("keyless=%v: %d volumes of %s, want the one the registry steps mount", keyless, got, own)
 		}
 	}
 }
