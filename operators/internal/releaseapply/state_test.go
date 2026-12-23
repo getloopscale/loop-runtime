@@ -297,7 +297,7 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 			Certify(r, &r.Status, tc.declared)
 			c := condition(r.Status, loopruntimev1.TypeReady)
 			if c == nil || c.Status != tc.want || c.Reason != tc.reason || c.ObservedGeneration != tc.generation {
-				t.Fatalf("Ready %+v, want %s/%s at generation %d", c, tc.want, tc.reason, tc.generation)
+				t.Fatalf("%s: Ready %+v, want %s/%s at generation %d", tc.name, c, tc.want, tc.reason, tc.generation)
 			}
 		})
 	}

@@ -76,7 +76,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a declared component without an observation certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "\t\tobs := byName[name]\n\t\tswitch {\n\t\tcase len(obs) != 1:", To: "\t\tobs := byName[name]\n\t\tif len(obs) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tswitch {\n\t\tcase len(obs) != 1:"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a_declared_component_not_observed (0.00s)\n        state_test.go"},
+		Cause:    "a declared component not observed: Ready"},
 	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
