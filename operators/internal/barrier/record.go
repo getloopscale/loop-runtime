@@ -134,8 +134,9 @@ type Record struct {
 	// Namespaces are the namespaces of the environment, fixed when the record is opened.
 	Namespaces []string
 	// Released are the namespaces whose hold the operator released, after the drain and a
-	// listing that found nothing left: from then on the namespace may go, and its 404 is no
-	// longer a premature one.
+	// listing that found nothing left, each as <name>/<UID>: from then on that namespace may
+	// go, and its 404 is no longer a premature one. A namespace created again under the name
+	// has another UID, and the release is not its own.
 	Released []string
 	// Resources are every resource a write was ever admitted to, sorted. The record never
 	// forgets one: they are the collections the end of the environment must list.
@@ -466,10 +467,23 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 	})
 }
 
-// MarkReleased puts on record that the hold of namespace is released, on condition that
-// the environment is drained and namespace is one of its own. Releasing it again changes
-// nothing.
-func (s *Store) MarkReleased(ctx context.Context, environment, namespace string) error {
+// ReleasedUID returns the UID of the namespace whose release is on record under name, if any.
+func (r Record) ReleasedUID(name string) (types.UID, bool) {
+	for _, e := range r.Released {
+		if n, uid, ok := strings.Cut(e, "/"); ok && n == name {
+			return types.UID(uid), true
+		}
+	}
+	return "", false
+}
+
+// MarkReleased puts on record that the hold of namespace, of UID uid, is released, on
+// condition that the environment is drained and namespace is one of its own. Releasing it
+// again changes nothing; a release of another namespace of the same name is refused.
+func (s *Store) MarkReleased(ctx context.Context, environment, namespace string, uid types.UID) error {
+	if uid == "" {
+		return errors.New("barrier: a release needs the namespace's UID")
+	}
 	return s.change(ctx, environment, func(r *Record) (bool, error) {
 		if !r.Drained() {
 			return false, fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
@@ -477,10 +491,13 @@ func (s *Store) MarkReleased(ctx context.Context, environment, namespace string)
 		if !slices.Contains(r.Namespaces, namespace) {
 			return false, fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
 		}
-		if slices.Contains(r.Released, namespace) {
-			return false, nil
+		if held, ok := r.ReleasedUID(namespace); ok {
+			if held == uid {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: the release of %s is on record for UID %s, not %s", ErrNotAbsent, namespace, held, uid)
 		}
-		r.Released = append(r.Released, namespace)
+		r.Released = append(r.Released, namespace+"/"+string(uid))
 		sort.Strings(r.Released)
 		return true, nil
 	})

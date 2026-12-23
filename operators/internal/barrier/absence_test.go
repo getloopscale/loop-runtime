@@ -6,12 +6,14 @@ package barrier_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -185,8 +187,10 @@ func TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing(t *testing.T) {
 	if rb := holdOf(t, env); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
 		t.Fatal("the environment ended and its namespace is still held")
 	}
-	if r := record(t, env); !slices.Equal(r.Released, []string{env}) || r.Phase != barrier.PhaseDeleted {
+	if r := record(t, env); len(r.Released) != 1 || r.Phase != barrier.PhaseDeleted {
 		t.Fatalf("the record is %s with %v released", r.Phase, r.Released)
+	} else if _, ok := r.ReleasedUID(env); !ok {
+		t.Fatalf("the release of %s is not on record: %v", env, r.Released)
 	}
 }
 
@@ -195,7 +199,11 @@ func TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing(t *testing.T) {
 func TestReleaseOnRecordIsCompleted(t *testing.T) {
 	ctx := context.Background()
 	env := closedAndEmpty(t, "completed")
-	if err := adminStore().MarkReleased(ctx, env, env); err != nil {
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().MarkReleased(ctx, env, env, ns.UID); err != nil {
 		t.Fatal(err)
 	}
 	if err := verifier(t).Finish(ctx, adminStore(), env); err != nil {
@@ -247,5 +255,101 @@ func TestClosedBarrierAdmitsOnlyTheRelease(t *testing.T) {
 	rb.Finalizers = nil
 	if err := op.Update(ctx, rb); err != nil {
 		t.Fatalf("the closed barrier refused the release of the hold: %v", err)
+	}
+}
+
+// A release on record is of one namespace, not of its name. Of an environment with two
+// namespaces, the first is released and gone while the second still runs; a namespace created
+// again under the first one's name, held and terminating with an object left, is not released
+// by the old release: its hold keeps its finalizer and the environment is not deleted.
+func TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName(t *testing.T) {
+	ctx := context.Background()
+	env := fmt.Sprintf("recreated-%d", namespaceSeq.Add(1))
+	first, second := env+"-a", env+"-b"
+	// The harness maps a namespace to the environment of its own name, so the administrator
+	// makes the holds, as the operator would before its first write.
+	create := func(name string) {
+		t.Helper()
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: env}}}
+		if err := admin.Create(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		hold := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+			Subjects:   []rbacv1.Subject{operatorSubject},
+		}
+		if err := admin.Create(ctx, hold); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(first)
+	create(second)
+	if err := adminStore().Open(ctx, env, 1, first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: first}}); err != nil {
+		t.Fatal(err)
+	}
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), second) {
+		t.Fatalf("the environment ended with %s running: %v", second, err)
+	}
+	// The first namespace goes: its released hold is deleted and the namespace finalized.
+	if err := admin.Delete(ctx, holdOf(t, first)); err != nil {
+		t.Fatal(err)
+	}
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: first}, ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Spec.Finalizers = nil
+	if err := admin.SubResource("finalize").Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first namespace to be gone", func() bool {
+		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: first}, &corev1.Namespace{}))
+	})
+	// Created again, held, with an object in it, and terminating.
+	create(first)
+	if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: first, Name: "left"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: first}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), first) {
+		t.Fatalf("the namespace created again under %s was not refused: %v", first, err)
+	}
+	if rb := holdOf(t, first); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatal("the old release released the hold of the namespace created again, with a ConfigMap left")
+	}
+	if r := record(t, env); r.Phase == barrier.PhaseDeleted {
+		t.Fatal("the environment was deleted")
+	}
+}
+
+// An existing hold is kept only if it is the operator's: one that binds the inventory to
+// someone else is not the operator's hold.
+func TestHoldOfSomeoneElseIsNotKept(t *testing.T) {
+	ctx := context.Background()
+	ns, err := newNamespace(ctx, "foreign-hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "someone"}},
+	}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer(t, ns).Hold(ctx, ns, operatorSubject); !errors.Is(err, barrier.ErrNotHeld) {
+		t.Fatalf("a hold that binds the inventory to someone else was kept: %v", err)
 	}
 }

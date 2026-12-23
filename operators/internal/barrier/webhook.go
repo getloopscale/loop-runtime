@@ -426,10 +426,14 @@ func releasesOnly(req *admissionv1.AdmissionRequest) bool {
 	if len(kept) >= len(had) {
 		return false
 	}
+	// Each finalizer kept was there before, as many times as it is kept.
+	left := slices.Clone(had)
 	for _, f := range kept {
-		if !slices.Contains(had, f) {
+		i := slices.Index(left, f)
+		if i < 0 {
 			return false
 		}
+		left = slices.Delete(left, i, i+1)
 	}
 	for _, o := range []*unstructured.Unstructured{&before, &after} {
 		unstructured.RemoveNestedField(o.Object, "metadata", "finalizers")

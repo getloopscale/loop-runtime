@@ -87,7 +87,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 	for _, name := range r.Namespaces {
 		ns := &corev1.Namespace{}
 		err := v.Client.Get(ctx, client.ObjectKey{Name: name}, ns)
-		released := slices.Contains(r.Released, name)
+		releasedUID, released := r.ReleasedUID(name)
 		switch {
 		case apierrors.IsNotFound(err) && released:
 			continue
@@ -95,6 +95,8 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			return Absence{}, fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)
 		case err != nil:
 			return Absence{}, fmt.Errorf("read namespace %s: %w", name, err)
+		case released && releasedUID != ns.UID:
+			return Absence{}, fmt.Errorf("%w: namespace %s was created again (UID %s) after the release of UID %s", ErrNotAbsent, name, ns.UID, releasedUID)
 		case ns.Status.Phase != corev1.NamespaceTerminating:
 			return Absence{}, fmt.Errorf("%w: namespace %s is %s", ErrNotAbsent, name, ns.Status.Phase)
 		}
@@ -120,7 +122,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			if err := v.empty(ctx, resources, name); err != nil {
 				return Absence{}, err
 			}
-			if err := writes.MarkReleased(ctx, environment, name); err != nil {
+			if err := writes.MarkReleased(ctx, environment, name, ns.UID); err != nil {
 				return Absence{}, err
 			}
 		}
@@ -132,7 +134,7 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 		return Absence{}, err
 	}
 	for _, name := range r.Namespaces {
-		if !slices.Contains(r.Released, name) || !r.Drained() {
+		if _, ok := r.ReleasedUID(name); !ok || !r.Drained() {
 			return Absence{}, fmt.Errorf("%w: the record of %s changed during the proof", ErrNotAbsent, environment)
 		}
 	}

@@ -33,7 +33,8 @@ var ErrNotHeld = errors.New("the namespace is not held")
 // barrier: the RoleBinding that lets the operator list the namespace, with HoldFinalizer.
 // While the hold exists, the namespace controller cannot finalize the namespace, and the
 // operator can still list it when it terminates; the operator releases it once the
-// environment is drained and nothing is left (Verifier.Verify). An existing hold is kept.
+// environment is drained and nothing is left (Verifier.Verify). An existing hold is kept if it
+// binds the inventory to operator alone.
 func (w *Writer) Hold(ctx context.Context, namespace string, operator rbacv1.Subject) error {
 	rb := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: HoldName, Finalizers: []string{HoldFinalizer}},
@@ -46,7 +47,13 @@ func (w *Writer) Hold(ctx context.Context, namespace string, operator rbacv1.Sub
 		if err := w.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: HoldName}, existing); err != nil {
 			return fmt.Errorf("read the hold of %s: %w", namespace, err)
 		}
-		return held(existing)
+		if err := held(existing); err != nil {
+			return err
+		}
+		if !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {
+			return fmt.Errorf("%w: %s/%s binds %v, not the operator", ErrNotHeld, namespace, HoldName, existing.Subjects)
+		}
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("hold namespace %s: %w", namespace, err)
