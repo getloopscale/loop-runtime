@@ -20,6 +20,7 @@ RUN apk add --no-cache git openssh-client
 COPY pkg/go.mod ./pkg/go.mod
 COPY operators/api/go.mod operators/api/go.sum ./operators/api/
 COPY operators/api/v1 ./operators/api/v1
+COPY operators/api/objectcontract ./operators/api/objectcontract
 COPY api/go.mod api/go.sum ./api/
 
 # `awk 1` and not `cp` when writing the key: OpenSSH requires a TRAILING newline in
