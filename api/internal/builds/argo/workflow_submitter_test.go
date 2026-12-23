@@ -101,6 +101,9 @@ func ensureNamespace(t *testing.T, kubeconfig, kubeContext, namespace string) {
 	}
 }
 
+// The k3d registry takes pushes with no credential: an empty auths map.
+var testRegistryConfig = []byte(`{"auths":{}}`)
+
 func newTestSubmitter(t *testing.T, namespaces ...string) *WorkflowSubmitter {
 	t.Helper()
 	kubeconfig := skipIfNoBuildCluster(t)
@@ -137,6 +140,7 @@ func TestWorkflowSubmitter_SubmitCreatesWorkflow(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
+		RegistryConfig: testRegistryConfig,
 		BuildID:        "test-build-001",
 		TenantID:       "acme",
 		SourceDigest:   testSourceDigest,
@@ -180,6 +184,7 @@ func TestWorkflowSubmitter_CancelWorkflow(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
+		RegistryConfig: testRegistryConfig,
 		BuildID:        "test-cancel-001",
 		TenantID:       "acme",
 		SourceDigest:   testSourceDigest,
@@ -220,6 +225,7 @@ func TestWorkflowSubmitter_SubmitWithMultipleApps(t *testing.T) {
 		{Name: "worker", Type: "worker", Port: 0},
 	}
 	workflowID, err := submitter.Submit(ctx, deploycontracts.WorkflowSpec{
+		RegistryConfig: testRegistryConfig,
 		BuildID:        "test-multi-001",
 		TenantID:       "acme",
 		SourceDigest:   testSourceDigest,

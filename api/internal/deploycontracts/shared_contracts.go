@@ -112,6 +112,10 @@ type WorkflowSpec struct {
 	Plan          *BuildPlan // v2: resolved build plan (when present, WorkflowBuilder uses this instead of Apps)
 	CorrelationID string
 	Namespace     string // Target namespace for the workflow (e.g., "build-acme")
+	// RegistryConfig is the BuildKit registry config (a Docker config.json) holding the
+	// build's own registry credential, its tenant's. The submitter writes it as the
+	// build's Secret, owned by the Workflow. Required: a build has no other credential.
+	RegistryConfig []byte
 }
 
 // WorkflowStatus represents the external state of a build workflow.
