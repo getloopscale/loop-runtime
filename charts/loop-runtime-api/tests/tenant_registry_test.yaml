@@ -2,11 +2,16 @@
 # through sessions of the tenant-registry role (getloopscale/loop-runtime#1251).
 
 suite: tenant registry
+# Every template a test selects must be in the suite's list; each test narrows it.
 templates:
   - configmap.yaml
+  - deployment.yaml
+  - secret.yaml
 
 tests:
   - it: hands the tenant-registry role, session and repository lifecycle to the API
+    templates:
+      - configmap.yaml
     set:
       config.tenantRegistryEcr: true
       config.tenantRegistryRoleArn: arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-registry
