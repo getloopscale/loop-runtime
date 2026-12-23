@@ -706,13 +706,24 @@ jobs:
   # 1.34.1 is the newest 1.34 envtest release). setup-envtest verifies every binary against the release index.
   # operators/internal/envtestguard proves that no envtest process outlives a test binary killed by a
   # timeout or a signal.
+  # The packages run in two shards on two runners: each package starts its own API servers
+  # and runs its mutants, and nine of them on one runner of four CPUs took the barrier
+  # package past the 600s a test binary has by default.
   # No secret: it runs on a fork too.
   operator-admission:
-    name: Operator admission (envtest)
+    name: Operator admission (envtest, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: barrier
+            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/...
+          - shard: workloads
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/health/
     env:
       GOWORK: "off"
       ENVTEST_K8S_VERSION: 1.34.1
@@ -755,7 +766,12 @@ jobs:
 
       - name: Admission tests
         working-directory: loop-runtime/operators
-        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/health/ ./internal/envtestguard/...
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<<"${PACKAGES}"
+          go test -count=1 -v "${packages[@]}"
 
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field

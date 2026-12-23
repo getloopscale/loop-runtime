@@ -54,6 +54,12 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 			Env             map[string]string `yaml:"env"`
 			ContinueOnError any               `yaml:"continue-on-error"`
 			Steps           []ciStep          `yaml:"steps"`
+			Strategy        struct {
+				FailFast *bool `yaml:"fail-fast"`
+				Matrix   struct {
+					Include []map[string]string `yaml:"include"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &wf); err != nil {
@@ -88,7 +94,27 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
 			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/ .*\./internal/celldelivery/ .*\./internal/barrier/ .*\./internal/roots/ .*\./internal/exclusion/ .*\./internal/deliveryagent/`).MatchString(step.Run)
+		runs = runs || strings.Contains(step.Run, `read -ra packages <<<"${PACKAGES}"`) &&
+			strings.Contains(step.Run, `go test -count=1 -v "${packages[@]}"`) && step.Env["PACKAGES"] == "${{ matrix.packages }}"
+	}
+	// The shards together run every package of the suite, and one red shard fails the job.
+	if job.Strategy.FailFast == nil || *job.Strategy.FailFast {
+		t.Error("operator-admission must set fail-fast: false, so every shard reports")
+	}
+	shards := map[string]bool{}
+	for _, shard := range job.Strategy.Matrix.Include {
+		for _, pkg := range strings.Fields(shard["packages"]) {
+			if shards[pkg] {
+				t.Errorf("package %s runs in two shards", pkg)
+			}
+			shards[pkg] = true
+		}
+	}
+	for _, pkg := range []string{"./internal/deliveryadmission/", "./internal/celldelivery/", "./internal/barrier/", "./internal/roots/",
+		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/envtestguard/..."} {
+		if !shards[pkg] {
+			t.Errorf("no shard of operator-admission runs %s", pkg)
+		}
 	}
 	if !installs {
 		t.Error("no step installs setup-envtest at SETUP_ENVTEST_REF and exports KUBEBUILDER_ASSETS for ENVTEST_K8S_VERSION")
