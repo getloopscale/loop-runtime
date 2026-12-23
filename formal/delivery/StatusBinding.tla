@@ -572,7 +572,8 @@ SafetySpec == Init /\ [][Next]_vars
 \*      refused by the API is sent again (the model keeps every status
 \*      deliverable). It reports every live release, whatever the registration
 \*      says, and writes an apply, or refuses one the registration does not
-\*      authorize, once it holds it. The agent that lost its
+\*      authorize, once it holds it; a write the admission policy refuses, it
+\*      gives back or fails (weak fairness). The agent that lost its
 \*      lease, the other cell's agent and anyone with access to the cell get no
 \*      fairness.
 \*  H4. The registration catches up with the API's placement, and the tenant
@@ -586,7 +587,7 @@ Fairness ==
     /\ WF_vars(CreateRecord) /\ WF_vars(Emit)
     /\ SF_vars(Claim(Leader)) /\ SF_vars(ReadResource(Leader)) /\ SF_vars(ReadRecord(Leader))
     /\ SF_vars(SendAck(Leader)) /\ SF_vars(AgentWrite(Leader)) /\ WF_vars(Refuse(Leader))
-    /\ SF_vars(WriteRefused(Leader)) /\ WF_vars(WriteFailed(Leader))
+    /\ WF_vars(WriteRefused(Leader)) /\ WF_vars(WriteFailed(Leader))
     /\ WF_vars(Mismatch(Leader))
     /\ WF_vars(CatchUp) /\ WF_vars(SyncParam)
 

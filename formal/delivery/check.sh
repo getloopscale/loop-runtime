@@ -299,6 +299,7 @@ else
   check status-binding-liveness-deep StatusBinding pass 240
   check status-binding-registration-deep StatusBinding pass 240
   check status-binding-liveness-registration-deep StatusBinding pass 240
+  check status-binding-liveness-registration-records-deep StatusBinding pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
