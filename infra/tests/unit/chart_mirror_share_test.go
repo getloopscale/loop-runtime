@@ -298,10 +298,11 @@ case "$1" in
     for a in "$@"; do ref=$a; done
     case "$ref" in public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`"; exit 0 ;; esac
     [ -f "`+bin+`/copied" ] || { echo "not found" >&2; exit 1; }
-    exec sleep 60 ;;
+    exec /bin/sleep 60 ;;
 esac
 exit 0
 `)
+	writeStub(t, bin, "sleep", `echo "sleep $*" >>"`+calls+`"; exec /bin/sleep "$@"`)
 	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
 	start := time.Now()
 	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock, "CHART_MIRROR_READ_DEADLINE=2"), "share")
@@ -310,5 +311,41 @@ exit 0
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("the run took %s with a deadline of 2 s", took)
+	}
+	// The read used up the deadline: no pause comes after it.
+	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "sleep ") {
+		t.Errorf("the wait paused after its deadline was used up:\n%s", data)
+	}
+}
+
+// The read of the tag is the one the copy checks: a registry that answers it once and then
+// forgets it for a moment does not fail the run.
+func TestChartMirrorShareChecksTheTagItWaitedFor(t *testing.T) {
+	bin, calls := shareHarness(t, "the reviewed package")
+	writeStub(t, bin, "oras", `echo "oras $*" >>"`+calls+`"
+state="`+bin+`"
+case "$1" in
+  login) cat >/dev/null ;;
+  cp) touch "$state/held" ;;
+  tag) touch "$state/tagged" ;;
+  resolve)
+    ref=""
+    for a in "$@"; do ref=$a; done
+    case "$ref" in public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`"; exit 0 ;; esac
+    case "${ref##*/}" in
+      *@*) [ -f "$state/held" ] || { echo "not found" >&2; exit 1; } ;;
+      *)
+        [ -f "$state/tagged" ] || { echo "not found" >&2; exit 1; }
+        if [ -f "$state/read" ]; then echo "Error response from registry: not found" >&2; exit 1; fi
+        touch "$state/read" ;;
+    esac
+    echo "sha256:`+ociSourceDigest+`" ;;
+esac
+exit 0
+`)
+	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock), "share")
+	if err != nil {
+		t.Fatalf("a tag read once must be the one checked: %v\n%s", err, out)
 	}
 }
