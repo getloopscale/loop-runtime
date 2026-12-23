@@ -217,3 +217,11 @@ func TestInsecureRegistryConfigNamesTheHostWithoutThePrefix(t *testing.T) {
 		t.Errorf("the insecure registry table does not name the host alone:\n%s", script)
 	}
 }
+
+// docker.io already has a table (its mirror), and TOML refuses a table declared twice, so an
+// insecure registry on docker.io is refused rather than written as a broken buildkitd.toml.
+func TestInsecureRegistryOnDockerHubIsRefused(t *testing.T) {
+	if _, err := buildkitEntrypointScript("/run/buildkit/buildkitd.sock", true, "docker.io/loop-runtime-tenants", metadataFileFor("api")); err == nil {
+		t.Error("an insecure registry on docker.io was accepted")
+	}
+}

@@ -55,6 +55,7 @@ func TestBuildKitStepsReadsNamesAndCachedSteps(t *testing.T) {
 		"#1 [internal] load build definition from Dockerfile",
 		"#1 transferring dockerfile: 512B done",
 		"#5 importing cache manifest from 172.29.0.1:9597/p/tn-a/proj-0a1b2c3d/app:buildcache",
+		"#5 DONE 0.3s",
 		"#6 [build 1/4] FROM docker.io/library/node:22@sha256:abc",
 		"#7 [build 2/4] WORKDIR /app",
 		"#7 CACHED",
@@ -133,5 +134,20 @@ func TestBuildStageStepFindsAStepByPosition(t *testing.T) {
 	}
 	if _, ok := BuildStageStep(steps, 2); ok {
 		t.Error("BuildStageStep(2) found a step the build did not name")
+	}
+}
+
+// An import counts only once its vertex is DONE: one that was canceled or never finished
+// is not a cache the build used.
+func TestBuildKitCacheImportsNeedTheImportDone(t *testing.T) {
+	lines := []string{
+		"#5 importing cache manifest from registry.test/p/tn-a/proj-0a1b2c3d/app:buildcache",
+		"#5 CANCELED",
+		"#6 importing cache manifest from registry.test/p/tn-a/proj-0a1b2c3d/other:buildcache",
+		"#7 importing cache manifest from registry.test/p/tn-a/proj-0a1b2c3d/done:buildcache",
+		"#7 DONE 0.3s",
+	}
+	if got := BuildKitCacheImports(lines); !slices.Equal(got, []string{"registry.test/p/tn-a/proj-0a1b2c3d/done:buildcache"}) {
+		t.Errorf("cache imports = %q, want only the one that is DONE", got)
 	}
 }

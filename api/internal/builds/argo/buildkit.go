@@ -276,6 +276,9 @@ func buildkitEntrypointScript(socketPath string, insecure bool, registryURL, met
 		// BuildKit looks a registry's configuration up by host: the table names the host of
 		// REGISTRY_URL, never its repository prefix.
 		host, _, _ := strings.Cut(registryURL, "/")
+		if host == "docker.io" {
+			return "", fmt.Errorf("buildkit: registry URL %q is insecure on docker.io, whose table holds its mirror", registryURL)
+		}
 		fmt.Fprintf(&tomlBuilder, `[registry."%s"]
   http = true
   insecure = true

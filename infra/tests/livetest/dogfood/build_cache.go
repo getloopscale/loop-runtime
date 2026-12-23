@@ -169,19 +169,19 @@ func BuildStageStep(steps []BuildKitStep, i int) (BuildKitStep, bool) {
 }
 
 // BuildKitCacheImports is every cache reference BuildKit imported in the build's last
-// attempt. BuildKit says it imports a cache before it resolves it, so an import whose vertex
-// ends in an error is not one.
+// attempt. BuildKit says it imports a cache before it resolves it, so an import counts only
+// when its vertex's last status is DONE.
 func BuildKitCacheImports(lines []string) []string {
 	attempt := lastAttempt(lines)
-	failed := map[string]bool{}
+	status := map[string]string{}
 	for _, line := range attempt {
-		if m := buildKitStepStatus.FindStringSubmatch(line); m != nil && m[2] == "ERROR" {
-			failed[m[1]] = true
+		if m := buildKitStepStatus.FindStringSubmatch(line); m != nil {
+			status[m[1]] = m[2]
 		}
 	}
 	var refs []string
 	for _, line := range attempt {
-		if m := buildKitCacheFrom.FindStringSubmatch(line); m != nil && !failed[m[1]] {
+		if m := buildKitCacheFrom.FindStringSubmatch(line); m != nil && status[m[1]] == "DONE" {
 			refs = append(refs, m[2])
 		}
 	}
