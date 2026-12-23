@@ -35,7 +35,7 @@ type fakeCluster struct {
 }
 
 func newFakeCluster(t *testing.T) *fakeCluster {
-	return &fakeCluster{t: t, id: Identity{ConfirmedService: "svc-1", CandidateService: "svc-2", Destinations: "d"},
+	return &fakeCluster{t: t, id: Identity{ConfirmedService: "svc-1", CandidateService: "svc-2", Templates: "t", Destinations: "d", Rule: "r"},
 		after: map[string]func(){}, failNext: map[string]error{}}
 }
 
@@ -144,11 +144,14 @@ func (f *fakeCluster) deleteObject() { f.obj = nil }
 func (f *fakeCluster) propagate(c *Canary) {
 	f.served = nil
 	if f.obj != nil {
-		if step := c.stepOf(f.obj); step >= 0 {
-			f.served = c.Promotion.Weights(step)
+		if step := c.stepOf(f.obj, f.st.Generation); step >= 0 {
+			f.served = c.Promotion.Weights(step, f.st.Generation)
 		}
 	}
 }
+
+// other is a second process driving the same promotion on the same cluster.
+func other(c *Canary) *Canary { return &Canary{Promotion: c.Promotion, cluster: c.cluster} }
 
 func fakeCanary(t *testing.T) (*Canary, *fakeCluster) {
 	f := newFakeCluster(t)
@@ -189,7 +192,7 @@ func TestLateVerificationNeverOverwritesALaterCertification(t *testing.T) {
 	run(t, c, f, func(s State) bool { return s.WeightedUID != "" })
 	f.propagate(c)
 	f.after["serves"] = func() {
-		run(t, c, f, certified(1))
+		run(t, other(c), f, certified(1))
 	}
 	_, err := c.Reconcile(context.Background())
 	if !errors.Is(err, ErrStateMoved) {
@@ -205,8 +208,9 @@ func TestLateVerificationNeverOverwritesALaterCertification(t *testing.T) {
 func TestReconcileNeverRemovesAnObjectBoundMeanwhile(t *testing.T) {
 	c, f := fakeCanary(t)
 	f.after["state"] = func() {
-		run(t, c, f, certified(0))
-		if d, err := c.Reconcile(context.Background()); d.Kind != Publish || err != nil {
+		b := other(c)
+		run(t, b, f, certified(0))
+		if d, err := b.Reconcile(context.Background()); d.Kind != Publish || err != nil {
 			t.Fatalf("the other reconcile decided %v, %v; want to publish 20", d, err)
 		}
 	}
@@ -223,7 +227,7 @@ func TestReconcileNeverRemovesAnObjectBoundMeanwhile(t *testing.T) {
 // reconcile removes it and creates the generation's own.
 func TestObjectCreatedButNotBoundIsRemoved(t *testing.T) {
 	c, f := fakeCanary(t)
-	f.failNext["change"] = errors.New("the operator stops")
+	f.after["create"] = func() { f.failNext["change"] = errors.New("the operator stops") }
 	if d, err := c.Reconcile(context.Background()); d.Kind != Create || err == nil {
 		t.Fatalf("the first reconcile decided %v, %v; want a creation whose binding fails", d, err)
 	}
@@ -260,14 +264,15 @@ func TestVerificationOfAReplacedObjectCertifiesNothing(t *testing.T) {
 }
 
 // The promotion holds only while its objects are the ones it started with: a Service or a
-// workload recreated under the same name, a Service sending traffic elsewhere, or another
-// route, stops it before any write.
+// workload recreated under the same name, a workload running another pod template, a Service
+// sending traffic elsewhere, or another route rule, stops it before any write.
 func TestChangedIdentityStopsThePromotion(t *testing.T) {
 	for _, change := range []func(*Identity){
 		func(id *Identity) { id.CandidateService = "svc-2b" },
 		func(id *Identity) { id.ConfirmedWorkload = "w-1b" },
 		func(id *Identity) { id.Destinations = "elsewhere" },
-		func(id *Identity) { id.Route = "another" },
+		func(id *Identity) { id.Templates = "another version" },
+		func(id *Identity) { id.Rule = "another" },
 	} {
 		c, f := fakeCanary(t)
 		run(t, c, f, certified(1))
@@ -302,5 +307,37 @@ func TestStateKeyIsAConfigMapKey(t *testing.T) {
 			t.Errorf("two promotions share key %q", c.key())
 		}
 		keys[c.key()] = true
+	}
+}
+
+// A removal decided on a snapshot in which the object was not bound never deletes it once
+// the binding landed: the removal is recorded first, on condition of the state the decision
+// was taken on, so the binding refuses it.
+func TestRemovalNeverDeletesAnObjectBoundAfterTheSnapshot(t *testing.T) {
+	a, f := fakeCanary(t)
+	b := other(a)
+	var bErr error
+	var bDecided Decision
+	f.after["create"] = func() {
+		created := f.obj.GetUID()
+		// b reads the object, the state with the creation recorded and not bound, and the
+		// object again; then a's binding lands, before b acts.
+		f.after["weighted"] = func() {
+			f.after["weighted"] = func() {
+				bound := f.st.Bound(created)
+				f.st = &bound
+			}
+		}
+		bDecided, bErr = b.Reconcile(context.Background())
+	}
+	_, _ = a.Reconcile(context.Background())
+	if bDecided.Kind != Remove {
+		t.Fatalf("the second reconcile decided %v, want a removal decided before the binding", bDecided)
+	}
+	if f.obj == nil || f.st.WeightedUID != f.obj.GetUID() {
+		t.Fatalf("the removal deleted the object bound after its snapshot (%v): state %+v", bErr, *f.st)
+	}
+	if !errors.Is(bErr, ErrStateMoved) {
+		t.Fatalf("the removal returned %v, want %v", bErr, ErrStateMoved)
 	}
 }

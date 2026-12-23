@@ -24,7 +24,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "decide.go", From: "\t\tif o.Step != s.Frozen {\n", To: "\t\tif o.Step != s.Frozen && o.Step != 0 {\n"}},
 		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestRecoveryVerifiesOnlyTheFrozenStep"}},
 	{Name: "GInvalidateOnLoss: evidence of another generation and object certifies", Edits: []mutationtest.Edit{
-		{File: "decide.go", From: "if e.Generation != s.Generation || e.UID != s.WeightedUID || !o.Present || o.UID != e.UID || o.Step != e.Step {", To: "if !o.Present || o.Step != e.Step {"}},
+		{File: "decide.go", From: "if e.Generation != s.Generation || e.UID != s.WeightedUID || !o.Present || o.UID != e.UID || o.Version != e.Version || o.Step != e.Step {", To: "if !o.Present || o.Step != e.Step {"}},
 		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestVerificationOfAReplacedObjectCertifiesNothing"},
 		Cause:    "of an older generation certified"},
 	{Name: "a loss freezes the step published, not the step certified", Edits: []mutationtest.Edit{
@@ -40,7 +40,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "decide.go", From: " || o.Step < 0 || !s.published(o.Step) {", To: " || o.Step < 0 {"}},
 		CaughtBy: []string{"TestStepTheOperatorDidNotPublishIsALoss"}},
 	{Name: "the last step certified ends the promotion and ignores a loss", Edits: []mutationtest.Edit{
-		{File: "decide.go", From: "\tif s.WeightedUID == \"\" {\n\t\tif !o.Present {", To: "\tif s.Phase == PhaseProgress && s.Verified == last && s.VerifiedGeneration == s.Generation {\n\t\treturn Decision{Kind: Wait}\n\t}\n\tif s.WeightedUID == \"\" {\n\t\tif !o.Present {"}},
+		{File: "decide.go", From: "\tif s.WeightedUID == \"\" {\n\t\tswitch {", To: "\tif s.Phase == PhaseProgress && s.Verified == last && s.VerifiedGeneration == s.Generation {\n\t\treturn Decision{Kind: Wait}\n\t}\n\tif s.WeightedUID == \"\" {\n\t\tswitch {"}},
 		CaughtBy: []string{"TestLossAtTheLastStepIsRecovered"}},
 	{Name: "a step is certified on the evidence of another step", Edits: []mutationtest.Edit{
 		{File: "decide.go", From: " || o.Step != e.Step {", To: " {"}},
@@ -52,10 +52,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "canary.go", From: "\tif !sameVersion(first, obj) {\n", To: "\tif first != nil && false {\n"}},
 		CaughtBy: []string{"TestReconcileNeverRemovesAnObjectBoundMeanwhile"}},
 	{Name: "an object no state binds is adopted", Edits: []mutationtest.Edit{
-		{File: "canary.go", From: "\t\terr = cl.remove(ctx, obj)\n", To: "\t\terr = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Bound(obj.GetUID()), nil })\n"}},
+		{File: "canary.go", From: "\t\t\terr = cl.remove(ctx, obj)\n", To: "\t\t\terr = c.commit(ctx, cl, cur0(ctx, cl), func(cur State) (State, error) { return cur.Bound(obj.GetUID()), nil })\n"}, {File: "canary.go", From: "// live is the cluster", To: "func cur0(ctx context.Context, cl cluster) State { s, _, _ := cl.state(ctx); return s }\n\n// live is the cluster"}},
 		CaughtBy: []string{"TestObjectCreatedButNotBoundIsRemoved"}},
 	{Name: "the verification certifies on the object it read before the routers", Edits: []mutationtest.Edit{
-		{File: "canary.go", From: "return cur.Certified(e, c.observe(after))", To: "_ = after\n\t\treturn cur.Certified(e, o)"}},
+		{File: "canary.go", From: "return cur.Certified(e, c.observe(after, s.Generation))", To: "_ = after\n\t\treturn cur.Certified(e, o)"}},
 		CaughtBy: []string{"TestVerificationOfAReplacedObjectCertifiesNothing"}},
 	{Name: "the promotion goes on with other objects than it started with", Edits: []mutationtest.Edit{
 		{File: "canary.go", From: "\tif id != s.Identity {\n", To: "\tif false {\n"}},
@@ -63,6 +63,24 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a long namespace and name make a key the ConfigMap refuses", Edits: []mutationtest.Edit{
 		{File: "canary.go", From: "\tif len(k) <= validation.DNS1123SubdomainMaxLength {\n", To: "\tif len(k) <= 2*validation.DNS1123SubdomainMaxLength {\n"}},
 		CaughtBy: []string{"TestStateKeyIsAConfigMapKey"}},
+	{Name: "a certification holds for any version of the object", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " && s.VerifiedUID == o.UID && s.VerifiedVersion == o.Version\n", To: " && s.VerifiedUID == o.UID\n"}},
+		CaughtBy: []string{"TestCertificationHoldsForTheVersionItWasTakenOn"}},
+	{Name: "step 0 stays a publication of the recovery after the frozen step is certified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "(step == 0 && s.VerifiedGeneration != s.Generation)", To: "step == 0"}},
+		CaughtBy: []string{"TestCertificationHoldsForTheVersionItWasTakenOn"}},
+	{Name: "a creation recorded and never bound is forgotten when its object is gone", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tcase s.Creating:\n\t\t\treturn Decision{Kind: RecordLoss}\n", To: ""}},
+		CaughtBy: []string{"TestCreationLostBeforeItsBindingIsALoss"}},
+	{Name: "a removal keeps the generation", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tn.Generation++\n\tn.Creating, n.Removing = false, uid\n", To: "\tn.Creating, n.Removing = false, uid\n"}},
+		CaughtBy: []string{"TestUnboundObjectIsRemovedNeverBound"}},
+	{Name: "a removal is carried out without being recorded", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif s.Removing != obj.GetUID() {\n", To: "\t\tif false {\n"}},
+		CaughtBy: []string{"TestRemovalNeverDeletesAnObjectBoundAfterTheSnapshot"}},
+	{Name: "the weights are the same in every generation", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "(100 - Steps[step]) * generation, p.Candidate: Steps[step] * generation}", To: "(100 - Steps[step]) + 0*generation, p.Candidate: Steps[step]}"}},
+		CaughtBy: []string{"TestWeightsTellTheGenerationsApart"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

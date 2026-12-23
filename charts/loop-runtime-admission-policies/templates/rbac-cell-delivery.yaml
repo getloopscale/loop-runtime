@@ -187,6 +187,10 @@ rules:
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
+  # The canary certifies a step only on endpoints the API server has ready (routes.ServesWeights).
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
   # The barrier and the retirement find an environment's namespaces by its label and read
   # their phase (barrier.Verifier).
   - apiGroups: [""]

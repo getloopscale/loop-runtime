@@ -15,6 +15,7 @@ import (
 // when uid is empty), the step its weights publish, and the step every router serves.
 type world struct {
 	uid     types.UID
+	version int
 	step    int
 	served  int
 	nextUID int
@@ -24,7 +25,7 @@ func (w *world) observe() Observation {
 	if w.uid == "" {
 		return Observation{Step: -1}
 	}
-	return Observation{Present: true, UID: w.uid, Step: w.step}
+	return Observation{Present: true, UID: w.uid, Version: fmt.Sprint(w.version), Step: w.step}
 }
 
 // lose deletes the weighted object from outside the operator.
@@ -61,16 +62,19 @@ func (tr *trace) step() Decision {
 		tr.w.nextUID++
 		tr.w.uid = types.UID(fmt.Sprintf("uid-%d", tr.w.nextUID))
 		tr.w.step, tr.w.served = 0, -1
-		tr.s = tr.s.Bound(tr.w.uid)
+		tr.w.version++
+		tr.s = tr.s.Creation().Bound(tr.w.uid)
 	case Remove:
+		tr.s = tr.s.Discarded(o.UID)
 		tr.w.lose()
 	case Publish:
 		tr.w.step = d.Step
+		tr.w.version++
 	case Verify:
 		if tr.w.served != d.Step {
 			return d
 		}
-		s, err := tr.s.Certified(Evidence{Generation: tr.s.Generation, UID: o.UID, Step: d.Step}, o)
+		s, err := tr.s.Certified(Evidence{Generation: tr.s.Generation, UID: o.UID, Version: o.Version, Step: d.Step}, o)
 		if err != nil {
 			tr.t.Fatalf("certify %+v: %v", d, err)
 		}
@@ -126,7 +130,7 @@ func (tr *trace) followsTheModel() {
 func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	tr := newTrace(t)
 	tr.until(func(s State, _ Decision) bool { return s.Phase == PhaseProgress && s.Verified == 1 })
-	twenty := Evidence{Generation: tr.s.Generation, UID: tr.w.uid, Step: 1}
+	twenty := Evidence{Generation: tr.s.Generation, UID: tr.w.uid, Version: tr.w.observe().Version, Step: 1}
 	// The 50 step goes out and lands; the operator stops before it verifies it.
 	if d := tr.step(); d.Kind != Publish || d.Step != 2 {
 		t.Fatalf("after certifying 20 the canary decided %+v, want to publish 50", d)
@@ -251,7 +255,7 @@ func TestStepTheOperatorDidNotPublishIsALoss(t *testing.T) {
 // created but crashed before binding, a late write of an older generation, or anyone's) is
 // never bound or written to: it is removed, and the operator creates its own.
 func TestUnboundObjectIsRemovedNeverBound(t *testing.T) {
-	for _, s := range []State{Started(Identity{}), Started(Identity{}).Bound("w1").Lost()} {
+	for _, s := range []State{Started(Identity{}), Started(Identity{}).Bound("w1").Lost(), Started(Identity{}).Creation()} {
 		for _, o := range []Observation{
 			{Present: true, UID: "orphan", Step: 0},
 			{Present: true, UID: "anyone", Step: 2},
@@ -261,9 +265,53 @@ func TestUnboundObjectIsRemovedNeverBound(t *testing.T) {
 				t.Errorf("unbound %+v: the canary decided %v on %+v, want to remove it", s, d, o)
 			}
 		}
-		if d := Next(s, Observation{Step: -1}); d.Kind != Create {
+		if d := Next(s, Observation{Step: -1}); !s.Creating && d.Kind != Create {
 			t.Errorf("unbound %+v with no object: the canary decided %v, want to create it", s, d)
 		}
+	}
+	// The removal opens a generation, so no binding decided before it lands, and the removal
+	// is carried out again until the object is gone.
+	s := Started(Identity{})
+	gone := s.Discarded("orphan")
+	if gone.Generation != s.Generation+1 || gone.Removing != "orphan" {
+		t.Errorf("the removal of the orphan left %+v, want a new generation removing it", gone)
+	}
+	if d := Next(gone, Observation{Present: true, UID: "orphan", Step: 0}); d.Kind != Remove {
+		t.Errorf("with the removal recorded the canary decided %v, want to remove it again", d)
+	}
+}
+
+// A creation recorded and never bound, whose object is gone, is a loss: the object may have
+// been stored and served, so its generation is closed like any other (StoreWeighted then
+// Lose in the model).
+func TestCreationLostBeforeItsBindingIsALoss(t *testing.T) {
+	s := Started(Identity{}).Creation()
+	if d := Next(s, Observation{Step: -1}); d.Kind != RecordLoss {
+		t.Fatalf("a recorded creation with no object: the canary decided %v, want a loss", d)
+	}
+	n := s.Lost()
+	if n.Generation != s.Generation+1 || n.Creating || n.Phase != PhaseStarting || n.Frozen != 0 {
+		t.Fatalf("after the loss of the creation the state is %+v, want a new generation, starting at step 0", n)
+	}
+}
+
+// A certification holds for the version of the object it was taken on. Once the recovery
+// certified the frozen step, step 0 is behind it: weights put back to 0 are someone else's
+// write, a loss. A write that puts the frozen step back on the same object needs a new
+// verification before the recovery resumes.
+func TestCertificationHoldsForTheVersionItWasTakenOn(t *testing.T) {
+	s := State{Phase: PhaseRecovering, Generation: 2, WeightedUID: "w2", Verified: 1, VerifiedGeneration: 2, VerifiedUID: "w2", VerifiedVersion: "5", Frozen: 1}
+	if d := Next(s, Observation{Present: true, UID: "w2", Version: "6", Step: 0}); d.Kind != RecordLoss {
+		t.Errorf("weights back to 0 after the frozen 20 was certified: the canary decided %v, want a loss", d)
+	}
+	if d := Next(s, Observation{Present: true, UID: "w2", Version: "7", Step: 1}); d.Kind != Verify || d.Step != 1 {
+		t.Errorf("the frozen 20 written again: the canary decided %v, want to verify it again", d)
+	}
+	if d := Next(s, Observation{Present: true, UID: "w2", Version: "5", Step: 1}); d.Kind != Resume {
+		t.Errorf("the frozen 20 certified on this version: the canary decided %v, want to resume", d)
+	}
+	if _, err := s.Certified(Evidence{Generation: 2, UID: "w2", Version: "5", Step: 1}, Observation{Present: true, UID: "w2", Version: "7", Step: 1}); err == nil {
+		t.Errorf("evidence of version 5 certified version 7")
 	}
 }
 
@@ -330,11 +378,11 @@ func TestLossAtTheLastStepIsRecovered(t *testing.T) {
 // object moved since, the evidence certifies nothing.
 func TestCertificationNeedsTheStepThatIsPublished(t *testing.T) {
 	s := Started(Identity{}).Bound("w1")
-	o := Observation{Present: true, UID: "w1", Step: 1}
-	if _, err := s.Certified(Evidence{Generation: 1, UID: "w1", Step: 0}, o); err == nil {
+	o := Observation{Present: true, UID: "w1", Version: "3", Step: 1}
+	if _, err := s.Certified(Evidence{Generation: 1, UID: "w1", Version: "3", Step: 0}, o); err == nil {
 		t.Fatalf("evidence of step 0 certified an object that publishes 20")
 	}
-	if got, err := s.Certified(Evidence{Generation: 1, UID: "w1", Step: 1}, o); err != nil || got.Verified != 1 {
+	if got, err := s.Certified(Evidence{Generation: 1, UID: "w1", Version: "3", Step: 1}, o); err != nil || got.Verified != 1 {
 		t.Fatalf("evidence of the step published did not certify it: %+v, %v", got, err)
 	}
 }

@@ -6,7 +6,7 @@
 //
 //	/       200 and "ok", with the protocol that reached it in X-Proto, the pod in X-Pod and the
 //	        router replica that forwarded it in X-Router
-//	/sse    five server-sent events, 200 ms apart, each flushed on its own
+//	/sse    five server-sent events, 200 ms apart, each flushed on its own, with X-Pod and X-Router
 //	/ws     a websocket (RFC 6455) that echoes every message until the client closes it
 //	/metric {"value": N}, the load KEDA's metrics-api trigger reads; PUT /metric?value=N sets N
 //
@@ -53,8 +53,10 @@ func main() {
 		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	mux.HandleFunc("/sse", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/sse", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Pod", pod)
+		w.Header().Set("X-Router", r.Header.Get("X-Forwarded-Server"))
 		flusher := w.(http.Flusher)
 		for i := range 5 {
 			_, _ = fmt.Fprintf(w, "data: %d\n\n", i)

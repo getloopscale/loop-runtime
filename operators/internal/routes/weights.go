@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -48,15 +50,22 @@ type weightedService struct {
 	} `json:"metadata"`
 }
 
-// usable tells whether svc has a server that is not fenced: Traefik keeps the endpoints of a
-// terminating pod as fenced servers and sends them nothing new, and a balancer with only
-// fenced servers answers 503 (pkg/server/service/loadbalancer/wrr/wrr.go, v3.8.2).
-func (svc weightedService) usable() bool {
+// usable tells whether svc has a server that is not fenced and whose address is among ready,
+// the ready endpoints of its Service as the API server has them now: Traefik keeps the
+// endpoints of a terminating pod as fenced servers and sends them nothing new, a balancer with
+// only fenced servers answers 503 (pkg/server/service/loadbalancer/wrr/wrr.go, v3.8.2), and a
+// replica that has not installed the last EndpointSlice change may still hold an address that
+// is gone.
+func (svc weightedService) usable(ready map[string]bool) bool {
 	if svc.LoadBalancer == nil {
 		return false
 	}
 	for _, server := range svc.LoadBalancer.Servers {
-		if !server.Fenced {
+		u, err := url.Parse(server.URL)
+		if err != nil || server.Fenced {
+			continue
+		}
+		if ready[u.Hostname()] {
 			return true
 		}
 	}
@@ -95,14 +104,15 @@ func (r rawRouter) competes(o rawRouter) bool {
 	return false
 }
 
-// carried tells why the weighted service carries no traffic on the replica, or nil when one
-// enabled router routes to it and no other enabled router of the same rule, on a common entry
-// point, ranks as high.
-func carried(routers map[string]rawRouter, wrr weightedService) error {
-	err := errors.New("no enabled route uses it")
+// carried tells why the weighted service carries no traffic of rule on the replica, or nil
+// when an enabled router of rule routes to it and no other enabled router of the same rule, on
+// a common entry point, ranks as high. A router of another rule (another host) proves nothing
+// about the promoted one.
+func carried(routers map[string]rawRouter, wrr weightedService, rule string) error {
+	err := fmt.Errorf("no enabled route of rule %s uses it", rule)
 	for _, name := range wrr.UsedBy {
 		r, ok := routers[name]
-		if !ok || r.Status != "enabled" {
+		if !ok || r.Status != "enabled" || r.Rule != rule {
 			continue
 		}
 		err = nil
@@ -156,15 +166,20 @@ func (svc weightedService) service(namespace string) string {
 // wraps ErrNotServing otherwise. A replica serves the weights when it built one enabled
 // weighted service from the TraefikService, and each of its children was built from a
 // Service of namespace with the weight asked for that Service, a child of weight zero
-// included; each child of nonzero weight has a server that is not fenced; and an enabled
-// router routes to the weighted service with no other enabled router of the same rule, on a
-// common entry point, ranking as high. Every read error fails closed.
+// included; each child of nonzero weight has a server that is not fenced, at an address of a
+// ready endpoint of its Service; and an enabled router of rule routes to the weighted service
+// with no other enabled router of the same rule, on a common entry point, ranking as high.
+// Every read error fails closed.
 //
 // Traefik names a child service after the TraefikService, or after a hash of it (safe
 // naming), and records the Kubernetes objects each service comes from in its metadata
 // (pkg/provider/kubernetes/crd/kubernetes_http.go, buildServicesLB, in v3.8.2): the reader
 // goes by the metadata, whatever the names.
-func (r Routers) ServesWeights(ctx context.Context, namespace, name string, weights map[string]int64) error {
+func (r Routers) ServesWeights(ctx context.Context, namespace, name, rule string, weights map[string]int64) error {
+	ready, err := r.readyEndpoints(ctx, namespace, weights)
+	if err != nil {
+		return err
+	}
 	pods, err := r.Kube.CoreV1().Pods(r.Namespace).List(ctx, metav1.ListOptions{LabelSelector: r.Selector})
 	if err != nil {
 		return fmt.Errorf("%w: the router pods cannot be listed: %v", ErrNotServing, err)
@@ -182,7 +197,7 @@ func (r Routers) ServesWeights(ctx context.Context, namespace, name string, weig
 		if err != nil {
 			return fmt.Errorf("%w: router pod %s/%s did not answer: %v", ErrNotServing, pod.Namespace, pod.Name, err)
 		}
-		got, err := servedWeights(raw, namespace, name)
+		got, err := servedWeights(raw, namespace, name, rule, ready)
 		if err != nil {
 			return fmt.Errorf("%w: router pod %s/%s: %v", ErrNotServing, pod.Namespace, pod.Name, err)
 		}
@@ -197,9 +212,41 @@ func (r Routers) ServesWeights(ctx context.Context, namespace, name string, weig
 	return nil
 }
 
+// readyEndpoints are the addresses of the ready endpoints of each Service of nonzero weight,
+// from its EndpointSlices on the API server. A Service of nonzero weight with none fails.
+func (r Routers) readyEndpoints(ctx context.Context, namespace string, weights map[string]int64) (map[string]map[string]bool, error) {
+	ready := map[string]map[string]bool{}
+	for service, weight := range weights {
+		if weight <= 0 {
+			continue
+		}
+		slices, err := r.Kube.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + service})
+		if err != nil {
+			return nil, fmt.Errorf("%w: the EndpointSlices of Service %s/%s cannot be listed: %w", ErrNotServing, namespace, service, err)
+		}
+		ready[service] = map[string]bool{}
+		for _, slice := range slices.Items {
+			for _, ep := range slice.Endpoints {
+				// A nil condition is true for Ready and false for Terminating.
+				if (ep.Conditions.Ready != nil && !*ep.Conditions.Ready) || (ep.Conditions.Terminating != nil && *ep.Conditions.Terminating) {
+					continue
+				}
+				for _, address := range ep.Addresses {
+					ready[service][address] = true
+				}
+			}
+		}
+		if len(ready[service]) == 0 {
+			return nil, fmt.Errorf("%w: Service %s/%s has weight %d and no ready endpoint", ErrNotServing, namespace, service, weight)
+		}
+	}
+	return ready, nil
+}
+
 // servedWeights reads, from one replica's runtime configuration, the weights it serves for
-// TraefikService namespace/name, by Kubernetes Service name.
-func servedWeights(raw []byte, namespace, name string) (map[string]int64, error) {
+// TraefikService namespace/name through a route of rule, by Kubernetes Service name; ready
+// are the ready endpoint addresses of each Service of nonzero weight.
+func servedWeights(raw []byte, namespace, name, rule string, ready map[string]map[string]bool) (map[string]int64, error) {
 	var c struct {
 		Routers  map[string]rawRouter       `json:"routers"`
 		Services map[string]weightedService `json:"services"`
@@ -224,7 +271,7 @@ func servedWeights(raw []byte, namespace, name string) (map[string]int64, error)
 	if wrr.Status == "disabled" {
 		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s is disabled", namespace, name)
 	}
-	if err := carried(c.Routers, *wrr); err != nil {
+	if err := carried(c.Routers, *wrr, rule); err != nil {
 		return nil, fmt.Errorf("the weighted service of TraefikService %s/%s carries no traffic: %w", namespace, name, err)
 	}
 	got := map[string]int64{}
@@ -248,7 +295,7 @@ func servedWeights(raw []byte, namespace, name string) (map[string]int64, error)
 		if child.Weight != nil {
 			weight = *child.Weight
 		}
-		if weight > 0 && !svc.usable() {
+		if weight > 0 && !svc.usable(ready[service]) {
 			return nil, fmt.Errorf("the Service %s/%s has weight %d in TraefikService %s/%s and no usable endpoint", namespace, service, weight, namespace, name)
 		}
 		got[service] = weight

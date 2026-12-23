@@ -38,8 +38,10 @@ const (
 )
 
 // load sends requests to host through Traefik's websecure entry point, from four clients, and
-// accounts for each one: answered (status 200, the whole body, from one of the pods the
-// promotion has, through a router that names itself), failed, or cut by the end of the load.
+// streams of one second each (/sse) from two more, so that requests are in flight across every
+// change; it accounts for each one: answered (status 200 with no redirect followed, the whole
+// body, from one of the pods the promotion has, through a router that names itself), failed,
+// or cut by the end of the load.
 type load struct {
 	mu sync.Mutex
 	// answers counts the answers by router replica, then by pod.
@@ -49,8 +51,11 @@ type load struct {
 	answered int
 	cut      int
 	failures int
-	first    string
-	stop     func()
+	// streams counts the streams answered whole; open, the streams in flight now.
+	streams int
+	open    int
+	first   string
+	stop    func()
 }
 
 func startLoad(t *testing.T, host string, pods ...string) *load {
@@ -67,7 +72,9 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 		// A new connection per request, so each one is balanced across the router replicas.
 		DisableKeepAlives: true,
 	}
-	hc := &http.Client{Transport: transport, Timeout: 10 * time.Second}
+	hc := &http.Client{Transport: transport, Timeout: 10 * time.Second,
+		// A redirect is an unexpected answer, not a hop to follow.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	for range 4 {
@@ -78,7 +85,23 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 				l.mu.Lock()
 				l.sent++
 				l.mu.Unlock()
-				l.account(ctx, hc)
+				l.account(ctx, hc, "/")
+			}
+		}()
+	}
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				l.mu.Lock()
+				l.sent++
+				l.open++
+				l.mu.Unlock()
+				l.account(ctx, hc, "/sse")
+				l.mu.Lock()
+				l.open--
+				l.mu.Unlock()
 			}
 		}()
 	}
@@ -94,9 +117,14 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 	return l
 }
 
-// account sends one request and counts how it ended.
-func (l *load) account(ctx context.Context, hc *http.Client) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostOf("web")+"/", nil)
+// stream is the body /sse answers.
+const stream = "data: 0\n\ndata: 1\n\ndata: 2\n\ndata: 3\n\ndata: 4\n\n"
+
+// account sends one request to path and counts how it ended. An answer received whole is
+// judged on what it is, even when the load ends meanwhile; only a request the end of the load
+// interrupted is cut.
+func (l *load) account(ctx context.Context, hc *http.Client, path string) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+hostOf("web")+path, nil)
 	resp, err := hc.Do(req)
 	var body []byte
 	if err == nil {
@@ -105,15 +133,21 @@ func (l *load) account(ctx context.Context, hc *http.Client) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	want := "ok\n"
+	if path == "/sse" {
+		want = stream
+	}
 	switch {
-	case ctx.Err() != nil:
+	case err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled):
 		l.cut++
 	case err != nil:
-		l.fail(err.Error())
-	case resp.StatusCode != http.StatusOK || string(body) != "ok\n":
-		l.fail(fmt.Sprintf("status %d, body %q", resp.StatusCode, body))
+		l.fail(path + ": " + err.Error())
+	case resp.StatusCode != http.StatusOK || string(body) != want:
+		l.fail(fmt.Sprintf("%s: status %d, body %q", path, resp.StatusCode, body))
 	case !l.pods[resp.Header.Get("X-Pod")] || resp.Header.Get("X-Router") == "":
-		l.fail(fmt.Sprintf("an answer from pod %q through router %q", resp.Header.Get("X-Pod"), resp.Header.Get("X-Router")))
+		l.fail(fmt.Sprintf("%s: an answer from pod %q through router %q", path, resp.Header.Get("X-Pod"), resp.Header.Get("X-Router")))
+	case path == "/sse":
+		l.streams++
 	default:
 		router := resp.Header.Get("X-Router")
 		if l.answers[router] == nil {
@@ -121,6 +155,34 @@ func (l *load) account(ctx context.Context, hc *http.Client) {
 		}
 		l.answers[router][resp.Header.Get("X-Pod")]++
 		l.answered++
+	}
+}
+
+// streaming waits until a stream is in flight and returns the streams answered whole so far.
+func (l *load) streaming(t *testing.T) int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		l.mu.Lock()
+		open, done := l.open, l.streams
+		l.mu.Unlock()
+		if open > 0 {
+			return done
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no stream in flight for ten seconds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// streamedSince checks that streams were answered whole since done.
+func (l *load) streamedSince(t *testing.T, done int, what string) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.streams <= done {
+		t.Fatalf("%s: no stream answered whole since it", what)
 	}
 }
 
@@ -208,7 +270,7 @@ func routerPods(t *testing.T, s *served) []string {
 // shareTolerance of its weight, and nothing failed.
 func sharesMatch(by map[string][2]int, failed int, routers []string, weight func(router string) int64) error {
 	if failed != 0 {
-		return fmt.Errorf("%d requests failed", failed)
+		return fmt.Errorf("%d requests failed in the window", failed)
 	}
 	for _, r := range routers {
 		v := by[r]
@@ -235,15 +297,18 @@ func checkShares(t *testing.T, s *served, l *load, candidate string, weight func
 }
 
 // waitShares measures windows until one shows weight(router) on every router replica, for
-// the moment the routers take to install a change. Every window must be free of failures.
-func waitShares(t *testing.T, s *served, l *load, candidate string, what string, weight func(string) int64) {
+// the moment the routers take to install a change. Every window must be free of failures,
+// unless tolerant: before the measured run starts, a replica may still be installing the
+// routes, and the wait is for a clean window.
+func waitShares(t *testing.T, s *served, l *load, candidate string, what string, tolerant bool, weight func(string) int64) {
 	t.Helper()
 	routers := routerPods(t, s)
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		by, failed := l.next(t, candidate, window)
-		if failed != 0 {
-			t.Fatalf("%s: %d requests failed", what, failed)
+		if failed != 0 && !tolerant {
+			_, first := l.failed()
+			t.Fatalf("%s: %d requests failed; the first of the run: %s", what, failed, first)
 		}
 		err := sharesMatch(by, failed, routers, weight)
 		if err == nil {
@@ -345,8 +410,8 @@ type heldVerification struct {
 	release chan struct{}
 }
 
-func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name string, weights map[string]int64) error {
-	if err := h.routers.ServesWeights(ctx, namespace, name, weights); err != nil {
+func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name, rule string, weights map[string]int64) error {
+	if err := h.routers.ServesWeights(ctx, namespace, name, rule, weights); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -386,7 +451,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	pod := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
 	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80,
 		ConfirmedWorkload: canary.Workload{GVK: pod, Name: confirmed}, CandidateWorkload: canary.Workload{GVK: pod, Name: candidate},
-		Route: "Host(web)"}
+		Rule: "Host(`" + hostOf("web") + "`)"}
 	newCanary := func(r canary.Routers) *canary.Canary {
 		return &canary.Canary{Writer: s.w, Reader: operatorClient(t), Routers: r, Promotion: p}
 	}
@@ -400,7 +465,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	}
 	settle(t, s.w)
 	l := startLoad(t, "web", confirmed, candidate)
-	waitShares(t, s, l, candidate, "before the canary", every(0))
+	waitShares(t, s, l, candidate, "before the canary", true, every(0))
 	// From here on no request may fail.
 	base, _ := l.failed()
 
@@ -415,24 +480,26 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	if dec := first.once(); dec.Kind != canary.Publish || dec.Step != 2 {
 		t.Fatalf("after certifying 20 the canary decided %v, want to publish 50", dec)
 	}
-	waitServes(t, s, p, 2)
 	before, _, err := first.c.State(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitServes(t, s, p, 2, before.Generation)
 
 	// The first loss, with the held replica's provider lagging. Until the operator recreates
 	// the object, the replicas that saw the deletion serve the stable route alone, and the
 	// held one still serves 50.
 	lag.shut()
+	streamed := l.streaming(t)
 	deleteWeighted(t, p)
-	waitShares(t, s, l, candidate, "the weighted object deleted, one replica held", func(r string) int64 {
+	waitShares(t, s, l, candidate, "the weighted object deleted, one replica held", false, func(r string) int64 {
 		if r == held.Name {
 			return 50
 		}
 		return 0
 	})
 
+	l.streamedSince(t, streamed, "the first deletion")
 	hv := &heldVerification{routers: s.reader}
 	second := &driver{t: t, c: newCanary(hv)}
 	second.until(time.Minute, func(st canary.State) bool {
@@ -484,8 +551,10 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 
 	// The second loss, with that verification in flight. Every replica serves the stable route
 	// alone until the operator recreates the object.
+	streamedAgain := l.streaming(t)
 	deleteWeighted(t, p)
-	waitShares(t, s, l, candidate, "the weighted object deleted again", every(0))
+	waitShares(t, s, l, candidate, "the weighted object deleted again", false, every(0))
+	l.streamedSince(t, streamedAgain, "the second deletion")
 	third := &driver{t: t, c: newCanary(s.reader)}
 	third.until(time.Minute, func(st canary.State) bool {
 		return st.WeightedUID != "" && st.Generation == before.Generation+2
@@ -531,18 +600,18 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	if l.failures != base {
 		t.Fatalf("%d requests failed from the first deletion to the end; first: %s", l.failures-base, l.first)
 	}
-	if l.sent != l.answered+l.failures+l.cut || l.cut > 4 {
-		t.Fatalf("requests unaccounted for: %d sent, %d answered, %d failed, %d cut by the end", l.sent, l.answered, l.failures, l.cut)
+	if l.sent != l.answered+l.streams+l.failures+l.cut || l.cut > 6 {
+		t.Fatalf("requests unaccounted for: %d sent, %d answered, %d streams, %d failed, %d cut by the end", l.sent, l.answered, l.streams, l.failures, l.cut)
 	}
-	t.Logf("%d requests sent, %d answered, %d failed, %d cut by the end", l.sent, l.answered, l.failures, l.cut)
+	t.Logf("%d requests sent, %d answered, %d streams answered whole, %d failed, %d cut by the end", l.sent, l.answered, l.streams, l.failures, l.cut)
 }
 
-// waitServes waits until every router serves step of the promotion.
-func waitServes(t *testing.T, s *served, p canary.Promotion, step int) {
+// waitServes waits until every router serves step of the promotion in generation.
+func waitServes(t *testing.T, s *served, p canary.Promotion, step int, generation int64) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		err := s.reader.ServesWeights(context.Background(), p.Namespace, p.Name, p.Weights(step))
+		err := s.reader.ServesWeights(context.Background(), p.Namespace, p.Name, p.Rule, p.Weights(step, generation))
 		if err == nil {
 			return
 		}

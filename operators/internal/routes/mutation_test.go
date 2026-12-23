@@ -26,7 +26,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "weights.go", From: "weight := int64(1)", To: "weight := int64(0)"}},
 		CaughtBy: []string{"TestServedWeightsGoByTheServicesOfTheChildren"}},
 	{Name: "weights no route carries are served", Edits: []mutationtest.Edit{
-		{File: "weights.go", From: "\tif err := carried(c.Routers, *wrr); err != nil {\n", To: "\tif err := carried(c.Routers, *wrr); err != nil && false {\n"}},
+		{File: "weights.go", From: "\tif err := carried(c.Routers, *wrr, rule); err != nil {\n", To: "\tif err := carried(c.Routers, *wrr, rule); err != nil && false {\n"}},
 		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
 	{Name: "a route of the same rule that outranks the weighted one is ignored", Edits: []mutationtest.Edit{
 		{File: "weights.go", From: "r.competes(o) && o.rank() >= r.rank()", To: "r.competes(o) && o.rank() > r.rank()+1000"}},
@@ -34,8 +34,17 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a route on another entry point competes", Edits: []mutationtest.Edit{
 		{File: "weights.go", From: "\tif r.Rule != o.Rule {\n\t\treturn false\n\t}\n", To: "\tif r.Rule != o.Rule {\n\t\treturn false\n\t}\n\tif true {\n\t\treturn true\n\t}\n"}},
 		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
+	{Name: "a route of another rule carries the weights", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: " || r.Rule != rule {", To: " {"}},
+		CaughtBy: []string{"TestWeightsNoRouteCarriesAreNotServed"}},
+	{Name: "a server whose endpoint is no longer ready serves its Service", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "\t\tif ready[u.Hostname()] {\n", To: "\t\tif u != nil || ready[u.Hostname()] {\n"}},
+		CaughtBy: []string{"TestServerOfAnEndpointNoLongerReadyServesNothing"}},
+	{Name: "an endpoint that is not ready or terminating counts as ready", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "if (ep.Conditions.Ready != nil && !*ep.Conditions.Ready) || (ep.Conditions.Terminating != nil && *ep.Conditions.Terminating) {", To: "if false {"}},
+		CaughtBy: []string{"TestReadyEndpointsAreTheReadyOnes"}},
 	{Name: "a Service with only fenced endpoints serves its weight", Edits: []mutationtest.Edit{
-		{File: "weights.go", From: "if weight > 0 && !svc.usable() {", To: "if weight > 0 && !svc.usable() && false {"}},
+		{File: "weights.go", From: "if err != nil || server.Fenced {", To: "if err != nil {"}},
 		CaughtBy: []string{"TestServiceWithOnlyTerminatingEndpointsServesNothing"}},
 	{Name: "a replica that installs a Service no route leads to is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "\t\tif desired[name] {\n\t\t\tcontinue\n\t\t}", To: "\t\tif true {\n\t\t\tcontinue\n\t\t}"}},

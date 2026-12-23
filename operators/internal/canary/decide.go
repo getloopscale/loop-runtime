@@ -52,16 +52,20 @@ const (
 )
 
 // Identity is what the promotion's objects were when it started: the UIDs of the two
-// Services and the two workloads, a digest of where the Services send traffic (their
-// selectors and ports), and the caller's digest of the route. Evidence about a step holds
+// Services and the two workloads, a digest of the workloads' pod templates, a digest of where
+// the Services send traffic (their selectors and ports), and the rule of the weighted route. Evidence about a step holds
 // only for this identity.
 type Identity struct {
 	ConfirmedService  types.UID `json:"confirmedService"`
 	CandidateService  types.UID `json:"candidateService"`
 	ConfirmedWorkload types.UID `json:"confirmedWorkload"`
 	CandidateWorkload types.UID `json:"candidateWorkload"`
-	Destinations      string    `json:"destinations"`
-	Route             string    `json:"route"`
+	// Templates is a digest of the pod templates of the two workloads: a workload that keeps
+	// its UID but runs another version is another candidate.
+	Templates    string `json:"templates"`
+	Destinations string `json:"destinations"`
+	// Rule is the match rule of the weighted route.
+	Rule string `json:"rule"`
 }
 
 // State is what the operator keeps of a promotion.
@@ -69,15 +73,23 @@ type State struct {
 	Phase Phase `json:"phase"`
 	// Identity is the promotion's objects as they were at the start.
 	Identity Identity `json:"identity"`
-	// Generation is the recovery generation: 1 at the start, one more at each loss.
+	// Generation is the recovery generation: 1 at the start, one more at each loss and at
+	// each removal of an object the state does not bind, so that one generation has at most
+	// one weighted object the operator writes. The weights carry it (Promotion.Weights).
 	Generation int64 `json:"generation"`
 	// WeightedUID is the weighted object of this generation, empty until it is created.
 	WeightedUID types.UID `json:"weightedUID,omitempty"`
-	// Verified is the last certified step, -1 before the first; VerifiedGeneration and
-	// VerifiedUID name the generation and the object it was certified on.
+	// Creating: the operator is creating this generation's object and has not bound it yet.
+	Creating bool `json:"creating,omitempty"`
+	// Removing is the object of the weighted object's name the operator is deleting.
+	Removing types.UID `json:"removing,omitempty"`
+	// Verified is the last certified step, -1 before the first; VerifiedGeneration,
+	// VerifiedUID and VerifiedVersion name the generation, the object and the version of the
+	// object it was certified on.
 	Verified           int       `json:"verified"`
 	VerifiedGeneration int64     `json:"verifiedGeneration,omitempty"`
 	VerifiedUID        types.UID `json:"verifiedUID,omitempty"`
+	VerifiedVersion    string    `json:"verifiedVersion,omitempty"`
 	// Frozen is the step the start or the recovery brings back before the steps advance:
 	// 0 at the start, the last certified step at a loss. -1 in progress.
 	Frozen int `json:"frozen"`
@@ -96,7 +108,10 @@ type Observation struct {
 	// Present: the object exists.
 	Present bool
 	UID     types.UID
-	// Step is the step the object's weights publish, -1 when they are none of the steps.
+	// Version is the object's resourceVersion.
+	Version string
+	// Step is the step the object's weights publish for the state's generation, -1 when they
+	// are none of its steps.
 	Step int
 }
 
@@ -109,8 +124,9 @@ const (
 	// RecordLoss: the bound object is gone, or carries weights the operator did not publish;
 	// record the loss.
 	RecordLoss Kind = "RecordLoss"
-	// Create: create the weighted object of this generation at step 0 and bind it, by the UID
-	// the API server gave it.
+	// Create: record the creation, create the weighted object of this generation at step 0,
+	// and bind it by the UID the API server gave it. A creation recorded and never bound,
+	// whose object is gone, is a loss: the object may have been stored and served.
 	Create Kind = "Create"
 	// Publish: write the weights of Step on the bound object.
 	Publish Kind = "Publish"
@@ -119,8 +135,10 @@ const (
 	// Resume: the frozen step is certified on this generation; the steps advance again.
 	Resume Kind = "Resume"
 	// Remove: an object of the weighted object's name exists that the state does not bind (a
-	// creation whose binding never landed, a late write, anyone's): the operator deletes it on
-	// condition of its UID and resourceVersion, never binds it, and creates its own.
+	// creation whose binding never landed, a late write, anyone's): the operator records the
+	// removal, which opens a generation and refuses any binding decided before it, then
+	// deletes the object on condition of its UID and resourceVersion. It never binds it, and
+	// creates its own.
 	Remove Kind = "Remove"
 )
 
@@ -141,30 +159,36 @@ func (d Decision) String() string {
 	return string(d.Kind)
 }
 
-// certified tells whether the object's step is certified on this generation and object.
+// certified tells whether the object's step is certified on this generation, object and
+// version: any write to the object since, even one that puts the same step back, needs a new
+// verification.
 func (s State) certified(o Observation) bool {
-	return s.Verified == o.Step && s.VerifiedGeneration == s.Generation && s.VerifiedUID == o.UID
+	return s.Verified == o.Step && s.VerifiedGeneration == s.Generation && s.VerifiedUID == o.UID && s.VerifiedVersion == o.Version
 }
 
 // published tells whether the operator could have published step on the bound object: in the
 // start and the recovery the object is created at step 0 and only the frozen step is written
-// on it; in progress only the step right above the certified one is written.
+// on it, and once the frozen step is certified step 0 is behind; in progress only the step
+// right above the certified one is written.
 func (s State) published(step int) bool {
 	if s.Phase == PhaseProgress {
 		return step == s.Verified || step == s.Verified+1
 	}
-	return step == 0 || step == s.Frozen
+	return step == s.Frozen || (step == 0 && s.VerifiedGeneration != s.Generation)
 }
 
 // Next decides the operator's next step from its state and what it read of the weighted
-// object, both read at one moment. Each decision is one write, and the state changes only
-// through Lost, Bound, Certified and Resumed.
+// object, both read at one moment. Each decision is at most one write to the cluster, and the
+// state changes only through Lost, Creation, Bound, Discarded, Certified and Resumed.
 func Next(s State, o Observation) Decision {
 	if s.WeightedUID == "" {
-		if !o.Present {
-			return Decision{Kind: Create}
+		switch {
+		case o.Present:
+			return Decision{Kind: Remove, UID: o.UID}
+		case s.Creating:
+			return Decision{Kind: RecordLoss}
 		}
-		return Decision{Kind: Remove, UID: o.UID}
+		return Decision{Kind: Create}
 	}
 	// Only the operator writes the weights, and only the steps it decides: an object that is
 	// gone, another object, or weights the operator did not publish mean the published
@@ -198,7 +222,7 @@ func Next(s State, o Observation) Decision {
 func (s State) Lost() State {
 	n := s
 	n.Generation++
-	n.WeightedUID = ""
+	n.WeightedUID, n.Creating = "", false
 	n.Losses++
 	if s.Phase == PhaseProgress {
 		n.Phase = PhaseRecovering
@@ -207,18 +231,36 @@ func (s State) Lost() State {
 	return n
 }
 
-// Bound is the state with the object created for this generation bound.
-func (s State) Bound(uid types.UID) State {
+// Creation is the state with this generation's creation recorded.
+func (s State) Creation() State {
 	n := s
-	n.WeightedUID = uid
+	n.Creating = true
 	return n
 }
 
-// Evidence is what a verification proved: every router serves Step of object UID, read
-// during recovery generation Generation.
+// Bound is the state with the object created for this generation bound.
+func (s State) Bound(uid types.UID) State {
+	n := s
+	n.WeightedUID, n.Creating, n.Removing = uid, false, ""
+	return n
+}
+
+// Discarded is the state with the removal of the unbound object uid recorded: a new
+// generation, so that a binding decided before the removal is refused and no object of the
+// last generation is ever written again.
+func (s State) Discarded(uid types.UID) State {
+	n := s
+	n.Generation++
+	n.Creating, n.Removing = false, uid
+	return n
+}
+
+// Evidence is what a verification proved: every router serves Step of version Version of
+// object UID, read during recovery generation Generation.
 type Evidence struct {
 	Generation int64
 	UID        types.UID
+	Version    string
 	Step       int
 }
 
@@ -236,12 +278,12 @@ var (
 // another generation or object than the state's, or of another step than the one the object
 // publishes now (o, read after the verification).
 func (s State) Certified(e Evidence, o Observation) (State, error) {
-	if e.Generation != s.Generation || e.UID != s.WeightedUID || !o.Present || o.UID != e.UID || o.Step != e.Step {
+	if e.Generation != s.Generation || e.UID != s.WeightedUID || !o.Present || o.UID != e.UID || o.Version != e.Version || o.Step != e.Step {
 		return s, fmt.Errorf("%w: evidence %+v, state generation %d and object %q, object read %+v",
 			ErrStaleEvidence, e, s.Generation, s.WeightedUID, o)
 	}
 	n := s
-	n.Verified, n.VerifiedGeneration, n.VerifiedUID = e.Step, e.Generation, e.UID
+	n.Verified, n.VerifiedGeneration, n.VerifiedUID, n.VerifiedVersion = e.Step, e.Generation, e.UID, e.Version
 	return n, nil
 }
 
