@@ -323,11 +323,11 @@ type TenantRegistry struct {
 }
 
 // ParseTenantRegistry reads a registry URL "<host>/<prefix>", the form REGISTRY_URL takes. A
-// URL with no prefix, with a prefix of more than one path level, or with a prefix longer than
+// URL with no prefix, with a trailing slash, with a prefix of more than one path level, or with a prefix longer than
 // MaxTenantRepositoryPrefixLength is refused: tenant repositories are
 // "<prefix>/<tenant>/<project ref>/<app>".
 func ParseTenantRegistry(url string) (TenantRegistry, error) {
-	host, prefix, found := strings.Cut(strings.TrimSuffix(url, "/"), "/")
+	host, prefix, found := strings.Cut(url, "/")
 	if !found || host == "" || prefix == "" || strings.Contains(prefix, "/") || ValidateRepositoryName(prefix+"/x") != nil {
 		return TenantRegistry{}, fmt.Errorf("tenant registry URL %q must be <host>/<one repository path level>", url)
 	}
@@ -373,10 +373,18 @@ type ProjectRef string
 // "length": {"min": 2, "max": 256}).
 const MaxRepositoryNameLength = 256
 
-// MaxTenantIDLength is the longest tenant id the platform creates: "tn-" and a slug the
-// bootstrap path cuts to MaxKubernetesNameLength (Sanitize). Tenant provisioning accepts
-// shorter ids (63 characters).
-const MaxTenantIDLength = len("tn-") + MaxKubernetesNameLength
+// MaxTenantSlugLength is the longest slug of a tenant, so that its id, "tn-" and the slug,
+// is a Kubernetes label value (63 characters) and fits MaxTenantIDLength.
+const MaxTenantSlugLength = MaxKubernetesNameLength - len("tn-")
+
+// MaxTenantIDLength is the longest tenant id the platform creates: "tn-" and a slug of at most
+// MaxTenantSlugLength characters. Tenant provisioning accepts the same length.
+const MaxTenantIDLength = len("tn-") + MaxTenantSlugLength
+
+// TenantSlug is s made a tenant slug: sanitized (Sanitize) and cut to MaxTenantSlugLength.
+func TenantSlug(s string) string {
+	return truncateLabel(Sanitize(s), MaxTenantSlugLength)
+}
 
 // ProjectRefLength is the length of every project id: "proj-" and 8 hex digits.
 const ProjectRefLength = len("proj-") + 8
@@ -384,10 +392,15 @@ const ProjectRefLength = len("proj-") + 8
 // MaxAppNameLength is the longest app name a deploy accepts (an RFC 1123 label).
 const MaxAppNameLength = MaxKubernetesNameLength
 
+// MaxImageRepositoryLength is the longest repository path a build can push to and cache in:
+// ECR accepts 256 characters (MaxRepositoryNameLength), but BuildKit parses image and cache
+// references with github.com/distribution/reference, which refuses a path longer than 255.
+const MaxImageRepositoryLength = 255
+
 // MaxTenantRepositoryPrefixLength is the longest tenant registry prefix under which the
-// longest tenant, project id and app still make a repository name ECR accepts: the 256
-// characters of MaxRepositoryNameLength less the three separators and the longest owners.
-const MaxTenantRepositoryPrefixLength = MaxRepositoryNameLength - len("///") - MaxTenantIDLength - ProjectRefLength - MaxAppNameLength
+// longest tenant, project id and app still make a repository path every part of a build
+// accepts: MaxImageRepositoryLength less the three separators and the longest owners.
+const MaxTenantRepositoryPrefixLength = MaxImageRepositoryLength - len("///") - MaxTenantIDLength - ProjectRefLength - MaxAppNameLength
 
 // repositoryNamePattern is ECR's RepositoryName pattern: path levels of lowercase letters and
 // digits, joined inside a level by ".", "_", "__" or a run of "-".
@@ -421,6 +434,9 @@ func TenantRepository(prefix, tenant string, projectRef ProjectRef, app string) 
 	name := prefix + "/" + tenant + "/" + string(projectRef) + "/" + app
 	if err := ValidateRepositoryName(name); err != nil {
 		return "", err
+	}
+	if len(name) > MaxImageRepositoryLength {
+		return "", fmt.Errorf("repository name %q is %d characters; BuildKit parses references of at most %d", name, len(name), MaxImageRepositoryLength)
 	}
 	return name, nil
 }
