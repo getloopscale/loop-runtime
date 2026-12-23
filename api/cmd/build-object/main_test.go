@@ -82,6 +82,37 @@ func TestGetOfAMissingObjectExitsNotFoundAndWritesNothing(t *testing.T) {
 	}
 }
 
+// A missing bucket is a store that is not set up, not a missing object: neither command
+// may answer with the cache-miss code, or a restore would build without the cache in
+// silence and a save would look like a miss.
+func TestAMissingBucketIsAFailureNotAMiss(t *testing.T) {
+	store(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusNotFound)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(`<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL_S3", srv.URL)
+	dir := t.TempDir()
+	src := filepath.Join(dir, "cache.tar.gz")
+	if err := os.WriteFile(src, []byte("archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []string{"get", "put"} {
+		file := src
+		if command == "get" {
+			file = filepath.Join(dir, "restored.tar.gz")
+		}
+		_, stderr, code := runCmd(command, "--bucket", "loop-runtime-build-cache", "--key", "tn/cache/deps/k.tar.gz", "--file", file)
+		if code != exitFailure {
+			t.Errorf("%s exit = %d, want %d: %s", command, code, exitFailure, stderr)
+		}
+	}
+}
+
 func TestAPodWithNoCredentialsFailsNamingTheChain(t *testing.T) {
 	store(t)
 	t.Setenv("AWS_ACCESS_KEY_ID", "")

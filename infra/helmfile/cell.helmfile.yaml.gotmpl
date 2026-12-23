@@ -644,6 +644,7 @@ releases:
     values:
       - ../helm/network-policies/values.yaml
 {{- with .Values | get "objectStore.endpoint" "" | default (env "LOOP_RUNTIME_S3_ENDPOINT") }}
+{{- if hasPrefix "[" (urlParse .).host }}{{ fail "objectStore.endpoint: an IPv6 address is not supported, name the store by host name or IPv4" }}{{ end }}
 {{- $hostPort := splitList ":" (urlParse .).host }}
 {{- if and (gt (len $hostPort) 1) (not (has (index $hostPort 1) (list "80" "443"))) }}
       # The external object store answers on a port of its own (a local emulator).
@@ -690,6 +691,7 @@ releases:
       - priorityClassName: {{ $platformPriorityClass }}
 {{- with .Values | get "objectStore.endpoint" "" | default (env "LOOP_RUNTIME_S3_ENDPOINT") }}
 {{- $store := urlParse . }}
+{{- if hasPrefix "[" $store.host }}{{ fail "objectStore.endpoint: an IPv6 address is not supported, name the store by host name or IPv4" }}{{ end }}
 {{- $hostPort := splitList ":" $store.host }}
       - s3:
           server: {{ index $hostPort 0 | quote }}

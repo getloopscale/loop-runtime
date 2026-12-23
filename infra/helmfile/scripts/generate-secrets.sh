@@ -495,15 +495,18 @@ if [[ -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" ]]; then
   echo "generate-secrets: the external object store has no keys: set LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY (the platform runs no object store of its own)" >&2
   exit 1
 fi
-apply_secret minio-credentials loop-runtime-system \
-  --from-literal=accesskey="$S3_ACCESS_KEY" \
-  --from-literal=secretkey="$S3_SECRET_KEY"
+# loop-runtime-api reads them as MINIO_ACCESS_KEY / MINIO_SECRET_KEY from the optional
+# Secret loop-runtime-api-minio (charts/loop-runtime-api/values-bootstrap.yaml), the
+# one ESO writes where OpenBao holds them.
+apply_secret loop-runtime-api-minio loop-runtime-system \
+  --from-literal=MINIO_ACCESS_KEY="$S3_ACCESS_KEY" \
+  --from-literal=MINIO_SECRET_KEY="$S3_SECRET_KEY"
 
 # 3b) Velero S3 credentials — IDEMPOTENT.
 # velero-backup-dr-plan v1.0 / T1.3 + EC-3 fix.
 #
 # Velero expects an AWS credentials INI file under key "cloud" in the
-# Secret. The same keys of the external store that drive minio-credentials — DO
+# Secret. The same keys of the external store that drive loop-runtime-api-minio — DO
 # Spaces uses global API keys so we can't isolate IAM per bucket (documented as EC-6
 # risk in the plan).
 #
@@ -623,7 +626,7 @@ fi
 
 # 6) Backup all LoopRuntime-managed Secrets for disaster recovery.
 backup_secrets "secrets-${CLUSTER}-${ENV}" \
-  loop-runtime-system/loop-runtime-db-credentials loop-runtime-system/gitea-admin loop-runtime-system/minio-credentials \
+  loop-runtime-system/loop-runtime-db-credentials loop-runtime-system/gitea-admin loop-runtime-system/loop-runtime-api-minio \
   loop-runtime-system/loop-runtime-registry-pull
 
 log "mgmt secrets generated for env=$ENV (idempotent — re-runs preserve values)"

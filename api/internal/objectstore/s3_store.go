@@ -200,6 +200,15 @@ func (s *S3Store) Open(ctx context.Context, bucket, key string) (io.ReadCloser, 
 	}
 	if _, err := object.Stat(); err != nil {
 		_ = object.Close()
+		// The stat is a HEAD: a 404 has no body, so the client reports NoSuchKey for a
+		// missing bucket too. Ask once, on a miss only, so a store that is not set up
+		// is not taken for an absent object.
+		if IsNotFound(err) {
+			if exists, bucketErr := s.client.BucketExists(ctx, bucket); bucketErr == nil && !exists {
+				err = minio.ErrorResponse{Code: "NoSuchBucket", BucketName: bucket, StatusCode: http.StatusNotFound,
+					Message: "The specified bucket does not exist"}
+			}
+		}
 		return nil, fmt.Errorf("objectstore: open %s/%s: %w", bucket, key, err)
 	}
 	return object, nil
@@ -325,8 +334,8 @@ func FromConfig(endpoint, accessKey, secretKey string, awsCredentials bool) (*S3
 	return nil, nil
 }
 
-// IsNotFound reports whether err says the object or its bucket does not exist,
-// as opposed to a store that refused or could not be reached.
+// IsNotFound reports whether err says the object does not exist, as opposed to a
+// missing bucket or a store that refused or could not be reached.
 func IsNotFound(err error) bool {
 	if err == nil {
 		return false
@@ -336,7 +345,7 @@ func IsNotFound(err error) bool {
 		return false
 	}
 	switch response.Code {
-	case "NoSuchKey", "NoSuchBucket", "NotFound":
+	case "NoSuchKey", "NotFound":
 		return true
 	}
 	return false

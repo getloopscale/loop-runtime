@@ -127,7 +127,7 @@ repositories:
 # Helmfile-level hooks were removed because they ran on every command (list,
 # lint, diff) and required cluster connectivity even in offline validation.
 # Required Secrets:
-#   loop-runtime-system/{loop-runtime-db-credentials,gitea-admin,minio-credentials (the keys of
+#   loop-runtime-system/{loop-runtime-db-credentials,gitea-admin,loop-runtime-api-minio (the keys of
 #   the external object store),
 #                loop-runtime-registry-pull}
 # Apply once: bash infra/helmfile/scripts/generate-secrets.sh <env> mgmt

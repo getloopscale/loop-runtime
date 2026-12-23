@@ -119,7 +119,7 @@ func TestBackupRestore_AllSecretsPresent(t *testing.T) {
 	expected := []string{
 		"loop-runtime-db-credentials",
 		"gitea-admin",
-		"minio-credentials",
+		"loop-runtime-api-minio",
 		"loop-runtime-registry-pull",
 	}
 	for _, name := range expected {

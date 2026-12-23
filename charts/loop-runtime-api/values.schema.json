@@ -11,11 +11,24 @@
   "allOf": [
     {
       "if": {
-        "properties": { "secrets": { "properties": { "minioAccessKey": { "minLength": 1 } }, "required": ["minioAccessKey"] } },
+        "properties": {
+          "secrets": {
+            "anyOf": [
+              { "properties": { "minioAccessKey": { "minLength": 1 } }, "required": ["minioAccessKey"] },
+              { "properties": { "minioSecretKey": { "minLength": 1 } }, "required": ["minioSecretKey"] }
+            ]
+          }
+        },
         "required": ["secrets"]
       },
       "then": {
-        "properties": { "config": { "properties": { "minioEndpoint": { "minLength": 1 } }, "required": ["minioEndpoint"] } },
+        "properties": {
+          "secrets": {
+            "properties": { "minioAccessKey": { "minLength": 1 }, "minioSecretKey": { "minLength": 1 } },
+            "required": ["minioAccessKey", "minioSecretKey"]
+          },
+          "config": { "properties": { "minioEndpoint": { "minLength": 1 } }, "required": ["minioEndpoint"] }
+        },
         "required": ["config"]
       }
     }
@@ -308,7 +321,7 @@
         "minioEndpoint": {
           "type": "string",
           "pattern": "^(https?://[^/\\s]+)?$",
-          "description": "URL of the external S3-compatible store (scheme://host[:port]). Required when secrets.minioAccessKey is set; empty on an IRSA pod that signs for Amazon S3."
+          "description": "URL of the external S3-compatible store (scheme://host[:port]). Required with an inline key pair (secrets.minioAccessKey and secrets.minioSecretKey); empty on an IRSA pod that signs for Amazon S3."
         },
         "minioCrossClusterEndpoint": {
           "type": "string"

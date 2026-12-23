@@ -58,6 +58,9 @@ var KnownPrograms = []Program{
 			regexp.MustCompile(`github\.com/minio/minio(\.git)?([^-\w.]|$)`),
 			regexp.MustCompile(`(^|[\s/"=])minio/minio([:@\s"]|$)`),
 			regexp.MustCompile(`\bminio server\b`),
+			regexp.MustCompile(`dl\.min\.io/server/`),
+			// The binary placed on the PATH, whatever it was copied from.
+			regexp.MustCompile(`/(usr/(local/)?)?s?bin/minio(["'\s]|$)`),
 		},
 		Image: regexp.MustCompile(`(^|[-/])minio($|[-:@])`),
 		Chart: regexp.MustCompile(`^minio/`),
@@ -68,7 +71,9 @@ var KnownPrograms = []Program{
 		Dockerfile: []*regexp.Regexp{
 			regexp.MustCompile(`github\.com/minio/mc(\.git)?([^-\w.]|$)`),
 			regexp.MustCompile(`(^|[\s/"=])minio/mc([:@\s"]|$)`),
-			regexp.MustCompile(`/usr/(local/)?bin/mc\b`),
+			regexp.MustCompile(`dl\.min\.io/client/`),
+			// The binary placed on the PATH, whatever it was copied from.
+			regexp.MustCompile(`/(usr/(local/)?)?s?bin/mc(["'\s]|$)`),
 		},
 		Image: regexp.MustCompile(`(^|[-/])mc($|[-:@])`),
 	},

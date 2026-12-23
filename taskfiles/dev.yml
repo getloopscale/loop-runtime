@@ -41,7 +41,9 @@ tasks:
       PORT: '9597'
     cmds:
       - |
-        set -euo pipefail
+        # bash, not Task's built-in shell: that one has no kill or umask, and its $! is a
+        # job id, not the emulator's pid.
+        bash -euo pipefail <<'SH'
         gateway=$(docker network inspect k3d-loop-runtime -f '{{"{{"}}range .IPAM.Config{{"}}"}}{{"{{"}}.Gateway{{"}}"}}{{"{{"}}end{{"}}"}}')
         if [ -z "$gateway" ]; then
           echo "ERROR: no k3d-loop-runtime network: run task clusters:create first" >&2
@@ -88,6 +90,7 @@ tasks:
         LOOP_RUNTIME_S3_CA_FILE=$state/ca-bundle.pem
         ENV
         echo "AWS emulator S3 at https://$gateway:{{.PORT}}; variables in .env.s3"
+        SH
       - task: emulator:ca
       - task: emulator:buckets
 
@@ -120,7 +123,9 @@ tasks:
     desc: Stop the AWS emulator of local development (its state is in memory and goes with it)
     cmds:
       - |
-        set -euo pipefail
+        # bash, not Task's built-in shell: that one has no kill or umask, and its $! is a
+        # job id, not the emulator's pid.
+        bash -euo pipefail <<'SH'
         pidfile="{{.ROOT_DIR}}/.local/aws-emulator/emulator.pid"
         if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
           kill "$(cat "$pidfile")"
@@ -128,6 +133,7 @@ tasks:
         else
           echo "AWS emulator not running"
         fi
+        SH
         rm -f "$pidfile"
 
   doctor:

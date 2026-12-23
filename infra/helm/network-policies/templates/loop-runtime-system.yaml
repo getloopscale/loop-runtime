@@ -104,6 +104,14 @@ spec:
     - ports:
         - port: 443
           protocol: TCP
+    {{- with .Values.objectStoreExtraPorts }}
+    # The external object store, where it answers off 443 (a local emulator).
+    - ports:
+        {{- range . }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
     # Cross-cluster communication — build cluster API (Argo Workflows, NodePort range)
     # and workload cluster (Traefik). Uses IP-based rules because cross-cluster
     # traffic goes through Docker networking, not k8s service mesh.

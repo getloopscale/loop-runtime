@@ -104,7 +104,7 @@ func transfer(ctx context.Context, store objectStore, command, bucket, key, file
 	case err == nil:
 		_, _ = fmt.Fprintf(stdout, "build-object: %s %s/%s: %d bytes\n", command, bucket, key, n)
 		return 0
-	case objectstore.IsNotFound(err):
+	case command == "get" && objectstore.IsNotFound(err):
 		_, _ = fmt.Fprintf(stderr, "build-object: %s/%s does not exist\n", bucket, key)
 		return exitNotFound
 	default:

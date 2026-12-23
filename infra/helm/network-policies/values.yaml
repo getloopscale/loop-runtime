@@ -30,5 +30,5 @@ namespaces:
   - loop-runtime-build
 
 # Ports of the external object store other than 80 and 443 (a local emulator), which
-# the static-assets gateway may reach. The cell helmfile fills it from objectStore.endpoint.
+# loop-runtime-api and the static-assets gateway may reach. The cell helmfile fills it from objectStore.endpoint.
 objectStoreExtraPorts: []

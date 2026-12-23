@@ -16,7 +16,15 @@ import (
 func TestIsNotFoundTellsAMissingObjectFromAFailure(t *testing.T) {
 	status := http.StatusNotFound
 	body := `<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>`
+	bucketExists := true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && (r.URL.Path == "/builds/" || r.URL.Path == "/builds") {
+			if bucketExists {
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(status)
 		if r.Method != http.MethodHead {
@@ -39,6 +47,14 @@ func TestIsNotFoundTellsAMissingObjectFromAFailure(t *testing.T) {
 	_, err = s.Open(context.Background(), "builds", "denied.tar.gz")
 	if err == nil || IsNotFound(err) {
 		t.Fatalf("access denied must be an error and not a miss, got %v", err)
+	}
+	// A missing bucket is a store that is not set up, not a cache miss: the restore
+	// must say so instead of building without the cache in silence.
+	status, bucketExists = http.StatusNotFound, false
+	body = `<Error><Code>NoSuchBucket</Code><Message>The specified bucket does not exist</Message></Error>`
+	_, err = s.Open(context.Background(), "builds", "any.tar.gz")
+	if err == nil || IsNotFound(err) {
+		t.Fatalf("a missing bucket must be an error and not a missing object, got %v", err)
 	}
 	if IsNotFound(nil) || IsNotFound(errors.New("objectstore: open: connection refused")) {
 		t.Fatal("nil and a transport error are not a missing object")

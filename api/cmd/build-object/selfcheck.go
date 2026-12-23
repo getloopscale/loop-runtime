@@ -86,6 +86,10 @@ func (m *memoryStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.objects[r.URL.Path] = data
 		w.Header().Set("ETag", `"self-check"`)
 	case http.MethodGet, http.MethodHead:
+		if r.Method == http.MethodHead && strings.Count(strings.Trim(r.URL.Path, "/"), "/") == 0 {
+			// The bucket itself: every bucket exists in memory.
+			return
+		}
 		data, ok := m.objects[r.URL.Path]
 		if !ok {
 			w.Header().Set("Content-Type", "application/xml")

@@ -141,7 +141,19 @@ fi
 # no default to fall back on.
 S3_ACCESS_KEY="${LOOP_RUNTIME_S3_ACCESS_KEY:-${LOOP_RUNTIME_SPACES_KEY:-}}"
 S3_SECRET_KEY="${LOOP_RUNTIME_S3_SECRET_KEY:-${LOOP_RUNTIME_SPACES_SECRET:-}}"
-S3_ENDPOINT="${LOOP_RUNTIME_S3_ENDPOINT:-${LOOP_RUNTIME_BUCKET_ENDPOINT:-}}"
+# The endpoint and region resolve the way build.helmfile.yaml.gotmpl resolves them: the
+# environment file's objectStore first, then LOOP_RUNTIME_S3_*, so the clone and cache
+# steps and the SBOM step never talk to two different stores.
+ENV_FILE="$SCRIPT_DIR/../environments/${ENV}.yaml"
+env_value() {
+  [[ -f "$ENV_FILE" ]] || return 0
+  command -v yq >/dev/null || { log "ERROR: yq is required to read $ENV_FILE"; exit 1; }
+  yq -r "$1 // \"\"" "$ENV_FILE"
+}
+S3_ENDPOINT="$(env_value '.objectStore.endpoint')"
+S3_ENDPOINT="${S3_ENDPOINT:-${LOOP_RUNTIME_S3_ENDPOINT:-${LOOP_RUNTIME_BUCKET_ENDPOINT:-}}}"
+S3_REGION="$(env_value '.objectStore.region')"
+S3_REGION="${S3_REGION:-${LOOP_RUNTIME_S3_REGION:-us-east-1}}"
 if [[ -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" || -z "$S3_ENDPOINT" ]]; then
   log "ERROR: the external object store is not named: set LOOP_RUNTIME_S3_ENDPOINT, LOOP_RUNTIME_S3_ACCESS_KEY and LOOP_RUNTIME_S3_SECRET_KEY (the platform runs no object store of its own)"
   exit 1
@@ -149,7 +161,7 @@ fi
 kubectl create secret generic loop-runtime-minio-credentials -n argo \
   --from-literal=AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" \
   --from-literal=AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
-  --from-literal=AWS_DEFAULT_REGION="${LOOP_RUNTIME_S3_REGION:-us-east-1}" \
+  --from-literal=AWS_DEFAULT_REGION="$S3_REGION" \
   --from-literal=AWS_ENDPOINT_URL="$S3_ENDPOINT" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 log "loop-runtime-minio-credentials applied (keys of the external object store)"

@@ -31,7 +31,7 @@
     "objectStoreExtraPorts": {
       "type": "array",
       "items": { "type": "integer", "minimum": 1, "maximum": 65535 },
-      "description": "Ports of the external object store other than 80 and 443, which the static-assets gateway may reach."
+      "description": "Ports of the external object store other than 80 and 443, which loop-runtime-api and the static-assets gateway may reach."
     }
   },
   "required": ["defaultDenyIngress", "defaultDenyEgress", "loopRuntimeSystemAllowEgress", "namespaces"],

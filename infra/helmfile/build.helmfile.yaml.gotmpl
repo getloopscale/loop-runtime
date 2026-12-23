@@ -131,6 +131,7 @@ releases:
         cacheBucket: loop-runtime-build-cache
 {{- with $objectStoreEndpoint }}
 {{- $store := urlParse . }}
+{{- if hasPrefix "[" $store.host }}{{ fail "objectStore.endpoint: an IPv6 address is not supported, name the store by host name or IPv4" }}{{ end }}
 {{- $hostPort := splitList ":" $store.host }}
 {{- if gt (len $hostPort) 1 }}
         # The build egress policy opens 443 only: a store on another port is opened here.
