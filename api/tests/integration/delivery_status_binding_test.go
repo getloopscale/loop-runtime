@@ -495,7 +495,8 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		}
 	}
 	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
-		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`,
+		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		exec(q, q)
 	}
 	for _, down := range migrationsDownAbove(t, 99) {

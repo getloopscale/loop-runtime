@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -37,7 +39,39 @@ func (f deliveryOutboxFixture) nextRestoreGeneration(t *testing.T) int64 {
 	return next
 }
 
-// beginRestore runs the restore procedure's call, as the schema's owner would.
+// restoreOwner is a pool connected as the schema's owner, as the restore procedure is: not
+// the superuser, so row security binds it as it does in production.
+func restoreOwner(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	owner := poolFor(t, dsnOrSkip(t, "DATABASE_URL"))
+	var owns bool
+	if err := owner.QueryRow(context.Background(), `SELECT pg_get_userbyid(relowner) = current_user AND NOT
+		(SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user)
+		FROM pg_class WHERE relname = 'delivery_environments'`).Scan(&owns); err != nil {
+		t.Fatal(err)
+	}
+	if !owns {
+		t.Fatal("DATABASE_URL is not the schema's owner without superuser or BYPASSRLS")
+	}
+	return owner
+}
+
+// beginOwner opens a transaction as the schema's owner and returns it with its backend PID.
+func beginOwner(t *testing.T, owner *pgxpool.Pool, opts pgx.TxOptions) (pgx.Tx, int32) {
+	t.Helper()
+	tx, err := owner.BeginTx(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("begin owner: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	var pid int32
+	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("backend pid: %v", err)
+	}
+	return tx, pid
+}
+
+// beginRestore runs the restore procedure's call.
 func beginRestore(ctx context.Context, q interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, generation int64, historyComplete bool) error {
@@ -45,10 +79,11 @@ func beginRestore(ctx context.Context, q interface {
 	return err
 }
 
+// restore begins a restore as the schema's owner and returns its generation.
 func (f deliveryOutboxFixture) restore(t *testing.T, historyComplete bool) int64 {
 	t.Helper()
 	g := f.nextRestoreGeneration(t)
-	if err := beginRestore(context.Background(), f.admin, g, historyComplete); err != nil {
+	if err := beginRestore(context.Background(), restoreOwner(t), g, historyComplete); err != nil {
 		t.Fatalf("begin restore %d: %v", g, err)
 	}
 	return g
@@ -122,14 +157,19 @@ func TestRestoreWithAGapRequiresRecovery(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "gap", "cell-0")
 	f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+	inflight := deliveryRequest(doutTenant, env, uuid.NewString(), "b")
+	f.record(t, doutTenant, inflight)
 
 	f.restore(t, false)
 
 	if got := f.recoveryMode(t, env); got != "recovery_required" {
 		t.Fatalf("recovery mode = %q, want recovery_required", got)
 	}
-	if _, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+	if _, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c")); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
 		t.Fatalf("new revision in RecoveryRequired = %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	if err := f.trySettle(t, doutTenant, env, inflight.OperationID); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("settlement in RecoveryRequired = %v, want ErrDeliveryEnvironmentRecovering", err)
 	}
 }
 
@@ -140,7 +180,7 @@ func TestRestoreGenerationOnlyGrows(t *testing.T) {
 	g := f.restore(t, true)
 	env := f.environment(t, doutTenant, "after-restore", "cell-0")
 	for _, again := range []int64{g, g - 1} {
-		requireLD(t, beginRestore(context.Background(), f.admin, again, true), "LD021")
+		requireLD(t, beginRestore(context.Background(), restoreOwner(t), again, true), "LD021")
 	}
 	if got := f.recoveryMode(t, env); got != "serving" {
 		t.Fatalf("a refused restore moved the environment to %q", got)
@@ -173,7 +213,7 @@ func TestRestoreAndRevisionInBothOrders(t *testing.T) {
 		if _, err := f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, env, uuid.NewString(), "a")); err != nil {
 			t.Fatal(err)
 		}
-		restoreTx, restorePID := f.beginAdmin(t)
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
 		g := f.nextRestoreGeneration(t)
 		done := make(chan struct{})
 		var restoreErr error
@@ -203,7 +243,7 @@ func TestRestoreAndRevisionInBothOrders(t *testing.T) {
 	t.Run("restore first", func(t *testing.T) {
 		f := newDeliveryOutboxFixture(t)
 		env := f.environment(t, doutTenant, "restore-then-rev", "cell-0")
-		restoreTx, restorePID := f.beginAdmin(t)
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
 		if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), true); err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +279,7 @@ func TestRestoreAndSettlementInBothOrders(t *testing.T) {
 		if err := f.outbox.SettleOperation(asTenant(doutTenant), setTx, doutTenant, env.UID, in.OperationID); err != nil {
 			t.Fatal(err)
 		}
-		restoreTx, restorePID := f.beginAdmin(t)
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
 		g := f.nextRestoreGeneration(t)
 		done := make(chan struct{})
 		var restoreErr error
@@ -267,7 +307,7 @@ func TestRestoreAndSettlementInBothOrders(t *testing.T) {
 		env := f.environment(t, doutTenant, "restore-then-settle", "cell-0")
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
 		f.record(t, doutTenant, in)
-		restoreTx, restorePID := f.beginAdmin(t)
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
 		if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), true); err != nil {
 			t.Fatal(err)
 		}
@@ -317,6 +357,16 @@ func TestRestoreIsTheOwnersAlone(t *testing.T) {
 			t.Errorf("%s set the recovery mode directly: %v, want permission denied", role, err)
 		}
 	}
+	for _, role := range []string{"public", "loop_runtime_api", "loop_runtime_worker"} {
+		var can bool
+		if err := f.admin.QueryRow(context.Background(),
+			`SELECT has_function_privilege($1, 'delivery_begin_restore(bigint, boolean)', 'EXECUTE')`, role).Scan(&can); err != nil {
+			t.Fatal(err)
+		}
+		if can {
+			t.Errorf("%s may execute delivery_begin_restore", role)
+		}
+	}
 	if next := f.nextRestoreGeneration(t); next != g {
 		t.Fatalf("a refused call recorded a restore: next generation %d, want %d", next, g)
 	}
@@ -337,7 +387,8 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 		}
 	}
 	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
-		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`,
+		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		exec(q, q)
 	}
 	for _, down := range migrationsDownAbove(t, 103) {
@@ -372,4 +423,318 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 		}
 	}
 	exec("000103 again after its rollback", migrationStatements(t, "000103_delivery_restore_fence.up.sql"))
+}
+
+// The restore procedure connects as the schema's owner, which row security binds (FORCE):
+// the restore still reaches the environments and commands of every tenant.
+func TestRestoreReachesEveryTenantAsTheOwner(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	envs := []ports.DeliveryEnvironment{
+		f.environment(t, doutTenant, "owner-a", "cell-0"),
+		f.environment(t, doutOther, "owner-b", "cell-1"),
+	}
+	f.record(t, doutTenant, deliveryRequest(doutTenant, envs[0], uuid.NewString(), "a"))
+	f.record(t, doutOther, deliveryRequest(doutOther, envs[1], uuid.NewString(), "b"))
+
+	f.restore(t, true)
+
+	for i, env := range envs {
+		tenant := []string{doutTenant, doutOther}[i]
+		if got := f.recoveryMode(t, env); got != "recovering" {
+			t.Errorf("tenant %s: recovery mode = %q, want recovering", tenant, got)
+		}
+		for _, c := range f.commands(t, tenant, env) {
+			if c.State != ports.DeliveryCommandSuperseded {
+				t.Errorf("tenant %s: command %+v, want superseded by the restore", tenant, c)
+			}
+		}
+	}
+}
+
+// Each restore records its generation and whether its replay was complete.
+func TestRestoreRecordsWhetherItsHistoryWasComplete(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	for _, complete := range []bool{true, false} {
+		g := f.restore(t, complete)
+		var got bool
+		if err := f.admin.QueryRow(context.Background(),
+			`SELECT history_complete FROM delivery_restores WHERE restore_generation = $1`, g).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != complete {
+			t.Errorf("restore %d recorded history_complete = %v, want %v", g, got, complete)
+		}
+	}
+}
+
+// A status of a pair that is not bound issues a rebind while the environment serves. Out of
+// Serving it issues nothing: the status is refused, and the binding stays as it was.
+func TestRestoreRefusesAStatusThatWouldIssueARebind(t *testing.T) {
+	f, env := boundEnvironment(t, "restore-rebind")
+	f.restore(t, false)
+	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryEnvironmentRecovering)
+	if got := f.rebinds(t, env); len(got) != 0 {
+		t.Fatalf("rebinds = %+v, want none out of Serving", got)
+	}
+	if got := f.claim(t, "cell-0"); len(got) != 0 {
+		t.Fatalf("claimed %+v out of Serving", got)
+	}
+}
+
+// A rebind pending when the restore starts is superseded like any other command.
+func TestRestoreSupersedesAPendingRebind(t *testing.T) {
+	f, env := boundEnvironment(t, "restore-pending-rebind")
+	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryPairNotBound)
+	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "pending" {
+		t.Fatalf("rebinds before the restore = %+v, want one pending", got)
+	}
+	f.restore(t, true)
+	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "superseded" {
+		t.Fatalf("rebinds after the restore = %+v, want it superseded", got)
+	}
+	if got := f.claim(t, "cell-0"); len(got) != 0 {
+		t.Fatalf("claimed %+v after the restore", got)
+	}
+}
+
+// The restore and the registration of a new environment in both orders. Registered first,
+// the environment leaves Serving with the others; registered while the restore runs, it
+// waits and then serves, a new UUID with no history the restore could have lost.
+func TestRestoreAndRegistrationInBothOrders(t *testing.T) {
+	t.Run("registration first", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		regTx, regPID := f.begin(t, doutTenant)
+		var uid string
+		if err := regTx.Tx.QueryRow(asTenant(doutTenant),
+			`SELECT environment_uid::text FROM delivery_register_environment($1, 'proj-reg-first', 'reg-first', 'cell-0')`, doutTenant).Scan(&uid); err != nil {
+			t.Fatal(err)
+		}
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
+		g := f.nextRestoreGeneration(t)
+		done := make(chan struct{})
+		var restoreErr error
+		go func() {
+			defer close(done)
+			restoreErr = beginRestore(context.Background(), restoreTx, g, true)
+		}()
+		waitBlockedBehind(t, f.admin, restorePID, regPID, done)
+		if err := regTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if restoreErr != nil {
+			t.Fatal(restoreErr)
+		}
+		if err := restoreTx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.recoveryMode(t, ports.DeliveryEnvironment{UID: uid}); got != "recovering" {
+			t.Fatalf("recovery mode = %q, want recovering", got)
+		}
+	})
+	t.Run("restore first", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
+		if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), true); err != nil {
+			t.Fatal(err)
+		}
+		regTx, regPID := f.begin(t, doutTenant)
+		done := make(chan struct{})
+		var uid string
+		var regErr error
+		go func() {
+			defer close(done)
+			regErr = regTx.Tx.QueryRow(asTenant(doutTenant),
+				`SELECT environment_uid::text FROM delivery_register_environment($1, 'proj-restore-first', 'restore-first-reg', 'cell-0')`, doutTenant).Scan(&uid)
+		}()
+		waitBlockedBehind(t, f.admin, regPID, restorePID, done)
+		if err := restoreTx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if regErr != nil {
+			t.Fatal(regErr)
+		}
+		if err := regTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		env := ports.DeliveryEnvironment{UID: uid}
+		if got := f.recoveryMode(t, env); got != "serving" {
+			t.Fatalf("recovery mode = %q, want serving", got)
+		}
+		f.recordSettled(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))
+		if cmds := f.commands(t, doutTenant, env); len(cmds) != 1 || cmds[0].State != ports.DeliveryCommandPending {
+			t.Fatalf("commands = %+v, want one pending", cmds)
+		}
+	})
+}
+
+// One transaction of the request role may write several environments. The restore waits
+// for it as a whole, before it locks any environment, so the transaction's next write does
+// not close a cycle with the restore: both commit, the restore last.
+func TestRestoreWaitsForATransactionThatWroteSeveralEnvironments(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	first := f.environment(t, doutTenant, "several-a", "cell-0")
+	second := f.environment(t, doutTenant, "several-b", "cell-0")
+	recTx, recPID := f.begin(t, doutTenant)
+	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, second, uuid.NewString(), "b")); err != nil {
+		t.Fatal(err)
+	}
+	restoreTx, restorePID := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
+	g := f.nextRestoreGeneration(t)
+	done := make(chan struct{})
+	var restoreErr error
+	go func() {
+		defer close(done)
+		restoreErr = beginRestore(context.Background(), restoreTx, g, true)
+	}()
+	waitBlockedBehind(t, f.admin, restorePID, recPID, done)
+	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, first, uuid.NewString(), "a")); err != nil {
+		t.Fatalf("second environment in the same transaction: %v", err)
+	}
+	if err := recTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if restoreErr != nil {
+		t.Fatal(restoreErr)
+	}
+	if err := restoreTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []ports.DeliveryEnvironment{first, second} {
+		if got := f.recoveryMode(t, env); got != "recovering" {
+			t.Errorf("recovery mode = %q, want recovering", got)
+		}
+		if cmds := f.commands(t, doutTenant, env); len(cmds) != 1 || cmds[0].State != ports.DeliveryCommandSuperseded {
+			t.Errorf("commands = %+v, want one superseded", cmds)
+		}
+	}
+}
+
+// Two restores at once: the second waits for the first and is then judged against the
+// generation the first recorded.
+func TestRestoresRunOneAtATime(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	owner := restoreOwner(t)
+	g := f.nextRestoreGeneration(t)
+	firstTx, firstPID := beginOwner(t, owner, pgx.TxOptions{})
+	if err := beginRestore(context.Background(), firstTx, g+1, true); err != nil {
+		t.Fatal(err)
+	}
+	secondTx, secondPID := beginOwner(t, owner, pgx.TxOptions{})
+	done := make(chan struct{})
+	var secondErr error
+	go func() {
+		defer close(done)
+		secondErr = beginRestore(context.Background(), secondTx, g, true)
+	}()
+	waitBlockedBehind(t, f.admin, secondPID, firstPID, done)
+	if err := firstTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	requireLD(t, secondErr, "LD021")
+}
+
+// The generation check reads the newest generation with a fresh snapshot: a restore in a
+// transaction that took its snapshot earlier is refused before it reads anything.
+func TestRestoreRunsUnderReadCommittedOnly(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	for _, iso := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
+		tx, _ := beginOwner(t, restoreOwner(t), pgx.TxOptions{IsoLevel: iso})
+		requireLD(t, beginRestore(context.Background(), tx, f.nextRestoreGeneration(t), true), "LD022")
+		_ = tx.Rollback(context.Background())
+	}
+}
+
+// The settlement judges the mode and the operation on the environment's row it locked
+// first. An operation that was not in flight when the settlement read the row is refused,
+// even when a revision records it and a restore follows before the settlement could write.
+func TestSettlementJudgesTheRowItWrites(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "settle-row", "cell-0")
+	owner := restoreOwner(t)
+	holdTx, holdPID := beginOwner(t, owner, pgx.TxOptions{})
+	if _, err := holdTx.Exec(context.Background(), `LOCK TABLE delivery_environments IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	op := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
+	setTx, _ := f.begin(t, doutTenant)
+	done := make(chan struct{})
+	var setErr error
+	go func() {
+		defer close(done)
+		setErr = f.outbox.SettleOperation(asTenant(doutTenant), setTx, doutTenant, env.UID, op.OperationID)
+	}()
+	waitDoneOrBlockedBehind(t, f.admin, holdPID, done)
+	// The revision as the request role's function writes it, scoped to the tenant.
+	if _, err := holdTx.Exec(context.Background(), `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holdTx.Exec(context.Background(), `SELECT * FROM delivery_record_revision($1, $2, $3, $4, $5, $6)`,
+		doutTenant, env.UID, op.OperationID, string(op.OperationKind), op.RequestDigest, op.Snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := beginRestore(context.Background(), holdTx, f.nextRestoreGeneration(t), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := holdTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if setErr == nil {
+		_ = setTx.Tx.Commit(asTenant(doutTenant))
+	}
+	if !errors.Is(setErr, ports.ErrDeliveryOperationNotInFlight) {
+		t.Fatalf("settlement of an operation not in flight when it read the row = %v, want ErrDeliveryOperationNotInFlight", setErr)
+	}
+	var inflight *string
+	if err := f.admin.QueryRow(context.Background(),
+		`SELECT inflight_operation_id::text FROM delivery_environments WHERE environment_uid = $1`, env.UID).Scan(&inflight); err != nil {
+		t.Fatal(err)
+	}
+	if inflight == nil || *inflight != op.OperationID {
+		t.Fatalf("operation in flight = %v, want %s still in flight", inflight, op.OperationID)
+	}
+}
+
+// The rollback of 000103 is refused while the database holds a restore: 000098 would let
+// the environment decide again without recovery.
+func TestRestoreFenceRollbackIsRefusedWhileARestoreIsRecorded(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "rollback-refused", "cell-0")
+	f.restore(t, false)
+	tx, _ := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
+	requireLD(t, func() error {
+		_, err := tx.Exec(context.Background(), migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
+		return err
+	}(), "55000")
+	_ = tx.Rollback(context.Background())
+	if got := f.recoveryMode(t, env); got != "recovery_required" {
+		t.Fatalf("recovery mode after the refused rollback = %q, want recovery_required", got)
+	}
+}
+
+// The restore's policies open every tenant to the owner's own session while the restore
+// runs, never to a serving role: the request role that sets the restore's variable still
+// sees and writes only the tenant it is scoped to.
+func TestRestoreVariableGivesAServingRoleNothing(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	other := f.environment(t, doutOther, "variable-other", "cell-0")
+	tx, _ := f.begin(t, doutTenant)
+	if _, err := tx.Tx.Exec(asTenant(doutTenant), `SELECT set_config('loop_runtime.delivery_restore', 'on', true)`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := tx.Tx.QueryRow(asTenant(doutTenant), `SELECT count(*) FROM delivery_environments WHERE environment_uid = $1`, other.UID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("the request role with the restore's variable sees %d rows of another tenant", n)
+	}
+	_, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutOther, other, uuid.NewString(), "a"))
+	if !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
+		t.Fatalf("revision of another tenant with the restore's variable = %v, want ErrDeliveryEnvironmentNotFound", err)
+	}
 }
