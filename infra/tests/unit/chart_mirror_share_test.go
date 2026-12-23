@@ -167,3 +167,23 @@ func TestChartMirrorShareCopiesAVersionStagedAhead(t *testing.T) {
 		t.Errorf("the version staged ahead was not copied:\n%s", data)
 	}
 }
+
+// lock writes nothing when a helmfile does not render its repositories: a lock without that
+// helmfile's charts would let push refuse them, or a review approve their removal.
+func TestChartMirrorLockWritesNothingWhenTheRepositoriesDoNotRender(t *testing.T) {
+	bin, _ := shareHarness(t, "the reviewed package")
+	writeStub(t, bin, "helmfile", `case " $* " in
+  *secrets.helmfile*" build "*) exit 1 ;;
+  *" list "*) echo '[{"chart":"karpenter/karpenter-crd","version":"`+shareVersion+`"}]' ;;
+  *" build "*) printf 'repositories:\n- name: karpenter\n  url: public.ecr.aws/karpenter\n  oci: true\n' ;;
+esac
+`)
+	lock := filepath.Join(t.TempDir(), "preprod.charts.lock")
+	out, err := runChartMirror(t, bin, []string{"CHART_MIRROR_ENV=preprod", "CHART_MIRROR_LOCK=" + lock}, "lock")
+	if err == nil || !strings.Contains(out, "helmfile exited 1") {
+		t.Fatalf("a failed render must fail lock, got err %v:\n%s", err, out)
+	}
+	if _, statErr := os.Stat(lock); statErr == nil {
+		t.Errorf("the lock was written after the render failed")
+	}
+}

@@ -294,7 +294,9 @@ share() {
 # lock writes the sha256 of every upstream package to $LOCK, one "<chart> <version> <sha256>"
 # per line, followed, for a chart from an OCI registry, by its source manifest digest. A change of the file is a change of what the environment installs: review it.
 lock() {
-  local dir url oci chart version tmp
+  local dir url oci chart version tmp charts
+  # Read before the loop: a failure inside a process substitution would not stop the lock.
+  charts=$(upstream_charts) || exit 1
   dir=$(mktemp -d)
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
@@ -306,6 +308,7 @@ lock() {
   } >"$tmp"
   local src
   while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
     rm -rf "${dir:?}/chart" && mkdir "$dir/chart"
     src=""
     if [ "$oci" = true ] && [ "$ENV" != staging ]; then
@@ -315,7 +318,7 @@ lock() {
       pull_upstream "$url" "$oci" "$chart" "$version" "$dir/chart"
     fi
     printf '%s %s %s%s\n' "$chart" "$version" "$(sha256sum "$dir"/chart/*.tgz | awk '{ print $1 }')" "${src:+ $src}" >>"$tmp"
-  done < <(upstream_charts)
+  done <<<"$charts"
   mv "$tmp" "$LOCK"
   log "wrote $LOCK"
 }
