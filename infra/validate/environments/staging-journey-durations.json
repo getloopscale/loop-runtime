@@ -21,9 +21,9 @@
       "seconds": 919,
       "measured_on": "e05964f (rounds compared: 3179067, 2fa0db1, 8298630, e05964f, bc38e77, 32ce93b)"
     },
-    "validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves": {
+    "validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || openbao-provisioning || plan-limits || early-access-waves || tenant-registry-isolation": {
       "seconds": 509,
-      "measured_on": "bc38e77 (rounds compared: 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b); early-access-waves, api-rbac and openbao-provisioning joined the group after these rounds and are not in this value yet"
+      "measured_on": "bc38e77 (rounds compared: 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b); early-access-waves, api-rbac and openbao-provisioning joined the group after these rounds and are not in this value yet; tenant-registry-isolation joined after, unmeasured: it makes a few ECR calls and pushes one small image, no build"
     },
     "webhooks: webhooks": {
       "seconds": 631,
@@ -44,6 +44,10 @@
     "probe: image-size-cap": {
       "seconds": 536,
       "measured_on": "not measured as a group of its own yet: 526 s, the longest total of its specs while it shared a group with probe-failure (rounds compared: 94fb990, 6ca6ddc, a40c436, ed25095), plus 10 s; replace it with the longest of its first rounds"
+    },
+    "probe: build-cache-reuse": {
+      "seconds": 430,
+      "measured_on": "not measured yet: an estimate of 420 s for two builds of the probe app, the second answered from the cache, plus 10 s; replace it with the longest of its first rounds"
     },
     "cells: every-cell": {
       "seconds": 223,

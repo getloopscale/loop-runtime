@@ -17,9 +17,9 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/local/go/bin:/usr/sbin:/usr
 ExecStart=/usr/bin/flock --wait 1500 /run/loop-runtime-staging-platform.lock /usr/local/lib/loop-runtime-staging/validate-deployed.sh
 # The round's budget, from infra/validate/environments/staging-journey-durations.json
 # (infra/staging/journey-plan.sh budget, two places, though the host's pressure may let more
-# groups in): the slowest of the groups' total over the places (7845 / 2 = 3923 s), the
-# longest-first schedule (3934 s) and the screen pass, which runs beside the groups from the
-# start (404 s), plus 15%, plus the 24 s preamble: 4549 s. systemd counts the wait for the lock
-# too, and the round's deadline starts once it holds it, so the limit is 4549 + 1500 s, rounded up
+# groups in): the slowest of the groups' total over the places (8275 / 2 = 4138 s), the
+# longest-first schedule (4165 s) and the screen pass, which runs beside the groups from the
+# start (404 s), plus 15%, plus the 24 s preamble: 4814 s. systemd counts the wait for the lock
+# too, and the round's deadline starts once it holds it, so the limit is 4814 + 1500 s, rounded up
 # to the minute. A unit test keeps it equal to what the file gives.
-TimeoutStartSec=101min
+TimeoutStartSec=106min
