@@ -43,11 +43,4 @@ var (
 		Name: "loop_runtime_registry_repository_deletions_total",
 		Help: "Tenant image repositories the platform deleted or meant to delete, by why (project, team, sweep) and what happened.",
 	}, []string{"reason", "result"})
-
-	// TenantRegistrySessions counts how loop-runtime-api got the session of a tenant it acts on
-	// the tenant's repositories with: cached (reused), assumed (a new AssumeRole), failed.
-	TenantRegistrySessions = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "loop_runtime_tenant_registry_sessions_total",
-		Help: "Sessions of the tenant-registry role loop-runtime-api used, by result (cached, assumed, failed).",
-	}, []string{"result"})
 )

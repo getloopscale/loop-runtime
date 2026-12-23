@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package metrics
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+)
+
+// How loop-runtime-api acts on tenant image repositories: through a session of the
+// tenant-registry role per tenant, and by creating each repository before a build pushes
+// (getloopscale/loop-runtime#1251, #1233).
+var (
+	// TenantRegistrySessions counts how loop-runtime-api got the session of a tenant it acts on
+	// the tenant's repositories with: cached (reused), assumed (a new AssumeRole), failed.
+	TenantRegistrySessions = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "loop_runtime_tenant_registry_sessions_total",
+		Help: "Sessions of the tenant-registry role loop-runtime-api used, by result (cached, assumed, failed).",
+	}, []string{"result"})
+
+	// TenantRepositoriesEnsured counts the tenant repositories a build made sure of before
+	// its push: created, existed (same owner), failed.
+	TenantRepositoriesEnsured = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "loop_runtime_tenant_repositories_ensured_total",
+		Help: "Tenant image repositories made sure of before a build pushes, by result (created, existed, failed).",
+	}, []string{"result"})
+)
