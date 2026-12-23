@@ -356,3 +356,12 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 	pair, err := tls.X509KeyPair(certPEM, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}))
 	return pair, certPEM, err
 }
+
+// controllerDeletesHold plays the namespace controller's listing of a terminating namespace:
+// it deletes the hold, which its finalizer keeps until the operator releases it.
+func controllerDeletesHold(t *testing.T, namespace string) {
+	t.Helper()
+	if err := admin.Delete(context.Background(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: barrier.HoldName}}); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+}

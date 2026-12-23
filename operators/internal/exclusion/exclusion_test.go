@@ -128,6 +128,8 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
+	// Even with its hold deleted, which its finalizer keeps, an active namespace is no proof.
+	controllerDeletesHold(t, env)
 	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("an active namespace counted as absent: %v", err)
 	}
@@ -139,6 +141,7 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
 		t.Fatalf("a namespace with an object left counted as absent: %v", err)
 	}
@@ -185,6 +188,7 @@ func TestFinishWaitsForTheDrain(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	// The first listing of configmaps runs before the CREATE is stored: it does not see the
 	// object, and the CREATE's answer ends the attempt right after.
 	stored := false
@@ -274,7 +278,8 @@ func TestDiscoveryWithoutTheCoreGroupIsIncomplete(t *testing.T) {
 
 // A namespace finalized by force may be gone while an object it held is still stored, and it
 // can no longer be listed through its hold: a namespace gone without its release on record
-// proves nothing, and the environment is not deleted.
+// proves nothing, and the environment is not deleted. The operator creates it again for
+// cleanup (#1202), and the environment still waits for that namespace's own proof.
 func TestGoneNamespaceWithoutReleaseIsNoProof(t *testing.T) {
 	env := environment(t, "forced")
 	ctx := context.Background()
@@ -294,8 +299,12 @@ func TestGoneNamespaceWithoutReleaseIsNoProof(t *testing.T) {
 	waitFor(t, "the namespace to be gone", func() bool {
 		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: env}, &corev1.Namespace{}))
 	})
-	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "never released") {
+	if err := verifier(t).Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("a namespace gone without its release proved the environment absent: %v", err)
+	}
+	again := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, again); err != nil || again.Labels[barrier.CleanupLabel] != env {
+		t.Fatalf("the gone namespace was not created again for cleanup: %v, labels %v", err, again.Labels)
 	}
 	notDeleted(t, env)
 }
@@ -314,6 +323,7 @@ func emptied(t *testing.T, env string) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	if err := admin.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(env)); err != nil {
 		t.Fatal(err)
 	}

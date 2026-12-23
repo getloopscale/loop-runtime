@@ -86,9 +86,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAbsenceNeedsATerminatingNamespaceListedEmpty"},
 		Cause:    "an active namespace counted as absent"},
 	{Name: "a gone namespace is taken for empty", Edits: []mutationtest.Edit{
-		{File: "../barrier/absence.go", From: `return Absence{}, fmt.Errorf("%w: namespace %s is gone and its hold was never released: nothing shows it was empty", ErrNotAbsent, name)`, To: "continue"}},
+		{File: "../barrier/absence.go", From: "case apierrors.IsNotFound(err):\n\t\t\treturn Absence{}, v.collectGone(ctx, writes, environment, name)", To: "case apierrors.IsNotFound(err):\n\t\t\tcontinue"}},
 		CaughtBy: []string{"TestGoneNamespaceWithoutReleaseIsNoProof"},
-		Cause:    "a namespace gone without its release proved the environment absent"},
+		Cause:    "the gone namespace was not created again for cleanup"},
 	{Name: "objects left in the namespace are ignored", Edits: []mutationtest.Edit{
 		{File: "../barrier/absence.go", From: "if len(remaining) > 0 {", To: "if len(remaining) > 0 && false {"}},
 		CaughtBy: []string{"TestAbsenceNeedsATerminatingNamespaceListedEmpty"},
