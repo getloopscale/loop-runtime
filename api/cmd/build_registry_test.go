@@ -32,3 +32,21 @@ func TestBuildRegistryRefusesAStaticConfigThatIsNotJSON(t *testing.T) {
 		t.Error("a static registry config that is not JSON was accepted")
 	}
 }
+
+// The static config is a Docker config: a JSON object whose auths is an object. Anything
+// else would reach BuildKit and fail at the first push of the first build.
+func TestBuildRegistryRefusesAStaticConfigThatIsNotADockerConfig(t *testing.T) {
+	for _, bad := range []string{`{"x":1}`, `{"auths":[]}`, `[]`} {
+		if _, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: bad}); err == nil {
+			t.Errorf("the static registry config %s was accepted", bad)
+		}
+	}
+	drill := `{"auths":{"registry.digitalocean.com":{"auth":"dG9rZW46dG9rZW4="}}}`
+	registry, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: drill})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := registry.PushCredential(context.Background(), "tn-a"); string(got) != drill {
+		t.Errorf("credential %s", got)
+	}
+}
