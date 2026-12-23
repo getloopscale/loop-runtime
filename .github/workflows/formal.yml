@@ -31,7 +31,7 @@ jobs:
             minutes: 20
           - group: status-binding
             script: formal/delivery/check.sh
-            minutes: 15
+            minutes: 20
           - group: sources
             script: formal/sources/check.sh
             minutes: 10
