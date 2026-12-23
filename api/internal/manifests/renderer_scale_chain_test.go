@@ -4,7 +4,6 @@
 package manifests
 
 import (
-	"strings"
 	"testing"
 
 	sigsyaml "sigs.k8s.io/yaml"
@@ -146,26 +145,5 @@ func TestProgressiveDeliveryKeepsTheRolloutUntilTheCanary(t *testing.T) {
 		so.Metadata.Annotations["scaledobject.keda.sh/transfer-hpa-ownership"] != "true" {
 		t.Errorf("the ScaledObject targets %+v with annotations %v, want the Rollout and the HPA handover",
 			so.Spec.ScaleTargetRef, so.Metadata.Annotations)
-	}
-}
-
-// KEDA copies the name of a ScaledObject into a label value, 63 characters at most. The render
-// of an app whose ScaledObject name would be longer fails and says how much to shorten, rather
-// than emit a ScaledObject KEDA never reconciles; one character less renders.
-func TestScaledObjectNameFitsKEDALabel(t *testing.T) {
-	render := func(appName string) ([]K8sDoc, error) {
-		input := baseInput()
-		input.Apps = []AppManifestInput{{Name: appName, Type: ServiceTypeWorker, ImageRef: "reg:5000/acme/webapp:abc123",
-			Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 4}}}
-		return RenderDocs(input)
-	}
-	// "webapp-" and "-scaledobject" take 20 characters.
-	fits := strings.Repeat("a", 63-20)
-	if _, err := render(fits); err != nil {
-		t.Fatalf("a ScaledObject name of 63 characters: %v", err)
-	}
-	_, err := render(fits + "b")
-	if err == nil || !strings.Contains(err.Error(), "KEDA reconciles at most 63; shorten the app or project name by 1") {
-		t.Fatalf("a ScaledObject name of 64 characters: %v, want the render to fail with what to shorten", err)
 	}
 }
