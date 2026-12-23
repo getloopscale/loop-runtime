@@ -159,7 +159,7 @@ platformImages:
     loopruntime-registry-token-minter: "f5de0bd10e4507d24df248ee41f713cf29d14b05"
     loopedge: "e275056059a9eb5f7a59c5b9748291810305e5a1"
     loopconsole: "9e0c9385093d5fc5e1840a086ecf31d5d549c2f6"
-    loopconsole-dashboard: "9e0c9385093d5fc5e1840a086ecf31d5d549c2f6"
+    loopconsole-dashboard: "9140fb82215761c537f958dc3138bdf731288e33"
     looptrace: "7495ac7f8a9daa987450d916701388c840084af3"
     loopmem: "657089bcc7c75f34b24a61cb6298e401032b4d70"
     looprag: "c20a11b2bd534e1154101961726061d7fd05f28d"
