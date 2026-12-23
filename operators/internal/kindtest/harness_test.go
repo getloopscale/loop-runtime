@@ -873,11 +873,19 @@ type answer struct {
 	Operation, Namespace, Name string
 }
 
-// refused returns the barrier's last refusal of a write of the object namespace/name.
-func (l *answerLog) refused(namespace, name string) (answer, bool) {
+// count is the number of answers kept so far.
+func (l *answerLog) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for i := len(l.answers) - 1; i >= 0; i-- {
+	return len(l.answers)
+}
+
+// refusedSince returns the barrier's last refusal of a write of the object namespace/name
+// among the answers kept after the first n.
+func (l *answerLog) refusedSince(n int, namespace, name string) (answer, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := len(l.answers) - 1; i >= n; i-- {
 		if a := l.answers[i]; !a.Allowed && a.Namespace == namespace && a.Name == name {
 			return a, true
 		}
