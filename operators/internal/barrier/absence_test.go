@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,6 +17,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
@@ -351,5 +353,95 @@ func TestHoldOfSomeoneElseIsNotKept(t *testing.T) {
 	}
 	if err := writer(t, ns).Hold(ctx, ns, operatorSubject); !errors.Is(err, barrier.ErrNotHeld) {
 		t.Fatalf("a hold that binds the inventory to someone else was kept: %v", err)
+	}
+}
+
+// A release on record is completed only on the hold of the namespace it was recorded for.
+// Here the operator restarted between the record and the removal of the finalizer, and the
+// namespace is finalized and created again between its read and the read of its hold: the
+// hold read then is the new namespace's, and its finalizer stays.
+func TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain(t *testing.T) {
+	ctx := context.Background()
+	name := fmt.Sprintf("completed-again-%d", namespaceSeq.Add(1))
+	create := func() {
+		t.Helper()
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
+		if err := admin.Create(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		hold := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
+			Subjects:   []rbacv1.Subject{operatorSubject},
+		}
+		if err := admin.Create(ctx, hold); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	if err := adminStore().Open(ctx, name, 1, name); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().Close(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+		t.Fatal(err)
+	}
+	old := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminStore().MarkReleased(ctx, name, name, old.UID); err != nil {
+		t.Fatal(err)
+	}
+	recreate := func() {
+		t.Helper()
+		rb := holdOf(t, name)
+		rb.Finalizers = nil
+		if err := admin.Update(ctx, rb); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Delete(ctx, rb); err != nil {
+			t.Fatal(err)
+		}
+		ns := &corev1.Namespace{}
+		if err := admin.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+			t.Fatal(err)
+		}
+		ns.Spec.Finalizers = nil
+		if err := admin.SubResource("finalize").Update(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the namespace to be gone", func() bool {
+			return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{}))
+		})
+		create()
+		if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "left"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := client.NewWithWatch(operatorCfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	v := verifier(t)
+	v.Client = interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*rbacv1.RoleBinding); ok && key.Namespace == name {
+				once.Do(recreate)
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	if err := v.Finish(ctx, adminStore(), name); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the proof went on over a namespace created again: %v", err)
+	}
+	if rb := holdOf(t, name); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatal("the old release removed the finalizer of the new namespace's hold, with a ConfigMap left")
 	}
 }

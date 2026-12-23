@@ -137,6 +137,8 @@ var mutants = []mutant{
 		[]string{"TestReleasesOnlyTakesOnlyARemovalOfFinalizers"}},
 	{"an existing hold of someone else is kept", []edit{{"hold.go", "if !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {", "if false && !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {"}},
 		[]string{"TestHoldOfSomeoneElseIsNotKept"}},
+	{"the hold is taken for the namespace's without reading the namespace again", []edit{{"absence.go", "if again.UID != ns.UID {", "if false && again.UID != ns.UID {"}},
+		[]string{"TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain"}},
 	{"a release on record is taken for any namespace of its name", []edit{{"absence.go", "case released && releasedUID != ns.UID:", "case released && releasedUID != ns.UID && false:"}},
 		[]string{"TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName"}},
 	{"a release on record is not completed", []edit{{"absence.go", "if err := v.release(ctx, hold); err != nil {", "if err := error(nil); released && err != nil {"}},
