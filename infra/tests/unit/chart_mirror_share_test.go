@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // CI renders the pre-prod helmfiles without pre-prod's ECR mirror, which it cannot read, and
@@ -189,7 +190,7 @@ esac
 }
 
 // lateRegistry stubs oras as a registry that answers 404 to the first read of a manifest right
-// after its push, then the manifest: GHCR did, and a copy that read the tag back at once failed
+// after its push or its tag, then the manifest: GHCR did, and a copy that read the tag back at once failed
 // after the push had landed (#1209). A copy to a tag tags the manifest; oras tag tags it later;
 // the file "held" in bin makes the mirror hold the manifest, untagged, before the run.
 func lateRegistry(t *testing.T, bin, calls string) {
@@ -201,7 +202,7 @@ case "$1" in
   cp)
     touch "$state/held" "$state/fresh"
     case "${3##*/}" in *:*) touch "$state/tagged" ;; esac ;;
-  tag) [ -f "$state/held" ] || { echo "not found" >&2; exit 1; }; touch "$state/tagged" ;;
+  tag) [ -f "$state/held" ] || { echo "not found" >&2; exit 1; }; touch "$state/tagged" "$state/fresh" ;;
   resolve)
     ref=""
     for a in "$@"; do ref=$a; done
@@ -219,7 +220,8 @@ exit 0
 `)
 }
 
-// A copy waits for the manifest it pushed to be readable by its digest, then tags it.
+// A copy waits for the manifest it pushed to be readable by its digest, then tags it and waits
+// for the tag to be readable too.
 func TestChartMirrorShareWaitsForTheCopiedManifestBeforeItTagsIt(t *testing.T) {
 	bin, calls := shareHarness(t, "the reviewed package")
 	lateRegistry(t, bin, calls)
@@ -281,5 +283,32 @@ exit 0
 	}
 	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "oras tag") {
 		t.Errorf("a manifest never read back was tagged:\n%s", data)
+	}
+}
+
+// A read that hangs counts against the deadline too.
+func TestChartMirrorShareDeadlineCoversAHangingRead(t *testing.T) {
+	bin, calls := shareHarness(t, "the reviewed package")
+	writeStub(t, bin, "oras", `echo "oras $*" >>"`+calls+`"
+case "$1" in
+  login) cat >/dev/null ;;
+  cp) touch "`+bin+`/copied" ;;
+  resolve)
+    ref=""
+    for a in "$@"; do ref=$a; done
+    case "$ref" in public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`"; exit 0 ;; esac
+    [ -f "`+bin+`/copied" ] || { echo "not found" >&2; exit 1; }
+    exec sleep 60 ;;
+esac
+exit 0
+`)
+	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	start := time.Now()
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock, "CHART_MIRROR_READ_DEADLINE=2"), "share")
+	if err == nil || !strings.Contains(out, "2 s") {
+		t.Fatalf("a read that hangs past the deadline must fail the run, got err %v:\n%s", err, out)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("the run took %s with a deadline of 2 s", took)
 	}
 }

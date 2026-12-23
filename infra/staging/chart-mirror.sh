@@ -198,18 +198,20 @@ copy_by_digest() {
     wait_for_manifest "$target/$chart@$src" || fail "$chart $version was copied to $target, but its manifest $src could not be read there within $READ_DEADLINE s"
   fi
   oras tag "$target/$chart@$src" "$version" >/dev/null || fail "$chart $version could not be tagged in $target"
+  wait_for_manifest "$target/$chart:$version" || fail "$chart $version was tagged in $target, but the tag could not be read there within $READ_DEADLINE s"
   held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
   [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
 }
 
-# wait_for_manifest <reference by digest>: waits until the manifest can be read, for up to
-# $READ_DEADLINE seconds.
+# wait_for_manifest <reference>: waits until the manifest can be read, for up to
+# $READ_DEADLINE seconds in all, a read that hangs included.
 wait_for_manifest() {
-  local ref=$1 deadline=$((SECONDS + READ_DEADLINE))
-  until oras resolve "$ref" >/dev/null 2>&1; do
-    [ "$SECONDS" -lt "$deadline" ] || return 1
+  local ref=$1 deadline=$((SECONDS + READ_DEADLINE)) left
+  while left=$((deadline - SECONDS)); [ "$left" -gt 0 ]; do
+    timeout "$left" oras resolve "$ref" >/dev/null 2>&1 && return 0
     sleep 1
   done
+  return 1
 }
 
 push() {
