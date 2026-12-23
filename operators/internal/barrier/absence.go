@@ -162,6 +162,13 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 		if err := v.release(ctx, hold); err != nil {
 			return Absence{}, err
 		}
+		// The namespace controller deletes what a check of its listed. A hold it has not
+		// deleted yet was stored after that check, and the namespace may be finalized on it,
+		// the hold left under the gone name (#1202): the proof waits for the controller to
+		// delete it, or for the namespace to go and the hold to be collected.
+		if hold.DeletionTimestamp.IsZero() {
+			return Absence{}, fmt.Errorf("%w: the namespace controller has not deleted the hold of %s yet", ErrNotAbsent, name)
+		}
 	}
 	if r, err = writes.Get(ctx, environment); err != nil {
 		return Absence{}, err

@@ -86,6 +86,8 @@ var mutants = []mutant{
 		[]string{"TestHoldOrphanedAfterItsReleaseIsCollected"}},
 	{"the hold of a namespace created again after the release is kept", []edit{{"absence.go", "\tif err := v.releaseLeft(ctx, name); err != nil {", "\tif err := error(nil); err != nil {"}},
 		[]string{"TestHoldOrphanedAfterItsReleaseIsCollected"}},
+	{"a hold the namespace controller has not deleted is taken for proof", []edit{{"absence.go", "\t\tif hold.DeletionTimestamp.IsZero() {", "\t\tif false {"}},
+		[]string{"TestHoldTheNamespaceControllerHasNotDeletedIsNoProof"}},
 	{"a namespace created again for cleanup takes writes", []edit{{"cleanup.go", "if req.Operation == admissionv1.Update && releasesOnly(req) {", "if true {"}},
 		[]string{"TestOperatorCreatesOnlyANamespaceMarkedForCleanup"}},
 	{"the cleanup label can change", []edit{{"cleanup.go", "if now, ok := after.Metadata.Labels[CleanupLabel]; !ok || now != old {", "if now, ok := after.Metadata.Labels[CleanupLabel]; false && (!ok || now != old) {"}},

@@ -224,8 +224,8 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	}
 	late.Labels["changed"] = "true"
 	expectPolicy(t, "the operator updates a Deployment in a namespace marked for cleanup", c.operator.Update(ctx, late), namespacesPolicy, "writes only into the delivery namespaces")
-	expectPolicy(t, "the operator creates a Deployment in a namespace marked for cleanup",
-		c.operator.Create(ctx, deployment(ns.Name, "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	expectPolicy(t, "the admin creates a Deployment in a namespace marked for cleanup",
+		c.admin.Create(ctx, deployment(ns.Name, "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 	if err := c.operator.Get(ctx, client.ObjectKeyFromObject(rb), rb); err != nil {
 		t.Fatal(err)
 	}

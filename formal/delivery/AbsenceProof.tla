@@ -149,8 +149,8 @@ Finalize ==
     /\ phase' = "gone"
     /\ fOrphans' = fOrphans + fObjects /\ uOrphans' = uOrphans + Left(uObjects)
     /\ fObjects' = 0 /\ uObjects' = 0
-    \* A hold stored after the last check stays behind, as an orphan with its finalizer.
-    /\ binding' = IF binding = "held" THEN "orphan" ELSE binding
+    \* A hold stored after the last check stays behind, with its finalizer or released.
+    /\ binding' = IF binding \in {"held", "released"} THEN "orphan" ELSE binding
     /\ UNCHANGED <<closed, writers, sawEmpty, operator>>
 
 (* The operator. The listing goes through the binding: without it the list is  *)
@@ -181,11 +181,11 @@ RemoveFinalizer ==
     /\ phase = "terminating" /\ released /\ binding = "held" /\ binding' = "released"
     /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, operator>>
 
-\* A hold the namespace controller left behind, having checked the namespace before the hold
-\* was stored and finalized it after the release, is no absence (#1202).
+\* A released hold is proof once the namespace controller deleted it: one it has not deleted
+\* was stored after its last check, and may be left behind when it finalizes (#1202).
 DeclareAbsent ==
     /\ ~absent
-    /\ \/ released /\ binding \notin {"held", "orphan"}
+    /\ \/ released /\ binding = "absent"
        \/ phase = "gone" /\ ~CheckHold
     /\ absent' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released, fAtRelease>>

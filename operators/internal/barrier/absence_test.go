@@ -34,6 +34,7 @@ func closedAndEmpty(t *testing.T, prefix string) string {
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	return env
 }
 
@@ -144,6 +145,21 @@ func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	}
 }
 
+// holdReleased reports whether the hold of ns lost its finalizer: deleted by the namespace
+// controller before, it is gone once released.
+func holdReleased(t *testing.T, ns string) bool {
+	t.Helper()
+	rb := &rbacv1.RoleBinding{}
+	err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: barrier.HoldName}, rb)
+	if apierrors.IsNotFound(err) {
+		return true
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return !slices.Contains(rb.Finalizers, barrier.HoldFinalizer)
+}
+
 func holdOf(t *testing.T, ns string) *rbacv1.RoleBinding {
 	t.Helper()
 	rb := &rbacv1.RoleBinding{}
@@ -170,6 +186,7 @@ func TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing(t *testing.T) {
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	v := verifier(t)
 	v.Client = operatorClient(t)
 	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
@@ -187,7 +204,7 @@ func TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing(t *testing.T) {
 	if err := v.Finish(ctx, adminStore(), env); err != nil {
 		t.Fatalf("the end of the emptied environment: %v", err)
 	}
-	if rb := holdOf(t, env); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+	if !holdReleased(t, env) {
 		t.Fatal("the environment ended and its namespace is still held")
 	}
 	if r := record(t, env); len(r.Released) != 1 || r.Phase != barrier.PhaseDeleted {
@@ -212,7 +229,7 @@ func TestReleaseOnRecordIsCompleted(t *testing.T) {
 	if err := verifier(t).Finish(ctx, adminStore(), env); err != nil {
 		t.Fatal(err)
 	}
-	if rb := holdOf(t, env); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+	if !holdReleased(t, env) {
 		t.Fatal("the release on record was not completed")
 	}
 }
@@ -226,7 +243,7 @@ func TestUnheldNamespaceIsNoProof(t *testing.T) {
 	if err := admin.Update(ctx, rb); err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.Delete(ctx, rb); err != nil {
+	if err := admin.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatal(err)
 	}
 	if err := verifier(t).Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotHeld) {
@@ -298,15 +315,14 @@ func TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName(t *testin
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: first}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, first)
 	v := verifier(t)
 	v.Client = operatorClient(t)
 	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), second) {
 		t.Fatalf("the environment ended with %s running: %v", second, err)
 	}
 	// The first namespace goes: its released hold is deleted and the namespace finalized.
-	if err := admin.Delete(ctx, holdOf(t, first)); err != nil {
-		t.Fatal(err)
-	}
+	controllerDeletesHold(t, first)
 	ns := &corev1.Namespace{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: first}, ns); err != nil {
 		t.Fatal(err)
@@ -326,6 +342,7 @@ func TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName(t *testin
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: first}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, first)
 	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), first) {
 		t.Fatalf("the namespace created again under %s was not refused: %v", first, err)
 	}
@@ -406,6 +423,7 @@ func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, name)
 	old := &corev1.Namespace{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: name}, old); err != nil {
 		t.Fatal(err)
@@ -420,7 +438,7 @@ func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 		if err := admin.Update(ctx, rb); err != nil {
 			t.Fatal(err)
 		}
-		if err := admin.Delete(ctx, rb); err != nil {
+		if err := admin.Delete(ctx, rb); err != nil && !apierrors.IsNotFound(err) {
 			t.Fatal(err)
 		}
 		ns := &corev1.Namespace{}
@@ -442,6 +460,7 @@ func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 		if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
 			t.Fatal(err)
 		}
+		controllerDeletesHold(t, name)
 	}
 	base, err := client.NewWithWatch(operatorCfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -511,6 +530,7 @@ func TestHoldStoredAfterItsNamespaceIsGoneDoesNotBlockTheEnd(t *testing.T) {
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, ns)
 	gone := &corev1.Namespace{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, gone); err != nil {
 		t.Fatal(err)
@@ -558,10 +578,11 @@ func TestHoldStoredAfterItsNamespaceIsGoneDoesNotBlockTheEnd(t *testing.T) {
 	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "late"}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, ns)
 	if _, err := v.Verify(ctx, adminStore(), ns); err != nil {
 		t.Fatalf("the namespace created again was emptied and still not proven: %v", err)
 	}
-	if rb := holdOf(t, ns); slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+	if !holdReleased(t, ns) {
 		t.Fatal("the hold of the namespace created again was not released")
 	}
 	finalize(t, ns)
@@ -632,6 +653,62 @@ func TestHoldOrphanedAfterItsReleaseIsCollected(t *testing.T) {
 	finalize(t, ns)
 	if err := v.Finish(ctx, adminStore(), ns); err != nil {
 		t.Fatalf("the environment did not end once the hold was collected: %v", err)
+	}
+}
+
+// A hold stored after the namespace controller's last check of its namespace is one the
+// controller never deleted, and the namespace may be finalized on it, the hold left under the
+// gone name even once released (#1202). The release is no proof until the controller deleted
+// the hold; a hold left behind is collected like a late one.
+func TestHoldTheNamespaceControllerHasNotDeletedIsNoProof(t *testing.T) {
+	ctx := context.Background()
+	env := environment(t, "unseen")
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the environment ended on a hold the namespace controller never deleted: %v", err)
+	}
+	if !holdReleased(t, env) {
+		t.Fatal("the hold was not released")
+	}
+	// The controller's check came before the hold: it finalizes the namespace with the
+	// released hold still stored.
+	ns := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Spec.Finalizers = nil
+	if err := admin.SubResource("finalize").Update(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the namespace to be gone", func() bool {
+		return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: env}, &corev1.Namespace{}))
+	})
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the environment ended with its hold left under the gone name: %v", err)
+	}
+	again := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: env}, again); err != nil || again.Labels[barrier.CleanupLabel] != env {
+		t.Fatalf("the namespace was not created again for cleanup: %v, labels %v", err, again.Labels)
+	}
+	finalize(t, env)
+	if err := v.Finish(ctx, adminStore(), env); err != nil {
+		t.Fatalf("the environment did not end once the hold was collected: %v", err)
+	}
+}
+
+// controllerDeletesHold plays the namespace controller's listing of a terminating namespace:
+// it deletes the hold, which its finalizer keeps until the operator releases it.
+func controllerDeletesHold(t *testing.T, namespace string) {
+	t.Helper()
+	if err := admin.Delete(context.Background(), &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: barrier.HoldName}}); err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
 	}
 }
 

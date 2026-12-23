@@ -128,6 +128,8 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
+	// Even with its hold deleted, which its finalizer keeps, an active namespace is no proof.
+	controllerDeletesHold(t, env)
 	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("an active namespace counted as absent: %v", err)
 	}
@@ -139,6 +141,7 @@ func TestAbsenceNeedsATerminatingNamespaceListedEmpty(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	if err := v.Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), "configmaps/left") {
 		t.Fatalf("a namespace with an object left counted as absent: %v", err)
 	}
@@ -185,6 +188,7 @@ func TestFinishWaitsForTheDrain(t *testing.T) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	// The first listing of configmaps runs before the CREATE is stored: it does not see the
 	// object, and the CREATE's answer ends the attempt right after.
 	stored := false
@@ -319,6 +323,7 @@ func emptied(t *testing.T, env string) {
 	if err := operator.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	if err := admin.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(env)); err != nil {
 		t.Fatal(err)
 	}

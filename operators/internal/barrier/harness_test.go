@@ -624,6 +624,7 @@ func deleteEnvironment(t *testing.T, env string) {
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
 		t.Fatal(err)
 	}
+	controllerDeletesHold(t, env)
 	if err := admin.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(env)); err != nil {
 		t.Fatal(err)
 	}
