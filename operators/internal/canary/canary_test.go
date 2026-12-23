@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // The weighted object publishes a step only when it is exactly what the operator writes for
@@ -50,5 +51,13 @@ func TestWeightedObjectPublishesAStepOnlyAsWritten(t *testing.T) {
 		if got := c.stepOf(obj); got != -1 {
 			t.Errorf("%s: the object reads as step %d, want none", tc.name, got)
 		}
+	}
+}
+
+// The state's key is a valid key of the ConfigMap that holds the barrier record.
+func TestStateKeyIsAConfigMapKey(t *testing.T) {
+	c := &Canary{Promotion: Promotion{Namespace: "canary-8287fb9e", Name: "web"}}
+	if errs := validation.IsConfigMapKey(c.key()); len(errs) != 0 {
+		t.Fatalf("key %q is not a ConfigMap key: %v", c.key(), errs)
 	}
 }

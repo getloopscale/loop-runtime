@@ -71,8 +71,10 @@ type Canary struct {
 	Promotion Promotion
 }
 
-// key is the key of the barrier record that holds the promotion's state.
-func (c *Canary) key() string { return "canary/" + c.Promotion.Namespace + "/" + c.Promotion.Name }
+// key is the key of the barrier record that holds the promotion's state. The record is a
+// ConfigMap, whose keys allow letters, digits, '-', '_' and '.': a namespace and a name are
+// DNS labels or subdomains, so the dots keep the key unique.
+func (c *Canary) key() string { return "canary." + c.Promotion.Namespace + "." + c.Promotion.Name }
 
 // State reads the promotion's state; ok is false before Start.
 func (c *Canary) State(ctx context.Context) (State, bool, error) {
