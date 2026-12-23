@@ -115,7 +115,7 @@ This table is **set-equal** to the rendered ConfigMap keys (hermetic Go guard `T
 | `JWT_ISSUER` | `http://ory-hydra-public.ory.svc.cluster.local:4444/` | N | internal-url | expected JWT issuer |
 | `LOOP_RUNTIME_ADMIN_API` | `false` | N | - | enable admin API surface |
 | `LOOP_RUNTIME_MAINTENANCE_MODE` | `false` | N | - | maintenance mode flag |
-| `LOOP_RUNTIME_PROGRESSIVE_DELIVERY` | `true` | N | - | progressive delivery (canary) flag |
+| `LOOP_RUNTIME_PROGRESSIVE_DELIVERY` | `true` | N | - | progressive delivery (canary) flag; `false` is refused at start until #1212 |
 | `LOOP_RUNTIME_LEAN_RESOURCES` | `false` | N | - | lean resources mode |
 | `LOOP_RUNTIME_ENV_BLOCKLIST_MODE` | (empty) | N | - | env blocklist mode |
 | `LOOP_RUNTIME_ENV_READINESS_CHECKER` | (empty) | N | - | env readiness checker mode |
