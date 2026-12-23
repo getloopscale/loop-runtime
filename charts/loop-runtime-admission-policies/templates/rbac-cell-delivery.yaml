@@ -139,6 +139,11 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The AnalysisRuns of a promotion: the operator creates each one and sets its spec; the
+  # Argo analysis controller runs it and writes its status.
+  - apiGroups: ["argoproj.io"]
+    resources: ["analysisruns"]
+    verbs: ["get", "list", "watch", "create"]
   # Read only: health and diagnostics of what the rendered objects derive.
   - apiGroups: [""]
     resources: ["pods", "events"]
@@ -146,6 +151,11 @@ rules:
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
+  # The barrier and the retirement find an environment's namespaces by its label and read
+  # their phase (barrier.Verifier).
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -159,6 +169,47 @@ subjects:
   - kind: ServiceAccount
     name: {{ .Values.cellDelivery.operatorServiceAccount }}
     namespace: loop-runtime-system
+---
+# The barrier's write record: one ConfigMap per environment in the platform namespace, read,
+# created and replaced by the operator (barrier.Store), never listed nor deleted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-delivery-operator-record
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-record
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-delivery-operator-record
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
+# The operator proves that a root has no dependent left, and that an environment's namespace
+# holds no object, from a listing of every resource the API serves in the namespace
+# (barrier.Verifier): a dependent can be of any type, the Secrets and CertificateRequests
+# cert-manager derives included. The tenant controller binds this role in each delivery
+# namespace it creates, under the role's own name, and nowhere else: the operator lists no
+# Secret of the platform or of another namespace. It reads no object by name with it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-delivery-operator-inventory
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["list"]
 ---
 # The operator reads the runtime configuration of every router replica (Traefik's
 # /api/rawdata, which listens on the pod's loopback only) through a port forward, to
@@ -198,6 +249,15 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentregistrations", "cellenvironments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The operator's listing in each delivery namespace it creates: a RoleBinding to
+  # loop-runtime-delivery-operator-inventory, the one role it may bind.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["loop-runtime-delivery-operator-inventory"]
+    verbs: ["bind"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
