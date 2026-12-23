@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
@@ -19,7 +20,7 @@ func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
 	if cfg.certFile() != "/var/run/cell/tls.crt" || cfg.keyFile() != "/var/run/cell/tls.key" || cfg.serverCAFile() != "/var/run/cell/ca.crt" {
 		t.Fatalf("credential files %s %s %s", cfg.certFile(), cfg.keyFile(), cfg.serverCAFile())
 	}
-	if cfg.platformNamespace != "loop-runtime-system" || cfg.batch != 16 {
+	if cfg.platformNamespace != "loop-runtime-system" || cfg.batch != 16 || cfg.statusInterval != 10*time.Second {
 		t.Fatalf("defaults %+v", cfg)
 	}
 }
@@ -32,14 +33,16 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		set  map[string]string
 		want string
 	}{
-		"no controller":      {map[string]string{"controller": ""}, "--controller"},
-		"another controller": {map[string]string{"controller": "operator"}, "the only controller"},
-		"no cell":            {map[string]string{"cell-id": ""}, "--cell-id is required"},
-		"no gateway":         {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
-		"no credentials":     {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
-		"no namespace":       {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
-		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1000"},
-		"batch too large":    {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
+		"no controller":                     {map[string]string{"controller": ""}, "--controller"},
+		"another controller":                {map[string]string{"controller": "operator"}, "the only controller"},
+		"no cell":                           {map[string]string{"cell-id": ""}, "--cell-id is required"},
+		"no gateway":                        {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
+		"no credentials":                    {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
+		"no namespace":                      {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
+		"batch of zero":                     {map[string]string{"batch": "0"}, "outside 1 to 1000"},
+		"batch too large":                   {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
+		"no status interval":                {map[string]string{"status-interval": "0s"}, "--status-interval"},
+		"status interval above the backoff": {map[string]string{"status-interval": "2m"}, "--status-interval"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []string
