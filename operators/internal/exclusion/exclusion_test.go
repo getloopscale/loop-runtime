@@ -337,3 +337,65 @@ func notDeleted(t *testing.T, env string) {
 		t.Fatalf("the environment %s was marked deleted", env)
 	}
 }
+
+// Someone other than the operator updates an object of an environment to name an owner it did
+// not name: the update is refused, as a CREATE would be. The barrier fences only the
+// operator's writes and the controllers', so an update that added a dependent by anyone else
+// could be stored after its owner, a root, was retired and gone. An update that keeps the
+// owners, or drops one (the garbage collector orphaning an object), still goes through.
+func TestForeignUpdateThatAddsAnOwnerIsRefused(t *testing.T) {
+	env := environment(t, "adopted")
+	ctx := context.Background()
+	root := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "root-r1"}}
+	if err := operator.Create(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "plain"}}); err != nil {
+		t.Fatal(err)
+	}
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID}
+	plain := &corev1.ConfigMap{}
+	if err := intruder.Get(ctx, client.ObjectKey{Namespace: env, Name: "plain"}, plain); err != nil {
+		t.Fatal(err)
+	}
+	adopted := plain.DeepCopy()
+	adopted.OwnerReferences = []metav1.OwnerReference{owner}
+	err := intruder.Update(ctx, adopted)
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), exclusion.WebhookName) {
+		t.Fatalf("a foreign update that adds an owner was not refused by the exclusion webhook: %v", err)
+	}
+	patched := plain.DeepCopy()
+	patched.OwnerReferences = []metav1.OwnerReference{owner}
+	err = intruder.Patch(ctx, patched, client.MergeFrom(plain))
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), exclusion.WebhookName) {
+		t.Fatalf("a foreign patch that adds an owner was not refused by the exclusion webhook: %v", err)
+	}
+	if got := object(t, env, "plain"); len(got.OwnerReferences) != 0 {
+		t.Fatalf("the foreign write stored owners %+v", got.OwnerReferences)
+	}
+
+	annotated := plain.DeepCopy()
+	annotated.Annotations = map[string]string{"note": "an update that adds no owner"}
+	if err := intruder.Update(ctx, annotated); err != nil {
+		t.Fatalf("a foreign update that adds no owner: %v", err)
+	}
+	owned := object(t, env, "plain")
+	owned.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := operator.Update(ctx, owned); err != nil {
+		t.Fatalf("the operator's update that adds an owner: %v", err)
+	}
+	orphaned := object(t, env, "plain")
+	orphaned.OwnerReferences = nil
+	if err := intruder.Update(ctx, orphaned); err != nil {
+		t.Fatalf("a foreign update that drops an owner: %v", err)
+	}
+}
+
+func object(t *testing.T, env, name string) *corev1.ConfigMap {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: env, Name: name}, cm); err != nil {
+		t.Fatal(err)
+	}
+	return cm
+}
