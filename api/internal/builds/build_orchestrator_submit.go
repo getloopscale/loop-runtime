@@ -13,7 +13,9 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
@@ -121,7 +123,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// it via the *LoopRuntimeError ladder branch with its own code, not as
 		// SubmitBuildError. The wrap helper EC-3 guard also short-circuits
 		// any *LoopRuntimeError that reaches it (defense-in-depth).
-		if err := enforceScaling(ctx, req.Apps, o.planCap, req.TenantID, o.kedaEnabled); err != nil {
+		if err := enforceScaling(ctx, req.ProjectID, req.Apps, o.planCap, req.TenantID, o.kedaEnabled, o.progressiveDelivery); err != nil {
 			return err
 		}
 
@@ -379,10 +381,17 @@ func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, re
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059) Constraint 6: the check MUST
 // live in SubmitBuild so both CLI and GitHub App auto-deploy paths are covered.
 // A nil checker disables enforcement (dev / legacy callsites).
-func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker PlanCapChecker, tenantID string, kedaEnabled bool) error {
+func enforceScaling(ctx context.Context, projectID string, apps []deploycontracts.AppSpec, checker PlanCapChecker, tenantID string, kedaEnabled, progressive bool) error {
 	for _, a := range apps {
 		hasReplicas := a.Replicas > 0
 		hasAutoscaling := a.Autoscaling != nil
+
+		if hasAutoscaling {
+			as := &manifests.AutoscalingConfig{MinReplicas: a.Autoscaling.MinReplicas, MaxReplicas: a.Autoscaling.MaxReplicas}
+			if err := scaling.CheckScaledObjectName(projectID, a.Name, progressive, as); err != nil {
+				return err
+			}
+		}
 
 		// KEDA gate: scale-to-zero (min=0) requires KEDA to be enabled on the cluster.
 		if hasAutoscaling && a.Autoscaling.MinReplicas == 0 && a.Autoscaling.MaxReplicas > 0 && !kedaEnabled {

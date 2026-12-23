@@ -198,7 +198,7 @@ func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 		APIVersion: "keda.sh/v1alpha1",
 		Kind:       "ScaledObject",
 		Metadata: k8sMetadata{
-			Name:        resName + "-scaledobject",
+			Name:        ScaledObjectName(ri.ProjectID, app.Name),
 			Namespace:   ri.ns,
 			Labels:      commonLabels(ri, app),
 			Annotations: annotations,

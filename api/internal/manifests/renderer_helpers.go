@@ -49,6 +49,25 @@ func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
 }
 
+// MaxScaledObjectName is the longest ScaledObject name KEDA 2.16.1 reconciles: it copies the
+// name into a label value (controllers/keda/scaledobject_controller.go,
+// ensureScaledObjectLabel), and a label value holds 63 characters.
+const MaxScaledObjectName = 63
+
+// ScaledObjectName is the name of the ScaledObject the renderer makes for an autoscaled app of
+// a project.
+func ScaledObjectName(project, app string) string {
+	return resourceName(project, app) + "-scaledobject"
+}
+
+// RendersScaledObject reports whether the renderer makes a ScaledObject for an app with
+// autoscaling as, with or without progressive delivery: every autoscaled app without it, and
+// only an app that scales to zero with it. It is the one decision maybeAutoscaler takes and the
+// API checks the ScaledObject's name by (scaling.CheckScaledObjectName).
+func RendersScaledObject(progressive bool, as *AutoscalingConfig) bool {
+	return as != nil && (!progressive || isScaleToZero(as))
+}
+
 // WorkloadName is the name of the Deployment or Rollout the renderer makes for an app of a
 // project: the name Argo CD reports the app's health under.
 func WorkloadName(project, app string) string {
@@ -150,13 +169,12 @@ func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 	if app.Autoscaling == nil {
 		return
 	}
-	zero := isScaleToZero(app.Autoscaling)
-	if ri.ProgressiveDelivery && !zero {
+	if !RendersScaledObject(ri.ProgressiveDelivery, app.Autoscaling) {
 		docs.add(buildHPA(ri, app))
 		return
 	}
 	docs.add(buildScaledObject(ri, app))
-	if zero && (app.Type == ServiceTypeServer || app.Type == "") {
+	if isScaleToZero(app.Autoscaling) && (app.Type == ServiceTypeServer || app.Type == "") {
 		docs.add(buildHTTPScaledObject(ri, app))
 	}
 }

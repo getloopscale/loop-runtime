@@ -89,6 +89,8 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		RegistryURL:       cfg.RegistryURL,
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		Delivery:          delivery,
+		// The deploy checks the ScaledObject name of the apps the release renders one for.
+		ProgressiveDelivery: cfg.ProgressiveDelivery,
 	})
 
 	deps := backgroundloops.Deps{
