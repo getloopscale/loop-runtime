@@ -105,6 +105,23 @@ func run(cfg config) error {
 	if err := mgr.Add(agent); err != nil {
 		return fmt.Errorf("add the delivery agent: %w", err)
 	}
+	// The reporter shares the agent's election: the status model rests on it (H2 in
+	// formal/delivery StatusVersion.tla). A lost lease ends the manager, and the process.
+	reporter, err := deliveryagent.NewReporter(deliveryagent.ReporterConfig{
+		CellID:            cfg.cellID,
+		PlatformNamespace: cfg.platformNamespace,
+		Gateway:           gateway,
+		Reader:            mgr.GetAPIReader(),
+		Interval:          cfg.statusInterval,
+		MaxBackoff:        cfg.maxBackoff,
+		Log:               ctrl.Log.WithName("status-reporter"),
+	})
+	if err != nil {
+		return err
+	}
+	if err := mgr.Add(reporter); err != nil {
+		return fmt.Errorf("add the status reporter: %w", err)
+	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return fmt.Errorf("add health check: %w", err)
 	}
