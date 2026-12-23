@@ -396,7 +396,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	// The system creators' registration is production's, narrowed to the test namespaces.
 	systemURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	systemCreates := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &systemURL, CABundle: caPEM}, []string{systemCreatorName})
-	systemCreates.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
+	systemCreates.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	cleanupURL := fmt.Sprintf("https://%s/cleanup", ln.Addr())
 	deletions := admissionregistrationv1.ValidatingWebhook{

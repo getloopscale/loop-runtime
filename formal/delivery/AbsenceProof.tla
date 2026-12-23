@@ -303,7 +303,10 @@ DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
 \* write stands for them. A system object stored while the namespace exists is deleted by the
 \* namespace controller with the namespace, so a store takes it to "done" there; only one stored
 \* after the namespace is gone stays ("orphan"). CheckEmpty and List do not see sys or sys1: the
-\* proof must not need them to, and NoObjectAfterAbsent checks them directly.
+\* proof must not need them to, and NoObjectAfterAbsent checks them directly. A fenced write
+\* ends on the record when it ends (StoreSystem1 is fair): one whose webhook fails after it
+\* put it on record never ends, and that is #1246. AdmitSystem, in the namespace created again,
+\* is not fenced: the cleanup admission decides there, on a live read of the namespace.
 AdmitSystem ==
     \* A stale cache shows the namespace gone before: active, with the environment's label.
     /\ recreated /\ phase = "active" /\ (label = "env" \/ (stale /\ ~CheckSystemLive)) /\ sys = "none" /\ sys' = "pending"

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -83,5 +84,42 @@ func TestSystemCreatorWritesOutsideTheEnvironmentsPass(t *testing.T) {
 	}
 	if pending := record(t, env).Pending; len(pending) != 0 {
 		t.Fatalf("a write the system creators' registration does not select is on record: %+v", pending)
+	}
+}
+
+// The root CA publisher and the service account controller retry a CREATE that timed out, and
+// the second is answered 409 with no object of its own: no read and no DELETE can end it. The
+// audit log holds its definite end under the annotation the system creators' webhook gave it.
+func TestDuplicateSystemCreateEndsOnTheAuditLog(t *testing.T) {
+	env := environment(t, "system-duplicate")
+	ctx := context.Background()
+	if err := systemClient(t).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "default"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := systemClient(t).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "default"}})
+	if !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("the second CREATE: %v, want AlreadyExists", err)
+	}
+	if n := len(pendingFor(t, env, "default")); n != 2 {
+		t.Fatalf("%d attempts on record for the ServiceAccount default, want both CREATEs: %+v", n, record(t, env).Pending)
+	}
+	waitFor(t, "the audit log to hold both requests' ends", func() bool {
+		open, err := writer(t, env).ResolvePending(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(open) == 0
+	})
+}
+
+// The system creators' registration selects every namespace: a namespace selector reads the API
+// server's namespace cache, which can still hold a namespace of the same name gone before,
+// without the environment label, and the CREATE would pass on no record.
+func TestSystemWebhookSelectsEveryNamespace(t *testing.T) {
+	url := "https://barrier.invalid/barrier"
+	hook := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &url}, barrier.SystemCreators)
+	if hook.NamespaceSelector != nil || hook.ObjectSelector != nil {
+		t.Fatalf("the system creators' registration selects by labels the API server reads from its cache: namespaces %v, objects %v",
+			hook.NamespaceSelector, hook.ObjectSelector)
 	}
 }

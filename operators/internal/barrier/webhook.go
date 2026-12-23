@@ -41,6 +41,12 @@ func ControllerAuditAnnotation(attempt string) string {
 	return ControllersWebhookName + "/" + controllerAuditKey(attempt)
 }
 
+// SystemAuditAnnotation is ControllerAuditAnnotation for the attempts the system creators'
+// webhook (SystemWebhook) put on record.
+func SystemAuditAnnotation(attempt string) string {
+	return SystemWebhookName + "/" + controllerAuditKey(attempt)
+}
+
 func controllerAuditKey(attempt string) string { return auditAnnotationKey + "." + attempt }
 
 // fieldManagerPrefix starts the field manager of every write of the operator. The field
@@ -227,10 +233,15 @@ func ControllerWebhook(client admissionregistrationv1.WebhookClientConfig, contr
 const SystemWebhookName = "system." + WebhookName
 
 // SystemWebhook is the registration of the handler at client for the CREATEs of users (the
-// SystemCreators in a cell) in the namespaces that carry the environment label: the
-// ServiceAccounts and ConfigMaps they create in every namespace, with no owner. It answers
-// within 3 seconds or fails closed: the controllers try again, so a barrier down shows as a
-// new namespace's ServiceAccount and CA late, never as an object on no record.
+// SystemCreators in a cell) of the ServiceAccounts and ConfigMaps they create in every
+// namespace, with no owner. It selects every namespace, and the handler tells an environment's
+// by WebhookConfig.Environment, which must read the namespace from the API server: a namespace
+// selector reads the API server's namespace cache, which can still hold a namespace of the same
+// name gone before, without the environment label, and would let the CREATE pass on no record.
+// The cleanup admission (CleanupWebhooks) already sends the barrier these same CREATEs in every
+// namespace. It answers within 3 seconds or fails closed: the controllers try again, so a
+// barrier down shows as a new namespace's ServiceAccount and CA late, never as an object on no
+// record.
 func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []string) admissionregistrationv1.ValidatingWebhook {
 	quoted := make([]string, 0, len(users))
 	for _, u := range users {
@@ -246,9 +257,6 @@ func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []s
 			Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
 				Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
 		}},
-		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
-			Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists,
-		}}},
 		MatchConditions: []admissionregistrationv1.MatchCondition{
 			{Name: "system-creators", Expression: "request.userInfo.username in [" + strings.Join(quoted, ", ") + "]"},
 		},
@@ -417,6 +425,13 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	attempt := AttemptOf
 	if controller || system {
 		attempt = ControllerAttemptOf
+	}
+	if system {
+		attempt = func(req *admissionv1.AdmissionRequest) (Attempt, error) {
+			a, err := ControllerAttemptOf(req)
+			a.System = true
+			return a, err
+		}
 	}
 	a, err := attempt(req)
 	if err != nil {
