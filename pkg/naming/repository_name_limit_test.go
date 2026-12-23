@@ -8,13 +8,16 @@ import (
 	"testing"
 )
 
-// ecrRepositoryNameMax is the longest repository name ECR accepts, from the CreateRepository
-// API reference, request parameter repositoryName: "Length Constraints: Minimum length of 2.
-// Maximum length of 256."
-// https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_CreateRepository.html
-// It is written out here, not read from MaxRepositoryNameLength, so the test checks the code
-// against the documentation and not against itself.
-const ecrRepositoryNameMax = 256
+// The longest repository path every part of a build accepts, written out here rather than
+// read from the code, so the test checks the code against its sources:
+//   - ECR, CreateRepository API reference, request parameter repositoryName: "Length
+//     Constraints: Minimum length of 2. Maximum length of 256."
+//     https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_CreateRepository.html
+//   - BuildKit v0.18.2 parses image and cache references with github.com/distribution/reference
+//     v0.6.0, whose Parse refuses a path (the domain not counted) longer than
+//     RepositoryNameTotalLengthMax = 255.
+//     https://github.com/distribution/reference/blob/v0.6.0/reference.go
+const ecrRepositoryNameMax = 255
 
 const ecrHost = "123456789012.dkr.ecr.us-east-1.amazonaws.com"
 
@@ -62,7 +65,23 @@ func TestParseTenantRegistryRefusesAPrefixTheLongestOwnersWouldOverflow(t *testi
 // The bootstrap path names a tenant "tn-" and its sanitized slug: however long the slug a
 // user types, the id stays within MaxTenantIDLength.
 func TestABootstrappedTenantIDFitsTheBudget(t *testing.T) {
-	if id := "tn-" + Sanitize(strings.Repeat("slug", 40)); len(id) > MaxTenantIDLength {
+	if id := "tn-" + TenantSlug(strings.Repeat("slug", 40)); len(id) > MaxTenantIDLength {
 		t.Errorf("tenant id %q is %d characters, more than MaxTenantIDLength (%d)", id, len(id), MaxTenantIDLength)
+	}
+}
+
+// A tenant id is a Kubernetes label value on the build's Workflow and Secret, so it has at
+// most 63 characters (https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/).
+func TestTheLongestTenantIDIsAKubernetesLabelValue(t *testing.T) {
+	if MaxTenantIDLength > 63 {
+		t.Errorf("MaxTenantIDLength is %d; a label value has at most 63 characters", MaxTenantIDLength)
+	}
+}
+
+// A registry URL with a trailing slash is refused: the push and the release would name the
+// repository differently, one with a double slash.
+func TestParseTenantRegistryRefusesATrailingSlash(t *testing.T) {
+	if _, err := ParseTenantRegistry(ecrHost + "/loop-runtime-tenants/"); err == nil {
+		t.Error("a registry URL with a trailing slash was accepted")
 	}
 }

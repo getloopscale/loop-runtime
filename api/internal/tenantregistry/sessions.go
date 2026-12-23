@@ -11,8 +11,6 @@ package tenantregistry
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sync"
@@ -33,29 +31,16 @@ const TenantTagKey = "loopscale:tenant"
 // with it never carries a credential that expires on the way.
 const renewBefore = 5 * time.Minute
 
-// STS bounds a role session's duration: 15 minutes to the role's maximum, 12 hours at most.
+// STS bounds a role session's duration: 15 minutes at least, and one hour at most for a
+// session assumed from another role session (role chaining), which is how the API assumes
+// the tenant-registry role from its own IRSA session.
 const (
 	minSessionDuration = 15 * time.Minute
-	maxSessionDuration = 12 * time.Hour
+	maxSessionDuration = time.Hour
 )
 
 // tenantPattern is one path level of a tenant repository name.
-var tenantPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
-
-// maxSessionNameLength is the longest RoleSessionName STS accepts.
-const maxSessionNameLength = 64
-
-// sessionName is the RoleSessionName of tenant's sessions, which CloudTrail shows: the tenant
-// itself, or, for a tenant id longer than STS accepts, its start and a hash of the whole id so
-// two long tenants never share a name. Access rests on the session tag, never on the name.
-func sessionName(tenant string) string {
-	if len(tenant) <= maxSessionNameLength {
-		return tenant
-	}
-	sum := sha256.Sum256([]byte(tenant))
-	suffix := "-" + hex.EncodeToString(sum[:4])
-	return tenant[:maxSessionNameLength-len(suffix)] + suffix
-}
+var tenantPattern = regexp.MustCompile(`^[a-z0-9]+(-+[a-z0-9]+)*$`)
 
 // AssumeRoleAPI is the STS call the package makes.
 type AssumeRoleAPI = stscreds.AssumeRoleAPIClient
@@ -132,7 +117,7 @@ func (s *Sessions) cache(tenant string, window time.Duration) *aws.CredentialsCa
 	cache, ok := s.caches[key]
 	if !ok {
 		provider := stscreds.NewAssumeRoleProvider(s.sts, s.roleARN, func(o *stscreds.AssumeRoleOptions) {
-			o.RoleSessionName = sessionName(tenant)
+			o.RoleSessionName = tenant
 			o.Duration = s.duration
 			o.Tags = []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}}
 		})
