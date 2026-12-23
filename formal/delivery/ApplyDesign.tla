@@ -30,7 +30,7 @@ CONSTANTS
   GActivationIntent, GCertCurrent, GBarrierCAS, GEvidenceSameAttempt,
   GReadAfterStore, GUpdateProof, GResolveCAS, GDrainPending, GNo5xxProof,
   GVerifyAbsence, GExclusiveNamespace, GExclusiveIssuer, GNoIssuanceInFlight,
-  GSingleChain, GChainTarget, GCanonicalChain, GScaleOrder, GHttpZeroProven,
+  GSingleChain, GChainTarget, GCanonicalChain, GScaleOrder,
   GPauseDrain, GResumeExact, GAnalysisCurrent,
   GPublishBeforeAdvance, GInvalidateOnLoss,
   GSingleWeightWriter, GIndependentPause, GQueuePause, GStableRoute,
@@ -44,8 +44,13 @@ CONSTANTS
   GDeleteCollection, \* ... and by collection, whose request names no object
   GLastFinalizer, \* ... and the update that removes its last finalizer
   GScaleBounds,  \* the admission checks the ScaledObject's minimum, not only the pause
-  GNoWriterExemption \* the admission applies the bounds to the operator's writes too
+  GNoWriterExemption, \* the admission applies the bounds to the operator's writes too
                  \* its attempt carries (FALSE is a mutant of the environment, not of ours)
+  GRouteAfterTable, \* HTTP at zero: the route moves to the interceptor only once it routes the host
+  GMinAfterRoute,   \* ... the minimum drops to zero only once the route is on the interceptor
+  GDropAfterRoute,  \* ... the HTTPScaledObject goes only once the route is back on the Service
+  GSkipAddonSO,     \* ... the HTTPScaledObject tells the add-on to create no ScaledObject of its own
+  GWakeFirst        \* ... the route leaves the interceptor only after the minimum is back to 1
 
 On(m) == m \in Mechanisms
 \* "revisions"  the agent delivers B and C
@@ -148,10 +153,16 @@ TrueProtected ==
   Closure(DirectProtected \cup Installed \cup InFlightUnits \cup (IF Open THEN SnapUnits(core.active) ELSE {}))
 
 Paused == pz.eff \/ pz.resuming
-Usable(u) == st[u] = "Retained" /\ (sc[u].rep > 0 \/ sc[u].icpt)
-\* The capacity the served path needs: none while the interceptor routes it,
+\* HTTP at zero (sc[u]): hso, the HTTPScaledObject exists; tbl, the interceptor
+\* routes the host to the workload; route, where the IngressRoute sends the
+\* host ("svc" the Service, "icpt" the interceptor). The interceptor serves a
+\* host it routes: it holds a request and the HTTP trigger of the ScaledObject
+\* wakes the workload.
+Held(u) == sc[u].route = "icpt" /\ sc[u].tbl /\ sc[u].hso
+Usable(u) == st[u] = "Retained" /\ IF sc[u].route = "icpt" THEN Held(u) ELSE sc[u].rep > 0
+\* The capacity the served path needs: none while the interceptor holds it,
 \* otherwise the floor the operator certified.
-Required(u) == IF sc[u].icpt THEN 0 ELSE sc[u].floor
+Required(u) == IF Held(u) THEN 0 ELSE sc[u].floor
 Healthy(u) == u \notin wk.bad
 
 \* Objects of the environment, wherever they live.
@@ -280,7 +291,7 @@ Init ==
                             ka |-> -1, ha |-> -1, hr |-> FALSE,
                             floor |-> IF u[1] = 1 THEN 2 ELSE 0,
                             chains |-> IF u[1] = 1 THEN 1 ELSE 0,
-                            target |-> u, icpt |-> FALSE,
+                            target |-> u, hso |-> FALSE, tbl |-> FALSE, route |-> "svc", min0 |-> FALSE,
                             dep |-> "present", cr |-> -1, cu |-> FALSE, sod |-> FALSE,
                             od |-> -1, odv |-> 0, oa |-> -1, ou |-> FALSE]]
   /\ pz = [req |-> FALSE, eff |-> FALSE, cert |-> FALSE, resuming |-> FALSE]
@@ -1079,8 +1090,12 @@ MinOf(m) == IF m = "manual" THEN 2 ELSE IF m = "hpa" THEN 1 ELSE 0
 \* keeps one replica until the interceptor is proven.
 FloorOf(m) == IF m = "http0" THEN 1 ELSE MinOf(m)
 \* The minimum the operator configures in the ScaledObject: under HTTP at
-\* zero, 1 until the interceptor's routing is proven.
-MinCfg(u) == IF sc[u].mode = "http0" /\ ~sc[u].icpt /\ GHttpZeroProven THEN 1 ELSE MinOf(sc[u].mode)
+\* zero, 1 until the route is on the interceptor (GMinAfterRoute), which it
+\* reaches only once the interceptor routes the host (GRouteAfterTable).
+\* min0: the operator wrote minimum 0 in the ScaledObject (Doze); until then,
+\* and again after Wake, HTTP at zero keeps the minimum at 1. The route and
+\* the minimum are two writes on two objects, so each guard orders them.
+MinCfg(u) == IF sc[u].mode = "http0" /\ ~sc[u].min0 THEN 1 ELSE MinOf(sc[u].mode)
 Min2(a, b) == IF a < b THEN a ELSE b
 \* Pause and resume are new configurations of every chain; a chain observed
 \* its configuration when no write decided under an older one is on its way.
@@ -1098,7 +1113,7 @@ Fence(x) == IF GScaleObserved THEN [x EXCEPT !.srv = @ + 1] ELSE x
 SetMode(u, m) ==
   /\ ScaleUnit(u) /\ Open /\ sc[u].mode # m /\ InBudget(u)
   /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.mode = m, !.gen = @ + 1, !.floor = Min2(@, FloorOf(m)),
-              !.chains = IF GSingleChain THEN (IF GCanonicalChain THEN @ ELSE 0) ELSE 2]]
+              !.min0 = FALSE, !.chains = IF GSingleChain THEN (IF GCanonicalChain THEN @ ELSE 0) ELSE 2]]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1228,19 +1243,74 @@ OpLand(u) ==
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
-\* The interceptor's routing to the workload is proven under HTTP at zero;
-\* leaving that mode keeps the interceptor until the capacity is back.
-ProveInterceptor(u) ==
-  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ ~sc[u].icpt
-  /\ sc' = [sc EXCEPT ![u].icpt = TRUE]
+\* Entering HTTP at zero: the HTTPScaledObject is applied, the interceptor is
+\* proven to route the host, the route moves to the interceptor, and only then
+\* the minimum drops to zero (MinCfg).
+ApplyHttpScaledObject(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ ~sc[u].hso
+  /\ sc' = [sc EXCEPT ![u].hso = TRUE]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
-\* The transition is authorized once the chain observed the new configuration:
-\* no write decided under an older generation is still on its way.
-DropInterceptor(u) ==
-  /\ ScaleUnit(u) /\ sc[u].mode # "http0" /\ sc[u].icpt /\ sc[u].rep >= sc[u].floor
-  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.icpt = FALSE])]
+\* Environment: without the skip annotation the add-on creates a ScaledObject
+\* of its own for the workload, a second chain.
+AddonScaledObject(u) ==
+  /\ ~GSkipAddonSO /\ ScaleUnit(u) /\ sc[u].hso /\ sc[u].chains = 1
+  /\ sc' = [sc EXCEPT ![u].chains = 2]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+ProveInterceptor(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ sc[u].hso /\ ~sc[u].tbl
+  /\ sc' = [sc EXCEPT ![u].tbl = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+RouteToInterceptor(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ sc[u].route = "svc" /\ sc[u].hso /\ InBudget(u)
+  /\ GRouteAfterTable => sc[u].tbl
+  /\ sc' = [sc EXCEPT ![u].route = "icpt"]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* Inside HTTP at zero the route alternates, as Knative's activator leaves the
+\* path: an app with load wakes (the minimum goes back to 1), the route moves
+\* to the Service once the floor is certified, and it moves back to the
+\* interceptor (RouteToInterceptor) before the app may doze (the minimum drops
+\* to 0). When the operator does it is free in the model: safety holds under
+\* any sequence, and the hysteresis only bounds how often. Each switch is a
+\* write of the operator and counts against ScaleBudget. Mechanism
+\* "alternate"; without it the route stays on the interceptor until the mode
+\* changes.
+AltUnit(u) == On("alternate") /\ ScaleUnit(u)
+Wake(u) ==
+  /\ AltUnit(u) /\ sc[u].mode = "http0" /\ sc[u].min0 /\ InBudget(u)
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.min0 = FALSE, !.gen = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+Doze(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ ~sc[u].min0 /\ InBudget(u)
+  /\ GMinAfterRoute => sc[u].route = "icpt"
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.min0 = TRUE, !.gen = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The route goes back to the Service once the capacity is back and the chain
+\* observed the new configuration (no write decided under an older generation
+\* is still on its way): when leaving HTTP at zero, and inside it once the app
+\* is awake. Only after leaving does the HTTPScaledObject go.
+RouteToService(u) ==
+  /\ ScaleUnit(u) /\ sc[u].route = "icpt" /\ sc[u].rep >= sc[u].floor /\ InBudget(u)
+  /\ sc[u].mode = "http0" => On("alternate") /\ sc[u].floor >= 1 /\ (GWakeFirst => ~sc[u].min0)
+  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.route = "svc"])]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+DropHttpScaledObject(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode # "http0" /\ sc[u].hso
+  /\ GDropAfterRoute => sc[u].route = "svc"
+  /\ sc' = [sc EXCEPT ![u].hso = FALSE, ![u].tbl = FALSE]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
 
@@ -1443,7 +1513,8 @@ Next ==
   \/ \E u \in Units : CleanupPatch(u) \/ Issue(u) \/ CollectSecret(u) \/ RootReady(u)
                       \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
                       \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
-                      \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
+                      \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ApplyHttpScaledObject(u) \/ AddonScaledObject(u) \/ ProveInterceptor(u)
+                      \/ RouteToInterceptor(u) \/ RouteToService(u) \/ Wake(u) \/ Doze(u) \/ DropHttpScaledObject(u) \/ RaiseFloor(u)
                       \/ OpDecide(u) \/ OpAdmit(u) \/ OpLand(u)
                       \/ \E m \in {"manual", "hpa", "http0"} : SetMode(u, m)
                       \/ CreateAdmit(u, 0) \/ CreateAdmit(u, 2) \/ CreateLand(u) \/ RemoveLastFinalizer(u)
@@ -1514,6 +1585,12 @@ NoLiveChildDeleted ==
 \* A root that is gone never gets a dependent again.
 NoLateDependent ==
   [][\A u \in Units : st[u] = "Gone" => \A d \in Units : (secret'[d] = u => secret[d] = u)]_vars
+
+\* The interceptor gets a host only while it routes it to the workload through
+\* an HTTPScaledObject.
+InterceptorRoutesItsHosts ==
+  \A u \in Units : (u[2] = "srv" /\ st[u] \in {"Preparing", "Retained"} /\ On("scale") /\ sc[u].route = "icpt") =>
+     sc[u].tbl /\ sc[u].hso
 
 SingleScaleChain ==
   \A u \in Units : (u[2] = "srv" /\ st[u] \in {"Preparing", "Retained"} /\ On("scale")) =>
@@ -1609,7 +1686,7 @@ Fairness ==
   /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(Restore)
   /\ WF_vars(RestoreDone) /\ WF_vars(Abandon) /\ WF_vars(RollForward) /\ WF_vars(CommitActivation)
   /\ WF_vars(Supersede) /\ WF_vars(ApplyPause) /\ WF_vars(CertifyPause) /\ WF_vars(ResumeDone)
-  /\ \A u \in Units : WF_vars(KedaDecide(u)) /\ WF_vars(DropInterceptor(u)) /\ WF_vars(RaiseFloor(u))
+  /\ \A u \in Units : WF_vars(KedaDecide(u)) /\ WF_vars(RouteToService(u)) /\ WF_vars(DropHttpScaledObject(u)) /\ WF_vars(RaiseFloor(u))
   /\ \A x \in Routers : WF_vars(Propagate(x)) /\ \A u \in Units : WF_vars(Answer(x, u))
   /\ \A l \in Leaders : WF_vars(\E u \in Units : PlanRetire(l, u)) /\ WF_vars(CommitRetire(l))
 

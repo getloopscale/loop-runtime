@@ -9,14 +9,15 @@ import os
 OUT = os.path.dirname(os.path.abspath(__file__))
 GUARDS = """GActivationIntent GCertCurrent GBarrierCAS GEvidenceSameAttempt GReadAfterStore GUpdateProof
 GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclusiveIssuer GNoIssuanceInFlight
-GSingleChain GChainTarget GCanonicalChain GScaleOrder GHttpZeroProven GPauseDrain
+GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
-GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption""".split()
+GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
+GRouteAfterTable GMinAfterRoute GDropAfterRoute GSkipAddonSO GWakeFirst""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
-NoLiveChildDeleted SingleScaleChain ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
+NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
 ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
 
@@ -50,7 +51,11 @@ SCEN = {
  'analysis-deletion': (["promote", "canary", "analysis", "deletion"], 2, 1, 0, 1, True, True),
  'scale-pause-two':   (["scale", "pause", "opwrite"], 2, 1, 0, 1, True, True),
  'scale-objects':     (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
- 'scale-objects-deep': (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
+ 'scale-objects-deep': (["scale", "pause", "objects", "opwrite", "alternate"], 1, 1, 0, 1, True, True),
+ # HTTP at zero with the route alternating between the interceptor and the Service,
+ # against the pause and the operator's writes: 1.26 million states, 114s on 3 CPUs.
+ # The objects mechanism joins them in scale-objects-deep.
+ 'scale-alternate':   (["scale", "pause", "opwrite", "alternate"], 1, 1, 0, 1, True, True),
  'scale-objects-three': (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
 }
 
@@ -68,7 +73,7 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     # three in the deep one. The deletion mutants violate with two; the
     # operator's exemption from the bounds needs three, and its mutant finds
     # the violation in seconds (scale-objects-three).
-    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3,
+    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3, 'scale-alternate': 4,
           'scale-objects-three': 3}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
@@ -106,7 +111,11 @@ MUTANTS = [
  ('GChainTarget', 'scale-two', 'inv', 'SingleScaleChain', 'autoscaler target redirected'),
  ('GCanonicalChain', 'scale', 'inv', 'SingleScaleChain', 'mode change without the canonical controller'),
  ('GScaleOrder', 'scale', 'inv', 'ScaleCapacity', 'floor raised before the capacity is there'),
- ('GHttpZeroProven', 'scale', 'inv', 'ScaleCapacity', 'zero without the interceptor proven'),
+ ('GRouteAfterTable', 'scale', 'inv', 'InterceptorRoutesItsHosts', 'route moved to the interceptor before it routes the host'),
+ ('GMinAfterRoute', 'scale', 'inv', 'ScaleCapacity', 'minimum dropped to zero while the route is on the Service'),
+ ('GDropAfterRoute', 'scale', 'inv', 'InterceptorRoutesItsHosts', 'HTTPScaledObject removed while the route is on the interceptor'),
+ ('GSkipAddonSO', 'scale', 'inv', 'SingleScaleChain', 'the add-on creates a ScaledObject of its own'),
+ ('GWakeFirst', 'scale-alternate', 'inv', 'ScaleCapacity', 'route back on the Service with the minimum still 0'),
  ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised without the conditional write that ends older attempts'),
  ('GScaleBounds', 'scale', 'inv', 'ScaleCapacity', 'the admission checks the pause and not the minimum of the ScaledObject'),
  ('GNoWriterExemption', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds'),
