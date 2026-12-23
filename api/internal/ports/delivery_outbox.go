@@ -72,6 +72,11 @@ var (
 	// carry yet: deletion and moves need their own commands, and a compensation needs the
 	// content that was ACTIVE before the operation it cancels.
 	ErrDeliveryOperationNotSupported = errors.New("the outbox does not carry this operation kind yet")
+	// ErrDeliveryEnvironmentRecovering is returned for a revision or a settlement of an
+	// environment that left Serving because the database was restored (migration 000103):
+	// it decides nothing until recovery compared it with the cell. Sending it again cannot
+	// succeed before that.
+	ErrDeliveryEnvironmentRecovering = errors.New("the delivery environment is recovering from a database restore")
 	// ErrDeliveryClaimNotCurrent is returned when a claim is not the current, unexpired
 	// claim of a pending command of the cell: it expired, another claim replaced it, a
 	// newer revision superseded the command, or the command belongs to another cell.
