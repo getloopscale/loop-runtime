@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: Apache-2.0
+-- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- Grants loop_runtime_worker the privileges the engine's cross-tenant paths execute

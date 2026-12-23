@@ -29,6 +29,25 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cd operators && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /loop-runtime-tenant-operator ./cmd/tenant-operator
 
+# The license texts the image carries, as THIRD_PARTY_NOTICES describes: the Go modules the
+# binary links (go-licenses), the Go standard library, and the code copied into this repository.
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
+    && cd operators && go-licenses check ./cmd/tenant-operator --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ --ignore github.com/minio/madmin-go/v3 \
+    && go-licenses save ./cmd/tenant-operator --save_path /licenses/modules --ignore github.com/getloopscale/ --ignore github.com/minio/madmin-go/v3 \
+    && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE \
+    && mkdir -p /licenses/third_party && cp -R third_party/. /licenses/third_party/ \
+    && find /licenses/third_party -type f ! \( -name METADATA -o -name 'LICEN[CS]E*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -exec rm -f {} +
+# go-licenses refuses github.com/minio/madmin-go/v3, which is AGPL-3.0: the ignore above keeps
+# that refusal out of the build until #1263 removes the module, and its license text is copied
+# by hand, with its NOTICE, so the image does not ship it without them.
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    mkdir -p /licenses/modules/github.com/minio/madmin-go/v3 \
+    && dir="$(cd operators && go list -m -f '{{.Dir}}' github.com/minio/madmin-go/v3)" \
+    && cp "$dir/LICENSE" "$dir/NOTICE" /licenses/modules/github.com/minio/madmin-go/v3/
+COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
@@ -36,6 +55,7 @@ LABEL org.opencontainers.image.title="loopruntime-tenant-operator"
 LABEL org.opencontainers.image.description="LoopRuntime PaaS Tenant+Environment operator"
 
 COPY --from=builder /loop-runtime-tenant-operator /usr/local/bin/loop-runtime-tenant-operator
+COPY --from=builder /licenses /licenses
 EXPOSE 8080 8081
 
 # T8.1 of deep-review-remediation-plan (closes find_infra_001 HIGH).
