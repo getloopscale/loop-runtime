@@ -415,8 +415,10 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 			'acknowledged', now(), gen_random_uuid(), now(), 'uid-1', 'rec-1', 1, snapshot_digest
 			FROM delivery_revisions WHERE environment_uid = $1`,
 		`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind,
-			snapshot_digest, target_resource_uid, target_record_uid)
-			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-2', 'rec-1'
+			snapshot_digest, target_resource_uid, target_record_uid, state, completed_at, claim_id, claim_expires_at,
+			acked_resource_uid, acked_record_uid, acked_generation, acked_snapshot_digest)
+			SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-2', 'rec-1',
+			'acknowledged', now(), gen_random_uuid(), now(), 'uid-2', 'rec-1', 1, snapshot_digest
 			FROM delivery_revisions WHERE environment_uid = $1`,
 		`INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid) VALUES ($1, 'cell-0', 'tn-dout-a', 'uid-1')`,
 		`INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, bound_record_uid, binding_generation,
@@ -433,20 +435,21 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 	if _, err := empty.Exec(ctx, migrationStatements(t, "000101_delivery_status_version.up.sql")); err != nil {
 		t.Fatalf("000101 again after its rollback: %v", err)
 	}
-	var commands, states, statuses, version int
+	var commands, states, statuses, version, retired int
 	var acked string
 	if err := empty.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery_commands WHERE environment_uid = $1),
 		(SELECT count(*) FROM delivery_cell_states WHERE environment_uid = $1),
 		(SELECT count(*) FROM delivery_cell_states WHERE environment_uid = $1 AND status_uid IS NOT NULL),
 		(SELECT status_version FROM delivery_cell_states WHERE environment_uid = $1 AND cell_id = 'cell-0'),
-		(SELECT acked_resource_uid FROM delivery_cell_states WHERE environment_uid = $1 AND cell_id = 'cell-0')`,
-		env.UID).Scan(&commands, &states, &statuses, &version, &acked); err != nil {
+		(SELECT acked_resource_uid FROM delivery_cell_states WHERE environment_uid = $1 AND cell_id = 'cell-0'),
+		(SELECT count(*) FROM delivery_retired_uids WHERE environment_uid = $1 AND resource_uid = 'uid-1')`,
+		env.UID).Scan(&commands, &states, &statuses, &version, &acked, &retired); err != nil {
 		t.Fatal(err)
 	}
-	if commands != 1 || states != 1 || statuses != 0 || version != 1 || acked != "uid-1" {
-		t.Fatalf("after 000101: %d commands, %d cell states, %d statuses, version %d, acknowledged %s; want the apply alone, "+
-			"cell-0's state at the UID its apply read back with no status at version 1, and cell-1's dropped",
-			commands, states, statuses, version, acked)
+	if commands != 1 || states != 1 || statuses != 0 || version != 1 || acked != "uid-1" || retired != 1 {
+		t.Fatalf("after 000101: %d commands, %d cell states, %d statuses, version %d, acknowledged %s, uid-1 retired %d times; "+
+			"want the apply alone, cell-0's state at the UID its apply read back with no status at version 1, cell-1's dropped, "+
+			"and uid-1 still retired", commands, states, statuses, version, acked, retired)
 	}
 	_ = empty.Rollback(ctx)
 }
