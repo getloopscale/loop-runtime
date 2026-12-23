@@ -115,6 +115,11 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The scale pause reads a paused Deployment's scale and checks, in a dry run, that the
+  # guard refuses a write to it (scalepause.Pause).
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "update"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -199,9 +204,11 @@ subjects:
 # The operator proves that a root has no dependent left, and that an environment's namespace
 # holds no object, from a listing of every resource the API serves in the namespace
 # (barrier.Verifier): a dependent can be of any type, the Secrets and CertificateRequests
-# cert-manager derives included. The tenant controller binds this role in each delivery
-# namespace it creates, under the role's own name, and nowhere else: the operator lists no
-# Secret of the platform or of another namespace. It reads no object by name with it.
+# cert-manager derives included. The proof also lists a namespace that is already gone, where
+# an object admitted before its deletion can still be stored, and a RoleBinding would have gone
+# with the namespace: so the listing is cluster-wide. It is list only: the operator reads no
+# object by name and writes nothing with it. Listing Secrets reads their data; narrowing that
+# is #1180.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -210,6 +217,19 @@ rules:
   - apiGroups: ["*"]
     resources: ["*"]
     verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-inventory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-delivery-operator-inventory
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
 ---
 # The operator reads the runtime configuration of every router replica (Traefik's
 # /api/rawdata, which listens on the pod's loopback only) through a port forward, to
@@ -249,15 +269,6 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentregistrations", "cellenvironments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # The operator's listing in each delivery namespace it creates: a RoleBinding to
-  # loop-runtime-delivery-operator-inventory, the one role it may bind.
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["rolebindings"]
-    verbs: ["get", "create"]
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["clusterroles"]
-    resourceNames: ["loop-runtime-delivery-operator-inventory"]
-    verbs: ["bind"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
