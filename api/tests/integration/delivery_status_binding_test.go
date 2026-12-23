@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -366,19 +367,24 @@ func TestDeliveryRebindAndANewRevisionInBothOrders(t *testing.T) {
 		if _, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); err != nil {
 			t.Fatal(err)
 		}
+		statusTx, statusPID := f.beginWorker(t)
 		done := make(chan struct{})
+		var outcome string
 		var statusErr error
 		go func() {
 			defer close(done)
-			statusErr = f.dispatch.ReportStatus(context.Background(), f.statusPair(t, env, "uid-1", "rec-2", 1, 1))
+			outcome, statusErr = reportInTx(t, statusTx, f.statusPair(t, env, "uid-1", "rec-2", 1, 1))
 		}()
-		waitAnyBlockedBehind(t, f.worker, pid, done)
+		waitBlockedBehind(t, f.worker, statusPID, pid, done)
 		if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
 			t.Fatal(err)
 		}
 		<-done
-		if !errors.Is(statusErr, ports.ErrDeliveryPairNotBound) {
-			t.Fatalf("status behind the new revision: err = %v, want ErrDeliveryPairNotBound", statusErr)
+		if statusErr != nil || outcome != "not_bound" {
+			t.Fatalf("status behind the new revision: %q, %v, want not_bound", outcome, statusErr)
+		}
+		if err := statusTx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
 		}
 		if got := f.rebinds(t, env); len(got) != 0 {
 			t.Fatalf("a rebind was issued next to the pending apply: %+v", got)
@@ -387,32 +393,18 @@ func TestDeliveryRebindAndANewRevisionInBothOrders(t *testing.T) {
 	t.Run("status first", func(t *testing.T) {
 		f, env := boundEnvironment(t, "rebind-order-status")
 		statusTx, statusPID := f.beginWorker(t)
-		st := f.statusPair(t, env, "uid-1", "rec-2", 1, 1)
-		var envUID pgtype.UUID
-		if err := envUID.Scan(env.UID); err != nil {
-			t.Fatal(err)
-		}
-		outcome, err := generated.New().ReportDeliveryStatus(context.Background(), statusTx, generated.ReportDeliveryStatusParams{
-			CellID: st.CellID, EnvironmentUid: envUID, ResourceUid: st.ResourceUID, RecordUid: st.RecordUID, Seq: st.Seq,
-			Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
-			ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
-		})
+		outcome, err := reportInTx(t, statusTx, f.statusPair(t, env, "uid-1", "rec-2", 1, 1))
 		if err != nil || outcome != "rebind_issued" {
 			t.Fatalf("status in the held transaction: %q, %v, want rebind_issued", outcome, err)
 		}
-		done := make(chan struct{})
-		var recordErr error
-		go func() {
-			defer close(done)
-			_, recordErr = f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
-		}()
-		waitAnyBlockedBehind(t, f.worker, statusPID, done)
+		recordPID, done, recordErr := f.recordInBackground(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+		waitBlockedBehind(t, f.worker, recordPID, statusPID, done)
 		if err := statusTx.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		<-done
-		if recordErr != nil {
-			t.Fatalf("revision behind the rebind: %v", recordErr)
+		if *recordErr != nil {
+			t.Fatalf("revision behind the rebind: %v", *recordErr)
 		}
 		if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "superseded" {
 			t.Fatalf("rebinds = %+v, want the one superseded by the revision", got)
@@ -556,13 +548,8 @@ func TestDeliveryAcknowledgementInTheClaimsTransactionAndANewRevision(t *testing
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim in the held transaction: %d, %v", len(claimed), err)
 	}
-	done := make(chan struct{})
-	var recordErr error
-	go func() {
-		defer close(done)
-		_, recordErr = f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c"))
-	}()
-	waitAnyBlockedBehind(t, f.worker, claimPID, done)
+	recordPID, done, recordErr := f.recordInBackground(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c"))
+	waitBlockedBehind(t, f.worker, recordPID, claimPID, done)
 	outcome, err := q.AcknowledgeDeliveryCommand(ctx, claimTx, generated.AcknowledgeDeliveryCommandParams{
 		CellID: "cell-0", ID: claimed[0].ID, ClaimID: claimed[0].ClaimID, ResourceUid: "uid-1", RecordUid: testRecord,
 		Generation: 2, SnapshotDigest: claimed[0].SnapshotDigest,
@@ -574,8 +561,8 @@ func TestDeliveryAcknowledgementInTheClaimsTransactionAndANewRevision(t *testing
 		t.Fatal(err)
 	}
 	<-done
-	if recordErr != nil {
-		t.Fatalf("the revision behind the claimed command: %v", recordErr)
+	if *recordErr != nil {
+		t.Fatalf("the revision behind the claimed command: %v", *recordErr)
 	}
 	if cs := f.cellState(t, env); cs.AckedRevision != 2 || cs.BindingGeneration != 2 {
 		t.Fatalf("cell state = %+v, want revision 2 acknowledged at generation 2", cs)
@@ -602,4 +589,36 @@ func waitDoneOrBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, don
 			return true
 		}
 	}
+}
+
+// reportInTx judges a status in the caller's transaction and returns the outcome the
+// function gave.
+func reportInTx(t *testing.T, tx pgx.Tx, st ports.DeliveryStatus) (string, error) {
+	t.Helper()
+	var envUID pgtype.UUID
+	if err := envUID.Scan(st.EnvironmentUID); err != nil {
+		t.Fatal(err)
+	}
+	return generated.New().ReportDeliveryStatus(context.Background(), tx, generated.ReportDeliveryStatusParams{
+		CellID: st.CellID, EnvironmentUid: envUID, ResourceUid: st.ResourceUID, RecordUid: st.RecordUID, Seq: st.Seq,
+		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
+		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
+	})
+}
+
+// recordInBackground opens a transaction, returns its backend PID, and records the revision
+// in it on another goroutine, committing when the call succeeds. done closes when it
+// returns, and the error is readable after that.
+func (f deliveryOutboxFixture) recordInBackground(t *testing.T, tenant string, in ports.DeliveryRevisionRequest) (int32, <-chan struct{}, *error) {
+	t.Helper()
+	tx, pid := f.begin(t, tenant)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		if _, err = f.outbox.RecordRevision(asTenant(tenant), tx, in); err == nil {
+			err = tx.Tx.Commit(asTenant(tenant))
+		}
+	}()
+	return pid, done, &err
 }
