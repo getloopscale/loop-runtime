@@ -273,6 +273,7 @@ case "$1" in
     for a in "$@"; do ref=$a; done
     case "$ref" in public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`"; exit 0 ;; esac
     echo "not found" >&2; exit 1 ;;
+  manifest) echo "not found" >&2; exit 1 ;;
 esac
 exit 0
 `)
@@ -347,5 +348,40 @@ exit 0
 	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock), "share")
 	if err != nil {
 		t.Fatalf("a tag read once must be the one checked: %v\n%s", err, out)
+	}
+}
+
+// oras resolves a manifest with a HEAD request and tags it after a GET: a registry may answer
+// the one and not yet the other. The copy waits until the manifest can be fetched before it
+// tags it.
+func TestChartMirrorShareWaitsUntilTheManifestCanBeFetched(t *testing.T) {
+	bin, calls := shareHarness(t, "the reviewed package")
+	writeStub(t, bin, "oras", `echo "oras $*" >>"`+calls+`"
+state="`+bin+`"
+case "$1" in
+  login) cat >/dev/null ;;
+  cp) touch "$state/held" "$state/unfetched" ;;
+  manifest)
+    if [ -f "$state/unfetched" ]; then rm -f "$state/unfetched"; echo "Error response from registry: not found" >&2; exit 1; fi
+    [ -f "$state/held" ] || { echo "not found" >&2; exit 1; } ;;
+  tag)
+    if [ -f "$state/unfetched" ]; then echo "Error response from registry: not found" >&2; exit 1; fi
+    touch "$state/tagged" ;;
+  resolve)
+    ref=""
+    for a in "$@"; do ref=$a; done
+    case "$ref" in public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`"; exit 0 ;; esac
+    case "${ref##*/}" in
+      *@*) [ -f "$state/held" ] || { echo "not found" >&2; exit 1; } ;;
+      *) [ -f "$state/tagged" ] || { echo "not found" >&2; exit 1; } ;;
+    esac
+    echo "sha256:`+ociSourceDigest+`" ;;
+esac
+exit 0
+`)
+	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock), "share")
+	if err != nil {
+		t.Fatalf("a manifest fetchable a moment after its push must be tagged: %v\n%s", err, out)
 	}
 }
