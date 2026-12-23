@@ -142,6 +142,15 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The scale pause reads a paused Deployment's scale and checks, in a dry run, that the
+  # guard refuses a write to it (scalepause.Pause); before that it reads the guard's
+  # registration, to check it is installed as the operator registers it.
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "update"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    verbs: ["get"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
@@ -166,6 +175,11 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The AnalysisRuns of a promotion: the operator creates each one and sets its spec; the
+  # Argo analysis controller runs it and writes its status.
+  - apiGroups: ["argoproj.io"]
+    resources: ["analysisruns"]
+    verbs: ["get", "list", "watch", "create"]
   # Read only: health and diagnostics of what the rendered objects derive.
   - apiGroups: [""]
     resources: ["pods", "events"]
@@ -173,6 +187,11 @@ rules:
   - apiGroups: ["apps"]
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
+  # The barrier and the retirement find an environment's namespaces by its label and read
+  # their phase (barrier.Verifier).
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -182,6 +201,62 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: loop-runtime-delivery-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
+# The barrier's write record: one ConfigMap per environment in the platform namespace, read,
+# created and replaced by the operator (barrier.Store), never listed nor deleted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-delivery-operator-record
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-record
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-delivery-operator-record
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
+# The operator proves that a root has no dependent left, and that an environment's namespace
+# holds no object, from a listing of every resource the API serves in the namespace
+# (barrier.Verifier): a dependent can be of any type, the Secrets and CertificateRequests
+# cert-manager derives included. The proof also lists a namespace that is already gone, where
+# an object admitted before its deletion can still be stored, and a RoleBinding would have gone
+# with the namespace: so the listing is cluster-wide. It is list only: the operator reads no
+# object by name and writes nothing with it. Listing Secrets reads their data; narrowing that
+# is #1180.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-delivery-operator-inventory
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-inventory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-delivery-operator-inventory
 subjects:
   - kind: ServiceAccount
     name: {{ .Values.cellDelivery.operatorServiceAccount }}

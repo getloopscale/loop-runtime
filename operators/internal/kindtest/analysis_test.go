@@ -61,12 +61,12 @@ func TestArgoControllerRunsAnalysisRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dyn.Resource(analysisRuns).Namespace(ns).Create(ctx, analysisRun(ns, "probe"), metav1.CreateOptions{}); err != nil {
+	if _, err := adminDyn.Resource(analysisRuns).Namespace(ns).Create(ctx, analysisRun(ns, "probe"), metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		run, err := dyn.Resource(analysisRuns).Namespace(ns).Get(ctx, "probe", metav1.GetOptions{})
+		run, err := adminDyn.Resource(analysisRuns).Namespace(ns).Get(ctx, "probe", metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,11 @@ func TestEveryOperatorWriteReachesTheBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writes().Open(ctx, env, 1, ns); err != nil {
+	// The record is the operator's own write in the platform namespace.
+	switch err := writes().Open(ctx, env, 1, ns); {
+	case refusal(err):
+		t.Fatalf("the barrier refused the operator's write in the platform namespace, its record: %v", err)
+	case err != nil:
 		t.Fatal(err)
 	}
 	unlabeled, err := namespace(ctx, "reach-unlabeled", "")
@@ -197,7 +201,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if len(open) != 0 {
 		t.Fatalf("the stored CREATE is still pending: %+v", open)
 	}
-	orphan, err := dyn.Resource(analysisRuns).Namespace(exec).Get(ctx, "step-1", metav1.GetOptions{})
+	orphan, err := adminDyn.Resource(analysisRuns).Namespace(exec).Get(ctx, "step-1", metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("the AnalysisRun stored in the gone namespace: %v", err)
 	}
@@ -209,13 +213,13 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	// An administrator removes the orphan, by its UID.
 	uid := orphan.GetUID()
-	if err := dyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
+	if err := adminDyn.Resource(analysisRuns).Namespace(exec).Delete(ctx, "step-1", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
 		t.Fatalf("the administrator's DELETE of the orphan in the gone namespace %s: %v", exec, err)
 	}
 	if err := verifier().Finish(ctx, writes(), env); err != nil {
 		t.Fatalf("the end of the environment once the AnalysisRun is gone: %v", err)
 	}
-	left, err := dyn.Resource(analysisRuns).Namespace(exec).List(ctx, metav1.ListOptions{})
+	left, err := adminDyn.Resource(analysisRuns).Namespace(exec).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

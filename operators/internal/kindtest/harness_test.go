@@ -12,6 +12,12 @@
 // an operator of its own name (loop-runtime-operator-<run ID>), and the barrier fences the
 // requests of its writer only, so a mutant run started by the mutation controls never meets
 // the webhooks of the run that started it.
+//
+// The operator holds what production grants it and nothing more: each run binds its user to the
+// operator's roles of the cell delivery chart (install.sh applies them), as the chart binds
+// them to the operator's ServiceAccount. The record, the webhooks' reads, the verifier, the
+// retirement and every Writer run as that user. The namespace
+// exclusion webhook guards this run's environment namespaces, as it guards a cell's.
 package kindtest
 
 import (
@@ -42,19 +48,24 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/exclusion"
 	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
@@ -78,6 +89,10 @@ var (
 	adminCfg    *rest.Config
 	operatorCfg *rest.Config
 	admin       client.Client
+	// adminDyn is the administrator's dynamic client, for what a test sets up or checks.
+	adminDyn dynamic.Interface
+	// operatorAPI, dyn and disc are the operator's clients: they hold the production RBAC only.
+	operatorAPI client.Client
 	dyn         dynamic.Interface
 	disc        discovery.DiscoveryInterface
 	runID       string
@@ -128,10 +143,7 @@ func run(m *testing.M) (int, error) {
 	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
 		return 0, err
 	}
-	if dyn, err = dynamic.NewForConfig(cfg); err != nil {
-		return 0, err
-	}
-	if disc, err = discovery.NewDiscoveryClientForConfig(cfg); err != nil {
+	if adminDyn, err = dynamic.NewForConfig(cfg); err != nil {
 		return 0, err
 	}
 	b := make([]byte, 4)
@@ -140,23 +152,133 @@ func run(m *testing.M) (int, error) {
 	}
 	runID = hex.EncodeToString(b)
 	operatorName = "loop-runtime-operator-" + runID
-	// The operator is its own user: the barrier fences its requests and no one else's.
+	// The operator is its own user: the barrier fences its requests and no one else's. It
+	// is in no group but the authenticated users', so it holds only the roles bound to it.
 	operatorCfg = rest.CopyConfig(cfg)
-	operatorCfg.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:masters"}}
+	operatorCfg.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:authenticated"}}
 	operatorCfg.Timeout = 60 * time.Second
 	barrier.SendAuditIDs(operatorCfg)
+	if operatorAPI, err = client.New(operatorCfg, client.Options{Scheme: scheme}); err != nil {
+		return 0, err
+	}
+	if dyn, err = dynamic.NewForConfig(operatorCfg); err != nil {
+		return 0, err
+	}
+	if disc, err = discovery.NewDiscoveryClientForConfig(operatorCfg); err != nil {
+		return 0, err
+	}
 
 	ctx := context.Background()
 	err = admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}})
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		return 0, err
 	}
+	unbind, err := bindOperator(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer unbind()
 	stop, err := startWebhooks(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer stop()
 	return m.Run(), nil
+}
+
+// The roles of the cell delivery chart the operator holds (install.sh applies them).
+const (
+	operatorRole        = "loop-runtime-delivery-operator"
+	operatorRecordRole  = "loop-runtime-delivery-operator-record"
+	operatorRoutersRole = "loop-runtime-delivery-operator-routers"
+	operatorListingRole = "loop-runtime-delivery-operator-inventory"
+	routersNamespace    = "traefik"
+)
+
+// operatorSubject is this run's operator as a subject of a binding.
+func operatorSubject() []rbacv1.Subject {
+	return []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorName}}
+}
+
+// bindOperator binds this run's operator to the operator's roles of the cell delivery chart,
+// as the chart binds them to the operator's ServiceAccount. A role the cell lacks fails the
+// run: the operator would hold less than production grants.
+func bindOperator(ctx context.Context) (func(), error) {
+	for _, role := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: operatorRole}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: operatorListingRole}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: operatorRecordRole}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: operatorRoutersRole}},
+	} {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(role), role); err != nil {
+			return nil, fmt.Errorf("the cell delivery role %s (install.sh applies the chart's RBAC): %w", role.GetName(), err)
+		}
+	}
+	name := "kindtest-operator-" + runID
+	bindings := []client.Object{
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorRole}, Subjects: operatorSubject()},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name + "-listing"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: operatorListingRole}, Subjects: operatorSubject()},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: name},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRecordRole}, Subjects: operatorSubject()},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: routersNamespace, Name: name},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: operatorRoutersRole}, Subjects: operatorSubject()},
+	}
+	var created []client.Object
+	unbind := func() {
+		for _, b := range created {
+			_ = admin.Delete(context.Background(), b)
+		}
+	}
+	for _, b := range bindings {
+		if err := admin.Create(ctx, b); err != nil {
+			unbind()
+			return nil, fmt.Errorf("bind the operator: %w", err)
+		}
+		created = append(created, b)
+	}
+	return unbind, nil
+}
+
+// systemUsers are the users the exclusion webhook lets create in this run's environment
+// namespaces besides the operator and cert-manager: the kube-controller-manager controllers that
+// populate every namespace or derive the workloads' objects (kubeadm runs each under its own
+// ServiceAccount), the users of the Argo Rollouts and KEDA controllers as their Deployments
+// run them, and the administrator of the kind cell, which writes in this suite what the
+// platform's other controllers write in a cell (the namespaces' scaffolding, the
+// NetworkPolicies) and the fixtures of the tests.
+//
+// The derived producers are not fenced by the barrier here: issue #1176 tracks fencing them.
+func systemUsers(ctx context.Context) ([]string, error) {
+	users := []string{}
+	for _, controller := range []string{
+		"root-ca-cert-publisher", "service-account-controller", "deployment-controller",
+		"replicaset-controller", "job-controller", "endpointslice-controller", "endpoint-controller",
+		"endpointslicemirroring-controller",
+	} {
+		users = append(users, "system:serviceaccount:kube-system:"+controller)
+	}
+	for _, d := range []client.ObjectKey{{Namespace: "argo-rollouts", Name: "argo-rollouts"}, {Namespace: "keda", Name: "keda-operator"}} {
+		dep := &appsv1.Deployment{}
+		if err := admin.Get(ctx, d, dep); err != nil {
+			return nil, fmt.Errorf("the controller %s: %w", d, err)
+		}
+		sa := dep.Spec.Template.Spec.ServiceAccountName
+		if sa == "" {
+			return nil, fmt.Errorf("the controller %s names no ServiceAccount", d)
+		}
+		users = append(users, "system:serviceaccount:"+d.Namespace+":"+sa)
+	}
+	kube, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		return nil, err
+	}
+	self, err := kube.AuthenticationV1().SelfSubjectReviews().Create(ctx, &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the administrator's user: %w", err)
+	}
+	return append(users, self.Status.UserInfo.Username), nil
 }
 
 // kindGateway is the IPv4 address of this host on the kind docker network: the API server
@@ -198,8 +320,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
 		Controllers: []string{certManagerUser},
-		Record:      &barrier.Store{Client: admin, Namespace: platformNamespace, Admissible: roots.Admissible},
-		Evidence:    &barrier.Store{Client: admin, Namespace: platformNamespace},
+		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Admissible: roots.Admissible},
+		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace},
 		Environment: environmentOf,
 		References:  routes.References,
 	})
@@ -211,11 +333,20 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
-	guard, err := scalepause.Admission{Reader: admin}.Handler()
+	guard, err := scalepause.Admission{Reader: operatorAPI}.Handler()
 	if err != nil {
 		return nil, err
 	}
 	mux.Handle("/scale-guard", scaleRefusals.record(guard))
+	system, err := systemUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	exclusive, err := exclusion.Admission{Operator: operatorName, System: system, Controllers: []string{certManagerUser}}.Handler()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/exclusive", exclusive)
 	mux.HandleFunc("/hold-scale", scaleHolds.serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
@@ -285,6 +416,19 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	cmCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-cert-manager-" + runID}, Webhooks: fenced,
 	}
+	// The namespace exclusion, registered as production registers it, narrowed to this run's
+	// namespaces: one left behind by a run that died fails closed for that run's only.
+	exclusiveHooks := exclusion.Webhooks(url("/exclusive"))
+	for i := range exclusiveHooks {
+		for _, sel := range []*metav1.LabelSelector{exclusiveHooks[i].NamespaceSelector, exclusiveHooks[i].ObjectSelector} {
+			if sel != nil {
+				sel.MatchLabels = map[string]string{runLabel: runID}
+			}
+		}
+	}
+	exclusiveCfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-exclusive-" + runID}, Webhooks: exclusiveHooks,
+	}
 	ignore, never := admissionregistrationv1.Ignore, admissionregistrationv1.NeverReinvocationPolicy
 	early := &admissionregistrationv1.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "kindtest-hold-" + runID},
@@ -305,7 +449,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		}
 		_ = srv.Close()
 	}
-	for _, obj := range []client.Object{cfg, cmCfg, early, guardCfg, policy, binding} {
+	for _, obj := range []client.Object{cfg, cmCfg, exclusiveCfg, early, guardCfg, policy, binding} {
 		if err := admin.Create(ctx, obj); err != nil {
 			stop()
 			return nil, fmt.Errorf("register %s: %w", obj.GetName(), err)
@@ -320,32 +464,66 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		stop()
 		return nil, err
 	}
+	if err := probeExclusion(ctx); err != nil {
+		stop()
+		return nil, err
+	}
 	return stop, nil
 }
 
 // probe waits until the API server sends the operator's writes to the barrier: a CREATE
-// without an attempt in its field manager is refused by it.
+// without an attempt in its field manager is refused by it. The probe is a Service, an object
+// the operator's role lets it create.
 func probe(ctx context.Context) error {
 	env := "probe-" + runID
 	ns, err := namespace(ctx, "probe", env)
 	if err != nil {
 		return err
 	}
-	if err := writes().Open(ctx, env, 1, ns); err != nil {
-		return err
-	}
+	// No record is opened: the barrier refuses a write without an attempt before it reads
+	// one, and the record is the operator's write that TestEveryOperatorWriteReachesTheBarrier
+	// checks the barrier lets through.
 	op, err := client.New(operatorCfg, client.Options{Scheme: scheme})
 	if err != nil {
 		return err
 	}
 	deadline := time.Now().Add(2 * time.Minute)
 	for i := 0; ; i++ {
-		err := op.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("probe-%d", i)}})
+		err := op.Create(ctx, probeService(ns, fmt.Sprintf("probe-%d", i)))
 		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName) {
 			return nil
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the barrier webhook refused no write without an attempt within two minutes (last answer: %v)", err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func probeService(ns, name string) *corev1.Service {
+	return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}}
+}
+
+// probeExclusion waits until the API server sends the CREATEs in this run's environment
+// namespaces to the exclusion webhook: one by a user it does not list, who holds every right
+// RBAC can grant, is refused by it.
+func probeExclusion(ctx context.Context) error {
+	ns := "probe-" + runID
+	cfg := rest.CopyConfig(adminCfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "kindtest-intruder-" + runID, Groups: []string{"system:masters"}}
+	intruder, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(2 * time.Minute)
+	for i := 0; ; i++ {
+		err := intruder.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: fmt.Sprintf("intruder-%d", i)}})
+		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), exclusion.WebhookName) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the exclusion webhook refused no foreign CREATE within two minutes (last answer: %v)", err)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -371,7 +549,7 @@ func probePolicy(ctx context.Context) error {
 // environmentOf maps a namespace to its environment, the value of its environment label.
 func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	n := &corev1.Namespace{}
-	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {
+	if err := operatorAPI.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {
 		return "", false, err
 	}
 	env, ok := n.Labels[barrier.EnvironmentLabel]
@@ -392,7 +570,9 @@ func namespace(ctx context.Context, prefix, env string) (string, error) {
 	return name, nil
 }
 
-func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func writes() *barrier.Store {
+	return &barrier.Store{Client: operatorAPI, Namespace: platformNamespace}
+}
 
 func operatorClient(t *testing.T) client.Client {
 	t.Helper()
@@ -404,7 +584,7 @@ func operatorClient(t *testing.T) client.Client {
 }
 
 func verifier() *barrier.Verifier {
-	return &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}
+	return &barrier.Verifier{Client: operatorAPI, Discovery: disc, Dynamic: dyn}
 }
 
 // holdPoint holds the requests it is sent until the test releases them.

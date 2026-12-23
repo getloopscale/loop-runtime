@@ -132,6 +132,19 @@ helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
   --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
   --wait --timeout 5m
 
+# The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the
+# ClusterRoles and Roles of the operator and the agent. The tests bind each run's operator to the
+# operator's roles, so it holds exactly what production grants.
+kubectl create namespace loop-runtime-system
+helm dependency build "$repo/charts/loop-runtime-admission-policies" >/dev/null
+helm template loop-runtime-admission-policies "$repo/charts/loop-runtime-admission-policies" \
+  --namespace loop-runtime-system --show-only templates/rbac-cell-delivery.yaml >"$work/rbac-cell-delivery.yaml"
+for role in clusterrole/loop-runtime-delivery-operator clusterrole/loop-runtime-delivery-operator-inventory \
+  role/loop-runtime-delivery-operator-record role/loop-runtime-delivery-operator-routers; do
+  grep -q "name: ${role#*/}$" "$work/rbac-cell-delivery.yaml" || { echo "the chart renders no $role" >&2; exit 1; }
+done
+kubectl apply -f "$work/rbac-cell-delivery.yaml"
+
 # The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
 # version, so the check below sees the digest the node pulled.
 kubectl create namespace kind-images
