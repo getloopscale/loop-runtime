@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -602,4 +603,33 @@ func (w *recordRace) Create(ctx context.Context, obj client.Object, opts ...clie
 	err := w.Client.Create(ctx, obj, opts...)
 	*w.result = err
 	return err
+}
+
+// A namespace whose parameter is missing for now: the admission policy denies every
+// write there, and the API server reports it as 422 Invalid, not 403. The agent gives
+// the command back, as for any refusal by the policy, and the apply goes through once
+// the tenant controller writes the parameter again.
+func TestAgentGivesBackAWriteRefusedForAMissingParameter(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	var ns corev1.Namespace
+	if err := cell.Admin.Get(context.Background(), client.ObjectKey{Name: e.namespace}, &ns); err != nil {
+		t.Fatal(err)
+	}
+	p := &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: e.namespace, Name: loopruntimev1.CellEnvironmentParameterName}}
+	if err := cell.Admin.Delete(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	cmd := e.command(1, 1, "one")
+	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "forbids the release")
+	if r := e.release(t); r != nil {
+		t.Fatalf("a release was written without a parameter: %+v", r.Spec)
+	}
+
+	e.setParameter(t, string(ns.UID), 1)
+	again := cmd
+	again.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
+	wantAck(t, e, again, roundOn(t, a, g, again))
 }
