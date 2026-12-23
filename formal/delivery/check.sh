@@ -62,7 +62,11 @@ listing=${FORMAL_LIST_GROUPS:-false}
 group_of() {
   case "$1" in
     ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
-    StatusVersion) echo status-version ;;
+    StatusVersion)
+      case "$2" in
+        status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
+        *) echo status-version ;;
+      esac ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
     ApplyDesign)
       case "$2" in
@@ -169,7 +173,7 @@ check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey
 check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
 check status-version-without-read-after StatusVersion property:NeverOlder 10
 check status-version-without-resend StatusVersion property:LatestHeard 10
-check status-version-certification StatusVersion pass 15
+check status-version-certification StatusVersion pass 30
 check status-version-certification-liveness StatusVersion pass 15
 check status-version-without-activation-uid StatusVersion invariant:ActivatedOnAckedUID 10
 check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
