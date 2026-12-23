@@ -40,6 +40,10 @@ const (
 	DeliveryCommandApply DeliveryCommandKind = "apply"
 	// DeliveryCommandRetire removes what the cell holds of the environment.
 	DeliveryCommandRetire DeliveryCommandKind = "retire"
+	// DeliveryCommandRebind writes nothing: the agent reads back the release and the status
+	// record, and its acknowledgement binds them. The outbox issues one when a status came
+	// from a pair it has not bound.
+	DeliveryCommandRebind DeliveryCommandKind = "rebind"
 )
 
 // DeliveryCommandState is where a command is in its life.
@@ -79,25 +83,27 @@ var (
 	// ErrDeliveryDigestDiverged is returned when the agent read back other manifests than
 	// the command's under its key. The command is blocked.
 	ErrDeliveryDigestDiverged = errors.New("the cell holds other manifests under the command's key")
-	// ErrDeliveryUIDNotBound is returned when an acknowledgement names a resource UID other
-	// than the one bound for the environment in the cell, without showing the bound one gone.
-	ErrDeliveryUIDNotBound = errors.New("the resource UID is not the one bound for the environment in the cell")
-	// ErrDeliveryUIDRetired is returned when an acknowledgement would bind a UID that an
-	// earlier rebinding replaced.
-	ErrDeliveryUIDRetired = errors.New("the resource UID was replaced and is retired")
-	// ErrDeliveryStatusStale is returned for a status that will never be accepted: from
-	// another or a retired UID, with a sequence not above the last one accepted, of an older
-	// epoch, or of a key the cell never acknowledged and never will (a blocked, superseded or
-	// unknown revision, or another digest). Nothing changes.
-	ErrDeliveryStatusStale = errors.New("the status is not from the bound resource or not newer than the last one accepted")
-	// ErrDeliveryStatusAheadOfAck is returned for a status of a key whose apply command is
-	// still pending with that digest, from a UID that is not retired: the acknowledgement can
-	// still come. The agent keeps it and reports it again after the acknowledgement.
+	// ErrDeliveryUIDRetired is returned when an acknowledgement would bind a resource or a
+	// record that an earlier binding replaced, or that a rebind did not find live.
+	ErrDeliveryUIDRetired = errors.New("the resource or record UID was replaced and is retired")
+	// ErrDeliveryStatusStale is returned for a status that will never be accepted: from a
+	// retired resource or record, with a sequence not above the last one accepted under the
+	// bound pair, of an older epoch, or of a key the cell never acknowledged and never will (a
+	// blocked, superseded or unknown revision, or another digest). Nothing changes.
+	ErrDeliveryStatusStale = errors.New("the status is from a retired UID or not newer than the last one accepted")
+	// ErrDeliveryPairNotBound is returned for a status of a (resource, record) pair that is
+	// not the bound one, where neither is retired. The API issued a rebind of the pair in the
+	// same statement when a pair was bound and no command of the environment in the cell was
+	// pending; otherwise the pending command's acknowledgement binds. Either way the binding
+	// comes back through the outbox, and the agent drops the status.
+	ErrDeliveryPairNotBound = errors.New("the status is not from the bound resource and record")
+	// ErrDeliveryStatusAheadOfAck is returned for a status of the bound pair, of a key whose
+	// apply command is still pending with that digest: the acknowledgement can still come. The agent keeps it and reports it again after the acknowledgement.
 	ErrDeliveryStatusAheadOfAck = errors.New("the status is for a key the cell has not acknowledged")
 	// ErrDeliveryInvalidRequest is returned for a claim, acknowledgement or status the
 	// outbox refuses before any statement: an ID that is not a canonical UUID, an empty
-	// cell or UID, a number below its floor, a digest that is not a hex SHA-256, a resource
-	// replacing itself or a negative delay. Sending it again cannot succeed.
+	// cell or UID, a UID above 128 bytes, a number below its floor, a digest that is not a
+	// hex SHA-256 or a negative delay. Sending it again cannot succeed.
 	ErrDeliveryInvalidRequest = errors.New("the delivery request is malformed")
 )
 
@@ -173,19 +179,18 @@ type DeliveryClaim struct {
 	ClaimID   string
 }
 
-// DeliveryAck is an agent's reply after writing a claimed command and reading it back.
+// DeliveryAck is an agent's reply after it took a claimed command (and wrote it, for an
+// apply) and read back the release and the record.
 type DeliveryAck struct {
 	Claim DeliveryClaim
 	// ResourceUID, Generation and SnapshotDigest are what the agent read back from the
-	// cell's EnvironmentRelease after the write.
+	// cell's EnvironmentRelease after it took the claim.
 	ResourceUID    string
 	Generation     int64
 	SnapshotDigest string
-	// ReplacesUID is set when the agent found the bound resource gone and created another:
-	// it names the bound UID, which is retired for good. The API cannot see the cell's
-	// cluster, so this is the authenticated cell's word, checked against the bound UID; it
-	// is part of the reply, and a reply sent again must name the same UID.
-	ReplacesUID string
+	// RecordUID is the UID of the environment's EnvironmentStatusRecord, read back after
+	// the claim too. The acknowledgement binds the pair.
+	RecordUID string
 }
 
 // DeliveryStatus is one observation of an environment's EnvironmentRelease in a cell.
@@ -193,8 +198,10 @@ type DeliveryStatus struct {
 	CellID         string
 	EnvironmentUID string
 	ResourceUID    string
-	// Seq comes from the cell's durable record of the environment: it never restarts, not
-	// even when the resource is recreated.
+	// RecordUID is the cell's durable record of the environment the sequence was reserved
+	// in. Seq never restarts under one record, not even when the resource is recreated; a
+	// new record starts again at 1, under another UID.
+	RecordUID          string
 	Seq                int64
 	PlacementEpoch     int64
 	Revision           int64
@@ -209,9 +216,13 @@ type DeliveryCellState struct {
 	EnvironmentUID string
 	CellID         string
 	BoundUID       string
-	AckedEpoch     int64
-	AckedRevision  int64
-	AcceptedSeq    int64
+	BoundRecordUID string
+	// BindingGeneration counts the bindings of the environment in the cell; accepted
+	// statuses are ordered by (BindingGeneration, AcceptedSeq).
+	BindingGeneration int64
+	AckedEpoch        int64
+	AckedRevision     int64
+	AcceptedSeq       int64
 	// Status is the last accepted status, nil before the first one and after a rebinding.
 	Status *DeliveryStatus
 }

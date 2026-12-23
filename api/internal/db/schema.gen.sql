@@ -107,9 +107,9 @@ BEGIN
 END;
 $$;
 
--- Name: delivery_acknowledge_command(text, uuid, uuid, text, bigint, text, text); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delivery_acknowledge_command(text, uuid, uuid, text, text, bigint, text); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_resource_uid text, p_generation bigint, p_snapshot_digest text, p_replaces_uid text) RETURNS text
+CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_resource_uid text, p_record_uid text, p_generation bigint, p_snapshot_digest text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
@@ -117,14 +117,12 @@ DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
 BEGIN
-    -- p_replaces_uid is the one argument that may be NULL: the reply shows no UID gone.
-    IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_generation, p_snapshot_digest) > 0 THEN
-        RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument but p_replaces_uid'
-            USING ERRCODE = 'LD006';
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_record_uid, p_generation, p_snapshot_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_resource_uid = '' OR p_generation < 1 OR p_snapshot_digest !~ '^[0-9a-f]{64}$'
-       OR p_replaces_uid = '' OR p_replaces_uid = p_resource_uid THEN
-        RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID, a generation below 1, a digest that is not hex SHA-256, or a UID replacing itself'
+    IF p_resource_uid = '' OR p_record_uid = '' OR octet_length(p_resource_uid) > 128
+       OR octet_length(p_record_uid) > 128 OR p_generation < 1 OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID or one above 128 bytes, a generation below 1, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO cmd FROM public.delivery_commands c
@@ -134,9 +132,9 @@ BEGIN
         RETURN 'not_current';
     END IF;
     IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
-        IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_generation = p_generation
-                    AND cmd.snapshot_digest = p_snapshot_digest, false)
-           AND cmd.acked_replaces_uid IS NOT DISTINCT FROM p_replaces_uid THEN
+        IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_record_uid = p_record_uid
+                    AND cmd.acked_generation = p_generation
+                    AND (cmd.kind <> 'apply' OR cmd.snapshot_digest = p_snapshot_digest), false) THEN
             RETURN 'replayed';
         END IF;
         RETURN 'not_current';
@@ -148,10 +146,13 @@ BEGIN
     IF cmd.id IS NULL THEN
         RETURN 'not_current';
     END IF;
-    IF cmd.kind <> 'apply' THEN
+    IF cmd.kind NOT IN ('apply', 'rebind') THEN
         RETURN 'not_apply';
     END IF;
-    IF p_snapshot_digest IS DISTINCT FROM cmd.snapshot_digest THEN
+    -- An apply's read-back must hold the command's manifests. A rebind binds identities
+    -- only: the release may hold a newer revision whose apply failed, and what a status
+    -- reports of it is judged against that revision's command when the status arrives.
+    IF cmd.kind = 'apply' AND p_snapshot_digest IS DISTINCT FROM cmd.snapshot_digest THEN
         UPDATE public.delivery_commands c
         SET state = 'blocked', completed_at = clock_timestamp(), updated_at = clock_timestamp(),
             last_error = format('the cell holds digest %s under revision %s, not %s',
@@ -159,48 +160,67 @@ BEGIN
         WHERE c.id = p_id;
         RETURN 'diverged';
     END IF;
+    -- A second line: what the agent read after its claim is live, and nothing live is
+    -- retired (StatusBinding LiveNeverRetired), so this refuses only a cell that lies.
+    IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+               WHERE r.environment_uid = cmd.environment_uid AND r.cell_id = cmd.cell_id
+                 AND r.resource_uid = p_resource_uid)
+       OR EXISTS (SELECT 1 FROM public.delivery_retired_records r
+                  WHERE r.environment_uid = cmd.environment_uid AND r.cell_id = cmd.cell_id
+                    AND r.record_uid = p_record_uid) THEN
+        RETURN 'uid_retired';
+    END IF;
 
     SELECT * INTO st FROM public.delivery_cell_states s
-    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
-    -- A reply that names a UID gone must name the bound one, and only to bind another.
-    IF p_replaces_uid IS NOT NULL AND NOT COALESCE(FOUND AND st.bound_uid = p_replaces_uid, false) THEN
-        RETURN 'uid_not_bound';
-    END IF;
-    IF NOT FOUND OR st.bound_uid <> p_resource_uid THEN
-        IF FOUND AND p_replaces_uid IS NULL THEN
-            RETURN 'uid_not_bound';
-        END IF;
-        IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
-                   WHERE r.environment_uid = cmd.environment_uid AND r.cell_id = cmd.cell_id
-                     AND r.resource_uid = p_resource_uid) THEN
-            RETURN 'uid_retired';
-        END IF;
-        IF st.environment_uid IS NULL THEN
-            INSERT INTO public.delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid,
-                acked_epoch, acked_revision, bound_at, updated_at)
-            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, p_resource_uid,
-                cmd.placement_epoch, cmd.revision, clock_timestamp(), clock_timestamp());
-        ELSE
-            INSERT INTO public.delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
-            VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, st.bound_uid);
+    WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        INSERT INTO public.delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid,
+            bound_record_uid, binding_generation, acked_epoch, acked_revision, bound_at, updated_at)
+        VALUES (cmd.environment_uid, cmd.cell_id, cmd.tenant_id, p_resource_uid, p_record_uid, 1,
+            cmd.placement_epoch, cmd.revision, clock_timestamp(), clock_timestamp());
+    ELSE
+        -- What the new binding replaces, and what of a rebind's pair the agent did not find
+        -- live, is retired for good.
+        INSERT INTO public.delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid)
+        SELECT cmd.environment_uid, cmd.cell_id, cmd.tenant_id, u
+        FROM (VALUES (st.bound_uid), (cmd.target_resource_uid)) v(u)
+        WHERE u IS NOT NULL AND u <> p_resource_uid
+        ON CONFLICT DO NOTHING;
+        INSERT INTO public.delivery_retired_records (environment_uid, cell_id, tenant_id, record_uid)
+        SELECT cmd.environment_uid, cmd.cell_id, cmd.tenant_id, k
+        FROM (VALUES (st.bound_record_uid), (cmd.target_record_uid)) v(k)
+        WHERE k IS NOT NULL AND k <> p_record_uid
+        ON CONFLICT DO NOTHING;
+        -- A new pair forgets what was accepted of the old one (CheckInvalidate), before the
+        -- binding moves: the status always names the bound pair.
+        IF (st.bound_uid, st.bound_record_uid) IS DISTINCT FROM (p_resource_uid, p_record_uid) THEN
             UPDATE public.delivery_cell_states s
-            SET bound_uid = p_resource_uid, status_uid = NULL, status_epoch = NULL, status_revision = NULL,
+            SET status_uid = NULL, status_record_uid = NULL, status_epoch = NULL, status_revision = NULL,
                 status_generation = NULL, status_observed_generation = NULL, status_ready = false,
-                status_digest = NULL, status_received_at = NULL,
-                bound_at = clock_timestamp(), updated_at = clock_timestamp()
+                status_digest = NULL, status_received_at = NULL
             WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
         END IF;
+        -- A new record counts from 1 again.
+        UPDATE public.delivery_cell_states s
+        SET bound_uid = p_resource_uid, bound_record_uid = p_record_uid,
+            binding_generation = s.binding_generation + 1,
+            accepted_seq = CASE WHEN s.bound_record_uid = p_record_uid THEN s.accepted_seq ELSE 0 END,
+            bound_at = CASE WHEN (s.bound_uid, s.bound_record_uid) = (p_resource_uid, p_record_uid)
+                            THEN s.bound_at ELSE clock_timestamp() END,
+            updated_at = clock_timestamp()
+        WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
     END IF;
 
-    -- The acknowledged key only grows: only the newest command of the pair is pending.
+    -- The acknowledged key only grows: only the newest command of the pair is pending, and a
+    -- rebind carries the key last acknowledged.
     UPDATE public.delivery_cell_states s
     SET acked_epoch = cmd.placement_epoch, acked_revision = cmd.revision, updated_at = clock_timestamp()
     WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
     UPDATE public.delivery_commands c
-    SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_generation = p_generation,
-        acked_replaces_uid = p_replaces_uid,
-        completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_record_uid = p_record_uid,
+        acked_generation = p_generation, completed_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE c.id = p_id;
     RETURN 'acknowledged';
 END
@@ -257,10 +277,10 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
     IF (NEW.id, NEW.tenant_id, NEW.environment_uid, NEW.cell_id, NEW.placement_epoch, NEW.revision,
-        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest)
+        NEW.revision_cell_id, NEW.kind, NEW.snapshot_digest, NEW.target_resource_uid, NEW.target_record_uid)
        IS DISTINCT FROM
        (OLD.id, OLD.tenant_id, OLD.environment_uid, OLD.cell_id, OLD.placement_epoch, OLD.revision,
-        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest) THEN
+        OLD.revision_cell_id, OLD.kind, OLD.snapshot_digest, OLD.target_resource_uid, OLD.target_record_uid) THEN
         RAISE EXCEPTION 'delivery command % keeps its identity and key', OLD.id
             USING ERRCODE = 'check_violation';
     END IF;
@@ -299,19 +319,24 @@ CREATE TABLE public.delivery_commands (
     completed_at timestamp with time zone,
     acked_resource_uid text,
     acked_generation bigint,
-    acked_replaces_uid text,
-    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
+    target_resource_uid text,
+    target_record_uid text,
+    acked_record_uid text,
+    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_record_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
-    CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
+    CONSTRAINT delivery_commands_acked_record_uid_length CHECK ((octet_length(acked_record_uid) <= 128)),
+    CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> ALL (ARRAY['apply'::text, 'rebind'::text])) OR (cell_id = revision_cell_id))),
     CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT delivery_commands_claim_id_check CHECK ((claim_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_commands_claim_pair CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
     CONSTRAINT delivery_commands_completed CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
     CONSTRAINT delivery_commands_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text]))),
+    CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text, 'rebind'::text]))),
     CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_commands_rebind_target CHECK ((((kind = 'rebind'::text) = ((target_resource_uid IS NOT NULL) AND (target_record_uid IS NOT NULL))) AND ((target_resource_uid IS NULL) = (target_record_uid IS NULL)))),
     CONSTRAINT delivery_commands_revision_check CHECK ((revision >= 1)),
-    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text, 'blocked'::text])))
+    CONSTRAINT delivery_commands_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'acknowledged'::text, 'superseded'::text, 'failed'::text, 'blocked'::text]))),
+    CONSTRAINT delivery_commands_target_uids CHECK (((target_resource_uid <> ''::text) AND (octet_length(target_resource_uid) <= 128) AND (target_record_uid <> ''::text) AND (octet_length(target_record_uid) <= 128)))
 );
 
 ALTER TABLE ONLY public.delivery_commands FORCE ROW LEVEL SECURITY;
@@ -532,59 +557,93 @@ BEGIN
 END
 $$;
 
--- Name: delivery_report_status(text, uuid, text, bigint, bigint, bigint, bigint, bigint, boolean, text); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delivery_report_status(text, uuid, text, text, bigint, bigint, bigint, bigint, bigint, boolean, text); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_resource_uid text, p_seq bigint, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text) RETURNS text
+CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_resource_uid text, p_record_uid text, p_seq bigint, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
 DECLARE
+    env public.delivery_environments;
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
+    rev public.delivery_revisions;
 BEGIN
-    IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_seq, p_epoch, p_revision, p_generation,
-                 p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
+    IF num_nulls(p_cell_id, p_environment_uid, p_resource_uid, p_record_uid, p_seq, p_epoch, p_revision,
+                 p_generation, p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_resource_uid = '' OR p_seq < 1 OR p_epoch < 1 OR p_revision < 1
+    IF p_resource_uid = '' OR p_record_uid = '' OR octet_length(p_resource_uid) > 128
+       OR octet_length(p_record_uid) > 128 OR p_seq < 1 OR p_epoch < 1 OR p_revision < 1
        OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'delivery_report_status: an empty UID, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
+        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a sequence, epoch or revision below 1, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.environment_uid = p_environment_uid
+    FOR SHARE;
+    IF NOT FOUND THEN
+        RETURN 'stale';
+    END IF;
     -- FOR KEY SHARE waits for an acknowledgement of the command (FOR UPDATE) and lets the
-    -- outbox's own updates of a pending command through: a pending command can only be
-    -- acknowledged, and a command that left pending never changes again.
+    -- outbox's own updates of a pending command through.
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
       AND c.placement_epoch = p_epoch AND c.revision = p_revision AND c.kind = 'apply'
     FOR KEY SHARE;
-    IF NOT FOUND THEN
-        RETURN 'stale';
-    END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
     FOR UPDATE;
-    IF FOUND AND st.accepted_seq >= p_seq THEN
+    IF NOT FOUND THEN
+        RETURN 'not_bound';
+    END IF;
+
+    -- The pair first (StatusBinding RequestRebind): a new record starts its count low, and
+    -- must reach the rebind whatever was accepted under the record it replaces.
+    IF (p_resource_uid, p_record_uid) IS DISTINCT FROM (st.bound_uid, st.bound_record_uid) THEN
+        IF EXISTS (SELECT 1 FROM public.delivery_retired_uids r
+                   WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                     AND r.resource_uid = p_resource_uid)
+           OR EXISTS (SELECT 1 FROM public.delivery_retired_records r
+                      WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
+                        AND r.record_uid = p_record_uid) THEN
+            RETURN 'stale';
+        END IF;
+        -- A pending apply keeps its intent, and its acknowledgement binds (CheckNoPending).
+        IF EXISTS (SELECT 1 FROM public.delivery_commands c
+                   WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
+                     AND c.state = 'pending') THEN
+            RETURN 'not_bound';
+        END IF;
+        -- The rebind carries the key the cell last acknowledged: an apply of this cell's
+        -- revision, which the revision's row always holds (STRICT raises otherwise).
+        SELECT * INTO STRICT rev FROM public.delivery_revisions r
+        WHERE r.environment_uid = p_environment_uid AND r.revision = st.acked_revision;
+        INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+            revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid, next_attempt_at)
+        VALUES (rev.tenant_id, p_environment_uid, p_cell_id, rev.placement_epoch, rev.revision,
+            rev.cell_id, 'rebind', rev.snapshot_digest, p_resource_uid, p_record_uid, clock_timestamp());
+        RETURN 'rebind_issued';
+    END IF;
+    IF st.accepted_seq >= p_seq THEN
+        RETURN 'stale';
+    END IF;
+    IF cmd.id IS NULL THEN
         RETURN 'stale';
     END IF;
     IF cmd.state = 'pending' THEN
-        IF cmd.snapshot_digest = p_snapshot_digest
-           AND NOT EXISTS (SELECT 1 FROM public.delivery_retired_uids r
-                           WHERE r.environment_uid = p_environment_uid AND r.cell_id = p_cell_id
-                             AND r.resource_uid = p_resource_uid) THEN
+        IF cmd.snapshot_digest = p_snapshot_digest THEN
             RETURN 'ahead';
         END IF;
         RETURN 'stale';
     END IF;
-    -- An acknowledged command left a cell state behind in the same transaction.
-    IF NOT COALESCE(cmd.state = 'acknowledged' AND cmd.acked_resource_uid = p_resource_uid
-                    AND cmd.snapshot_digest = p_snapshot_digest
-                    AND st.bound_uid = p_resource_uid AND st.acked_epoch = p_epoch, false) THEN
+    IF NOT COALESCE(cmd.state = 'acknowledged' AND cmd.snapshot_digest = p_snapshot_digest
+                    AND st.acked_epoch = p_epoch, false) THEN
         RETURN 'stale';
     END IF;
     UPDATE public.delivery_cell_states s
-    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_epoch = p_epoch,
-        status_revision = p_revision, status_generation = p_generation,
+    SET accepted_seq = p_seq, status_uid = p_resource_uid, status_record_uid = p_record_uid,
+        status_epoch = p_epoch, status_revision = p_revision, status_generation = p_generation,
         status_observed_generation = p_observed_generation, status_ready = p_ready,
         status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
         updated_at = clock_timestamp()
@@ -995,15 +1054,33 @@ CREATE TABLE public.delivery_cell_states (
     status_received_at timestamp with time zone,
     bound_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    bound_record_uid text NOT NULL,
+    binding_generation bigint NOT NULL,
+    status_record_uid text,
     CONSTRAINT delivery_cell_states_accepted_seq_check CHECK ((accepted_seq >= 0)),
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
+    CONSTRAINT delivery_cell_states_binding_generation_check CHECK ((binding_generation >= 1)),
+    CONSTRAINT delivery_cell_states_bound_record_uid_check CHECK (((bound_record_uid <> ''::text) AND (octet_length(bound_record_uid) <= 128))),
     CONSTRAINT delivery_cell_states_bound_uid_check CHECK ((bound_uid <> ''::text)),
-    CONSTRAINT delivery_cell_states_status_from_bound CHECK (((status_uid IS NULL) OR (status_uid = bound_uid))),
-    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
+    CONSTRAINT delivery_cell_states_status_from_bound_pair CHECK (((status_uid IS NULL) OR ((status_uid = bound_uid) AND (status_record_uid = bound_record_uid)))),
+    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_record_uid IS NULL)) AND ((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_retired_records; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_retired_records (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    tenant_id text NOT NULL,
+    record_uid text NOT NULL,
+    retired_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_retired_records_record_uid_check CHECK (((record_uid <> ''::text) AND (octet_length(record_uid) <= 128)))
+);
+
+ALTER TABLE ONLY public.delivery_retired_records FORCE ROW LEVEL SECURITY;
 
 -- Name: delivery_retired_uids; Type: TABLE; Schema: public; Owner: -
 
@@ -2092,20 +2169,10 @@ ALTER TABLE ONLY public.delivery_cell_states
 ALTER TABLE public.delivery_cell_states
     ADD CONSTRAINT delivery_cell_states_status_uid_length CHECK ((octet_length(status_uid) <= 128)) NOT VALID;
 
--- Name: delivery_commands delivery_commands_acked_replaces_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE public.delivery_commands
-    ADD CONSTRAINT delivery_commands_acked_replaces_uid_length CHECK ((octet_length(acked_replaces_uid) <= 128)) NOT VALID;
-
 -- Name: delivery_commands delivery_commands_acked_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE public.delivery_commands
     ADD CONSTRAINT delivery_commands_acked_resource_uid_length CHECK ((octet_length(acked_resource_uid) <= 128)) NOT VALID;
-
--- Name: delivery_commands delivery_commands_key; Type: CONSTRAINT; Schema: public; Owner: -
-
-ALTER TABLE ONLY public.delivery_commands
-    ADD CONSTRAINT delivery_commands_key UNIQUE (environment_uid, cell_id, placement_epoch, revision, kind);
 
 -- Name: delivery_commands delivery_commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2121,6 +2188,11 @@ ALTER TABLE ONLY public.delivery_environments
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
+
+-- Name: delivery_retired_records delivery_retired_records_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_records
+    ADD CONSTRAINT delivery_retired_records_pkey PRIMARY KEY (environment_uid, cell_id, record_uid);
 
 -- Name: delivery_retired_uids delivery_retired_uids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -2885,6 +2957,10 @@ CREATE INDEX storage_objects_tenant_usage ON public.storage_objects USING btree 
 
 CREATE UNIQUE INDEX uniq_preview_active_per_pr ON public.preview_environments USING btree (tenant_id, project_id, pr_number) WHERE (deleted_at IS NULL);
 
+-- Name: uq_delivery_commands_key; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_delivery_commands_key ON public.delivery_commands USING btree (environment_uid, cell_id, placement_epoch, revision, kind) WHERE (kind <> 'rebind'::text);
+
 -- Name: uq_delivery_commands_pending; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_delivery_commands_pending ON public.delivery_commands USING btree (environment_uid, cell_id) WHERE (state = 'pending'::text);
@@ -3048,6 +3124,16 @@ ALTER TABLE ONLY public.delivery_commands
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_records delivery_retired_records_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_records
+    ADD CONSTRAINT delivery_retired_records_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_retired_records delivery_retired_records_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_retired_records
+    ADD CONSTRAINT delivery_retired_records_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
 -- Name: delivery_retired_uids delivery_retired_uids_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -3451,6 +3537,18 @@ CREATE POLICY delivery_environments_worker_cross_tenant ON public.delivery_envir
 -- Name: delivery_environments delivery_environments_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_environments_worker_functions ON public.delivery_environments TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_retired_records; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_retired_records ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_retired_records delivery_retired_records_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_records_tenant_isolation ON public.delivery_retired_records USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_retired_records delivery_retired_records_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_retired_records_worker_functions ON public.delivery_retired_records TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: delivery_retired_uids; Type: ROW SECURITY; Schema: public; Owner: -
 

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -306,7 +307,7 @@ func TestAgentRefusesACommandItCannotCarry(t *testing.T) {
 func TestAgentActsOnTheGatewaysAnswers(t *testing.T) {
 	e1, e2, e3 := newEnv(t, 1), newEnv(t, 1), newEnv(t, 1)
 	refusal := func(code string) error { return &cellapi.RefusalError{StatusCode: 409, Code: code} }
-	g := &gateway{answers: []error{refusal(cellapi.CodeClaimNotCurrent), refusal(cellapi.CodeUIDNotBound)}}
+	g := &gateway{answers: []error{refusal(cellapi.CodeClaimNotCurrent), refusal(cellapi.CodeUIDRetired)}}
 	a := newAgent(t, g, nil)
 	c1, c2, c3 := e1.command(1, 1, "a"), e2.command(1, 1, "b"), e3.command(1, 1, "c")
 	got := roundOn(t, a, g, c1, c2, c3)
@@ -401,4 +402,93 @@ func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 			t.Errorf("%s: New succeeded", name)
 		}
 	}
+}
+
+// StatusBinding ReadRecord and CreateRecord: the acknowledgement carries the environment's
+// status record, read back after the claim. The first command creates it, at sequence 1,
+// which no status carries; later ones read the same record and leave its count alone.
+func TestAgentAcknowledgesTheRecordItReadBack(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	first := e.command(1, 1, "one")
+	ack := wantAck(t, e, first, roundOn(t, a, g, first))
+	rec := e.statusRecord(t)
+	if rec.Spec.Sequence != 1 || rec.Spec.EnvironmentUID != e.id.EnvironmentUID || rec.Spec.CellID != cellID {
+		t.Fatalf("record %+v, want the environment's in cell %s at sequence 1", rec.Spec, cellID)
+	}
+	next := e.command(1, 2, "two")
+	ack2 := wantAck(t, e, next, roundOn(t, a, g, next))
+	if ack2.RecordUID != ack.RecordUID || e.statusRecord(t).Spec.Sequence != 1 {
+		t.Fatalf("second acknowledgement under record %s with sequence %d, want record %s at 1", ack2.RecordUID, e.statusRecord(t).Spec.Sequence, ack.RecordUID)
+	}
+
+	// The record was deleted: the next command creates another, and its acknowledgement
+	// names the new UID.
+	if err := cell.Admin.Delete(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	third := e.command(1, 3, "three")
+	ack3 := wantAck(t, e, third, roundOn(t, a, g, third))
+	if ack3.RecordUID == ack.RecordUID || ack3.ResourceUID != ack.ResourceUID {
+		t.Fatalf("acknowledgement after the record was deleted %+v, want a new record under the same release %s", ack3, ack.ResourceUID)
+	}
+}
+
+// StatusBinding's rebind: the agent writes nothing, reads back the release and the record
+// after the claim, and acknowledges what it read. A rebind finds no release to bind when
+// there is none, and gives the command back without creating one.
+func TestAgentRebindsWithoutWriting(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	apply := e.command(1, 1, "one")
+	first := wantAck(t, e, apply, roundOn(t, a, g, apply))
+	written := e.release(t)
+	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	rebind := e.command(1, 1, "one")
+	rebind.Kind = cellapi.CommandRebind
+	ack := wantAck(t, e, rebind, roundOn(t, a, g, rebind))
+	if r := e.release(t); r.ResourceVersion != written.ResourceVersion {
+		t.Fatalf("the rebind changed the release from %s to %s", written.ResourceVersion, r.ResourceVersion)
+	}
+	if ack.ResourceUID != first.ResourceUID || ack.RecordUID == first.RecordUID || ack.SnapshotDigest != apply.SnapshotDigest {
+		t.Fatalf("rebind acknowledged %+v after %+v, want the same release under a new record", ack, first)
+	}
+
+	// The release moved on to revision 2 and the rebind carries revision 1, the key last
+	// acknowledged: a rebind binds identities, so it acknowledges the release it finds.
+	newer := e.command(1, 2, "two")
+	wantAck(t, e, newer, roundOn(t, a, g, newer))
+	old := e.command(1, 1, "one")
+	old.Kind = cellapi.CommandRebind
+	moved := wantAck(t, e, old, roundOn(t, a, g, old))
+	if moved.SnapshotDigest != newer.SnapshotDigest || moved.ResourceUID != first.ResourceUID {
+		t.Fatalf("rebind of revision 1 acknowledged %+v, want the release at revision 2 (digest %s)", moved, newer.SnapshotDigest)
+	}
+
+	none := newEnv(t, 1)
+	lost := none.command(1, 1, "one")
+	lost.Kind = cellapi.CommandRebind
+	wantDeferral(t, roundOn(t, a, g, lost), lost, deliveryagent.RetryWrite, "not there")
+	if r := none.release(t); r != nil {
+		t.Fatalf("a rebind created a release: %+v", r.Spec)
+	}
+}
+
+// A record under the environment's name that counts for another cell is not this cell's:
+// the agent gives the command back for the delay of a refusal and replies with no record.
+func TestAgentRefusesAStatusRecordOfAnotherCell(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	mustCreate(t, &loopruntimev1.EnvironmentStatusRecord{
+		ObjectMeta: metav1.ObjectMeta{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID},
+		Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: e.id.EnvironmentUID, CellID: "cell-9", Sequence: 1},
+	})
+	cmd := e.command(1, 1, "one")
+	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "not this cell's")
 }

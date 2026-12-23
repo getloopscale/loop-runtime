@@ -3,10 +3,12 @@
 
 // Package deliveryagent is a cell's delivery agent: it claims the cell's commands from
 // the API's cell gateway, writes each revision as the environment's EnvironmentRelease,
-// reads it back from the API server and replies with what it read (AckAttempt in
-// formal/delivery). The agent writes only the release's spec, under its own
-// ServiceAccount; the cell's admission policy holds it to the namespace's registration
-// and refuses a lower revision, whatever the agent sends.
+// reads back the release and the environment's EnvironmentStatusRecord from the API server
+// and replies with what it read (AckAttempt and StatusBinding in formal/delivery). The API
+// binds the pair it read; a rebind command writes nothing and only reads back. The agent
+// writes only the release's spec, under its own ServiceAccount; the cell's admission
+// policy holds it to the namespace's registration and refuses a lower revision, whatever
+// the agent sends.
 package deliveryagent
 
 import (
@@ -62,7 +64,8 @@ type Gateway interface {
 type Config struct {
 	// CellID is the cell the agent runs in; it reads only registrations for it.
 	CellID string
-	// PlatformNamespace holds the cell's EnvironmentRegistrations.
+	// PlatformNamespace holds the cell's EnvironmentRegistrations and its
+	// EnvironmentStatusRecords.
 	PlatformNamespace string
 	Gateway           Gateway
 	// Reader reads straight from the API server, never from an informer cache: a
@@ -100,7 +103,10 @@ func (c Config) validate() error {
 }
 
 // Agent is a cell's delivery agent.
-type Agent struct{ cfg Config }
+type Agent struct {
+	cfg     Config
+	records StatusRecords
+}
 
 // New checks the configuration and returns the agent.
 func New(cfg Config) (*Agent, error) {
@@ -110,7 +116,9 @@ func New(cfg Config) (*Agent, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return &Agent{cfg: cfg}, nil
+	return &Agent{cfg: cfg, records: StatusRecords{
+		Reader: cfg.Reader, Writer: cfg.Writer, Namespace: cfg.PlatformNamespace, CellID: cfg.CellID,
+	}}, nil
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -212,10 +220,12 @@ func (k key) newerThan(o key) bool {
 
 func (k key) String() string { return fmt.Sprintf("epoch %d revision %d", k.epoch, k.revision) }
 
-// deliver is AckAttempt's Write and Read for one command.
+// deliver is AckAttempt's Write and Read for one command, and StatusBinding's
+// ReadResource and ReadRecord: every read is taken after the claim, so what the reply
+// binds was live after the claim began. A rebind writes nothing.
 func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
-	if cmd.Kind != cellapi.CommandApply {
-		return giveBack(RetryUnsupported, "this agent carries apply commands only, not %q", cmd.Kind)
+	if cmd.Kind != cellapi.CommandApply && cmd.Kind != cellapi.CommandRebind {
+		return giveBack(RetryUnsupported, "this agent carries apply and rebind commands only, not %q", cmd.Kind)
 	}
 	if digestOf(cmd.Snapshot) != cmd.SnapshotDigest {
 		return failWith("the snapshot does not match its digest %s", cmd.SnapshotDigest)
@@ -225,6 +235,9 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 		return *why
 	}
 	want := key{cmd.PlacementEpoch, cmd.Revision}
+	if cmd.Kind == cellapi.CommandRebind {
+		return a.readBackIdentity(ctx, cmd.EnvironmentUID, target.namespace)
+	}
 	current, err := a.read(ctx, target.namespace)
 	if err != nil {
 		return giveBack(RetryWrite, "read the release before writing: %v", err)
@@ -237,7 +250,7 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 			return *why
 		}
 	}
-	return a.readBack(ctx, target.namespace, want)
+	return a.readBack(ctx, cmd.EnvironmentUID, target.namespace, want)
 }
 
 // target is where the command's release goes: the environment's App namespace and its
@@ -362,8 +375,10 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 	return nil
 }
 
-// readBack is AckAttempt's Read: the release as the API server holds it now.
-func (a *Agent) readBack(ctx context.Context, ns string, want key) outcome {
+// readBack is AckAttempt's Read: the release as the API server holds it now, then the
+// environment's status record, in a second read. The two need not have existed at once;
+// the API binds each to the UID read.
+func (a *Agent) readBack(ctx context.Context, environmentUID, ns string, want key) outcome {
 	r, err := a.read(ctx, ns)
 	switch {
 	case err != nil:
@@ -375,9 +390,60 @@ func (a *Agent) readBack(ctx context.Context, ns string, want key) outcome {
 	case want.newerThan(keyOf(r)):
 		return giveBack(RetryWrite, "the cell holds %s after the write, below the command's %s", keyOf(r), want)
 	}
+	return a.acknowledgement(ctx, environmentUID, r)
+}
+
+// readBackIdentity is a rebind's read-back: whatever release the cell holds, whatever its
+// key, then the status record. A rebind binds identities; the content of the release is
+// judged against its revision's command when a status reports it.
+func (a *Agent) readBackIdentity(ctx context.Context, environmentUID, ns string) outcome {
+	r, err := a.read(ctx, ns)
+	switch {
+	case err != nil:
+		return giveBack(RetryWrite, "read the release back: %v", err)
+	case r == nil:
+		return giveBack(RetryWrite, "the release is not there to rebind")
+	}
+	return a.acknowledgement(ctx, environmentUID, r)
+}
+
+// acknowledgement reads the status record after the release r and replies with both.
+func (a *Agent) acknowledgement(ctx context.Context, environmentUID string, r *loopruntimev1.EnvironmentRelease) outcome {
+	rec, why := a.record(ctx, environmentUID)
+	if why != nil {
+		return *why
+	}
 	return outcome{ack: &cellapi.Acknowledgement{
 		ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digestOf(r.Spec.Snapshot),
+		RecordUID: string(rec.UID),
 	}}
+}
+
+// record reads the environment's status record, and creates it when there is none
+// (StatusBinding CreateRecord): a pair needs a live record. The creation reserves sequence
+// 1, which no status carries; a gap is allowed. The record is read again after the
+// creation, whatever its answer, so the UID replied is one the API server holds: a
+// creation whose answer was lost may have landed, and another agent's may have.
+func (a *Agent) record(ctx context.Context, environmentUID string) (*loopruntimev1.EnvironmentStatusRecord, *outcome) {
+	rec, err := a.records.Read(ctx, environmentUID)
+	if err == nil && rec == nil {
+		_, created := a.records.Reserve(ctx, environmentUID, nil)
+		if rec, err = a.records.Read(ctx, environmentUID); err == nil && rec == nil && created != nil {
+			err = created
+		}
+	}
+	switch {
+	case errors.Is(err, ErrRecordForeign):
+		o := giveBack(RetryRefused, "the status record of environment %s is not this cell's: %v", environmentUID, err)
+		return nil, &o
+	case err != nil:
+		o := giveBack(RetryWrite, "read the status record back: %v", err)
+		return nil, &o
+	case rec == nil:
+		o := giveBack(RetryWrite, "the status record of environment %s is not there after its creation", environmentUID)
+		return nil, &o
+	}
+	return rec, nil
 }
 
 func digestOf(snapshot []byte) string {
@@ -424,10 +490,6 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 		// The claim expired or was replaced: the command comes back in a later claim if
 		// it is still due.
 		log.Info("the claim is no longer current", "detail", err.Error())
-	case code == cellapi.CodeUIDNotBound:
-		// The release was recreated outside the agent. Rebinding needs the cell's
-		// durable record of the bound UID, which the status sequence brings.
-		log.Error(err, "the outbox has another resource bound for the environment")
 	case code != "":
 		log.Error(err, "the outbox refused the reply", "code", code)
 	default:
