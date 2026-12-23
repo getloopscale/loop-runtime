@@ -11,9 +11,11 @@ package argo
 
 import (
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/buildlimits"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 
@@ -175,7 +177,7 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 		// Builds legitimately requiring >30min must request an SLA bump
 		// (future tenant-plan field); for pre-release, 30min is the
 		// documented per-build SLA.
-		ActiveDeadlineSeconds: forge.Ptr(1800),
+		ActiveDeadlineSeconds: forge.Ptr(int(buildlimits.StepDeadline / time.Second)),
 	}, nil
 }
 

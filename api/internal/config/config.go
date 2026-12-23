@@ -10,6 +10,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/buildlimits"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"net/url"
@@ -423,6 +424,18 @@ type Config struct {
 	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
 	// repositories.
 	TenantRegistryECR bool
+	// TenantRegistryRoleARN is the tenant-registry role (LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN)
+	// the API assumes with the session tag loopscale:tenant=<tenant> for every call on a
+	// tenant's repositories and for each build's push credential. Required with an ECR
+	// tenant registry.
+	TenantRegistryRoleARN string
+	// TenantRegistrySessionSeconds is how long such a session lasts
+	// (LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS, 3600 by default, at most the role's
+	// maximum session duration). It must outlast a build's deadline plus the credential margin.
+	TenantRegistrySessionSeconds int
+	// TenantRegistryKMSKeyARN encrypts the tenant repositories the API creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN); empty is AES256.
+	TenantRegistryKMSKeyARN string
 	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
 	// A project's deletion and a team's purge delete their repositories either way.
@@ -688,19 +701,22 @@ func Load() Config {
 			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
 			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
 		},
-		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
-		TenantProvisioners:       listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
-		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
-		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
-		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
-		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
+		EnvReadinessChecker:          os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:                  os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:                 os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:               os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:            listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:           listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
+		PlatformEventSourcesJSON:     os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:                   os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:              os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:            os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		TenantRegistryRoleARN:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"),
+		TenantRegistrySessionSeconds: l.int("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", 3600),
+		TenantRegistryKMSKeyARN:      os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"),
+		RegistrySweepDryRun:          os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TrustedProxyCIDRs:            os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:            os.Getenv("BILLING_UPGRADE_URL"),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -823,6 +839,9 @@ func (c Config) Validate() error {
 	if err := c.CellGateway.validate(); err != nil {
 		return err
 	}
+	if err := c.validateTenantRegistrySession(); err != nil {
+		return err
+	}
 	if err := c.validateRegistryURLs(); err != nil {
 		return err
 	}
@@ -907,6 +926,25 @@ func (c Config) validateEnv() error {
 	}
 	if !isValidEnv(c.Env) {
 		return fmt.Errorf("LOOP_RUNTIME_ENV=%q invalid; allowed: development, staging, production", c.Env)
+	}
+	return nil
+}
+
+// validateTenantRegistrySession refuses an ECR tenant registry without the tenant-registry
+// role, and a session that a build's push credential could outlive: the credential is
+// minted when the build is submitted and must stay valid through the image step's deadline
+// and the margin.
+func (c Config) validateTenantRegistrySession() error {
+	if !c.TenantRegistryECR {
+		return nil
+	}
+	if c.TenantRegistryRoleARN == "" {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN is required with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true: the API acts on tenant repositories only through sessions of that role")
+	}
+	session := time.Duration(c.TenantRegistrySessionSeconds) * time.Second
+	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session < need {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is shorter than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
+			c.TenantRegistrySessionSeconds, session, buildlimits.StepDeadline, buildlimits.CredentialMargin)
 	}
 	return nil
 }
