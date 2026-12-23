@@ -307,6 +307,9 @@ func (c *capturedWorkflows) last(t *testing.T) deploycontracts.WorkflowSpec {
 
 func journeyOrchestrator(adapter *loopruntimedb.PgxAdapter, sources sourcearchive.Registry, workflows *capturedWorkflows) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: adapter},
 		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),

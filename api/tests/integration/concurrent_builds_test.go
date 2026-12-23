@@ -240,6 +240,9 @@ func setupIntegrationTest(t *testing.T) *testIntegrationSetup {
 
 	// Create real orchestrator with fake external services
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: adapter},
 		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        everySourceRecorded{},
 		BuildStore:     buildStore,

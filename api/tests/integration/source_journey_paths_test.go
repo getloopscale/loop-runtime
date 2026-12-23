@@ -65,6 +65,9 @@ func newJourneyRig(t *testing.T, tenant string, signed builds.SignedImageFinder)
 		sources: &store.PostgresSourceArchiveStore{DB: adapter}, workflows: &capturedWorkflows{},
 	}
 	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: adapter},
 		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        r.sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),
@@ -131,6 +134,12 @@ func journeyCleanup(t *testing.T, owner, acct, tenant, other string) {
 	forgetAttestations(t, tenant, other)
 	forgetBuilds(t, tenant, other)
 	projectCapSeed(t, seed, owner, acct, tenant, other, "starter")
+	// The project the journeys deploy exists, as it does before any deploy or preview: the
+	// build is recorded under its id, which names the image repositories.
+	if _, err := seed.Exec(`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('proj-' || substr(md5($1), 1, 8), $1, 'shop', $2)`,
+		tenant, owner); err != nil {
+		t.Fatalf("seed the project shop of %s: %v", tenant, err)
+	}
 	t.Cleanup(func() {
 		forgetAttestations(t, tenant, other)
 		forgetBuilds(t, tenant, other)
@@ -452,6 +461,9 @@ func TestASourceCollectedBetweenTheTwoResolutionsFailsTheBuildRecordedFirst(t *t
 		}
 	}}
 	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		RegistryURL: "registry.test/tenants",
+		// Production ensures the project row, which gives the build its project id.
+		ProjectStore:   &store.PostgresProjectStore{DB: r.adapter},
 		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        registry,
 		BuildStore:     store.NewBuildStoreSqlc(r.adapter),

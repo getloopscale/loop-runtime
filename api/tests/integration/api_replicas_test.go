@@ -82,6 +82,10 @@ func startAPIReplicas(t *testing.T, n int, cluster *fakeKubernetes, shareDir str
 		// The API has no default mode; these replicas are local development.
 		"LOOP_RUNTIME_ENV=development",
 		"GITEA_URL=http://127.0.0.1:1", "GITEA_TOKEN=test",
+		// Builds push under <host>/<prefix>/<tenant>/<project id>/<app> with a static Docker
+		// config; the replicas never reach the registry.
+		"REGISTRY_URL=registry.test/tenants",
+		`LOOP_RUNTIME_BUILD_REGISTRY_CONFIG={"auths":{}}`,
 	}, env...)
 
 	replicas := make([]*apiReplica, n)
