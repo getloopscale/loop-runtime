@@ -12,6 +12,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -252,4 +255,156 @@ func labelled(t *testing.T, labels map[string]string) string {
 		t.Fatal(err)
 	}
 	return ns.Name
+}
+
+// cert-manager sends a CREATE again when its cache has not seen its earlier one: the second
+// passes admission, goes on record under its own admission UID and is answered 409. No read
+// ever ends it, since the object at that name carries the first CREATE's UID. The audit event
+// of its request names the attempt the barrier admitted, and its definite end (409) ends it.
+func TestDuplicateControllerCreateEndsOnTheAuditLog(t *testing.T) {
+	env := environment(t, "duplicate")
+	ctx := context.Background()
+	owned := func() *corev1.ConfigMap {
+		cm := configMap(env, "tls-r1-1")
+		cm.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}}
+		return cm
+	}
+	first := owned()
+	if err := controllerClient(t).Create(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	err := controllerClient(t).Create(ctx, owned())
+	if !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("the second CREATE: %v, want AlreadyExists", err)
+	}
+	if n := len(pendingFor(t, env, "tls-r1-1")); n != 2 {
+		t.Fatalf("%d attempts on record for tls-r1-1, want both CREATEs: %+v", n, record(t, env).Pending)
+	}
+	if err := controllerClient(t).Delete(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the DELETE to end the first CREATE", func() bool { return len(pendingFor(t, env, "tls-r1-1")) == 1 })
+	open, err := writer(t, env).ResolvePending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("the refused CREATE stays pending: %+v", open)
+	}
+}
+
+// cert-manager deletes the Secret of a Certificate's next private key once the certificate
+// is issued. When the deletions webhook misses that DELETE (it ignores its own failures), no
+// read can end the CREATE: the object is gone. The audit log holds the CREATE's definite end,
+// under the attempt the barrier admitted, and ends it.
+func TestControllerCreateWhoseDeletionWasMissedEndsOnTheAuditLog(t *testing.T) {
+	env := environment(t, "missed")
+	ctx := context.Background()
+	cm := configMap(env, "next-key")
+	cm.OwnerReferences = []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}}
+	if err := controllerClient(t).Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	blind.Store(env, true)
+	if err := controllerClient(t).Delete(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if len(pendingFor(t, env, "next-key")) != 1 {
+		t.Fatalf("the CREATE is not pending once its DELETE went unseen: %+v", record(t, env).Pending)
+	}
+	w := writer(t, env)
+	w.Audit = nil // the audit log is not available yet
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("the CREATE ended without the audit log: %+v", open)
+	}
+	w.Audit = auditLog{}
+	if open, err = w.ResolvePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("the audit log did not end the CREATE: %+v", open)
+	}
+}
+
+// cert-manager writes a Secret by server-side apply. An apply that finds no object is admitted
+// as a CREATE; when another writer stores the name first, the API server retries the same
+// request as an update of that object, which is admitted again. Both admissions are on
+// record, the CREATE under a UID no object will ever carry. The audit event of the request
+// names both attempts, and its end ends the CREATE; the moved resourceVersion ends the update.
+func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
+	env := environment(t, "race")
+	ctx := context.Background()
+	reached, release := holdCreate(t, "raced")
+	dyn, err := dynamic.NewForConfig(controllerCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "raced", "namespace": env, "ownerReferences": []any{map[string]any{
+			"apiVersion": "cert-manager.io/v1", "kind": "Certificate", "name": "tls-r1", "uid": "certificate-uid"}}},
+		"data": map[string]any{"tls.crt": "issued"},
+	}}
+	applied := make(chan error, 1)
+	go func() {
+		_, err := dyn.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(env).
+			Apply(ctx, "raced", apply, metav1.ApplyOptions{FieldManager: "cert-manager-certificates-issuing", Force: true})
+		applied <- err
+	}()
+	wait(t, "the apply's CREATE to reach the hold", reached)
+	// The API server calls the validating webhooks in parallel: the barrier may record the
+	// CREATE after the hold was reached.
+	waitFor(t, "the barrier to record the held CREATE", func() bool { return len(pendingFor(t, env, "raced")) == 1 })
+	// The request is still in flight: its audit events carry no end, and it stays pending.
+	open, err := writer(t, env).ResolvePending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 1 || open[0].Verb != barrier.VerbCreate {
+		t.Fatalf("the held CREATE is not the one attempt left pending: %+v", open)
+	}
+	if err := admin.Create(ctx, configMap(env, "raced")); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if err := <-applied; err != nil {
+		t.Fatalf("the apply that lost the race for its name: %v", err)
+	}
+	pending := pendingFor(t, env, "raced")
+	verbs := map[barrier.Verb]int{}
+	for _, a := range pending {
+		verbs[a.Verb]++
+	}
+	if verbs[barrier.VerbCreate] != 1 || verbs[barrier.VerbUpdate] != 1 {
+		t.Fatalf("the apply put %+v on record, want its CREATE and its update", pending)
+	}
+	// The request's end names both admissions, each under its own key: the update would end
+	// on its moved resourceVersion anyway, so the audit event is read here.
+	var request string
+	for _, a := range pending {
+		events, err := auditLog{}.Annotated(ctx, barrier.ControllerAuditAnnotation(a.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ends []barrier.AuditEvent
+		for _, ev := range events {
+			if ev.Stage == barrier.StageResponseComplete && ev.Annotations[barrier.ControllerAuditAnnotation(a.ID)] == a.ID {
+				ends = append(ends, ev)
+			}
+		}
+		if len(ends) != 1 || (request != "" && ends[0].AuditID != request) {
+			t.Fatalf("the %s attempt %s is named by %+v, want the one end of the apply's request", a.Verb, a.ID, ends)
+		}
+		request = ends[0].AuditID
+	}
+	if open, err = writer(t, env).ResolvePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(open) != 0 {
+		t.Fatalf("the apply's attempts stay pending: %+v", open)
+	}
 }

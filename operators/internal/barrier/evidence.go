@@ -137,25 +137,39 @@ func FromRead(a Attempt, live client.Object) (Evidence, bool) {
 	return ev, true
 }
 
-// FromAudit is the evidence the audit log gives about an attempt, if any. Every event of the
-// attempt's Audit-ID must match the attempt in what its stage carries (verb, resource,
-// namespace and writer always; the name once the request is decoded, which a CREATE's
-// RequestReceived event is not); one that does not, or two ends of a request sent once, are
-// contradictory and conclude nothing. The end counts only when it names, in the barrier
-// webhook's audit annotation, the attempt the webhook put on record for this request.
+// FromAudit is the evidence the audit log gives about an attempt, if any: for the operator's
+// attempt, the events of its Audit-ID (AuditLog.Events); for a controller's, the events of
+// the one request annotated with it (AuditLog.Annotated with ControllerAuditAnnotation). Every
+// event must be of that one request and match the attempt in what its stage carries (verb,
+// resource, namespace and writer always; the name once the request is decoded, which a
+// CREATE's RequestReceived event is not, nor any event of a controller's CREATE by generated
+// name); one that does not, or two ends of a request sent once, are contradictory and conclude
+// nothing. The end counts only when it names, in the barrier's audit annotation, the attempt
+// the barrier put on record for this request.
 func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 	verbs := map[Verb][]string{VerbCreate: {"create"}, VerbUpdate: {"update", "patch"}}[a.Verb]
+	auditID, annotation := a.ID, AuditAnnotation
+	if a.Controller {
+		// A controller sends its writes as it likes: an apply that creates is a patch, and an
+		// update may create where the resource allows it.
+		verbs = map[Verb][]string{VerbCreate: {"create", "patch", "update"}, VerbUpdate: {"update", "patch"}}[a.Verb]
+		annotation = ControllerAuditAnnotation(a.ID)
+		if len(events) > 0 {
+			auditID = events[0].AuditID
+		}
+	}
 	var end *AuditEvent
 	for i := range events {
 		ev := events[i]
-		if ev.AuditID != a.ID {
+		if ev.AuditID != auditID {
 			return Evidence{}, false, fmt.Errorf("%w: event of %s returned for %s", ErrContradictoryEvidence, ev.AuditID, a.ID)
 		}
 		verbOK := false
 		for _, v := range verbs {
 			verbOK = verbOK || ev.Verb == v
 		}
-		named := ev.Name == a.Name || (ev.Name == "" && ev.Stage == StageRequestReceived && a.Verb == VerbCreate)
+		unnamed := ev.Name == "" && a.Verb == VerbCreate && (ev.Stage == StageRequestReceived || a.Controller)
+		named := ev.Name == a.Name || unnamed
 		if !verbOK || ev.APIGroup != a.Group || ev.Resource != a.Resource || ev.Subresource != "" ||
 			ev.Namespace != a.Namespace || !named || ev.User != a.Writer {
 			return Evidence{}, false, fmt.Errorf("%w: %s is a %s of %s/%s %s/%s by %s at %s, the attempt is a %s of %s/%s %s/%s by %s",
@@ -173,7 +187,7 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 	if end == nil || end.Stage == StagePanic || !definite(end.Code) {
 		return Evidence{}, false, nil
 	}
-	if end.Code < 300 && end.Annotations[AuditAnnotation] != a.ID {
+	if (end.Code < 300 || a.Controller) && end.Annotations[annotation] != a.ID {
 		// A request the barrier did not admit as this attempt says nothing about it.
 		return Evidence{}, false, nil
 	}
