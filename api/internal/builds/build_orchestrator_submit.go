@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
@@ -426,6 +427,10 @@ func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker
 			// surface plan-limit friction without scraping audit logs.
 			metrics.PlanLimitViolations.WithLabelValues("max_replicas_per_service", plan).Inc()
 			return loopruntimeerrors.NewReplicasExceedPlan(plan, cap, requested, a.Name)
+		}
+		// Scale to zero needs the plan the scale request asks for (enforcement.AssertKEDAAllowed).
+		if hasAutoscaling && a.Autoscaling.MinReplicas == 0 && enforcement.AssertKEDAAllowed(plan) != nil {
+			return loopruntimeerrors.NewPlanUpgradeRequired("pro", plan, "KEDA scale-to-zero")
 		}
 	}
 	return nil
