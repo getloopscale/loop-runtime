@@ -6,6 +6,12 @@ package tenantregistry
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
@@ -27,6 +33,30 @@ func (r ECRBuildRegistry) EnsureRepository(ctx context.Context, tenant string, p
 func (r ECRBuildRegistry) PushCredential(ctx context.Context, tenant string) ([]byte, error) {
 	config, _, err := r.Push.Mint(ctx, tenant)
 	return config, err
+}
+
+// CachePushedAt returns when the buildcache tag of tenant's app was last pushed, read through
+// the tenant's session; found is false when the repository holds no such tag.
+func (r ECRBuildRegistry) CachePushedAt(ctx context.Context, tenant string, projectRef naming.ProjectRef, app string) (time.Time, bool, error) {
+	image, err := r.Repositories.Registry.Image(tenant, projectRef, app)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	name := image.Repository
+	out, err := r.Repositories.ClientFor(tenant).DescribeImages(ctx, &ecr.DescribeImagesInput{
+		RepositoryName: aws.String(name),
+		ImageIds:       []ecrtypes.ImageIdentifier{{ImageTag: aws.String(naming.BuildCacheTag)}},
+	})
+	var missing *ecrtypes.ImageNotFoundException
+	switch {
+	case errors.As(err, &missing):
+		return time.Time{}, false, nil
+	case err != nil:
+		return time.Time{}, false, fmt.Errorf("tenantregistry: read the cache tag of %s: %w", name, err)
+	case len(out.ImageDetails) == 0 || out.ImageDetails[0].ImagePushedAt == nil:
+		return time.Time{}, false, nil
+	}
+	return *out.ImageDetails[0].ImagePushedAt, true, nil
 }
 
 // StaticBuildRegistry serves a registry that is not ECR (the k3d development registry):
