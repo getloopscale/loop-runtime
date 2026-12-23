@@ -85,6 +85,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: a status record is named by its environmentUID
+          rule: self.metadata.name == self.spec.environmentUID
     served: true
     storage: true
     subresources: {}

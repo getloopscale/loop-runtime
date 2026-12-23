@@ -277,6 +277,7 @@ type EnvironmentReleaseList struct {
 // records and never deletes one.
 //
 // +kubebuilder:object:root=true
+// +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.environmentUID",message="a status record is named by its environmentUID"
 // +kubebuilder:printcolumn:name="Environment",type=string,JSONPath=`.spec.environmentUID`
 // +kubebuilder:printcolumn:name="Sequence",type=integer,JSONPath=`.spec.sequence`
 type EnvironmentStatusRecord struct {
