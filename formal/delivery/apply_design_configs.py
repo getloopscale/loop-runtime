@@ -35,7 +35,7 @@ SCEN = {
  'issuance':          (["issuance", "promote"], 2, 1, 0, 1, True, True),
  'issuance-deletion': (["issuance", "deletion"], 2, 1, 0, 1, True, True),
  'issuance-deep':     (["issuance", "deletion", "b9", "promote"], 2, 1, 0, 2, True, True),
- 'scale':             (["scale", "pause", "traffic", "routers"], 1, 1, 0, 1, True, True),
+ 'scale':             (["scale", "pause", "traffic", "routers", "opwrite"], 1, 1, 0, 1, True, True),
  'canary':            (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
  'canary-deep':       (["promote", "canary", "loss", "analysis", "routers"], 2, 3, 2, 1, True, True),
  'leaders':           (["revisions", "promote", "leaders"], 2, 1, 0, 1, True, True),
@@ -49,12 +49,14 @@ SCEN = {
  'progress-issuance-deep': (["promote", "issuance"], 2, 1, 0, 1, True, True),
  'analysis-deletion': (["promote", "canary", "analysis", "deletion"], 2, 1, 0, 1, True, True),
  'scale-pause-two':   (["scale", "pause", "opwrite"], 2, 1, 0, 1, True, True),
- 'scale-objects':     (["scale", "pause", "objects"], 1, 1, 0, 1, True, True),
+ 'scale-objects':     (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
+ 'scale-objects-deep': (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
+ 'scale-objects-three': (["scale", "pause", "objects", "opwrite"], 1, 1, 0, 1, True, True),
 }
 
 # A Deployment deleted from outside the operator takes its capacity with it:
 # the scenarios that delete one check the pause, not the capacity.
-OUTSIDE_DELETION = {'scale-objects'}
+OUTSIDE_DELETION = {'scale-objects', 'scale-objects-deep', 'scale-objects-three'}
 CAPACITY = {'ScaleCapacity', 'StablePathAvailable', 'NoTrafficCut'}
 
 CHECKS = []
@@ -62,7 +64,12 @@ CHECKS = []
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
         comment='', expect='pass'):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
-    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 3}.get(scen, 4)
+    # scale-objects takes two steps of the scale chain in the quick profile and
+    # three in the deep one. The deletion mutants violate with two; the
+    # operator's exemption from the bounds needs three, and its mutant finds
+    # the violation in seconds (scale-objects-three).
+    sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3,
+          'scale-objects-three': 3}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
     L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',
@@ -103,6 +110,8 @@ MUTANTS = [
  ('GScaleObserved', 'scale', 'inv', 'ScaleCapacity', 'floor raised without the conditional write that ends older attempts'),
  ('GScaleBounds', 'scale', 'inv', 'ScaleCapacity', 'the admission checks the pause and not the minimum of the ScaledObject'),
  ('GNoWriterExemption', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds'),
+ ('GNoWriterExemption', 'scale', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds', 'scale'),
+ ('GNoWriterExemption', 'scale-objects-three', 'inv', 'ScaleTransitionSafe', 'the operator writes the replicas outside the bounds', 'objects'),
  ('GPauseDrain', 'scale', 'inv', 'ScaleTransitionSafe', 'pause certified without the conditional write on the zero it read'),
  ('GScaleAdmit', 'scale', 'inv', 'ScaleTransitionSafe', 'an autoscaler write off the paused count admitted during the pause'),
  ('GAttemptRV', 'scale', 'inv', 'ScaleTransitionSafe', 'a write stored without the resourceVersion its attempt carries'),
@@ -136,14 +145,15 @@ WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation'
 
 def emit_all():
     for s in SCEN:
-        if not s.startswith('progress'):
+        # scale-objects-three only widens one mutant; its safety is scale-objects-deep.
+        if not s.startswith('progress') and s != 'scale-objects-three':
             invs = SAFETY
             if s in OUTSIDE_DELETION:
                 invs = [i for i in SAFETY if i not in CAPACITY]
             cfg(f'{s}-safety', s, invs=invs, props=ACTION,
                 comment=f'Every guarantee on, scenario {s}: the safety properties hold.')
-    for g, s, k, p, why in MUTANTS:
-        cfg(f'mutant-{g[1:].lower()}', s, off=(g,), invs=[p] if k == 'inv' else None,
+    for g, s, k, p, why, *suffix in MUTANTS:
+        cfg(f'mutant-{g[1:].lower()}' + ''.join('-' + x for x in suffix), s, off=(g,), invs=[p] if k == 'inv' else None,
             props=[p] if k == 'prop' else None,
             comment=f'Mutant: {why} ({g} = FALSE). Must violate {p}.',
             expect=('invariant:' if k == 'inv' else 'property:') + p)

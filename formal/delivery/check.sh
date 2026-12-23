@@ -67,7 +67,6 @@ group_of() {
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
-        apply-design-scale-objects-safety) echo apply-design-scale-objects ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
         *) echo apply-design ;;
       esac ;;
@@ -231,7 +230,12 @@ check apply-protocol-unkeyed-path ApplyProtocol invariant:ServedPathKept 10
 # the end of its interleaving. Deep lines run in the deep profile only.
 while read -r scope config expected; do
   if [ "$scope" = quick ]; then
-    check "$config" ApplyDesign "$expected" 20
+    # The configurations with a job of their own (group_of) take most of it.
+    case "$(group_of ApplyDesign "$config")" in
+      apply-design) minutes=20 ;;
+      *) minutes=45 ;;
+    esac
+    check "$config" ApplyDesign "$expected" "$minutes"
   elif [ "$profile" = deep ]; then
     check "$config" ApplyDesign "$expected" 240
   fi

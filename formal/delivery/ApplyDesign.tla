@@ -1201,11 +1201,14 @@ HpaLand(u) ==
   /\ Mon
 
 \* The operator writes the replicas only through the same admission: it
-\* raises a workload to its mode's floor on what it read, with a write
-\* conditional on that read. It does not know of a pause decided since. The
-\* model bounds one such write per workload.
+\* raises a workload to the floor of the mode it read, with a write conditional
+\* on its read of the workload (barrier.Writer.Update needs the
+\* resourceVersion). The write can land after a mode change or a pause it did
+\* not see; a conflict sends it back to read again, so it is not retried with
+\* the same decision. The model bounds one such write per workload.
 OpDecide(u) ==
-  /\ On("opwrite") /\ ScaleUnit(u) /\ sc[u].od = -1 /\ ~sc[u].ou /\ InBudget(u) /\ sc[u].rep < FloorOf(sc[u].mode)
+  /\ On("opwrite") /\ ScaleUnit(u) /\ sc[u].od = -1 /\ ~sc[u].ou /\ InBudget(u)
+  /\ sc[u].rep < FloorOf(sc[u].mode)
   /\ sc' = [sc EXCEPT ![u].od = FloorOf(sc[u].mode), ![u].odv = sc[u].srv, ![u].ou = TRUE]
   /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
   /\ Mon
