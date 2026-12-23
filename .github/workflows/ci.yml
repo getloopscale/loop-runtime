@@ -605,9 +605,15 @@ jobs:
         working-directory: loop-runtime
         run: |
           set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/google/go-licenses/v2@v2.0.1
           for m in cmd/loop-runtime-ops operators operators/api tools/gen-service-auth-ed25519; do
             echo "::group::$m"
             (cd "$m" && go build ./... && go vet ./...)
+            # The licenses of the modules it links, as the go shard checks them, so a pull
+            # request from a fork, which skips that shard, meets the check too.
+            (cd "$m" && "${RUNNER_TEMP}/bin/go-licenses" check ./... \
+              --disallowed_types=forbidden,restricted,unknown \
+              --ignore github.com/getloopscale/ --ignore github.com/minio/madmin-go/v3)
             echo "::endgroup::"
           done
 

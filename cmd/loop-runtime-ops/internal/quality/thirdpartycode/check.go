@@ -31,6 +31,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+
+	"github.com/google/licenseclassifier/v2/assets"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/verdict"
 )
@@ -53,28 +56,31 @@ var (
 		"Permission is hereby granted, " + "free of charge",
 		"Redistribution and use in source and binary " + "forms",
 	}
-	// spdxLine captures the whole expression after the marker, up to the end of the line or
-	// the end of a block comment: "Apache-2.0 AND GPL-3.0-only" is one expression, not Apache.
-	spdxLine = regexp.MustCompile(regexp.QuoteMeta(spdxMarker) + `[ \t]*([^\r\n]*?)[ \t]*(?:\*/.*)?$`)
 	// licenseHeader is a comment that names a file's license by its SPDX identifier, as the
 	// vendored CRDs do: "# License: Apache-2.0. Unmodified below this header".
 	licenseHeader = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|\*)[ \t]*License:[ \t]*(Apache-2\.0|MIT|BSD-[23]-Clause|[A-Z][A-Za-z0-9.+-]*-[0-9][A-Za-z0-9.+-]*)\b`)
 	commitID      = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// licenseDocument is the name of a license or notice file: LICENSE, LICENSE.txt,
 	// LICENSE-MIT, LICENSE.libyaml, COPYING, NOTICE.md and the like, never a source file such
-	// as license.go.
+	// as license.go. Outside the roots these are not scanned for license text.
 	licenseDocument = regexp.MustCompile(`(?i)^(LICEN[CS]E|COPYING|NOTICE)([.-][A-Za-z0-9]+)?$`)
-	sourceExtension = regexp.MustCompile(`(?i)\.(go|js|ts|tsx|jsx|py|sh|rs|java|c|h|cc|yaml|yml|json|sql|tf|hcl|toml)$`)
+	sourceExtension = regexp.MustCompile(`(?i)\.(go|js|mjs|cjs|ts|mts|cts|tsx|jsx|py|sh|rs|java|c|h|cc|yaml|yml|json|sql|tf|hcl|toml)$`)
+	// rootLicenseFile is the name a root's license file may have: the names the image builds
+	// keep when they copy third_party (find -name 'LICEN[CS]E*' -o -name 'COPYING*', which
+	// is case-sensitive), less .md, which .dockerignore keeps out of every build context.
+	rootLicenseFile = regexp.MustCompile(`^(LICEN[CS]E|COPYING)([.-][A-Za-z0-9]+)?$`)
 )
 
-// licenseText is a phrase the full text of each allowed license contains, so a placeholder
-// or another license under the name LICENSE is refused.
-var licenseText = map[string]string{
-	"Apache-2.0":   "Apache License",
-	"MIT":          "Permission is hereby granted, " + "free of charge",
-	"BSD-2-Clause": "Redistribution and use in source and binary " + "forms",
-	"BSD-3-Clause": "Redistribution and use in source and binary " + "forms",
-}
+// minLicenseConfidence is how much of the license's text a root's license file must match.
+// go-licenses v2.0.1 asks 0.9 of the same classifier to name a module's license, which an
+// Apache text missing its whole section 9 still meets (0.927); 0.98 refuses that, and the
+// seven roots of 2026-12-23 match at 0.994 or more.
+const minLicenseConfidence = 0.98
+
+// licenseClassifier is Google's license classifier with its own corpus, the one go-licenses
+// uses: it matches the whole text of a license, so a placeholder, a truncated copy or another
+// license under the name LICENSE is told apart from the license METADATA declares.
+var licenseClassifier = sync.OnceValues(assets.DefaultClassifier)
 
 // metadataKeys are the keys a METADATA file must give.
 var metadataKeys = []string{"name", "url", "version", "commit", "license", "license_file", "copyright", "copied"}
@@ -218,9 +224,10 @@ func checkRoot(repo, rel string, notices []byte) []string {
 }
 
 // checkLicenseFile returns the violations of a root's license file: a plain file of the root,
-// not a link, not METADATA, holding the text of the license METADATA declares.
+// not a link, under a name the image builds carry, holding the text of the license METADATA
+// declares and of no other.
 func checkLicenseFile(dir, rel, name, license string) []string {
-	if strings.Contains(name, "/") || strings.Contains(name, `\`) || name == "METADATA" || !licenseDocument.MatchString(name) || sourceExtension.MatchString(name) {
+	if strings.Contains(name, "/") || strings.Contains(name, `\`) || !rootLicenseFile.MatchString(name) || strings.HasSuffix(name, ".md") {
 		return []string{fmt.Sprintf("%s/METADATA: license_file %q is not a license file of the root", rel, name)}
 	}
 	path := filepath.Join(dir, name)
@@ -228,18 +235,44 @@ func checkLicenseFile(dir, rel, name, license string) []string {
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return []string{fmt.Sprintf("%s: license file %s is missing, empty or not a plain file", rel, name)}
 	}
-	want, ok := licenseText[license]
-	if !ok {
+	if !slices.Contains(AllowedLicenses, license) {
 		return nil // the license itself is reported
 	}
 	text, err := os.ReadFile(path)
 	if err != nil {
 		return []string{fmt.Sprintf("%s: read license file %s: %v", rel, name, err)}
 	}
-	if !bytes.Contains(text, []byte(want)) {
-		return []string{fmt.Sprintf("%s: license file %s does not hold the text of %s", rel, name, license)}
+	found, others, err := classify(text, license)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: classify license file %s: %v", rel, name, err)}
+	}
+	if !found {
+		return []string{fmt.Sprintf("%s: license file %s does not hold the full text of %s", rel, name, license)}
+	}
+	if len(others) > 0 {
+		return []string{fmt.Sprintf("%s: license file %s also holds %s", rel, name, strings.Join(others, ", "))}
 	}
 	return nil
+}
+
+// classify reports whether text holds the whole of license, at minLicenseConfidence, and
+// which other licenses it holds at that confidence.
+func classify(text []byte, license string) (found bool, others []string, err error) {
+	c, err := licenseClassifier()
+	if err != nil {
+		return false, nil, err
+	}
+	for _, m := range c.Match(text).Matches {
+		if m.MatchType != "License" || m.Confidence < minLicenseConfidence {
+			continue
+		}
+		if m.Name == license {
+			found = true
+		} else if !slices.Contains(others, m.Name) {
+			others = append(others, m.Name)
+		}
+	}
+	return found, others, nil
 }
 
 // namesRoot reports whether the notices file has a line that is the root's path, alone or
@@ -292,12 +325,28 @@ func spdxOf(path string) ([]string, error) {
 	return spdxExpressions(data), nil
 }
 
-// spdxExpressions returns the expression of every SPDX line in data.
+// spdxExpressions returns every SPDX expression in data. An expression runs from its marker
+// to the end of the line, to the end of a block comment or to the next marker, whichever comes
+// first, so "Apache-2.0 AND GPL-3.0-only" is one expression and two declarations on one line
+// are two. Line endings may be CRLF.
 func spdxExpressions(data []byte) []string {
 	var ids []string
 	for _, line := range strings.Split(string(data), "\n") {
-		if m := spdxLine.FindStringSubmatch(line); m != nil {
-			ids = append(ids, strings.TrimSpace(m[1]))
+		line = strings.TrimSuffix(line, "\r")
+		for {
+			i := strings.Index(line, spdxMarker)
+			if i < 0 {
+				break
+			}
+			line = line[i+len(spdxMarker):]
+			expr := line
+			if j := strings.Index(expr, "*/"); j >= 0 {
+				expr = expr[:j]
+			}
+			if j := strings.Index(expr, spdxMarker); j >= 0 {
+				expr = expr[:j]
+			}
+			ids = append(ids, strings.TrimSpace(expr))
 		}
 	}
 	return ids

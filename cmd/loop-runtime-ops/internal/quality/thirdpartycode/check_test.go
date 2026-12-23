@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/licenseclassifier/v2/assets"
 )
 
 // The license markers are built so that this file does not match the repository's own check.
@@ -49,13 +51,30 @@ func tree(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// corpusText is a file of the classifier's own license corpus.
+func corpusText(path string) string {
+	b, err := assets.ReadLicenseFile(path)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// The full texts of three licenses: Apache-2.0 as a root carries it, and two others.
+var (
+	apacheLicense = corpusText("License/Apache-2.0/pristine.txt")
+	mitLicense    = corpusText("License/MIT/pristine.txt")
+	gplLicense    = corpusText("License/GPL-3.0/license.txt")
+)
+
 // good is a repository with one well-formed root and code of its own.
 func good() map[string]string {
 	return map[string]string{
-		"mod/third_party/example/LICENSE":      "Apache License\n" + apacheText + "\n",
+		"mod/third_party/example/LICENSE":      apacheLicense,
 		"mod/third_party/example/METADATA":     goodMetadata,
-		"mod/third_party/example/copy/copy.go": "// " + spdx + "Apache-2.0\n\n/*\nCopyright The Example Authors.\n\n" + apacheText + "\n*/\n\npackage copy\n",
+		"mod/third_party/example/copy/copy.go": "// " + spdx + "Apache-2.0\r\n\n/*\nCopyright The Example Authors.\n\n" + apacheText + "\n*/\n\npackage copy\n",
 		"mod/own.go":                           "// " + spdx + OwnLicense + "\n\npackage mod\n",
+		"web/own.css":                          "/* " + spdx + OwnLicense + " */\nbody {}\n",
 	}
 }
 
@@ -135,7 +154,42 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		}, "mod/bsd.go: carries"},
 		{"the license file holds another text", func(f map[string]string) {
 			f["mod/third_party/example/LICENSE"] = "placeholder\n"
-		}, "license file LICENSE does not hold the text of Apache-2.0"},
+		}, "license file LICENSE does not hold the full text of Apache-2.0"},
+		{"the license file holds the title and a grant line only", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = "Apache License\n" + apacheText + "\n"
+		}, "license file LICENSE does not hold the full text of Apache-2.0"},
+		{"the license file holds the first half of the license", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = apacheLicense[:len(apacheLicense)/2]
+		}, "license file LICENSE does not hold the full text of Apache-2.0"},
+		{"the license file stops before its last section", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = apacheLicense[:strings.Index(apacheLicense, "9. Accepting Warranty")]
+		}, "license file LICENSE does not hold the full text of Apache-2.0"},
+		{"the license file holds another license", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = mitLicense
+		}, "license file LICENSE does not hold the full text of Apache-2.0"},
+		{"the license file holds a second license", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = apacheLicense + "\n\n" + gplLicense
+		}, "license file LICENSE also holds GPL-3.0"},
+		{"the license file has a lowercase name the image builds drop", func(f map[string]string) {
+			f["mod/third_party/example/license"] = apacheLicense
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: license", 1)
+		}, `license_file "license" is not a license file of the root`},
+		{"the license file is markdown, which .dockerignore drops", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE.md"] = apacheLicense
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: LICENSE.md", 1)
+		}, `license_file "LICENSE.md" is not a license file of the root`},
+		{"a copied Go file has CRLF line endings and names another license", func(f map[string]string) {
+			f["mod/third_party/example/copy/copy.go"] = "// " + spdx + "MIT\r\n\r\npackage copy\r\n"
+		}, "MIT, and the root's METADATA says Apache-2.0"},
+		{"a foreign SPDX line with CRLF sits outside a root", func(f map[string]string) {
+			f["mod/crlf.go"] = "// " + spdx + "MIT\r\npackage mod\r\n"
+		}, "mod/crlf.go: " + spdx + "MIT outside"},
+		{"a second SPDX declaration on the same line names another license", func(f map[string]string) {
+			f["mod/own.go"] = "/* " + spdx + OwnLicense + " */ /* " + spdx + "GPL-3.0-only */\npackage mod\n"
+		}, "mod/own.go: " + spdx + "GPL-3.0-only outside"},
+		{"an ES module named like a license sits outside a root", func(f map[string]string) {
+			f["web/LICENSE.mjs"] = "// " + spdx + "MIT\n"
+		}, "web/LICENSE.mjs: " + spdx + "MIT outside"},
 		{"the license file is METADATA", func(f map[string]string) {
 			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: METADATA", 1)
 		}, `license_file "METADATA" is not a license file of the root`},
@@ -221,7 +275,7 @@ func anyContains(list []string, want string) bool {
 func TestALicenseFileThatIsALinkFails(t *testing.T) {
 	files := good()
 	delete(files, "mod/third_party/example/LICENSE")
-	files["LICENSE"] = "Apache License\n"
+	files["LICENSE"] = apacheLicense
 	root := tree(t, files)
 	if err := os.Symlink("../../../LICENSE", filepath.Join(root, "mod/third_party/example/LICENSE")); err != nil {
 		t.Fatal(err)
