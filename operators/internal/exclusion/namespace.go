@@ -4,10 +4,11 @@
 // Package exclusion keeps an environment's namespaces to what the operator created in them.
 //
 // An environment's namespaces carry ExclusiveLabel from their creation. The admission webhook
-// refuses every CREATE in them by anyone but the operator and the control-plane users that
-// populate every namespace, and refuses any change of the label by anyone else, through the
-// namespace or its subresources. So the deletion of the namespaces removes nothing that
-// belongs to someone else. The proof that they are empty, which ends the environment, is
+// refuses every CREATE in them by anyone but the operator, the controllers the barrier fences
+// and the control-plane users that populate every namespace, every update by anyone else that makes an object name an owner it
+// did not name, and any change of the label by anyone else, through the namespace or its
+// subresources. So the deletion of the namespaces removes nothing that belongs to someone
+// else, and no one the barrier does not fence can hang a dependent from a root. The proof that they are empty, which ends the environment, is
 // barrier.Verifier's.
 package exclusion
 
@@ -42,6 +43,11 @@ type Admission struct {
 	// System are the usernames of the control plane that create objects in every namespace
 	// (the publisher of kube-root-ca.crt, the service account controller).
 	System []string
+	// Controllers are the controllers the barrier fences in the environments
+	// (barrier.WebhookConfig.Controllers, cert-manager in a cell): the barrier puts their
+	// writes that add a dependent on record and refuses those that name a root no longer
+	// live, so here they write like the operator. A cell gives both webhooks the same list.
+	Controllers []string
 }
 
 // Handler answers AdmissionReview v1 requests. It must be registered as Webhooks describes.
@@ -73,8 +79,13 @@ func (a Admission) Handler() (http.Handler, error) {
 }
 
 // Webhooks are the registrations of the handler at client: CREATE of every namespaced
-// resource in the namespaces that carry ExclusiveLabel, and UPDATE of those namespaces and of
-// their status and finalize subresources. Both fail closed.
+// resource in the namespaces that carry ExclusiveLabel, and every UPDATE there that adds an
+// owner, and UPDATE of those namespaces and of their status and finalize subresources. Both
+// fail closed. The barrier fences the writes of the operator and of the controllers only: an
+// update that added an owner by anyone else would reach no barrier, and could be stored after
+// that owner, a root, was retired. So a control plane controller not in System cannot adopt
+// an orphan in an environment either; the operator deletes with foreground propagation and
+// leaves no orphan there to adopt.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
 	labeled := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: ExclusiveLabel, Operator: metav1.LabelSelectorOpExists}}}
 	hook := func(name string, rule admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
@@ -86,9 +97,13 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 	}
 	namespaced, cluster := admissionregistrationv1.NamespacedScope, admissionregistrationv1.ClusterScope
 	objects := hook("objects."+WebhookName, admissionregistrationv1.RuleWithOperations{
-		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}})
 	objects.NamespaceSelector = labeled
+	// Every CREATE, and only the updates that add an owner: the others pass without a call.
+	objects.MatchConditions = []admissionregistrationv1.MatchCondition{{
+		Name: "creates-or-adds-an-owner", Expression: "request.operation == 'CREATE' || (" + barrier.AddsDependentCEL + ")",
+	}}
 	namespaces := hook("namespaces."+WebhookName, admissionregistrationv1.RuleWithOperations{
 		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
 		Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
@@ -100,7 +115,8 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 // Decide answers one admission request.
 func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
-	if req.UserInfo.Username == a.Operator || slices.Contains(a.System, req.UserInfo.Username) {
+	user := req.UserInfo.Username
+	if user == a.Operator || slices.Contains(a.System, user) || slices.Contains(a.Controllers, user) {
 		return allow
 	}
 	deny := func(format string, args ...any) *admissionv1.AdmissionResponse {
@@ -127,10 +143,34 @@ func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.Admiss
 		}
 		return allow
 	}
-	if req.Operation == admissionv1.Create {
+	switch req.Operation {
+	case admissionv1.Create:
 		return deny("namespace %s belongs to an environment; only the operator creates in it", req.Namespace)
+	case admissionv1.Update:
+		before, err := owners(req.OldObject.Raw)
+		if err != nil {
+			return deny("the old object is unreadable: %v", err)
+		}
+		after, err := owners(req.Object.Raw)
+		if err != nil {
+			return deny("the object is unreadable: %v", err)
+		}
+		if barrier.AddsOwner(before, after) {
+			return deny("namespace %s belongs to an environment; only the operator adds an owner to an object in it", req.Namespace)
+		}
 	}
 	return allow
+}
+
+// owners returns the owner references of an object.
+func owners(raw []byte) ([]metav1.OwnerReference, error) {
+	var obj struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, err
+	}
+	return obj.Metadata.OwnerReferences, nil
 }
 
 // label returns the value of ExclusiveLabel on a namespace, or "" without it.

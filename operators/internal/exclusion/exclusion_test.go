@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -335,5 +336,148 @@ func notDeleted(t *testing.T, env string) {
 	t.Helper()
 	if r := record(t, env); r.Phase == barrier.PhaseDeleted {
 		t.Fatalf("the environment %s was marked deleted", env)
+	}
+}
+
+// Someone other than the operator updates an object of an environment to name an owner it did
+// not name: the update is refused, as a CREATE would be. The barrier fences only the
+// operator's writes and the controllers', so an update that added a dependent by anyone else
+// could be stored after its owner, a root, was retired and gone. An update that keeps the
+// owners, or drops one (the garbage collector orphaning an object), still goes through.
+func TestForeignUpdateThatAddsAnOwnerIsRefused(t *testing.T) {
+	env := environment(t, "adopted")
+	ctx := context.Background()
+	root := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "root-r1"}}
+	if err := operator.Create(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "plain"}}); err != nil {
+		t.Fatal(err)
+	}
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID}
+	plain := &corev1.ConfigMap{}
+	if err := intruder.Get(ctx, client.ObjectKey{Namespace: env, Name: "plain"}, plain); err != nil {
+		t.Fatal(err)
+	}
+	adopted := plain.DeepCopy()
+	adopted.OwnerReferences = []metav1.OwnerReference{owner}
+	err := intruder.Update(ctx, adopted)
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), exclusion.WebhookName) {
+		t.Fatalf("a foreign update that adds an owner was not refused by the exclusion webhook: %v", err)
+	}
+	patched := plain.DeepCopy()
+	patched.OwnerReferences = []metav1.OwnerReference{owner}
+	err = intruder.Patch(ctx, patched, client.MergeFrom(plain))
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), exclusion.WebhookName) {
+		t.Fatalf("a foreign patch that adds an owner was not refused by the exclusion webhook: %v", err)
+	}
+	if got := object(t, env, "plain"); len(got.OwnerReferences) != 0 {
+		t.Fatalf("the foreign write stored owners %+v", got.OwnerReferences)
+	}
+
+	annotated := plain.DeepCopy()
+	annotated.Annotations = map[string]string{"note": "an update that adds no owner"}
+	if err := intruder.Update(ctx, annotated); err != nil {
+		t.Fatalf("a foreign update that adds no owner: %v", err)
+	}
+	owned := object(t, env, "plain")
+	owned.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := operator.Update(ctx, owned); err != nil {
+		t.Fatalf("the operator's update that adds an owner: %v", err)
+	}
+	orphaned := object(t, env, "plain")
+	orphaned.OwnerReferences = nil
+	if err := intruder.Update(ctx, orphaned); err != nil {
+		t.Fatalf("a foreign update that drops an owner: %v", err)
+	}
+}
+
+func object(t *testing.T, env, name string) *corev1.ConfigMap {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: env, Name: name}, cm); err != nil {
+		t.Fatal(err)
+	}
+	return cm
+}
+
+// A controller the barrier fences writes in an environment like the operator: the barrier puts
+// its writes that add a dependent on record and checks their owners, so the exclusion webhook
+// lets them through, CREATE and owner-adding update alike.
+func TestFencedControllerWritesLikeTheOperator(t *testing.T) {
+	env := environment(t, "issuer")
+	ctx := context.Background()
+	root := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "tls-r1"}}
+	if err := operator.Create(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID}
+	issued := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: "issued"}}
+	if err := controller.Create(ctx, issued); err != nil {
+		t.Fatalf("the fenced controller's CREATE: %v", err)
+	}
+	issued.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := controller.Update(ctx, issued); err != nil {
+		t.Fatalf("the fenced controller's update that adds an owner: %v", err)
+	}
+}
+
+// The registration sends the webhook every CREATE and only the updates that add an owner.
+// With the webhook down, those fail closed, and every other update, an orphaning one
+// included, still goes through.
+func TestExclusionWebhookSelectsOnlyCreatesAndUpdatesThatAddAnOwner(t *testing.T) {
+	ctx := context.Background()
+	dead := "https://127.0.0.1:1/"
+	hooks := exclusion.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &dead})
+	objects := hooks[0]
+	// Only this test's namespace, on top of the selection under test: the webhook of the other
+	// tests is up.
+	objects.NamespaceSelector.MatchLabels = map[string]string{deadLabel: "true"}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "down-", Labels: map[string]string{deadLabel: "true", exclusion.ExclusiveLabel: "down"}}}
+	if err := admin.Create(ctx, ns); err != nil {
+		t.Fatal(err)
+	}
+	root := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "root-r1"}}
+	if err := operator.Create(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: root.Name, UID: root.UID}
+	plain := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "plain"}}
+	owned := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "owned", OwnerReferences: []metav1.OwnerReference{owner}}}
+	for _, cm := range []*corev1.ConfigMap{plain, owned} {
+		if err := operator.Create(ctx, cm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The objects exist before the webhook goes down: it fails every CREATE there.
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{GenerateName: "exclusion-down-"},
+		Webhooks:   []admissionregistrationv1.ValidatingWebhook{objects},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), cfg) })
+	// The API server picks the configuration up asynchronously.
+	failedClosed := func(err error) bool {
+		return err != nil && strings.Contains(err.Error(), "failed calling webhook") && strings.Contains(err.Error(), objects.Name)
+	}
+	waitFor(t, "the dead webhook to fail an operator CREATE", func() bool {
+		return failedClosed(operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, GenerateName: "probe-"}}))
+	})
+	annotated := object(t, ns.Name, "plain")
+	annotated.Annotations = map[string]string{"note": "adds no owner"}
+	if err := operator.Update(ctx, annotated); err != nil {
+		t.Fatalf("an update that adds no owner went to the webhook: %v", err)
+	}
+	adopted := object(t, ns.Name, "plain")
+	adopted.OwnerReferences = []metav1.OwnerReference{owner}
+	if err := operator.Update(ctx, adopted); !failedClosed(err) {
+		t.Fatalf("an update that adds an owner did not go to the webhook: %v", err)
+	}
+	orphaned := object(t, ns.Name, "owned")
+	orphaned.OwnerReferences = nil
+	if err := operator.Update(ctx, orphaned); err != nil {
+		t.Fatalf("an update that drops an owner went to the webhook: %v", err)
 	}
 }

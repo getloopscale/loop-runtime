@@ -166,9 +166,9 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 // of WebhookConfig.
 const ControllersWebhookName = "controllers." + WebhookName
 
-// addsDependentCEL selects the writes that name an owner their object did not: a CREATE that
-// names one, an update that adds one. It matches addsDependent, which the handler checks again.
-const addsDependentCEL = `has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0 && (` +
+// AddsDependentCEL selects the writes that name an owner their object did not: a CREATE that
+// names one, an update that adds one. It matches AddsOwner, which the handlers check again.
+const AddsDependentCEL = `has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) > 0 && (` +
 	`request.operation == 'CREATE' || !has(oldObject.metadata.ownerReferences) || ` +
 	`object.metadata.ownerReferences.exists(r, !oldObject.metadata.ownerReferences.exists(o, ` +
 	`o.apiVersion == r.apiVersion && o.name == r.name && o.uid == r.uid)))`
@@ -198,7 +198,7 @@ func ControllerWebhook(client admissionregistrationv1.WebhookClientConfig, contr
 		}}},
 		MatchConditions: []admissionregistrationv1.MatchCondition{
 			{Name: "controllers", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]"},
-			{Name: "adds-a-dependent", Expression: addsDependentCEL},
+			{Name: "adds-a-dependent", Expression: AddsDependentCEL},
 		},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}
@@ -394,9 +394,19 @@ func addsDependent(req *admissionv1.AdmissionRequest, a Attempt) bool {
 		// An update whose old object cannot be read is taken to add its owners.
 		return len(a.Owners) > 0
 	}
+	after := make([]metav1.OwnerReference, 0, len(a.Owners))
 	for _, ref := range a.Owners {
+		after = append(after, metav1.OwnerReference{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})
+	}
+	return AddsOwner(old.Metadata.OwnerReferences, after)
+}
+
+// AddsOwner reports whether after names an owner, by API version, name and UID, that before
+// does not.
+func AddsOwner(before, after []metav1.OwnerReference) bool {
+	for _, ref := range after {
 		known := false
-		for _, prev := range old.Metadata.OwnerReferences {
+		for _, prev := range before {
 			known = known || (prev.APIVersion == ref.APIVersion && prev.Name == ref.Name && prev.UID == ref.UID)
 		}
 		if !known {
