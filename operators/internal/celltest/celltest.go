@@ -108,11 +108,13 @@ func Start(t testing.TB, extraCRDDirs ...string) *Cell {
 			t.Fatal(err)
 		}
 	}
-	for _, obj := range DeliveryContract(t) {
+	contract := DeliveryContract(t)
+	for _, obj := range contract {
 		if err := c.Admin.Create(ctx, obj); err != nil {
 			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)
 		}
 	}
+	AwaitBindings(t, c, contract)
 	return c
 }
 
