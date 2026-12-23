@@ -67,6 +67,7 @@ func newJourneyRig(t *testing.T, tenant string, registry builds.ImageRegistry) *
 		sources: &store.PostgresSourceArchiveStore{DB: adapter}, workflows: &capturedWorkflows{},
 	}
 	deps := builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        r.sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(adapter),
@@ -449,6 +450,7 @@ func TestASourceCollectedBetweenTheTwoResolutionsFailsTheBuildRecordedFirst(t *t
 		}
 	}}
 	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        registry,
 		BuildStore:     store.NewBuildStoreSqlc(r.adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(r.adapter),

@@ -240,6 +240,7 @@ func setupIntegrationTest(t *testing.T) *testIntegrationSetup {
 
 	// Create real orchestrator with fake external services
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
 		Sources:        everySourceRecorded{},
 		BuildStore:     buildStore,
 		ReleaseStore:   releaseStore,

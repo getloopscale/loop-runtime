@@ -39,9 +39,10 @@ func undeliveredSecretsOrchestrator(status string) (*BuildOrchestrator, *fakeBui
 	events := &fakeEventStoreContainer{}
 	delivery := &undeliveredSecretsDelivery{}
 	return NewBuildOrchestrator(BuildOrchestratorDeps{
-		RegistryURL: testRegistryURL,
-		Sources:     everySourceRecorded{},
-		BuildStore:  builds, ReleaseStore: newFakeReleaseStoreContainer(),
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    builds, ReleaseStore: newFakeReleaseStoreContainer(),
 		EnvTargetStore: newFakeEnvTargetStoreContainer(), Locker: &fakeLockerContainer{},
 		Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: events,
 		Sync: &fakeSyncContainer{}, GitOps: &fakeGitOpsContainer{}, Delivery: delivery,
