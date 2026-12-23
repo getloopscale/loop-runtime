@@ -24,9 +24,11 @@
 (* the namespace empty while it is held. The operator releases it once it  *)
 (* has seen the namespace terminating, the record closed with nothing      *)
 (* pending (CheckDrain), and, listing through the binding, nothing left    *)
-(* (CheckList). It puts the release on record first, and declares the      *)
-(* environment absent once the release is on record or the namespace is    *)
-(* gone (the 404 the old proof took as absence).                           *)
+(* (CheckList). It puts the release on record (MarkRelease), then removes   *)
+(* the finalizer (RemoveFinalizer), in two steps that a restart can part,  *)
+(* and declares the environment absent once both are done. Without the     *)
+(* hold (CheckHold FALSE), the old proof took the namespace's 404 as       *)
+(* absence, and so does the model.                                         *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -55,11 +57,12 @@ VARIABLES
     drained,      \* the operator saw the record closed with nothing pending
     listedEmpty,  \* the operator's last listing through the binding found nothing
     released,     \* the operator put the release of the binding on record
+    fAtRelease,   \* fenced objects in the namespace when the release was put on record
     absent        \* the operator declared the environment absent
 
 writers == <<fAdmitted, fPending, uAdmitted, uPending>>
 content == <<fObjects, uObjects, fOrphans, uOrphans>>
-operator == <<seenTerm, drained, listedEmpty, released, absent>>
+operator == <<seenTerm, drained, listedEmpty, released, fAtRelease, absent>>
 vars == <<phase, closed, writers, content, binding, sawEmpty, operator>>
 
 Init ==
@@ -67,7 +70,8 @@ Init ==
     /\ fAdmitted = 0 /\ fPending = 0 /\ uAdmitted = 0 /\ uPending = 0
     /\ fObjects = 0 /\ uObjects = 0 /\ fOrphans = 0 /\ uOrphans = 0
     /\ binding = "held" /\ sawEmpty = FALSE
-    /\ seenTerm = FALSE /\ drained = FALSE /\ listedEmpty = FALSE /\ released = FALSE /\ absent = FALSE
+    /\ seenTerm = FALSE /\ drained = FALSE /\ listedEmpty = FALSE /\ released = FALSE
+    /\ fAtRelease = 0 /\ absent = FALSE
 
 \* An unfenced object that names its root by UID is collected once the root is gone,
 \* and the root is gone with the namespace.
@@ -142,38 +146,46 @@ Finalize ==
 (* refused and tells nothing.                                                  *)
 SeeTerminating ==
     /\ phase = "terminating" /\ ~seenTerm /\ seenTerm' = TRUE
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, drained, listedEmpty, released, absent>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, drained, listedEmpty, released, fAtRelease, absent>>
 
 SeeDrained ==
     /\ seenTerm /\ ~drained /\ closed /\ fPending = 0
     /\ drained' = TRUE
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, listedEmpty, released, absent>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, listedEmpty, released, fAtRelease, absent>>
 
 List ==
     /\ seenTerm /\ (drained \/ ~CheckDrain) /\ binding = "held"
     /\ listedEmpty' = (fObjects = 0 /\ uObjects = 0)
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, released, absent>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, released, fAtRelease, absent>>
 
-Release ==
-    /\ binding = "held" /\ seenTerm /\ (drained \/ ~CheckDrain) /\ (listedEmpty \/ ~CheckList)
-    /\ binding' = "released" /\ released' = TRUE
-    /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, seenTerm, drained, listedEmpty, absent>>
+MarkRelease ==
+    /\ ~released /\ binding = "held" /\ seenTerm /\ (drained \/ ~CheckDrain) /\ (listedEmpty \/ ~CheckList)
+    /\ released' = TRUE /\ fAtRelease' = fObjects
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, absent>>
+
+RemoveFinalizer ==
+    /\ released /\ binding = "held" /\ binding' = "released"
+    /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, operator>>
 
 DeclareAbsent ==
-    /\ ~absent /\ (released \/ phase = "gone") /\ absent' = TRUE
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released>>
+    /\ ~absent
+    /\ \/ released /\ binding # "held"
+       \/ phase = "gone" /\ ~CheckHold
+    /\ absent' = TRUE
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released, fAtRelease>>
 
 Next ==
     \/ AdmitFenced \/ StoreFenced \/ FailFenced \/ AdmitUnfenced \/ StoreUnfenced
     \/ Close \/ DeleteNamespace \/ DeleteContent \/ CheckEmpty \/ Finalize
-    \/ SeeTerminating \/ SeeDrained \/ List \/ Release \/ DeclareAbsent
+    \/ SeeTerminating \/ SeeDrained \/ List \/ MarkRelease \/ RemoveFinalizer \/ DeclareAbsent
 
 \* Writes end, the namespace controller and the operator keep running; the tenant
 \* controller is not forced to delete anything.
 Fairness ==
     /\ WF_vars(StoreFenced \/ FailFenced) /\ WF_vars(StoreUnfenced)
     /\ WF_vars(DeleteContent) /\ WF_vars(CheckEmpty) /\ WF_vars(Finalize)
-    /\ WF_vars(SeeTerminating) /\ WF_vars(SeeDrained) /\ WF_vars(List) /\ WF_vars(Release)
+    /\ WF_vars(SeeTerminating) /\ WF_vars(SeeDrained) /\ WF_vars(List)
+    /\ WF_vars(MarkRelease) /\ WF_vars(RemoveFinalizer)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -186,6 +198,11 @@ TypeOK ==
 \* Once the environment is declared absent, nothing of it is left in etcd, then or
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
 NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0)
+
+\* The listing is what shows the namespace held nothing fenced when the release went on
+\* record: the drain and the hold alone keep orphans out, and leave the namespace controller
+\* to delete what is still there.
+NothingFencedAtRelease == released => fAtRelease = 0
 
 \* The hold does not keep the namespace forever: once it is deleted and the record
 \* closed, it is gone.

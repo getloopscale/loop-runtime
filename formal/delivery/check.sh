@@ -59,7 +59,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # group_of <module> prints the CI job that checks the module.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress) echo delivery ;;
+    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
     StatusBinding) echo status-binding ;;
     *) echo "" ;;
   esac
@@ -182,10 +182,10 @@ check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
 
 # Proof of absence: the listing binding holds the namespace until the drain (#1180). The
-# model without the listing passes: the drain and the hold make the proof sound, and the
-# listing only reports what is left.
+# drain and the hold keep orphans out; the listing is what shows nothing fenced was left
+# when the release went on record.
 check absence-proof AbsenceProof pass 10
-check absence-without-list AbsenceProof pass 10
+check absence-without-list AbsenceProof invariant:NothingFencedAtRelease 10
 check absence-without-hold AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-without-drain AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
