@@ -311,8 +311,10 @@ func setupOrchestrator(
 	}))
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
-		Orch:       orch,
-		BuildStore: stores.BuildStore,
+		Orch:        orch,
+		BuildStore:  stores.BuildStore,
+		AppImages:   store.NewAppAttestationStoreSqlc(dbAdapter),
+		RegistryURL: cfg.RegistryURL,
 	}
 
 	// Build logs via Loki — uses a dedicated HTTP client with longer timeout.

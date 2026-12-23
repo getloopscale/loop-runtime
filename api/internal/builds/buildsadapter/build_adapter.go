@@ -6,6 +6,9 @@ package buildsadapter
 import (
 	"context"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
@@ -28,6 +31,13 @@ type BuildOrchestratorAdapter struct {
 		tenantBuildByID
 		buildApps
 	}
+	// AppImages reads the image digest each app of a build recorded, and RegistryURL
+	// (REGISTRY_URL) names the registry the build pushed to: together they give each app of
+	// a build status its image reference. A nil AppImages leaves the reference out.
+	AppImages interface {
+		GetBuildAppAttestations(ctx context.Context, tenantID, buildID string) ([]store.AppAttestationInfo, error)
+	}
+	RegistryURL string
 }
 
 func (a *BuildOrchestratorAdapter) SubmitBuild(ctx context.Context, req buildshttp.SubmitBuildInput) (*buildshttp.SubmitBuildResult, error) {
@@ -83,14 +93,39 @@ func (a *BuildOrchestratorAdapter) GetBuildStatus(ctx context.Context, buildID s
 	if err != nil {
 		return nil, fmt.Errorf("build status %s: read apps: %w", buildID, err)
 	}
+	images, err := a.appImages(ctx, build)
+	if err != nil {
+		return nil, fmt.Errorf("build status %s: %w", buildID, err)
+	}
 	for _, app := range apps {
 		resp.Apps = append(resp.Apps, buildshttp.BuildAppInfo{
 			Name:        app.Name,
 			Type:        app.Type,
 			ImageReused: app.ReusedImage != nil,
+			Image:       images[app.Name],
 		})
 	}
 	return resp, nil
+}
+
+// appImages returns, per app, the reference of the image its release recorded: the
+// repository of the build's project and the digest.
+func (a *BuildOrchestratorAdapter) appImages(ctx context.Context, build *db.Build) (map[string]string, error) {
+	if a.AppImages == nil {
+		return nil, nil
+	}
+	recorded, err := a.AppImages.GetBuildAppAttestations(ctx, build.TenantID, build.ID)
+	if err != nil {
+		return nil, fmt.Errorf("read the images of the apps: %w", err)
+	}
+	images := make(map[string]string, len(recorded))
+	for _, r := range recorded {
+		if r.ImageDigest == "" || build.ProjectRef == "" {
+			continue
+		}
+		images[r.AppName] = naming.ImageDigestRef(a.RegistryURL, build.TenantID, naming.ProjectRef(build.ProjectRef), r.AppName, r.ImageDigest)
+	}
+	return images, nil
 }
 
 func (a *BuildOrchestratorAdapter) CancelBuild(ctx context.Context, buildID string) error {
