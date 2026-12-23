@@ -51,14 +51,25 @@ CONSTANTS
     CheckEpoch,        \* ... only of the acknowledged epoch
     CheckReadAfter,    \* the emitter reads the release after it got the version
     CheckResend,       \* the emitter sends its observation again, changed or not
+    Certify,           \* model the certification of ACTIVE (plan section 4.4)
+    CheckActUID,       \* activation wants the UID the acknowledgement read back
+    CheckActGeneration,\* ... a Ready condition with observedGeneration = generation
+    CheckActFresh,     \* ... an observation read after the certification request
     TrackAge           \* keep the ghost hv for NeverOlder (off in liveness checks)
 
 Emitters == {"leader", "old"}
 AllGuards == CheckVersion /\ CheckRevision /\ CheckEpoch /\ CheckReadAfter
 
-NoRel == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE]
-NoStatus == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE, at |-> 0]
-Content(o) == [uid |-> o.uid, ep |-> o.ep, rev |-> o.rev, h |-> o.h]
+\* The release: its UID, key, Ready condition (h) with its observedGeneration
+\* (og), its generation (gen), and, as a ghost, the revision the condition was
+\* computed for (hrev).
+NoRel == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE, gen |-> 0, og |-> 0, hrev |-> 0]
+\* An observation adds two ghosts: when the release was read (at) and which
+\* certification request was open then (rq); base is the version the outbox
+\* accepted it at.
+NoStatus == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE, gen |-> 0, og |-> 0,
+             hrev |-> 0, at |-> 0, rq |-> 0, base |-> 0]
+Content(o) == [uid |-> o.uid, ep |-> o.ep, rev |-> o.rev, h |-> o.h, gen |-> o.gen, og |-> o.og]
 
 VARIABLES
     rel,       \* cell: the release (uid 0: none)
@@ -72,6 +83,9 @@ VARIABLES
     apiEpoch,  \* outbox: the epoch of the placement
     ackedEp,   \* outbox: the acknowledged key
     ackedRev,
+    cert,      \* outbox: the UID the ack read back, the certification request
+               \* (req: its number, 0 when none is open; reqVer: the version it
+               \* moved to) and, as a ghost, what the activation saw (act)
     ver,       \* outbox: the version
     st,        \* outbox: the accepted status
     em,        \* agents: each emitter's step [phase, ver, obs]
@@ -80,8 +94,10 @@ VARIABLES
     readBack   \* agents: the key some agent read back in the cell, for the ack
 
 vars == <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
-          ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+          ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
+NoAct == [uid |-> 0, ackedUID |-> 0, hrev |-> 0, rev |-> 0, rq |-> 0, req |-> 0]
+NoCert == [uid |-> 0, req |-> 0, reqs |-> 0, reqVer |-> 0, act |-> NoAct]
 Idle == [phase |-> "idle", ver |-> 0, obs |-> NoStatus, sent |-> NoStatus]
 \* An emitter starts over keeping what it last sent (tracked for the mutant
 \* without CheckResend only, which sends an observation once).
@@ -92,10 +108,12 @@ Init ==
     /\ paramEp = 1 /\ seen = {}
     /\ cmd = [ep |-> 0, rev |-> 0, state |-> "none"] /\ applies = 0 /\ apiEpoch = 1
     /\ ackedEp = 0 /\ ackedRev = 0 /\ ver = 0 /\ st = NoStatus
+    /\ cert = NoCert
     /\ em = [g \in Emitters |-> Idle] /\ msgs = {} /\ drops = 0
-    /\ readBack = [ep |-> 0, rev |-> 0]
+    /\ readBack = [ep |-> 0, rev |-> 0, uid |-> 0]
 
-Observe == [uid |-> rel.uid, ep |-> rel.ep, rev |-> rel.rev, h |-> rel.h, at |-> hv]
+Observe == [uid |-> rel.uid, ep |-> rel.ep, rev |-> rel.rev, h |-> rel.h, gen |-> rel.gen,
+            og |-> rel.og, hrev |-> rel.hrev, at |-> hv, rq |-> cert.req, base |-> 0]
 \* The ghost moves with every change of the release, when it is tracked.
 Aged == hv' = IF TrackAge THEN hv + 1 ELSE hv
 
@@ -113,14 +131,16 @@ Issue ==
         /\ apiEpoch' = e
         /\ seen' = seen \cup {[ep |-> e, rev |-> r]}
     /\ applies' = applies + 1
+    /\ cert' = [cert EXCEPT !.req = 0, !.act = NoAct]  \* a new intention
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
 
 \* The acknowledgement of the pending apply some agent read back. It moves the
 \* key and the version, and drops the status of the old key.
 Ack ==
-    /\ cmd.state = "pending" /\ readBack = [ep |-> cmd.ep, rev |-> cmd.rev]
+    /\ cmd.state = "pending" /\ readBack.ep = cmd.ep /\ readBack.rev = cmd.rev
     /\ cmd' = [cmd EXCEPT !.state = "acked"]
     /\ ackedEp' = cmd.ep /\ ackedRev' = cmd.rev
+    /\ cert' = [cert EXCEPT !.uid = readBack.uid, !.req = 0]
     /\ ver' = ver + 1 /\ st' = NoStatus
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, applies, apiEpoch, em, msgs, drops, readBack>>
 
@@ -137,17 +157,19 @@ Receive(m) ==
     /\ msgs' = msgs \ {m}
     /\ IF /\ CheckVersion => m.ver = ver
           /\ OfAckedKey(m.obs)
-          /\ Content(m.obs) # Content(st)
-       THEN /\ st' = m.obs /\ ver' = ver + 1
+          \* a change, or the same observation read after the open request when
+          \* the stored one is older than it (the certification wants a fresh one)
+          /\ Content(m.obs) # Content(st) \/ st.base < cert.reqVer
+       THEN /\ st' = [m.obs EXCEPT !.base = m.ver] /\ ver' = ver + 1
        ELSE UNCHANGED <<st, ver>>
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
-                   ackedEp, ackedRev, em, drops, readBack>>
+                   ackedEp, ackedRev, cert, em, drops, readBack>>
 
 Drop(m) ==
     /\ m \in msgs /\ drops < MaxDrops
     /\ msgs' = msgs \ {m} /\ drops' = drops + 1
     /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
-                   ackedEp, ackedRev, ver, st, em, readBack>>
+                   ackedEp, ackedRev, cert, ver, st, em, readBack>>
 
 -----------------------------------------------------------------------------
 \* The emitters. With CheckReadAfter: get the version, read the release, send.
@@ -155,7 +177,7 @@ Drop(m) ==
 
 \* Everything an emitter's step leaves alone.
 EmFrame == UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
-                       ackedEp, ackedRev, ver, st, drops, readBack>>
+                       ackedEp, ackedRev, cert, ver, st, drops, readBack>>
 
 GetVersion(g) ==
     /\ \/ /\ CheckReadAfter /\ em[g].phase = "idle"
@@ -203,6 +225,7 @@ EmitterStep(g) == GetVersion(g) \/ Read(g) \/ Send(g) \/ Restart(g)
 \* The cell.
 
 Admitted(k) == k.ep = paramEp
+Gen1 == IF Certify THEN 1 ELSE 0
 
 \* An agent writes the pending apply over the release, or creates it. In place,
 \* the admission policy wants a higher revision for a changed spec.
@@ -210,46 +233,78 @@ Write ==
     /\ cmd.state = "pending" /\ Admitted(cmd)
     /\ IF rel.uid = 0
        THEN /\ nextUID <= MaxUID
-            /\ rel' = [uid |-> nextUID, ep |-> cmd.ep, rev |-> cmd.rev, h |-> FALSE]
+            /\ rel' = [NoRel EXCEPT !.uid = nextUID, !.ep = cmd.ep, !.rev = cmd.rev, !.gen = Gen1]
             /\ nextUID' = nextUID + 1
        ELSE /\ cmd.rev > rel.rev
-            /\ rel' = [rel EXCEPT !.ep = cmd.ep, !.rev = cmd.rev, !.h = FALSE]
+            \* the Ready condition stays as the operator last wrote it, for the
+            \* previous generation, until the operator reconciles the new one
+            /\ rel' = IF Certify THEN [rel EXCEPT !.ep = cmd.ep, !.rev = cmd.rev, !.gen = rel.gen + 1]
+                                 ELSE [rel EXCEPT !.ep = cmd.ep, !.rev = cmd.rev, !.h = FALSE]
             /\ UNCHANGED nextUID
     /\ Aged
-    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
 \* An agent reads the release back for the pending apply.
 ReadBack ==
     /\ cmd.state = "pending" /\ rel.uid # 0
     /\ rel.ep = cmd.ep /\ rel.rev = cmd.rev
-    /\ readBack' = [ep |-> rel.ep, rev |-> rel.rev]
-    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops>>
+    /\ readBack' = [ep |-> rel.ep, rev |-> rel.rev, uid |-> rel.uid]
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops>>
 
 \* Anyone deletes the release, or creates it again from any apply it saw that
 \* the parameter admits: a stale apply too.
 Delete ==
     /\ rel.uid # 0 /\ rel' = NoRel /\ Aged
-    /\ UNCHANGED <<nextUID, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+    /\ UNCHANGED <<nextUID, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
 Recreate ==
     /\ rel.uid = 0 /\ nextUID <= MaxUID
     /\ \E k \in seen :
         /\ Admitted(k)
-        /\ rel' = [uid |-> nextUID, ep |-> k.ep, rev |-> k.rev, h |-> FALSE]
+        /\ rel' = [NoRel EXCEPT !.uid = nextUID, !.ep = k.ep, !.rev = k.rev, !.gen = Gen1]
     /\ nextUID' = nextUID + 1 /\ Aged
-    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
 Flip ==
     /\ rel.uid # 0 /\ flips < MaxFlips
     /\ rel' = [rel EXCEPT !.h = ~rel.h] /\ flips' = flips + 1 /\ Aged
-    /\ UNCHANGED <<nextUID, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+    /\ UNCHANGED <<nextUID, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
 
 \* The tenant controller writes the parameter from the placement.
 SyncParam ==
     /\ paramEp # apiEpoch /\ paramEp' = apiEpoch
-    /\ UNCHANGED <<rel, nextUID, hv, flips, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+    /\ UNCHANGED <<rel, nextUID, hv, flips, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
+
+\* The cell operator reconciles the release's generation and writes its Ready
+\* condition for it.
+Reconcile ==
+    /\ Certify /\ rel.uid # 0 /\ rel.og # rel.gen
+    /\ rel' = [rel EXCEPT !.og = rel.gen, !.hrev = rel.rev, !.h = TRUE] /\ Aged
+    /\ UNCHANGED <<nextUID, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, cert, ver, st, em, msgs, drops, readBack>>
+
+\* The outbox asks for a certification of the acknowledged apply. The request
+\* moves the version, so every status accepted after it was read after it.
+Request ==
+    /\ Certify /\ cmd.state = "acked" /\ cert.req = 0 /\ cert.act = NoAct
+    /\ cert' = [cert EXCEPT !.req = cert.reqs + 1, !.reqs = cert.reqs + 1, !.reqVer = ver + 1]
+    /\ ver' = ver + 1
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, st, em, msgs, drops, readBack>>
+
+\* The activation, in one transaction: the request is open, and the accepted
+\* status is of the UID the acknowledgement read back, Ready for its current
+\* generation, and accepted from a version handed out after the request.
+Activate ==
+    /\ Certify /\ cmd.state = "acked" /\ cert.req # 0 /\ cert.act = NoAct
+    /\ st.uid # 0 /\ st.h
+    /\ CheckActUID => st.uid = cert.uid
+    /\ CheckActGeneration => st.og = st.gen
+    /\ CheckActFresh => st.base >= cert.reqVer
+    /\ cert' = [cert EXCEPT !.act = [uid |-> st.uid, ackedUID |-> cert.uid, hrev |-> st.hrev,
+                                     rev |-> ackedRev, rq |-> st.rq, req |-> cert.req]]
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
 
 Next ==
+    \/ Request \/ Activate \/ Reconcile
     \/ Issue \/ Ack \/ \E m \in msgs : Receive(m) \/ Drop(m)
     \/ \E g \in Emitters : EmitterStep(g)
     \/ Write \/ ReadBack \/ Delete \/ Recreate \/ Flip \/ SyncParam
@@ -260,13 +315,16 @@ SafetySpec == Init /\ [][Next]_vars
 \*     statuses are lost.
 \* H2. The elected agent keeps emitting: it gets the version, reads and sends
 \*     (weak fairness), and does not stop in between.
-\* H3. The tenant controller follows the placement (weak fairness).
+\* H3. The tenant controller follows the placement, the cell operator
+\*     reconciles, and the outbox requests and activates when it can (weak
+\*     fairness).
 \* The cell's own changes (writes, deletions, health) are finite by the bounds
 \* and get no fairness, nor does the agent that lost its lease.
 Fairness ==
     /\ WF_vars(\E m \in msgs : Receive(m))
     /\ WF_vars(GetVersion("leader")) /\ WF_vars(Read("leader")) /\ WF_vars(Send("leader"))
     /\ WF_vars(SyncParam)
+    /\ WF_vars(Reconcile) /\ WF_vars(Request) /\ WF_vars(Activate)
 
 LiveSpec == SafetySpec /\ Fairness
 
@@ -285,6 +343,18 @@ NeverOlder == [][st.uid # 0 /\ st'.uid # 0 => st'.at >= st.at]_vars
 Stable == rel.uid # 0 /\ rel.ep = ackedEp /\ rel.rev = ackedRev /\ cmd.state = "acked"
 Heard == Content(st) = Content(Observe)
 LatestHeard == <>[]Stable => <>[]Heard
+
+\* An activation saw the UID the acknowledgement read back.
+ActivatedOnAckedUID == cert.act # NoAct => cert.act.uid = cert.act.ackedUID
+\* ... a Ready condition computed for the acknowledged revision.
+ActivatedOnCurrentRevision == cert.act # NoAct => cert.act.hrev = cert.act.rev
+\* ... an observation read while its own request was open.
+ActivatedOnFreshObservation == cert.act # NoAct => cert.act.rq = cert.act.req
+
+\* An acknowledged release that stays healthy, under the UID the acknowledgement
+\* read back, is activated.
+Activatable == Stable /\ rel.uid = cert.uid /\ rel.h /\ rel.og = rel.gen
+ActivatedEventually == <>[]Activatable => <>(cert.act # NoAct)
 
 TypeOK ==
     /\ rel.uid \in 0..MaxUID /\ nextUID \in 1..MaxUID + 1
