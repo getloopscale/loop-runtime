@@ -300,13 +300,21 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 		"update-only": func(h *admissionregistrationv1.ValidatingWebhook) {
 			h.Rules[0].Operations = []admissionregistrationv1.OperationType{admissionregistrationv1.Update}
 		},
+		// The chain webhook declares a condition of its own: another one in its place narrows it.
+		"chain-conditioned": func(h *admissionregistrationv1.ValidatingWebhook) {
+			h.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: h.MatchConditions[0].Name, Expression: "false"}}
+		},
 	} {
 		weakened := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 		if err := admin.Get(ctx, client.ObjectKey{Name: registration}, weakened); err != nil {
 			t.Fatal(err)
 		}
 		weakened.ObjectMeta = metav1.ObjectMeta{Name: "scalebounds-test-" + name}
-		weaken(&weakened.Webhooks[0])
+		hook := &weakened.Webhooks[0]
+		if strings.HasPrefix(name, "chain-") {
+			hook = &weakened.Webhooks[1]
+		}
+		weaken(hook)
 		if err := admin.Create(ctx, weakened); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -461,7 +469,12 @@ func TestCertificationNeedsItsWriteToMoveTheResourceVersion(t *testing.T) {
 
 // The pause and its certification act only on a ScaledObject that targets the Deployment.
 func TestScaledObjectOfAnotherTargetIsRefused(t *testing.T) {
-	ns := environment(t, "target")
+	// The pause's own check of the target, behind the chain's admission (chain.go), which
+	// refuses these ScaledObjects in an environment. In a cell this state cannot be built: the
+	// environment label is set when the namespace is created and changes for no one
+	// (exclusion.TestEnvironmentLabelIsSetOnlyAtCreation). This harness registers no exclusion
+	// webhook, so the test creates them first and labels the namespace afterwards.
+	ns := namespaceWith(t, "target", nil)
 	ctx := context.Background()
 	if err := admin.Create(ctx, deployment(ns, "web", 0)); err != nil {
 		t.Fatal(err)
@@ -470,6 +483,19 @@ func TestScaledObjectOfAnotherTargetIsRefused(t *testing.T) {
 	_ = unstructured.SetNestedStringMap(so.Object, map[string]string{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "web"}, "spec", "scaleTargetRef")
 	so.SetAnnotations(map[string]string{scalebounds.PausedReplicasAnnotation: "0"})
 	if err := admin.Create(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	unannotated := scaledObject(ns, "api")
+	_ = unstructured.SetNestedField(unannotated.Object, "other", "spec", "scaleTargetRef", "name")
+	if err := admin.Create(ctx, unannotated); err != nil {
+		t.Fatal(err)
+	}
+	space := &corev1.Namespace{}
+	if err := admin.Get(ctx, client.ObjectKey{Name: ns}, space); err != nil {
+		t.Fatal(err)
+	}
+	space.Labels = map[string]string{barrier.EnvironmentLabel: ns}
+	if err := admin.Update(ctx, space); err != nil {
 		t.Fatal(err)
 	}
 	reportPaused(t, ns, "web", metav1.ConditionTrue)
@@ -491,11 +517,6 @@ func TestScaledObjectOfAnotherTargetIsRefused(t *testing.T) {
 	_ = unstructured.SetNestedField(rollout.Object, "Rollout", "spec", "scaleTargetRef", "kind")
 	if err := scalebounds.AtCreate(deployment(ns, "web", 2), rollout, true); err == nil {
 		t.Fatal("AtCreate accepted a ScaledObject that targets a Rollout")
-	}
-	unannotated := scaledObject(ns, "api")
-	_ = unstructured.SetNestedField(unannotated.Object, "other", "spec", "scaleTargetRef", "name")
-	if err := admin.Create(ctx, unannotated); err != nil {
-		t.Fatal(err)
 	}
 	if err := p.Pause(ctx, ns, "api"); err == nil {
 		t.Fatal("Pause paused a ScaledObject that targets another deployment")
@@ -741,7 +762,9 @@ func TestInstalledAcceptsTheDefaultServicePort(t *testing.T) {
 	want := scalebounds.Webhooks(admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator"}})
 	stored := &admissionregistrationv1.ValidatingWebhookConfiguration{Webhooks: scalebounds.Webhooks(admissionregistrationv1.WebhookClientConfig{})}
 	port := int32(443)
-	stored.Webhooks[0].ClientConfig = admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator", Port: &port}}
+	for i := range stored.Webhooks {
+		stored.Webhooks[i].ClientConfig = admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: "loop-runtime-system", Name: "operator", Port: &port}}
+	}
 	if err := scalebounds.Installed(context.Background(), fixedRegistration{cfg: stored}, "guard", want); err != nil {
 		t.Fatalf("the defaulted port is not the same address: %v", err)
 	}

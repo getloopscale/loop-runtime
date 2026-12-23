@@ -81,7 +81,7 @@ var (
 	// guardHooks are the guard's webhooks as this run registers them.
 	guardHooks []admissionregistrationv1.ValidatingWebhook
 	// answers are the guard's answers, by writeKey.
-	answers = &answerLog{answers: map[string]bool{}}
+	answers = &answerLog{answers: map[string]bool{}, sent: map[string]int{}}
 )
 
 // restoreLabel marks a namespace where a mutating webhook turns the operator's updates of
@@ -601,10 +601,19 @@ func (failingReader) List(context.Context, client.ObjectList, ...client.ListOpti
 	return apierrors.NewServiceUnavailable("the API server is unavailable")
 }
 
-// answerLog keeps the guard's answers by request UID.
+// answerLog keeps the guard's answers by request UID, and counts the requests it was sent by
+// namespace, resource and subresource.
 type answerLog struct {
 	mu      sync.Mutex
 	answers map[string]bool
+	sent    map[string]int
+}
+
+// sentTo is how many requests the guard was sent for resource/subresource in namespace ns.
+func (l *answerLog) sentTo(ns, resource, subresource string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sent[ns+"/"+resource+"/"+subresource]
 }
 
 // answer is the guard's answer to the write named key, and whether it gave one.
@@ -637,6 +646,7 @@ func (l *answerLog) record(next http.Handler) http.Handler {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		l.answers[writeKey(req.Request)] = resp.Response.Allowed
+		l.sent[req.Request.Namespace+"/"+req.Request.Resource.Resource+"/"+req.Request.SubResource]++
 	})
 }
 

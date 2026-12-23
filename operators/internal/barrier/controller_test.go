@@ -321,7 +321,7 @@ func TestControllerCreateWhoseDeletionWasMissedEndsOnTheAuditLog(t *testing.T) {
 	if len(open) != 1 {
 		t.Fatalf("the CREATE ended without the audit log: %+v", open)
 	}
-	w.Audit = auditLog{}
+	w.Audit = auditLog()
 	if open, err = w.ResolvePending(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestApplyThatLosesTheRaceForItsNameEndsBothAttempts(t *testing.T) {
 	// on its moved resourceVersion anyway, so the audit event is read here.
 	var request string
 	for _, a := range pending {
-		events, err := auditLog{}.Annotated(ctx, barrier.ControllerAuditAnnotation(a.ID))
+		events, err := auditLog().Annotated(ctx, barrier.ControllerAuditAnnotation(a.ID))
 		if err != nil {
 			t.Fatal(err)
 		}

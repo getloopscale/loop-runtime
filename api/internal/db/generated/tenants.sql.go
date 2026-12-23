@@ -11,21 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const adminEvictBuildApps = `-- name: AdminEvictBuildApps :execrows
-DELETE FROM build_apps
-WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]))
-`
-
-// tenantpredicate:exempt
-// Step 3 of 8 — build_apps reference builds; same sub-SELECT pattern.
-func (q *Queries) AdminEvictBuildApps(ctx context.Context, db DBTX, dollar_1 []string) (int64, error) {
-	result, err := db.Exec(ctx, adminEvictBuildApps, dollar_1)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const adminEvictBuilds = `-- name: AdminEvictBuilds :execrows
 DELETE FROM builds
 WHERE tenant_id = ANY($1::text[])

@@ -51,6 +51,15 @@ fetch() {
   echo "$3  $work/$1" | sha256sum --check --quiet
 }
 
+# The audit log directory kind.yaml shares with the runner.
+# A log left by an earlier cluster on this host would pass for the new API server's: it goes.
+audit_dir=/tmp/loop-runtime-kind-audit
+if kind get clusters | grep -qx "$cluster"; then
+  echo "kind cluster $cluster already exists: delete it first, its audit log is in $audit_dir" >&2
+  exit 1
+fi
+sudo rm -rf "$audit_dir"
+mkdir -p "$audit_dir"
 kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
@@ -68,11 +77,11 @@ docker cp "$here/audit-policy.yaml" "$node:/etc/kubernetes/audit/policy.yaml"
 manifest=/etc/kubernetes/manifests/kube-apiserver.yaml
 docker exec "$node" cp "$manifest" /tmp/kube-apiserver.yaml
 docker exec "$node" sed -i \
-  -e 's#^    - kube-apiserver$#    - kube-apiserver\n    - --audit-policy-file=/etc/kubernetes/audit/policy.yaml\n    - --audit-log-path=/var/log/kubernetes/audit/audit.log#' \
+  -e 's#^    - kube-apiserver$#    - kube-apiserver\n    - --audit-policy-file=/etc/kubernetes/audit/policy.yaml\n    - --audit-log-path=/var/log/kubernetes/audit/audit.log\n    - --audit-log-maxsize=4096#' \
   -e 's#^    volumeMounts:$#    volumeMounts:\n    - mountPath: /etc/kubernetes/audit\n      name: audit-policy\n      readOnly: true\n    - mountPath: /var/log/kubernetes/audit\n      name: audit-log#' \
   -e 's#^  volumes:$#  volumes:\n  - hostPath:\n      path: /etc/kubernetes/audit\n      type: Directory\n    name: audit-policy\n  - hostPath:\n      path: /var/log/kubernetes/audit\n      type: DirectoryOrCreate\n    name: audit-log#' \
   /tmp/kube-apiserver.yaml
-for flag in audit-policy-file audit-log-path; do
+for flag in audit-policy-file audit-log-path audit-log-maxsize; do
   docker exec "$node" grep -q -- "--$flag=" /tmp/kube-apiserver.yaml || { echo "the audit flag $flag did not go in" >&2; exit 1; }
 done
 docker exec "$node" cp /tmp/kube-apiserver.yaml "$manifest"
@@ -84,6 +93,10 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 docker exec "$node" test -s /var/log/kubernetes/audit/audit.log || { echo "the API server writes no audit log" >&2; exit 1; }
+# The API server creates its log readable by root only; the tests read it on the runner. With
+# --audit-log-maxsize at 4 GiB the log is not rotated during a run, so the mode holds.
+docker exec "$node" chmod 0644 /var/log/kubernetes/audit/audit.log
+test -r "$audit_dir/audit.log" && grep -q '"auditID"' "$audit_dir/audit.log" || { echo "the runner cannot read the audit log at $audit_dir/audit.log" >&2; exit 1; }
 kubectl get --raw /readyz >/dev/null
 
 cm_controller=$(pinned quay.io/jetstack/cert-manager-controller)

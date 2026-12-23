@@ -33,9 +33,21 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestExclusionWebhookSelectsOnlyCreatesAndUpdatesThatAddAnOwner"},
 		Cause:    "an update that adds no owner went to the webhook"},
 	{Name: "anyone changes the environment label", Edits: []mutationtest.Edit{
-		{File: "namespace.go", From: "if before != after {", To: "if before != after && false {"}},
+		{File: "namespace.go", From: "if before != after || had != has {", To: "if false && (before != after || had != has) {"}},
 		CaughtBy: []string{"TestForeignObjectIsNeverTouched"},
 		Cause:    "removing the label was not refused"},
+	{Name: "an empty environment label counts as none", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: "if before != after || had != has {", To: "if before != after || false && had != has {"}},
+		CaughtBy: []string{"TestEnvironmentLabelIsSetOnlyAtCreation"},
+		Cause:    "with an empty value was not refused"},
+	{Name: "the operator changes the environment label", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" {`, To: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" && req.UserInfo.Username != a.Operator {`}},
+		CaughtBy: []string{"TestEnvironmentLabelIsSetOnlyAtCreation"},
+		Cause:    "the operator labeling an existing namespace was not refused"},
+	{Name: "a fenced controller changes the environment label", Edits: []mutationtest.Edit{
+		{File: "namespace.go", From: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" {`, To: `if req.Resource.Group == "" && req.Resource.Resource == "namespaces" && !slices.Contains(a.Controllers, req.UserInfo.Username) {`}},
+		CaughtBy: []string{"TestEnvironmentLabelIsSetOnlyAtCreation"},
+		Cause:    "a fenced controller labeling an existing namespace was not refused"},
 	{Name: "the status subresource is not registered", Edits: []mutationtest.Edit{
 		{File: "namespace.go", From: `Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}`, To: `Resources: []string{"namespaces", "namespaces/finalize"}`}},
 		CaughtBy: []string{"TestForeignObjectIsNeverTouched"},

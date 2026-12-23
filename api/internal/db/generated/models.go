@@ -110,19 +110,6 @@ type Build struct {
 	SourceSize      *int64             `json:"source_size"`
 }
 
-type BuildApp struct {
-	ID          pgtype.UUID        `json:"id"`
-	BuildID     string             `json:"build_id"`
-	AppName     string             `json:"app_name"`
-	Status      string             `json:"status"`
-	DurationMs  *int32             `json:"duration_ms"`
-	Error       *string            `json:"error"`
-	ImageDigest *string            `json:"image_digest"`
-	Url         *string            `json:"url"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
-}
-
 type Cell struct {
 	CellID             string             `json:"cell_id"`
 	DisplayName        string             `json:"display_name"`

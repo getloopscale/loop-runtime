@@ -52,7 +52,6 @@ func newProjectDeletionFixture(t *testing.T) projectDeletionFixture {
 		for _, q := range []string{
 			`DELETE FROM registry_repository_deletions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM project_deletions WHERE tenant_id IN ($1, $2)`,
-			`DELETE FROM build_apps WHERE build_id IN (SELECT id FROM builds WHERE tenant_id IN ($1, $2))`,
 			`DELETE FROM builds WHERE tenant_id IN ($1, $2)`,
 		} {
 			if _, err := seed.Exec(q, pdTenant, pdOther); err != nil {
@@ -98,10 +97,15 @@ func (f projectDeletionFixture) pushBuild(t *testing.T, tenant, project string, 
 		b.ID, age.Seconds()); err != nil {
 		t.Fatalf("finish build: %v", err)
 	}
+	// The apps are recorded the way a deploy records them (SetAppsSpec at submission), not
+	// as rows nothing in the API writes: the repositories a deletion finds must come from
+	// what a real build leaves behind.
+	specs := make([]db.BuildAppSpec, 0, len(apps))
 	for _, app := range apps {
-		if _, err := f.seed.Exec(`INSERT INTO build_apps (build_id, app_name) VALUES ($1, $2)`, b.ID, app); err != nil {
-			t.Fatalf("build app %s: %v", app, err)
-		}
+		specs = append(specs, db.BuildAppSpec{Name: app, Type: "server", Port: 3000})
+	}
+	if err := f.builds.SetAppsSpec(ctx, nil, b.ID, specs); err != nil {
+		t.Fatalf("record the apps of the build: %v", err)
 	}
 }
 
@@ -422,5 +426,105 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 	active, err := f.deletions.ListActive(ctx, pdTenant)
 	if err != nil || len(active) != 1 || active[0].Environment != "" {
 		t.Errorf("running deletions %+v (%v): want only the whole project's", active, err)
+	}
+}
+
+// A succeeded build of the project that names no app pushed to a repository no path names;
+// the deletion counts it and refuses before deleting anything (#1018). A build of a deleted
+// project of the same name does not count: that deletion is over. Nor does one of another
+// project or another team.
+func TestProjectDeletionCountsOnlyTheProjectsOwnBuildsThatNameNoApp(t *testing.T) {
+	f := newProjectDeletionFixture(t)
+	f.pushBuild(t, pdTenant, "web", 0) // a deleted predecessor's build
+	f.deleteProjectRow(t, pdTenant, "web")
+	web := f.createProject(t, pdTenant, "web")
+	f.pushBuild(t, pdTenant, "web", 0, "front")
+	f.pushBuild(t, pdTenant, "web-api", 0)
+	f.pushBuild(t, pdOther, "web", 0)
+
+	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 0 {
+		t.Errorf("builds of web that push where no path names = %d, want 0 (the predecessor's does not count)", got)
+	}
+
+	f.pushBuild(t, pdTenant, "web", 0)
+	if got, err = f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID); err != nil || got != 1 {
+		t.Errorf("after a build of web that names no app: %d, %v; want 1", got, err)
+	}
+}
+
+// A GitHub descriptor's app name is not checked (#1228). A name no app can have, such as
+// "backend/api", yields no repository path, which the registry deleter would refuse on every
+// attempt, and its succeeded build counts as one the deletion cannot name.
+func TestProjectDeletionNamesNoRepositoryFromAnInvalidAppName(t *testing.T) {
+	f := newProjectDeletionFixture(t)
+	web := f.createProject(t, pdTenant, "web")
+	f.pushBuild(t, pdTenant, "web", 0, "front", "backend/api")
+
+	repositories, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{pdTenant + "/web-front"}; !equalStrings(repositories, want) {
+		t.Errorf("repositories of web = %v, want %v", repositories, want)
+	}
+	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
+	if err != nil || got != 1 {
+		t.Errorf("builds of web with an invalid app name = %d, %v; want 1", got, err)
+	}
+}
+
+// build_apps is gone: nothing wrote it, and the deletion that read it deleted no repository
+// (#1018). 000100's rollback brings back the empty table as 000099 left it, the worker's
+// grant included, and its up drops it again.
+func TestProjectDeletionBuildAppsMigrationRoundTrip(t *testing.T) {
+	admin := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
+	ctx := context.Background()
+	tx, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	exists := func() bool {
+		t.Helper()
+		var present bool
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('public.build_apps') IS NOT NULL`).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		return present
+	}
+	if exists() {
+		t.Fatal("build_apps exists after the migrations; 000100 drops it")
+	}
+
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000100_drop_build_apps.down.sql")); err != nil {
+		t.Fatalf("roll back 000100: %v", err)
+	}
+	if !exists() {
+		t.Fatal("000100's rollback did not bring build_apps back")
+	}
+	var cascade, unique, index, workerGrant bool
+	if err := tx.QueryRow(ctx, `SELECT
+	    EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'build_apps_build_id_fkey' AND confdeltype = 'c'),
+	    EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'build_apps_build_id_app_name_key' AND contype = 'u'),
+	    EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_build_apps_build_id'),
+	    NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker')
+	      OR has_table_privilege('loop_runtime_worker', 'build_apps', 'SELECT, INSERT, UPDATE, DELETE')`).
+		Scan(&cascade, &unique, &index, &workerGrant); err != nil {
+		t.Fatal(err)
+	}
+	if !cascade || !unique || !index || !workerGrant {
+		t.Fatalf("restored build_apps: cascade from builds %v, unique (build_id, app_name) %v, index %v, worker grant %v",
+			cascade, unique, index, workerGrant)
+	}
+
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000100_drop_build_apps.up.sql")); err != nil {
+		t.Fatalf("apply 000100 again: %v", err)
+	}
+	if exists() {
+		t.Fatal("000100 did not drop build_apps")
 	}
 }

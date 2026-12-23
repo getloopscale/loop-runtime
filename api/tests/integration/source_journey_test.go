@@ -601,7 +601,6 @@ func forgetBuilds(t *testing.T, tenants ...string) {
 		for _, q := range []string{
 			"DELETE FROM sse_events WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = $1)",
 			"DELETE FROM environment_targets WHERE tenant_id = $1",
-			"DELETE FROM build_apps WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = $1)",
 			"DELETE FROM releases WHERE tenant_id = $1",
 			"DELETE FROM builds WHERE tenant_id = $1",
 		} {

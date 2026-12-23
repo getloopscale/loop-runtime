@@ -84,9 +84,13 @@ exit 0
 		t.Fatalf("chart-mirror.sh push: %v\n%s", err, out)
 	}
 	data, _ := os.ReadFile(calls)
-	want := "oras cp ghcr.io/getloopscale/charts/loopsandbox@sha256:" + ociSourceDigest + " " + preprodMirror + "/loopsandbox:" + ociChartVersion
-	if !strings.Contains(string(data), want) {
-		t.Errorf("the chart was not copied by its source digest; want %q among:\n%s", want, data)
+	for _, want := range []string{
+		"oras cp ghcr.io/getloopscale/charts/loopsandbox@sha256:" + ociSourceDigest + " " + preprodMirror + "/loopsandbox\n",
+		"oras tag " + preprodMirror + "/loopsandbox@sha256:" + ociSourceDigest + " " + ociChartVersion + "\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("the chart was not copied by its source digest and tagged; want %q among:\n%s", want, data)
+		}
 	}
 	if strings.Contains(string(data), "helm push") {
 		t.Errorf("an OCI chart was repackaged with helm push:\n%s", data)
