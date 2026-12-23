@@ -14,6 +14,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -192,10 +193,25 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	if err := verifier().Finish(ctx, writes(), env); !errors.Is(err, barrier.ErrNotDrained) {
 		t.Fatalf("the environment ended with the AnalysisRun CREATE held: %v", err)
 	}
-	// Without the holds the empty namespaces are finalized well within this time; the hold
-	// point answers within the webhook's 30 seconds.
-	time.Sleep(20 * time.Second)
+	// The namespace controller reaches each hold (it marks it deleted, and its finalizer keeps
+	// it), and the namespace stays: without the hold, the empty namespace would be finalized
+	// right after. The hold point answers within the webhook's 30 seconds, so this waits on
+	// the namespace controller, not on a span of time.
 	for _, ns := range []string{app, exec} {
+		reached := time.Now().Add(20 * time.Second)
+		for {
+			rb := &rbacv1.RoleBinding{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: barrier.HoldName}, rb); err != nil {
+				t.Fatalf("the hold of %s: %v", ns, err)
+			}
+			if rb.DeletionTimestamp != nil {
+				break
+			}
+			if time.Now().After(reached) {
+				t.Fatalf("the namespace controller did not reach the hold of %s within 20s of its deletion", ns)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
 		if gone(t, ns) {
 			t.Fatalf("namespace %s was finalized while the operator held it and a CREATE in it was pending", ns)
 		}

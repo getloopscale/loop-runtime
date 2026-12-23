@@ -29,7 +29,7 @@ var (
 // object that names the ExternalSecret as owner, as cert-manager writes a Certificate's. Unfenced,
 // it could store one after the barrier closed, and so after the proof that the environment's
 // namespaces are empty. The barrier fences it: once the environment's record is closed, the
-// Secret it syncs again is refused and never stored.
+// barrier refuses the Secret it syncs again, which is never stored.
 func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 	ctx := context.Background()
 	env := "eso-" + runID
@@ -108,12 +108,12 @@ func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 		if !apierrors.IsNotFound(err) {
 			t.Fatal(err)
 		}
-		if refused := conditionsOf(t, ns); strings.Contains(refused, "SecretSyncedError") {
-			t.Logf("External Secrets was refused: %s", refused)
+		if refused, ok := controllerAnswers.refused(ns, "synced"); ok {
+			t.Logf("the barrier refused External Secrets' %s of Secret %s/synced: %s", refused.Operation, ns, refused.Message)
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("External Secrets neither stored Secret %s/synced again nor reported a refused write within two minutes: %s", ns, conditionsOf(t, ns))
+			t.Fatalf("External Secrets neither stored Secret %s/synced again nor had a write of it refused by the barrier within two minutes: %s", ns, conditionsOf(t, ns))
 		}
 		time.Sleep(time.Second)
 	}
