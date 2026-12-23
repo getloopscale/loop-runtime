@@ -197,6 +197,7 @@ check status-version-without-version StatusVersion property:NeverOlder 10
 check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey 10
 check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
 check status-version-without-read-after StatusVersion property:NeverOlder 10
+check status-version-without-resend StatusVersion property:LatestHeard 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
