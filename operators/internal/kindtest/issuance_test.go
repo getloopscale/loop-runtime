@@ -108,7 +108,7 @@ func waitIssued(t *testing.T, ns, secret, crt string) {
 // renew asks cert-manager to issue a Certificate again (requestRenewal).
 func renew(t *testing.T, ns, name string) {
 	t.Helper()
-	if err := requestRenewal(context.Background(), dyn.Resource(certificates).Namespace(ns), name); err != nil {
+	if err := requestRenewal(context.Background(), adminDyn.Resource(certificates).Namespace(ns), name); err != nil {
 		t.Fatalf("renew %s: %v", name, err)
 	}
 }
@@ -265,7 +265,7 @@ func TestRenewalDuringRetirementNeverOutlivesItsRoot(t *testing.T) {
 		t.Fatalf("the barrier refused the write naming %s for another reason: %s", r1, d.Message)
 	}
 	// A refusal at admission stores nothing: no Secret names the gone root.
-	list, err := dyn.Resource(secrets).Namespace(ns).List(ctx, metav1.ListOptions{})
+	list, err := adminDyn.Resource(secrets).Namespace(ns).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func waitRenewed(t *testing.T, w *barrier.Writer, ns, name string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		crt, err := dyn.Resource(certificates).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
+		crt, err := adminDyn.Resource(certificates).Namespace(ns).Get(context.Background(), name, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
