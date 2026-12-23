@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/buildlimits"
+)
+
+func ecrConfig() Config {
+	return Config{
+		Env: "development", ClusterIssuer: "test-issuer", CustomDomainTLS: "cell",
+		TenantRegistryECR:            true,
+		TenantRegistryRoleARN:        "arn:aws:iam::123456789012:role/loop-runtime-staging-tenant-registry",
+		TenantRegistrySessionSeconds: 3600,
+	}
+}
+
+// With an ECR tenant registry the API acts on tenant repositories only through sessions of
+// the tenant-registry role, so the role is required.
+func TestValidate_AnECRTenantRegistryNeedsTheTenantRegistryRole(t *testing.T) {
+	cfg := ecrConfig()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a complete configuration was refused: %v", err)
+	}
+	cfg.TenantRegistryRoleARN = ""
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN") {
+		t.Errorf("err = %v, want one naming LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN", err)
+	}
+}
+
+// The API refuses to start when a build's push credential could expire before the build's
+// deadline: the session must outlast the deadline plus the margin a credential is minted with.
+func TestValidate_TheSessionMustOutlastTheBuildDeadline(t *testing.T) {
+	cfg := ecrConfig()
+	cfg.TenantRegistrySessionSeconds = int((buildlimits.StepDeadline + buildlimits.CredentialMargin) / time.Second)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("a session exactly as long as the deadline and the margin was refused: %v", err)
+	}
+	cfg.TenantRegistrySessionSeconds--
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("a session shorter than the build deadline and the margin was accepted")
+	}
+	for _, want := range []string{"LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", "30m0s", "10m0s"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to name %s", err, want)
+		}
+	}
+}
+
+func TestLoad_ReadsTheTenantRegistrySession(t *testing.T) {
+	if got := Load().TenantRegistrySessionSeconds; got != 3600 {
+		t.Errorf("default session = %ds, want 3600", got)
+	}
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN", "arn:aws:iam::123456789012:role/r")
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", "2700")
+	t.Setenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN", "arn:aws:kms:us-east-1:123456789012:key/k")
+	cfg := Load()
+	if cfg.TenantRegistryRoleARN != "arn:aws:iam::123456789012:role/r" || cfg.TenantRegistrySessionSeconds != 2700 || cfg.TenantRegistryKMSKeyARN != "arn:aws:kms:us-east-1:123456789012:key/k" {
+		t.Errorf("Load() = role %q, session %d, key %q", cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds, cfg.TenantRegistryKMSKeyARN)
+	}
+}
