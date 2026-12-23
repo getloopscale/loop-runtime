@@ -185,7 +185,8 @@ BEGIN
             acked_revision = cmd.revision, status_version = s.status_version + 1,
             status_uid = NULL, status_epoch = NULL, status_revision = NULL,
             status_generation = NULL, status_observed_generation = NULL, status_ready = false,
-            status_digest = NULL, status_received_at = NULL, updated_at = clock_timestamp()
+            status_digest = NULL, status_received_at = NULL, status_base_version = NULL,
+            updated_at = clock_timestamp()
         WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
     END IF;
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
@@ -543,10 +544,12 @@ BEGIN
                  p_generation, p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 1 OR p_epoch < 1
+    -- Version 0 is what delivery_status_versions returns before the first acknowledgement;
+    -- a status at it is stale, not malformed.
+    IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 0 OR p_epoch < 1
        OR p_revision < 1 OR p_generation < 1 OR p_observed_generation < 0
        OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version, epoch, revision or generation below 1, an observed generation below 0, or a digest that is not hex SHA-256'
+        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
@@ -576,7 +579,7 @@ BEGIN
         status_revision = p_revision, status_generation = p_generation,
         status_observed_generation = p_observed_generation, status_ready = p_ready,
         status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-        updated_at = clock_timestamp()
+        status_base_version = p_version, updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'accepted';
 END
@@ -1007,12 +1010,14 @@ CREATE TABLE public.delivery_cell_states (
     status_received_at timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     status_version bigint DEFAULT 1 NOT NULL,
+    status_base_version bigint,
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_resource_uid_check CHECK ((acked_resource_uid <> ''::text)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
+    CONSTRAINT delivery_cell_states_status_base_version CHECK (((status_base_version IS NULL) OR ((status_base_version >= 1) AND (status_base_version < status_version)))),
     CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (((status_uid IS NULL) OR ((status_epoch = acked_epoch) AND (status_revision = acked_revision)))),
     CONSTRAINT delivery_cell_states_status_version_check CHECK ((status_version >= 1)),
-    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_generation IS NULL)) AND ((status_uid IS NULL) = (status_observed_generation IS NULL)) AND ((status_uid IS NULL) = (status_digest IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
+    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_generation IS NULL)) AND ((status_uid IS NULL) = (status_observed_generation IS NULL)) AND ((status_uid IS NULL) = (status_digest IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NULL) = (status_base_version IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;

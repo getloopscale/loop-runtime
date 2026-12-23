@@ -46,7 +46,7 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 }
 
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
-SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version FROM delivery_cell_states
+SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY cell_id
 `
@@ -83,6 +83,7 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.StatusReceivedAt,
 			&i.UpdatedAt,
 			&i.StatusVersion,
+			&i.StatusBaseVersion,
 		); err != nil {
 			return nil, err
 		}

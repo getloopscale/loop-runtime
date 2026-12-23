@@ -581,7 +581,7 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 	f.acknowledge(t, ackOf(held, "uid-1", 1))
 
 	status := `status_uid = 'uid-1', status_generation = 1, status_observed_generation = 1,
-		status_digest = repeat('a', 64), status_received_at = now()`
+		status_digest = repeat('a', 64), status_received_at = now(), status_base_version = 1, status_version = 2`
 	cases := map[string]struct {
 		sql  string
 		want string
@@ -596,6 +596,10 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 			WHERE environment_uid = $1`, "delivery_cell_states_status_of_acked_key"},
 		"half a status": {`UPDATE delivery_cell_states SET status_uid = 'uid-1', status_epoch = 1, status_revision = 1,
 			status_received_at = now() WHERE environment_uid = $1`, "delivery_cell_states_status_whole"},
+		"a status without its base version": {`UPDATE delivery_cell_states SET ` + strings.Replace(status, "status_base_version = 1", "status_base_version = NULL", 1) + `, status_epoch = 1, status_revision = 1
+			WHERE environment_uid = $1`, "delivery_cell_states_status_whole"},
+		"a base version at the version": {`UPDATE delivery_cell_states SET ` + strings.Replace(status, "status_base_version = 1", "status_base_version = 2", 1) + `, status_epoch = 1, status_revision = 1
+			WHERE environment_uid = $1`, "delivery_cell_states_status_base_version"},
 		"a version below 1": {`UPDATE delivery_cell_states SET status_version = 0 WHERE environment_uid = $1`, "delivery_cell_states_status_version_check"},
 		"a rebind": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
 			revision_cell_id, kind, snapshot_digest)
@@ -657,17 +661,17 @@ func TestDeliveryInvalidAcknowledgementsAndStatusesAreRefused(t *testing.T) {
 		t.Fatalf("invalid acknowledgements changed the command: %s", c.State)
 	}
 	statuses := map[string]func(*ports.DeliveryStatus){
-		"no cell":          func(s *ports.DeliveryStatus) { s.CellID = "" },
-		"no UID":           func(s *ports.DeliveryStatus) { s.ResourceUID = "" },
-		"no version":       func(s *ports.DeliveryStatus) { s.Version = 0 },
-		"no generation":    func(s *ports.DeliveryStatus) { s.Generation = 0 },
-		"observed below 0": func(s *ports.DeliveryStatus) { s.ObservedGeneration = -1 },
-		"no epoch":         func(s *ports.DeliveryStatus) { s.PlacementEpoch = 0 },
-		"no revision":      func(s *ports.DeliveryStatus) { s.Revision = 0 },
-		"digest not hex":   func(s *ports.DeliveryStatus) { s.SnapshotDigest = "x" },
-		"environment UUID": func(s *ports.DeliveryStatus) { s.EnvironmentUID = "e" },
-		"cell with a NUL":  func(s *ports.DeliveryStatus) { s.CellID = "cell-0\x00" },
-		"UID not UTF-8":    func(s *ports.DeliveryStatus) { s.ResourceUID = "uid-\xff" },
+		"no cell":            func(s *ports.DeliveryStatus) { s.CellID = "" },
+		"no UID":             func(s *ports.DeliveryStatus) { s.ResourceUID = "" },
+		"a negative version": func(s *ports.DeliveryStatus) { s.Version = -1 },
+		"no generation":      func(s *ports.DeliveryStatus) { s.Generation = 0 },
+		"observed below 0":   func(s *ports.DeliveryStatus) { s.ObservedGeneration = -1 },
+		"no epoch":           func(s *ports.DeliveryStatus) { s.PlacementEpoch = 0 },
+		"no revision":        func(s *ports.DeliveryStatus) { s.Revision = 0 },
+		"digest not hex":     func(s *ports.DeliveryStatus) { s.SnapshotDigest = "x" },
+		"environment UUID":   func(s *ports.DeliveryStatus) { s.EnvironmentUID = "e" },
+		"cell with a NUL":    func(s *ports.DeliveryStatus) { s.CellID = "cell-0\x00" },
+		"UID not UTF-8":      func(s *ports.DeliveryStatus) { s.ResourceUID = "uid-\xff" },
 	}
 	for name, mutate := range statuses {
 		st := f.status(t, env, "uid-1", 1, 1, true)
@@ -791,7 +795,7 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 	}{
 		{"empty UID", 1, "", 1, 1, 1, 1, d},
 		{"UID above 128 bytes", 1, long, 1, 1, 1, 1, d},
-		{"version 0", 0, "uid-1", 1, 1, 1, 1, d},
+		{"version -1", -1, "uid-1", 1, 1, 1, 1, d},
 		{"epoch 0", 1, "uid-1", 0, 1, 1, 1, d},
 		{"revision 0", 1, "uid-1", 1, 0, 1, 1, d},
 		{"generation 0", 1, "uid-1", 1, 1, 0, 0, d},
