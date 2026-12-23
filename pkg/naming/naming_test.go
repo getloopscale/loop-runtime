@@ -794,7 +794,7 @@ func TestTenantRepositoryRefusesWhatECRWouldRefuse(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := TenantRepository(tc.prefix, tc.tenant, tc.project, tc.app); err == nil {
+			if got, err := TenantRepository(tc.prefix, tc.tenant, ProjectRef(tc.project), tc.app); err == nil {
 				t.Fatalf("TenantRepository named %q; want a refusal", got)
 			}
 		})
@@ -811,5 +811,46 @@ func TestValidateRepositoryNameFollowsTheECRPattern(t *testing.T) {
 		if err := ValidateRepositoryName(name); err == nil {
 			t.Errorf("ValidateRepositoryName(%q) = nil, want a refusal", name)
 		}
+	}
+}
+
+func TestTenantRegistryNamesRepositoriesImagesAndTheCacheUnderItsPrefix(t *testing.T) {
+	registry, err := ParseTenantRegistry("172.29.0.1:9597/loop-runtime-tenants/")
+	if err != nil {
+		t.Fatalf("ParseTenantRegistry: %v", err)
+	}
+	if registry.Host != "172.29.0.1:9597" || registry.Prefix != "loop-runtime-tenants" {
+		t.Fatalf("parsed %+v", registry)
+	}
+	image, err := registry.Image("tn-acme", "proj-0a1b2c3d", "api")
+	if err != nil {
+		t.Fatalf("Image: %v", err)
+	}
+	if image.Repository != "loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api" {
+		t.Errorf("Repository = %q", image.Repository)
+	}
+	if got, want := image.Tag("abc-build"), "172.29.0.1:9597/loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api:abc-build"; got != want {
+		t.Errorf("Tag = %q, want %q", got, want)
+	}
+	if got, want := image.CacheRef(), "172.29.0.1:9597/loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api:"+BuildCacheTag; got != want {
+		t.Errorf("CacheRef = %q, want %q", got, want)
+	}
+	if got := image.Tag("t"); got != ImageTag("172.29.0.1:9597/loop-runtime-tenants", "tn-acme", "proj-0a1b2c3d", "api", "t") {
+		t.Errorf("Tag and ImageTag disagree: %q", got)
+	}
+}
+
+func TestParseTenantRegistryRefusesAURLWithoutOneRepositoryPrefix(t *testing.T) {
+	for _, url := range []string{"", "172.29.0.1:9597", "172.29.0.1:9597/", "host/a/b", "host/Upper"} {
+		if registry, err := ParseTenantRegistry(url); err == nil {
+			t.Errorf("ParseTenantRegistry(%q) = %+v; want a refusal", url, registry)
+		}
+	}
+}
+
+func TestTenantRegistryImageRefusesAnInvalidOwner(t *testing.T) {
+	registry := TenantRegistry{Host: "h", Prefix: "loop-runtime-tenants"}
+	if image, err := registry.Image("tn-acme", "", "api"); err == nil {
+		t.Fatalf("an empty project id named %+v", image)
 	}
 }
