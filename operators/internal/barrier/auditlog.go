@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package barrier
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+)
+
+// AuditSource is where the audit log is read from: the API server's log file on kind
+// (AuditFile), the control plane `audit` log stream in CloudWatch Logs on EKS. Both hold the
+// API server's audit events as JSON, one event per line or per log event.
+//
+// Contract of a source, which ScannedAuditLog relies on:
+//   - Scan returns every event the source holds whose raw JSON contains term and that keep
+//     accepts. A source may match term loosely (a CloudWatch filter pattern) because keep
+//     decides; it must not miss an event that contains term.
+//   - A source that cannot be read returns an error, never an empty answer: empty means the
+//     source holds no such event yet, and the barrier then keeps the attempt pending (fail
+//     closed). A late source, such as CloudWatch, is not an error.
+//   - Events are decoded with DecodeAuditEvent, so every source yields the same AuditEvent.
+type AuditSource interface {
+	Scan(ctx context.Context, term string, keep func(AuditEvent) bool) ([]AuditEvent, error)
+}
+
+// ScannedAuditLog is the AuditLog of every source: it finds the events by Audit-ID and by
+// annotation key the same way whatever the source is.
+type ScannedAuditLog struct {
+	Source AuditSource
+}
+
+var _ AuditLog = ScannedAuditLog{}
+
+// Events returns the events the API server logged for one Audit-ID.
+func (l ScannedAuditLog) Events(ctx context.Context, auditID string) ([]AuditEvent, error) {
+	if auditID == "" {
+		return nil, fmt.Errorf("barrier: an audit lookup needs an Audit-ID")
+	}
+	return l.Source.Scan(ctx, auditID, func(ev AuditEvent) bool { return ev.AuditID == auditID })
+}
+
+// Annotated returns every event, at every stage, of the requests whose audit event carries the
+// annotation key. The annotation is only on the stages after admission, so the requests are
+// found by it and their events then by Audit-ID.
+func (l ScannedAuditLog) Annotated(ctx context.Context, key string) ([]AuditEvent, error) {
+	if key == "" {
+		return nil, fmt.Errorf("barrier: an audit lookup needs an annotation key")
+	}
+	annotated, err := l.Source.Scan(ctx, key, func(ev AuditEvent) bool { _, ok := ev.Annotations[key]; return ok })
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, ev := range annotated {
+		if !slices.Contains(ids, ev.AuditID) {
+			ids = append(ids, ev.AuditID)
+		}
+	}
+	var events []AuditEvent
+	for _, id := range ids {
+		of, err := l.Events(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, of...)
+	}
+	return events, nil
+}
+
+// rawAuditEvent is the part of an audit.k8s.io/v1 Event the barrier reads.
+type rawAuditEvent struct {
+	AuditID string `json:"auditID"`
+	Stage   string `json:"stage"`
+	Verb    string `json:"verb"`
+	User    struct {
+		Username string `json:"username"`
+	} `json:"user"`
+	ObjectRef struct {
+		APIGroup    string `json:"apiGroup"`
+		Resource    string `json:"resource"`
+		Subresource string `json:"subresource"`
+		Namespace   string `json:"namespace"`
+		Name        string `json:"name"`
+	} `json:"objectRef"`
+	ResponseStatus struct {
+		Code int `json:"code"`
+	} `json:"responseStatus"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+// DecodeAuditEvent decodes one audit.k8s.io/v1 Event, as the API server writes it to its log
+// file and as EKS delivers it to CloudWatch Logs. An event without an Audit-ID or a stage is
+// not an audit event, and is refused.
+func DecodeAuditEvent(raw []byte) (AuditEvent, error) {
+	var r rawAuditEvent
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return AuditEvent{}, fmt.Errorf("barrier: decode an audit event: %w", err)
+	}
+	if r.AuditID == "" || r.Stage == "" {
+		return AuditEvent{}, fmt.Errorf("barrier: an audit event without auditID or stage")
+	}
+	return AuditEvent{
+		AuditID: r.AuditID, Stage: r.Stage, Verb: r.Verb, APIGroup: r.ObjectRef.APIGroup,
+		Resource: r.ObjectRef.Resource, Subresource: r.ObjectRef.Subresource, Namespace: r.ObjectRef.Namespace,
+		Name: r.ObjectRef.Name, Code: r.ResponseStatus.Code, User: r.User.Username, Annotations: r.Annotations,
+	}, nil
+}
+
+// AuditFile is the API server's audit log file, as kube-apiserver writes it with
+// --audit-log-path (the kind cell's install.sh). Rotated files are not read: the kind cell
+// does not rotate its log.
+type AuditFile struct {
+	Path string
+}
+
+// Scan reads the whole file. A line that holds term but is not an audit event fails the scan:
+// a log the barrier cannot read is not an empty one.
+func (f AuditFile) Scan(ctx context.Context, term string, keep func(AuditEvent) bool) ([]AuditEvent, error) {
+	file, err := os.Open(f.Path)
+	if err != nil {
+		return nil, fmt.Errorf("barrier: open the audit log: %w", err)
+	}
+	defer file.Close()
+	var events []AuditEvent
+	sc := bufio.NewScanner(file)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !bytes.Contains(sc.Bytes(), []byte(term)) {
+			continue
+		}
+		ev, err := DecodeAuditEvent(sc.Bytes())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		if keep(ev) {
+			events = append(events, ev)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("barrier: read the audit log %s: %w", f.Path, err)
+	}
+	return events, nil
+}

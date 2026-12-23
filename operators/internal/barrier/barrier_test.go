@@ -484,7 +484,7 @@ func TestLostAnswerEndsOnTheAuditLog(t *testing.T) {
 	}
 	w.Audit = nil // the audit log is not available yet
 	stillPending(t, w, a)
-	w.Audit = auditLog{}
+	w.Audit = auditLog()
 	open, err := w.ResolvePending(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -511,7 +511,7 @@ func TestAttemptIdentityComesFromTheRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, err := auditLog{}.Events(ctx, id)
+	events, err := auditLog().Events(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
