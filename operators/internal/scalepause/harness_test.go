@@ -91,6 +91,9 @@ const restoreLabel = "scalepause.test/restore"
 const (
 	denyLabel  = "scalepause.test/deny"
 	stripLabel = "scalepause.test/strip-pause"
+	// raiseLabel marks a namespace where a mutating webhook raises every Deployment created
+	// there to 3 replicas.
+	raiseLabel = "scalepause.test/raise"
 )
 
 func TestMain(m *testing.M) {
@@ -203,6 +206,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold-create", createHolds.serve)
 	mux.HandleFunc("/deny", denyNamingTheGuard)
 	mux.HandleFunc("/strip-pause", stripPause)
+	mux.HandleFunc("/raise", raiseReplicas)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -257,7 +261,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
 		}},
-		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{denyLabel: "true"}},
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: denyLabel, Operator: metav1.LabelSelectorOpExists}}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
 	restoring.Webhooks = append(restoring.Webhooks, admissionregistrationv1.MutatingWebhook{
@@ -269,6 +273,14 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"keda.sh"}, APIVersions: []string{"*"}, Resources: []string{"scaledobjects"}, Scope: &namespaced},
 		}},
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{stripLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.MutatingWebhook{
+		Name: "raise.scalepause.test", ClientConfig: url("/raise"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{raiseLabel: "true"}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
 	})
 	stop := func() {
@@ -665,7 +677,7 @@ func denyNamingTheGuard(w http.ResponseWriter, r *http.Request) {
 	out := &admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: &admissionv1.AdmissionResponse{
 		UID: review.Request.UID, Allowed: false,
 		Result: &metav1.Status{Status: metav1.StatusFailure, Code: http.StatusForbidden, Reason: metav1.StatusReasonForbidden,
-			Message: "policy requires " + scalepause.WebhookName},
+			Message: denial(review.Request.Namespace)},
 	}}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(out)
@@ -689,6 +701,30 @@ func stripPause(w http.ResponseWriter, r *http.Request) {
 			resp.PatchType, resp.Patch = &pt, raw
 		}
 	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(&admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: resp})
+}
+
+// denial is the message of another webhook's refusal: it names the guard, or in the namespaces
+// labelled denyLabel=quote quotes the refusal the API server reports for the guard.
+func denial(namespace string) string {
+	ns := &corev1.Namespace{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Name: namespace}, ns); err == nil && ns.Labels[denyLabel] == "quote" {
+		return fmt.Sprintf("policy error: admission webhook %q denied the request", scalepause.WebhookName)
+	}
+	return "policy requires " + scalepause.WebhookName
+}
+
+// raiseReplicas sets the Deployment being created to 3 replicas.
+func raiseReplicas(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	raw, _ := json.Marshal([]map[string]any{{"op": "replace", "path": "/spec/replicas", "value": 3}})
+	pt := admissionv1.PatchTypeJSONPatch
+	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(&admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: resp})
 }

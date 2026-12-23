@@ -103,7 +103,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReplicasDoNotChangeBeforeTheScaledObject"},
 		Cause:    "before the ScaledObject: want the guard's refusal"},
 	{Name: "the guard lets a paused Deployment be deleted", Edits: []mutationtest.Edit{
-		{File: "admission.go", From: "\tif req.Operation == admissionv1.Delete {\n", To: "\tif false {\n"}},
+		{File: "admission.go", From: "\tif req.Operation == admissionv1.Delete || completesDeletion(req) {\n", To: "\tif completesDeletion(req) {\n"}},
 		CaughtBy: []string{"TestCertificationEndsACreateAdmittedBeforeThePause"},
 		Cause:    "the deletion of the paused Deployment: want the guard's refusal"},
 	{Name: "the guard is not registered for DELETE", Edits: []mutationtest.Edit{
@@ -115,7 +115,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCreateChecksTheStoredName"},
 		Cause:    "was admitted under web's pause"},
 	{Name: "the probe takes any refusal that names the guard", Edits: []mutationtest.Edit{
-		{File: "pause.go", From: `strings.Contains(err.Error(), fmt.Sprintf("admission webhook %q denied the request", WebhookName))`, To: `strings.Contains(err.Error(), WebhookName)`}},
+		{File: "pause.go", From: `strings.HasPrefix(status.Status().Message, fmt.Sprintf("admission webhook %q denied the request", WebhookName))`, To: `strings.Contains(err.Error(), WebhookName)`}},
 		CaughtBy: []string{"TestCertificationRejectsAnotherWebhooksDenial"},
 		Cause:    "certified where only another webhook refuses"},
 	{Name: "the probe runs on a scale that moved", Edits: []mutationtest.Edit{
@@ -145,7 +145,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a root created during the pause starts at its declared replicas", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tdep.Spec.Replicas = &zero\n", To: "\t_ = zero\n"}},
 		CaughtBy: []string{"TestRootCreatedDuringThePauseStartsPaused"},
-		Cause:    "paused: the deployment was created with 2 replicas"},
+		Cause:    "was stored above the paused count"},
 	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "\tannotations[PausedReplicasAnnotation] = \"0\"\n\tso.SetAnnotations(annotations)\n\treturn nil\n}", To: "\tso.SetAnnotations(annotations)\n\treturn nil\n}"},
 		{File: "pause.go", From: "paused && (err != nil || !ok || count != 0) {", To: "paused && (err != nil || !ok || count != 0) && false {"}},
@@ -155,6 +155,34 @@ var mutants = []mutationtest.Mutant{
 		{File: "pause.go", From: "so.GetName() != ScaledObjectName(dep.Name) ||", To: "false ||"}},
 		CaughtBy: []string{"TestRootCreatedDuringThePauseStartsPaused"},
 		Cause:    "accepted the ScaledObject of another deployment"},
+	{Name: "the probe takes a refusal that quotes the guard's", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: `strings.HasPrefix(status.Status().Message, fmt.Sprintf("admission webhook %q denied the request", WebhookName))`, To: `strings.Contains(status.Status().Message, fmt.Sprintf("admission webhook %q denied the request", WebhookName))`}},
+		CaughtBy: []string{"TestCertificationRejectsADenialQuotingTheGuard"},
+		Cause:    "quoting the guard's refusal"},
+	{Name: "the guard reads the name of a deletion from the request only", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\t\tif name = objectName(req.OldObject.Raw); name == \"\" {\n\t\t\treturn deny(\"the deletion of a deployment in %s names no object\", req.Namespace)\n\t\t}\n", To: ""}},
+		CaughtBy: []string{"TestDeleteCollectionCannotReopenACertifiedPause"},
+		Cause:    "the deletion of every Deployment: want the guard's refusal"},
+	{Name: "the guard lets the last finalizer go during the pause", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\treturn old.Metadata.DeletionTimestamp != nil && len(obj.Metadata.Finalizers) == 0\n", To: "\treturn false\n"}},
+		CaughtBy: []string{"TestFinalizerRemovalCannotReopenACertifiedPause"},
+		Cause:    "the removal of the last finalizer of the paused Deployment: want the guard's refusal"},
+	{Name: "a ScaledObject being deleted still pauses", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif !found || so.GetDeletionTimestamp() != nil {\n", To: "\tif !found {\n"}},
+		CaughtBy: []string{"TestDeletedScaledObjectEndsThePause"},
+		Cause:    "the deletion of a Deployment whose ScaledObject is being deleted"},
+	{Name: "the listing of a ScaledObject takes an empty namespace", Edits: []mutationtest.Edit{
+		{File: "admission.go", From: "\tif namespace == \"\" {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestEmptyNamespaceIsRefused"},
+		Cause:    "Apply with an empty namespace"},
+	{Name: "CreateRoot trusts the replicas it sent", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif paused && (dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0) {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestCreateRootRequiresTheStoredReplicas"},
+		Cause:    "the stored Deployment is above the paused count"},
+	{Name: "CreateRoot takes a replaced Deployment", Edits: []mutationtest.Edit{
+		{File: "pause.go", From: "\tif stored.UID != dep.UID {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestCreateRootRequiresItsOwnDeployment"},
+		Cause:    "the Deployment was replaced before its ScaledObject"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -155,12 +155,17 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 		if after, err = replicas(req.Object.Raw); err != nil {
 			return deny("the replicas of deployment %s/%s are unreadable: %v", req.Namespace, req.Name, err)
 		}
-		if before == after {
+		// An update that removes the last finalizer of a Deployment being deleted deletes it.
+		if before == after && !completesDeletion(req) {
 			return allow
 		}
 	case admissionv1.Delete:
 		if req.SubResource != "" {
 			return allow
+		}
+		// A deletion of a collection names no object in its request, only in OldObject.
+		if name = objectName(req.OldObject.Raw); name == "" {
+			return deny("the deletion of a deployment in %s names no object", req.Namespace)
 		}
 	default:
 		return allow
@@ -184,7 +189,7 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 	if !ok {
 		return allow
 	}
-	if req.Operation == admissionv1.Delete {
+	if req.Operation == admissionv1.Delete || completesDeletion(req) {
 		// A Deployment deleted during the pause would let a CREATE admitted before the pause be
 		// stored: its ScaledObject goes first.
 		return deny("deployment %s/%s is paused by ScaledObject %s; delete the ScaledObject first", req.Namespace, name, ScaledObjectName(name))
@@ -201,6 +206,10 @@ func (a Admission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest
 // a 404, which is also the answer of a version the API no longer serves, says nothing.
 func ScaledObjectOf(ctx context.Context, reader client.Reader, namespace, target string) (*unstructured.Unstructured, error) {
 	name := ScaledObjectName(target)
+	// An empty namespace would list every namespace.
+	if namespace == "" {
+		return nil, fmt.Errorf("list ScaledObject %s: no namespace", name)
+	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(ScaledObjectGVK.GroupVersion().WithKind(ScaledObjectGVK.Kind + "List"))
 	err := reader.List(ctx, list, client.InNamespace(namespace),
@@ -224,7 +233,9 @@ func ScaledObjectOf(ctx context.Context, reader client.Reader, namespace, target
 // pausedCount reads PausedReplicasAnnotation of a ScaledObject.
 func pausedCount(so *unstructured.Unstructured) (int32, bool, error) {
 	value, found := so.GetAnnotations()[PausedReplicasAnnotation]
-	if !found {
+	// A ScaledObject being deleted ends its pause: the garbage collector may wait on the
+	// deletion of the Deployment it owns.
+	if !found || so.GetDeletionTimestamp() != nil {
 		return 0, false, nil
 	}
 	n, err := strconv.ParseInt(value, 10, 32)
@@ -265,4 +276,20 @@ func objectName(raw []byte) string {
 	}
 	_ = json.Unmarshal(raw, &obj)
 	return obj.Metadata.Name
+}
+
+// completesDeletion reports whether req is an update of a Deployment being deleted that
+// removes its last finalizer, which the API server stores as the deletion.
+func completesDeletion(req *admissionv1.AdmissionRequest) bool {
+	if req.Operation != admissionv1.Update || req.SubResource != "" {
+		return false
+	}
+	var old, obj struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+	}
+	if json.Unmarshal(req.OldObject.Raw, &old) != nil || json.Unmarshal(req.Object.Raw, &obj) != nil {
+		// Unreadable: treated as a deletion, which the guard refuses during a pause.
+		return true
+	}
+	return old.Metadata.DeletionTimestamp != nil && len(obj.Metadata.Finalizers) == 0
 }

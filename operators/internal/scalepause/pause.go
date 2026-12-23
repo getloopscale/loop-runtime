@@ -153,9 +153,11 @@ func (p Pause) guarded(ctx context.Context, dep *appsv1.Deployment) error {
 	}
 	scale.Spec.Replicas = 1
 	err := p.Writer.Client.SubResource("scale").Update(ctx, dep, client.WithSubResourceBody(scale), client.DryRunAll)
-	// The API server names the webhook that refused; another webhook's message may name the
-	// guard, never its prefix.
-	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), fmt.Sprintf("admission webhook %q denied the request", WebhookName)) {
+	// The API server starts the message of a webhook's refusal with the webhook's name; another
+	// webhook's message may quote the guard, after its own name.
+	var status apierrors.APIStatus
+	if apierrors.IsForbidden(err) && errors.As(err, &status) &&
+		strings.HasPrefix(status.Status().Message, fmt.Sprintf("admission webhook %q denied the request", WebhookName)) {
 		return nil
 	}
 	if apierrors.IsConflict(err) {
@@ -246,11 +248,24 @@ func (p Pause) CreateRoot(ctx context.Context, dep *appsv1.Deployment, so *unstr
 	if _, err := p.Writer.Create(ctx, dep); err != nil {
 		return fmt.Errorf("scalepause: create deployment %s/%s: %w", dep.Namespace, dep.Name, err)
 	}
+	// dep is now the Deployment as stored: a mutating webhook may have changed it.
+	if paused && (dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0) {
+		return fmt.Errorf("scalepause: deployment %s/%s was stored above the paused count", dep.Namespace, dep.Name)
+	}
 	if _, err := p.Writer.Create(ctx, so); err != nil {
 		return fmt.Errorf("scalepause: create ScaledObject %s/%s: %w", so.GetNamespace(), so.GetName(), err)
 	}
 	if count, ok, err := pausedCount(so); paused && (err != nil || !ok || count != 0) {
 		return fmt.Errorf("scalepause: ScaledObject %s/%s was stored without the pause it was sent with", so.GetNamespace(), so.GetName())
+	}
+	// Before its ScaledObject existed, the Deployment could be deleted and created again. From
+	// here the guard keeps the one that is there: it must be the one created above.
+	stored := &appsv1.Deployment{}
+	if err := p.Reader.Get(ctx, client.ObjectKeyFromObject(dep), stored); err != nil {
+		return fmt.Errorf("scalepause: read deployment %s/%s: %w", dep.Namespace, dep.Name, err)
+	}
+	if stored.UID != dep.UID {
+		return fmt.Errorf("scalepause: deployment %s/%s was replaced before its ScaledObject was created", dep.Namespace, dep.Name)
 	}
 	return nil
 }

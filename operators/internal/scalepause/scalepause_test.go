@@ -524,12 +524,62 @@ func TestUnservedScaledObjectRefusesTheChange(t *testing.T) {
 // the Deployment back above the paused count, whoever deletes it in between.
 func TestCertificationEndsACreateAdmittedBeforeThePause(t *testing.T) {
 	ns := environment(t, "heldcreate")
+	dep, _ := served(t, ns, "web", 0)
+	release, created := certifiedWithHeldCreate(t, ns, dep)
+	refusedByGuard(t, "the deletion of the paused Deployment", admin.Delete(context.Background(), dep))
+	release()
+	t.Logf("held CREATE: %v", <-created)
+	atZeroOrGone(t, dep)
+}
+
+// A deletion of the whole collection names no object in its request: the guard refuses it
+// for the paused Deployment all the same.
+func TestDeleteCollectionCannotReopenACertifiedPause(t *testing.T) {
+	ns := environment(t, "collection")
+	dep, _ := served(t, ns, "web", 0)
+	release, created := certifiedWithHeldCreate(t, ns, dep)
+	refusedByGuard(t, "the deletion of every Deployment", admin.DeleteAllOf(context.Background(), &appsv1.Deployment{}, client.InNamespace(ns)))
+	release()
+	t.Logf("held CREATE: %v", <-created)
+	atZeroOrGone(t, dep)
+}
+
+// Removing the last finalizer of a Deployment deleted before the pause completes its deletion:
+// the guard refuses that update during the pause.
+func TestFinalizerRemovalCannotReopenACertifiedPause(t *testing.T) {
+	ns := environment(t, "finalizer")
 	ctx := context.Background()
 	dep, _ := served(t, ns, "web", 0)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
+		t.Fatal(err)
+	}
+	dep.Finalizers = []string{"scalepause.test/hold"}
+	if err := admin.Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	release, created := certifiedWithHeldCreate(t, ns, dep)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
+		t.Fatal(err)
+	}
+	dep.Finalizers = nil
+	refusedByGuard(t, "the removal of the last finalizer of the paused Deployment", admin.Update(ctx, dep))
+	release()
+	t.Logf("held CREATE: %v", <-created)
+	atZeroOrGone(t, dep)
+}
+
+// certifiedWithHeldCreate holds another client's CREATE of dep at 3 replicas once the guard
+// admitted it, then pauses and certifies dep's workload. release lets the CREATE go; created
+// is its result.
+func certifiedWithHeldCreate(t *testing.T, ns string, dep *appsv1.Deployment) (release func(), created <-chan error) {
+	t.Helper()
 	held, release := createHolds.arm(ns)
 	t.Cleanup(release)
-	created := make(chan error, 1)
-	go func() { created <- intruder.Create(context.Background(), deployment(ns, "web", 3)) }()
+	result := make(chan error, 1)
+	go func() { result <- intruder.Create(context.Background(), deployment(ns, dep.Name, 3)) }()
 	select {
 	case <-held:
 	case <-time.After(20 * time.Second):
@@ -547,15 +597,17 @@ func TestCertificationEndsACreateAdmittedBeforeThePause(t *testing.T) {
 	}
 	p := pause(t, ns)
 	pausedAtZero(t, p, ns, dep)
-	if err := p.Certify(ctx, ns, "web"); err != nil {
+	if err := p.Certify(context.Background(), ns, dep.Name); err != nil {
 		t.Fatalf("certify: %v", err)
 	}
-	deleted := admin.Delete(ctx, dep)
-	refusedByGuard(t, "the deletion of the paused Deployment", deleted)
-	release()
-	t.Logf("delete during the pause: %v; held CREATE: %v", deleted, <-created)
+	return release, result
+}
+
+// atZeroOrGone fails when a Deployment named as dep exists above 0 replicas.
+func atZeroOrGone(t *testing.T, dep *appsv1.Deployment) {
+	t.Helper()
 	got := &appsv1.Deployment{}
-	if err := admin.Get(ctx, client.ObjectKeyFromObject(dep), got); err == nil && *got.Spec.Replicas != 0 {
+	if err := admin.Get(context.Background(), client.ObjectKeyFromObject(dep), got); err == nil && *got.Spec.Replicas != 0 {
 		t.Fatalf("the certified pause has a Deployment at %d replicas", *got.Spec.Replicas)
 	}
 }
@@ -618,15 +670,16 @@ func TestCreateRootRequiresTheStoredPause(t *testing.T) {
 func TestEmptyNamespaceIsRefused(t *testing.T) {
 	a, b := environment(t, "nsa"), environment(t, "nsb")
 	ctx := context.Background()
-	if err := admin.Create(ctx, scaledObject(b, "web")); err != nil {
+	// No other test names a workload solo: the listing across namespaces finds one object.
+	if err := admin.Create(ctx, scaledObject(b, "solo")); err != nil {
 		t.Fatal(err)
 	}
-	if err := pause(t, a).Apply(ctx, "", "web"); err == nil {
+	if err := pause(t, a).Apply(ctx, "", "solo"); err == nil {
 		t.Error("Apply with an empty namespace succeeded")
 	}
 	so := &unstructured.Unstructured{}
 	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: b, Name: scalepause.ScaledObjectName("web")}, so); err != nil {
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: b, Name: scalepause.ScaledObjectName("solo")}, so); err != nil {
 		t.Fatal(err)
 	}
 	if _, paused := so.GetAnnotations()[scalepause.PausedReplicasAnnotation]; paused {
@@ -705,5 +758,86 @@ func TestReplicasDoNotChangeBeforeTheScaledObject(t *testing.T) {
 	}
 	if err := scaleAs(autoscaler, dep, 2); err != nil {
 		t.Fatalf("a write of /scale under the ScaledObject: %v", err)
+	}
+}
+
+// A ScaledObject being deleted no longer pauses: the garbage collector deletes the Deployment
+// it owns in the foreground without waiting on the guard.
+func TestDeletedScaledObjectEndsThePause(t *testing.T) {
+	ns := environment(t, "ending")
+	ctx := context.Background()
+	dep, so := served(t, ns, "web", 0)
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(so), so); err != nil {
+		t.Fatal(err)
+	}
+	so.SetAnnotations(map[string]string{scalepause.PausedReplicasAnnotation: "0"})
+	so.SetFinalizers([]string{"scalepause.test/hold"})
+	if err := admin.Update(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Patch(context.Background(), so, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`)))
+	})
+	if err := admin.Delete(ctx, so); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, dep); err != nil {
+		t.Fatalf("the deletion of a Deployment whose ScaledObject is being deleted: %v", err)
+	}
+}
+
+// The probe takes only the guard's refusal, whose message the API server starts with the
+// guard's name.
+func TestCertificationRejectsADenialQuotingTheGuard(t *testing.T) {
+	ns := namespaceWith(t, "quoting", map[string]string{denyLabel: "quote"})
+	dep, _ := served(t, ns, "web", 2)
+	p := pause(t, ns)
+	if err := p.Apply(context.Background(), ns, "web"); err != nil {
+		t.Fatal(err)
+	}
+	reportPaused(t, ns, "web", metav1.ConditionTrue)
+	if err := admin.Get(context.Background(), client.ObjectKeyFromObject(dep), dep); err != nil {
+		t.Fatal(err)
+	}
+	zero := int32(0)
+	dep.Spec.Replicas = &zero
+	if err := admin.Update(context.Background(), dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Certify(context.Background(), ns, "web"); err == nil {
+		t.Fatal("certified where only another webhook refuses, quoting the guard's refusal")
+	}
+}
+
+// CreateRoot checks the Deployment as stored: a mutating webhook may have raised its replicas.
+func TestCreateRootRequiresTheStoredReplicas(t *testing.T) {
+	ns := namespaceWith(t, "raise", map[string]string{barrier.EnvironmentLabel: "", raiseLabel: "true"})
+	err := pause(t, ns).CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true)
+	if err == nil {
+		t.Fatal("CreateRoot succeeded although the stored Deployment is above the paused count")
+	}
+}
+
+// replacedDeployment reads every Deployment with another UID, as after a deletion and a
+// creation of the same name.
+type replacedDeployment struct{ client.Reader }
+
+func (r replacedDeployment) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if dep, ok := obj.(*appsv1.Deployment); ok {
+		dep.UID = "replaced"
+	}
+	return nil
+}
+
+// CreateRoot checks, once the ScaledObject holds it, that the Deployment is the one it created.
+func TestCreateRootRequiresItsOwnDeployment(t *testing.T) {
+	ns := environment(t, "replaced")
+	p := pause(t, ns)
+	p.Reader = replacedDeployment{admin}
+	if err := p.CreateRoot(context.Background(), deployment(ns, "web", 2), scaledObject(ns, "web"), true); err == nil {
+		t.Fatal("CreateRoot succeeded although the Deployment was replaced before its ScaledObject")
 	}
 }
