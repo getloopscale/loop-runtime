@@ -37,6 +37,12 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 14
             job-minutes: 17
+          # StatusVersion: safety and liveness took about 6 minutes each on 4
+          # local workers.
+          - group: status-version
+            script: formal/delivery/check.sh
+            minutes: 25
+            job-minutes: 28
           - group: sources
             script: formal/sources/check.sh
             minutes: 5
