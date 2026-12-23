@@ -91,6 +91,19 @@ type Attempt struct {
 	// request's UID, and it is admitted for the record's current generation: a controller
 	// sends no generation of its own.
 	Controller bool `json:"controller,omitempty"`
+	// System marks a controller attempt of a system creator (WebhookConfig.System): the
+	// system creators' webhook admitted it, and its audit annotation carries that webhook's
+	// name (SystemAuditAnnotation).
+	System bool `json:"system,omitempty"`
+}
+
+// auditAnnotation is the key, in the audit event of a controller attempt's request, that
+// names the attempt: the API server prefixes it with the name of the webhook that admitted it.
+func (a Attempt) auditAnnotation() string {
+	if a.System {
+		return SystemAuditAnnotation(a.ID)
+	}
+	return ControllerAuditAnnotation(a.ID)
 }
 
 // ServiceRef is a reference of a route to a Kubernetes Service, in the namespace the
