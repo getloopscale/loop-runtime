@@ -93,7 +93,9 @@ case "$*" in *api/v1/rules*) jq -c "${STORE_RULES:-.}" "$RULES" ;; *clusterIP*) 
   *" logs pod/"*) echo "a line of the service with a-secret-of-the-environment ${PLANTED_IN_LOGS:-}" ;; esac`)
 	writeAppSecret(t, filepath.Join(dir, "github-app.json"))
 	write("bin/curl", `out=/dev/stdout code=200 answer=
-while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; https://*) url=$1 ;; esac; shift; done
+while (( $# )); do case "$1" in -o) out=$2; shift ;; -D) headers=$2; shift ;; -w) status=yes; shift ;; -d) data=$2; shift ;; https://* | http://*) url=$1 ;; esac; shift; done
+# Commit statuses are recorded, one JSON body per line.
+[[ "$url" != */statuses/* ]] || { echo "$data" | tr -d "\n" >>"$RECORD/statuses"; echo >>"$RECORD/statuses"; exit 0; }
 case "$url" in
   */repos/getloopscale/preprod-fixture-app/installation)
     answer='{"id":7,"account":{"login":"getloopscale"}}'; [[ -z "$APP_NOT_INSTALLED" ]] || { code=404 answer='{}'; } ;;
@@ -141,7 +143,8 @@ echo "  [FAIL] only when asked" | grep -c "$FAIL_SUITE" >/dev/null && exit 1
 true`)
 	cmd := exec.Command("bash", append([]string{filepath.Join(repoRoot(), script)}, args...)...)
 	for _, v := range os.Environ() {
-		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") {
+		// SLEEP_DOUBLE too: inherited from the shell, it would skip the waits of every test.
+		if !strings.HasPrefix(v, "LOOP_RUNTIME_DOGFOOD_") && !strings.HasPrefix(v, "VALIDATE_") && !strings.HasPrefix(v, "SLEEP_DOUBLE=") {
 			cmd.Env = append(cmd.Env, v)
 		}
 	}

@@ -4,13 +4,17 @@
 package unit
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The staging screen pass waits for the host's memory and IO pressure, not for its load
@@ -159,16 +163,219 @@ func TestTheScreenPassGateFailsWhenThePressureCannotBeRead(t *testing.T) {
 	}
 }
 
+// The maximums are strict, and a maximum that is not a plain number is refused rather than
+// compared as text ("2%" against 19.90 compared as strings and admitted it).
+func TestTheScreenPassGateLimitsAreStrictNumbers(t *testing.T) {
+	for _, c := range []struct {
+		io, memory    float64
+		maxMem, maxIO string
+		want          int
+	}{
+		{4.99, 1.99, "2", "5", 0},
+		{5.00, 0.10, "2", "5", 1},
+		{0.10, 2.00, "2", "5", 1},
+		{19.90, 0.10, "2", "5%", 2},
+		{19.90, 0.10, "2", "5,0", 2},
+		{0.10, 19.90, "2%", "5", 2},
+		{0.10, 0.10, "", "5", 2},
+		{0.10, 0.10, "2", "", 2},
+	} {
+		if out, code := hostPressure(t, writePressure(t, c.io, c.memory, 1), c.maxMem, c.maxIO); code != c.want {
+			t.Errorf("IO %.2f%%, memory %.2f%%, maximums %q and %q: exit %d, want %d\n%s", c.io, c.memory, c.maxMem, c.maxIO, code, c.want, out)
+		}
+	}
+}
+
+// servePressure turns <dir>/<name> into a FIFO that answers each read with the next of
+// contents, and the last one from then on, as the kernel's file changes between reads. It
+// returns how many reads it answered.
+func servePressure(t *testing.T, dir, name string, contents []string) *atomic.Int32 {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int32
+	var done atomic.Bool
+	go func() {
+		for i := 0; ; i++ {
+			f, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				return
+			}
+			if done.Load() {
+				f.Close()
+				return
+			}
+			_, _ = f.WriteString(contents[min(i, len(contents)-1)])
+			f.Close()
+			reads.Add(1)
+			// A writer opens at once while the reader still holds the FIFO, so wait until it
+			// lets go: each read gets one content.
+			for !done.Load() {
+				probe, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				if err != nil {
+					break
+				}
+				probe.Close()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		done.Store(true)
+		// Unblock a writer waiting for its next reader.
+		if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			f.Close()
+		}
+	})
+	return &reads
+}
+
+func ioPressure(values ...float64) []string {
+	var out []string
+	for _, v := range values {
+		out = append(out, fmt.Sprintf("some avg10=0.00 avg60=0.00 avg300=%.2f total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n", v))
+	}
+	return out
+}
+
 // pressureGateRun runs the staging validation up to the screen pass with the host's pressure
 // of the test, a stand-in Playwright container and every sleep skipped.
-func pressureGateRun(t *testing.T, w measuredWindow) validateRun {
+func pressureGateRun(t *testing.T, pressureDir string) (validateRun, *validateHarness) {
 	t.Helper()
 	double := filepath.Join(t.TempDir(), "docker")
 	if err := os.WriteFile(double, []byte("#!/usr/bin/env bash\n"+playwrightContainer), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return seedTokenRun(t, "VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE="+double, "SLEEP_DOUBLE=yes",
-		"VALIDATE_PRESSURE_DIR="+writePressure(t, w.io, w.memory, w.load))
+	h := newValidateHarness(t)
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("status-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := filepath.Join(t.TempDir(), "staging-admin-password")
+	if err := os.WriteFile(password, []byte("pw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := runValidate(t, "infra/staging/validate.sh", []string{validatedSHA}, "DEPLOY_GITHUB_API="+h.server.URL,
+		"DEPLOY_STATUS_TOKEN_FILE="+token, "VALIDATE_TOKEN_CMD=seed_token", "VALIDATE_CHECKOUT="+seedCheckout(t),
+		"LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="+password,
+		"VALIDATE_SCREENS_CMD=run_screens", "DOCKER_DOUBLE="+double, "SLEEP_DOUBLE=yes", "VALIDATE_PRESSURE_DIR="+pressureDir)
+	return run, h
+}
+
+func screensRan(run validateRun) bool {
+	return strings.Contains(readOrEmpty(filepath.Join(run.dir, "docker")), "ran")
+}
+
+func waits(run validateRun) int {
+	return strings.Count(readOrEmpty(filepath.Join(run.dir, "sleeps")), "30\n")
+}
+
+// screensStatus is the last staging/screens state the run posted.
+func screensStatus(run validateRun) string {
+	last := ""
+	for _, line := range strings.Split(readOrEmpty(filepath.Join(run.dir, "statuses")), "\n") {
+		var status struct{ Context, State string }
+		if json.Unmarshal([]byte(line), &status) == nil && status.Context == "staging/screens" {
+			last = status.State
+		}
+	}
+	return last
+}
+
+// 539c0e65b: load 14.5, but IO pressure 2.22% and memory 0.22%. The pass runs at once.
+func TestTheStagingScreenPassRunsOnAHostWithRoomWhateverItsLoad(t *testing.T) {
+	w := windowOf(t, "539c0e65b")
+	run, _ := pressureGateRun(t, writePressure(t, w.io, w.memory, w.load))
+	text := run.out + run.stagingLog
+	if !screensRan(run) {
+		t.Fatalf("the screen pass did not run on a host with room:\n%s", text)
+	}
+	if !strings.Contains(text, "memory pressure 0.22% and IO pressure 2.22% over five minutes") {
+		t.Errorf("the log does not say what pressure the pass started at:\n%s", text)
+	}
+	if n := waits(run); n != 0 {
+		t.Errorf("the pass waited %d times on a host with room", n)
+	}
+}
+
+// 7d9f860ea, the least saturated of the refused windows: the pass checks eleven times with
+// ten waits between, does not start, says why and reports staging/screens as failed.
+func TestTheStagingScreenPassDoesNotRunOnASaturatedHost(t *testing.T) {
+	w := windowOf(t, "7d9f860ea")
+	dir := writePressure(t, w.io, w.memory, w.load)
+	reads := servePressure(t, dir, "io", ioPressure(w.io))
+	run, _ := pressureGateRun(t, dir)
+	text := run.out + run.stagingLog
+	if screensRan(run) {
+		t.Fatalf("the screen pass ran on a saturated host:\n%s", text)
+	}
+	if !strings.Contains(text, "the host stayed under pressure and the screen pass did not run") {
+		t.Errorf("the run does not say why the screen pass did not run:\n%s", text)
+	}
+	if n := waits(run); n != 10 {
+		t.Errorf("the pass waited %d times 30 s, want 10", n)
+	}
+	if n := reads.Load(); n != 11 {
+		t.Errorf("the gate checked the pressure %d times, want 11", n)
+	}
+	if got := screensStatus(run); got != "failure" {
+		t.Errorf("staging/screens is %q, want failure; posted:\n%s\nlog:\n%s", got, readOrEmpty(filepath.Join(run.dir, "statuses")), run.out+run.stagingLog)
+	}
+}
+
+// The check that admits the host starts the pass. A second read right after it refused the
+// host with no wait when IO crossed the maximum between the two (review of #1288).
+func TestTheStagingScreenPassStartsOnTheCheckThatAdmitsIt(t *testing.T) {
+	dir := writePressure(t, 0, 0.22, 14.5)
+	reads := servePressure(t, dir, "io", ioPressure(4.99, 5.12))
+	run, _ := pressureGateRun(t, dir)
+	if !screensRan(run) {
+		t.Fatalf("the pass did not run after a check admitted the host:\n%s", run.out+run.stagingLog)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("the gate read the pressure %d times after admitting the host, want 1", n)
+	}
+	if n := waits(run); n != 0 {
+		t.Errorf("the pass waited %d times", n)
+	}
+}
+
+// Pressure that drops during the wait lets the pass start at the next check.
+func TestTheStagingScreenPassStartsWhenThePressureDropsDuringTheWait(t *testing.T) {
+	dir := writePressure(t, 0, 0.22, 14.5)
+	servePressure(t, dir, "io", ioPressure(9, 9, 9, 1))
+	run, _ := pressureGateRun(t, dir)
+	if !screensRan(run) {
+		t.Fatalf("the pass did not run once the pressure dropped:\n%s", run.out+run.stagingLog)
+	}
+	if n := waits(run); n != 3 {
+		t.Errorf("the pass waited %d times, want 3", n)
+	}
+}
+
+// A pressure that stops being readable at the last check is reported as that, not as a host
+// that stayed under pressure.
+func TestTheStagingScreenPassSaysWhenThePressureCannotBeRead(t *testing.T) {
+	dir := writePressure(t, 0, 0.22, 14.5)
+	contents := ioPressure(9, 9, 9, 9, 9, 9, 9, 9, 9, 9)
+	contents = append(contents, "some nothing\n")
+	servePressure(t, dir, "io", contents)
+	run, _ := pressureGateRun(t, dir)
+	text := run.out + run.stagingLog
+	if screensRan(run) {
+		t.Fatalf("the pass ran without a readable pressure:\n%s", text)
+	}
+	if !strings.Contains(text, "the host's pressure could not be checked; the screen pass did not run") || strings.Contains(text, "stayed under pressure") {
+		t.Errorf("the run does not say the pressure could not be read:\n%s", text)
+	}
+	if got := screensStatus(run); got != "failure" {
+		t.Errorf("staging/screens is %q, want failure", got)
+	}
 }
 
 func windowOf(t *testing.T, commit string) measuredWindow {
@@ -180,35 +387,4 @@ func windowOf(t *testing.T, commit string) measuredWindow {
 	}
 	t.Fatalf("no measured window for %s", commit)
 	return measuredWindow{}
-}
-
-// 539c0e65b: load 14.5, but IO pressure 2.22% and memory 0.22%. The pass runs at once.
-func TestTheStagingScreenPassRunsOnAHostWithRoomWhateverItsLoad(t *testing.T) {
-	run := pressureGateRun(t, windowOf(t, "539c0e65b"))
-	text := run.out + run.stagingLog
-	if !strings.Contains(readOrEmpty(filepath.Join(run.dir, "docker")), "ran") {
-		t.Fatalf("the screen pass did not run on a host with room:\n%s", text)
-	}
-	if !strings.Contains(text, "memory pressure 0.22% and IO pressure 2.22% over five minutes") {
-		t.Errorf("the log does not say what pressure the pass started at:\n%s", text)
-	}
-	if sleeps := readOrEmpty(filepath.Join(run.dir, "sleeps")); strings.Contains(sleeps, "30") {
-		t.Errorf("the pass waited on a host with room: %q", sleeps)
-	}
-}
-
-// 7d9f860ea, the least saturated of the refused windows: the pass waits its five minutes,
-// does not start, and the run says why.
-func TestTheStagingScreenPassDoesNotRunOnASaturatedHost(t *testing.T) {
-	run := pressureGateRun(t, windowOf(t, "7d9f860ea"))
-	text := run.out + run.stagingLog
-	if strings.Contains(readOrEmpty(filepath.Join(run.dir, "docker")), "ran") {
-		t.Fatalf("the screen pass ran on a saturated host:\n%s", text)
-	}
-	if !strings.Contains(text, "the host stayed under pressure and the screen pass did not run") {
-		t.Errorf("the run does not say why the screen pass did not run:\n%s", text)
-	}
-	if got := strings.Count(readOrEmpty(filepath.Join(run.dir, "sleeps")), "30\n"); got != 10 {
-		t.Errorf("the pass waited %d times 30 s, want 10", got)
-	}
 }

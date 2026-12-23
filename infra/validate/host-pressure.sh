@@ -18,12 +18,19 @@ if (( $# != 3 )); then
   exit 2
 fi
 dir=$1 max_memory=$2 max_io=$3
+# A maximum like "5%" or "5,0" would be compared as text and admit any pressure.
+for max in "$max_memory" "$max_io"; do
+  if [[ ! "$max" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "the pressure maximum '$max' is not a number of percent" >&2
+    exit 2
+  fi
+done
 
 # The avg300 of the "some" line of a PSI file: "some avg10=0.00 avg60=0.00 avg300=1.23 total=5".
 avg300() {
   local file="$dir/$1" value
-  value=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg300=/) { sub(/^avg300=/, "", $i); print $i } }' "$file" 2>/dev/null) || true
-  if [[ ! "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  if ! value=$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg300=/) { sub(/^avg300=/, "", $i); print $i } }' "$file" 2>/dev/null) ||
+    [[ ! "$value" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
     echo "$file has no avg300 on its some line; the host's pressure cannot be read" >&2
     return 2
   fi

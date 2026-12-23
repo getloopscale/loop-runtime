@@ -963,17 +963,17 @@ keep_service_logs() {
 # the probe app of the journeys (fixtures/env-probe) to a project of its own (#1038).
 run_screens() {
   local dir="$CHECKOUT/infra/staging/screens" work="$STATE_DIR/screens" pressure
-  if [[ -n "$SCREENS_MAX_MEMORY_PRESSURE$SCREENS_MAX_IO_PRESSURE" ]]; then
-    local gate=("$VALIDATE_DIR/host-pressure.sh" "$PRESSURE_DIR" "$SCREENS_MAX_MEMORY_PRESSURE" "$SCREENS_MAX_IO_PRESSURE") code
-    for _ in $(seq 10); do
+  if [[ -n "${SCREENS_MAX_MEMORY_PRESSURE:-}${SCREENS_MAX_IO_PRESSURE:-}" ]]; then
+    local gate=("$VALIDATE_DIR/host-pressure.sh" "$PRESSURE_DIR" "${SCREENS_MAX_MEMORY_PRESSURE:-}" "${SCREENS_MAX_IO_PRESSURE:-}") code check checks=11
+    # Eleven checks, 30 s apart: the first that admits the host starts the pass.
+    for check in $(seq "$checks"); do
       code=0; pressure=$("${gate[@]}") || code=$?
       (( code == 0 )) && break
-      (( code == 1 )) || { echo "the host's pressure could not be read; the screen pass did not run" >&2; return 1; }
+      (( code == 1 )) || { echo "the host's pressure could not be checked; the screen pass did not run" >&2; return 1; }
+      (( check < checks )) || { echo "$pressure; the host stayed under pressure and the screen pass did not run" >&2; return 1; }
       echo "$pressure; waiting before the screen pass"
       sleep 30
     done
-    code=0; pressure=$("${gate[@]}") || code=$?
-    (( code == 0 )) || { echo "$pressure; the host stayed under pressure and the screen pass did not run" >&2; return 1; }
     echo "$pressure"
   fi
   mkdir -p "$work" && chmod 700 "$work"
