@@ -364,7 +364,6 @@ func cleanupTestData(t *testing.T, pool *pgxpool.Pool) {
 		"DELETE FROM sse_events WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = 'tenant-test')",
 		"DELETE FROM idempotency_keys WHERE tenant_id = 'tenant-test'",
 		"DELETE FROM environment_targets WHERE tenant_id = 'tenant-test'",
-		"DELETE FROM build_apps WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = 'tenant-test')",
 		"DELETE FROM releases WHERE tenant_id = 'tenant-test'",
 		"DELETE FROM builds WHERE tenant_id = 'tenant-test'",
 	}

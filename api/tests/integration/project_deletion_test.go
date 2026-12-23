@@ -428,3 +428,73 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 		t.Errorf("running deletions %+v (%v): want only the whole project's", active, err)
 	}
 }
+
+// A succeeded build that records no app pushed to a repository no path names; the deletion
+// counts it and refuses to end done (#1018). A build that names its apps does not count.
+func TestProjectDeletionCountsSucceededBuildsThatNameNoApp(t *testing.T) {
+	f := newProjectDeletionFixture(t)
+	f.createProject(t, pdTenant, "web")
+	f.pushBuild(t, pdTenant, "web", 0, "front")
+	f.pushBuild(t, pdTenant, "web", 0)
+	f.pushBuild(t, pdOther, "web", 0)
+
+	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != 1 {
+		t.Errorf("builds of web that name no app = %d, want 1 (the other team's does not count)", got)
+	}
+}
+
+// build_apps is gone: nothing wrote it, and the deletion that read it deleted no repository
+// (#1018). 000100's rollback brings back the empty table as 000099 left it, the worker's
+// grant included, and its up drops it again.
+func TestProjectDeletionBuildAppsMigrationRoundTrip(t *testing.T) {
+	admin := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
+	ctx := context.Background()
+	tx, err := admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	exists := func() bool {
+		t.Helper()
+		var present bool
+		if err := tx.QueryRow(ctx, `SELECT to_regclass('public.build_apps') IS NOT NULL`).Scan(&present); err != nil {
+			t.Fatal(err)
+		}
+		return present
+	}
+	if exists() {
+		t.Fatal("build_apps exists after the migrations; 000100 drops it")
+	}
+
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000100_drop_build_apps.down.sql")); err != nil {
+		t.Fatalf("roll back 000100: %v", err)
+	}
+	if !exists() {
+		t.Fatal("000100's rollback did not bring build_apps back")
+	}
+	var cascade, unique, index, workerGrant bool
+	if err := tx.QueryRow(ctx, `SELECT
+	    EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'build_apps_build_id_fkey' AND confdeltype = 'c'),
+	    EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'build_apps_build_id_app_name_key' AND contype = 'u'),
+	    EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'idx_build_apps_build_id'),
+	    NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker')
+	      OR has_table_privilege('loop_runtime_worker', 'build_apps', 'SELECT, INSERT, UPDATE, DELETE')`).
+		Scan(&cascade, &unique, &index, &workerGrant); err != nil {
+		t.Fatal(err)
+	}
+	if !cascade || !unique || !index || !workerGrant {
+		t.Fatalf("restored build_apps: cascade from builds %v, unique (build_id, app_name) %v, index %v, worker grant %v",
+			cascade, unique, index, workerGrant)
+	}
+
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000100_drop_build_apps.up.sql")); err != nil {
+		t.Fatalf("apply 000100 again: %v", err)
+	}
+	if exists() {
+		t.Fatal("000100 did not drop build_apps")
+	}
+}

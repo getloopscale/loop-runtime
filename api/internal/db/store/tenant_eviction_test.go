@@ -57,9 +57,8 @@ func TestDeleteTenantsFKOrderedQueuesTheTeamsImageRepositories(t *testing.T) {
 		_, _ = pool.Exec(ctx, `DELETE FROM registry_repository_deletions WHERE tenant_id=$1`, tenantID)
 	})
 	for _, q := range []string{
-		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by)
-		 VALUES ('b-evict-registry', $1, 'web', 'production', 'SUCCEEDED', 'c', 'u-' || $1)`,
-		`INSERT INTO build_apps (build_id, app_name) SELECT id, 'api' FROM builds WHERE tenant_id = $1`,
+		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, apps_spec)
+		 VALUES ('b-evict-registry', $1, 'web', 'production', 'SUCCEEDED', 'c', 'u-' || $1, '[{"name": "api"}]'::jsonb)`,
 	} {
 		if _, err := pool.Exec(ctx, q, tenantID); err != nil {
 			t.Fatalf("seed: %v", err)

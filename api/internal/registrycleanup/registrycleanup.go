@@ -93,8 +93,10 @@ func checkTenantPath(path string) error {
 
 // ProjectRepositoryLister lists the repositories a project's builds pushed to, leaving out
 // any a build of another live project also pushed to.
+// ProjectBuildsWithoutApps counts its succeeded builds that record no app.
 type ProjectRepositoryLister interface {
 	ProjectRegistryRepositories(ctx context.Context, tenantID, projectName, projectID string) ([]string, error)
+	ProjectBuildsWithoutApps(ctx context.Context, tenantID, projectName string) (int, error)
 }
 
 // ProjectRegistry is the registry step of a project deletion (projects.ProjectDeleteRegistry).
@@ -106,6 +108,11 @@ type ProjectRegistry struct {
 // RepositoriesOf lists the project's repositories.
 func (p ProjectRegistry) RepositoriesOf(ctx context.Context, tenantID, projectName, projectID string) ([]string, error) {
 	return p.Lister.ProjectRegistryRepositories(ctx, tenantID, projectName, projectID)
+}
+
+// UnnamedPushes counts the project's succeeded builds that record no app.
+func (p ProjectRegistry) UnnamedPushes(ctx context.Context, tenantID, projectName string) (int, error) {
+	return p.Lister.ProjectBuildsWithoutApps(ctx, tenantID, projectName)
 }
 
 // DeleteRepository deletes one; a repository already gone counts as deleted.

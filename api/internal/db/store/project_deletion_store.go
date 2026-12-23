@@ -179,6 +179,18 @@ func (s *PostgresProjectDeletionStore) ProjectRegistryRepositories(ctx context.C
 	return paths, nil
 }
 
+// ProjectBuildsWithoutApps counts the project's succeeded builds that name no app, whose
+// image repositories the deletion cannot name.
+func (s *PostgresProjectDeletionStore) ProjectBuildsWithoutApps(ctx context.Context, tenantID, projectName string) (int, error) {
+	n, err := generated.New().ProjectBuildsWithoutApps(ctx, db.Generated(s.DB), generated.ProjectBuildsWithoutAppsParams{
+		TenantID: tenantID, ProjectName: projectName,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("project deletion store: the builds of %s that record no app: %w", projectName, err)
+	}
+	return int(n), nil
+}
+
 func deletionUUID(id string) (pgtype.UUID, error) {
 	var u pgtype.UUID
 	if err := u.Scan(id); err != nil {

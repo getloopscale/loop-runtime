@@ -364,19 +364,44 @@ func (q *Queries) MarkRegistryRepositoryDeleted(ctx context.Context, db DBTX, ar
 	return err
 }
 
-const projectRegistryRepositories = `-- name: ProjectRegistryRepositories :many
-SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || ba.app_name)::text AS repository_path
+const projectBuildsWithoutApps = `-- name: ProjectBuildsWithoutApps :one
+SELECT count(*)::bigint AS unnamed
 FROM builds b
-JOIN build_apps ba ON ba.build_id = b.id
+WHERE b.tenant_id = $1 AND b.project_id = $2 AND b.status = 'SUCCEEDED'
+  AND NOT EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
+    WHERE ba.spec->>'name' <> ''
+  )
+`
+
+type ProjectBuildsWithoutAppsParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectName string `json:"project_name"`
+}
+
+// Request pool, tenant scoped. The project's succeeded builds whose apps_spec names no app:
+// each pushed an image to a repository ProjectRegistryRepositories cannot name.
+func (q *Queries) ProjectBuildsWithoutApps(ctx context.Context, db DBTX, arg ProjectBuildsWithoutAppsParams) (int64, error) {
+	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectName)
+	var unnamed int64
+	err := row.Scan(&unnamed)
+	return unnamed, err
+}
+
+const projectRegistryRepositories = `-- name: ProjectRegistryRepositories :many
+SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS repository_path
+FROM builds b
+JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
 WHERE b.tenant_id = $1 AND b.project_id = $2
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN build_apps ba2 ON ba2.build_id = b2.id
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = b.tenant_id
       AND p.id <> $3
-      AND b2.project_id || '-' || ba2.app_name = b.project_id || '-' || ba.app_name
+      AND b2.project_id || '-' || (ba2.spec->>'name') = b.project_id || '-' || (ba.spec->>'name')
   )
 ORDER BY 1
 `
@@ -388,7 +413,8 @@ type ProjectRegistryRepositoriesParams struct {
 }
 
 // Request pool, tenant scoped. The repositories under the registry prefix the project's
-// builds pushed to (<tenant>/<project>-<app>, naming.ImageTag), less any that a build of
+// builds pushed to (<tenant>/<project>-<app>, naming.ImageTag; the apps are the build's
+// apps_spec, which a deploy records at submission), less any that a build of
 // another live project of the tenant also pushed to: "web" with app "api-x" and "web-api"
 // with app "x" share one repository, and deleting one project must not delete the other's.
 func (q *Queries) ProjectRegistryRepositories(ctx context.Context, db DBTX, arg ProjectRegistryRepositoriesParams) ([]string, error) {
@@ -443,10 +469,10 @@ const queueTeamRegistryRepositories = `-- name: QueueTeamRegistryRepositories :e
 INSERT INTO registry_repository_deletions (repository_path, tenant_id, project_name, reason)
 SELECT DISTINCT ON (path) path, tenant_id, project_name, 'team'
 FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || ba.app_name)::text AS path,
+    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
            b.tenant_id, b.project_id AS project_name
     FROM builds b
-    JOIN build_apps ba ON ba.build_id = b.id
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
     WHERE b.tenant_id = ANY($1::text[])
 ) r
 ORDER BY path
@@ -472,10 +498,10 @@ const registryRepositoryInUse = `-- name: RegistryRepositoryInUse :one
 SELECT EXISTS (
     SELECT 1
     FROM builds b
-    JOIN build_apps ba ON ba.build_id = b.id
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
     JOIN projects p ON p.tenant_id = b.tenant_id AND p.name = b.project_id
     WHERE b.tenant_id = $1
-      AND (b.tenant_id || '/' || b.project_id || '-' || ba.app_name) = $2::text
+      AND (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name')) = $2::text
 )::boolean AS in_use
 `
 
@@ -568,12 +594,12 @@ func (q *Queries) SetProjectDeletionStep(ctx context.Context, db DBTX, arg SetPr
 const sweepDeletedProjectRepositories = `-- name: SweepDeletedProjectRepositories :many
 SELECT c.path::text AS repository_path, c.tenant_id, c.project_name
 FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || ba.app_name)::text AS path,
+    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
            b.tenant_id, b.project_id AS project_name,
            max(b.created_at) AS last_push,
            bool_and(b.project_ref IS NULL) AS project_deleted
     FROM builds b
-    JOIN build_apps ba ON ba.build_id = b.id
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
     GROUP BY 1, 2, 3
 ) c
 WHERE c.project_deleted
@@ -585,10 +611,10 @@ WHERE c.project_deleted
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN build_apps ba2 ON ba2.build_id = b2.id
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = c.tenant_id
-      AND (b2.tenant_id || '/' || b2.project_id || '-' || ba2.app_name) = c.path
+      AND (b2.tenant_id || '/' || b2.project_id || '-' || (ba2.spec->>'name')) = c.path
   )
   AND NOT EXISTS (
     SELECT 1 FROM project_deletions d
