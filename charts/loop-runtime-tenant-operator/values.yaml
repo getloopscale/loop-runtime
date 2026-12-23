@@ -34,7 +34,6 @@ config:
   # Private addresses of the database entry's internal load balancer, comma separated
   # CIDRs no wider than /24. Tenant apps may open TCP 5432 to these too; empty opens none.
   tenantDatabaseInternalCidrs: ""
-  minioEndpoint: ""
   registryCidrs: ""
   loopRuntimeTenantMaxConcurrent: "5"
   workloadClusterUrl: ""
@@ -50,11 +49,7 @@ secrets:
   existingSecret: ""
   digitaloceanToken: ""
   giteaToken: ""
-  minioAccessKey: ""
-  minioSecretKey: ""
   registryDockerConfig: ""
-  spacesAccessKeyId: ""
-  spacesSecretAccessKey: ""
 
 kubeconfig:
   build:
@@ -171,14 +166,6 @@ networkPolicy:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: argocd
-    # MinIO
-    - ports:
-        - protocol: TCP
-          port: 9000
-      to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: loop-runtime-system
 
 topologySpreadConstraints:
   enabled: false

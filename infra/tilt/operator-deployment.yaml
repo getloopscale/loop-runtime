@@ -160,9 +160,6 @@ spec:
               value: "/etc/loop-runtime/build-kubeconfig"
             - name: CELL_0_KUBECONFIG
               value: "/etc/loop-runtime/runtime-kubeconfig"
-            # MinIO per-tenant provisioner disabled for local dev.
-            # Production uses SPACES_ACCESS_KEY_ID/SECRET_ACCESS_KEY (DO Spaces).
-            # Set MINIO_ENDPOINT + ACCESS/SECRET_KEY to enable per-tenant isolation.
             - name: BASE_DOMAIN
               value: "loop-runtime.local"
             # Workload cluster API server URL for ArgoCD Application destination.

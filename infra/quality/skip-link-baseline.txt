@@ -88,7 +88,6 @@ api/tests/unit/source_upload_test.go	t.Skip("legacy loopzero.yaml flow removed p
 api/tests/unit/source_upload_test.go	t.Skip("legacy loopzero.yaml worker-type flow removed post Plan B v3.1")
 api/tests/unit/source_upload_test.go	t.Skip("legacy loopzero.yaml port-validation flow removed post Plan B v3.1")
 api/tests/unit/source_upload_test.go	t.Skip("legacy loopzero.yaml frontend-type flow removed post Plan B v3.1")
-cmd/loop-runtime-ops/internal/quality/agplisolation/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root")
 cmd/loop-runtime-ops/internal/quality/allowlistsunsets/check_test.go	t.Skip("python3 not on PATH; skipping (this gate is a driver for the Python script)")
 cmd/loop-runtime-ops/internal/quality/allowlistsunsets/check_test.go	t.Skip("could not locate the Python gate within 8 parent dirs")
 cmd/loop-runtime-ops/internal/quality/allowlistsunsets/check_test.go	t.Skip("python3 not on PATH")

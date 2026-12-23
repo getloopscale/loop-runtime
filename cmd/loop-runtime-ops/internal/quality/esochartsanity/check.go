@@ -12,8 +12,8 @@
 //  3. all CRs have refreshInterval set
 //  4. all CRs reference the loop-runtime-secrets-secrets ClusterSecretStore
 //  5. chart renders successfully for standalone-multi + dev + drill + prod
-//  6. vaultBinaryOverride: loop-runtime-tenant-operator CR data block has ≥ 3
-//     api/secrets/* path entries (GITEA_TOKEN + MINIO_ACCESS_KEY + MINIO_SECRET_KEY)
+//  6. vaultBinaryOverride: loop-runtime-tenant-operator CR data block resolves
+//     GITEA_TOKEN from api/secrets/gitea/token
 //  7. envName empty fail-fast: rendering without envName → helm error
 //  8. no unwanted `operators/secrets/gitea/token` path leak
 //
@@ -139,9 +139,9 @@ func Check(cfg Config) (Outcome, error) {
 		}
 	}
 
-	// (6) vaultBinaryOverride: ≥ 3 api/secrets/* entries under loop-runtime-tenant-operator.
-	if got := countAPIOverridesInTenantOperator(renderVL, "vault-local"); got < 3 {
-		failures = append(failures, fmt.Sprintf("vaultBinaryOverride api resolutions=%d expected ≥ 3", got))
+	// (6) vaultBinaryOverride: GITEA_TOKEN of loop-runtime-tenant-operator resolves from the api path.
+	if !tenantOperatorGiteaTokenFromAPI(renderVL, "vault-local") {
+		failures = append(failures, "loop-runtime-tenant-operator GITEA_TOKEN does not resolve from api/secrets/gitea/token (vaultBinaryOverride)")
 	}
 
 	// (7) envName empty fail-fast.
@@ -176,26 +176,28 @@ func countMatches(content []byte, pattern string) int {
 	return len(regexp.MustCompile(pattern).FindAll(content, -1))
 }
 
-// countAPIOverridesInTenantOperator walks the CR containing name:
-// loop-runtime-tenant-operator and counts `key: loop-runtime/<env>/api/secrets/*` lines
-// until the next `^---` document separator.
-func countAPIOverridesInTenantOperator(content []byte, env string) int {
-	lines := strings.Split(string(content), "\n")
-	inTO := false
-	prefix := fmt.Sprintf("    key: loop-runtime/%s/api/secrets/", env)
-	count := 0
-	for _, line := range lines {
-		if strings.Contains(line, "name: loop-runtime-tenant-operator") {
+// tenantOperatorGiteaTokenFromAPI reports whether the ExternalSecret named
+// loop-runtime-tenant-operator maps GITEA_TOKEN exactly once, and to
+// loop-runtime/<env>/api/secrets/gitea/token, reading the CR up to the next `---`.
+func tenantOperatorGiteaTokenFromAPI(content []byte, env string) bool {
+	want := "key: loop-runtime/" + env + "/api/secrets/gitea/token"
+	inTO, inGitea := false, false
+	mappings, fromAPI := 0, 0
+	for _, line := range strings.Split(string(content), "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "---"):
+			inTO, inGitea = false, false
+		case trimmed == "name: loop-runtime-tenant-operator":
 			inTO = true
-			continue
-		}
-		if inTO && strings.HasPrefix(line, "---") {
-			inTO = false
-		}
-		if inTO && strings.HasPrefix(strings.TrimLeft(line, " "), "key: loop-runtime/"+env+"/api/secrets/") ||
-			(inTO && strings.HasPrefix(line, prefix)) {
-			count++
+		case inTO && strings.HasPrefix(trimmed, "- secretKey:"):
+			inGitea = trimmed == "- secretKey: GITEA_TOKEN"
+			if inGitea {
+				mappings++
+			}
+		case inTO && inGitea && trimmed == want:
+			fromAPI++
 		}
 	}
-	return count
+	return mappings == 1 && fromAPI == 1
 }

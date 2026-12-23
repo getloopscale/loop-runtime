@@ -172,11 +172,6 @@ func (r *TenantReconciler) cleanupTenantResources(ctx context.Context, tenant *l
 	run("build-ns", "build-ns-cleanup", func() error {
 		return r.deleteBuildNamespaces(ctx, tenant)
 	})
-	if r.MinIOProvisioner != nil {
-		run("minio", "minio-cleanup", func() error {
-			return r.MinIOProvisioner.DeleteTenantCredentials(ctx, tenant.Name)
-		})
-	}
 	run("gitea", "gitea-archive", func() error {
 		// Audit gap M10 F2 / §6.E.4c — same tenant-ownership invariant
 		// as reconcileGitRepo. Refusing to archive a foreign repo prevents

@@ -64,11 +64,9 @@ func (r *TenantReconciler) reconcileBuildNamespace(ctx context.Context, tenant *
 		{"networkpolicy", func() error { return r.reconcileBuildNetworkPolicy(ctx, buildNs) }},
 		{"limitrange", func() error { return r.ensureBuildLimitRange(ctx, buildNs) }},
 		{"serviceaccount", func() error { return r.ensureBuildServiceAccount(ctx, buildNs, tenant.Name) }},
-		{"storage-credentials", func() error { return r.ensureBuildStorageCredentials(ctx, buildNs, tenant.Name) }},
 		{"registry-credentials", func() error { return r.ensureBuildRegistryCredentials(ctx, buildNs, tenant.Name) }},
 		{"executor-rbac", func() error { return r.ensureBuildExecutorRBAC(ctx, buildNs) }},
 		{"submitter-rbac", func() error { return r.ensureBuildSubmitterRBAC(ctx, buildNs) }},
-		{"minio-per-tenant", func() error { return r.ensureBuildMinIOPerTenant(ctx, buildNs, tenant.Name) }},
 	}
 
 	for _, step := range steps {
@@ -152,33 +150,6 @@ func (r *TenantReconciler) ensureBuildServiceAccount(ctx context.Context, buildN
 		}
 		sa.Labels[k.LabelTenant] = tenantName
 		sa.Labels[k.LabelManagedBy] = k.ManagedByTenantController
-		return nil
-	})
-	return err
-}
-
-// ensureBuildStorageCredentials creates global MinIO/Spaces credentials when per-tenant
-// provisioner is disabled. CWTs reference Secret "loop-runtime-minio-credentials" via envFrom.
-func (r *TenantReconciler) ensureBuildStorageCredentials(ctx context.Context, buildNs, tenantName string) error {
-	if r.MinIOProvisioner != nil || r.Credentials.MinIOEndpoint == "" {
-		return nil
-	}
-	storageData := r.Credentials.StorageSecretData()
-	if storageData == nil {
-		return fmt.Errorf("SPACES_ACCESS_KEY_ID and SPACES_SECRET_ACCESS_KEY are required when MinIOProvisioner is disabled")
-	}
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: k.SecretMinIOCredentials, Namespace: buildNs},
-	}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.BuildClient, secret, func() error {
-		secret.Labels = map[string]string{
-			k.LabelTenant:    tenantName,
-			k.LabelComponent: k.ComponentBuild,
-			k.LabelManagedBy: k.ManagedByTenantController,
-		}
-		secret.Type = corev1.SecretTypeOpaque
-		secret.StringData = storageData
 		return nil
 	})
 	return err
@@ -349,71 +320,6 @@ func (r *TenantReconciler) ensureBuildSubmitterRBAC(ctx context.Context, buildNs
 		return fmt.Errorf("rolebinding: %w", err)
 	}
 	return nil
-}
-
-// ensureBuildMinIOPerTenant provisions per-tenant MinIO credentials scoped to tenant prefix.
-// When MinIOProvisioner is nil, this is a no-op (graceful degradation).
-func (r *TenantReconciler) ensureBuildMinIOPerTenant(ctx context.Context, buildNs, tenantName string) error {
-	if r.MinIOProvisioner == nil {
-		return nil
-	}
-	return r.reconcileBuildMinIOCredentials(ctx, buildNs, tenantName)
-}
-
-// reconcileBuildMinIOCredentials provisions per-tenant MinIO credentials and stores
-// them as a K8s Secret in the build namespace.
-// When the MinIO user already exists, secretKey is empty and the Secret is only
-// created (not overwritten), preserving existing credentials for in-flight builds.
-func (r *TenantReconciler) reconcileBuildMinIOCredentials(ctx context.Context, namespace, tenantID string) error {
-	accessKey, secretKey, err := r.MinIOProvisioner.EnsureTenantCredentials(ctx, tenantID)
-	if err != nil {
-		return fmt.Errorf("provision minio credentials: %w", err)
-	}
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: k.SecretMinIOCredentials, Namespace: namespace},
-	}
-	_, err = controllerutil.CreateOrUpdate(ctx, r.BuildClient, secret, func() error {
-		secret.Labels = map[string]string{
-			k.LabelTenant:    tenantID,
-			k.LabelComponent: k.ComponentBuild,
-			k.LabelManagedBy: k.ManagedByTenantController,
-		}
-		secret.Type = corev1.SecretTypeOpaque
-		// Only overwrite credentials when we have a new secret key (first creation).
-		// When secretKey is empty, the user already existed — preserve existing credentials.
-		if secretKey != "" {
-			secret.StringData = map[string]string{
-				k.KeyAWSAccessKeyID:     accessKey,
-				k.KeyAWSSecretAccessKey: secretKey,
-				k.KeyMinIOEndpoint:      r.Credentials.MinIOEndpoint,
-			}
-		} else if secret.CreationTimestamp.IsZero() {
-			// Auto-recover: delete and reprovision MinIO user to regenerate credentials.
-			// This handles the case where the K8s Secret was deleted but the MinIO user still exists.
-			if err := r.MinIOProvisioner.DeleteTenantCredentials(ctx, tenantID); err != nil {
-				return fmt.Errorf("force-rotate: delete minio user %s: %w", accessKey, err)
-			}
-			newAccessKey, newSecretKey, reproErr := r.MinIOProvisioner.EnsureTenantCredentials(ctx, tenantID)
-			if reproErr != nil {
-				return fmt.Errorf("force-rotate: reprovision minio for %s: %w", tenantID, reproErr)
-			}
-			secret.Labels = map[string]string{
-				k.LabelTenant:    tenantID,
-				k.LabelComponent: k.ComponentBuild,
-				k.LabelManagedBy: k.ManagedByTenantController,
-			}
-			secret.Type = corev1.SecretTypeOpaque
-			secret.StringData = map[string]string{
-				k.KeyAWSAccessKeyID:     newAccessKey,
-				k.KeyAWSSecretAccessKey: newSecretKey,
-				k.KeyMinIOEndpoint:      r.Credentials.MinIOEndpoint,
-			}
-		}
-		// Existing secret with existing user — labels updated, data preserved.
-		return nil
-	})
-	return err
 }
 
 // ensureBuildkitRegistrySecret upserts the DOCR auth entries from `dockerConfig`
