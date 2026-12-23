@@ -276,6 +276,7 @@ func TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName(t *testin
 		if err := admin.Create(ctx, ns); err != nil {
 			t.Fatal(err)
 		}
+		admitsContent(t, name)
 		hold := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: barrier.InventoryRole},
@@ -381,6 +382,7 @@ func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 		if err := admin.Create(ctx, ns); err != nil {
 			t.Fatal(err)
 		}
+		admitsContent(t, name)
 		if !withHold {
 			return
 		}
@@ -463,4 +465,15 @@ func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 	if rb := holdOf(t, name); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
 		t.Fatal("the old release removed the finalizer of the new namespace's hold, with a ConfigMap left")
 	}
+}
+
+// admitsContent waits until the API server admits content in the namespace name, created
+// again: its namespace lifecycle admission can still see the namespace of the same name that
+// was just finalized as terminating. A dry run of a ConfigMap shows it.
+func admitsContent(t *testing.T, name string) {
+	t.Helper()
+	probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "admits-content"}}
+	waitFor(t, "the API server to admit content in namespace "+name, func() bool {
+		return admin.Create(context.Background(), probe.DeepCopy(), client.DryRunAll) == nil
+	})
 }
