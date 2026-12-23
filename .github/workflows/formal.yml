@@ -18,23 +18,23 @@ jobs:
   group:
     name: TLC (quick, ${{ matrix.group }})
     runs-on: ubuntu-latest
-    # Twice the time the group took on a hosted runner, plus the job's setup.
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The minutes are twice the group's TLC time measured on ubuntu-latest
-          # (4 processors), at least 10.
+          # About twice the job's measured time on ubuntu-latest (4 processors),
+          # setup included: 4m21s, 6m53s and 30s on run 51231687979. Sources
+          # keeps 5 minutes for the download of TLC and Java.
           - group: delivery
             script: formal/delivery/check.sh
-            minutes: 20
+            minutes: 10
           - group: status-binding
             script: formal/delivery/check.sh
-            minutes: 20
+            minutes: 14
           - group: sources
             script: formal/sources/check.sh
-            minutes: 10
+            minutes: 5
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
