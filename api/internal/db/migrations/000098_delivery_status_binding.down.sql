@@ -2,10 +2,12 @@
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- Goes back to 000093's binding of the resource UID alone. The functions of 000093 come
--- back as they were. Rebind commands are deleted (000093 knows no such kind), and so are
--- the cell states and acknowledgements, which hold a record 000093 cannot express: an
--- environment's next acknowledgement binds again. The guard trigger and the forced row
--- security are set aside for those statements, as only the owner can.
+-- back as they were. Rebind commands are deleted (000093 knows no such kind); the cell
+-- states keep the bound resource UID, the acknowledged key and the status, the retired
+-- resource UIDs stay retired, and the acknowledged commands keep the UID they bound: all of
+-- it is what 000093 holds. The record, the binding generation and the retired records go,
+-- since 000093 binds no record. The forced row security is set aside for the deletion, as
+-- only the owner can.
 
 BEGIN;
 
@@ -13,20 +15,9 @@ DROP FUNCTION IF EXISTS delivery_report_status(TEXT, UUID, TEXT, TEXT, BIGINT, B
 DROP FUNCTION IF EXISTS delivery_acknowledge_command(TEXT, UUID, UUID, TEXT, TEXT, BIGINT, TEXT);
 DROP TABLE IF EXISTS delivery_retired_records;
 
-ALTER TABLE delivery_commands DISABLE TRIGGER delivery_commands_guard;
 ALTER TABLE delivery_commands NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE delivery_cell_states NO FORCE ROW LEVEL SECURITY;
-ALTER TABLE delivery_retired_uids NO FORCE ROW LEVEL SECURITY;
 DELETE FROM delivery_commands WHERE kind = 'rebind';
-UPDATE delivery_commands SET state = 'failed', last_error = 'acknowledged before 000098 was rolled back',
-    acked_resource_uid = NULL, acked_record_uid = NULL, acked_generation = NULL
-    WHERE state = 'acknowledged';
-DELETE FROM delivery_retired_uids;
-DELETE FROM delivery_cell_states;
-ALTER TABLE delivery_retired_uids FORCE ROW LEVEL SECURITY;
-ALTER TABLE delivery_cell_states FORCE ROW LEVEL SECURITY;
 ALTER TABLE delivery_commands FORCE ROW LEVEL SECURITY;
-ALTER TABLE delivery_commands ENABLE TRIGGER delivery_commands_guard;
 
 CREATE OR REPLACE FUNCTION delivery_commands_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -68,7 +59,7 @@ ALTER TABLE delivery_cell_states
 
 ALTER TABLE delivery_commands DROP CONSTRAINT delivery_commands_acked_record_uid_length;
 ALTER TABLE delivery_commands DROP CONSTRAINT delivery_commands_acked;
-ALTER TABLE delivery_commands DROP COLUMN acked_record_uid;
+ALTER TABLE delivery_commands DROP COLUMN acked_record_uid, DROP COLUMN acked_snapshot_digest;
 ALTER TABLE delivery_commands
     ADD COLUMN acked_replaces_uid TEXT,
     ADD CONSTRAINT delivery_commands_acked

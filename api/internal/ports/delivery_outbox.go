@@ -40,8 +40,8 @@ const (
 	DeliveryCommandApply DeliveryCommandKind = "apply"
 	// DeliveryCommandRetire removes what the cell holds of the environment.
 	DeliveryCommandRetire DeliveryCommandKind = "retire"
-	// DeliveryCommandRebind writes nothing: the agent reads back the release and the status
-	// record, and its acknowledgement binds them. The outbox issues one when a status came
+	// DeliveryCommandRebind writes no release: the agent reads back the release and the
+	// status record, and its acknowledgement binds them. The outbox issues one when a status came
 	// from a pair it has not bound.
 	DeliveryCommandRebind DeliveryCommandKind = "rebind"
 )

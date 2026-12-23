@@ -435,10 +435,10 @@ func TestAgentAcknowledgesTheRecordItReadBack(t *testing.T) {
 	}
 }
 
-// StatusBinding's rebind: the agent writes nothing, reads back the release and the record
+// StatusBinding's rebind: the agent writes no release, reads back the release and the record
 // after the claim, and acknowledges what it read. A rebind finds no release to bind when
 // there is none, and gives the command back without creating one.
-func TestAgentRebindsWithoutWriting(t *testing.T) {
+func TestAgentRebindsWithoutWritingTheRelease(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
 	a := newAgent(t, g, nil)
@@ -491,4 +491,91 @@ func TestAgentRefusesAStatusRecordOfAnotherCell(t *testing.T) {
 	})
 	cmd := e.command(1, 1, "one")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "not this cell's")
+}
+
+// foreignReader reads as the agent does, and hands back every release as if it named
+// another environment: the namespace changed hands between the registration's read and
+// the release's.
+type foreignReader struct {
+	client.Reader
+	environmentUID string
+}
+
+func (r foreignReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if rel, ok := obj.(*loopruntimev1.EnvironmentRelease); ok && err == nil {
+		rel.Spec.Identity.EnvironmentUID = r.environmentUID
+	}
+	return err
+}
+
+// The agent acknowledges only a release that names the command's environment, the one its
+// registration names: a release of another environment found in the namespace is not this
+// environment's to bind, for a rebind as for an apply.
+func TestAgentAcknowledgesOnlyTheEnvironmentsRelease(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	first := e.command(1, 1, "one")
+	wantAck(t, e, first, roundOn(t, newAgent(t, g, nil), g, first))
+	other := "0f000000-0000-4000-8000-000000000099"
+	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Reader = foreignReader{Reader: agent, environmentUID: other} })
+	rebind := e.command(1, 1, "one")
+	rebind.Kind = cellapi.CommandRebind
+	wantDeferral(t, roundOn(t, a, g, rebind), rebind, deliveryagent.RetryWrite, "is environment "+other+"'s")
+	again := e.command(1, 1, "one")
+	wantDeferral(t, roundOn(t, a, g, again), again, deliveryagent.RetryWrite, "is environment "+other+"'s")
+}
+
+// Both reads an acknowledgement carries are taken under the attempt that sends it: after
+// an attempt whose acknowledgement was lost, the release and the record are replaced, and
+// the next attempt of the same command reads both again and acknowledges the new pair.
+func TestAgentReadsBothBackUnderEachAttempt(t *testing.T) {
+	e := newEnv(t, 1)
+	lost := errors.New("the acknowledgement's answer was lost")
+	g := &gateway{answers: []error{lost, lost, lost}}
+	a := newAgent(t, g, nil)
+	first := e.command(1, 1, "one")
+	calls := roundOn(t, a, g, first)
+	if len(calls) == 0 || calls[0].route != "acknowledge" {
+		t.Fatalf("first attempt replied %+v, want acknowledgements", calls)
+	}
+	before := calls[0].ack
+	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
+		t.Fatal(err)
+	}
+	next := e.command(1, 1, "one")
+	next.ClaimID = "1c000000-0000-4000-8000-0000000000ff"
+	after := wantAck(t, e, next, roundOn(t, a, g, next))
+	if after.ResourceUID == before.ResourceUID || after.RecordUID == before.RecordUID {
+		t.Fatalf("second attempt acknowledged %+v after %+v, want both UIDs read again", after, before)
+	}
+}
+
+// Another agent creates the record between this agent's read that found none and its
+// create: the create fails, and the agent acknowledges the record the API server holds.
+func TestAgentAcknowledgesTheRecordAnotherAgentCreated(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	var winner *loopruntimev1.EnvironmentStatusRecord
+	w := &writer{Client: agent, before: func() {
+		if winner != nil || e.statusRecord(t) != nil {
+			return
+		}
+		winner = &loopruntimev1.EnvironmentStatusRecord{
+			ObjectMeta: metav1.ObjectMeta{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID},
+			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: e.id.EnvironmentUID, CellID: cellID, Sequence: 1},
+		}
+		if err := agent.Create(context.Background(), winner); err != nil {
+			t.Errorf("the other agent's create: %v", err)
+		}
+	}}
+	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
+	cmd := e.command(1, 1, "one")
+	ack := wantAck(t, e, cmd, roundOn(t, a, g, cmd))
+	if winner == nil || ack.RecordUID != string(winner.UID) {
+		t.Fatalf("acknowledged record %s, want the other agent's %v", ack.RecordUID, winner)
+	}
 }

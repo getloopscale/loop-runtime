@@ -175,8 +175,19 @@ func TestDeliveryRebindAcknowledgementBindsWhatWasReadBack(t *testing.T) {
 	ack := ackPair(held, "uid-1", "rec-2", 1)
 	f.acknowledge(t, ack)
 	f.acknowledge(t, ack) // the response to the first was lost
-	if err := f.dispatch.Acknowledge(context.Background(), ackPair(held, "uid-1", "rec-3", 1)); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
-		t.Fatalf("another reply under the rebind's claim: err = %v, want ErrDeliveryClaimNotCurrent", err)
+	otherDigest := ack
+	otherDigest.SnapshotDigest = f.statusPair(t, env, "uid-1", "rec-2", 1, 2).SnapshotDigest
+	otherGeneration := ack
+	otherGeneration.Generation = 2
+	for name, other := range map[string]ports.DeliveryAck{
+		"another record":     ackPair(held, "uid-1", "rec-3", 1),
+		"another resource":   ackPair(held, "uid-9", "rec-2", 1),
+		"another generation": otherGeneration,
+		"another digest":     otherDigest,
+	} {
+		if err := f.dispatch.Acknowledge(context.Background(), other); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+			t.Fatalf("a reply with %s under the rebind's claim: err = %v, want ErrDeliveryClaimNotCurrent", name, err)
+		}
 	}
 	cs := f.cellState(t, env)
 	if cs.BoundUID != "uid-1" || cs.BoundRecordUID != "rec-2" || cs.BindingGeneration != 2 || cs.AcceptedSeq != 0 ||
@@ -425,29 +436,111 @@ func TestDeliveryRebindKeepsItsPair(t *testing.T) {
 	}
 }
 
-// Migration 000098 rolls back over the rows it introduced (a binding, a rebind, retired
-// records) and applies again over what the rollback left.
+// Migration 000098 rolls back over the rows it introduced (a binding of a pair, a rebind,
+// retired UIDs and records) to what 000093 holds: the bound UID, the acknowledged key and
+// the accepted status stay, a retired UID stays retired, and 000093's functions go on from
+// there. Applied again over those bindings, which name no record, 000098 refuses to run and
+// says why.
 func TestDeliveryStatusBindingMigrationRollsBackWithRows(t *testing.T) {
 	f, env := boundEnvironment(t, "rebind-migration")
-	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryPairNotBound)
-	f.acknowledge(t, ackPair(f.claimRebind(t, "cell-0"), "uid-1", "rec-2", 1))
-	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-3", 1, 1), ports.ErrDeliveryPairNotBound)
+	op := uuid.NewString()
+	f.acknowledge(t, ackOf(f.deliver(t, env, op, "b"), "uid-2", 1))
+	f.settle(t, doutTenant, env, op)
+	f.wantStatus(t, f.statusPair(t, env, "uid-2", "rec-2", 1, 2), ports.ErrDeliveryPairNotBound)
+	f.acknowledge(t, ackPair(f.claimRebind(t, "cell-0"), "uid-2", "rec-2", 1))
+	f.report(t, f.statusPair(t, env, "uid-2", "rec-2", 5, 2))
+	f.wantStatus(t, f.statusPair(t, env, "uid-2", "rec-3", 1, 2), ports.ErrDeliveryPairNotBound)
+
 	tx, _ := f.beginAdmin(t)
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); err != nil {
 		t.Fatalf("roll back 000098 with rows: %v", err)
 	}
-	var states, acknowledged, rebinds int
-	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM delivery_cell_states WHERE environment_uid = $1),
-			(SELECT count(*) FROM delivery_commands WHERE environment_uid = $1 AND state = 'acknowledged'),
-			(SELECT count(*) FROM delivery_commands WHERE environment_uid = $1 AND kind NOT IN ('apply', 'retire'))`, env.UID).
-		Scan(&states, &acknowledged, &rebinds); err != nil {
+	var bound string
+	var accepted, acknowledged, rebinds, retired, claimedEnded int
+	if err := tx.QueryRow(ctx, `SELECT s.bound_uid, s.accepted_seq,
+			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.state = 'acknowledged'),
+			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.kind NOT IN ('apply', 'retire')),
+			(SELECT count(*) FROM delivery_retired_uids r WHERE r.environment_uid = $1 AND r.resource_uid = 'uid-1'),
+			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.state IN ('failed', 'superseded') AND c.claim_id IS NOT NULL)
+		FROM delivery_cell_states s WHERE s.environment_uid = $1`, env.UID).
+		Scan(&bound, &accepted, &acknowledged, &rebinds, &retired, &claimedEnded); err != nil {
 		t.Fatal(err)
 	}
-	if states != 0 || acknowledged != 0 || rebinds != 0 {
-		t.Fatalf("after the rollback: %d cell states, %d acknowledged commands, %d rebinds; want none", states, acknowledged, rebinds)
+	if bound != "uid-2" || accepted != 5 || acknowledged != 2 || rebinds != 0 || retired != 1 || claimedEnded != 0 {
+		t.Fatalf("after the rollback: bound %s at %d, %d acknowledged, %d rebinds, uid-1 retired %d times, %d ended commands with a claim; "+
+			"want uid-2 at 5, 2, 0, 1, 0", bound, accepted, acknowledged, rebinds, retired, claimedEnded)
 	}
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); err != nil {
-		t.Fatalf("000098 again after its rollback: %v", err)
+	// 000093's status function, as the worker role, inside the same transaction.
+	var worker string
+	if err := f.worker.QueryRow(ctx, `SELECT session_user`).Scan(&worker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('session_authorization', $1, true)`, worker); err != nil {
+		t.Fatalf("act as %s: %v", worker, err)
+	}
+	digest := f.statusPair(t, env, "uid-2", "rec-2", 6, 2).SnapshotDigest
+	report := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, 1, 2, 1, 1, true, $4)`
+	for _, c := range []struct {
+		uid  string
+		seq  int64
+		want string
+	}{{"uid-1", 6, "stale"}, {"uid-2", 5, "stale"}, {"uid-2", 6, "accepted"}} {
+		var outcome string
+		if err := tx.QueryRow(ctx, report, env.UID, c.uid, c.seq, digest).Scan(&outcome); err != nil || outcome != c.want {
+			t.Fatalf("000093 status %d of %s after the rollback: %s, %v, want %s", c.seq, c.uid, outcome, err, c.want)
+		}
+	}
+	if _, err := tx.Exec(ctx, `RESET SESSION AUTHORIZATION`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); !isDeliverySQLState(err, "55000") ||
+		!strings.Contains(err.Error(), "holds bindings recorded without one") {
+		t.Fatalf("000098 over bindings it never recorded: %v, want it refused with its reason", err)
+	}
+}
+
+// A rebind's acknowledgement and a new revision at once. The revision holds the
+// environment's row for update and then supersedes the rebind; the acknowledgement takes
+// that row before the command, so it waits for the revision and finds its command
+// superseded, instead of locking the command first and waiting for the row in the foreign
+// key of the record it retires, which would deadlock. The revision's transaction is held
+// open between its two steps: first a replay of the settled operation, which locks the
+// row and changes nothing, then the new revision.
+func TestDeliveryRebindAcknowledgementWaitsForANewRevision(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "rebind-ack-revision", "cell-0")
+	op := uuid.NewString()
+	f.acknowledge(t, ackOf(f.deliver(t, env, op, "a"), "uid-1", 1))
+	f.settle(t, doutTenant, env, op)
+	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryPairNotBound)
+	held := f.claimRebind(t, "cell-0")
+
+	tx, pid := f.begin(t, doutTenant)
+	if rev, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, op, "a")); err != nil || !rev.Replayed {
+		t.Fatalf("replay of the settled operation: %+v, %v", rev, err)
+	}
+	done := make(chan struct{})
+	var ackErr error
+	go func() {
+		defer close(done)
+		ackErr = f.dispatch.Acknowledge(context.Background(), ackPair(held, "uid-1", "rec-2", 1))
+	}()
+	waitAnyBlockedBehind(t, f.worker, pid, done)
+	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); err != nil {
+		t.Fatalf("new revision while the rebind's acknowledgement waits: %v", err)
+	}
+	if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if !errors.Is(ackErr, ports.ErrDeliveryClaimNotCurrent) {
+		t.Fatalf("the rebind's acknowledgement behind the new revision: %v, want ErrDeliveryClaimNotCurrent", ackErr)
+	}
+	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "superseded" {
+		t.Fatalf("rebinds = %+v, want the one superseded", got)
+	}
+	if cs := f.cellState(t, env); cs.BoundRecordUID != testRecord || cs.BindingGeneration != 1 {
+		t.Fatalf("cell state = %+v, want the first binding untouched", cs)
 	}
 }

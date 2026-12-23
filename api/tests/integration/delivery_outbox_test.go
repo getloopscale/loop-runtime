@@ -1351,7 +1351,8 @@ func TestDeliveryFinishedCommandAnswersItsClaimAsNotCurrent(t *testing.T) {
 			}
 			if _, err := f.admin.Exec(context.Background(),
 				`UPDATE delivery_commands SET state = 'acknowledged', completed_at = now(),
-					acked_resource_uid = 'uid-1', acked_record_uid = 'rec-1', acked_generation = 1 WHERE id = $1`, held[0].ID); err != nil {
+					acked_resource_uid = 'uid-1', acked_record_uid = 'rec-1', acked_generation = 1,
+					acked_snapshot_digest = snapshot_digest WHERE id = $1`, held[0].ID); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.dispatch.Defer(context.Background(), claimOf(held[0]), 0, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {

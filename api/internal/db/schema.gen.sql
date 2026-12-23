@@ -116,6 +116,7 @@ CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p
 DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
+    env_uid UUID;
 BEGIN
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_record_uid, p_generation, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument' USING ERRCODE = 'LD006';
@@ -125,6 +126,13 @@ BEGIN
         RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID or one above 128 bytes, a generation below 1, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
+    -- A command's environment never changes (delivery_commands_guard).
+    SELECT c.environment_uid INTO env_uid FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id;
+    IF NOT FOUND THEN
+        RETURN 'not_current';
+    END IF;
+    PERFORM 1 FROM public.delivery_environments e WHERE e.environment_uid = env_uid FOR KEY SHARE;
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.id = p_id AND c.cell_id = p_cell_id
     FOR UPDATE;
@@ -134,7 +142,7 @@ BEGIN
     IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
         IF COALESCE(cmd.acked_resource_uid = p_resource_uid AND cmd.acked_record_uid = p_record_uid
                     AND cmd.acked_generation = p_generation
-                    AND (cmd.kind <> 'apply' OR cmd.snapshot_digest = p_snapshot_digest), false) THEN
+                    AND cmd.acked_snapshot_digest = p_snapshot_digest, false) THEN
             RETURN 'replayed';
         END IF;
         RETURN 'not_current';
@@ -220,7 +228,7 @@ BEGIN
     -- The claim stays on the acknowledged command, so the same reply sent again is recognised.
     UPDATE public.delivery_commands c
     SET state = 'acknowledged', acked_resource_uid = p_resource_uid, acked_record_uid = p_record_uid,
-        acked_generation = p_generation, completed_at = clock_timestamp(), updated_at = clock_timestamp()
+        acked_generation = p_generation, acked_snapshot_digest = p_snapshot_digest, completed_at = clock_timestamp(), updated_at = clock_timestamp()
     WHERE c.id = p_id;
     RETURN 'acknowledged';
 END
@@ -322,9 +330,11 @@ CREATE TABLE public.delivery_commands (
     target_resource_uid text,
     target_record_uid text,
     acked_record_uid text,
-    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_record_uid IS NOT NULL) AND (acked_generation IS NOT NULL)))),
+    acked_snapshot_digest text,
+    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_record_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_acked_record_uid_length CHECK ((octet_length(acked_record_uid) <= 128)),
+    CONSTRAINT delivery_commands_acked_snapshot_digest_check CHECK ((acked_snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> ALL (ARRAY['apply'::text, 'rebind'::text])) OR (cell_id = revision_cell_id))),
     CONSTRAINT delivery_commands_attempts_check CHECK ((attempts >= 0)),
     CONSTRAINT delivery_commands_claim_id_check CHECK ((claim_id <> '00000000-0000-0000-0000-000000000000'::uuid)),

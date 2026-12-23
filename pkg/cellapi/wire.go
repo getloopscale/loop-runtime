@@ -41,9 +41,9 @@ const (
 	CommandApply = "apply"
 	// CommandRetire removes what the cell holds of the environment.
 	CommandRetire = "retire"
-	// CommandRebind writes nothing: the agent reads back the environment's
-	// EnvironmentRelease and EnvironmentStatusRecord and acknowledges what it read, which
-	// the API binds. The API issues one when a status came from a pair it has not bound.
+	// CommandRebind writes no release: the agent reads back the environment's
+	// EnvironmentRelease and EnvironmentStatusRecord, creating the record when there is
+	// none, and acknowledges what it read, which the API binds. The API issues one when a status came from a pair it has not bound.
 	// It carries the key and snapshot the cell last acknowledged.
 	CommandRebind = "rebind"
 )

@@ -525,9 +525,13 @@ func TestDeliveryStatusSequenceSurvivesResourceRecreation(t *testing.T) {
 	if err := f.dispatch.Acknowledge(context.Background(), ackOf(old, "uid-2", 2)); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
 		t.Fatalf("acknowledgement under the expired claim: err = %v, want ErrDeliveryClaimNotCurrent", err)
 	}
+	before := f.cellState(t, env)
 	f.acknowledge(t, ackOf(current[0], "uid-2", 2))
-	if cs := f.cellState(t, env); cs.AckedRevision != 3 || cs.BoundUID != "uid-2" {
-		t.Fatalf("cell state = %+v, want revision 3 acknowledged on uid-2", cs)
+	// The same pair bound again: the generation grows, the sequence and the status stay.
+	if cs := f.cellState(t, env); cs.AckedRevision != 3 || cs.BoundUID != "uid-2" ||
+		cs.BindingGeneration != before.BindingGeneration+1 || cs.AcceptedSeq != 44 || cs.Status == nil || cs.Status.ResourceUID != "uid-2" {
+		t.Fatalf("cell state = %+v, want revision 3 acknowledged on uid-2 at generation %d, with status 44 kept",
+			cs, before.BindingGeneration+1)
 	}
 }
 
@@ -880,9 +884,10 @@ func TestDeliveryCellStateConstraints(t *testing.T) {
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
 			'acknowledged', now(), gen_random_uuid(), now(), 'uid-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked"},
 		"an acknowledgement without its claim": {`INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_record_uid, acked_generation)
+			revision_cell_id, kind, snapshot_digest, state, completed_at, acked_resource_uid, acked_record_uid, acked_generation,
+			acked_snapshot_digest)
 			SELECT tenant_id, environment_uid, 'cell-1', placement_epoch, revision, cell_id, 'retire', snapshot_digest,
-			'acknowledged', now(), 'uid-9', 'rec-9', 1 FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
+			'acknowledged', now(), 'uid-9', 'rec-9', 1, snapshot_digest FROM delivery_revisions WHERE environment_uid = $1`, "delivery_commands_acked_by_claim"},
 	}
 	// As the owner, each case in a transaction of its own that rolls back, so no case
 	// decides another; the serving roles cannot write these tables at all.

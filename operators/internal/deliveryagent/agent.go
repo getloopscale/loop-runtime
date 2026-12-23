@@ -5,7 +5,7 @@
 // the API's cell gateway, writes each revision as the environment's EnvironmentRelease,
 // reads back the release and the environment's EnvironmentStatusRecord from the API server
 // and replies with what it read (AckAttempt and StatusBinding in formal/delivery). The API
-// binds the pair it read; a rebind command writes nothing and only reads back. The agent
+// binds the pair it read; a rebind command writes no release and only reads back. The agent
 // writes only the release's spec, under its own ServiceAccount; the cell's admission
 // policy holds it to the namespace's registration and refuses a lower revision, whatever
 // the agent sends.
@@ -222,7 +222,7 @@ func (k key) String() string { return fmt.Sprintf("epoch %d revision %d", k.epoc
 
 // deliver is AckAttempt's Write and Read for one command, and StatusBinding's
 // ReadResource and ReadRecord: every read is taken after the claim, so what the reply
-// binds was live after the claim began. A rebind writes nothing.
+// binds was live after the claim began. A rebind writes no release.
 func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	if cmd.Kind != cellapi.CommandApply && cmd.Kind != cellapi.CommandRebind {
 		return giveBack(RetryUnsupported, "this agent carries apply and rebind commands only, not %q", cmd.Kind)
@@ -236,7 +236,7 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	}
 	want := key{cmd.PlacementEpoch, cmd.Revision}
 	if cmd.Kind == cellapi.CommandRebind {
-		return a.readBackIdentity(ctx, cmd.EnvironmentUID, target.namespace)
+		return a.readBackIdentity(ctx, cmd.EnvironmentUID, target)
 	}
 	current, err := a.read(ctx, target.namespace)
 	if err != nil {
@@ -250,7 +250,7 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 			return *why
 		}
 	}
-	return a.readBack(ctx, cmd.EnvironmentUID, target.namespace, want)
+	return a.readBack(ctx, cmd.EnvironmentUID, target, want)
 }
 
 // target is where the command's release goes: the environment's App namespace and its
@@ -378,13 +378,15 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 // readBack is AckAttempt's Read: the release as the API server holds it now, then the
 // environment's status record, in a second read. The two need not have existed at once;
 // the API binds each to the UID read.
-func (a *Agent) readBack(ctx context.Context, environmentUID, ns string, want key) outcome {
-	r, err := a.read(ctx, ns)
+func (a *Agent) readBack(ctx context.Context, environmentUID string, t target, want key) outcome {
+	r, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
 		return giveBack(RetryWrite, "read the release back: %v", err)
 	case r == nil:
 		return giveBack(RetryWrite, "the release is not there after the write")
+	case r.Spec.Identity != t.identity:
+		return foreignRelease(r, t)
 	case keyOf(r).newerThan(want):
 		return failWith("the cell holds %s, above the command's %s", keyOf(r), want)
 	case want.newerThan(keyOf(r)):
@@ -393,18 +395,29 @@ func (a *Agent) readBack(ctx context.Context, environmentUID, ns string, want ke
 	return a.acknowledgement(ctx, environmentUID, r)
 }
 
-// readBackIdentity is a rebind's read-back: whatever release the cell holds, whatever its
-// key, then the status record. A rebind binds identities; the content of the release is
-// judged against its revision's command when a status reports it.
-func (a *Agent) readBackIdentity(ctx context.Context, environmentUID, ns string) outcome {
-	r, err := a.read(ctx, ns)
+// readBackIdentity is a rebind's read-back: the environment's release whatever its key,
+// then the status record. A rebind binds identities; the content of the release is judged
+// against its revision's command when a status reports it. A rebind writes no release;
+// the record is created when there is none, as for an apply.
+func (a *Agent) readBackIdentity(ctx context.Context, environmentUID string, t target) outcome {
+	r, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
 		return giveBack(RetryWrite, "read the release back: %v", err)
 	case r == nil:
 		return giveBack(RetryWrite, "the release is not there to rebind")
+	case r.Spec.Identity != t.identity:
+		return foreignRelease(r, t)
 	}
 	return a.acknowledgement(ctx, environmentUID, r)
+}
+
+// foreignRelease gives the command back when the release read back names another
+// environment than the registration read before it: the namespace changed hands in
+// between, and what the agent read is not this environment's to bind.
+func foreignRelease(r *loopruntimev1.EnvironmentRelease, t target) outcome {
+	return giveBack(RetryWrite, "the release in namespace %s is environment %s's, not %s's",
+		t.namespace, r.Spec.Identity.EnvironmentUID, t.identity.EnvironmentUID)
 }
 
 // acknowledgement reads the status record after the release r and replies with both.
