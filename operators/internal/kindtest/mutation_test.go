@@ -24,10 +24,12 @@ var mutants = []mutationtest.Mutant{
 			To: "selector := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}"}},
 		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
 		Cause:    "in a namespace without the environment label was not refused by the barrier"},
+	// The operator keeps the barrier's record in the platform namespace, so a barrier that
+	// fenced it would refuse the record itself: the harness stops when its probe opens one,
+	// before any test runs.
 	{Name: "the barrier fences the platform namespace", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: "if len(platform) > 0 {", To: "if len(platform) > 0 && false {"}},
-		CaughtBy: []string{"TestEveryOperatorWriteReachesTheBarrier"},
-		Cause:    "the barrier refused the operator's write in the platform namespace"},
+		Cause: `denied the request: namespace "loop-runtime-system" belongs to no environment`},
 	// A policy that accepts every Certificate is never proven loaded, so the harness stops at
 	// its probe; this mutant keeps refusing the probe and lets a Secret's name prefix through.
 	{Name: "the exclusive issuer policy matches the Secret by prefix", Edits: []mutationtest.Edit{
