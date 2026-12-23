@@ -62,7 +62,12 @@ listing=${FORMAL_LIST_GROUPS:-false}
 group_of() {
   case "$1" in
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
-    StatusBinding) echo status-binding ;;
+    StatusBinding)
+      case "$2" in
+        status-binding-registration|status-binding-registration-resource|status-binding-liveness-registration|status-without-emit-always|status-without-rebind-any-epoch|status-without-stale-epoch)
+          echo status-registration ;;
+        *) echo status-binding ;;
+      esac ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
     ApplyDesign)
       case "$2" in
@@ -192,7 +197,7 @@ check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
 # The registration as an actor (epoch and tombstone): the emitter reports whatever it
 # says, a rebind is acknowledged in any epoch, a status of an epoch never placed issues
-# nothing. status-binding-registration took 129s on 4 local workers.
+# nothing. They have a CI job of their own (group status-registration).
 check status-binding-registration StatusBinding pass 20
 check status-binding-registration-resource StatusBinding pass 10
 check status-binding-liveness-registration StatusBinding pass 20
@@ -289,6 +294,7 @@ else
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
   check status-binding-registration-deep StatusBinding pass 240
+  check status-binding-liveness-registration-deep StatusBinding pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
