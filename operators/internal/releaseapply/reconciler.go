@@ -53,15 +53,22 @@ func finalizerApply(release *loopruntimev1.EnvironmentRelease) *unstructured.Uns
 	}}
 }
 
-func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) (*unstructured.Unstructured, error) {
+// RecordStatus writes status as the whole of what the operator's status field manager owns
+// on the release, by a server-side apply conditional on the UID and resourceVersion of
+// release. Every status write of the operator goes through it.
+func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
 	st, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&status)
 	if err != nil {
-		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
-	return &unstructured.Unstructured{Object: map[string]any{
+	apply := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,
-	}}, nil
+	}}
+	if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {
+		return fmt.Errorf("record the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
 }
 
 // Reconciler drives one EnvironmentRelease through the first step of §6.2: finalizer and
@@ -118,13 +125,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {
-		apply, err := statusApply(release, d.Status)
-		if err != nil {
+		if err := RecordStatus(ctx, r.Client, release, d.Status); err != nil {
 			return reconcile.Result{}, err
-		}
-		if err := r.Client.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply),
-			client.FieldOwner(FieldManagerStatus)); err != nil {
-			return reconcile.Result{}, fmt.Errorf("record the status of release %s: %w", req.NamespacedName, err)
 		}
 		return reconcile.Result{}, nil
 	}

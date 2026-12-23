@@ -29,8 +29,8 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestIntentOfAStaleReadIsRefused"},
 		Cause:    "want a conflict"},
 	{Name: "the status is written by a whole-object update", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "if err := r.Client.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply),\n\t\t\tclient.FieldOwner(FieldManagerStatus)); err != nil {",
-			To: "release.Status = d.Status\n\t\t_ = apply\n\t\tif err := r.Client.Status().Update(ctx, release, client.FieldOwner(FieldManagerStatus)); err != nil {"}},
+		{File: "reconciler.go", From: "if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {",
+			To: "release.Status = status\n\t_ = apply\n\tif err := c.Status().Update(ctx, release, client.FieldOwner(FieldManagerStatus)); err != nil {"}},
 		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
 		Cause:    "want apply only"},
 	{Name: "a lower revision replaces the intent", Edits: []mutationtest.Edit{
@@ -40,7 +40,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "another snapshot under the intent's revision replaces it", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case c == 0 && want.SnapshotDigest != st.Intent.SnapshotDigest:", To: "case c == 0 && want.SnapshotDigest != st.Intent.SnapshotDigest && false:"}},
 		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused"},
-		Cause:    "the same revision with another snapshot"},
+		Cause:    "the_same_revision_with_another_snapshot"},
 	{Name: "the intent is compared by revision alone", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case a.Epoch != b.Epoch:", To: "case false:"}},
 		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused", "TestNewRevisionInvalidatesReadiness"},
@@ -60,29 +60,33 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a component of another revision certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case obs[0].Revision != st.Intent.Revision:", To: "case false:"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a component ready for the previous revision"},
-	{Name: "a status of an older generation certifies", Edits: []mutationtest.Edit{
+		Cause:    "a_component_ready_for_the_previous_revision"},
+	{Name: "a status computed from another generation certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "if st.ObservedGeneration != r.Generation || st.Intent == nil", To: "if st.Intent == nil"}},
+		CaughtBy: []string{"TestReadyNeedsTheObservedGenerationOfTheRelease"},
+		Cause:    "a status computed from generation 0"},
+	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) {", To: "|| st.Intent == nil {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a status of an older generation"},
+		Cause:    "a_status_of_an_older_generation"},
 	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case obs[0].State != loopruntimev1.ComponentReady:", To: "case obs[0].State == \"\":"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a server ready and its worker progressing"},
+		Cause:    "a_server_ready_and_its_worker_progressing"},
 	{Name: "a declared component without an observation certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case len(obs) != 1:", To: "case len(obs) > 1:"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "a declared component not observed"},
+		Cause:    "a_declared_component_not_observed"},
 	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "an observed component the revision does not declare"},
+		Cause:    "an_observed_component_the_revision_does_not_declare"},
 	{Name: "a revision without components certifies", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "if len(declared) == 0 {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
-		Cause:    "no component declared"},
+		Cause:    "no_component_declared"},
 	{Name: "a message passes its bound", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if utf8.RuneCountInString(s) <= n {", To: "if true {"}},
+		{File: "state.go", From: "if utf8.RuneCountInString(s) <= n {", To: "if utf8.RuneCountInString(s) <= 10*n {"}},
 		CaughtBy: []string{"TestStatusMessagesStayWithinTheirBound"},
 		Cause:    "want 1024"},
 }

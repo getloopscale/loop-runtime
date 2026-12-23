@@ -190,6 +190,16 @@ func TestReadyNeedsEveryDeclaredComponentOfTheRevision(t *testing.T) {
 	}
 }
 
+func TestReadyNeedsTheObservedGenerationOfTheRelease(t *testing.T) {
+	r := accepted(t, release(1, 3, 1, "snapshot-3"))
+	r.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 3, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
+	r.Status.ObservedGeneration = 0
+	Certify(r, &r.Status, []string{"web"})
+	if c := condition(r.Status, loopruntimev1.TypeReady); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonGenerationChanged {
+		t.Fatalf("a status computed from generation 0 for a release at generation 1: Ready %+v, want False/%s", c, ReasonGenerationChanged)
+	}
+}
+
 func TestStatusMessagesStayWithinTheirBound(t *testing.T) {
 	r := accepted(t, release(1, 3, 1, "snapshot-3"))
 	long := strings.Repeat("é", 3*loopruntimev1.MaxStatusMessageLength)

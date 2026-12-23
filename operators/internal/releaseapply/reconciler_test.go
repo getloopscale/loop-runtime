@@ -287,7 +287,7 @@ func TestNewRevisionIsIntendedBeforeItsEffects(t *testing.T) {
 	held := read(t, key)
 	held.Status.Components = []loopruntimev1.ComponentStatus{{Name: "web", Role: "server-direct", Revision: 1, State: loopruntimev1.ComponentReady, Reason: "Ready"}}
 	releaseapply.Certify(held, &held.Status, []string{"web"})
-	if err := admin.Status().Update(context.Background(), held); err != nil {
+	if err := releaseapply.RecordStatus(context.Background(), admin, held, held.Status); err != nil {
 		t.Fatal(err)
 	}
 
