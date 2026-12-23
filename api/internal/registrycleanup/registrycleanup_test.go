@@ -311,3 +311,19 @@ func TestProjectRegistryListsTheProjectsRepositoriesFromTheRegistry(t *testing.T
 		t.Errorf("RepositoriesOf = %v, %v", got, err)
 	}
 }
+
+// A queued path of the old <tenant>/<project>-<app> naming can never be deleted as a tenant
+// repository: it is dropped from the queue, not retried for ever.
+func TestLoopDropsAQueuedPathOfTheOldNaming(t *testing.T) {
+	q := &memoryQueue{due: []ports.QueuedRegistryRepository{{RepositoryPath: "tn-a/shop-web", TenantID: "tn-a", Reason: "team"}}}
+	repos := &recordingRepos{}
+	loop := &Loop{Queue: q, Repositories: repos, Logger: quiet()}
+
+	if err := loop.Drain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Join(q.dropped, ",") != "tn-a/shop-web" || len(q.deferred) != 0 || len(repos.deleted) != 0 {
+		t.Errorf("dropped %v, deferred %v, deleted %v: want the old path dropped and nothing else", q.dropped, q.deferred, repos.deleted)
+	}
+}
