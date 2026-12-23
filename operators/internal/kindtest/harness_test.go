@@ -333,7 +333,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
-	guard, err := scalepause.Admission{Reader: admin}.Handler()
+	guard, err := scalepause.Admission{Reader: operatorAPI}.Handler()
 	if err != nil {
 		return nil, err
 	}
