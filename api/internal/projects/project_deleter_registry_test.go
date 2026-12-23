@@ -97,8 +97,8 @@ func TestProjectDeleterFailsWhenAPushNamesNoRepository(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "2 succeeded builds of web record no app") {
 		t.Fatalf("delete answered %v, want the builds whose repositories cannot be named", err)
 	}
-	if got := strings.Join(registry.deleted, ","); got != "tn-1/web-api" {
-		t.Errorf("deleted %q, want the repositories that can be named deleted first", got)
+	if len(registry.deleted) != 0 {
+		t.Errorf("deleted %v before refusing; the check comes before anything is deleted", registry.deleted)
 	}
 	if projectStore.deleted {
 		t.Error("the project row went while repositories it cannot name stay")

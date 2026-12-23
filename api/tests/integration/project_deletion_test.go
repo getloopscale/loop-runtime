@@ -429,21 +429,51 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 	}
 }
 
-// A succeeded build that records no app pushed to a repository no path names; the deletion
-// counts it and refuses to end done (#1018). A build that names its apps does not count.
-func TestProjectDeletionCountsSucceededBuildsThatNameNoApp(t *testing.T) {
+// A succeeded build of the project that names no app pushed to a repository no path names;
+// the deletion counts it and refuses before deleting anything (#1018). A build of a deleted
+// project of the same name does not count: that deletion is over. Nor does one of another
+// project or another team.
+func TestProjectDeletionCountsOnlyTheProjectsOwnBuildsThatNameNoApp(t *testing.T) {
 	f := newProjectDeletionFixture(t)
+	f.pushBuild(t, pdTenant, "web", 0) // a deleted predecessor's build
+	f.deleteProjectRow(t, pdTenant, "web")
 	f.createProject(t, pdTenant, "web")
 	f.pushBuild(t, pdTenant, "web", 0, "front")
-	f.pushBuild(t, pdTenant, "web", 0)
+	f.pushBuild(t, pdTenant, "web-api", 0)
 	f.pushBuild(t, pdOther, "web", 0)
 
 	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 1 {
-		t.Errorf("builds of web that name no app = %d, want 1 (the other team's does not count)", got)
+	if got != 0 {
+		t.Errorf("builds of web that push where no path names = %d, want 0 (the predecessor's does not count)", got)
+	}
+
+	f.pushBuild(t, pdTenant, "web", 0)
+	if got, err = f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web"); err != nil || got != 1 {
+		t.Errorf("after a build of web that names no app: %d, %v; want 1", got, err)
+	}
+}
+
+// A GitHub descriptor's app name is not checked (#1228). A name no app can have, such as
+// "backend/api", yields no repository path, which the registry deleter would refuse on every
+// attempt, and its succeeded build counts as one the deletion cannot name.
+func TestProjectDeletionNamesNoRepositoryFromAnInvalidAppName(t *testing.T) {
+	f := newProjectDeletionFixture(t)
+	web := f.createProject(t, pdTenant, "web")
+	f.pushBuild(t, pdTenant, "web", 0, "front", "backend/api")
+
+	repositories, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{pdTenant + "/web-front"}; !equalStrings(repositories, want) {
+		t.Errorf("repositories of web = %v, want %v", repositories, want)
+	}
+	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web")
+	if err != nil || got != 1 {
+		t.Errorf("builds of web with an invalid app name = %d, %v; want 1", got, err)
 	}
 }
 
