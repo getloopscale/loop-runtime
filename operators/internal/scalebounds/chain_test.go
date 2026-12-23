@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -188,10 +189,58 @@ func TestHPAOwnersCanBeTakenAway(t *testing.T) {
 	admitted(t, "an update of the HPA that keeps its owners", admin.Update(ctx, h))
 	h.OwnerReferences = h.OwnerReferences[1:]
 	admitted(t, "the garbage collector taking the ScaledObject's reference away", admin.Update(ctx, h))
+	// The owner left now blocks its deletion: a change of that reference, not a removal.
+	blocking := h.DeepCopy()
 	yes := true
+	blocking.OwnerReferences[0].BlockOwnerDeletion = &yes
+	refusedByChain(t, "an update that makes the owner left blockOwnerDeletion", admin.Update(ctx, blocking))
 	h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{
 		APIVersion: "keda.sh/v1alpha1", Kind: "ScaledObject", Name: "web-extra", UID: "made-up", Controller: &yes,
 	})
 	h.OwnerReferences[0].Controller = nil
 	refusedByChain(t, "an owner added that is not the canonical ScaledObject", admin.Update(ctx, h))
+}
+
+// The strategy of an HPA's status keeps the stored spec but takes the request's metadata: a
+// status write that hands the HPA to the ScaledObject of another workload is refused. The HPA
+// controller's own status writes, which change no owner, do not reach the webhook, so its
+// availability does not hold them up.
+func TestHPAStatusCannotChangeController(t *testing.T) {
+	ns := environment(t, "hpastatus")
+	ctx := context.Background()
+	_, so := served(t, ns, "web", 2)
+	_, api := served(t, ns, "api", 2)
+	h := hpa(ns, scalebounds.HPAName("web"), "web", so)
+	admitted(t, "the HPA KEDA derives from the canonical ScaledObject", admin.Create(ctx, h))
+
+	moved := h.DeepCopy()
+	moved.OwnerReferences[0].Name, moved.OwnerReferences[0].UID = api.GetName(), api.GetUID()
+	refusedByChain(t, "the HPA's controller changed through its status", admin.Status().Update(ctx, moved))
+
+	h.Status.CurrentReplicas, h.Status.DesiredReplicas = 2, 2
+	h.Status.Conditions = []autoscalingv2.HorizontalPodAutoscalerCondition{{
+		Type: autoscalingv2.AbleToScale, Status: "True", Reason: "ReadyForNewScale", LastTransitionTime: metav1.Now(),
+	}}
+	if err := admin.Status().Update(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if got := answers.sentTo(ns, "horizontalpodautoscalers", "status"); got != 1 {
+		t.Fatalf("a status write of the HPA controller reached the webhook: %d status requests, want only the refused one", got)
+	}
+}
+
+// CreateRoot refuses a workload whose ScaledObject name KEDA cannot reconcile before it
+// creates the Deployment: a Deployment left without an admissible ScaledObject would keep its
+// replicas for good.
+func TestCreateRootRefusesANameKEDACannotReconcile(t *testing.T) {
+	ns := environment(t, "rootname")
+	ctx := context.Background()
+	long := strings.Repeat("a", 64-len(scalebounds.ScaledObjectName("")))
+	err := chain(t, ns).CreateRoot(ctx, deployment(ns, long, 1), scaledObject(ns, long), false)
+	if err == nil || !strings.Contains(err.Error(), "needs a shorter name") {
+		t.Fatalf("CreateRoot of a name KEDA cannot reconcile: %v", err)
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: long}, &appsv1.Deployment{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the deployment was stored: %v", err)
+	}
 }

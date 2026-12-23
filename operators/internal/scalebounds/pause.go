@@ -325,7 +325,7 @@ func Installed(ctx context.Context, reader client.Reader, registration string, w
 			if !equality.Semantic.DeepEqual(got.Rules, w.Rules) || !equality.Semantic.DeepEqual(got.NamespaceSelector, w.NamespaceSelector) {
 				return fmt.Errorf("scalebounds: webhook %s of %s does not select what the guard needs", w.Name, registration)
 			}
-			if len(got.MatchConditions) > 0 || (got.ObjectSelector != nil && (len(got.ObjectSelector.MatchLabels) > 0 || len(got.ObjectSelector.MatchExpressions) > 0)) {
+			if !sameConditions(got.MatchConditions, w.MatchConditions) || (got.ObjectSelector != nil && (len(got.ObjectSelector.MatchLabels) > 0 || len(got.ObjectSelector.MatchExpressions) > 0)) {
 				return fmt.Errorf("scalebounds: webhook %s of %s narrows the writes it sees", w.Name, registration)
 			}
 			if !equality.Semantic.DeepEqual(got.ClientConfig.URL, w.ClientConfig.URL) || !equality.Semantic.DeepEqual(service(got.ClientConfig.Service), service(w.ClientConfig.Service)) {
@@ -404,6 +404,12 @@ func AtCreate(dep *appsv1.Deployment, so *unstructured.Unstructured, paused bool
 	if err := targets(so, dep.Name); err != nil {
 		return err
 	}
+	// Refused before the Deployment exists: a Deployment whose ScaledObject cannot be admitted
+	// would keep its replicas for good.
+	if len(so.GetName()) > maxScaledObjectName {
+		return fmt.Errorf("scalebounds: ScaledObject %s/%s has a name of %d characters; KEDA reconciles at most %d, so deployment %s needs a shorter name",
+			so.GetNamespace(), so.GetName(), len(so.GetName()), maxScaledObjectName, dep.Name)
+	}
 	if !paused {
 		return nil
 	}
@@ -416,4 +422,18 @@ func AtCreate(dep *appsv1.Deployment, so *unstructured.Unstructured, paused bool
 	annotations[PausedReplicasAnnotation] = "0"
 	so.SetAnnotations(annotations)
 	return nil
+}
+
+// sameConditions is whether a registration holds exactly the match conditions the guard
+// declares: one more narrows the writes it sees.
+func sameConditions(got, want []admissionregistrationv1.MatchCondition) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
 }

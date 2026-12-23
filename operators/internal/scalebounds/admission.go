@@ -127,8 +127,9 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 		}, {
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
 			Rule: admissionregistrationv1.Rule{APIGroups: []string{"autoscaling"}, APIVersions: []string{"*"},
-				Resources: []string{"horizontalpodautoscalers"}, Scope: &namespaced},
+				Resources: []string{"horizontalpodautoscalers", "horizontalpodautoscalers/status"}, Scope: &namespaced},
 		}},
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "owners-change-on-status", Expression: ownersChange}},
 		NamespaceSelector: environments(),
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}}

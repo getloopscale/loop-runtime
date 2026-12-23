@@ -64,6 +64,8 @@ type ownerReference struct {
 	Name       string `json:"name"`
 	UID        string `json:"uid"`
 	Controller *bool  `json:"controller"`
+	// BlockOwnerDeletion makes the owner's foreground deletion wait for the HPA.
+	BlockOwnerDeletion *bool `json:"blockOwnerDeletion"`
 }
 
 // controller is whether the reference is the controller reference.
@@ -88,8 +90,12 @@ type chainObject struct {
 // decideChain answers a CREATE or UPDATE of a ScaledObject (hpa false) or an HPA (hpa true):
 // the refusal's message, or "" to admit it. The stored object decides, a mutating webhook's
 // changes included.
+//
+// The status of an HPA goes through the same rules: its strategy keeps the spec of the stored
+// HPA but takes the metadata of the request, so an owner can change there. The registration
+// sends only the status writes that change the owners (ownersChange).
 func decideChain(req *admissionv1.AdmissionRequest, hpa bool) string {
-	if req.SubResource != "" || (req.Operation != admissionv1.Create && req.Operation != admissionv1.Update) {
+	if (req.SubResource != "" && !(hpa && req.SubResource == "status")) || (req.Operation != admissionv1.Create && req.Operation != admissionv1.Update) {
 		return ""
 	}
 	kind := "ScaledObject"
@@ -143,7 +149,8 @@ func ownersRemovedOnly(before, after []ownerReference) bool {
 	for _, a := range after {
 		found := false
 		for _, b := range before {
-			if a.UID == b.UID && a.APIVersion == b.APIVersion && a.Kind == b.Kind && a.Name == b.Name && a.controller() == b.controller() {
+			if a.UID == b.UID && a.APIVersion == b.APIVersion && a.Kind == b.Kind && a.Name == b.Name && a.controller() == b.controller() &&
+				blocks(a) == blocks(b) {
 				found = true
 				break
 			}
@@ -154,3 +161,14 @@ func ownersRemovedOnly(before, after []ownerReference) bool {
 	}
 	return true
 }
+
+// blocks is whether the reference blocks the owner's foreground deletion.
+func blocks(o ownerReference) bool { return o.BlockOwnerDeletion != nil && *o.BlockOwnerDeletion }
+
+// ownersChange is the match condition of the chain webhook: every write of a main resource,
+// and only the status writes that change the owner references, which the HPA controller's
+// frequent status writes never do.
+// A request without a subresource leaves the field out.
+const ownersChange = "!has(request.subResource) || request.subResource == '' || " +
+	"(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) != " +
+	"(has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])"

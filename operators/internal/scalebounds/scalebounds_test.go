@@ -300,13 +300,21 @@ func TestCertificationWaitsForEveryCondition(t *testing.T) {
 		"update-only": func(h *admissionregistrationv1.ValidatingWebhook) {
 			h.Rules[0].Operations = []admissionregistrationv1.OperationType{admissionregistrationv1.Update}
 		},
+		// The chain webhook declares a condition of its own: another one in its place narrows it.
+		"chain-conditioned": func(h *admissionregistrationv1.ValidatingWebhook) {
+			h.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: h.MatchConditions[0].Name, Expression: "false"}}
+		},
 	} {
 		weakened := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 		if err := admin.Get(ctx, client.ObjectKey{Name: registration}, weakened); err != nil {
 			t.Fatal(err)
 		}
 		weakened.ObjectMeta = metav1.ObjectMeta{Name: "scalebounds-test-" + name}
-		weaken(&weakened.Webhooks[0])
+		hook := &weakened.Webhooks[0]
+		if strings.HasPrefix(name, "chain-") {
+			hook = &weakened.Webhooks[1]
+		}
+		weaken(hook)
 		if err := admin.Create(ctx, weakened); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
