@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -221,7 +222,7 @@ func TestRestoreAndRevisionInBothOrders(t *testing.T) {
 			defer close(done)
 			restoreErr = beginRestore(context.Background(), restoreTx, g, true)
 		}()
-		waitBlockedBehind(t, f.admin, restorePID, recPID, done)
+		waitRestoreWaiting(t, f.admin, restorePID, recPID, done)
 		if err := recTx.Tx.Commit(asTenant(doutTenant)); err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +288,7 @@ func TestRestoreAndSettlementInBothOrders(t *testing.T) {
 			defer close(done)
 			restoreErr = beginRestore(context.Background(), restoreTx, g, true)
 		}()
-		waitBlockedBehind(t, f.admin, restorePID, setPID, done)
+		waitRestoreWaiting(t, f.admin, restorePID, setPID, done)
 		if err := setTx.Tx.Commit(asTenant(doutTenant)); err != nil {
 			t.Fatal(err)
 		}
@@ -517,7 +518,7 @@ func TestRestoreAndRegistrationInBothOrders(t *testing.T) {
 			defer close(done)
 			restoreErr = beginRestore(context.Background(), restoreTx, g, true)
 		}()
-		waitBlockedBehind(t, f.admin, restorePID, regPID, done)
+		waitRestoreWaiting(t, f.admin, restorePID, regPID, done)
 		if err := regTx.Tx.Commit(asTenant(doutTenant)); err != nil {
 			t.Fatal(err)
 		}
@@ -588,7 +589,7 @@ func TestRestoreWaitsForATransactionThatWroteSeveralEnvironments(t *testing.T) {
 		defer close(done)
 		restoreErr = beginRestore(context.Background(), restoreTx, g, true)
 	}()
-	waitBlockedBehind(t, f.admin, restorePID, recPID, done)
+	waitRestoreWaiting(t, f.admin, restorePID, recPID, done)
 	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), recTx, deliveryRequest(doutTenant, first, uuid.NewString(), "a")); err != nil {
 		t.Fatalf("second environment in the same transaction: %v", err)
 	}
@@ -629,7 +630,7 @@ func TestRestoresRunOneAtATime(t *testing.T) {
 		defer close(done)
 		secondErr = beginRestore(context.Background(), secondTx, g, true)
 	}()
-	waitBlockedBehind(t, f.admin, secondPID, firstPID, done)
+	waitRestoreWaiting(t, f.admin, secondPID, firstPID, done)
 	if err := firstTx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -736,5 +737,151 @@ func TestRestoreVariableGivesAServingRoleNothing(t *testing.T) {
 	_, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutOther, other, uuid.NewString(), "a"))
 	if !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
 		t.Fatalf("revision of another tenant with the restore's variable = %v, want ErrDeliveryEnvironmentNotFound", err)
+	}
+}
+
+// waitRestoreWaiting returns once the restore in backend restore waits for holder: blocked
+// behind it, or sleeping between attempts to take its table locks while holder keeps them
+// out of reach.
+func waitRestoreWaiting(t *testing.T, pool *pgxpool.Pool, restore, holder int32, done <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			t.Fatalf("restore %d finished without waiting for backend %d", restore, holder)
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT $2::int = ANY(pg_blocking_pids($1::int)) OR EXISTS
+			(SELECT 1 FROM pg_stat_activity WHERE pid = $1::int AND wait_event = 'PgSleep')`, restore, holder).Scan(&waiting); err != nil {
+			t.Fatalf("restore %d waiting: %v", restore, err)
+		}
+		if waiting {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// runRestore begins a restore as the owner on another goroutine and returns its backend
+// PID, the channel done closes on, and its error once done is closed. It commits when the
+// call succeeds.
+func (f deliveryOutboxFixture) runRestore(t *testing.T, historyComplete bool) (int32, <-chan struct{}, *error) {
+	t.Helper()
+	tx, pid := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
+	g := f.nextRestoreGeneration(t)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		if err = beginRestore(context.Background(), tx, g, historyComplete); err == nil {
+			err = tx.Commit(context.Background())
+		}
+	}()
+	return pid, done, &err
+}
+
+// A replayed revision locks the environment's row and writes nothing. A restore that
+// starts then must not hold anything the same transaction's next write needs: the
+// settlement after the replay completes, and the restore follows it.
+func TestRestoreBehindAReplayThatHoldsTheRow(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "replay-row", "cell-0")
+	op := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
+	f.record(t, doutTenant, op)
+	tx, pid := f.begin(t, doutTenant)
+	got, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, op)
+	if err != nil || !got.Replayed {
+		t.Fatalf("replay = %+v, %v; want a replay", got, err)
+	}
+	restorePID, done, restoreErr := f.runRestore(t, true)
+	waitRestoreWaiting(t, f.admin, restorePID, pid, done)
+	if err := f.outbox.SettleOperation(asTenant(doutTenant), tx, doutTenant, env.UID, op.OperationID); err != nil {
+		t.Fatalf("settlement after the replay, with a restore waiting: %v", err)
+	}
+	if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if *restoreErr != nil {
+		t.Fatalf("restore behind the replay: %v", *restoreErr)
+	}
+	if got := f.recoveryMode(t, env); got != "recovering" {
+		t.Fatalf("recovery mode = %q, want recovering", got)
+	}
+}
+
+// An acknowledgement locks its command and then waits for the cell's state. A restore that
+// starts then must not hold anything the acknowledgement's later write needs: the
+// acknowledgement completes once the cell's state is free, and the restore follows it.
+func TestRestoreBehindAnAcknowledgementThatHoldsTheCommand(t *testing.T) {
+	f, env := boundEnvironment(t, "restore-ack")
+	c := f.deliver(t, env, uuid.NewString(), "b")
+	holdTx, holdPID := beginOwner(t, f.admin, pgx.TxOptions{})
+	if _, err := holdTx.Exec(context.Background(), `SELECT 1 FROM delivery_cell_states
+		WHERE environment_uid = $1 AND cell_id = $2 FOR UPDATE`, env.UID, env.CellID); err != nil {
+		t.Fatal(err)
+	}
+	ackDone := make(chan struct{})
+	var ackErr error
+	go func() {
+		defer close(ackDone)
+		ackErr = f.dispatch.Acknowledge(context.Background(), ackOf(c, "uid-1", 2))
+	}()
+	var ackPID int32
+	deadline := time.Now().Add(20 * time.Second)
+	for ackPID == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the acknowledgement never waited for the cell's state")
+		}
+		_ = f.admin.QueryRow(context.Background(), `SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)) LIMIT 1`, holdPID).Scan(&ackPID)
+		time.Sleep(10 * time.Millisecond)
+	}
+	restorePID, done, restoreErr := f.runRestore(t, true)
+	waitRestoreWaiting(t, f.admin, restorePID, ackPID, done)
+	if err := holdTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-ackDone
+	if ackErr != nil {
+		t.Fatalf("acknowledgement with a restore waiting: %v", ackErr)
+	}
+	<-done
+	if *restoreErr != nil {
+		t.Fatalf("restore behind the acknowledgement: %v", *restoreErr)
+	}
+	if got := f.commandState(t, env, c.ID); got.State != ports.DeliveryCommandAcknowledged {
+		t.Fatalf("command after the restore = %+v, want it acknowledged", got)
+	}
+}
+
+// The rollback of 000103 and a restore in flight: the rollback waits for the restore and
+// then sees its generation, and is refused.
+func TestRestoreFenceRollbackWaitsForARestoreInFlight(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "rollback-inflight", "cell-0")
+	owner := restoreOwner(t)
+	restoreTx, restorePID := beginOwner(t, owner, pgx.TxOptions{})
+	if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), false); err != nil {
+		t.Fatal(err)
+	}
+	downTx, downPID := beginOwner(t, owner, pgx.TxOptions{})
+	done := make(chan struct{})
+	var downErr error
+	go func() {
+		defer close(done)
+		_, downErr = downTx.Exec(context.Background(), migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
+	}()
+	waitBlockedBehind(t, f.admin, downPID, restorePID, done)
+	if err := restoreTx.Commit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	_ = downTx.Rollback(context.Background())
+	requireLD(t, downErr, "55000")
+	if got := f.recoveryMode(t, env); got != "recovery_required" {
+		t.Fatalf("recovery mode = %q, want recovery_required", got)
 	}
 }

@@ -8,7 +8,9 @@ BEGIN;
 
 -- 000098 cannot express a restore: its functions would decide for an environment the
 -- restore took out of Serving. Only a restore takes an environment out of Serving, and each
--- one is recorded, so the rollback is refused while any restore is recorded.
+-- one is recorded, so the rollback is refused while any restore is recorded. The lock
+-- comes first: a restore in flight commits its generation before the check reads it.
+LOCK TABLE delivery_restores IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM delivery_restores) THEN
