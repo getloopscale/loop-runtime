@@ -230,6 +230,9 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		}
 		for _, r := range scaleRefusals.since(before) {
 			if r.Retry == retry && r.Key != key {
+				if r.Allowed {
+					t.Fatalf("the guard admitted the HPA's retry %s during the pause", r.Key)
+				}
 				return true
 			}
 		}

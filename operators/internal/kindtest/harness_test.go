@@ -656,12 +656,13 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 	return pair, certPEM, err
 }
 
-// scaleRefusal is one write the guard refused.
+// scaleRefusal is one write the guard answered, refused unless Allowed.
 type scaleRefusal struct {
 	Namespace, User, Message, Key, Retry string
+	Allowed                              bool
 }
 
-// refusalLog keeps the guard's refusals.
+// refusalLog keeps the guard's answers, in order.
 type refusalLog struct {
 	mu      sync.Mutex
 	refused []scaleRefusal
@@ -677,14 +678,14 @@ func (l *refusalLog) answer(key string) (allowed, ok bool) {
 	return allowed, ok
 }
 
-// count is the number of refusals kept so far.
+// count is the number of answers kept so far.
 func (l *refusalLog) count() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.refused)
 }
 
-// since returns the refusals kept after the first n.
+// since returns the answers kept after the first n.
 func (l *refusalLog) since(n int) []scaleRefusal {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -718,10 +719,7 @@ func (l *refusalLog) record(next http.Handler) http.Handler {
 		}
 		l.answers[writeKey(req.Request)] = resp.Response.Allowed
 		l.mu.Unlock()
-		if resp.Response.Allowed {
-			return
-		}
-		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request), Retry: retryKey(req.Request)}
+		out := scaleRefusal{Namespace: req.Request.Namespace, User: req.Request.UserInfo.Username, Key: writeKey(req.Request), Retry: retryKey(req.Request), Allowed: resp.Response.Allowed}
 		if resp.Response.Result != nil {
 			out.Message = resp.Response.Result.Message
 		}
