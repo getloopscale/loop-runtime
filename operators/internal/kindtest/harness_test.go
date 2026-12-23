@@ -4,8 +4,8 @@
 //go:build kind
 
 // Package kindtest runs the guards of the cell operator that need real controllers against a
-// kind cell (infra/tests/kind/operator-apply/install.sh): cert-manager, Traefik with two
-// replicas and the Argo Rollouts controller, which runs AnalysisRuns.
+// kind cell (infra/tests/kind/operator-apply/install.sh): cert-manager, External Secrets,
+// Traefik with two replicas, the Argo Rollouts controller, which runs AnalysisRuns, and KEDA.
 //
 // The test process serves the operator's webhooks to the cell's API server, registered as the
 // operator registers them, and writes as the operator's user by impersonation. Each run is
@@ -76,6 +76,8 @@ const (
 	platformNamespace = "loop-runtime-system"
 	// certManagerUser is the user cert-manager's controller writes as in the cell.
 	certManagerUser = "system:serviceaccount:cert-manager:cert-manager"
+	// externalSecretsUser is the user the External Secrets controller writes as in the cell.
+	externalSecretsUser = "system:serviceaccount:external-secrets:external-secrets"
 	// autoscalerUser is the user the HPA controller writes /scale as (kube-controller-manager
 	// with --use-service-account-credentials, kubeadm's default).
 	autoscalerUser = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
@@ -300,11 +302,16 @@ func kindGateway() (string, error) {
 
 // startWebhooks serves the barrier and the hold points, and registers them with this run's
 // exclusive issuer policy: the barrier exactly as barrier.Webhooks registers it for the
-// operator; cert-manager as a fenced controller in this run's namespaces; the hold point for
+// operator; cert-manager and External Secrets as fenced controllers in this run's namespaces; the hold point for
 // this run's CREATEs of AnalysisRuns and the one for cert-manager's Secret writes, which a
 // test holds before they are stored, and the early hold point, which holds a Secret write of
 // cert-manager before admission. The API server calls validating webhooks in parallel, so a
 // write held by a validating hold point is already on record if the barrier admitted it.
+// fencedControllers are the controllers that write in the environments' namespaces on their
+// behalf: the barrier fences them, and the namespace exclusion lets them write as it lets the
+// operator. A cell gives both webhooks this one list.
+var fencedControllers = []string{certManagerUser, externalSecretsUser}
+
 func startWebhooks(ctx context.Context) (func(), error) {
 	ip, err := kindGateway()
 	if err != nil {
@@ -320,7 +327,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
-		Controllers: []string{certManagerUser},
+		Controllers: fencedControllers,
 		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Admissible: roots.Admissible},
 		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace},
 		Environment: environmentOf,
@@ -343,7 +350,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	exclusive, err := exclusion.Admission{Operator: operatorName, System: system, Controllers: []string{certManagerUser}}.Handler()
+	exclusive, err := exclusion.Admission{Operator: operatorName, System: system, Controllers: fencedControllers}.Handler()
 	if err != nil {
 		return nil, err
 	}
@@ -369,10 +376,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}, Scope: &namespaced},
 	}}
-	// cert-manager is fenced by production's registration, in a configuration of its own
-	// narrowed to this run's namespaces: one left behind by a run that died fails closed for
-	// that run's namespaces only.
-	controllers := barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})
+	// cert-manager and External Secrets are fenced by production's registration, in a
+	// configuration of its own narrowed to this run's namespaces: one left behind by a run that
+	// died fails closed for that run's namespaces only.
+	controllers := barrier.ControllerWebhook(url("/barrier"), fencedControllers)
 	controllers.NamespaceSelector.MatchLabels = map[string]string{runLabel: runID}
 	fenced := []admissionregistrationv1.ValidatingWebhook{controllers}
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
