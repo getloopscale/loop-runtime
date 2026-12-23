@@ -85,3 +85,17 @@ func TestLoadConfigHasNoWayToSkipTheElection(t *testing.T) {
 		t.Fatal("loadConfig accepted --leader-elect=false")
 	}
 }
+
+// The manager elects on one lease per cell, in the platform namespace, and gives the lease
+// up when it stops, so the next agent need not wait it out.
+func TestManagerElectsOnTheCellsLease(t *testing.T) {
+	cfg, err := loadConfig([]string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := managerOptions(cfg, nil)
+	if !opts.LeaderElection || opts.LeaderElectionID != LeaseName || opts.LeaderElectionNamespace != cfg.platformNamespace || !opts.LeaderElectionReleaseOnCancel {
+		t.Fatalf("election %v on %s/%s, release on cancel %v; want an election on %s/%s that releases the lease",
+			opts.LeaderElection, opts.LeaderElectionNamespace, opts.LeaderElectionID, opts.LeaderElectionReleaseOnCancel, cfg.platformNamespace, LeaseName)
+	}
+}
