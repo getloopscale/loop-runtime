@@ -31,7 +31,7 @@ config:
   # same address the helmfile environments render (crossCluster.lokiNodePort). The
   # `loki-cross-cluster` seed used to patch it onto this Deployment.
   lokiUrl: "http://host.k3d.internal:30120"
-  registryUrl: "k3d-loop-runtime-registry:5000"
+  registryUrl: "k3d-loop-runtime-registry:5000/loop-runtime-tenants"
   registryInsecure: "true"
   loopRuntimeSyftImage: "k3d-loop-runtime-registry:5000/loop-runtime-syft-scanner:v0.1.0"
   loopRuntimeCosignImage: "k3d-loop-runtime-registry:5000/loop-runtime-cosign-signer:v0.1.0"

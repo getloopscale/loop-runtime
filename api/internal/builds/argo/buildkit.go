@@ -273,10 +273,13 @@ func buildkitEntrypointScript(socketPath string, insecure bool, registryURL, met
 	if insecure {
 		buildkitdArgs += " --oci-worker-snapshotter native"
 		buildkitdArgs += " --allow-insecure-entitlement security.insecure"
+		// BuildKit looks a registry's configuration up by host: the table names the host of
+		// REGISTRY_URL, never its repository prefix.
+		host, _, _ := strings.Cut(registryURL, "/")
 		fmt.Fprintf(&tomlBuilder, `[registry."%s"]
   http = true
   insecure = true
-`, registryURL)
+`, host)
 	}
 
 	b.Blank().
