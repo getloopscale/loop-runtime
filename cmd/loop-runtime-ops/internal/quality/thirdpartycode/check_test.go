@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package thirdpartycode
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The license markers are built so that this file does not match the repository's own check.
+var (
+	spdx       = "SPDX-License-" + "Identifier: "
+	apacheText = "Licensed under the Apache " + "License, Version 2.0"
+)
+
+const goodMetadata = `name: example
+url: https://example.com/example
+version: v1.0.0
+commit: 0123456789abcdef0123456789abcdef01234567
+license: Apache-2.0
+license_file: LICENSE
+
+copied:
+  copy/copy.go
+    from pkg/x/x.go
+`
+
+// tree writes files, relative to a new directory, and returns it. A tree with no notices file
+// gets one that names mod/third_party/example.
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	if _, ok := files[NoticesFile]; !ok {
+		files[NoticesFile] = "mod/third_party/example\n"
+	}
+	for name, body := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// good is a repository with one well-formed root and code of its own.
+func good() map[string]string {
+	return map[string]string{
+		"mod/third_party/example/LICENSE":      "Apache License\n" + apacheText + "\n",
+		"mod/third_party/example/METADATA":     goodMetadata,
+		"mod/third_party/example/copy/copy.go": "// " + spdx + "Apache-2.0\n\n/*\nCopyright The Example Authors.\n\n" + apacheText + "\n*/\n\npackage copy\n",
+		"mod/own.go":                           "// " + spdx + OwnLicense + "\n\npackage mod\n",
+	}
+}
+
+func TestAWellFormedRootAndOwnCodePass(t *testing.T) {
+	o := Check(Config{Root: tree(t, good())})
+	if !o.Pass {
+		t.Fatalf("violations: %v", o.Violations)
+	}
+	if len(o.Roots) != 1 || o.Roots[0] != "mod/third_party/example" {
+		t.Fatalf("roots = %v, want [mod/third_party/example]", o.Roots)
+	}
+}
+
+func TestARepositoryWithNoCopiedCodeNeedsNoNotices(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "own.go"), []byte("// "+spdx+OwnLicense+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if o := Check(Config{Root: root}); !o.Pass {
+		t.Fatalf("violations: %v", o.Violations)
+	}
+}
+
+func TestEachBrokenRuleIsReported(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(map[string]string)
+		want   string
+	}{
+		{"a METADATA key is missing", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "url: https://example.com/example\n", "", 1)
+		}, `no "url"`},
+		{"the license is copyleft", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license: Apache-2.0", "license: GPL-3.0-only", 1)
+		}, `license "GPL-3.0-only" is not one of`},
+		{"the commit is abbreviated", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "0123456789abcdef0123456789abcdef01234567", "0123456", 1)
+		}, "not a full 40-character commit id"},
+		{"a key is given twice", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = goodMetadata + "license: MIT\n"
+		}, `gives "license" twice`},
+		{"the license file is missing", func(f map[string]string) {
+			delete(f, "mod/third_party/example/LICENSE")
+		}, "license file LICENSE is missing or empty"},
+		{"the license file is empty", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = ""
+		}, "license file LICENSE is missing or empty"},
+		{"the license file is outside the root", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: ../LICENSE", 1)
+		}, "is not a file of the root"},
+		{"a copied Go file has no SPDX line", func(f map[string]string) {
+			f["mod/third_party/example/copy/copy.go"] = "package copy\n"
+		}, "copy.go: no SPDX"},
+		{"a copied Go file names another license", func(f map[string]string) {
+			f["mod/third_party/example/copy/copy.go"] = "// " + spdx + "MIT\n\npackage copy\n"
+		}, "MIT, and the root's METADATA says Apache-2.0"},
+		{"the notices file does not name the root", func(f map[string]string) {
+			f[NoticesFile] = "something else\n"
+		}, "THIRD_PARTY_NOTICES does not name this root"},
+		// tree writes a notices file; this case removes it after.
+		{"the notices file is missing", func(map[string]string) {}, "read THIRD_PARTY_NOTICES"},
+		{"a child of third_party has no METADATA", func(f map[string]string) {
+			delete(f, "mod/third_party/example/METADATA")
+		}, "mod/third_party/example: read METADATA"},
+		{"a directory outside third_party has METADATA and no license", func(f map[string]string) {
+			f["charts/vendored/METADATA"] = goodMetadata
+			f[NoticesFile] = "mod/third_party/example\ncharts/vendored\n"
+		}, "charts/vendored: license file LICENSE is missing or empty"},
+		{"another project's license text sits outside a root", func(f map[string]string) {
+			f["mod/copied.go"] = "/*\n" + apacheText + "\n*/\npackage mod\n"
+		}, `mod/copied.go: carries "Licensed under the Apache License"`},
+		{"an MIT grant sits outside a root", func(f map[string]string) {
+			f["web/vendor.js"] = "// Permission is hereby granted, " + "free of charge, to any person\n"
+		}, "web/vendor.js: carries"},
+		{"a BSD grant sits outside a root", func(f map[string]string) {
+			f["mod/bsd.go"] = "// Redistribution and use in source and binary " + "forms, with or without\n"
+		}, "mod/bsd.go: carries"},
+		{"another SPDX identifier sits outside a root", func(f map[string]string) {
+			f["db/001.up.sql"] = "-- " + spdx + "Apache-2.0\n"
+		}, "db/001.up.sql: SPDX-License-Identifier: Apache-2.0 outside a third-party root"},
+		{"a second SPDX line in an own file names another license", func(f map[string]string) {
+			f["mod/own.go"] = "// " + spdx + OwnLicense + "\n// " + spdx + "MIT\n"
+		}, "mod/own.go: SPDX-License-Identifier: MIT outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := good()
+			tc.change(files)
+			root := tree(t, files)
+			if tc.name == "the notices file is missing" {
+				if err := os.Remove(filepath.Join(root, NoticesFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			o := Check(Config{Root: root})
+			if o.Pass {
+				t.Fatalf("passed; want a violation containing %q", tc.want)
+			}
+			if !anyContains(o.Violations, tc.want) {
+				t.Fatalf("violations %v; want one containing %q", o.Violations, tc.want)
+			}
+		})
+	}
+}
+
+func TestLicenseFilesAndSkippedDirectoriesAreNotScanned(t *testing.T) {
+	files := good()
+	files["mod/LICENSE"] = apacheText + "\n"
+	files["web/COPYING.txt"] = apacheText + "\n"
+	files["web/node_modules/pkg/index.js"] = "// " + spdx + "MIT\n"
+	files[".git/objects/x"] = apacheText + "\n"
+	if o := Check(Config{Root: tree(t, files)}); !o.Pass {
+		t.Fatalf("violations: %v", o.Violations)
+	}
+}
+
+func TestABinaryFileIsNotScanned(t *testing.T) {
+	files := good()
+	files["assets/logo.png"] = "\x89PNG\x00" + apacheText
+	if o := Check(Config{Root: tree(t, files)}); !o.Pass {
+		t.Fatalf("violations: %v", o.Violations)
+	}
+}
+
+func anyContains(list []string, want string) bool {
+	for _, s := range list {
+		if strings.Contains(s, want) {
+			return true
+		}
+	}
+	return false
+}

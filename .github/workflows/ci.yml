@@ -102,6 +102,7 @@ jobs:
               - 'api/**'
               - 'pkg/**'
               - 'operators/**'
+              - 'THIRD_PARTY_NOTICES'
               - '.github/workflows/ci.yml'
             operator_kind:
               - 'operators/**'
@@ -210,6 +211,24 @@ jobs:
         run: |
           set -euo pipefail
           go build ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
+
+      # The licenses of the modules each shipped Go module links (go-licenses v2.0.1, whose
+      # classification puts GPL and LGPL under restricted and AGPL under forbidden), and the
+      # code copied into the repository, which go-licenses cannot see.
+      # github.com/minio/madmin-go/v3 is AGPL-3.0 and ignored by name until #1263 removes it.
+      - name: Third-party licenses
+        if: matrix.shard == 'build'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/google/go-licenses/v2@v2.0.1
+          for module in pkg api operators cmd/loop-runtime-ops; do
+            (cd "$module" && "${RUNNER_TEMP}/bin/go-licenses" check ./... \
+              --disallowed_types=forbidden,restricted,unknown \
+              --ignore github.com/getloopscale --ignore github.com/minio/madmin-go/v3)
+          done
+          (cd cmd/loop-runtime-ops && go build -o "${RUNNER_TEMP}/loop-runtime-ops" .)
+          "${RUNNER_TEMP}/loop-runtime-ops" quality third-party-code
 
       - name: Vet every module
         if: matrix.shard == 'build'
@@ -837,6 +856,34 @@ jobs:
             exit 1
           fi
           grep -F "kubeconfig" <<<"$out"
+      # Each image carries the license texts THIRD_PARTY_NOTICES describes. The operator images
+      # are distroless, with no shell to look inside, so the directory is copied out.
+      - name: The images carry their license texts
+        run: |
+          set -euo pipefail
+          carries() {
+            local image=$1; shift
+            local dir cid
+            dir=$(mktemp -d)
+            cid=$(docker create "$image")
+            docker cp "$cid:/licenses" "$dir/licenses"
+            docker rm "$cid" >/dev/null
+            cmp THIRD_PARTY_NOTICES "$dir/licenses/THIRD_PARTY_NOTICES"
+            grep -q "BSD" "$dir/licenses/go/LICENSE"
+            for f in "$@"; do
+              if [ ! -s "$dir/licenses/$f" ]; then
+                echo "::error::$image has no /licenses/$f" >&2
+                exit 1
+              fi
+            done
+            echo "$image: $(find "$dir/licenses" -type f | wc -l) license files"
+          }
+          carries loop-runtime-api:ci modules/github.com/jackc/pgx/v5/LICENSE \
+            migrate/github.com/golang-migrate/migrate/v4/LICENSE
+          carries loop-runtime-tenant-operator:ci modules/k8s.io/client-go/LICENSE \
+            modules/github.com/minio/madmin-go/v3/LICENSE third_party/kubernetes/LICENSE third_party/kubernetes/METADATA
+          carries loop-runtime-cell-operator:ci modules/k8s.io/client-go/LICENSE \
+            modules/sigs.k8s.io/controller-runtime/LICENSE third_party/kubernetes/LICENSE
 
   # TLA+ models of the customer delivery protocol (#1064) and of the source
   # archive objects (#1072), checked by TLC through formal.yml on a pull request

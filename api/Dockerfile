@@ -100,12 +100,29 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-controller ./cmd/controller/ \
     && CGO_ENABLED=0 go build -trimpath -ldflags="$LDFLAGS" -o /loop-runtime-mcp ./cmd/mcp/
 
+# The license texts the image carries, as THIRD_PARTY_NOTICES describes: the Go modules the
+# binary links (go-licenses), the Go standard library, and the code copied into this repository.
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
+    && cd api && go-licenses save ./cmd/ ./cmd/controller/ ./cmd/mcp/ --save_path /licenses/modules --ignore github.com/getloopscale \
+    && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE
+COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
+
 # Build migrate from source (same Go toolchain) to avoid CVEs in pre-compiled binary.
 FROM golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS migrate-builder
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go install -tags 'postgres' -trimpath -ldflags="-s -w" \
     github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1
+# The license texts of migrate and the modules it links. A module that requires only migrate
+# resolves the same versions `go install migrate@v4.19.1` builds with.
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
+    && mkdir /migrate-licenses && cd /migrate-licenses && go mod init migrate-licenses \
+    && go get github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1 \
+    && GOFLAGS=-tags=postgres go-licenses save github.com/golang-migrate/migrate/v4/cmd/migrate --save_path /licenses/migrate
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
@@ -125,6 +142,8 @@ COPY --from=builder /loop-runtime-controller /loop-runtime-controller
 # The platform MCP server (#390) runs from this image as its own Deployment.
 COPY --from=builder /loop-runtime-mcp /loop-runtime-mcp
 COPY --from=migrate-builder /go/bin/migrate /usr/local/bin/migrate
+COPY --from=builder /licenses /licenses
+COPY --from=migrate-builder /licenses/migrate /licenses/migrate
 COPY --from=builder /workspace/api/internal/db/migrations/ /migrations/
 USER 1000
 EXPOSE 8080 9090 9091

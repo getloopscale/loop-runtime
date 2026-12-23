@@ -189,6 +189,7 @@ tasks:
       # the Wiring field of each spec under cmd/loop-runtime-ops/internal/qualitycli/,
       # rather than left as a silent `-`.
       - /tmp/loop-runtime-ops quality agpl-isolation
+      - /tmp/loop-runtime-ops quality third-party-code
       - /tmp/loop-runtime-ops quality contract-consumers
       - /tmp/loop-runtime-ops quality no-migrate-force
       - /tmp/loop-runtime-ops quality no-shell-wrap
