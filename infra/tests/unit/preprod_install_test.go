@@ -32,7 +32,7 @@ func preprodInstall(t *testing.T, phase string, env ...string) (calls []string, 
 	}
 	write("infra/preprod/install.sh", string(script))
 	for _, path := range []string{
-		"infra/preprod/sync.sh", "infra/preprod/preflight.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh",
+		"infra/preprod/sync.sh", "infra/preprod/preflight.sh", "infra/preprod/openbao-init.sh", "infra/preprod/openbao-ready.sh", "infra/staging/platform-issued-keys.sh", "infra/staging/rollout-check.sh", "infra/staging/keda-http-addon-crd-check.sh",
 		"infra/helmfile/scripts/seed-aws-platform-secret.sh", "infra/helmfile/scripts/seed-aws-cosign-key.sh",
 		"infra/helmfile/scripts/bootstrap-aws-clusters.sh",
 	} {
@@ -100,6 +100,7 @@ func TestPreprodInstallRunsEachStepAfterWhatItReads(t *testing.T) {
 		"bootstrap-aws-clusters.sh broker-tokens",
 		"bootstrap-aws-clusters.sh data-plane-keys",
 		"rollout-check.sh core build cell-0 cell-1 secrets",
+		"keda-http-addon-crd-check.sh cell-0 cell-1",
 	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("steps:\n  %s\nwant:\n  %s", strings.Join(calls, "\n  "), strings.Join(want, "\n  "))
@@ -180,7 +181,7 @@ func TestPreprodInstallRunsOneStageAlone(t *testing.T) {
 			"sync.sh middlewares", "bootstrap-aws-clusters.sh post-core", "api ready?",
 			"bootstrap-aws-clusters.sh broker-tokens", "bootstrap-aws-clusters.sh data-plane-keys",
 		},
-		"verify": {"preflight.sh platform", "rollout-check.sh core build cell-0 cell-1 secrets"},
+		"verify": {"preflight.sh platform", "rollout-check.sh core build cell-0 cell-1 secrets", "keda-http-addon-crd-check.sh cell-0 cell-1"},
 	} {
 		calls, out, err := preprodInstall(t, "platform --stage "+stage)
 		if err != nil {

@@ -45,9 +45,8 @@ func readyCondition(t *testing.T, ns, name string) (status, message string) {
 // label value holds 63 characters. The API refuses scaling whose ScaledObject name would be
 // longer (scaling.CheckScaledObjectName, manifests.MaxScaledObjectName); this test pins that
 // limit to the KEDA the cell runs. A name of 63 characters is reconciled: KEDA reports it
-// ready and makes its HPA. A name of 64 is stored, the API server refuses the label KEDA needs
-// on it, KEDA reports it not ready and makes no HPA. Each ScaledObject targets a Deployment of
-// its own, so neither waits for the other to go. The namespace has no environment label, so
+// ready and makes its HPA. A name of 64 is refused by KEDA's admission webhook, and no HPA is
+// made for it. The namespace has no environment label, so
 // only KEDA judges the ScaledObjects, not the guards of the cell operator.
 func TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters(t *testing.T) {
 	ctx := context.Background()
@@ -97,32 +96,12 @@ func TestKEDAReconcilesScaledObjectNamesUpToSixtyThreeCharacters(t *testing.T) {
 		return made && status == "True"
 	})
 
+	// KEDA 2.21.2's admission webhook refuses a longer name with the same limit
+	// (apis/keda/v1alpha1/scaledobject_webhook.go, verifyName): it is never stored.
 	tooLong := strings.Repeat("b", 64)
-	long := scaledObject(tooLong, "long")
-	if err := admin.Create(ctx, long); err != nil {
-		t.Fatalf("create a ScaledObject named with 64 characters: %v", err)
-	}
-	// The cause, without KEDA: the API server refuses the label KEDA writes on it.
-	labelled := long.DeepCopy()
-	labelled.SetLabels(map[string]string{"scaledobject.keda.sh/name": tooLong})
-	if err := admin.Update(ctx, labelled, client.DryRunAll); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "must be no more than 63") {
-		t.Fatalf("dry run of the label KEDA writes on a 64 character ScaledObject: %v, want the 63 character refusal", err)
-	}
-	// KEDA writes Ready only after its reconcile ran, so the missing HPA and label are read
-	// after that signal, not after a wait.
-	eventually(t, "KEDA reports the 64 character ScaledObject not ready", 2*time.Minute, func() bool {
-		status, _ := readyCondition(t, ns, tooLong)
-		return status == "False"
-	})
-	if _, message := readyCondition(t, ns, tooLong); !strings.Contains(message, "scaledObjectName label") {
-		t.Errorf("Ready message of the 64 character ScaledObject = %q, want the label failure", message)
-	}
-	stored := long.DeepCopy()
-	if err := admin.Get(ctx, client.ObjectKeyFromObject(stored), stored); err != nil {
-		t.Fatal(err)
-	}
-	if v, ok := stored.GetLabels()["scaledobject.keda.sh/name"]; ok {
-		t.Errorf("the 64 character ScaledObject carries the label KEDA writes: %q", v)
+	err = admin.Create(ctx, scaledObject(tooLong, "long"))
+	if err == nil || !strings.Contains(err.Error(), "must be no more than 63 characters") {
+		t.Fatalf("create a ScaledObject named with 64 characters: %v, want KEDA's 63 character refusal", err)
 	}
 	if made, err := hpaOf(tooLong); err != nil || made {
 		t.Errorf("KEDA made the HPA of a ScaledObject named with 64 characters (err %v)", err)

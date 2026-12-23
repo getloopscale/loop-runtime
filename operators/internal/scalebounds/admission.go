@@ -46,7 +46,7 @@ import (
 )
 
 const (
-	// PausedReplicasAnnotation pauses a ScaledObject at its value (KEDA 2.16).
+	// PausedReplicasAnnotation pauses a ScaledObject at its value (KEDA 2.21.2).
 	PausedReplicasAnnotation = "autoscaling.keda.sh/paused-replicas"
 	// WebhookName is the name the admission webhook is registered under.
 	WebhookName = "scale-bounds.runtime.getloopscale.com"
@@ -244,27 +244,31 @@ type Bounds struct {
 	Paused   bool
 }
 
-// KEDA 2.16's defaults: a missing minReplicaCount is 0 and a missing maxReplicaCount is 100
-// (apis/keda/v1alpha1, ScaledObjectSpec).
+// KEDA 2.21.2's defaults: a missing minReplicaCount is 0 and a missing maxReplicaCount is 100
+// (apis/keda/v1alpha1/scaledobject_types.go, defaultHPAMaxReplicas).
 const kedaDefaultMax = 100
 
-// BoundsOf reads the bounds of a ScaledObject. They hold every count KEDA 2.16 writes for its
-// configuration (pkg/scaling/executor/scale_scaledobjects.go) and every count of the HPA it
-// derives (minReplicaCount, or 1 when it is 0, to maxReplicaCount):
-//   - the paused count, while PausedReplicasAnnotation is set;
+// BoundsOf reads the bounds of a ScaledObject. They hold every count KEDA 2.21.2 writes for its
+// configuration (pkg/scaling/executor/scale_scaledobjects.go and, for a pause,
+// controllers/keda/scaledobject_controller.go) and every count of the HPA it derives
+// (minReplicaCount, or 1 when it is 0, to maxReplicaCount):
+//   - the paused count, while PausedReplicasAnnotation is set: the controller deletes the HPA
+//     and writes that count itself;
 //   - minReplicaCount when the workload falls below it, and idleReplicaCount, below it, when
 //     the triggers are inactive;
-//   - minReplicaCount, or 1 when it is 0, when the triggers activate a workload at zero (KEDA
-//     refuses a maxReplicaCount below 1 when minReplicaCount is 0);
-//   - fallback.replicas when a scaler fails, if it is set and not 0.
+//   - minReplicaCount, or 1 when it is 0, when the triggers activate a workload at zero or
+//     activation is forced (KEDA refuses a maxReplicaCount below 1 when minReplicaCount is 0);
+//   - fallback.replicas when a scaler fails, if it is set and not 0. The 2.21.2 executor does
+//     not write it: the HPA reaches it through the fallback metric, within its own bounds, so
+//     this bound is wider than what KEDA writes, never narrower.
 //
 // A ScaledObject being deleted bounds nothing (ok is false): KEDA's finalizer may restore the
 // count the workload had before KEDA scaled it (restoreToOriginalReplicaCount). A field it
 // cannot read is an error.
 //
-// One count of KEDA is outside the bounds on purpose: when a ScaledObject is paused at 0, KEDA
-// may set the HPA it derives to 1..1 before its executor writes 0, and that HPA's write of 1 is
-// refused. The executor's write of 0 still lands, so the pause completes.
+// One HPA write can fall outside the bounds: KEDA sets Paused=True and stops its scale loop
+// before it deletes the HPA, and a write the HPA makes in that window is refused. The
+// controller's write of the paused count still lands, so the pause completes.
 func BoundsOf(so *unstructured.Unstructured) (b Bounds, ok bool, err error) {
 	if so.GetDeletionTimestamp() != nil {
 		return Bounds{}, false, nil

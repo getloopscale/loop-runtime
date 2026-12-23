@@ -23,7 +23,8 @@
 #                             core's Promtail, API and loop-edge, the secrets cluster's agents,
 #                             network-check, post-core, the API restarted and ready, and the
 #                             broker tokens and data-plane keys
-#                verify       rollout-check.sh on every cluster
+#                verify       rollout-check.sh on every cluster, keda-http-addon-crd-check.sh
+#                             on the cells
 #              Every stage is idempotent. A name a stage writes goes to $INSTALL_OUTPUTS_FILE as
 #              KEY=value when that is set; a stage reads it from the environment and finds it in
 #              the clusters when it is not set.
@@ -188,7 +189,10 @@ for stage in "${stages[@]}"; do
     # sync.sh checks the clone runner before the syncs that upgrade the API.
     core | build | cell-0 | cell-1) service_auth_keys; bash infra/preprod/sync.sh "$stage" ;;
     middlewares) stage_middlewares ;;
-    verify) bash infra/staging/rollout-check.sh "${clusters[@]}" ;;
+    verify)
+      bash infra/staging/rollout-check.sh "${clusters[@]}"
+      bash infra/staging/keda-http-addon-crd-check.sh cell-0 cell-1
+      ;;
   esac
 done
 if ((${#stages[@]} == 1)); then

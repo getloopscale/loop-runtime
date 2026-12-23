@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,9 @@ type Mutant struct {
 	// Cause, when set, must appear in the output of the failing tests: it says the tests
 	// failed for the guard, not for an unrelated reason.
 	Cause string
+	// AnyCause, when set, holds causes of which one must appear: for a guard whose tests may
+	// catch it at either of two points, depending on which of two controllers acts first.
+	AnyCause []string
 }
 
 // Config is how the mutants run.
@@ -79,6 +83,9 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 			out := runMutant(t, dir, gobin, cfg.Tags, m)
 			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
 				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
+			}
+			if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
+				t.Errorf("mutant %q: the tests failed, but with none of %q:\n%s", m.Name, m.AnyCause, out)
 			}
 			for _, name := range m.CaughtBy {
 				if !regexp.MustCompile(`--- FAIL: ` + name + `\b`).Match(out) {
