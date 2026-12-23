@@ -60,15 +60,16 @@ var (
 	// vendored CRDs do: "# License: Apache-2.0. Unmodified below this header".
 	licenseHeader = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|\*)[ \t]*License:[ \t]*(Apache-2\.0|MIT|BSD-[23]-Clause|[A-Z][A-Za-z0-9.+-]*-[0-9][A-Za-z0-9.+-]*)\b`)
 	commitID      = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	// licenseDocument is the name of a license or notice file: LICENSE, LICENSE.txt,
-	// LICENSE-MIT, LICENSE.libyaml, COPYING, NOTICE.md and the like, never a source file such
-	// as license.go. Outside the roots these are not scanned for license text.
-	licenseDocument = regexp.MustCompile(`(?i)^(LICEN[CS]E|COPYING|NOTICE)([.-][A-Za-z0-9]+)?$`)
-	sourceExtension = regexp.MustCompile(`(?i)\.(go|js|mjs|cjs|ts|mts|cts|tsx|jsx|py|sh|rs|java|c|h|cc|yaml|yml|json|sql|tf|hcl|toml)$`)
+	// licenseDocument is the name of a license or notice file, from an explicit list of
+	// suffixes: LICENSE, LICENSE.txt, LICENSE.md, LICENSE.rst, LICENSE.libyaml,
+	// LICENSE.Golang, LICENSE-MIT, LICENSE-APACHE, COPYING, NOTICE and the like. Outside the
+	// roots these are not scanned for license text; any other suffix, license.go or
+	// LICENSE.tpl, is a file like any other.
+	licenseDocument = regexp.MustCompile(`(?i)^(LICEN[CS]E|COPYING|NOTICE)(\.(txt|md|rst|libyaml|golang)|-[a-z0-9]+)?$`)
 	// rootLicenseFile is the name a root's license file may have: the names the image builds
 	// keep when they copy third_party (find -name 'LICEN[CS]E*' -o -name 'COPYING*', which
-	// is case-sensitive), less .md, which .dockerignore keeps out of every build context.
-	rootLicenseFile = regexp.MustCompile(`^(LICEN[CS]E|COPYING)([.-][A-Za-z0-9]+)?$`)
+	// is case-sensitive), with no suffix .dockerignore drops from a build context.
+	rootLicenseFile = regexp.MustCompile(`^(LICEN[CS]E|COPYING)(\.txt|-[A-Z0-9]+)?$`)
 )
 
 // minLicenseConfidence is how much of the license's text a root's license file must match.
@@ -228,7 +229,7 @@ func checkRoot(repo, rel string, notices []byte) []string {
 // declares and of no other.
 func checkLicenseFile(dir, rel, name, license string) []string {
 	// The name pattern allows no path separator, so the file is in the root.
-	if !rootLicenseFile.MatchString(name) || strings.HasSuffix(name, ".md") {
+	if !rootLicenseFile.MatchString(name) {
 		return []string{fmt.Sprintf("%s/METADATA: license_file %q is not a license file of the root", rel, name)}
 	}
 	path := filepath.Join(dir, name)
@@ -404,5 +405,5 @@ func strayLicenses(repo string, roots []string) ([]string, error) {
 // isLicenseDocument reports whether a file name is a license or notice file, which carries
 // license text by design.
 func isLicenseDocument(name string) bool {
-	return name == NoticesFile || (licenseDocument.MatchString(name) && !sourceExtension.MatchString(name))
+	return name == NoticesFile || licenseDocument.MatchString(name)
 }

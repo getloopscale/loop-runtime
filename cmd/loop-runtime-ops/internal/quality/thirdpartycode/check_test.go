@@ -187,6 +187,13 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		{"a second SPDX declaration on the same line names another license", func(f map[string]string) {
 			f["mod/own.go"] = "/* " + spdx + OwnLicense + " */ /* " + spdx + "GPL-3.0-only */\npackage mod\n"
 		}, "mod/own.go: " + spdx + "GPL-3.0-only outside"},
+		{"the license file has a suffix .dockerignore drops", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE.log"] = apacheLicense
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: LICENSE.log", 1)
+		}, `license_file "LICENSE.log" is not a license file of the root`},
+		{"a template named like a license sits outside a root", func(f map[string]string) {
+			f["charts/x/templates/NOTICE.tpl"] = "{{/* " + spdx + "MIT */}}\n"
+		}, "charts/x/templates/NOTICE.tpl: " + spdx + "MIT outside"},
 		{"an ES module named like a license sits outside a root", func(f map[string]string) {
 			f["web/LICENSE.mjs"] = "// " + spdx + "MIT\n"
 		}, "web/LICENSE.mjs: " + spdx + "MIT outside"},
