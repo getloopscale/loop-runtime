@@ -177,12 +177,15 @@ MarkRelease ==
 
 RemoveFinalizer ==
     \* An update in a gone namespace is refused: only a terminating one's hold is released.
+    \* In a namespace created again after the release, it is released without a new listing.
     /\ phase = "terminating" /\ released /\ binding = "held" /\ binding' = "released"
     /\ UNCHANGED <<phase, closed, writers, content, sawEmpty, operator>>
 
+\* A hold the namespace controller left behind, having checked the namespace before the hold
+\* was stored and finalized it after the release, is no absence (#1202).
 DeclareAbsent ==
     /\ ~absent
-    /\ \/ released /\ binding # "held"
+    /\ \/ released /\ binding \notin {"held", "orphan"}
        \/ phase = "gone" /\ ~CheckHold
     /\ absent' = TRUE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, released, fAtRelease>>
@@ -248,7 +251,7 @@ TypeOK ==
 
 \* Once the environment is declared absent, nothing of it is left in etcd, then or
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
-NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan")
+NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan" /\ binding # "orphan")
 
 \* The listing is what shows the namespace held nothing fenced when the release went on
 \* record: the drain and the hold alone keep orphans out, and leave the namespace controller

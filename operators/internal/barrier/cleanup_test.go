@@ -104,17 +104,28 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 		t.Error("the operator created a namespace not marked for cleanup")
 	}
 	releasedEnv, released := record(t, true, false, true)
-	if err := adminStore().MarkCleanup(ctx, releasedEnv, released); err == nil {
-		t.Error("a cleanup was put on record for a released namespace")
-	}
 	if err := create(released, map[string]string{barrier.CleanupLabel: releasedEnv}); err == nil {
-		t.Error("the operator created a released namespace")
+		t.Error("the operator created a released namespace not marked for cleanup")
 	}
 
-	// Marked for cleanup, then released: the release is the end of it.
+	// Released, then marked for cleanup: a hold left under the gone name after the release.
 	laterEnv, later := record(t, true, true, true)
-	if err := create(later, map[string]string{barrier.CleanupLabel: laterEnv}); err == nil {
-		t.Error("the operator created a namespace released after it was marked for cleanup")
+	if err := create(later, map[string]string{barrier.CleanupLabel: laterEnv}); err != nil {
+		t.Errorf("the operator could not create a released namespace marked for cleanup: %v", err)
+	}
+
+	// Once the environment is deleted, nothing is created for it any more.
+	doneEnv, done := record(t, true, true, false)
+	cm := &corev1.ConfigMap{}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: barrier.Name(doneEnv)}, cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["phase"] = string(barrier.PhaseDeleted)
+	if err := admin.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if err := create(done, map[string]string{barrier.CleanupLabel: doneEnv}); err == nil {
+		t.Error("the operator created a namespace of a deleted environment")
 	}
 
 	live, err := newNamespace(ctx, "cleanup-live")

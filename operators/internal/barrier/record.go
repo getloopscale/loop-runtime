@@ -474,8 +474,8 @@ func (s *Store) Close(ctx context.Context, environment string) error {
 }
 
 // MarkCleanup puts on record that the operator creates namespace again for cleanup, on
-// condition that the environment is drained, namespace is one of its own, and its release is
-// not on record. Marking it again changes nothing.
+// condition that the environment is drained and namespace is one of its own. Marking it again
+// changes nothing.
 func (s *Store) MarkCleanup(ctx context.Context, environment, namespace string) error {
 	return s.change(ctx, environment, func(r *Record) (bool, error) {
 		if err := r.cleanable(environment, namespace); err != nil {
@@ -497,9 +497,6 @@ func (r Record) cleanable(environment, namespace string) error {
 	}
 	if !slices.Contains(r.Namespaces, namespace) {
 		return fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
-	}
-	if _, ok := r.ReleasedUID(namespace); ok {
-		return fmt.Errorf("%w: the release of %s is on record", ErrNotAbsent, namespace)
 	}
 	return nil
 }
