@@ -259,6 +259,7 @@ check absence-recreate-open-record AbsenceProof pass 10
 # Each CREATE of the namespace again goes on record as a pending attempt, so the environment
 # is not marked deleted while one is in flight (#1236).
 check absence-recreate-off-record AbsenceProof invariant:NoNamespaceAfterAbsent 10
+check absence-proof-unstable AbsenceProof invariant:NoNamespaceAfterAbsent 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
