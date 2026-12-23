@@ -24,6 +24,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -111,8 +112,8 @@ func setupReadinessSource(cfg config.Config, logger *slog.Logger) environments.R
 // setupImageSizeCap builds the size cap the build loop holds each pushed image
 // to (#681), and refuses to start without it when the tenant registry is ECR:
 // a build loop without the cap would release images of any size.
-func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
-	sizeCap, err := backgroundloops.NewImageSizeCap(ctx, cfg, bgAdapter, logger)
+func setupImageSizeCap(cfg config.Config, tenantRegistry *tenantregistry.AWS, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
+	sizeCap, err := backgroundloops.NewImageSizeCap(cfg, tenantRegistry, bgAdapter, logger)
 	if err != nil {
 		logger.Error("refusing to start", "error", err)
 		os.Exit(1)
@@ -123,8 +124,8 @@ func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.Pgx
 // setupTenantRepositories builds the deleter of tenant image repositories, and refuses to
 // start without it when the tenant registry is ECR: deleted projects would keep their
 // images (#1018).
-func setupTenantRepositories(ctx context.Context, cfg config.Config, logger *slog.Logger) registrycleanup.Repositories {
-	repositories, err := backgroundloops.NewTenantRepositories(ctx, cfg)
+func setupTenantRepositories(cfg config.Config, tenantRegistry *tenantregistry.AWS, logger *slog.Logger) registrycleanup.Repositories {
+	repositories, err := backgroundloops.NewTenantRepositories(cfg, tenantRegistry)
 	if err != nil {
 		logger.Error("refusing to start", "error", err)
 		os.Exit(1)
@@ -223,4 +224,16 @@ func waitForBackgroundGoroutines(bgWg *sync.WaitGroup, logger *slog.Logger) {
 	case <-time.After(30 * time.Second):
 		logger.Warn("background goroutines did not stop within 30s, proceeding with shutdown")
 	}
+}
+
+// setupTenantRegistry opens the ECR tenant registry clients the whole API shares (nil when the
+// tenant registry is not ECR), and refuses to start when it cannot: builds, image checks and
+// cleanup all depend on them.
+func setupTenantRegistry(ctx context.Context, cfg config.Config, logger *slog.Logger) *tenantregistry.AWS {
+	clients, err := backgroundloops.NewTenantRegistry(ctx, cfg)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return clients
 }

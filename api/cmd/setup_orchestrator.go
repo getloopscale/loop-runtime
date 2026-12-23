@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -215,6 +216,7 @@ func setupOrchestrator(
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
 	tenantRepositories registrycleanup.Repositories,
+	tenantRegistry *tenantregistry.AWS,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -262,20 +264,14 @@ func setupOrchestrator(
 		Secrets:          deploySecrets,
 	})
 
-	var signedImages builds.SignedImageFinder = store.NewAppAttestationStoreSqlc(dbAdapter)
-	if cfg.TenantRegistryECR {
-		// The lifecycle policy of the tenant repositories expires old images; a reused
-		// digest the registry no longer holds is built again (#73).
-		clients, err := tenantregistry.NewAWSFromEnvironment(context.Background(), cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
-		if err != nil {
-			// Building without the check would reuse expired digests again: refuse to start.
-			logger.Error("the tenant registry check cannot start", "error", err)
-			os.Exit(1)
-		}
-		signedImages = &imagecheck.PresentImages{Finder: signedImages, RegistryFor: clients.ImageCheck, RegistryURL: cfg.RegistryURL}
+	signedImages, err := signedImageFinder(cfg, tenantRegistry, store.NewAppAttestationStoreSqlc(dbAdapter))
+	if err != nil {
+		// Building without the check would reuse expired digests again: refuse to start.
+		logger.Error("the tenant registry check cannot start", "error", err)
+		os.Exit(1)
 	}
 	// Every build ensures its repositories and gets a push credential of its own tenant.
-	buildRegistry, err := newBuildRegistry(context.Background(), cfg)
+	buildRegistry, err := newBuildRegistry(cfg, tenantRegistry)
 	if err != nil {
 		logger.Error("the build registry cannot start", "error", err)
 		os.Exit(1)
@@ -642,4 +638,18 @@ func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) bui
 	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
 	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
 	return parts
+}
+
+// signedImageFinder is the finder of reusable signed images. With an ECR tenant registry the
+// lifecycle policy of the tenant repositories expires old images, so a reused digest is
+// checked against the registry, through the tenant's session, and built again when the
+// registry no longer holds it (#73).
+func signedImageFinder(cfg config.Config, tenantRegistry *tenantregistry.AWS, attestations builds.SignedImageFinder) (builds.SignedImageFinder, error) {
+	if !cfg.TenantRegistryECR {
+		return attestations, nil
+	}
+	if tenantRegistry == nil {
+		return nil, errors.New("signed image check: the tenant registry is ECR and its clients are nil")
+	}
+	return &imagecheck.PresentImages{Finder: attestations, RegistryFor: tenantRegistry.ImageCheck, RegistryURL: cfg.RegistryURL}, nil
 }

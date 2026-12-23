@@ -321,18 +321,38 @@ func NewReadinessSource(cfg config.Config) (environments.ReplicasReadySource, er
 	return source, nil
 }
 
-// NewImageSizeCap builds the image size cap of the build loop (#681) on the
-// tenant registry and the plan limits, or returns nil when the tenant registry
-// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It reads and deletes through a
-// session of the tenant-registry role tagged with the image's tenant. Both binaries
-// call it and refuse to start on its error.
-func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+// NewTenantRegistry opens the clients of the ECR tenant registry that a process shares, or
+// returns nil, nil when the tenant registry is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It
+// reads the process's AWS account once, and every consumer built on it shares one session
+// cache per tenant. Each binary calls it once and passes the result to every consumer.
+func NewTenantRegistry(ctx context.Context, cfg config.Config) (*tenantregistry.AWS, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
 	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
 	if err != nil {
-		return nil, fmt.Errorf("image size cap: %w", err)
+		return nil, fmt.Errorf("tenant registry: %w", err)
+	}
+	return clients, nil
+}
+
+// errNoTenantRegistry is returned by a consumer of the ECR tenant registry built without its
+// clients: the process skipped NewTenantRegistry.
+func errNoTenantRegistry(consumer string) error {
+	return fmt.Errorf("%s: the tenant registry is ECR and its clients are nil: open them once with NewTenantRegistry", consumer)
+}
+
+// NewImageSizeCap builds the image size cap of the build loop (#681) on the
+// tenant registry and the plan limits, or returns nil when the tenant registry
+// is not ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR). It reads and deletes through a
+// session of the tenant-registry role tagged with the image's tenant, from the
+// process's shared clients. Both binaries call it and refuse to start on its error.
+func NewImageSizeCap(cfg config.Config, clients *tenantregistry.AWS, workerPool *db.PgxAdapter, logger *slog.Logger) (builds.ImageSizeCap, error) {
+	if !cfg.TenantRegistryECR {
+		return nil, nil
+	}
+	if clients == nil {
+		return nil, errNoTenantRegistry("image size cap")
 	}
 	return &imagecheck.SizeCap{
 		RegistryFor: clients.ImageCheck,
@@ -343,15 +363,14 @@ func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxA
 	}, nil
 }
 
-// NewTenantRepositories builds the lister and deleter of tenant image repositories (#1018); nil, nil
-// when the tenant registry is not ECR.
-func NewTenantRepositories(ctx context.Context, cfg config.Config) (registrycleanup.Repositories, error) {
+// NewTenantRepositories builds the lister and deleter of tenant image repositories (#1018) from
+// the process's shared clients; nil, nil when the tenant registry is not ECR.
+func NewTenantRepositories(cfg config.Config, clients *tenantregistry.AWS) (registrycleanup.Repositories, error) {
 	if !cfg.TenantRegistryECR {
 		return nil, nil
 	}
-	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
-	if err != nil {
-		return nil, fmt.Errorf("tenant registry cleanup: %w", err)
+	if clients == nil {
+		return nil, errNoTenantRegistry("tenant registry cleanup")
 	}
 	// The API's role lists the registry; only a tenant's session deletes its repositories.
 	return registrycleanup.ECRRepositories{

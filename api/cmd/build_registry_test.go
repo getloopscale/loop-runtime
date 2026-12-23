@@ -14,10 +14,10 @@ import (
 // Without ECR the API starts only with a static registry config, and every build pushes
 // with it.
 func TestBuildRegistryWithoutECRNeedsTheStaticConfig(t *testing.T) {
-	if _, err := newBuildRegistry(context.Background(), config.Config{}); err == nil || !strings.Contains(err.Error(), "LOOP_RUNTIME_BUILD_REGISTRY_CONFIG") {
+	if _, err := newBuildRegistry(config.Config{}, nil); err == nil || !strings.Contains(err.Error(), "LOOP_RUNTIME_BUILD_REGISTRY_CONFIG") {
 		t.Errorf("err = %v, want one naming LOOP_RUNTIME_BUILD_REGISTRY_CONFIG", err)
 	}
-	registry, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: `{"auths":{}}`})
+	registry, err := newBuildRegistry(config.Config{BuildRegistryConfig: `{"auths":{}}`}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestBuildRegistryWithoutECRNeedsTheStaticConfig(t *testing.T) {
 
 // A static config that is not a Docker config is refused at startup, not at the first push.
 func TestBuildRegistryRefusesAStaticConfigThatIsNotJSON(t *testing.T) {
-	if _, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: "auths"}); err == nil {
+	if _, err := newBuildRegistry(config.Config{BuildRegistryConfig: "auths"}, nil); err == nil {
 		t.Error("a static registry config that is not JSON was accepted")
 	}
 }
@@ -37,12 +37,12 @@ func TestBuildRegistryRefusesAStaticConfigThatIsNotJSON(t *testing.T) {
 // else would reach BuildKit and fail at the first push of the first build.
 func TestBuildRegistryRefusesAStaticConfigThatIsNotADockerConfig(t *testing.T) {
 	for _, bad := range []string{`{"x":1}`, `{"auths":[]}`, `[]`} {
-		if _, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: bad}); err == nil {
+		if _, err := newBuildRegistry(config.Config{BuildRegistryConfig: bad}, nil); err == nil {
 			t.Errorf("the static registry config %s was accepted", bad)
 		}
 	}
 	drill := `{"auths":{"registry.digitalocean.com":{"auth":"dG9rZW46dG9rZW4="}}}`
-	registry, err := newBuildRegistry(context.Background(), config.Config{BuildRegistryConfig: drill})
+	registry, err := newBuildRegistry(config.Config{BuildRegistryConfig: drill}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

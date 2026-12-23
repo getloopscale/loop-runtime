@@ -37,6 +37,7 @@ import (
 	ratelimit "github.com/getloopscale/loop-runtime/api/internal/middleware/ratelimit"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/server"
+	"github.com/getloopscale/loop-runtime/api/internal/tenantregistry"
 	"github.com/getloopscale/loop-runtime/api/internal/tracing"
 
 	"k8s.io/klog/v2"
@@ -127,6 +128,7 @@ func main() {
 	var bgStores *StoreDeps
 
 	var bgAdapter *db.PgxAdapter
+	var tenantRegistry *tenantregistry.AWS
 	var cellCapacity *placement.RoundRobinEngine
 	var workflows *WorkflowDeps
 	var orchDeps *OrchestratorDeps
@@ -189,9 +191,12 @@ func main() {
 		// One measure of the cells for placement and for the admission of every
 		// deploy and scale (#1027).
 		cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
+		// One set of tenant registry clients for the whole process: one caller identity read
+		// and one session cache per tenant, shared by builds, image checks and cleanup.
+		tenantRegistry = setupTenantRegistry(shutdownCtx, cfg, logger)
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
 			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
-			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
+			newRepositoryStore(bgAdapter), setupTenantRepositories(cfg, tenantRegistry, logger), tenantRegistry)
 		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
 			orchDeps.ReleaseScaler.Capacity = cellCapacity
@@ -225,7 +230,7 @@ func main() {
 		dh, cfZoneClient := setupDomains(stores, cfg, logger)
 		domainHandler = dh
 		readinessSource := setupReadinessSource(cfg, logger)
-		imageSizeCap := setupImageSizeCap(shutdownCtx, cfg, bgAdapter, logger)
+		imageSizeCap := setupImageSizeCap(cfg, tenantRegistry, bgAdapter, logger)
 
 		startLoopsElection(shutdownCtx, &bgWg, cfg, bgAdapter, logger, func(loopsCtx context.Context) {
 			startLeaderLoops(loopsCtx, &bgWg,

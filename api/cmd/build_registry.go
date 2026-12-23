@@ -4,7 +4,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 
@@ -20,7 +19,7 @@ import (
 // registry, repositories are created and push credentials minted through sessions of the
 // tenant-registry role tagged with the build's tenant; the API's own role only assumes it.
 // Any other registry gets the static config every build pushes with.
-func newBuildRegistry(ctx context.Context, cfg config.Config) (builds.BuildRegistry, error) {
+func newBuildRegistry(cfg config.Config, clients *tenantregistry.AWS) (builds.BuildRegistry, error) {
 	if !cfg.TenantRegistryECR {
 		if cfg.BuildRegistryConfig == "" {
 			return nil, errors.New("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG is required when the tenant registry is not ECR: builds push with it")
@@ -37,9 +36,8 @@ func newBuildRegistry(ctx context.Context, cfg config.Config) (builds.BuildRegis
 	if err != nil {
 		return nil, err
 	}
-	clients, err := tenantregistry.NewAWSFromEnvironment(ctx, cfg.TenantRegistryRoleARN, cfg.TenantRegistrySessionSeconds)
-	if err != nil {
-		return nil, err
+	if clients == nil {
+		return nil, errors.New("build registry: the tenant registry is ECR and its clients are nil")
 	}
 	return tenantregistry.ECRBuildRegistry{
 		Repositories: &tenantregistry.Repositories{
