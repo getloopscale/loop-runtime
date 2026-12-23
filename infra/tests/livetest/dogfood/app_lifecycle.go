@@ -394,6 +394,20 @@ func (e *Engine) SubmitBuild(ctx context.Context, request map[string]any) (strin
 type Build struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
+	Apps   []struct {
+		Name  string `json:"name"`
+		Image string `json:"image"`
+	} `json:"apps"`
+}
+
+// AppImage is the image the build names for app, "" when it names none.
+func (b Build) AppImage(app string) string {
+	for _, a := range b.Apps {
+		if a.Name == app {
+			return a.Image
+		}
+	}
+	return ""
 }
 
 // GetBuild reads a build.

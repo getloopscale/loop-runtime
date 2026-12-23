@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"slices"
 	"strings"
 
@@ -50,10 +51,15 @@ func NewRegistryReader(ctx context.Context) (RegistryReader, error) {
 	return ecr.NewFromConfig(cfg), nil
 }
 
-// TenantRepository is the repository of an app's images, as the build names it
-// (naming.ImageTag): <prefix>/<tenant>/<project>-<app>.
-func TenantRepository(prefix, tenantID, project, app string) string {
-	return fmt.Sprintf("%s/%s/%s-%s", prefix, tenantID, project, app)
+// RepositoryOfImage returns the repository of a digest reference
+// (<registry host>/<repository>@<digest>), which the build names for each app.
+func RepositoryOfImage(image string) (string, error) {
+	name, digest, ok := strings.Cut(image, "@")
+	host, repository, hasPath := strings.Cut(name, "/")
+	if !ok || !strings.HasPrefix(digest, "sha256:") || !hasPath || host == "" || repository == "" {
+		return "", fmt.Errorf("image %q is not <registry host>/<repository>@sha256:<digest>", image)
+	}
+	return repository, nil
 }
 
 // ListRepository returns every manifest of repo, by digest, with its tags sorted.
@@ -132,6 +138,31 @@ func ImageWithTag(images map[string]RepositoryImage, tag string) (RepositoryImag
 // after lost: a manifest as its digest, a tag as "<digest> tagged <tag>". Both are sorted.
 func RepositoryChanges(before, after map[string]RepositoryImage) (added, lost []string) {
 	return missingFrom(before, after), missingFrom(after, before)
+}
+
+// IsBuildCache reports whether image is the build cache a build exported (naming.BuildCacheTag).
+func IsBuildCache(image RepositoryImage) bool {
+	return slices.Contains(image.Tags, naming.BuildCacheTag)
+}
+
+// RepositoryChangesApartFromCache is RepositoryChanges without the build cache. Every build
+// exports its cache to the buildcache tag, a refused one too, so a cache manifest that is
+// new in after and carries no other tag is not an addition, and the tag moving off the old
+// one is not a loss. Any other tag, on a cache manifest too, still shows.
+func RepositoryChangesApartFromCache(before, after map[string]RepositoryImage) (added, lost []string) {
+	withoutCacheTag := func(images map[string]RepositoryImage, dropNewCache bool) map[string]RepositoryImage {
+		out := make(map[string]RepositoryImage, len(images))
+		for digest, image := range images {
+			cache := IsBuildCache(image)
+			image.Tags = slices.DeleteFunc(slices.Clone(image.Tags), func(tag string) bool { return tag == naming.BuildCacheTag })
+			if _, old := before[digest]; dropNewCache && !old && cache && len(image.Tags) == 0 {
+				continue
+			}
+			out[digest] = image
+		}
+		return out
+	}
+	return RepositoryChanges(withoutCacheTag(before, false), withoutCacheTag(after, true))
 }
 
 // missingFrom lists the manifests and tags of has that from does not hold.

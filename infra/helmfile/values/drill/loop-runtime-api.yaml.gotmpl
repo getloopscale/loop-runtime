@@ -54,6 +54,11 @@ config:
 
 # Bug #65: the DO Spaces key pair, exported by drill-helmfile-bootstrap.sh (Phase
 # 2.5) as LOOP_RUNTIME_SPACES_KEY / LOOP_RUNTIME_SPACES_SECRET before any sync.
+# Builds push to DOCR with the token drill-helmfile-bootstrap.sh writes into this Secret;
+# each build copies it into its own Secret.
+buildRegistryConfigSecret:
+  name: loop-runtime-build-registry-config
+  key: config.json
 secrets:
   minioAccessKey: {{ requiredEnv "LOOP_RUNTIME_SPACES_KEY" | quote }}
   minioSecretKey: {{ requiredEnv "LOOP_RUNTIME_SPACES_SECRET" | quote }}

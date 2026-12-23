@@ -63,7 +63,7 @@ func (f consistencyFixture) submitWithHooks(t *testing.T, commit string, hooks *
 	workflows := &capturedWorkflows{}
 	_, err := journeyOrchestrator(adapter, hooks, workflows).SubmitBuild(ctx, deploycontracts.SubmitBuildRequest{
 		TenantID: f.tenant, ProjectID: "shop", Environment: "production", CommitSHA: commit,
-		Apps: journeyApps(), CreatedBy: f.tenant + "-owner",
+		Apps: journeyApps(), CreatedBy: f.owner,
 	})
 	return workflows, err
 }

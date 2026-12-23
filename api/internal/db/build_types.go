@@ -42,9 +42,13 @@ import (
 
 // Build represents a build record in the database.
 type Build struct {
-	ID              string          `json:"id"`
-	TenantID        string          `json:"tenant_id"`
-	ProjectID       string          `json:"project_id"`
+	ID        string `json:"id"`
+	TenantID  string `json:"tenant_id"`
+	ProjectID string `json:"project_id"`
+	// ProjectRef is the id of the project row the build was submitted under
+	// (builds.project_ref), which names the project's repositories. Empty once
+	// that project is deleted.
+	ProjectRef      string          `json:"project_ref,omitempty"`
 	Environment     string          `json:"environment"`
 	Status          string          `json:"status"`
 	CommitSHA       string          `json:"commit_sha,omitempty"`

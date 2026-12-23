@@ -133,6 +133,10 @@ type BuildAppInfo struct {
 	// build delivered that image. Its log then has no install or image phase
 	// for the app.
 	ImageReused bool `json:"image_reused,omitempty"`
+	// Image is the reference of the image the app runs,
+	// <registry>/<prefix>/<tenant>/<project id>/<app>@<digest>: built by this build
+	// or reused. Absent until the build's release recorded the digest.
+	Image string `json:"image,omitempty"`
 }
 
 // BuildStatusResponse is the JSON response for GET /builds/:id.

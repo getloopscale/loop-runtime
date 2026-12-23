@@ -1251,6 +1251,13 @@ components:
     Project:
       type: object
       additionalProperties: true
+      properties:
+        id:
+          type: string
+          description: >-
+            the project id (proj- and 8 hex digits). A project deleted and created again under
+            the same name gets a new id; its images live under <prefix>/<tenant>/<id>/<app>.
+        name: {type: string}
     ProjectDeletion:
       type: object
       required: [id, project, environment, state, step, attempts, last_error, requested_at, updated_at, completed_at, status_url]
@@ -1273,6 +1280,23 @@ components:
     Build:
       type: object
       additionalProperties: true
+      properties:
+        build_id: {type: string}
+        project_id: {type: string, description: the project's name}
+        apps:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            properties:
+              name: {type: string}
+              type: {type: string}
+              image_reused: {type: boolean}
+              image:
+                type: string
+                description: >-
+                  the image the app runs, <registry>/<prefix>/<tenant>/<project id>/<app>@<digest>;
+                  absent until the build's release recorded the digest
     Environment:
       type: object
       additionalProperties: true

@@ -20,12 +20,16 @@ type BuildPlan struct {
 
 // AppBuildPlan contains resolved build instructions for a single app.
 type AppBuildPlan struct {
-	AppName          string            // e.g., "api"
-	ImageTag         string            // e.g., "registry.do.com/tenant/project-api:sha123-build-0a1b2c3d4e5f6a7b"
+	AppName string // e.g., "api"
+	// Repository is the app's repository under the registry host,
+	// "<prefix>/<tenant>/<project ref>/<app>" (naming.TenantRepository): the
+	// repository the API creates before the build pushes to it.
+	Repository       string
+	ImageTag         string            // e.g., "registry.do.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/api:sha123-build-0a1b2c3d4e5f6a7b"
 	DockerfilePath   string            // resolved — absolute in workspace (e.g., "/workspace/apps/api/Dockerfile")
 	ContextPath      string            // e.g., "/workspace" or "/workspace/apps/api"
 	BuildArgs        map[string]string // from AppUnit.Env + system vars (COMMIT_SHA, APP_NAME)
-	CacheRef         string            // OCI cache ref (e.g., "registry.do.com/tenant/project/api:buildcache")
+	CacheRef         string            // OCI cache ref (e.g., "registry.do.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/api:buildcache")
 	LanguageStrategy string            // resolved strategy name (e.g., "node", "python", "custom")
 	Runtime          string            // services.json runtime: "python" | "node" — the build-strategy key (T0.1, F-dom-2 wiring)
 	Build            string            // "dockerfile", "buildpack", "custom"
@@ -45,15 +49,18 @@ type AppBuildPlan struct {
 
 // CreateBuildPlan resolves AppUnit[] into concrete build instructions.
 // Each AppUnit produces one AppBuildPlan with all paths, tags, and args resolved.
-func CreateBuildPlan(units []AppUnit, tenantID, projectID, commitSHA, buildID, registryURL string) BuildPlan {
+// The images go to the project's own repositories, named by its id (projectRef);
+// a build whose owners name no ECR repository is refused.
+func CreateBuildPlan(units []AppUnit, registry naming.TenantRegistry, tenantID string, projectRef naming.ProjectRef, commitSHA, buildID string) (BuildPlan, error) {
 	plans := make([]AppBuildPlan, 0, len(units))
 
 	for _, unit := range units {
-		// ARCH-001 fix: single source of truth for image tag format
-		imageTag := naming.ImageTag(registryURL, tenantID, projectID, unit.Name, naming.BuildImageTag(commitSHA, buildID))
-
-		cacheRef := fmt.Sprintf("%s/%s/%s-%s:buildcache",
-			registryURL, tenantID, projectID, unit.Name)
+		image, err := registry.Image(tenantID, projectRef, unit.Name)
+		if err != nil {
+			return BuildPlan{}, fmt.Errorf("plan the build of app %q: %w", unit.Name, err)
+		}
+		imageTag := image.Tag(naming.BuildImageTag(commitSHA, buildID))
+		cacheRef := image.CacheRef()
 
 		// Resolve Dockerfile path in workspace.
 		// T2.2/D4 (plan simplify-deploy-loopzerokit-only): the BYO user-Dockerfile
@@ -99,6 +106,7 @@ func CreateBuildPlan(units []AppUnit, tenantID, projectID, commitSHA, buildID, r
 
 		plans = append(plans, AppBuildPlan{
 			AppName:          unit.Name,
+			Repository:       image.Repository,
 			ImageTag:         imageTag,
 			DockerfilePath:   dockerfilePath,
 			ContextPath:      contextPath,
@@ -115,7 +123,7 @@ func CreateBuildPlan(units []AppUnit, tenantID, projectID, commitSHA, buildID, r
 		})
 	}
 
-	return BuildPlan{Apps: plans}
+	return BuildPlan{Apps: plans}, nil
 }
 
 // resolveLanguageStrategy maps a services.json `runtime` to a language

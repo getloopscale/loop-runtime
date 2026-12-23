@@ -31,6 +31,15 @@ value regardless of the ConfigMap or an envFrom Secret.
 - name: CELL_0_KUBECONFIG
   value: /etc/loop-runtime/cell-0-kubeconfig
 {{- end }}
+{{- with .Values.buildRegistryConfigSecret }}
+{{- if .name }}
+- name: LOOP_RUNTIME_BUILD_REGISTRY_CONFIG
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name }}
+      key: {{ .key | default "config.json" }}
+{{- end }}
+{{- end }}
 {{- include "loop-runtime-common.secretKeyRefs" . }}
 {{- with .Values.rateLimitStore }}
 {{- if .host }}

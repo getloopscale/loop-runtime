@@ -27,7 +27,7 @@ type fakeSignedImageFinder struct {
 	lookups  []string // "tenant/project/commit"
 }
 
-func (f *fakeSignedImageFinder) FindSignedImages(_ context.Context, _ db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
+func (f *fakeSignedImageFinder) FindSignedImages(_ context.Context, _ db.DBTX, tenantID, projectID string, _ naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
 	f.lookups = append(f.lookups, tenantID+"/"+projectID+"/"+commitSHA+"/"+sourceDigest)
 	if f.err != nil {
 		return nil, f.err
@@ -53,6 +53,8 @@ const (
 
 func orchestratorWithFinder(f *orchestratorFakes, finder builds.SignedImageFinder) *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    testRegistryURL,
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,

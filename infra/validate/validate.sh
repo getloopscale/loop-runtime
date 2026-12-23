@@ -220,6 +220,22 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     signature are gone, and the first release's image is whole. Deletes the project,
 #     asks for the team's deletion and deletes the account's identity. About 12 minutes,
 #     most of it the large build.
+#   build-cache-reuse: deploys the env-probe app to its own project twice, from two sources
+#     that differ only in a file the bundle's .dockerignore leaves out of the build context.
+#     The first build exports its cache to the buildcache tag of the app's repository; the
+#     second is not reused (its source is new), imports that cache, and answers every step of
+#     the build stage after FROM from it (WORKDIR, COPY . . and the install, each named at its
+#     position) in BuildKit's last attempt, read from BuildKit's progress through the API's admin
+#     log route (#1251). Deletes the project. About two builds.
+#   tenant-registry-isolation: asks core for a token of the API's service account, assumes the
+#     API's AWS role with it and from there the tenant-registry role for two tenants of its
+#     own, A and B. Each creates its repository with the API's request and A pushes an image
+#     to its own through the registry; then A creating or tagging a repository of B, deleting
+#     B's repository and pushing to it are each refused (AccessDenied, and the registry's 403
+#     DENIED for the push), and B's repository is whole and empty. B pushes and pulls its own
+#     image, and A reading it is refused (403 DENIED on the pull, AccessDenied on BatchGetImage
+#     and DescribeImages). Each tenant deletes its own
+#     repository at the end (#1251). A few seconds; it builds nothing.
 #   every-cell: lists the cells of the ClusterCredentials on core, every cell of
 #     CELL_CONTEXTS among them, and on each cell at the same time signs up a new account,
 #     pins its team to the cell through POST /api/v1/admin/tenants/pin on the API's service,
@@ -280,7 +296,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || build-cache-reuse || tenant-registry-isolation || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -311,11 +327,11 @@ JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
 "pair: gitops-pair"
 "validate: app-lifecycle || j10 || j11 || j14"
-"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves"
+"validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || plan-limits || early-access-waves || tenant-registry-isolation"
 "webhooks: webhooks"
 "cli: cli"
 "mcp: mcp-platform"
-"probe: probe-failure || image-size-cap"
+"probe: probe-failure || image-size-cap || build-cache-reuse"
 "cells: every-cell"
 )
 # The journeys this environment cannot run leave their groups. They are declared in LEFT_OUT,

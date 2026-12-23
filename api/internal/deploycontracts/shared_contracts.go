@@ -83,6 +83,9 @@ type AppRelease struct {
 	// deploys the signed image an earlier build of the same commit produced,
 	// and the attestation fields above are copied from that build.
 	ImageReused bool `json:"image_reused,omitempty"`
+	// CacheExportRequested is true when the app's image step exported the build cache
+	// (argo.CacheExportOutput); a --no-cache or reused app exported none.
+	CacheExportRequested bool `json:"cache_export_requested,omitempty"`
 }
 
 // WorkflowSpec contains everything needed to submit a build workflow.
@@ -112,6 +115,10 @@ type WorkflowSpec struct {
 	Plan          *BuildPlan // v2: resolved build plan (when present, WorkflowBuilder uses this instead of Apps)
 	CorrelationID string
 	Namespace     string // Target namespace for the workflow (e.g., "build-acme")
+	// RegistryConfig is the BuildKit registry config (a Docker config.json) holding the
+	// build's own registry credential, its tenant's. The submitter writes it as the
+	// build's Secret, owned by the Workflow. Required: a build has no other credential.
+	RegistryConfig []byte
 }
 
 // WorkflowStatus represents the external state of a build workflow.

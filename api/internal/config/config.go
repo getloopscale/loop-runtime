@@ -10,6 +10,8 @@ package config
 import (
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/api/internal/buildlimits"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"net/url"
 	"os"
@@ -422,6 +424,29 @@ type Config struct {
 	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
 	// repositories.
 	TenantRegistryECR bool
+	// TenantRegistryRoleARN is the tenant-registry role (LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN)
+	// the API assumes with the session tag loopscale:tenant=<tenant> for every call on a
+	// tenant's repositories and for each build's push credential. Required with an ECR
+	// tenant registry.
+	TenantRegistryRoleARN string
+	// TenantRegistrySessionSeconds is how long such a session lasts
+	// (LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS, 3600 by default, at most the role's
+	// maximum session duration). It must outlast a build's deadline plus the credential margin.
+	TenantRegistrySessionSeconds int
+	// TenantRegistryKMSKeyARN encrypts the tenant repositories the API creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN); empty is AES256.
+	TenantRegistryKMSKeyARN string
+	// TenantRegistryUntaggedExpireDays and TenantRegistryKeepTaggedCount are the lifecycle
+	// the API puts on every tenant repository it creates
+	// (LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS, 7 by default, and
+	// LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT, 10 by default).
+	TenantRegistryUntaggedExpireDays int
+	TenantRegistryKeepTaggedCount    int
+	// BuildRegistryConfig is the BuildKit registry config every build gets when the tenant
+	// registry is not ECR (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for the
+	// k3d development registry. It is a credential, so the chart sets it from a Secret. The
+	// API refuses to start without one in that case.
+	BuildRegistryConfig string
 	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
 	// A project's deletion and a team's purge delete their repositories either way.
@@ -687,19 +712,25 @@ func Load() Config {
 			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
 			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
 		},
-		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
-		TenantProvisioners:       listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
-		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
-		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
-		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
-		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
+		EnvReadinessChecker:              os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:                      os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:                     os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:                   os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:                listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:               listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
+		PlatformEventSourcesJSON:         os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:                       os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:                  os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:                os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		TenantRegistryRoleARN:            os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN"),
+		TenantRegistrySessionSeconds:     l.int("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS", 3600),
+		TenantRegistryKMSKeyARN:          os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN"),
+		TenantRegistryUntaggedExpireDays: l.int("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS", 7),
+		TenantRegistryKeepTaggedCount:    l.int("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT", 10),
+		BuildRegistryConfig:              os.Getenv("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG"),
+		RegistrySweepDryRun:              os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TrustedProxyCIDRs:                os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:                os.Getenv("BILLING_UPGRADE_URL"),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -729,7 +760,7 @@ func Load() Config {
 	// The local k3d registry exists only in development; elsewhere an unset REGISTRY_URL
 	// is an error in Validate, not a push to a host that does not exist.
 	if cfg.RegistryURL == "" && cfg.Env == "development" {
-		cfg.RegistryURL = "k3d-loop-runtime-registry:5000"
+		cfg.RegistryURL = "k3d-loop-runtime-registry:5000/loop-runtime-tenants"
 	}
 	// The development callback secret is public, so only explicit local development
 	// falls back to it. Anywhere else an unset secret stays empty and Validate refuses it.
@@ -822,6 +853,9 @@ func (c Config) Validate() error {
 	if err := c.CellGateway.validate(); err != nil {
 		return err
 	}
+	if err := c.validateTenantRegistrySession(); err != nil {
+		return err
+	}
 	if err := c.validateRegistryURLs(); err != nil {
 		return err
 	}
@@ -910,6 +944,37 @@ func (c Config) validateEnv() error {
 	return nil
 }
 
+// validateTenantRegistrySession refuses an ECR tenant registry without the tenant-registry
+// role, and a session that a build's push credential could outlive: the credential is
+// minted when the build is submitted and must stay valid through the image step's deadline
+// and the margin.
+func (c Config) validateTenantRegistrySession() error {
+	if !c.TenantRegistryECR {
+		return nil
+	}
+	if c.TenantRegistryRoleARN == "" {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_ROLE_ARN is required with LOOP_RUNTIME_TENANT_REGISTRY_ECR=true: the API acts on tenant repositories only through sessions of that role")
+	}
+	session := time.Duration(c.TenantRegistrySessionSeconds) * time.Second
+	// A push credential needs a session that still has the deadline plus the margin left, so a
+	// fresh session must last longer than that.
+	if need := buildlimits.StepDeadline + buildlimits.CredentialMargin; session <= need {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d (%s) is not longer than a build's deadline (%s) plus the credential margin (%s): a push credential would expire during the build",
+			c.TenantRegistrySessionSeconds, session, buildlimits.StepDeadline, buildlimits.CredentialMargin)
+	}
+	// The API assumes the role from its own role session: AWS caps a chained session at one hour.
+	if session > time.Hour {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_SESSION_SECONDS=%d is longer than the one hour AWS allows a session assumed from another role session", c.TenantRegistrySessionSeconds)
+	}
+	if c.TenantRegistryUntaggedExpireDays < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS=%d: ECR expires untagged images after at least 1 day", c.TenantRegistryUntaggedExpireDays)
+	}
+	if c.TenantRegistryKeepTaggedCount < 1 {
+		return fmt.Errorf("LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT=%d: a tenant repository keeps at least 1 tagged image", c.TenantRegistryKeepTaggedCount)
+	}
+	return nil
+}
+
 // validateRegistryURLs rejects registry hosts that would break the
 // buildkitd.toml the build step writes them into (a quote, backslash or line
 // break ends or injects a TOML table header).
@@ -936,6 +1001,11 @@ func (c Config) validateRegistryURLs() error {
 	}
 	if strings.ContainsAny(c.RegistryURL, "\"\\\r\n") {
 		return fmt.Errorf("REGISTRY_URL=%q contains a quote, backslash or line break; it must be host[:port][/prefix]", c.RegistryURL)
+	}
+	if c.RegistryURL != "" {
+		if _, err := naming.ParseTenantRegistry(c.RegistryURL); err != nil {
+			return fmt.Errorf("REGISTRY_URL: %w", err)
+		}
 	}
 	return nil
 }

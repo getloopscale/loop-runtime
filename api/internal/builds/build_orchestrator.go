@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"encoding/json"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"time"
 
@@ -57,7 +58,7 @@ type PlanCapChecker interface {
 // of the same tenant, project and commit already pushed. Apps without one are
 // absent from the map. tx is the environment-lock transaction of the submit.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // ProjectDeletions says whether a project, or one of its environments, is being deleted.
@@ -128,6 +129,20 @@ type BuildOrchestratorDeps struct {
 	// push or preview, the id of an upload) to the archive the build downloads.
 	// Required: a submission whose reference has no archive is refused.
 	Sources sourcearchive.Registry
+	// BuildRegistry creates the repositories a build pushes to and mints the
+	// build's push credential, both under its tenant's identity. Required: an
+	// orchestrator without it refuses every submission.
+	BuildRegistry BuildRegistry
+}
+
+// BuildRegistry prepares the registry for one build of a tenant.
+type BuildRegistry interface {
+	// EnsureRepository creates, when missing, the repository of tenant's app under
+	// projectRef, and refuses one another tenant or project owns.
+	EnsureRepository(ctx context.Context, tenant string, projectRef naming.ProjectRef, app string) error
+	// PushCredential returns the BuildKit registry config (a Docker config.json)
+	// holding a credential of tenant that lasts through one build.
+	PushCredential(ctx context.Context, tenant string) ([]byte, error)
 }
 
 // DeployTimelineSpawner is the canonical callback the orchestrator
@@ -173,6 +188,7 @@ type BuildOrchestrator struct {
 	deployEventStore store.DeployEventStore
 	signedImages     SignedImageFinder // nil = every app is built
 	sources          sourcearchive.Registry
+	buildRegistry    BuildRegistry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -212,6 +228,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		signedImages:        deps.SignedImages,
 		sources:             deps.Sources,
+		buildRegistry:       deps.BuildRegistry,
 	}
 }
 

@@ -214,7 +214,7 @@ func (b *WorkflowBuilder) Build(spec deploycontracts.WorkflowSpec) (*forge.Workf
 	if err != nil {
 		return nil, err
 	}
-	volumes, err := b.buildVolumes(spec.TenantID)
+	volumes, err := b.buildVolumes(spec.TenantID, spec.BuildID)
 	if err != nil {
 		return nil, err
 	}
@@ -583,10 +583,11 @@ func (b *WorkflowBuilder) buildOnExitDAG(spec deploycontracts.WorkflowSpec, grou
 // D4 dev-fallback: in development the Fulcio config has not yet been
 // upgraded to accept per-tenant audiences, so we keep the legacy shared
 // "sigstore" audience. Staging + production use the per-tenant form.
-func (b *WorkflowBuilder) buildVolumes(tenantID string) ([]forge.VolumeBuilder, error) {
+func (b *WorkflowBuilder) buildVolumes(tenantID, buildID string) ([]forge.VolumeBuilder, error) {
 	vols := []forge.VolumeBuilder{
-		// Registry credentials for BuildKit push — mounted at /home/user/.docker/ in each build container.
-		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretRegistryConfig}, SecretName: secretRegistryConfig},
+		// The build's own registry credential, its tenant's (naming.RegistrySecretName),
+		// mounted at /home/user/.docker/ in each registry step.
+		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretRegistryConfig}, SecretName: naming.RegistrySecretName(buildID)},
 		// Sprint 6: cosign signing key for image signing after build.
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{Name: secretCosignKey}, SecretName: secretCosignKey},
 	}

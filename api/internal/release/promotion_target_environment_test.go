@@ -27,7 +27,7 @@ const (
 type promotedBuild struct{}
 
 func (promotedBuild) GetByID(context.Context, string) (*db.Build, error) {
-	return &db.Build{ID: "build-t21", TenantID: "tn-t21", ProjectID: "proj-t21", Environment: "staging", CommitSHA: "abc"}, nil
+	return &db.Build{ID: "build-t21", TenantID: "tn-t21", ProjectID: "proj-t21", ProjectRef: "proj-0e1f2a3b", Environment: "staging", CommitSHA: "abc"}, nil
 }
 
 func (promotedBuild) GetBuildApps(context.Context, string) ([]db.BuildAppSpec, error) {
@@ -101,9 +101,9 @@ func TestPromote_DeliversWhatADeployToTheTargetWould(t *testing.T) {
 		TenantID: "tn-t21", ProjectID: "proj-t21", Environment: "production", BuildID: "build-t21", ReleaseID: created.ID,
 		BaseDomain: "apps.example.test", ClusterIssuerName: "issuer", PrometheusAddress: "http://prometheus:9090", ProgressiveDelivery: true,
 		Apps: []manifests.AppManifestInput{
-			{Name: "web", Type: "server", Port: 8080, Replicas: 3, ImageRef: "registry.example.test/tn-t21/proj-t21-web@" + webDigest,
+			{Name: "web", Type: "server", Port: 8080, Replicas: 3, ImageRef: "registry.example.test/tn-t21/proj-0e1f2a3b/web@" + webDigest,
 				CustomDomains: []manifests.CustomDomainInput{{Domain: "www.customer.test", ID: "dom-production"}}},
-			{Name: "jobs", Type: "worker", Replicas: 1, Secrets: []string{"QUEUE_URL"}, ImageRef: "registry.example.test/tn-t21/proj-t21-jobs@" + jobDigest},
+			{Name: "jobs", Type: "worker", Replicas: 1, Secrets: []string{"QUEUE_URL"}, ImageRef: "registry.example.test/tn-t21/proj-0e1f2a3b/jobs@" + jobDigest},
 		},
 	})
 	if err != nil {

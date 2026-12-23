@@ -14,17 +14,14 @@ import (
 
 // fakeRegistry is the tenant registry: the project's repositories, and the ones deleted.
 type fakeRegistry struct {
-	repositories  []string
-	unnamedPushes int
-	deleted       []string
-	deleteErr     error
+	repositories []string
+	asked        []string
+	deleted      []string
+	deleteErr    error
 }
 
-func (r *fakeRegistry) UnnamedPushes(_ context.Context, tenantID, projectName, projectID string) (int, error) {
-	return r.unnamedPushes, nil
-}
-
-func (r *fakeRegistry) RepositoriesOf(_ context.Context, tenantID, projectName, projectID string) ([]string, error) {
+func (r *fakeRegistry) RepositoriesOf(_ context.Context, tenantID, projectID string) ([]string, error) {
+	r.asked = append(r.asked, tenantID+"/"+projectID)
 	return r.repositories, nil
 }
 
@@ -84,24 +81,17 @@ func TestProjectDeleterKeepsTheRowWhileARepositoryStays(t *testing.T) {
 	}
 }
 
-// A build that pushed and names no app pushed to a repository the deletion cannot name
-// (#1018). The deletion fails, keeps the row and says why, instead of ending done with the
-// repository left behind.
-func TestProjectDeleterFailsWhenAPushNamesNoRepository(t *testing.T) {
-	registry := &fakeRegistry{repositories: []string{"tn-1/web-api"}, unnamedPushes: 2}
-	projectStore := &fakeDeleteProjectStore{}
-	deleter := registryDeleter(&stepLog{}, registry, projectStore)
+// The repositories of a project are the ones ECR holds under its project id: a project of
+// another id, even of the same name, keeps its own.
+func TestProjectDeleterAsksForTheRepositoriesOfTheProjectID(t *testing.T) {
+	registry := &fakeRegistry{repositories: []string{"tn-1/p-1/api"}}
+	deleter := registryDeleter(&stepLog{}, registry, &fakeDeleteProjectStore{})
 
-	_, err := deleter.Delete(context.Background(), projects.ProjectDeleteInput{TenantID: "tn-1", ProjectID: "p-1", ProjectName: "web"})
-
-	if err == nil || !strings.Contains(err.Error(), "2 succeeded builds of web name no app") {
-		t.Fatalf("delete answered %v, want the builds whose repositories cannot be named", err)
+	if _, err := deleter.Delete(context.Background(), projects.ProjectDeleteInput{TenantID: "tn-1", ProjectID: "p-1", ProjectName: "web"}); err != nil {
+		t.Fatal(err)
 	}
-	if len(registry.deleted) != 0 {
-		t.Errorf("deleted %v before refusing; the check comes before anything is deleted", registry.deleted)
-	}
-	if projectStore.deleted {
-		t.Error("the project row went while repositories it cannot name stay")
+	if strings.Join(registry.asked, ",") != "tn-1/p-1" || strings.Join(registry.deleted, ",") != "tn-1/p-1/api" {
+		t.Errorf("asked %v, deleted %v", registry.asked, registry.deleted)
 	}
 }
 

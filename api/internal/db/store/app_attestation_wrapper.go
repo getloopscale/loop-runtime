@@ -35,6 +35,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -217,18 +218,22 @@ func (s *AppAttestationStoreSqlc) GetBuildAppAttestations(
 // build of the tenant's project pushed for commitSHA from the source archive
 // sourceDigest. Apps that never had a signed image of that source are absent. tx may be nil to use the pool; the
 // build orchestrator passes its environment-lock transaction. It satisfies
-// builds.SignedImageFinder.
+// builds.SignedImageFinder. Only builds of the same project id count: the
+// images live in that project id's repositories, and a project deleted and made
+// again under the same name has another id and empty repositories. Whether each
+// image is still there is the registry's to answer (imagecheck.PresentImages).
 func (s *AppAttestationStoreSqlc) FindSignedImages(
-	ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string,
+	ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string,
 ) (map[string]db.ReusedImage, error) {
-	if tenantID == "" || projectID == "" || commitSHA == "" || sourceDigest == "" {
-		return nil, loopruntimeerrors.ErrMissingField.Wrap("app_attestation_store: tenant_id, project_id, commit_sha and source_digest are required")
+	if tenantID == "" || projectID == "" || projectRef == "" || commitSHA == "" || sourceDigest == "" {
+		return nil, loopruntimeerrors.ErrMissingField.Wrap("app_attestation_store: tenant_id, project_id, project_ref, commit_sha and source_digest are required")
 	}
 	rows, err := s.q.ListSignedAppImagesForCommit(ctx, s.gen(tx), generated.ListSignedAppImagesForCommitParams{
 		TenantID:     tenantID,
 		ProjectID:    projectID,
 		CommitSha:    &commitSHA,
 		SourceDigest: sourceDigest,
+		ProjectRef:   string(projectRef),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("app_attestation_store: list signed images of commit %s: %w", commitSHA, err)

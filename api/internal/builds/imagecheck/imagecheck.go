@@ -12,10 +12,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 
@@ -35,16 +33,6 @@ type RegistryAPI interface {
 // ECR answers questions about the images in the repositories of the tenant registry.
 type ECR struct {
 	API RegistryAPI
-}
-
-// NewECRFromEnvironment returns the check with the default AWS configuration: the pod's
-// IRSA role, AWS_REGION, and AWS_ENDPOINT_URL when it is set (the AWS emulator on staging).
-func NewECRFromEnvironment(ctx context.Context) (ECR, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return ECR{}, fmt.Errorf("load AWS configuration for the tenant registry: %w", err)
-	}
-	return ECR{API: ecr.NewFromConfig(cfg)}, nil
 }
 
 // Holds reports whether repository holds digest. A missing image or repository is false;
@@ -69,26 +57,38 @@ func (e ECR) Holds(ctx context.Context, repository, digest string) (bool, error)
 // SignedImageFinder is builds.SignedImageFinder, restated to keep this package free of the
 // orchestrator.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
 }
 
 // PresentImages wraps a SignedImageFinder and leaves out every image the registry no
 // longer holds, so its app is built again. A registry that does not answer fails the
 // build: reusing a digest that may be gone would fail later, with a less useful error.
 type PresentImages struct {
-	Finder      SignedImageFinder
-	Registry    ECR
+	Finder SignedImageFinder
+	// RegistryFor is the registry of a tenant's session: the API reads a tenant repository
+	// only as that tenant.
+	RegistryFor func(tenant string) ECR
 	RegistryURL string // REGISTRY_URL: "<host>/<repository prefix>"
 }
 
 // FindSignedImages satisfies builds.SignedImageFinder.
-func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
-	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, commitSHA, sourceDigest)
+func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID string, projectRef naming.ProjectRef, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error) {
+	images, err := p.Finder.FindSignedImages(ctx, tx, tenantID, projectID, projectRef, commitSHA, sourceDigest)
+	if err != nil {
+		return nil, err
+	}
+	registry, err := naming.ParseTenantRegistry(p.RegistryURL)
 	if err != nil {
 		return nil, err
 	}
 	for app, img := range images {
-		held, err := p.Registry.Holds(ctx, repositoryName(p.RegistryURL, tenantID, projectID, app), img.Digest)
+		// The repository of the project row the build was recorded under: an image a
+		// deleted project of the same name pushed is not in it, and is built again.
+		image, err := registry.Image(tenantID, projectRef, app)
+		if err != nil {
+			return nil, err
+		}
+		held, err := p.RegistryFor(tenantID).Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -97,15 +97,4 @@ func (p *PresentImages) FindSignedImages(ctx context.Context, tx db.DBTX, tenant
 		}
 	}
 	return images, nil
-}
-
-// repositoryName is the repository of an app's image as the build pushes it
-// (naming.ImageTag), without the registry host and the tag.
-func repositoryName(registryURL, tenantID, projectID, app string) string {
-	ref := naming.ImageTag(strings.TrimSuffix(registryURL, "/"), tenantID, projectID, app, "tag")
-	ref = strings.TrimSuffix(ref, ":tag")
-	if i := strings.Index(ref, "/"); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

@@ -42,6 +42,12 @@ type fakeBuildStoreOrch struct {
 	readForTenantErr error
 }
 
+// fakeProjectRef is the project id the fake build stores resolve every build's project to.
+const fakeProjectRef = "proj-0a1b2c3d"
+
+// testRegistryURL is the tenant registry the orchestrators of these tests push to.
+const testRegistryURL = "registry.test/loop-runtime-tenants"
+
 func newFakeBuildStoreOrch() *fakeBuildStoreOrch {
 	return &fakeBuildStoreOrch{
 		builds: make(map[string]*db.Build),
@@ -49,6 +55,10 @@ func newFakeBuildStoreOrch() *fakeBuildStoreOrch {
 }
 
 func (f *fakeBuildStoreOrch) Create(ctx context.Context, tx db.DBTX, build *db.Build) error {
+	// The project row the insert resolves (builds.project_ref).
+	if build.ProjectRef == "" {
+		build.ProjectRef = fakeProjectRef
+	}
 	if f.createErr != nil {
 		return f.createErr
 	}
@@ -599,6 +609,8 @@ func newOrchestratorFakes() *orchestratorFakes {
 
 func (f *orchestratorFakes) buildOrchestrator() *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    testRegistryURL,
 		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
@@ -1011,6 +1023,7 @@ func TestBuildOrchestrator_OnBuildCompleted_CallbackWithBuildInQueued(t *testing
 	// Manually create a build in QUEUED state (simulating Argo finishing before RUNNING transition)
 	buildID := "build-ecn-test"
 	fakes.buildStore.builds[buildID] = &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          buildID,
 		TenantID:    "tenant-1",
 		ProjectID:   "proj-abc123",
@@ -1337,6 +1350,7 @@ func TestBuildOrchestrator_CancelBuild_RunningBuild(t *testing.T) {
 
 	// Create a RUNNING build
 	build := &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          "build-cancel-running",
 		TenantID:    "acme",
 		ProjectID:   "proj-xxx",
@@ -1375,6 +1389,7 @@ func TestBuildOrchestrator_CancelBuild_QueuedBuild(t *testing.T) {
 
 	// Create a QUEUED build (no workflow yet)
 	build := &db.Build{
+		ProjectRef:  fakeProjectRef,
 		ID:          "build-cancel-queued",
 		TenantID:    "acme",
 		ProjectID:   "proj-xxx",
@@ -1413,6 +1428,7 @@ func TestBuildOrchestrator_CancelBuild_AlreadyTerminal(t *testing.T) {
 			orch := fakes.buildOrchestrator()
 
 			build := &db.Build{
+				ProjectRef:  fakeProjectRef,
 				ID:          "build-terminal-" + string(state),
 				TenantID:    "acme",
 				ProjectID:   "proj-xxx",
@@ -1883,6 +1899,8 @@ func TestBuildOrchestrator_SubmitBuild_LockReleasedBeforeWorkflowSubmit(t *testi
 	fakes := newOrchestratorFakes()
 	// Build orchestrator directly with tracking deps
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildRegistry:  allowingBuildRegistry{},
+		RegistryURL:    testRegistryURL,
 		Sources:        newFakeSourceRegistry(),
 		BuildStore:     fakes.buildStore,
 		ReleaseStore:   fakes.releaseStore,

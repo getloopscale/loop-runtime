@@ -72,111 +72,6 @@ SELECT count(*)::bigint AS active,
 FROM project_deletions
 WHERE state = 'deleting';
 
--- name: ProjectRegistryRepositories :many
--- Request pool, tenant scoped. The repositories under the registry prefix the project's
--- builds pushed to (<tenant>/<project>-<app>, naming.ImageTag; the apps are the build's
--- apps_spec, which a deploy records at submission), less any that a build of
--- another live project of the tenant also pushed to: "web" with app "api-x" and "web-api"
--- with app "x" share one repository, and deleting one project must not delete the other's.
-SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS repository_path
-FROM builds b
-JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-WHERE b.tenant_id = @tenant_id AND b.project_id = @project_name
-  AND NOT EXISTS (
-    SELECT 1
-    FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
-    WHERE b2.tenant_id = b.tenant_id
-      AND p.id <> @project_id::text
-      AND b2.project_id || '-' || (ba2.spec->>'name') = b.project_id || '-' || (ba.spec->>'name')
-  )
-ORDER BY 1;
-
--- name: ProjectBuildsWithoutApps :one
--- Request pool, tenant scoped. The project's own succeeded builds (project_ref) that pushed
--- to a repository the deletion cannot name: their apps_spec names no app, or names one that
--- is not an app name (validation.ValidateAppName), which the listing above leaves out. A
--- submission records apps_spec in the transaction that inserts the build, so such a build is
--- one from before apps_spec existed or a GitHub descriptor's unchecked name (#1228). Builds
--- of a deleted project of the same name do not count: that deletion is over.
-SELECT count(*)::bigint AS unnamed
-FROM builds b
-WHERE b.tenant_id = @tenant_id AND b.project_ref = @project_id::text AND b.status = 'SUCCEEDED'
-  AND (
-    NOT EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-      WHERE ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-      WHERE ba.spec->>'name' IS NULL OR ba.spec->>'name' !~ '^[a-z][a-z0-9-]{0,62}$'
-    )
-  );
-
--- tenantpredicate:exempt
--- name: QueueTeamRegistryRepositories :execrows
--- Cross-tenant pool, inside a team purge, before its builds are deleted: queues every
--- repository the teams' builds pushed to. A repository already queued and not yet deleted
--- keeps its row.
-INSERT INTO registry_repository_deletions (repository_path, tenant_id, project_name, reason)
-SELECT DISTINCT ON (path) path, tenant_id, project_name, 'team'
-FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
-           b.tenant_id, b.project_id AS project_name
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    WHERE b.tenant_id = ANY(@tenant_ids::text[])
-) r
-ORDER BY path
-ON CONFLICT (repository_path) DO UPDATE
-SET reason = EXCLUDED.reason, requested_at = now(), attempts = 0, next_attempt_at = now(),
-    last_error = '', deleted_at = NULL
-WHERE registry_repository_deletions.deleted_at IS NOT NULL;
-
--- tenantpredicate:exempt
--- name: SweepDeletedProjectRepositories :many
--- Cross-tenant pool: the registry sweep. A repository whose project the database confirms
--- deleted: every build that pushed to it lost its project row (project_ref set to NULL when
--- the row was deleted), no live project's build pushed to it, no deletion of that project is
--- running, the last push is older than @settle_seconds, and it was not deleted since.
-SELECT c.path::text AS repository_path, c.tenant_id, c.project_name
-FROM (
-    SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
-           b.tenant_id, b.project_id AS project_name,
-           max(b.created_at) AS last_push,
-           bool_and(b.project_ref IS NULL) AS project_deleted
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    GROUP BY 1, 2, 3
-) c
-WHERE c.project_deleted
-  AND c.last_push < now() - make_interval(secs => @settle_seconds::double precision)
-  AND NOT EXISTS (
-    SELECT 1 FROM projects p
-    WHERE p.tenant_id = c.tenant_id AND p.name = c.project_name
-  )
-  AND NOT EXISTS (
-    SELECT 1
-    FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
-    WHERE b2.tenant_id = c.tenant_id
-      AND (b2.tenant_id || '/' || b2.project_id || '-' || (ba2.spec->>'name')) = c.path
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM project_deletions d
-    WHERE d.tenant_id = c.tenant_id AND d.project_name = c.project_name AND d.state = 'deleting'
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM registry_repository_deletions r
-    WHERE r.repository_path = c.path AND (r.deleted_at IS NULL OR r.deleted_at >= c.last_push)
-  )
-ORDER BY 1
-LIMIT @batch;
-
 -- tenantpredicate:exempt
 -- name: QueueRegistryRepository :exec
 -- Cross-tenant pool: the sweep queues one repository.
@@ -204,16 +99,22 @@ WHERE repository_path IN (
 RETURNING *;
 
 -- name: RegistryRepositoryInUse :one
--- Whether a build of a live project of the tenant pushed to the repository: then it is not
--- deleted, whatever queued it.
+-- Whether the repository's project (its project id, the column project_name) exists in the
+-- tenant: then it is not deleted, whatever queued it.
 SELECT EXISTS (
-    SELECT 1
-    FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
-    JOIN projects p ON p.tenant_id = b.tenant_id AND p.name = b.project_id
-    WHERE b.tenant_id = @tenant_id
-      AND (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name')) = @repository_path::text
+    SELECT 1 FROM projects p
+    WHERE p.tenant_id = @tenant_id AND p.id = @project_ref::text
 )::boolean AS in_use;
+
+-- tenantpredicate:exempt
+-- name: LiveProjectRefs :many
+-- Cross-tenant pool: the registry sweep. Which of the project ids it found in the registry
+-- name a project that exists, or one whose deletion is running (that deletion deletes its
+-- repositories itself). Project ids are unique across tenants.
+SELECT p.id::text AS project_ref FROM projects p WHERE p.id = ANY(@project_refs::text[])
+UNION
+SELECT d.project_id::text FROM project_deletions d
+WHERE d.project_id = ANY(@project_refs::text[]) AND d.state = 'deleting';
 
 -- name: MarkRegistryRepositoryDeleted :exec
 UPDATE registry_repository_deletions

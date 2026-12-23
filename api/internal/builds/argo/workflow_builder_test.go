@@ -4,6 +4,8 @@
 package argo
 
 import (
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+
 	"strings"
 	"testing"
 
@@ -71,7 +73,10 @@ func planFromAppsCustom(apps []deploycontracts.AppSpec, tenantID, projectID, com
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, tenantID, projectID, commitSHA, "build-0123456789abcdef", registryURL)
+	plan, planErr := deploycontracts.CreateBuildPlan(units, naming.TenantRegistry{Host: registryURL, Prefix: "loop-runtime-tenants"}, tenantID, "proj-0a1b2c3d", commitSHA, "build-0123456789abcdef")
+	if planErr != nil {
+		panic("planFromApps: CreateBuildPlan failed: " + planErr.Error())
+	}
 	return &plan
 }
 
@@ -935,13 +940,14 @@ func TestWorkflowBuilder_BuildKit_BuildctlArgs_ContainsCacheFlags(t *testing.T) 
 	assertStringContains(t, argsStr, "--frontend dockerfile.v0")
 
 	// Output with push
-	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/acme/my-app-api:abc123-build-0123456789abcdef,push=true")
+	assertStringContains(t, argsStr, "--output type=image,name=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:abc123-build-0123456789abcdef,push=true")
 
-	// Export cache — same repo as image, tag :buildcache. ignore-error=true makes cache failures non-fatal.
-	assertStringContains(t, argsStr, "--export-cache type=registry,ref=k3d-loop-runtime-registry:5000/acme/my-app-api:buildcache,mode=max,ignore-error=true")
+	// Export cache: same repo as image, tag :buildcache, as an image manifest ECR stores.
+	// ignore-error=true makes cache failures non-fatal; the API checks the export afterwards.
+	assertStringContains(t, argsStr, "--export-cache type=registry,ref=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true")
 
 	// Import cache — same ref
-	assertStringContains(t, argsStr, "--import-cache type=registry,ref=k3d-loop-runtime-registry:5000/acme/my-app-api:buildcache")
+	assertStringContains(t, argsStr, "--import-cache type=registry,ref=k3d-loop-runtime-registry:5000/loop-runtime-tenants/acme/proj-0a1b2c3d/api:buildcache")
 
 	// Metadata file for digest extraction
 	assertStringContains(t, argsStr, "--metadata-file /workspace/metadata-api.json")

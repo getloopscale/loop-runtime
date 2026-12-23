@@ -115,7 +115,12 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		return nil, err
 	}
 	deps.ReadinessSource = readinessSource
-	imageSizeCap, err := backgroundloops.NewImageSizeCap(context.Background(), cfg, dbAdapter, logger)
+	// The controller's only consumer of the tenant registry; it still opens the clients once.
+	tenantRegistry, err := backgroundloops.NewTenantRegistry(context.Background(), cfg)
+	if err != nil {
+		return nil, err
+	}
+	imageSizeCap, err := backgroundloops.NewImageSizeCap(cfg, tenantRegistry, dbAdapter, logger)
 	if err != nil {
 		return nil, err
 	}

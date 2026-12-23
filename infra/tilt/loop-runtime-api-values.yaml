@@ -31,7 +31,7 @@ config:
   # same address the helmfile environments render (crossCluster.lokiNodePort). The
   # `loki-cross-cluster` seed used to patch it onto this Deployment.
   lokiUrl: "http://host.k3d.internal:30120"
-  registryUrl: "k3d-loop-runtime-registry:5000"
+  registryUrl: "k3d-loop-runtime-registry:5000/loop-runtime-tenants"
   registryInsecure: "true"
   loopRuntimeSyftImage: "k3d-loop-runtime-registry:5000/loop-runtime-syft-scanner:v0.1.0"
   loopRuntimeCosignImage: "k3d-loop-runtime-registry:5000/loop-runtime-cosign-signer:v0.1.0"
@@ -49,6 +49,8 @@ config:
 
 secrets:
   create: true
+  # The k3d registry takes anonymous pushes: builds carry an empty registry config.
+  loopRuntimeBuildRegistryConfig: '{"auths":{}}'
   # No OPENBAO_VAULT_ROLE_ID here: OpenBao issues a new role_id at every vault bootstrap,
   # and `loop-runtime-ops seed vault-role-id-sync` writes it into Secret loop-runtime-openbao-approle. The
   # Tilt Deployment lists this Secret AFTER that one in envFrom, so a literal here would

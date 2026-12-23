@@ -45,36 +45,3 @@ func TestDeleteTenantsFKOrdered_AFailedStepLeavesNothingDeleted(t *testing.T) {
 		t.Fatalf("the failed eviction left %d projects; the steps before the failure must roll back", projects)
 	}
 }
-
-// A team purge deletes the builds that name the team's image repositories, so it queues
-// those repositories first, in the same transaction: the registry cleanup deletes them
-// after the purge commits, and nothing is queued when it rolls back (#1018).
-func TestDeleteTenantsFKOrderedQueuesTheTeamsImageRepositories(t *testing.T) {
-	ctx, pool := meteringPool(t)
-	const tenantID = "tn-evict-registry"
-	seedGCTenant(t, ctx, pool, tenantID)
-	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, `DELETE FROM registry_repository_deletions WHERE tenant_id=$1`, tenantID)
-	})
-	for _, q := range []string{
-		`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, apps_spec)
-		 VALUES ('b-evict-registry', $1, 'web', 'production', 'SUCCEEDED', 'c', 'u-' || $1, '[{"name": "api"}]'::jsonb)`,
-	} {
-		if _, err := pool.Exec(ctx, q, tenantID); err != nil {
-			t.Fatalf("seed: %v", err)
-		}
-	}
-
-	counts, err := NewTenantStoreSqlc(&db.PgxAdapter{Pool: pool}).DeleteTenantsFKOrdered(ctx, []string{tenantID})
-	if err != nil {
-		t.Fatalf("evict: %v", err)
-	}
-
-	var path, reason string
-	if err := pool.QueryRow(ctx, `SELECT repository_path, reason FROM registry_repository_deletions WHERE tenant_id=$1`, tenantID).Scan(&path, &reason); err != nil {
-		t.Fatalf("the team's repository was not queued: %v", err)
-	}
-	if path != tenantID+"/web-api" || reason != "team" || counts.RegistryRepositories != 1 {
-		t.Errorf("queued %s (%s), counted %d: want %s/web-api for the team", path, reason, counts.RegistryRepositories, tenantID)
-	}
-}

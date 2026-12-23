@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 var errBusy = errors.New("placement busy")
@@ -128,6 +130,16 @@ func TestHandlerMapsRefusals(t *testing.T) {
 		}
 		if c.code == "tenant_limit_reached" && (answer.Limit != 1 || answer.Current != 1) {
 			t.Errorf("limit answer = %+v, want limit 1 current 1", answer)
+		}
+	}
+}
+
+// No tenant id provisioning accepts is longer than naming.MaxTenantIDLength: the tenant is
+// one level of every tenant repository name, whose length budget counts that maximum.
+func TestNoProvisionedTenantIDExceedsTheRepositoryBudget(t *testing.T) {
+	for n := naming.MaxTenantIDLength + 1; n <= naming.MaxTenantIDLength+8; n++ {
+		if id := "tn-" + strings.Repeat("a", n-len("tn-")); tenantIDPattern.MatchString(id) {
+			t.Errorf("a tenant id of %d characters was accepted, longer than naming.MaxTenantIDLength (%d)", n, naming.MaxTenantIDLength)
 		}
 	}
 }

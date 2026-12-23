@@ -34,11 +34,13 @@ func TestSubmitBuild_RunningFlipUsesConditionalCAS(t *testing.T) {
 	bs := newFakeBuildStoreOrch()
 	bs.ifCurrentSupersede = map[string]bool{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:    everySourceRecorded{},
-		BuildStore: bs,
-		Locker:     &countingLockerCAS{},
-		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"}, // submit succeeds
-		EventStore: &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &countingLockerCAS{},
+		Workflow:      &fakeWorkflowSubmitterOrch{workflowID: "wf-1"}, // submit succeeds
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	_, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -74,11 +76,13 @@ func TestSubmitBuild_RunningFlipSupersededDoesNotFail(t *testing.T) {
 	// pre-create the build id the fake generates so we can mark it superseded.
 	bs.ifCurrentSupersede = map[string]bool{"bld-gen-001": true}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:    everySourceRecorded{},
-		BuildStore: bs,
-		Locker:     &countingLockerCAS{},
-		Workflow:   &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
-		EventStore: &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        &countingLockerCAS{},
+		Workflow:      &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	if _, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{
@@ -97,11 +101,13 @@ func TestFailQueuedBuild_UsesConditionalCAS_NoLock(t *testing.T) {
 	bs.ifCurrentSupersede = map[string]bool{}
 	locker := &countingLockerCAS{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:    everySourceRecorded{},
-		BuildStore: bs,
-		Locker:     locker,
-		Workflow:   &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")}, // submit fails
-		EventStore: &fakeEventStoreContainer{},
+		BuildRegistry: allowingBuildRegistry{},
+		RegistryURL:   testRegistryURL,
+		Sources:       everySourceRecorded{},
+		BuildStore:    bs,
+		Locker:        locker,
+		Workflow:      &fakeWorkflowSubmitterOrch{submitErr: fmt.Errorf("argo unreachable")}, // submit fails
+		EventStore:    &fakeEventStoreContainer{},
 	})
 
 	if _, err := orch.SubmitBuild(context.Background(), deploycontracts.SubmitBuildRequest{

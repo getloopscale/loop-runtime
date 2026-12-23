@@ -6,6 +6,7 @@ package builds
 import (
 	"context"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -123,7 +124,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	var buildApps []deploycontracts.AppRelease
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
-			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
+			r.cfg.RegistryURL, build.TenantID, build.ProjectID, naming.ProjectRef(build.ProjectRef), app.Name,
 			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
@@ -151,6 +152,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	// F-010: shared manifest building (retry path)
 	manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 		RegistryURL: r.cfg.RegistryURL,
+		ProjectRef:  naming.ProjectRef(build.ProjectRef),
 		TenantID:    build.TenantID,
 		ProjectID:   build.ProjectID,
 		Environment: build.Environment,

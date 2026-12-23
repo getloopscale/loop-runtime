@@ -609,6 +609,7 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 		// F-010: shared manifest building function
 		manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 			RegistryURL: p.registryURL,
+			ProjectRef:  naming.ProjectRef(build.ProjectRef),
 			TenantID:    d.TenantID,
 			ProjectID:   d.ProjectName,
 			Environment: d.Environment,
@@ -812,6 +813,7 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		// F-010: shared manifest building — excludes the domain being removed
 		manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
 			RegistryURL:   p.registryURL,
+			ProjectRef:    naming.ProjectRef(build.ProjectRef),
 			TenantID:      d.TenantID,
 			ProjectID:     d.ProjectName,
 			Environment:   d.Environment,

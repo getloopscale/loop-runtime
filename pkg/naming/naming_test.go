@@ -536,8 +536,8 @@ func TestDeterminism_all_functions(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestImageTag_format(t *testing.T) {
-	got := ImageTag("registry.do.com", "loop-runtime", "my-app", "api", "abc123")
-	want := "registry.do.com/loop-runtime/my-app-api:abc123"
+	got := ImageTag("registry.do.com", "tn-acme", "proj-0a1b2c3d", "api", "abc123")
+	want := "registry.do.com/tn-acme/proj-0a1b2c3d/api:abc123"
 	if got != want {
 		t.Errorf("ImageTag = %q, want %q", got, want)
 	}
@@ -545,16 +545,16 @@ func TestImageTag_format(t *testing.T) {
 
 func TestImageTag_all_parts_present(t *testing.T) {
 	got := ImageTag("r", "t", "p", "a", "sha")
-	// Verify separators: / between registry and tenant, / between tenant and project-app, - between project and app, : before SHA
-	if got != "r/t/p-a:sha" {
-		t.Errorf("ImageTag = %q, want %q", got, "r/t/p-a:sha")
+	// One repository path level per owner: registry, tenant, project id, app; ":" before the tag.
+	if got != "r/t/p/a:sha" {
+		t.Errorf("ImageTag = %q, want %q", got, "r/t/p/a:sha")
 	}
 }
 
 func TestImageTag_deterministic(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		got := ImageTag("reg", "tenant", "proj", "app", "sha256")
-		if got != "reg/tenant/proj-app:sha256" {
+		if got != "reg/tenant/proj/app:sha256" {
 			t.Fatalf("ImageTag not deterministic on iteration %d: %q", i, got)
 		}
 	}
@@ -566,7 +566,7 @@ func TestImageTag_deterministic(t *testing.T) {
 func TestImageDigestRef_addsSha256Prefix(t *testing.T) {
 	const bareDigest = "8f0a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef01234567"
 	got := ImageDigestRef("reg.io", "tn", "p", "api", bareDigest)
-	want := "reg.io/tn/p-api@sha256:" + bareDigest
+	want := "reg.io/tn/p/api@sha256:" + bareDigest
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -575,7 +575,7 @@ func TestImageDigestRef_addsSha256Prefix(t *testing.T) {
 func TestImageDigestRef_acceptsPrefixedDigest(t *testing.T) {
 	const prefixed = "sha256:8f0a1b2c3d4e5f6789abcdef0123456789abcdef0123456789abcdef01234567"
 	got := ImageDigestRef("reg.io", "tn", "p", "api", prefixed)
-	want := "reg.io/tn/p-api@" + prefixed
+	want := "reg.io/tn/p/api@" + prefixed
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -585,7 +585,7 @@ func TestImageDigestRef_doesNotDoubleSha256Prefix(t *testing.T) {
 	const prefixed = "sha256:abc123"
 	got := ImageDigestRef("r", "t", "p", "a", prefixed)
 	// MUST NOT produce "sha256:sha256:abc123".
-	if want := "r/t/p-a@sha256:abc123"; got != want {
+	if want := "r/t/p/a@sha256:abc123"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -746,5 +746,111 @@ func TestMaxEnvNameLengthForTheStagingValidationProject(t *testing.T) {
 func TestMaxEnvNameLengthIsNotPositiveWhenTheProjectLeavesNoRoom(t *testing.T) {
 	if got := MaxEnvNameLength("tn-45a2c14357926ced", strings.Repeat("p", 30)); got > 0 {
 		t.Errorf("MaxEnvNameLength = %d, want 0 or less", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// TenantRepository
+// ---------------------------------------------------------------------------
+
+func TestTenantRepositoryIsOneLevelPerOwner(t *testing.T) {
+	got, err := TenantRepository("loop-runtime-tenants", "tn-acme", "proj-0a1b2c3d", "api")
+	if err != nil {
+		t.Fatalf("TenantRepository: %v", err)
+	}
+	if want := "loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api"; got != want {
+		t.Errorf("TenantRepository = %q, want %q", got, want)
+	}
+}
+
+// The longest name the platform can produce: the deployed prefix, a tenant id and an app name
+// at their 63-character limits and a project id, which is always 13 characters. ECR accepts a
+// repository name of at most 256 characters matching its RepositoryName pattern.
+func TestTenantRepositoryWorstCaseFitsECR(t *testing.T) {
+	tenant := "tn-" + strings.Repeat("a", 60)
+	app := "a" + strings.Repeat("b", 62)
+	got, err := TenantRepository("loop-runtime-tenants", tenant, "proj-0a1b2c3d", app)
+	if err != nil {
+		t.Fatalf("the longest valid owners must name a repository: %v", err)
+	}
+	if len(got) > MaxRepositoryNameLength {
+		t.Fatalf("worst-case name is %d characters, over ECR's %d", len(got), MaxRepositoryNameLength)
+	}
+	if err := ValidateRepositoryName(got); err != nil {
+		t.Fatalf("worst-case name %q is not an ECR repository name: %v", got, err)
+	}
+}
+
+func TestTenantRepositoryRefusesWhatECRWouldRefuse(t *testing.T) {
+	cases := []struct {
+		name, prefix, tenant, project, app string
+	}{
+		{"an app with a trailing hyphen", "loop-runtime-tenants", "tn-acme", "proj-0a1b2c3d", "web-"},
+		{"an app with an upper-case letter", "loop-runtime-tenants", "tn-acme", "proj-0a1b2c3d", "Web"},
+		{"an empty project id", "loop-runtime-tenants", "tn-acme", "", "web"},
+		{"a tenant carrying a separator", "loop-runtime-tenants", "tn-acme/other", "proj-0a1b2c3d", "web"},
+		{"an empty prefix", "", "tn-acme", "proj-0a1b2c3d", "web"},
+		{"a name longer than ECR accepts", strings.Repeat("p", 200), "tn-acme", "proj-0a1b2c3d", "a" + strings.Repeat("b", 62)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := TenantRepository(tc.prefix, tc.tenant, ProjectRef(tc.project), tc.app); err == nil {
+				t.Fatalf("TenantRepository named %q; want a refusal", got)
+			}
+		})
+	}
+}
+
+func TestValidateRepositoryNameFollowsTheECRPattern(t *testing.T) {
+	for _, name := range []string{"ab", "a/b", "a.b_c__d-e--f/g", "loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api"} {
+		if err := ValidateRepositoryName(name); err != nil {
+			t.Errorf("ValidateRepositoryName(%q) = %v, want nil", name, err)
+		}
+	}
+	for _, name := range []string{"a", "-a", "a-", "a//b", "a/", "A", "a___b", strings.Repeat("a", 257)} {
+		if err := ValidateRepositoryName(name); err == nil {
+			t.Errorf("ValidateRepositoryName(%q) = nil, want a refusal", name)
+		}
+	}
+}
+
+func TestTenantRegistryNamesRepositoriesImagesAndTheCacheUnderItsPrefix(t *testing.T) {
+	registry, err := ParseTenantRegistry("172.29.0.1:9597/loop-runtime-tenants")
+	if err != nil {
+		t.Fatalf("ParseTenantRegistry: %v", err)
+	}
+	if registry.Host != "172.29.0.1:9597" || registry.Prefix != "loop-runtime-tenants" {
+		t.Fatalf("parsed %+v", registry)
+	}
+	image, err := registry.Image("tn-acme", "proj-0a1b2c3d", "api")
+	if err != nil {
+		t.Fatalf("Image: %v", err)
+	}
+	if image.Repository != "loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api" {
+		t.Errorf("Repository = %q", image.Repository)
+	}
+	if got, want := image.Tag("abc-build"), "172.29.0.1:9597/loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api:abc-build"; got != want {
+		t.Errorf("Tag = %q, want %q", got, want)
+	}
+	if got, want := image.CacheRef(), "172.29.0.1:9597/loop-runtime-tenants/tn-acme/proj-0a1b2c3d/api:"+BuildCacheTag; got != want {
+		t.Errorf("CacheRef = %q, want %q", got, want)
+	}
+	if got := image.Tag("t"); got != ImageTag("172.29.0.1:9597/loop-runtime-tenants", "tn-acme", "proj-0a1b2c3d", "api", "t") {
+		t.Errorf("Tag and ImageTag disagree: %q", got)
+	}
+}
+
+func TestParseTenantRegistryRefusesAURLWithoutOneRepositoryPrefix(t *testing.T) {
+	for _, url := range []string{"", "172.29.0.1:9597", "172.29.0.1:9597/", "host/a/b", "host/Upper"} {
+		if registry, err := ParseTenantRegistry(url); err == nil {
+			t.Errorf("ParseTenantRegistry(%q) = %+v; want a refusal", url, registry)
+		}
+	}
+}
+
+func TestTenantRegistryImageRefusesAnInvalidOwner(t *testing.T) {
+	registry := TenantRegistry{Host: "h", Prefix: "loop-runtime-tenants"}
+	if image, err := registry.Image("tn-acme", "", "api"); err == nil {
+		t.Fatalf("an empty project id named %+v", image)
 	}
 }

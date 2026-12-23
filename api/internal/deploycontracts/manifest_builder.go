@@ -15,9 +15,13 @@ import (
 // BuildManifestAppsInput holds the parameters for building manifest app inputs.
 // F-010: shared between DomainProvisioner and BuildReconcileLoop.
 type BuildManifestAppsInput struct {
-	RegistryURL   string
-	TenantID      string
-	ProjectID     string
+	RegistryURL string
+	TenantID    string
+	ProjectID   string
+	// ProjectRef is the project's id (builds.project_ref), the level of the
+	// repository path that names the project. Empty for a build whose project
+	// row is gone, which renders nothing.
+	ProjectRef    naming.ProjectRef
 	Environment   string
 	CommitSHA     string
 	Apps          []db.BuildAppSpec
@@ -43,6 +47,9 @@ type BuildManifestAppsInput struct {
 // to prevent silent erasure of IngressRoutes (CODE-002).
 func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]manifests.AppManifestInput, error) {
 	var result []manifests.AppManifestInput
+	if input.ProjectRef == "" {
+		return nil, fmt.Errorf("manifest_builder: the build of project %q (tenant %s) names no project id, so no repository holds its images", input.ProjectID, input.TenantID)
+	}
 
 	for _, app := range input.Apps {
 		// T3.3 (plan simplify-deploy-loopzerokit-only v2.0): the static-frontend
@@ -64,7 +71,7 @@ func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]man
 				"the cosign digest output before manifests can be rendered",
 				app.Name, input.TenantID, input.ProjectID)
 		}
-		imageRef := naming.ImageDigestRef(input.RegistryURL, input.TenantID, input.ProjectID, app.Name, dig)
+		imageRef := naming.ImageDigestRef(input.RegistryURL, input.TenantID, input.ProjectRef, app.Name, dig)
 
 		var customDomains []manifests.CustomDomainInput
 		if input.DomainStore != nil {
@@ -110,8 +117,8 @@ func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]man
 
 // BuildAppRelease constructs an AppRelease for the build callback.
 // Used only by BuildReconcileLoop (not by DomainProvisioner).
-func BuildAppRelease(registryURL, tenantID, projectID, appName, commitSHA, buildID, environment, baseDomain, appType, rendering string) AppRelease {
-	imageRef := naming.ImageTag(registryURL, tenantID, projectID, appName, naming.BuildImageTag(commitSHA, buildID))
+func BuildAppRelease(registryURL, tenantID, projectID string, projectRef naming.ProjectRef, appName, commitSHA, buildID, environment, baseDomain, appType, rendering string) AppRelease {
+	imageRef := naming.ImageTag(registryURL, tenantID, projectRef, appName, naming.BuildImageTag(commitSHA, buildID))
 	url := ""
 	if appType == "server" {
 		url = naming.AppURL(tenantID, projectID, appName, environment, baseDomain)

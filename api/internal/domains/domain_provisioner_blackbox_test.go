@@ -152,10 +152,11 @@ func testRelease() *db.Release {
 
 func testBuild() *db.Build {
 	return &db.Build{
-		ID:        "build-001",
-		TenantID:  "tn-acme",
-		ProjectID: "webapp",
-		CommitSHA: "abc123def",
+		ID:         "build-001",
+		ProjectRef: "proj-0a1b2c3d",
+		TenantID:   "tn-acme",
+		ProjectID:  "webapp",
+		CommitSHA:  "abc123def",
 	}
 }
 
@@ -217,6 +218,7 @@ func TestProvisionDomain_GitopsPushSuccess_TransitionsToActive(t *testing.T) {
 	// Test BuildManifestApps directly (the shared function)
 	manifestApps, err := deploycontracts.BuildManifestApps(context.Background(), deploycontracts.BuildManifestAppsInput{
 		RegistryURL: "registry.example.com",
+		ProjectRef:  "proj-0a1b2c3d",
 		TenantID:    "tn-acme",
 		ProjectID:   "webapp",
 		Environment: "production",
@@ -282,6 +284,7 @@ func TestRemoveDomain_BuildManifestApps_ExcludesDomain(t *testing.T) {
 	// BuildManifestApps with ExcludeDomain should filter out the removed domain
 	manifestApps, err := deploycontracts.BuildManifestApps(context.Background(), deploycontracts.BuildManifestAppsInput{
 		RegistryURL:   "registry.example.com",
+		ProjectRef:    "proj-0a1b2c3d",
 		TenantID:      "tn-acme",
 		ProjectID:     "webapp",
 		Environment:   "production",
@@ -327,6 +330,7 @@ func TestBuildManifestApps_IncludesCustomDomains(t *testing.T) {
 
 	manifestApps, err := deploycontracts.BuildManifestApps(context.Background(), deploycontracts.BuildManifestAppsInput{
 		RegistryURL: "registry.example.com",
+		ProjectRef:  "proj-0a1b2c3d",
 		TenantID:    "tn-acme",
 		ProjectID:   "webapp",
 		Environment: "production",
@@ -353,6 +357,7 @@ func TestBuildManifestApps_CustomDomainQueryError_ReturnsError(t *testing.T) {
 
 	_, err := deploycontracts.BuildManifestApps(context.Background(), deploycontracts.BuildManifestAppsInput{
 		RegistryURL: "registry.example.com",
+		ProjectRef:  "proj-0a1b2c3d",
 		TenantID:    "tn-acme",
 		ProjectID:   "webapp",
 		Environment: "production",

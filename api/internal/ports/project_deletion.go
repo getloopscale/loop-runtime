@@ -50,16 +50,16 @@ type ProjectDeletionRequest struct {
 // QueuedRegistryRepository is a tenant image repository waiting to be deleted, by its path
 // under the registry prefix (<tenant>/<project>-<app>).
 type QueuedRegistryRepository struct {
-	RepositoryPath string
+	RepositoryPath string // <tenant>/<project id>/<app>
 	TenantID       string
-	ProjectName    string
-	Reason         string
-	Attempts       int
+	// ProjectRef is the project id the repository belongs to (column project_name).
+	ProjectRef string
+	Reason     string
+	Attempts   int
 }
 
 // Reasons a tenant image repository is queued for deletion.
 const (
-	RegistryDeletionTeam  = "team"
 	RegistryDeletionSweep = "sweep"
 )
 
