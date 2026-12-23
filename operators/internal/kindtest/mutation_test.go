@@ -86,6 +86,13 @@ var mutants = []mutationtest.Mutant{
 		{File: "../scalepause/pause.go", From: "\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n", To: "\tif _, err := p.Writer.Create(ctx, so); err != nil {\n\t\treturn fmt.Errorf(\"scalepause: create ScaledObject first: %w\", err)\n\t}\n\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n"}},
 		CaughtBy: []string{"TestRootWithACPUTriggerIsCreated"},
 		Cause:    "CreateRoot of a root with a CPU trigger"},
+	// The cell before External Secrets joined the fenced controllers: the namespace exclusion
+	// lets it write, and the barrier never sees its writes.
+	{Name: "the barrier does not fence External Secrets", Edits: []mutationtest.Edit{
+		{File: "harness_test.go", From: "\t\tControllers: fencedControllers,\n\t\tRecord:", To: "\t\tControllers: []string{certManagerUser},\n\t\tRecord:"},
+		{File: "harness_test.go", From: `barrier.ControllerWebhook(url("/barrier"), fencedControllers)`, To: `barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})`}},
+		CaughtBy: []string{"TestExternalSecretsCannotWriteAfterTheBarrierCloses"},
+		Cause:    "again after the barrier closed"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
