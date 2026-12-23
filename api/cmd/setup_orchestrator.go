@@ -273,12 +273,19 @@ func setupOrchestrator(
 		}
 		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
 	}
+	// Every build ensures its repositories and gets a push credential of its own tenant.
+	buildRegistry, err := newBuildRegistry(context.Background(), cfg)
+	if err != nil {
+		logger.Error("the build registry cannot start", "error", err)
+		os.Exit(1)
+	}
 	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
 	// to a project or environment being deleted.
 	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
 	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
 		// A build resolves its source reference to the archive it downloads.
 		Sources:         stores.SourceArchives,
+		BuildRegistry:   buildRegistry,
 		Deletions:       projectDeletionStore,
 		BuildStore:      stores.BuildStore,
 		ReleaseStore:    stores.ReleaseStore,
