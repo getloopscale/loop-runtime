@@ -188,7 +188,8 @@ type DeliveryStatus struct {
 	CellID         string
 	EnvironmentUID string
 	// Version is the status version the agent got before it read the release; the outbox
-	// takes the status only at that version.
+	// takes the status only at that version, and keeps it with the status it holds. 0, the
+	// version before any acknowledgement, is stale.
 	Version            int64
 	ResourceUID        string
 	PlacementEpoch     int64

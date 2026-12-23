@@ -29,7 +29,7 @@ DROP FUNCTION delivery_acknowledge_command(TEXT, UUID, UUID, TEXT, BIGINT, TEXT)
 
 ALTER TABLE delivery_cell_states DROP CONSTRAINT delivery_cell_states_status_whole;
 ALTER TABLE delivery_cell_states DROP CONSTRAINT delivery_cell_states_status_of_acked_key;
-ALTER TABLE delivery_cell_states DROP COLUMN status_version;
+ALTER TABLE delivery_cell_states DROP COLUMN status_base_version, DROP COLUMN status_version;
 ALTER TABLE delivery_cell_states RENAME CONSTRAINT delivery_cell_states_acked_resource_uid_check
     TO delivery_cell_states_bound_uid_check;
 ALTER TABLE delivery_cell_states RENAME CONSTRAINT delivery_cell_states_acked_resource_uid_length

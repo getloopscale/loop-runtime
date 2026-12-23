@@ -182,6 +182,7 @@ type DeliveryCellState struct {
 	StatusReceivedAt         pgtype.Timestamptz `json:"status_received_at"`
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 	StatusVersion            int64              `json:"status_version"`
+	StatusBaseVersion        *int64             `json:"status_base_version"`
 }
 
 type DeliveryCommand struct {
