@@ -149,7 +149,9 @@ func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte 
 	if err := os.WriteFile(ov, overlay, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"test", "-count=1", "-overlay", ov, "-run", "^(" + strings.Join(m.CaughtBy, "|") + ")$"}
+	// vet and the debug information cost each mutant CPU and prove nothing about the guard:
+	// the package's own run vets it, and a mutant's failure is read from its output (#1311).
+	args := []string{"test", "-count=1", "-vet=off", "-ldflags=-s -w", "-overlay", ov, "-run", "^(" + strings.Join(m.CaughtBy, "|") + ")$"}
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
