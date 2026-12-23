@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -101,6 +102,7 @@ const (
 	ReasonServiceNotFound           Reason = "ServiceNotFound"
 	ReasonServiceReplaced           Reason = "ServiceReplaced"
 	ReasonServiceDeleting           Reason = "ServiceDeleting"
+	ReasonServiceWithoutPorts       Reason = "ServiceWithoutPorts"
 	ReasonEndpointsServeOtherPods   Reason = "EndpointsServeOtherPods"
 	ReasonEndpointsNotReady         Reason = "EndpointsNotReady"
 	ReasonRouteNotProven            Reason = "RouteNotProven"
@@ -384,11 +386,15 @@ func ofDeployment(p corev1.Pod, dep *appsv1.Deployment, sets []appsv1.ReplicaSet
 // and restart policy (a restartable init container is a sidecar that runs beside the others),
 // and the pod has no other. The rest of a container may differ: admission adds to it (the
 // environment and mounts of a pod identity, for one). A pod the ReplicaSet adopted with its
-// labels but another program does not run the template. And a pod whose spec changed after
-// it was created (the image of a pod can be updated) runs it only once the kubelet reported
-// its readiness for that spec: until then the containers of the old spec may still run.
+// labels but another program does not run the template. A pod whose spec changed after it was
+// created (the image of a pod can be updated) runs it only once the kubelet reported its
+// readiness for that spec. And the spec says what should run, not what runs: each container
+// must also report, in its status, the image the template names (runsImage).
 func runsTemplate(pod corev1.Pod, tmpl corev1.PodSpec) bool {
 	if !sameContainers(pod.Spec.Containers, tmpl.Containers) || !sameContainers(pod.Spec.InitContainers, tmpl.InitContainers) {
+		return false
+	}
+	if !runsImages(pod.Status.ContainerStatuses, tmpl.Containers) || !runsImages(pod.Status.InitContainerStatuses, tmpl.InitContainers) {
 		return false
 	}
 	if pod.Generation <= 1 {
@@ -396,6 +402,28 @@ func runsTemplate(pod corev1.Pod, tmpl corev1.PodSpec) bool {
 	}
 	c := readyCondition(pod)
 	return c != nil && c.ObservedGeneration == pod.Generation
+}
+
+func runsImages(statuses []corev1.ContainerStatus, containers []corev1.Container) bool {
+	for _, c := range containers {
+		i := slices.IndexFunc(statuses, func(s corev1.ContainerStatus) bool { return s.Name == c.Name })
+		if i < 0 || !runsImage(statuses[i], c.Image) {
+			return false
+		}
+	}
+	return true
+}
+
+// runsImage: the container status reports the image. An image pinned by digest runs when the
+// node reports that digest as the one it pulled (imageID is <repository>@<digest>; install.sh of
+// the kind cell checks controllers the same way): the name the node reports may be normalized
+// or a tag. An image named by tag alone runs when the status names it exactly.
+func runsImage(st corev1.ContainerStatus, image string) bool {
+	if _, digest, ok := strings.Cut(image, "@"); ok {
+		i := strings.LastIndex(st.ImageID, "@")
+		return i >= 0 && st.ImageID[i+1:] == digest
+	}
+	return st.Image == image
 }
 
 func sameContainers(pod, tmpl []corev1.Container) bool {
@@ -447,6 +475,8 @@ func serviceServes(exp Expectation, obs Observation, pods map[types.UID]corev1.P
 		return set(StatusUnknown, ReasonServiceReplaced, "Service %s has UID %s, not %s", svc.Name, svc.UID, exp.ServiceUID), false
 	case svc.DeletionTimestamp != nil:
 		return set(StatusUnknown, ReasonServiceDeleting, "Service %s is being deleted", svc.Name), false
+	case len(svc.Spec.Ports) == 0:
+		return set(StatusUnknown, ReasonServiceWithoutPorts, "Service %s declares no port, which kube-proxy routes nothing to", svc.Name), false
 	}
 	families := []discoveryv1.AddressType{discoveryv1.AddressTypeIPv4}
 	if len(svc.Spec.IPFamilies) > 0 {
@@ -530,7 +560,8 @@ func servicePort(svc *corev1.Service, port discoveryv1.EndpointPort) (corev1.Ser
 
 // targetPort is the port of pod a port of the Service sends to, as the EndpointSlice
 // controller resolves it (FindPort): a number is itself, an absent one is the Service's port,
-// and a name is the port of that name and protocol a container of the pod declares.
+// and a name is the port of that name and protocol a container of the pod declares, or else a
+// restartable init container (a sidecar, such as the in-flight proxy of routes).
 func targetPort(sp corev1.ServicePort, pod corev1.Pod) (int32, bool) {
 	switch {
 	case sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "":
@@ -538,7 +569,10 @@ func targetPort(sp corev1.ServicePort, pod corev1.Pod) (int32, bool) {
 		if protocol == "" {
 			protocol = corev1.ProtocolTCP
 		}
-		for _, c := range pod.Spec.Containers {
+		sidecars := slices.DeleteFunc(slices.Clone(pod.Spec.InitContainers), func(c corev1.Container) bool {
+			return c.RestartPolicy == nil || *c.RestartPolicy != corev1.ContainerRestartPolicyAlways
+		})
+		for _, c := range append(slices.Clone(pod.Spec.Containers), sidecars...) {
 			for _, cp := range c.Ports {
 				p := cp.Protocol
 				if p == "" {

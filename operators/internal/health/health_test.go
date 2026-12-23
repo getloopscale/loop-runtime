@@ -67,7 +67,40 @@ func pod(name string, rs types.UID, image, hash, ip string, ready bool) corev1.P
 		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), OwnerReferences: controller(rs), Labels: t.Labels},
 		Spec:       t.Spec,
 		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}},
-			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: cond}}},
+			Conditions:        []corev1.PodCondition{{Type: corev1.PodReady, Status: cond}},
+			ContainerStatuses: []corev1.ContainerStatus{running("web", image, ready)}},
+	}
+}
+
+// running is the status of a container the kubelet started from image. The node reports the
+// image it pulled by its digest in imageID (install.sh of the kind cell checks the same field).
+func running(name, image string, ready bool) corev1.ContainerStatus {
+	return corev1.ContainerStatus{Name: name, Image: image, ImageID: image, Ready: ready,
+		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}
+}
+
+// withSidecar gives the template and every pod a restartable init container, as routes.NewSidecar
+// builds the in-flight proxy, declaring port inflight.
+func withSidecar(o *health.Observation, image string) {
+	sidecar := corev1.Container{Name: "inflight-proxy", Image: image, RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
+		Ports: []corev1.ContainerPort{{Name: "inflight", ContainerPort: 8080, Protocol: corev1.ProtocolTCP}}}
+	o.Deployment.Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+	for i := range o.ReplicaSets {
+		o.ReplicaSets[i].Spec.Template.Spec.InitContainers = []corev1.Container{sidecar}
+	}
+	for i := range o.Pods {
+		o.Pods[i].Spec.InitContainers = []corev1.Container{sidecar}
+		o.Pods[i].Status.InitContainerStatuses = []corev1.ContainerStatus{running(sidecar.Name, image, true)}
+	}
+}
+
+// byTag names the image of the template and of every pod by tag alone.
+func byTag(o *health.Observation, image string) {
+	o.Deployment.Spec.Template.Spec.Containers[0].Image = image
+	o.ReplicaSets[1].Spec.Template.Spec.Containers[0].Image = image
+	for i := range o.Pods {
+		o.Pods[i].Spec.Containers[0].Image = image
+		o.Pods[i].Status.ContainerStatuses[0].Image = image
 	}
 }
 
@@ -186,6 +219,28 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a port of the Service no slice holds", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Service.Spec.Ports = append(o.Service.Spec.Ports, corev1.ServicePort{Name: "metrics", Protocol: corev1.ProtocolTCP, Port: 9100, TargetPort: intstr.FromInt32(9100)})
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		// The EndpointSlice controller resolves a named port in the containers, then in the
+		// restartable init containers (FindPort): the in-flight proxy of routes is one.
+		{"a named target port the restartable sidecar declares", healthy, func(_ *health.Expectation, o *health.Observation) {
+			withSidecar(o, newImage)
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("inflight")
+		}, health.StatusReady, health.ReasonReady},
+		{"a named target port only a plain init container declares", healthy, func(_ *health.Expectation, o *health.Observation) {
+			withSidecar(o, newImage)
+			o.Deployment.Spec.Template.Spec.InitContainers[0].RestartPolicy = nil
+			for i := range o.ReplicaSets {
+				o.ReplicaSets[i].Spec.Template.Spec.InitContainers[0].RestartPolicy = nil
+			}
+			for i := range o.Pods {
+				o.Pods[i].Spec.InitContainers[0].RestartPolicy = nil
+			}
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("inflight")
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		// A Service with no port routes nothing through kube-proxy; server-direct has no rule for it.
+		{"a Service with no port", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports, o.Service.Spec.ClusterIP = nil, corev1.ClusterIPNone
+			o.EndpointSlices = nil
+		}, health.StatusUnknown, health.ReasonServiceWithoutPorts},
 		{"a named target port the pods declare", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
 		}, health.StatusReady, health.ReasonReady},
@@ -247,6 +302,42 @@ func TestReadinessByComponentRole(t *testing.T) {
 			o.Pods[0].Spec.InitContainers = []corev1.Container{sidecar}
 			sidecar.RestartPolicy = nil
 			o.Pods[1].Spec.InitContainers = []corev1.Container{sidecar}
+			for i := range o.Pods {
+				o.Pods[i].Status.InitContainerStatuses = []corev1.ContainerStatus{running("agent", newImage, true)}
+			}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		// The spec says what should run; the container status says what runs.
+		{"a pod whose container runs the old image", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Status.ContainerStatuses[0] = running("web", oldImage, true)
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod changed after creation, reported for its new spec, still running the old image", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Generation = 2
+			o.Pods[1].Status.ObservedGeneration = 2
+			o.Pods[1].Status.Conditions[0].ObservedGeneration = 2
+			o.Pods[1].Status.ContainerStatuses[0] = running("web", oldImage, true)
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod with no status for a container of the template", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Status.ContainerStatuses = nil
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod whose node names the image by tag and its pulled digest", worker, func(_ *health.Expectation, o *health.Observation) {
+			for i := range o.Pods {
+				o.Pods[i].Status.ContainerStatuses[0].Image = "registry.example/web:v3"
+				o.Pods[i].Status.ContainerStatuses[0].ImageID = "docker.io/registry.example/web@sha256:3333"
+			}
+		}, health.StatusReady, health.ReasonReady},
+		{"a pod whose node pulled another digest under the same name", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Status.ContainerStatuses[0].ImageID = "registry.example/web@sha256:2222"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"an image named by tag that the node reports by the same name", worker, func(_ *health.Expectation, o *health.Observation) {
+			byTag(o, "registry.example/web:v3")
+		}, health.StatusReady, health.ReasonReady},
+		{"an image named by tag that the node reports by another", worker, func(_ *health.Expectation, o *health.Observation) {
+			byTag(o, "registry.example/web:v3")
+			o.Pods[1].Status.ContainerStatuses[0].Image = "registry.example/web:v2"
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod whose sidecar runs the old image", worker, func(_ *health.Expectation, o *health.Observation) {
+			withSidecar(o, newImage)
+			o.Pods[1].Status.InitContainerStatuses[0] = running("inflight-proxy", oldImage, true)
 		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
 		{"a pod whose new spec the kubelet has not acted on", worker, func(_ *health.Expectation, o *health.Observation) {
 			o.Pods[1].Generation = 2
