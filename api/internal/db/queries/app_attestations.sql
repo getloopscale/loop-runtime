@@ -115,6 +115,7 @@ WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
   AND b.source_digest = sqlc.arg(source_digest)::text
+  AND b.project_ref = sqlc.arg(project_ref)::text
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC;

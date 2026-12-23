@@ -98,6 +98,7 @@ WHERE raa.tenant_id = $1
   AND b.project_id = $2
   AND b.commit_sha = $3
   AND b.source_digest = $4::text
+  AND b.project_ref = $5::text
   AND raa.image_signature IS NOT NULL
   AND raa.signed_at IS NOT NULL
 ORDER BY raa.app_name, raa.created_at DESC
@@ -108,6 +109,7 @@ type ListSignedAppImagesForCommitParams struct {
 	ProjectID    string  `json:"project_id"`
 	CommitSha    *string `json:"commit_sha"`
 	SourceDigest string  `json:"source_digest"`
+	ProjectRef   string  `json:"project_ref"`
 }
 
 type ListSignedAppImagesForCommitRow struct {
@@ -135,6 +137,7 @@ func (q *Queries) ListSignedAppImagesForCommit(ctx context.Context, db DBTX, arg
 		arg.ProjectID,
 		arg.CommitSha,
 		arg.SourceDigest,
+		arg.ProjectRef,
 	)
 	if err != nil {
 		return nil, err
