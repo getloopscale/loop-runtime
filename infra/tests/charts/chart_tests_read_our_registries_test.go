@@ -4,6 +4,8 @@
 package charts
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +27,7 @@ var upstreamCharts = []string{"--state-values-set", "chartMirror="}
 func TestChartTestsPullNoChartFromAnUpstreamRegistry(t *testing.T) {
 	extra := slices.Concat(helmfileBuildEnv, preprodOutputs)
 	for _, h := range stagingHelmfiles {
-		for _, env := range helmfileEnvironments(t) {
+		for _, env := range environmentsOf(t, h) {
 			for _, r := range builtRepositoriesWith(t, extra, h, env, upstreamCharts...) {
 				if r.OCI && !strings.HasPrefix(r.URL, ourChartRegistry) {
 					t.Errorf("%s %s: repository %s is pulled from %s", h, env, r.Name, r.URL)
@@ -33,4 +35,31 @@ func TestChartTestsPullNoChartFromAnUpstreamRegistry(t *testing.T) {
 			}
 		}
 	}
+}
+
+// environmentsOf lists the environments a helmfile renders: those it declares itself (the
+// secrets helmfile), or else the shared ones of environments.yaml.
+func environmentsOf(t *testing.T, helmfile string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "infra", "helmfile", helmfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, declared, ok := strings.Cut(string(raw), "\nenvironments:\n")
+	if !ok {
+		return helmfileEnvironments(t)
+	}
+	var names []string
+	for _, line := range strings.Split(declared, "\n") {
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "#") {
+			break
+		}
+		if name, isKey := strings.CutSuffix(line, ":"); isKey && strings.HasPrefix(name, "  ") && !strings.HasPrefix(name, "   ") {
+			names = append(names, strings.TrimSpace(name))
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s declares environments but none could be read", helmfile)
+	}
+	return names
 }
