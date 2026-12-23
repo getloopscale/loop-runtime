@@ -4,10 +4,12 @@
 package healthhttp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -52,7 +54,7 @@ func TestReadyFailsWithoutTheDatabase(t *testing.T) {
 func TestDependencyMonitorReportsEachDependency(t *testing.T) {
 	m := NewDependencyMonitor(argoCDRefusingTheToken(), &fakeServiceChecker{name: "gitea"})
 
-	m.RunOnce(context.Background())
+	runChecks(m, DependencyDownAfter)
 
 	states := m.States()
 	if states["argocd"] != "auth_failed" || states["gitea"] != "connected" {
@@ -70,7 +72,7 @@ func TestDependencyMonitorReportsEachDependency(t *testing.T) {
 // down, instead of failing halfway through (#1016).
 func TestDeployPathRefusesWhileADependencyIsDown(t *testing.T) {
 	m := NewDependencyMonitor(argoCDRefusingTheToken())
-	m.RunOnce(context.Background())
+	runChecks(m, DependencyDownAfter)
 	reached := false
 	h := RequireDeployDependencies(m)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
 
@@ -112,6 +114,136 @@ func TestDeployPathGoesOnBeforeTheFirstCheck(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/builds", nil))
 	if !reached {
 		t.Fatal("refused before any check ran")
+	}
+}
+
+func deployReached(m *DependencyMonitor) bool {
+	reached := false
+	RequireDeployDependencies(m)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true })).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/builds", nil))
+	return reached
+}
+
+func runChecks(m *DependencyMonitor, n int) {
+	for i := 0; i < n; i++ {
+		m.RunOnce(context.Background())
+	}
+}
+
+// One slow answer is not an outage: on staging a Gitea token lookup that took 6.75s under
+// load made one check time out, and that single sample refused every deploy on the replica
+// for 30 seconds (#1260).
+func TestOneFailedCheckDoesNotPauseDeploys(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+
+	gitea.err = errors.New("gitea: context deadline exceeded")
+	runChecks(m, DependencyDownAfter-1)
+
+	if !deployReached(m) {
+		t.Fatalf("deploy refused after %d failed checks; it takes %d in a row", DependencyDownAfter-1, DependencyDownAfter)
+	}
+	if got := m.States()["gitea"]; got != stateConnected {
+		t.Errorf("gitea state %q after %d failed checks, want it still connected", got, DependencyDownAfter-1)
+	}
+}
+
+func TestConsecutiveFailedChecksPauseDeploys(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+
+	gitea.err = errors.New("gitea: connection refused")
+	runChecks(m, DependencyDownAfter)
+
+	if deployReached(m) {
+		t.Fatalf("deploy reached its handler after %d failed checks in a row", DependencyDownAfter)
+	}
+	if got := testutil.ToFloat64(metrics.DeployDependencyUp.WithLabelValues("gitea")); got != 0 {
+		t.Errorf("loop_runtime_deploy_dependency_up{dependency=gitea} = %v, want 0 once it is down", got)
+	}
+}
+
+// A success ends the streak: failures that are not consecutive never pause deploys.
+func TestASuccessfulCheckResetsTheStreak(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	for i := 0; i < 3; i++ {
+		gitea.err = errors.New("gitea: context deadline exceeded")
+		runChecks(m, DependencyDownAfter-1)
+		gitea.err = nil
+		m.RunOnce(context.Background())
+	}
+	gitea.err = errors.New("gitea: context deadline exceeded")
+	runChecks(m, DependencyDownAfter-1)
+
+	if !deployReached(m) {
+		t.Fatal("deploy refused though no two streaks of failures were consecutive")
+	}
+}
+
+// Down goes back to up on the first check that answers.
+func TestOneSuccessfulCheckResumesDeploys(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea", err: errors.New("gitea: connection refused")}
+	m := NewDependencyMonitor(gitea)
+	runChecks(m, DependencyDownAfter)
+	if deployReached(m) {
+		t.Fatal("precondition: deploy should be refused while gitea is down")
+	}
+
+	gitea.err = nil
+	m.RunOnce(context.Background())
+
+	if !deployReached(m) {
+		t.Fatal("deploy still refused after gitea answered")
+	}
+}
+
+// The cause of a pause is in the log: each failed check with its error, and each change of
+// state. Before #1260 the monitor logged nothing and only a gauge showed why deploys stopped.
+func TestDependencyMonitorLogsFailuresAndTransitions(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+	gitea.err = errors.New("gitea: context deadline exceeded")
+	runChecks(m, DependencyDownAfter)
+	gitea.err = nil
+	m.RunOnce(context.Background())
+
+	type line struct {
+		Level, Msg, Dependency, Error, From, To string
+	}
+	var failed, changes []line
+	for _, raw := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
+		var l line
+		if err := json.Unmarshal(raw, &l); err != nil {
+			t.Fatalf("log line %q: %v", raw, err)
+		}
+		switch l.Msg {
+		case "deploy dependency check failed":
+			failed = append(failed, l)
+		case "deploy dependency state changed":
+			changes = append(changes, l)
+		}
+	}
+	if len(failed) != DependencyDownAfter {
+		t.Fatalf("%d failed-check lines, want %d: %s", len(failed), DependencyDownAfter, buf.String())
+	}
+	for _, l := range failed {
+		if l.Level != "WARN" || l.Dependency != "gitea" || !contains(l.Error, "deadline exceeded") {
+			t.Errorf("failed-check line %+v, want WARN for gitea with the error", l)
+		}
+	}
+	want := []line{{Level: "WARN", Msg: "deploy dependency state changed", Dependency: "gitea", From: "connected", To: "unreachable"},
+		{Level: "WARN", Msg: "deploy dependency state changed", Dependency: "gitea", From: "unreachable", To: "connected"}}
+	if len(changes) != len(want) || changes[0] != want[0] || changes[1] != want[1] {
+		t.Errorf("state change lines %+v, want %+v", changes, want)
 	}
 }
 

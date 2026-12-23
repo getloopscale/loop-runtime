@@ -22,7 +22,9 @@ import (
 // empty: reaching one panics.
 func TestDeployRoutesRefuseWhileArgoCDIsDown(t *testing.T) {
 	monitor := healthhttp.NewDependencyMonitor(refusingArgoCD{})
-	monitor.RunOnce(context.Background())
+	for i := 0; i < healthhttp.DependencyDownAfter; i++ {
+		monitor.RunOnce(context.Background())
+	}
 	cfg := Config{
 		DeployDependencies: monitor,
 		BuildHandler:       &buildshttp.BuildHandler{},

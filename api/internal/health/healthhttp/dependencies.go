@@ -6,6 +6,7 @@ package healthhttp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
@@ -25,6 +26,13 @@ const (
 
 const dependencyCheckInterval = 30 * time.Second
 
+// DependencyDownAfter is how many checks in a row must fail before a dependency is down. One
+// slow answer is not an outage: on staging a Gitea token lookup took 6.75s under load, one
+// check ran out of time and that single sample refused every deploy on the replica for a
+// whole interval (#1260). With three, a dependency is down after failing for a minute, and
+// back up on the first check that answers.
+const DependencyDownAfter = 3
+
 // DependencyMonitor checks the dependencies of the deploy path (Argo CD, Gitea) on every
 // replica, every 30 seconds, and keeps what it saw (#1016). They are not part of readiness:
 // the pod serves everything else without them. The deploy routes read the monitor to refuse
@@ -34,11 +42,13 @@ type DependencyMonitor struct {
 	services []ServiceHealthChecker
 	mu       sync.RWMutex
 	states   map[string]string
+	// failures counts the checks in a row that failed, per dependency.
+	failures map[string]int
 }
 
 // NewDependencyMonitor returns a monitor of services; it knows nothing until RunOnce.
 func NewDependencyMonitor(services ...ServiceHealthChecker) *DependencyMonitor {
-	return &DependencyMonitor{services: services, states: map[string]string{}}
+	return &DependencyMonitor{services: services, states: map[string]string{}, failures: map[string]int{}}
 }
 
 // Start checks every 30 seconds until ctx is done.
@@ -55,21 +65,54 @@ func (m *DependencyMonitor) Start(ctx context.Context) {
 	}
 }
 
-// RunOnce checks every dependency once.
+// RunOnce checks every dependency once. A dependency goes down only after
+// DependencyDownAfter failed checks in a row and comes back up on the first check that
+// answers; until it has failed that often it keeps the state it had.
 func (m *DependencyMonitor) RunOnce(ctx context.Context) {
 	for _, svc := range m.services {
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		state := checkState(svc.Check(checkCtx))
+		err := svc.Check(checkCtx)
 		cancel()
-		up := 0.0
-		if state == stateConnected {
-			up = 1
-		}
-		metrics.DeployDependencyUp.WithLabelValues(svc.Name()).Set(up)
-		m.mu.Lock()
-		m.states[svc.Name()] = state
-		m.mu.Unlock()
+		m.record(ctx, svc.Name(), err)
 	}
+}
+
+func (m *DependencyMonitor) record(ctx context.Context, name string, err error) {
+	observed := checkState(err)
+	m.mu.Lock()
+	previous, known := m.states[name]
+	if observed == stateConnected {
+		m.failures[name] = 0
+	} else {
+		m.failures[name]++
+	}
+	failures := m.failures[name]
+	state := previous
+	if observed == stateConnected || failures >= DependencyDownAfter {
+		state = observed
+	}
+	if state != "" {
+		m.states[name] = state
+	}
+	m.mu.Unlock()
+
+	if err != nil {
+		slog.WarnContext(ctx, "deploy dependency check failed",
+			"dependency", name, "observed", observed, "consecutive_failures", failures,
+			"down_after", DependencyDownAfter, "error", err)
+	}
+	if state != previous && (known || state != stateConnected) {
+		slog.WarnContext(ctx, "deploy dependency state changed",
+			"dependency", name, "from", previous, "to", state)
+	}
+	if state == "" {
+		return
+	}
+	up := 0.0
+	if state == stateConnected {
+		up = 1
+	}
+	metrics.DeployDependencyUp.WithLabelValues(name).Set(up)
 }
 
 // States returns the last state of each dependency checked.
@@ -111,7 +154,7 @@ func checkState(err error) string {
 }
 
 // RequireDeployDependencies refuses a request on the deploy path with 503
-// DEPLOY_DEPENDENCY_UNAVAILABLE while the monitor last saw one of its dependencies down,
+// DEPLOY_DEPENDENCY_UNAVAILABLE while the monitor reports one of its dependencies down,
 // before the request starts work it could not finish. A dependency not checked yet does not
 // refuse. A nil monitor refuses nothing.
 func RequireDeployDependencies(m *DependencyMonitor) func(http.Handler) http.Handler {
