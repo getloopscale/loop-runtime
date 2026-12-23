@@ -22,6 +22,16 @@
       "first_seen_in": "BACKLOG.md"
     },
     {
+      "id": "0161728586c5dbef",
+      "detector": "Docker",
+      "first_seen_in": "api/cmd/build_registry_test.go"
+    },
+    {
+      "id": "5e032ec8c2ed157e",
+      "detector": "Docker",
+      "first_seen_in": "api/internal/builds/argo/registry_secret_submit_test.go"
+    },
+    {
       "id": "017180ea7a17122c",
       "detector": "Postgres",
       "first_seen_in": "api/internal/config/config_test.go"
