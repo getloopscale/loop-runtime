@@ -115,8 +115,10 @@ func TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees(t *testing.T) {
 	if h.FailurePolicy == nil || *h.FailurePolicy != admissionregistrationv1.Fail {
 		t.Errorf("the system creators' registration does not fail closed: %v", h.FailurePolicy)
 	}
-	if h.TimeoutSeconds == nil || *h.TimeoutSeconds > 3 {
-		t.Errorf("the system creators' registration waits %v seconds, want at most 3", h.TimeoutSeconds)
+	if h.TimeoutSeconds == nil {
+		t.Error("the system creators' registration waits the default 10 seconds, want at most 3")
+	} else if *h.TimeoutSeconds > 3 {
+		t.Errorf("the system creators' registration waits %d seconds, want at most 3", *h.TimeoutSeconds)
 	}
 	if len(h.MatchConditions) != 1 {
 		t.Fatalf("the system creators' registration has %d match conditions, want 1", len(h.MatchConditions))
