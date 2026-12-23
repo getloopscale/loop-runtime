@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -39,7 +40,7 @@ func TestDeployRoutesRefuseWhileArgoCDIsDown(t *testing.T) {
 	for _, path := range []string{"/api/v1/builds", "/api/v1/projects/web/rollback", "/api/v1/projects/web/promote"} {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
-		if rec.Code != http.StatusServiceUnavailable {
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "DEPLOY_DEPENDENCY_UNAVAILABLE") {
 			t.Errorf("POST %s = %d %s, want 503 DEPLOY_DEPENDENCY_UNAVAILABLE", path, rec.Code, rec.Body.String())
 		}
 	}

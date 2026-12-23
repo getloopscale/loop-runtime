@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -217,7 +218,7 @@ func TestDependencyMonitorLogsFailuresAndTransitions(t *testing.T) {
 	m.RunOnce(context.Background())
 
 	type line struct {
-		Level, Msg, Dependency, Error, From, To string
+		Level, Msg, Dependency, Cause, From, To string
 	}
 	var failed, changes []line
 	for _, raw := range bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n")) {
@@ -236,14 +237,109 @@ func TestDependencyMonitorLogsFailuresAndTransitions(t *testing.T) {
 		t.Fatalf("%d failed-check lines, want %d: %s", len(failed), DependencyDownAfter, buf.String())
 	}
 	for _, l := range failed {
-		if l.Level != "WARN" || l.Dependency != "gitea" || !contains(l.Error, "deadline exceeded") {
-			t.Errorf("failed-check line %+v, want WARN for gitea with the error", l)
+		if l.Level != "WARN" || l.Dependency != "gitea" || !contains(l.Cause, "deadline exceeded") {
+			t.Errorf("failed-check line %+v, want WARN for gitea with the cause", l)
 		}
 	}
 	want := []line{{Level: "WARN", Msg: "deploy dependency state changed", Dependency: "gitea", From: "connected", To: "unreachable"},
 		{Level: "WARN", Msg: "deploy dependency state changed", Dependency: "gitea", From: "unreachable", To: "connected"}}
 	if len(changes) != len(want) || changes[0] != want[0] || changes[1] != want[1] {
 		t.Errorf("state change lines %+v, want %+v", changes, want)
+	}
+}
+
+func captureWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &buf
+}
+
+func giteaUp() float64 {
+	return testutil.ToFloat64(metrics.DeployDependencyUp.WithLabelValues("gitea"))
+}
+
+// The streak is three checks, not whatever the constant says: the third failure pauses, the
+// second does not, and the gauge moves with the decision both ways.
+func TestDeployPausesOnExactlyTheThirdFailure(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+	gitea.err = errors.New("gitea: status 500")
+
+	runChecks(m, 2)
+	if !deployReached(m) || giteaUp() != 1 {
+		t.Fatalf("after 2 failures: deploy reached %t, gauge %v; want open and 1", deployReached(m), giteaUp())
+	}
+	m.RunOnce(context.Background())
+	if deployReached(m) || giteaUp() != 0 {
+		t.Fatalf("after 3 failures: deploy reached %t, gauge %v; want refused and 0", deployReached(m), giteaUp())
+	}
+	gitea.err = nil
+	m.RunOnce(context.Background())
+	if !deployReached(m) || giteaUp() != 1 {
+		t.Fatalf("after a success: deploy reached %t, gauge %v; want open and 1", deployReached(m), giteaUp())
+	}
+}
+
+// Any failure counts toward the same streak, whatever its kind.
+func TestAlternatingFailureKindsCountTowardTheSameStreak(t *testing.T) {
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+	for _, err := range []error{fmt.Errorf("gitea: %w", ErrServiceAuthFailed), errors.New("gitea: unreachable"), fmt.Errorf("gitea: %w", ErrServiceAuthFailed)} {
+		gitea.err = err
+		m.RunOnce(context.Background())
+	}
+	if deployReached(m) {
+		t.Fatal("deploy open after three failures of alternating kinds")
+	}
+}
+
+// A dependency that never answered since boot does not refuse before its third failure.
+func TestColdStartAllowsDeploysUntilTheThirdFailure(t *testing.T) {
+	m := NewDependencyMonitor(&fakeServiceChecker{name: "gitea", err: errors.New("gitea: unreachable")})
+	runChecks(m, 2)
+	if !deployReached(m) {
+		t.Fatal("deploy refused after two failures since boot")
+	}
+	m.RunOnce(context.Background())
+	if deployReached(m) {
+		t.Fatal("deploy open after three failures since boot")
+	}
+}
+
+// A long outage logs one transition to down, not one per check.
+func TestSustainedOutageLogsOneTransition(t *testing.T) {
+	buf := captureWarnings(t)
+	gitea := &fakeServiceChecker{name: "gitea"}
+	m := NewDependencyMonitor(gitea)
+	m.RunOnce(context.Background())
+	gitea.err = errors.New("gitea: unreachable")
+	runChecks(m, 10)
+
+	if n := strings.Count(buf.String(), `"msg":"deploy dependency state changed"`); n != 1 {
+		t.Errorf("%d state change lines over a 10-check outage, want 1:\n%s", n, buf.String())
+	}
+}
+
+// The checker's error can carry the request URL (*url.Error); the log keeps the cause and
+// drops the URL, so a credential in a query string never reaches the log.
+func TestDependencyMonitorDoesNotLogTheCheckedURL(t *testing.T) {
+	buf := captureWarnings(t)
+	secretURL := "http://gitea.test/api/v1/repos/search?token=TEST_SECRET"
+	m := NewDependencyMonitor(&fakeServiceChecker{name: "gitea", err: fmt.Errorf("gitea: unreachable: %w",
+		&url.Error{Op: "Get", URL: secretURL, Err: errors.New("dial tcp 10.0.0.1:3000: connect: connection refused")})})
+
+	m.RunOnce(context.Background())
+
+	if strings.Contains(buf.String(), "TEST_SECRET") || strings.Contains(buf.String(), "gitea.test") {
+		t.Fatalf("the log carries the checked URL:\n%s", buf.String())
+	}
+	if !strings.Contains(buf.String(), "connection refused") {
+		t.Errorf("the log lost the cause:\n%s", buf.String())
 	}
 }
 

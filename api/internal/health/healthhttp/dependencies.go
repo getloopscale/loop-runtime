@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"sort"
 	"sync"
 	"time"
@@ -29,8 +30,9 @@ const dependencyCheckInterval = 30 * time.Second
 // DependencyDownAfter is how many checks in a row must fail before a dependency is down. One
 // slow answer is not an outage: on staging a Gitea token lookup took 6.75s under load, one
 // check ran out of time and that single sample refused every deploy on the replica for a
-// whole interval (#1260). With three, a dependency is down after failing for a minute, and
-// back up on the first check that answers.
+// whole interval (#1260). With three, a dependency is down after three checks in a row
+// failed (between 60 and about 100 seconds of outage at the 30 second interval and 5 second
+// timeout), and back up on the first check that answers.
 const DependencyDownAfter = 3
 
 // DependencyMonitor checks the dependencies of the deploy path (Argo CD, Gitea) on every
@@ -93,26 +95,35 @@ func (m *DependencyMonitor) record(ctx context.Context, name string, err error) 
 	}
 	if state != "" {
 		m.states[name] = state
+		// Under the lock, so the gauge never shows another decision than the deploy
+		// routes read.
+		up := 0.0
+		if state == stateConnected {
+			up = 1
+		}
+		metrics.DeployDependencyUp.WithLabelValues(name).Set(up)
 	}
 	m.mu.Unlock()
 
 	if err != nil {
 		slog.WarnContext(ctx, "deploy dependency check failed",
 			"dependency", name, "observed", observed, "consecutive_failures", failures,
-			"down_after", DependencyDownAfter, "error", err)
+			"down_after", DependencyDownAfter, "cause", safeCause(err))
 	}
 	if state != previous && (known || state != stateConnected) {
 		slog.WarnContext(ctx, "deploy dependency state changed",
 			"dependency", name, "from", previous, "to", state)
 	}
-	if state == "" {
-		return
+}
+
+// safeCause is the error of a check without the URL it requested: a *url.Error prints its
+// URL, and a credential in a query string would reach the log with it.
+func safeCause(err error) string {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Op + ": " + urlErr.Err.Error()
 	}
-	up := 0.0
-	if state == stateConnected {
-		up = 1
-	}
-	metrics.DeployDependencyUp.WithLabelValues(name).Set(up)
+	return err.Error()
 }
 
 // States returns the last state of each dependency checked.
