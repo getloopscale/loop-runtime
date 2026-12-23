@@ -6,6 +6,7 @@ package deliveryadmission_test
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -121,26 +122,33 @@ func TestReviewsWaitForTheAuthorizerToSeeTheBinding(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	again := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: rb.Namespace, Name: rb.Name}, RoleRef: rb.RoleRef, Subjects: rb.Subjects}
-	created := make(chan error, 1)
-	go func() {
-		time.Sleep(time.Second)
-		created <- c.admin.Create(ctx, again)
-	}()
-	if review() {
-		t.Fatal("a review asked before the binding exists was allowed")
-	}
 	obj, err := k8sruntime.DefaultUnstructuredConverter.ToUnstructured(again)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u := &unstructured.Unstructured{Object: obj}
 	u.SetKind("RoleBinding")
-	celltest.AwaitBindings(t, c.cell, []*unstructured.Unstructured{u})
-	allowed := review()
-	if err := <-created; err != nil {
-		t.Fatal(err)
+	if review() {
+		t.Fatal("a review asked before the binding exists was allowed")
 	}
-	if !allowed {
+	// The binding is created only once the wait has seen a refusal: the wait starts before
+	// the authorizer can answer from it, whatever the scheduling.
+	firstRefusal, created := make(chan struct{}), make(chan error, 1)
+	var once sync.Once
+	go func() {
+		<-firstRefusal
+		created <- c.admin.Create(ctx, again.DeepCopy())
+	}()
+	celltest.AwaitBindingsObserved(t, c.cell, []*unstructured.Unstructured{u}, func() { once.Do(func() { close(firstRefusal) }) })
+	if !review() {
 		t.Fatal("the review asked as soon as AwaitBindings returned was refused")
+	}
+	select {
+	case err := <-created:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(celltest.BindingDeadline):
+		t.Fatal("the binding was not created again")
 	}
 }

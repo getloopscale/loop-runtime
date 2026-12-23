@@ -25,19 +25,29 @@ const BindingDeadline = 30 * time.Second
 // AwaitBindings waits until the API server's authorizer answers from every RoleBinding and
 // ClusterRoleBinding in objs: for each, a SubjectAccessReview of its first subject for the
 // first rule of its role is allowed. The authorizer reads bindings from an informer, so a
-// review asked right after a binding is created can be answered without it (#1190).
+// review asked right after a binding is created can be answered without it (#1190). The
+// review it waits on must be granted by that binding alone, which holds for the delivery
+// contract's bindings: a grant from another binding would end the wait early.
 func AwaitBindings(t testing.TB, c *Cell, objs []*unstructured.Unstructured) {
+	t.Helper()
+	AwaitBindingsObserved(t, c, objs, nil)
+}
+
+// AwaitBindingsObserved is AwaitBindings, calling refused (when set) after each review the
+// authorizer refuses.
+func AwaitBindingsObserved(t testing.TB, c *Cell, objs []*unstructured.Unstructured, refused func()) {
 	t.Helper()
 	kube, err := kubernetes.NewForConfig(c.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
 	for _, obj := range objs {
 		namespace, ref, subjects, ok := binding(t, obj)
 		if !ok || len(subjects) == 0 {
 			continue
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), BindingDeadline)
+		defer cancel()
 		rules, err := rulesOf(ctx, c.Admin, namespace, ref)
 		if err != nil {
 			t.Fatalf("the role of %s %s: %v", obj.GetKind(), obj.GetName(), err)
@@ -50,11 +60,10 @@ func AwaitBindings(t testing.TB, c *Cell, objs []*unstructured.Unstructured) {
 			continue
 		}
 		started := time.Now()
-		deadline := started.Add(BindingDeadline)
 		for {
 			r, err := kube.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{Spec: spec}, metav1.CreateOptions{})
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("the review of %s %s/%s: %v", obj.GetKind(), namespace, obj.GetName(), err)
 			}
 			if r.Status.Allowed {
 				if waited := time.Since(started); waited > time.Second {
@@ -62,10 +71,14 @@ func AwaitBindings(t testing.TB, c *Cell, objs []*unstructured.Unstructured) {
 				}
 				break
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the authorizer did not answer from %s %s/%s within %s: %+v", obj.GetKind(), namespace, obj.GetName(), BindingDeadline, r.Status)
+			if refused != nil {
+				refused()
 			}
-			time.Sleep(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Fatalf("the authorizer did not answer from %s %s/%s within %s: %+v", obj.GetKind(), namespace, obj.GetName(), BindingDeadline, r.Status)
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
 	}
 }
@@ -105,8 +118,13 @@ func review(subject rbacv1.Subject, namespace string, rule rbacv1.PolicyRule) (a
 	spec := authorizationv1.SubjectAccessReviewSpec{}
 	switch subject.Kind {
 	case rbacv1.ServiceAccountKind:
-		spec.User = fmt.Sprintf("system:serviceaccount:%s:%s", subject.Namespace, subject.Name)
-		spec.Groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + subject.Namespace, "system:authenticated"}
+		// A RoleBinding's ServiceAccount without a namespace is of the binding's namespace.
+		saNamespace := subject.Namespace
+		if saNamespace == "" {
+			saNamespace = namespace
+		}
+		spec.User = fmt.Sprintf("system:serviceaccount:%s:%s", saNamespace, subject.Name)
+		spec.Groups = []string{"system:serviceaccounts", "system:serviceaccounts:" + saNamespace, "system:authenticated"}
 	case rbacv1.UserKind:
 		spec.User = subject.Name
 	case rbacv1.GroupKind:
