@@ -733,7 +733,7 @@
         "loopRuntimeApiDatabaseUrl": {
           "type": "string"
         },
-        "buildRegistryConfig": {
+        "loopRuntimeBuildRegistryConfig": {
           "type": "string"
         },
         "giteaToken": {

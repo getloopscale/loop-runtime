@@ -53,7 +53,7 @@ tests:
       - secret.yaml
       - configmap.yaml
     set:
-      secrets.buildRegistryConfig: '{"auths":{}}'
+      secrets.loopRuntimeBuildRegistryConfig: '{"auths":{}}'
     asserts:
       - equal:
           path: stringData.LOOP_RUNTIME_BUILD_REGISTRY_CONFIG

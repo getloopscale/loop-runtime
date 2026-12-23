@@ -115,7 +115,7 @@ config:
   tenantRegistryUntaggedExpireDays: 7
   tenantRegistryKeepTaggedCount: 10
   # Without tenantRegistryEcr, builds push with a static registry config, which is a
-  # credential: give it as secrets.buildRegistryConfig or buildRegistryConfigSecret. A value
+  # credential: give it as secrets.loopRuntimeBuildRegistryConfig or buildRegistryConfigSecret. A value
   # here fails the render, because the ConfigMap is not for credentials.
   buildRegistryConfig: ""
   # With tenantRegistryEcr, the hourly sweep for image repositories of deleted projects
@@ -229,7 +229,7 @@ secrets:
   # Without config.tenantRegistryEcr, the Docker config.json every build pushes with
   # (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for a development registry that
   # takes anonymous pushes. buildRegistryConfigSecret reads it from a Secret instead.
-  buildRegistryConfig: ""
+  loopRuntimeBuildRegistryConfig: ""
   databaseUrl: ""
   loopRuntimeWorkerDatabaseUrl: ""
   loopRuntimeApiDatabaseUrl: ""
