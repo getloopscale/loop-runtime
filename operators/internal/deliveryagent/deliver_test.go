@@ -482,6 +482,7 @@ func TestAgentGivesBackAWriteRefusedForAMissingParameter(t *testing.T) {
 	if err := cell.Admin.Delete(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
+	e.awaitParameterGone(t)
 	cmd := e.command(1, 1, "one")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "forbids the release")
 	if r := e.release(t); r != nil {
@@ -489,6 +490,7 @@ func TestAgentGivesBackAWriteRefusedForAMissingParameter(t *testing.T) {
 	}
 
 	e.setParameter(t, string(ns.UID), 1)
+	e.awaitAdmission(t, 1)
 	again := cmd
 	again.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
 	wantAck(t, e, again, roundOn(t, a, g, again))
@@ -532,6 +534,7 @@ func TestAgentEndsAnApplyTombstonedAfterItWasApproved(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.setParameter(t, string(ns.UID), 2)
+			e.awaitAdmission(t, 2)
 
 			// The tombstone lands after Agent.target approved the apply, before its write.
 			var once sync.Once
@@ -546,6 +549,7 @@ func TestAgentEndsAnApplyTombstonedAfterItWasApproved(t *testing.T) {
 						if err := cell.Admin.Delete(context.Background(), p); err != nil {
 							t.Error(err)
 						}
+						e.awaitParameterGone(t)
 					}
 				})
 			}}
