@@ -177,6 +177,7 @@ check status-version-without-activation-uid StatusVersion invariant:ActivatedOnA
 check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
+check status-version-without-reactivation-once StatusVersion pass 15
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
