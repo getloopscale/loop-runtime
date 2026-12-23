@@ -16,18 +16,25 @@ import (
 	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
 )
 
-// submitLong submits a deploy of project "shop" on a cluster with KEDA, with the saved scaling
-// of saved (none when nil), and returns the error and how many builds were stored.
+// submitLong submits a deploy of project "shop" on a cluster with KEDA whose releases render
+// with progressive delivery, with the saved scaling of saved (none when nil), and returns the
+// error and how many builds were stored.
 func submitLong(t *testing.T, saved *savedRange, apps ...deploycontracts.AppSpec) (error, int) {
+	t.Helper()
+	return submitLongIn(t, true, saved, apps...)
+}
+
+func submitLongIn(t *testing.T, progressive bool, saved *savedRange, apps ...deploycontracts.AppSpec) (error, int) {
 	t.Helper()
 	bs := newFakeBuildStoreOrch()
 	deps := BuildOrchestratorDeps{
-		Sources:     everySourceRecorded{},
-		BuildStore:  bs,
-		Locker:      &fakeLockerContainer{},
-		Workflow:    &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
-		EventStore:  &fakeEventStoreContainer{},
-		KEDAEnabled: true,
+		Sources:             everySourceRecorded{},
+		BuildStore:          bs,
+		Locker:              &fakeLockerContainer{},
+		Workflow:            &fakeWorkflowSubmitterOrch{workflowID: "wf-1"},
+		EventStore:          &fakeEventStoreContainer{},
+		KEDAEnabled:         true,
+		ProgressiveDelivery: progressive,
 	}
 	if saved != nil {
 		resolver, err := scaling.NewDBScalingResolver(*saved)
@@ -96,5 +103,15 @@ func TestSubmitBuildAcceptsWhatMakesNoOversizedScaledObject(t *testing.T) {
 				t.Fatalf("SubmitBuild refused it: %v", err)
 			}
 		})
+	}
+}
+
+// Without progressive delivery every autoscaled app gets a ScaledObject, so a deploy with an
+// HPA range for a long name is refused too.
+func TestSubmitBuildWithoutProgressiveDeliveryChecksEveryAutoscaledApp(t *testing.T) {
+	err, stored := submitLongIn(t, false, nil, server(strings.Repeat("a", 46), &deploycontracts.AppAutoscalingSpec{MinReplicas: 1, MaxReplicas: 3}, 0))
+	requireNameRefusal(t, err, stored)
+	if err, _ := submitLongIn(t, false, nil, server(strings.Repeat("a", 46), nil, 2)); err != nil {
+		t.Fatalf("fixed replicas refused: %v", err)
 	}
 }

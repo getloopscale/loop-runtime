@@ -110,14 +110,15 @@ type ScaleDeliverer interface {
 
 // ScaleHandler provides the HTTP handler for scaling operations.
 type ScaleHandler struct {
-	projects        ScaleProjectStore
-	appLookup       ScaleAppLookup // optional — nil skips the declared-app check
-	apply           ScaleApplyFunc // optional — when nil, falls back to stub-202 (legacy)
-	kedaEnabled     bool
-	planTierStore   pkgdomain.PlanTierStore // J-20 T1.1 — resolves tenant's canonical plan
-	podCostPerHour  float64                 // J-20 T1.1 EC-2 — server-authoritative cost rate
-	replicasChecker ScaleReplicasChecker    // Red Team #101 — max-replica plan cap; nil disables
-	deliverer       ScaleDeliverer          // optional: nil stores the config for the next deploy
+	projects            ScaleProjectStore
+	appLookup           ScaleAppLookup // optional — nil skips the declared-app check
+	apply               ScaleApplyFunc // optional — when nil, falls back to stub-202 (legacy)
+	kedaEnabled         bool
+	progressiveDelivery bool                    // the render mode the ScaledObject name check follows
+	planTierStore       pkgdomain.PlanTierStore // J-20 T1.1 — resolves tenant's canonical plan
+	podCostPerHour      float64                 // J-20 T1.1 EC-2 — server-authoritative cost rate
+	replicasChecker     ScaleReplicasChecker    // Red Team #101 — max-replica plan cap; nil disables
+	deliverer           ScaleDeliverer          // optional: nil stores the config for the next deploy
 	// Issue #137 — set by WaiveReplicaCapEnforcement so EnsureProductionWired
 	// can tell "deliberately without a cap" from "somebody dropped the wiring".
 	capEnforcementWaived bool
@@ -143,6 +144,14 @@ func NewScaleHandler(projects ScaleProjectStore, apply ScaleApplyFunc, kedaEnabl
 		kedaEnabled:    kedaEnabled,
 		podCostPerHour: enforcement.DefaultPodCostPerHour,
 	}
+}
+
+// SetProgressiveDelivery tells the handler the mode the release renders in
+// (Config.ProgressiveDelivery). It decides which autoscaled apps get a
+// ScaledObject, whose name the request is checked by; unset, every autoscaled
+// app is checked, the stricter answer.
+func (h *ScaleHandler) SetProgressiveDelivery(on bool) {
+	h.progressiveDelivery = on
 }
 
 // SetPlanTierStore wires the PlanTierStore used by Scale to resolve the
@@ -308,7 +317,7 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 	decision := h.buildScaleResult(&req, hasFixed, planTier, uc.TenantID, name, uc.UserID)
 	if !hasFixed {
 		as := &manifests.AutoscalingConfig{MinReplicas: int(decision.cfg.MinReplicas), MaxReplicas: int(decision.cfg.MaxReplicas)}
-		if nerr := scaling.CheckScaledObjectName(name, req.App, as); nerr != nil {
+		if nerr := scaling.CheckScaledObjectName(name, req.App, h.progressiveDelivery, as); nerr != nil {
 			httpio.WriteLoopRuntimeError(w, nerr)
 			return
 		}

@@ -294,6 +294,8 @@ func setupOrchestrator(
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		PlanCap:           planCap,
 		ScalingResolver:   scalingResolver, // B40
+		// The deploy checks the ScaledObject name of the apps the release renders one for.
+		ProgressiveDelivery: cfg.ProgressiveDelivery,
 		// T1.2 mitigation #3 of MEET-2026-05-12: per-sign cosign audit
 		// log. AuditLogger reuses WriteAuditLog as the canonical SQL.
 		AuditLogger: &store.AuditLogger{DB: dbAdapter},
@@ -487,6 +489,7 @@ func setupOrchestrator(
 		return changed, err
 	}
 	scaleHandler := scalinghttp.NewScaleHandler(projectStore, scaleApply, cfg.KEDAEnabled)
+	scaleHandler.SetProgressiveDelivery(cfg.ProgressiveDelivery)
 	// Refuse a scale of an app the environment's active release does not declare:
 	// such a config scales nothing, yet the request answered 200.
 	scaleHandler.SetAppLookup(scaling.ReleaseAppLookup{Releases: stores.ReleaseStore})

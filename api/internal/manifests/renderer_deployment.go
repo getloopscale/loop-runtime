@@ -78,8 +78,8 @@ func buildDeployment(ri renderScope, app AppManifestInput, port int) k8sDeployme
 	}
 }
 
-// buildHPA creates a HorizontalPodAutoscaler for an app.
-// Only called when app.Autoscaling is non-nil.
+// buildHPA creates the HorizontalPodAutoscaler of an autoscaled Rollout under progressive
+// delivery (maybeAutoscaler). Without progressive delivery KEDA derives the only HPA.
 func buildHPA(ri renderScope, app AppManifestInput) k8sHPA {
 	ns := ri.ns
 	labels := commonLabels(ri, app)
@@ -99,14 +99,6 @@ func buildHPA(ri renderScope, app AppManifestInput) k8sHPA {
 	}
 
 	resName := resourceName(ri.ProjectID, app.Name)
-	// argo-rollouts-progressive-delivery-plan T3.1 — Target Rollout when
-	// progressive delivery is enabled, Deployment otherwise (D8 fallback).
-	scaleAPIVersion := "apps/v1"
-	scaleKind := "Deployment"
-	if ri.ProgressiveDelivery {
-		scaleAPIVersion = "argoproj.io/v1alpha1"
-		scaleKind = "Rollout"
-	}
 	metrics := []k8sMetricSpec{utilizationMetric("cpu", targetCPU)}
 	if as.TargetMemory > 0 {
 		metrics = append(metrics, utilizationMetric("memory", as.TargetMemory))
@@ -121,8 +113,8 @@ func buildHPA(ri renderScope, app AppManifestInput) k8sHPA {
 		},
 		Spec: k8sHPASpec{
 			ScaleTargetRef: k8sScaleTargetRef{
-				APIVersion: scaleAPIVersion,
-				Kind:       scaleKind,
+				APIVersion: "argoproj.io/v1alpha1",
+				Kind:       "Rollout",
 				Name:       resName,
 			},
 			MinReplicas: minR,
@@ -144,22 +136,35 @@ func utilizationMetric(resource string, percent int) k8sMetricSpec {
 	}
 }
 
-// buildScaledObject creates a KEDA ScaledObject for scale-to-zero apps.
-// Only called when app.Autoscaling.MinReplicas == 0.
-// KEDA manages the HPA internally — do NOT generate both HPA and ScaledObject.
+// buildScaledObject creates the canonical KEDA ScaledObject of an autoscaled app: every mode
+// without progressive delivery, and scale to zero with it (maybeAutoscaler). KEDA derives the
+// HPA from it; the renderer emits no other.
+//
+// The minimum is 0 to scale to zero, and otherwise the configured minimum, at least 1. The
+// cooldown only applies on the way to zero, so it is set only then.
 func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 	as := app.Autoscaling
 	maxR := as.MaxReplicas
 	if maxR < 1 {
 		maxR = 3
 	}
+	minR := as.MinReplicas
+	if minR < 1 {
+		minR = 1
+	}
+	if isScaleToZero(as) {
+		minR = 0
+	}
 	targetCPU := as.TargetCPU
 	if targetCPU < 1 {
 		targetCPU = 80
 	}
-	cooldown := as.CooldownPeriod
-	if cooldown < 1 {
-		cooldown = 300
+	cooldown := 0
+	if minR == 0 {
+		cooldown = as.CooldownPeriod
+		if cooldown < 1 {
+			cooldown = 300
+		}
 	}
 
 	resName := resourceName(ri.ProjectID, app.Name)
@@ -200,7 +205,7 @@ func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 		},
 		Spec: kedaScaledObjectSpec{
 			ScaleTargetRef:  scaleTarget,
-			MinReplicaCount: 0,
+			MinReplicaCount: minR,
 			MaxReplicaCount: maxR,
 			CooldownPeriod:  cooldown,
 			PollingInterval: 30,

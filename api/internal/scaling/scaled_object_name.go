@@ -10,12 +10,12 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
-// CheckScaledObjectName refuses the autoscaling as of an app when the renderer would make a
-// ScaledObject for it (manifests.RendersScaledObject) whose name is longer than KEDA
+// CheckScaledObjectName refuses the autoscaling as of an app when the renderer, with or without
+// progressive delivery, would make a ScaledObject for it (manifests.RendersScaledObject) whose name is longer than KEDA
 // reconciles. The deploy and the scale request ask it before they store anything. Autoscaling
 // that makes no ScaledObject, and fixed replicas (a nil as), are not refused.
-func CheckScaledObjectName(project, app string, as *manifests.AutoscalingConfig) *loopruntimeerrors.LoopRuntimeError {
-	if !manifests.RendersScaledObject(as) {
+func CheckScaledObjectName(project, app string, progressive bool, as *manifests.AutoscalingConfig) *loopruntimeerrors.LoopRuntimeError {
+	if !manifests.RendersScaledObject(progressive, as) {
 		return nil
 	}
 	name := manifests.ScaledObjectName(project, app)

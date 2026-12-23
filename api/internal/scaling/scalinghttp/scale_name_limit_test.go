@@ -15,9 +15,14 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 )
 
-// scaleNamed posts body as a scale of project "shop", for a Pro tenant on a cluster with KEDA,
-// and reports whether the config was written.
+// scaleNamed posts body as a scale of project "shop", for a Pro tenant on a cluster with KEDA
+// whose releases render with progressive delivery, and reports whether the config was written.
 func scaleNamed(t *testing.T, body string) (*httptest.ResponseRecorder, bool) {
+	t.Helper()
+	return scaleNamedIn(t, true, body)
+}
+
+func scaleNamedIn(t *testing.T, progressive bool, body string) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	projects := &fakeScaleProjectStore{
 		project: &ports.ProjectResult{ID: "p1", Name: "shop", TeamID: "tn-test-123"},
@@ -29,6 +34,7 @@ func scaleNamed(t *testing.T, body string) (*httptest.ResponseRecorder, bool) {
 	}
 	h := NewScaleHandler(projects, apply, true)
 	h.SetPlanTierStore(fakePlanTierStore{plan: "pro"})
+	h.SetProgressiveDelivery(progressive)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/shop/scale", bytes.NewBufferString(body))
 	req = routestest.WithAuth(req, routestest.DefaultUserContext())
 	req = routestest.WithChiParam(req, "name", "shop")
@@ -92,5 +98,21 @@ func TestScaleAcceptsWhatMakesNoOversizedScaledObject(t *testing.T) {
 				t.Error("the scaling config was not written")
 			}
 		})
+	}
+}
+
+// Without progressive delivery every autoscaled app gets a ScaledObject, so an HPA range of a
+// long name is refused too; fixed replicas are not.
+func TestScaleWithoutProgressiveDeliveryChecksEveryAutoscaledApp(t *testing.T) {
+	long := strings.Repeat("a", 46)
+	w, applied := scaleNamedIn(t, false, `{"environment":"production","app":"`+long+`","min":1,"max":3}`)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "SCALED_OBJECT_NAME_TOO_LONG") {
+		t.Fatalf("want 400 SCALED_OBJECT_NAME_TOO_LONG, got %d body=%s", w.Code, w.Body.String())
+	}
+	if applied {
+		t.Error("the scaling config was written for a name KEDA cannot reconcile")
+	}
+	if w, _ := scaleNamedIn(t, false, `{"environment":"production","app":"`+long+`","replicas":2}`); w.Code != http.StatusOK {
+		t.Fatalf("fixed replicas: want 200, got %d body=%s", w.Code, w.Body.String())
 	}
 }

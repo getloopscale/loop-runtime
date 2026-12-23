@@ -31,7 +31,7 @@ func TestEnforceScaling_AcceptsASavedAutoscalingRange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if err := enforceScaling(context.Background(), "demo", apps, nil, "tn-x", false); err != nil {
+	if err := enforceScaling(context.Background(), "demo", apps, nil, "tn-x", false, true); err != nil {
 		t.Fatalf("enforceScaling refused a saved range of 1 to 3: %v", err)
 	}
 	if apps[0].Autoscaling == nil || apps[0].Autoscaling.MinReplicas != 1 || apps[0].Autoscaling.MaxReplicas != 3 {
