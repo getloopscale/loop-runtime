@@ -73,13 +73,14 @@ jobs:
           CHART_MIRROR_USERNAME: ${{ github.actor }}
           CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh push
-      # CI renders the pre-prod helmfiles without pre-prod's ECR mirror, and helmfile build pulls
-      # every OCI chart: these copies, under the source digest pre-prod pins, keep public ECR
-      # out of the CI gate (#1191).
+      # CI renders the helmfiles without pre-prod's ECR mirror, and helmfile build pulls every
+      # OCI chart: these copies, under the source digest pre-prod pins, keep public ECR and the
+      # other upstream registries out of the CI gate (#1191). A repository of their own: the
+      # staging mirror's tags of the same charts were written by helm push, under other digests.
       - name: Copy pre-prod's third-party OCI charts by their source digest
         env:
           CHART_MIRROR_ENV: preprod
-          CHART_MIRROR: ghcr.io/getloopscale/charts
+          CHART_MIRROR: ghcr.io/getloopscale/charts-by-digest
           CHART_MIRROR_USERNAME: ${{ github.actor }}
           CHART_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash infra/staging/chart-mirror.sh share

@@ -30,13 +30,15 @@
 #                           credential the staging host keeps (GHCR_PULL_FILE, {"username",
 #                           "password"}), on ECR with `aws ecr get-login-password`.
 #   chart-mirror.sh share   copies the third-party charts the environment's lock pins by their
-#                           source digest (the ones from an OCI registry) to CHART_MIRROR as
-#                           they are, under that digest, after checking each package against
-#                           the lock. CI renders the pre-prod helmfiles from these copies on the
-#                           GHCR mirror, which it reads without a login, instead of pulling from
-#                           public ECR (#1191). Our own charts (ghcr.io/getloopscale) are private
-#                           and are not copied. Runs in CI (chart-mirror.yml) with
-#                           CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
+#                           source digest (the ones from an OCI registry, versions staged ahead
+#                           included) to CHART_MIRROR as they are, under that digest, after
+#                           checking each package against the lock, and then reads each copy
+#                           without a login. CI renders the helmfiles from these copies, on
+#                           GHCR, instead of pulling from public ECR and the other upstream
+#                           registries (#1191). CHART_MIRROR must not be staging's mirror, whose
+#                           tags helm push wrote under other digests. Our own charts
+#                           (ghcr.io/getloopscale) are private and are not copied. Runs in CI
+#                           (chart-mirror.yml) with CHART_MIRROR_USERNAME and CHART_MIRROR_TOKEN.
 #   chart-mirror.sh list    prints the upstream charts.
 #
 # The credential goes to helm on stdin, never on a command line. Run from the repository
@@ -102,8 +104,10 @@ upstream_charts() {
     file="infra/helmfile/$h.helmfile.yaml.gotmpl"
     # A selector that matches nothing renders the repositories without pulling a chart;
     # helmfile exits 3 for the empty selection.
+    local status=0
     repos=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= \
-      --selector name=no-release-has-this-name build --skip-deps 2>/dev/null || true)
+      --selector name=no-release-has-this-name build --skip-deps 2>/dev/null) || status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || fail "rendering the repositories of $file for $ENV: helmfile exited $status"
     releases=$(helmfile -f "$file" -e "$ENV" --state-values-set chartMirror= list --output json --skip-charts) ||
       fail "listing the releases of $file for $ENV"
     python3 -c '
@@ -179,10 +183,11 @@ copy_by_digest() {
     [ "$held" = "$src" ] || fail "$target holds $chart $version as $held, but its source is $src: it was repackaged before the copy by digest, and the tag is immutable. Remove the tag from the mirror and run again"
     return 1
   fi
-  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null
-  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }')
+  # Called as an if condition, where set -e does not stop it: every step fails explicitly.
+  helm pull "oci://$url/$chart:$version@$src" --destination "$dir" >/dev/null || fail "$chart $version cannot be pulled from $url@$src"
+  got=$(sha256sum "$dir"/*.tgz | awk '{ print $1 }') || fail "no package of $chart $version was pulled"
   [ "$got" = "$want" ] || fail "$chart $version from $url@$src has sha256 $got, but $LOCK records $want; nothing of it was copied"
-  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null
+  oras cp "$url/$chart@$src" "$target/$chart:$version" >/dev/null || fail "$chart $version could not be copied to $target"
   held=$(oras resolve "$target/$chart:$version") || fail "$chart $version is not in $target after the copy"
   [ "$held" = "$src" ] || fail "$target holds $chart $version as $held after the copy, but its source is $src"
 }
@@ -263,8 +268,11 @@ share() {
   dir=$(mktemp -d)
   # shellcheck disable=SC2064
   trap "rm -rf '$dir'" EXIT
-  charts=$(upstream_charts) || exit 1
+  printf '{}' >"$dir/anonymous.json"
+  charts=$(mirrored_charts) || exit 1
   while read -r url oci chart version; do
+    [ -n "$chart" ] || continue
+    [ "$url" != - ] || fail "$chart $version is in $LOCK, but no helmfile installs $chart: its repository is unknown"
     [ "$oci" = true ] || continue
     case "$url" in ghcr.io/getloopscale/*) continue ;; esac
     want=$(locked_sha256 "$chart" "$version")
@@ -277,6 +285,8 @@ share() {
     else
       present=$((present + 1))
     fi
+    oras resolve --registry-config "$dir/anonymous.json" "$target/$chart@$src" >/dev/null ||
+      fail "$target/$chart@$src cannot be read without a login: make the package public"
   done <<<"$charts"
   log "$copied copied, $present already in $target"
 }

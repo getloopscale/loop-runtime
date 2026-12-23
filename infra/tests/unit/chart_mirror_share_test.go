@@ -17,13 +17,14 @@ import (
 // reads the same manifests from a registry of ours.
 
 const (
-	shareMirror  = "ghcr.io/getloopscale/charts"
+	shareMirror  = "ghcr.io/getloopscale/charts-by-digest"
 	shareVersion = "1.15.5"
 )
 
 // shareHarness stubs helmfile, helm and oras. helmfile lists karpenter-crd from public ECR and
 // loopsandbox, our own private chart, from GHCR; oras resolve answers the source digest for a
-// source and, for the mirror, the source digest once oras cp ran. Every call is recorded.
+// source and, for the mirror, the source digest once oras cp ran, and fails a read without a
+// login when the file private exists in bin. Every call is recorded.
 func shareHarness(t *testing.T, packageContent string) (bin, calls string) {
 	t.Helper()
 	bin = t.TempDir()
@@ -48,7 +49,10 @@ case "$1" in
   login) cat >/dev/null ;;
   cp) touch "`+bin+`/copied" ;;
   resolve)
-    case "$2" in
+    ref=""; anonymous=""
+    for a in "$@"; do ref=$a; [ "$a" = --registry-config ] && anonymous=1; done
+    if [ -n "$anonymous" ] && [ -f "`+bin+`/private" ]; then echo "unauthorized" >&2; exit 1; fi
+    case "$ref" in
       public.ecr.aws/*) echo "sha256:`+ociSourceDigest+`" ;;
       *) [ -f "`+bin+`/copied" ] || { echo "not found" >&2; exit 1; }; echo "sha256:`+ociSourceDigest+`" ;;
     esac ;;
@@ -114,5 +118,49 @@ func TestChartMirrorShareNeedsALock(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "oras cp") {
 		t.Errorf("a chart was copied without a lock:\n%s", data)
+	}
+}
+
+// The CI reads the copies without a login: a copy it cannot read fails the run, by name.
+func TestChartMirrorShareRefusesACopyThatNeedsALogin(t *testing.T) {
+	bin, _ := shareHarness(t, "the reviewed package")
+	if err := os.WriteFile(filepath.Join(bin, "private"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+shareLock(t, "the reviewed package")), "share")
+	if err == nil || !strings.Contains(out, shareMirror+"/karpenter-crd@sha256:"+ociSourceDigest) {
+		t.Fatalf("a copy that needs a login must fail and be named, got err %v:\n%s", err, out)
+	}
+}
+
+// A helmfile that cannot render its repositories is a failure, not a list with no chart in it.
+func TestChartMirrorShareFailsWhenTheRepositoriesDoNotRender(t *testing.T) {
+	bin, calls := shareHarness(t, "the reviewed package")
+	writeStub(t, bin, "helmfile", `case " $* " in
+  *" list "*) echo '[{"chart":"karpenter/karpenter-crd","version":"`+shareVersion+`"}]' ;;
+  *" build "*) exit 1 ;;
+esac
+`)
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+shareLock(t, "the reviewed package")), "share")
+	if err == nil || !strings.Contains(out, "helmfile exited 1") {
+		t.Fatalf("a failed render must fail the run, got err %v:\n%s", err, out)
+	}
+	if data, _ := os.ReadFile(calls); strings.Contains(string(data), "oras cp") {
+		t.Errorf("a chart was copied after the failed render:\n%s", data)
+	}
+}
+
+// A version the lock stages ahead of the helmfiles is copied too, so the CI finds it the day a
+// release moves to it.
+func TestChartMirrorShareCopiesAVersionStagedAhead(t *testing.T) {
+	bin, calls := shareHarness(t, "the reviewed package")
+	lock := writeChartLock(t, "karpenter-crd "+shareVersion+" "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest+
+		"\nkarpenter-crd 1.16.0 "+sha256Hex([]byte("the reviewed package"))+" sha256:"+ociSourceDigest)
+	out, err := runChartMirror(t, bin, append(shareEnv, "CHART_MIRROR_LOCK="+lock), "share")
+	if err != nil {
+		t.Fatalf("chart-mirror.sh share: %v\n%s", err, out)
+	}
+	if data, _ := os.ReadFile(calls); !strings.Contains(string(data), shareMirror+"/karpenter-crd:1.16.0") {
+		t.Errorf("the version staged ahead was not copied:\n%s", data)
 	}
 }
