@@ -123,19 +123,25 @@ check status-emission-without-validation StatusEmission invariant:ObservationOrd
 
 # Status binding: the API binds only through an acknowledged apply or rebind.
 check status-binding StatusBinding pass 10
+check status-binding-resource StatusBinding pass 10
 check status-binding-commands StatusBinding pass 10
 check status-binding-records StatusBinding pass 10
+check status-binding-unreduced StatusBinding pass 10
 check status-binding-liveness StatusBinding pass 10
 check status-binding-liveness-resource StatusBinding pass 10
 check status-binding-liveness-records StatusBinding pass 10
+check status-binding-liveness-commands StatusBinding pass 10
+check status-binding-liveness-unreduced StatusBinding pass 10
 check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
 check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
 check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
 check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
 check status-without-read-after-claim StatusBinding invariant:LiveNeverRetired 10
-check status-without-rebind-claim StatusBinding property:GenNeverRegresses 10
+check status-without-rebind-attempt StatusBinding invariant:AckUnderCurrentAttempt 10
+check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
 check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
-check status-without-rebind-request StatusBinding property:RecordAudible 10
+check status-without-no-pending StatusBinding property:ApplyKept 10
+check status-without-rebind-request StatusBinding property:LatestHeard 10
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
@@ -161,6 +167,7 @@ else
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
   check status-binding-deep StatusBinding pass 240
+  check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
 fi
 

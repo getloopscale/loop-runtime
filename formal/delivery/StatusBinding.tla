@@ -5,41 +5,50 @@
 (*                                                                         *)
 (* The cell holds the environment's EnvironmentRelease (the resource) and  *)
 (* a durable record outside it that counts the statuses. Both can be       *)
-(* deleted and created again, and each creation gets a new UID. Two agents *)
-(* of the cell may emit at once: the elected one and the one that lost its *)
-(* lease. An agent of another cell talks to the same API.                  *)
+(* deleted and created again, one at a time, and each creation gets a new  *)
+(* UID that never comes back. Two agents of the cell work at once: the     *)
+(* elected one and the one that lost its lease. An agent of another cell   *)
+(* talks to the same API.                                                  *)
 (*                                                                         *)
 (* A status (resource UID, record UID, sequence, observation) is emitted   *)
 (* here in one atomic step. StatusEmission.tla checks the real emitters    *)
 (* (two agents, a reservation conditional on the record read, a status     *)
-(* sent only if its observation still holds) and proves the two things     *)
-(* this module relies on: a sequence of a record is reserved once, and     *)
-(* statuses are ordered as their observations. An atomic emission has     *)
-(* both by construction.                                                   *)
+(* sent only if its observation still holds) and proves what this module  *)
+(* relies on: a sequence of a record is reserved once, and statuses are    *)
+(* ordered as their observations. A status that is sent is linearized at   *)
+(* its reservation: the conditional update fixes the record live then, and *)
+(* the validation fixes the observation as unchanged from before the       *)
+(* reservation to after it. Messages may be delayed, so sending later is   *)
+(* the same as emitting then and delivering later.                         *)
 (*                                                                         *)
 (* The API is the only authority of the binding. It binds a pair (resource *)
 (* UID, record UID) only through the acknowledgement of a command of the   *)
-(* outbox, under the command's current claim, by an agent of the command's *)
-(* cell, with what that agent read back after it took the claim. Every     *)
-(* command carries the binding generation its acknowledgement sets. Any    *)
-(* acknowledgement binds: of an apply or of a rebind. The API accepts a    *)
-(* status only of the bound pair, with a sequence above the last one       *)
-(* accepted, and orders accepted statuses by (generation, sequence). A     *)
-(* status of a pair that is not bound is refused, and the API issues a     *)
-(* rebind command with a new generation if no command is pending, once per *)
-(* pair. A new binding retires what it replaces for good; a new record   *)
-(* starts its count again.                                                 *)
+(* outbox: an apply or a rebind. A claim of a command is an attempt with   *)
+(* an identity of its own; the acknowledgement counts only under the       *)
+(* command's current attempt, and carries what the agent read back, one    *)
+(* read for the resource and one for the record, after it took that       *)
+(* attempt. Only an agent of the command's cell claims it. Every command   *)
+(* carries the binding generation its acknowledgement sets. The API        *)
+(* accepts a status only of the bound pair, with a sequence above the last *)
+(* one accepted, and orders accepted statuses by (generation, sequence).   *)
+(* A status of a pair that is not bound is refused, and the API issues a   *)
+(* rebind of that pair when no command is pending. A rebind's              *)
+(* acknowledgement binds what was read back, and retires what it replaces  *)
+(* and whatever of the rebind's pair it did not find live.                 *)
 (*                                                                         *)
-(* Every status ever sent stays deliverable, in any order, more than once. *)
+(* Every status and every acknowledgement ever sent stays deliverable, in  *)
+(* any order, more than once.                                              *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
     MaxUID,              \* bound on creations of the resource
     MaxRec,              \* bound on creations of the record
-    MaxSeq,              \* statuses emitted per resource, record and binding
+    MaxSeq,              \* statuses emitted per resource, record, health and binding
     MaxFlips,            \* bound on changes of the resource's health
     MaxApply,            \* bound on apply commands (new revisions, repairs)
+    MaxClaims,           \* claims any agent may take; past it only the elected agent claims
+    MaxFail,             \* bound on commands that end without an acknowledgement
     Leader,              \* the elected agent of the cell
     OldLeader,           \* the agent of the cell that lost its lease
     Foreign,             \* an agent of another cell
@@ -47,71 +56,94 @@ CONSTANTS
     CheckBoundUID,       \* a status is accepted only from the bound resource UID
     CheckRecordMatch,    \* a status is accepted only from the bound record
     CheckRebindRequest,  \* a status of a pair not bound makes the API issue a rebind
-    ClaimGuarded,        \* kinds whose acknowledgement counts only under the current claim
+    CheckNoPending,      \* a rebind is issued only when no command is pending
+    AttemptGuarded,      \* kinds whose acknowledgement needs the current attempt
+    CommandGuarded,      \* kinds whose acknowledgement needs at least the pending command
     CellGuarded,         \* kinds an agent claims only in its own cell
-    CheckReadAfterClaim, \* what an acknowledgement binds was read after the claim
-    CheckInvalidate      \* a new binding forgets what was accepted
+    CheckReadAfterClaim, \* what an acknowledgement binds was read after its attempt began
+    CheckInvalidate,     \* a new binding forgets what was accepted
+    Reduce               \* drop what can never act again (see Tidy); only with every guard on
+
+AllGuards ==
+    /\ CheckDurableSeq /\ CheckBoundUID /\ CheckRecordMatch /\ CheckRebindRequest
+    /\ CheckNoPending /\ CheckReadAfterClaim /\ CheckInvalidate
+    /\ AttemptGuarded = {"apply", "rebind"} /\ CommandGuarded = {"apply", "rebind"}
+    /\ CellGuarded = {"apply", "rebind"}
+ASSUME Reduce => AllGuards
 
 Agents == {Leader, OldLeader, Foreign}
 CellOf(g) == IF g = Foreign THEN "other" ELSE "this"
 ForeignUID == MaxUID + 1     \* the other cell's resource and record: UIDs are
 ForeignRec == MaxRec + 1     \* unique across cells
-\* A record's count stays below this: MaxSeq per resource, record and binding, and a
-\* record sees at most MaxUID resources and MaxApply + MaxUID * MaxRec bindings.
-SeqLimit == MaxSeq * (1 + MaxUID + MaxApply + MaxUID * MaxRec)
 
 VARIABLES
     crUID, nextUID,      \* cell: the resource's UID (0 when absent), the next one
     recUID, nextRec,     \* cell: the record's UID (0 when absent), the next one
     durableSeq,          \* cell: the record's count
     crSeq,               \* cell: what a counter kept in the resource would hold
-    health, hv, flips,   \* cell: the resource's health and its version
-    budget,              \* cell: statuses left under this resource, record and binding
+    health, hv, flips,   \* cell: the resource's health, the version of what is observed
+    budget,              \* cell: statuses left under this resource, record, health and binding
     msgs,                \* every status ever sent
-    cmd, applies,        \* outbox: the environment's command in this cell, apply commands issued
-    held, rb,            \* agents: the claim each holds, what each read back under it
+    cmd,                 \* outbox: the environment's command in this cell
+    nextClaim, applies, fails,
+    held, rb,            \* agents: the attempt each holds, what each read back
+    acks,                \* every acknowledgement ever sent
     bound, boundRec,     \* API: the bound pair (0 before the first acknowledgement)
-    retired, retiredRec, \* API: what was bound and replaced
-    requested,           \* API: pairs it issued a rebind for
+    retired, retiredRec, \* API: what was bound and replaced, or found gone
     gen,                 \* API: the binding generation
-    accSeq, accUID, accRec, accReady, \* API: the last accepted status (UIDs 0 after a new binding)
-    hiHv, regressed      \* ghost: newest observation accepted per resource; an older one accepted
+    accSeq, accUID, accRec, accReady, accHv, \* API: the last accepted status
+    hiHv, regressed,     \* ghost: newest observation accepted per resource; an older one accepted
+    staleAck             \* ghost: an acknowledgement counted outside the current attempt
 
 cellVars == <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, health, hv, flips>>
 emitVars == <<budget, msgs>>
-cmdVars == <<cmd, applies, held, rb>>
-apiVars == <<bound, boundRec, retired, retiredRec, requested, gen,
-             accSeq, accUID, accRec, accReady, hiHv, regressed>>
+cmdVars == <<cmd, nextClaim, applies, fails, held, rb, acks>>
+apiVars == <<bound, boundRec, retired, retiredRec, gen,
+             accSeq, accUID, accRec, accReady, accHv, hiHv, regressed, staleAck>>
 vars == <<cellVars, emitVars, cmdVars, apiVars>>
 
-Created == 1..(nextUID - 1)
-CreatedRec == 1..(nextRec - 1)
 Counter == IF CheckDurableSeq THEN durableSeq ELSE crSeq
-NoCmd == [id |-> 0, kind |-> "none", gen |-> 0, state |-> "none", holder |-> "none", cell |-> "this"]
-NoHeld == [id |-> 0, gen |-> 0, kind |-> "none"]
-NoRb == [id |-> 0, uid |-> 0, rec |-> 0]
+NoCmd == [id |-> 0, kind |-> "none", gen |-> 0, state |-> "none", claim |-> 0,
+          holder |-> "none", cell |-> "this", uid |-> 0, rec |-> 0]
+NoHeld == [claim |-> 0, cmd |-> 0, gen |-> 0, kind |-> "none", uid |-> 0, rec |-> 0]
+NoRb == [claim |-> 0, uid |-> 0, rec |-> 0]
 Pending == cmd.state = "pending"
 
-\* With the guards on, a status the API can never accept again is dropped: one of
-\* the bound record at or below the accepted sequence, or one of a retired UID or
-\* record. This only removes steps the guards refuse, so it changes no behavior
-\* and keeps the state space small; with a guard off, every status stays.
-Pruning == CheckBoundUID /\ CheckRecordMatch
+\* With Reduce, a state keeps only what can still act; this removes no behavior that
+\* the guards allow, so it changes no property, and it keeps the state space small.
+\* status-binding-unreduced and status-binding-liveness-unreduced check the same
+\* model without it. An attempt is alive while it is the pending command's current
+\* one: attempt identities only grow, so one that is not current never counts
+\* again, and an agent that holds it can only send an acknowledgement that is
+\* refused. A status is dead once its UID or record is retired (the bound pair is
+\* never retired, so it is never accepted, and no rebind is issued for it), or once
+\* it is of the bound pair at or below the accepted sequence (if the pair changes,
+\* the part that changes is retired).
+AliveAttempt(c, claim) == c.state = "pending" /\ c.claim # 0 /\ c.claim = claim
+TidyAgents(c, h, r, A) ==
+    /\ held' = [g \in Agents |-> IF Reduce /\ ~AliveAttempt(c, h[g].claim) THEN NoHeld ELSE h[g]]
+    /\ rb' = [g \in Agents |-> IF Reduce /\ ~AliveAttempt(c, h[g].claim) THEN NoRb ELSE r[g]]
+    /\ acks' = IF Reduce THEN {a \in A : AliveAttempt(c, a.claim)} ELSE A
+DeadStatus(m, ret, retR, u, k, s) ==
+    m.uid \in ret \/ m.rec \in retR \/ (m.uid = u /\ m.rec = k /\ m.seq <= s)
+TidyStatuses(M, ret, retR, u, k, s) ==
+    msgs' = IF Reduce THEN {m \in M : ~DeadStatus(m, ret, retR, u, k, s)} ELSE M
 
 Init ==
     /\ crUID = 0 /\ nextUID = 1 /\ recUID = 0 /\ nextRec = 1
     /\ durableSeq = 0 /\ crSeq = 0 /\ health = FALSE /\ hv = 0 /\ flips = 0
     /\ budget = MaxSeq /\ msgs = {}
-    /\ cmd = NoCmd /\ applies = 0
-    /\ held = [g \in Agents |-> NoHeld] /\ rb = [g \in Agents |-> NoRb]
-    /\ bound = 0 /\ boundRec = 0 /\ retired = {} /\ retiredRec = {} /\ requested = {}
-    /\ gen = 0 /\ accSeq = 0 /\ accUID = 0 /\ accRec = 0 /\ accReady = FALSE
-    /\ hiHv = [u \in 1..MaxUID |-> 0] /\ regressed = FALSE
+    /\ cmd = NoCmd /\ nextClaim = 1 /\ applies = 0 /\ fails = 0
+    /\ held = [g \in Agents |-> NoHeld] /\ rb = [g \in Agents |-> NoRb] /\ acks = {}
+    /\ bound = 0 /\ boundRec = 0 /\ retired = {} /\ retiredRec = {} /\ gen = 0
+    /\ accSeq = 0 /\ accUID = 0 /\ accRec = 0 /\ accReady = FALSE /\ accHv = 0
+    /\ hiHv = [u \in 1..MaxUID |-> 0] /\ regressed = FALSE /\ staleAck = FALSE
 
 -----------------------------------------------------------------------------
 (* The cell, and anyone with access to it. *)
 
-\* The agent creates the resource, under an apply command; a creation gets a new UID.
+\* The resource is created: by the agent applying a command, or by anyone. The
+\* model does not tie the creation to a command; only an acknowledgement binds.
 Create ==
     /\ crUID = 0 /\ nextUID <= MaxUID
     /\ crUID' = nextUID /\ nextUID' = nextUID + 1 /\ crSeq' = 0
@@ -124,11 +156,14 @@ ExternalDelete ==
     /\ UNCHANGED <<nextUID, recUID, nextRec, durableSeq, crSeq, health, flips>>
     /\ UNCHANGED <<emitVars, cmdVars, apiVars>>
 
+\* The health changes. hv counts every change of what an emitter observes, as the
+\* resource's resourceVersion does in the code: it never comes back to a value it
+\* had, so a validation that compares it has no ABA.
 Flip ==
     /\ crUID # 0 /\ flips < MaxFlips
-    /\ health' = ~health /\ hv' = hv + 1 /\ flips' = flips + 1
-    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq>>
-    /\ UNCHANGED <<emitVars, cmdVars, apiVars>>
+    /\ health' = ~health /\ hv' = hv + 1 /\ flips' = flips + 1 /\ budget' = MaxSeq
+    /\ UNCHANGED <<crUID, nextUID, recUID, nextRec, durableSeq, crSeq, msgs>>
+    /\ UNCHANGED <<cmdVars, apiVars>>
 
 \* An agent creates the record when there is none; it starts at 0.
 CreateRecord ==
@@ -161,131 +196,190 @@ Emit ==
 -----------------------------------------------------------------------------
 (* The outbox and the agents' commands (AckAttempt, reduced to what binds). *)
 
-\* A new revision, or the repair sweep, issues an apply. It supersedes the pending command.
+NewCommand(kind, u, k) ==
+    [id |-> cmd.id + 1, kind |-> kind, gen |-> gen + 1, state |-> "pending", claim |-> 0,
+     holder |-> "none", cell |-> "this", uid |-> u, rec |-> k]
+
+\* A new revision, or the repair sweep, issues an apply. It supersedes the pending
+\* command, whatever its kind.
 IssueApply ==
     /\ applies < MaxApply
-    /\ cmd' = [id |-> cmd.id + 1, kind |-> "apply", gen |-> gen + 1, state |-> "pending",
-               holder |-> "none", cell |-> "this"]
+    /\ cmd' = NewCommand("apply", 0, 0)
+    /\ TidyAgents(cmd', held, rb, acks)
     /\ applies' = applies + 1
-    /\ UNCHANGED <<held, rb>>
+    /\ UNCHANGED <<nextClaim, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
 
-\* An agent claims the pending command; only an agent of its cell, for the kinds in
-\* CellGuarded (both: the gateway takes the cell from the agent's certificate).
+\* An agent claims the pending command: a new attempt with a new identity. Only an
+\* agent of the command's cell, for the kinds in CellGuarded: the gateway takes the
+\* cell from the agent's certificate. Past MaxClaims attempts only the elected
+\* agent claims (H2 below). An attempt the agent held before and did not
+\* acknowledge is dropped; one it acknowledged stays in flight in acks.
 Claim(g) ==
-    /\ Pending /\ cmd.holder = "none"
+    /\ Pending /\ cmd.claim = 0
     /\ cmd.kind \in CellGuarded => CellOf(g) = cmd.cell
-    /\ cmd' = [cmd EXCEPT !.holder = g]
-    /\ held' = [held EXCEPT ![g] = [id |-> cmd.id, gen |-> cmd.gen, kind |-> cmd.kind]]
-    /\ rb' = IF CheckReadAfterClaim THEN [rb EXCEPT ![g] = NoRb] ELSE rb
-    /\ UNCHANGED applies
+    /\ nextClaim <= MaxClaims \/ g = Leader
+    /\ cmd' = [cmd EXCEPT !.claim = nextClaim, !.holder = g]
+    /\ TidyAgents(cmd', [held EXCEPT ![g] = [claim |-> nextClaim, cmd |-> cmd.id, gen |-> cmd.gen,
+                                             kind |-> cmd.kind, uid |-> cmd.uid, rec |-> cmd.rec]],
+                  rb, acks)
+    /\ nextClaim' = nextClaim + 1
+    /\ UNCHANGED <<applies, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
 
-\* The claim expires.
+\* The attempt's lease runs out. Past MaxClaims attempts the elected agent's
+\* attempt no longer runs out (H2 below).
 Expire ==
-    /\ Pending /\ cmd.holder # "none"
-    /\ cmd' = [cmd EXCEPT !.holder = "none"]
-    /\ UNCHANGED <<applies, held, rb>>
+    /\ Pending /\ cmd.claim # 0
+    /\ nextClaim <= MaxClaims \/ cmd.holder # Leader
+    /\ cmd' = [cmd EXCEPT !.claim = 0, !.holder = "none"]
+    /\ TidyAgents(cmd', held, rb, acks)
+    /\ UNCHANGED <<nextClaim, applies, fails>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
 
-\* The agent reads back its cell's resource and record. With CheckReadAfterClaim,
-\* only while it holds the claim, so what it reads is newer than any binding the
-\* API made before it issued the command.
-ReadBack(g) ==
-    /\ CheckReadAfterClaim => (held[g] # NoHeld /\ cmd.holder = g /\ cmd.id = held[g].id)
-    /\ LET u == IF CellOf(g) = "this" THEN crUID ELSE ForeignUID
-           k == IF CellOf(g) = "this" THEN recUID ELSE ForeignRec
-       IN /\ u # 0 /\ k # 0
-          /\ rb' = [rb EXCEPT ![g] = [id |-> held[g].id, uid |-> u, rec |-> k]]
-    /\ UNCHANGED <<cmd, applies, held>>
+LiveUID(g) == IF CellOf(g) = "this" THEN crUID ELSE ForeignUID
+LiveRec(g) == IF CellOf(g) = "this" THEN recUID ELSE ForeignRec
+
+\* What an agent read back, tagged with the attempt it held when it read; a read
+\* under another attempt starts over.
+Reread(g, field, v) ==
+    rb' = [rb EXCEPT ![g] = IF rb[g].claim = held[g].claim
+                            THEN [rb[g] EXCEPT ![field] = v]
+                            ELSE [NoRb EXCEPT !.claim = held[g].claim, ![field] = v]]
+
+\* The agent reads back its cell's resource, and in another step its record, in
+\* either order, while it holds an attempt. Two reads, not one: the pair need not
+\* have existed at once.
+ReadResource(g) ==
+    /\ held[g] # NoHeld /\ LiveUID(g) # 0 /\ Reread(g, "uid", LiveUID(g))
+    /\ UNCHANGED <<cmd, nextClaim, applies, fails, held, acks>>
+    /\ UNCHANGED <<cellVars, emitVars, apiVars>>
+
+ReadRecord(g) ==
+    /\ held[g] # NoHeld /\ LiveRec(g) # 0 /\ Reread(g, "rec", LiveRec(g))
+    /\ UNCHANGED <<cmd, nextClaim, applies, fails, held, acks>>
+    /\ UNCHANGED <<cellVars, emitVars, apiVars>>
+
+\* The agent acknowledges its attempt with what it read back. With
+\* CheckReadAfterClaim, both reads were taken under that attempt.
+SendAck(g) ==
+    /\ held[g] # NoHeld /\ rb[g].uid # 0 /\ rb[g].rec # 0
+    /\ CheckReadAfterClaim => rb[g].claim = held[g].claim
+    /\ TidyAgents(cmd, [held EXCEPT ![g] = NoHeld], [rb EXCEPT ![g] = NoRb],
+                  acks \cup {[claim |-> held[g].claim, cmd |-> held[g].cmd, gen |-> held[g].gen,
+                              kind |-> held[g].kind, tuid |-> held[g].uid, trec |-> held[g].rec,
+                              uid |-> rb[g].uid, rec |-> rb[g].rec]})
+    /\ UNCHANGED <<cmd, nextClaim, applies, fails>>
+    /\ UNCHANGED <<cellVars, emitVars, apiVars>>
+
+\* The agent ends its attempt without an acknowledgement: the command failed or is
+\* blocked. The outbox fences this by the current attempt too. Nothing is bound.
+Fail(g) ==
+    /\ fails < MaxFail /\ held[g] # NoHeld
+    /\ Pending /\ cmd.claim = held[g].claim
+    /\ cmd' = [cmd EXCEPT !.state = "failed", !.claim = 0, !.holder = "none"]
+    /\ TidyAgents(cmd', [held EXCEPT ![g] = NoHeld], rb, acks)
+    /\ fails' = fails + 1
+    /\ UNCHANGED <<nextClaim, applies>>
     /\ UNCHANGED <<cellVars, emitVars, apiVars>>
 
 Forget ==
     IF CheckInvalidate
-    THEN accUID' = 0 /\ accRec' = 0 /\ accReady' = FALSE
-    ELSE UNCHANGED <<accUID, accRec, accReady>>
+    THEN accUID' = 0 /\ accRec' = 0 /\ accReady' = FALSE /\ accHv' = 0
+    ELSE UNCHANGED <<accUID, accRec, accReady, accHv>>
 
-\* The acknowledgement reaches the API: it binds what the agent read back, at the
-\* command's generation. Any acknowledgement binds, of an apply or of a rebind.
-Ack(g) ==
-    /\ held[g] # NoHeld /\ rb[g] # NoRb
-    /\ CheckReadAfterClaim => rb[g].id = held[g].id
-    /\ held[g].kind \in ClaimGuarded => (Pending /\ cmd.holder = g /\ cmd.id = held[g].id)
-    /\ LET u == rb[g].uid
-           k == rb[g].rec
-       IN /\ bound' = u /\ boundRec' = k /\ gen' = held[g].gen
-          /\ retired' = IF bound # 0 /\ u # bound THEN retired \cup {bound} ELSE retired
-          /\ retiredRec' = IF boundRec # 0 /\ k # boundRec THEN retiredRec \cup {boundRec} ELSE retiredRec
+Current(a) == Pending /\ cmd.claim = a.claim
+
+\* An acknowledgement reaches the API. For the kinds in AttemptGuarded it counts
+\* only under the command's current attempt. The mutants drop that to any attempt
+\* of the pending command (CommandGuarded), or to any command at all. It binds what was read back at the command's
+\* generation, retires what that replaces, and, for a rebind, retires what of the
+\* rebind's pair it did not find live: that was read after the status that named
+\* it, and a resource or record that is gone never comes back.
+Ack(a) ==
+    /\ IF a.kind \in AttemptGuarded THEN Current(a)
+       ELSE IF a.kind \in CommandGuarded THEN Pending /\ cmd.id = a.cmd
+       ELSE TRUE
+    /\ LET u == a.uid
+           k == a.rec
+           goneU == IF a.kind = "rebind" /\ a.tuid # u THEN {a.tuid} ELSE {}
+           goneK == IF a.kind = "rebind" /\ a.trec # k THEN {a.trec} ELSE {}
+       IN /\ bound' = u /\ boundRec' = k /\ gen' = a.gen
+          /\ retired' = retired \cup goneU \cup (IF bound # 0 /\ u # bound THEN {bound} ELSE {})
+          /\ retiredRec' = retiredRec \cup goneK \cup (IF boundRec # 0 /\ k # boundRec THEN {boundRec} ELSE {})
           /\ accSeq' = IF k # boundRec THEN 0 ELSE accSeq
-          /\ IF u # bound \/ k # boundRec THEN Forget ELSE UNCHANGED <<accUID, accRec, accReady>>
-    /\ cmd' = IF cmd.id = held[g].id THEN [cmd EXCEPT !.state = "done", !.holder = "none"] ELSE cmd
-    /\ held' = [held EXCEPT ![g] = NoHeld]
+          /\ IF u # bound \/ k # boundRec THEN Forget ELSE UNCHANGED <<accUID, accRec, accReady, accHv>>
+          /\ TidyStatuses(msgs, retired', retiredRec', u, k, accSeq')
+    /\ staleAck' = (staleAck \/ ~Current(a))
+    /\ cmd' = [cmd EXCEPT !.state = "done", !.claim = 0, !.holder = "none"]
+    /\ TidyAgents(cmd', held, rb, acks)
     /\ budget' = MaxSeq
-    /\ msgs' = IF Pruning THEN {x \in msgs : x.uid \notin retired' /\ x.rec \notin retiredRec'} ELSE msgs
-    /\ UNCHANGED <<applies, rb, requested, hiHv, regressed>>
+    /\ UNCHANGED <<nextClaim, applies, fails, hiHv, regressed>>
     /\ UNCHANGED cellVars
 
 -----------------------------------------------------------------------------
 (* The API's handling of statuses. *)
 
-Accept(m) ==
-    /\ accSeq' = m.seq /\ accUID' = m.uid /\ accRec' = m.rec /\ accReady' = m.ready
-    /\ regressed' = (regressed \/ m.hv < hiHv[m.uid])
-    /\ hiHv' = [hiHv EXCEPT ![m.uid] = IF m.hv > @ THEN m.hv ELSE @]
-
 Receive(m) ==
     /\ m.seq > accSeq
     /\ CheckBoundUID => m.uid = bound
     /\ CheckRecordMatch => m.rec = boundRec
-    /\ Accept(m)
-    /\ msgs' = IF Pruning THEN {x \in msgs : x.rec # m.rec \/ x.seq > m.seq} ELSE msgs
-    /\ UNCHANGED <<bound, boundRec, retired, retiredRec, requested, gen, budget>>
+    /\ accSeq' = m.seq /\ accUID' = m.uid /\ accRec' = m.rec /\ accReady' = m.ready /\ accHv' = m.hv
+    /\ regressed' = (regressed \/ m.hv < hiHv[m.uid])
+    /\ hiHv' = [hiHv EXCEPT ![m.uid] = IF m.hv > @ THEN m.hv ELSE @]
+    /\ TidyStatuses(msgs, retired, retiredRec, bound, boundRec, m.seq)
+    /\ UNCHANGED <<bound, boundRec, retired, retiredRec, gen, staleAck, budget>>
     /\ UNCHANGED <<cellVars, cmdVars>>
 
 \* A status of a pair that is not bound, where neither UID is retired, is refused,
-\* and the API issues a rebind with a new generation, unless a command is pending
-\* (its acknowledgement binds too) or it already issued one for that pair.
+\* and the API issues a rebind of that pair with a new generation, unless a command
+\* is pending: a pending apply keeps its intent, and its acknowledgement binds too.
+\* The refusal and the new command are one transaction.
 RequestRebind(m) ==
     /\ CheckRebindRequest
     /\ bound # 0 /\ (m.uid # bound \/ m.rec # boundRec)
     /\ m.uid \notin retired /\ m.rec \notin retiredRec
-    /\ <<m.uid, m.rec>> \notin requested
-    /\ ~Pending
-    /\ cmd' = [id |-> cmd.id + 1, kind |-> "rebind", gen |-> gen + 1, state |-> "pending",
-               holder |-> "none", cell |-> "this"]
-    /\ requested' = requested \cup {<<m.uid, m.rec>>}
-    /\ UNCHANGED <<applies, held, rb>>
-    /\ UNCHANGED <<bound, boundRec, retired, retiredRec, gen, accSeq, accUID, accRec, accReady, hiHv, regressed>>
-    /\ UNCHANGED <<cellVars, emitVars>>
+    /\ CheckNoPending => ~Pending
+    /\ cmd' = NewCommand("rebind", m.uid, m.rec)
+    /\ TidyAgents(cmd', held, rb, acks)
+    /\ UNCHANGED <<nextClaim, applies, fails>>
+    /\ UNCHANGED <<cellVars, emitVars, apiVars>>
 
 Next ==
     \/ Create \/ ExternalDelete \/ Flip \/ CreateRecord \/ DeleteRecord \/ Emit
     \/ IssueApply \/ Expire
-    \/ \E g \in Agents : Claim(g) \/ ReadBack(g) \/ Ack(g)
+    \/ \E g \in Agents : Claim(g) \/ ReadResource(g) \/ ReadRecord(g) \/ SendAck(g) \/ Fail(g)
+    \/ \E a \in acks : Ack(a)
     \/ \E m \in msgs : Receive(m) \/ RequestRebind(m)
 
 SafetySpec == Init /\ [][Next]_vars
 
-\* Fairness hypotheses, under which RecordAudible holds and only under them:
-\*  H1. The API keeps serving: a status it can accept, or a rebind it can issue, is
-\*      eventually handled (weak fairness).
-\*  H2. Claims expire: a command is not held forever (weak fairness of Expire).
-\*  H3. The elected agent keeps working and stops crashing: each of its command
-\*      steps that is enabled again and again is eventually taken (strong
-\*      fairness), and it emits and creates the record when there is none (weak
-\*      fairness). The agent that lost its lease, the other cell's agent and anyone
-\*      with access to the cell get no fairness.
+\* Fairness hypotheses. LatestHeard was checked under these; nothing is claimed
+\* without them.
+\*  H1. The API keeps serving: a status it can accept, a rebind it can issue and an
+\*      acknowledgement it can count are eventually handled (weak fairness). In the
+\*      code: the gateway and the outbox redeliver.
+\*  H2. Attempts end: an attempt not acknowledged runs out (weak fairness of
+\*      Expire), and eventually the elected agent's attempt lasts long enough for
+\*      it to read back and acknowledge: past MaxClaims attempts, only it claims
+\*      and its attempt does not run out. In the code: the claim's lease is longer
+\*      than the agent's work on one command, once the agent is healthy.
+\*  H3. The elected agent keeps working: its claim, reads and acknowledgement,
+\*      enabled again and again, are eventually taken (strong fairness); it emits,
+\*      and creates the record when there is none (weak fairness). Commands end
+\*      without an acknowledgement at most MaxFail times. The agent that lost its
+\*      lease, the other cell's agent and anyone with access to the cell get no
+\*      fairness.
 Fairness ==
     /\ WF_vars(\E m \in msgs : Receive(m))
     /\ WF_vars(\E m \in msgs : RequestRebind(m))
+    /\ WF_vars(\E a \in acks : Ack(a))
     /\ WF_vars(Expire)
     /\ WF_vars(CreateRecord) /\ WF_vars(Emit)
-    /\ SF_vars(Claim(Leader)) /\ SF_vars(ReadBack(Leader)) /\ SF_vars(Ack(Leader))
+    /\ SF_vars(Claim(Leader)) /\ SF_vars(ReadResource(Leader)) /\ SF_vars(ReadRecord(Leader))
+    /\ SF_vars(SendAck(Leader))
 
 LiveSpec == SafetySpec /\ Fairness
-
-\* The two agents of the cell run the same code for safety.
-AgentSymmetry == Permutations({Leader, OldLeader})
 
 -----------------------------------------------------------------------------
 (* Properties. *)
@@ -293,10 +387,10 @@ AgentSymmetry == Permutations({Leader, OldLeader})
 \* What the API accepted last came from the pair it has bound.
 AcceptedFromBoundPair == accUID # 0 => (accUID = bound /\ accRec = boundRec)
 
-\* Nothing replaced is bound again or accepted. No guard of its own: each command
-\* is issued after the last acknowledgement, and its read follows its claim, so
-\* what an acknowledgement binds was live after anything bound before, and UIDs
-\* only grow. The API keeps refusing a retired UID anyway (delivery_retired_uids).
+\* Nothing replaced or found gone is bound again or accepted. No guard of its own:
+\* each command is issued after the last acknowledgement, and its reads follow its
+\* attempt, so what an acknowledgement binds was live after anything bound before,
+\* and UIDs only grow. The API keeps refusing retired UIDs anyway.
 NoRetiredRebound == bound \notin retired /\ boundRec \notin retiredRec
 NoRetiredAccepted == accUID # 0 => (accUID \notin retired /\ accRec \notin retiredRec)
 
@@ -305,6 +399,9 @@ LiveNeverRetired == crUID \notin retired /\ recUID \notin retiredRec
 
 \* The API never binds another cell's resource or record.
 NoForeignBinding == bound \in 0..MaxUID /\ boundRec \in 0..MaxRec
+
+\* Every acknowledgement that counted came under the command's current attempt.
+AckUnderCurrentAttempt == ~staleAck
 
 \* While the bound pair is live, the count the next status is reserved from is at
 \* or above what the API accepted, so that status can be heard.
@@ -317,32 +414,32 @@ NoRegressAccepted == ~regressed
 \* Accepted statuses are ordered by (generation, sequence).
 AcceptMonotonic == [][gen' > gen \/ (gen' = gen /\ accSeq' >= accSeq)]_vars
 
-\* A binding, by an apply or a rebind, never lowers the generation. With
-\* NoForeignBinding, this is what the rebind owes: it is fenced by the same
-\* claim and the same cell as an apply.
+\* A binding, by an apply or a rebind, never lowers the generation.
 GenNeverRegresses == [][gen' >= gen]_vars
 
-\* Under H1 to H3: once anything was bound, while a resource and a record live in
-\* the cell, the API comes to accept a status of that pair, unless the pair changes
-\* first. This covers a lost record, two records replaced in a row and a recreated
-\* resource, with no command other than the rebind a refusal issues.
-Heard(u, k) == accUID = u /\ accRec = k
-RecordAudible ==
+\* A pending apply ends only by its acknowledgement, its failure or a newer apply:
+\* a rebind never takes its place.
+ApplyKept == [][(Pending /\ cmd.kind = "apply" /\ cmd'.id # cmd.id) => cmd'.kind = "apply"]_vars
+
+\* Under H1 to H3: once anything was bound and the health stopped changing, while a
+\* resource and a record live in the cell, the API comes to accept a status of that
+\* pair with the observation the cell holds now, unless the pair changes first.
+\* This covers a lost record, two records replaced in a row, a recreated resource
+\* and commands that fail, with no command other than the rebind a refusal issues.
+LatestHeard ==
     \A u \in 1..MaxUID, k \in 1..MaxRec :
-        (crUID = u /\ recUID = k /\ bound # 0) ~> (Heard(u, k) \/ crUID # u \/ recUID # k)
+        (crUID = u /\ recUID = k /\ bound # 0 /\ flips = MaxFlips)
+            ~> ((accUID = u /\ accRec = k /\ accHv = hv) \/ crUID # u \/ recUID # k)
 
 TypeOK ==
     /\ crUID \in 0..MaxUID /\ nextUID \in 1..(MaxUID + 1)
     /\ recUID \in 0..MaxRec /\ nextRec \in 1..(MaxRec + 1)
-    /\ durableSeq \in 0..SeqLimit /\ crSeq \in 0..SeqLimit
-    /\ health \in BOOLEAN /\ flips \in 0..MaxFlips
-    /\ budget \in 0..MaxSeq
-    /\ \A m \in msgs : m.uid \in 1..MaxUID /\ m.rec \in 1..MaxRec /\ m.seq \in 1..SeqLimit
-    /\ cmd.kind \in {"none", "apply", "rebind"} /\ cmd.state \in {"none", "pending", "done"}
-    /\ cmd.holder \in Agents \cup {"none"} /\ applies \in 0..MaxApply
+    /\ health \in BOOLEAN /\ flips \in 0..MaxFlips /\ budget \in 0..MaxSeq
+    /\ \A m \in msgs : m.uid \in 1..MaxUID /\ m.rec \in 1..MaxRec
+    /\ cmd.kind \in {"none", "apply", "rebind"} /\ cmd.state \in {"none", "pending", "done", "failed"}
+    /\ cmd.holder \in Agents \cup {"none"} /\ applies \in 0..MaxApply /\ fails \in 0..MaxFail
     /\ bound \in 0..(MaxUID + 1) /\ boundRec \in 0..(MaxRec + 1)
-    /\ retired \subseteq 1..(MaxUID + 1) /\ retiredRec \subseteq 1..(MaxRec + 1)
-    /\ requested \subseteq (1..MaxUID) \X (1..MaxRec)
+    /\ retired \subseteq 0..(MaxUID + 1) /\ retiredRec \subseteq 0..(MaxRec + 1)
     /\ accUID \in 0..(MaxUID + 1) /\ accRec \in 0..(MaxRec + 1) /\ accReady \in BOOLEAN
-    /\ accSeq \in 0..SeqLimit /\ gen \in Nat /\ regressed \in BOOLEAN
+    /\ regressed \in BOOLEAN /\ staleAck \in BOOLEAN
 =============================================================================

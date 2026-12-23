@@ -18,6 +18,15 @@
 (* sequence, and across records by the order the records were created. An *)
 (* atomic emission (observe, reserve and send at one instant) has the same *)
 (* two properties by construction, which is why StatusBinding can use it.  *)
+(* A sent status is linearized at its reservation: the conditional update  *)
+(* fixes the record live then, and the validation fixes the observation    *)
+(* as unchanged from before the reservation to after it, by a version that *)
+(* never comes back (resourceVersion in the code), so there is no ABA.     *)
+(*                                                                         *)
+(* This module is safety only. An emitter whose observation keeps changing *)
+(* may abandon every reservation and never send; StatusBinding's H3        *)
+(* assumes the elected agent's emission succeeds once the health stops     *)
+(* changing.                                                               *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 
