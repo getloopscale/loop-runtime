@@ -361,13 +361,28 @@ func TestHoldOfSomeoneElseIsNotKept(t *testing.T) {
 // namespace is finalized and created again between its read and the read of its hold: the
 // hold read then is the new namespace's, and its finalizer stays.
 func TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		held bool
+	}{{"held", true}, {"not held yet", false}} {
+		t.Run(tc.name, func(t *testing.T) { releaseOverNamespaceCreatedAgain(t, tc.held) })
+	}
+}
+
+// releaseOverNamespaceCreatedAgain is TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain,
+// with the namespace created again held or not held yet when its hold is read.
+func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 	ctx := context.Background()
 	name := fmt.Sprintf("completed-again-%d", namespaceSeq.Add(1))
+	withHold := true
 	create := func() {
 		t.Helper()
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
 		if err := admin.Create(ctx, ns); err != nil {
 			t.Fatal(err)
+		}
+		if !withHold {
+			return
 		}
 		hold := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: barrier.HoldName, Finalizers: []string{barrier.HoldFinalizer}},
@@ -416,6 +431,7 @@ func TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 		waitFor(t, "the namespace to be gone", func() bool {
 			return apierrors.IsNotFound(admin.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{}))
 		})
+		withHold = heldAgain
 		create()
 		if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "left"}}); err != nil {
 			t.Fatal(err)
@@ -440,6 +456,9 @@ func TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 	})
 	if err := v.Finish(ctx, adminStore(), name); !errors.Is(err, barrier.ErrNotAbsent) {
 		t.Fatalf("the proof went on over a namespace created again: %v", err)
+	}
+	if !heldAgain {
+		return
 	}
 	if rb := holdOf(t, name); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
 		t.Fatal("the old release removed the finalizer of the new namespace's hold, with a ConfigMap left")

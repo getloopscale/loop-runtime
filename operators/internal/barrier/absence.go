@@ -102,6 +102,16 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 		}
 		hold := &rbacv1.RoleBinding{}
 		err = v.Client.Get(ctx, client.ObjectKey{Namespace: name, Name: HoldName}, hold)
+		// What the hold read found, the hold or its absence, is the namespace's only if the
+		// namespace kept its UID across the read: one finalized and created again in between
+		// has a hold, or none yet, of its own.
+		again := &corev1.Namespace{}
+		if err := v.Client.Get(ctx, client.ObjectKey{Name: name}, again); err != nil {
+			return Absence{}, fmt.Errorf("%w: read namespace %s again after its hold: %w", ErrNotAbsent, name, err)
+		}
+		if again.UID != ns.UID {
+			return Absence{}, fmt.Errorf("%w: namespace %s was created again (UID %s) while its hold was read", ErrNotAbsent, name, again.UID)
+		}
 		switch {
 		case apierrors.IsNotFound(err) && released:
 			continue
@@ -109,15 +119,6 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 			return Absence{}, fmt.Errorf("%w: %w: namespace %s has no hold", ErrNotAbsent, ErrNotHeld, name)
 		case err != nil:
 			return Absence{}, fmt.Errorf("read the hold of %s: %w", name, err)
-		}
-		// The hold read is the namespace's only if the namespace kept its UID across the
-		// read: one finalized and created again in between holds a hold of its own.
-		again := &corev1.Namespace{}
-		if err := v.Client.Get(ctx, client.ObjectKey{Name: name}, again); err != nil {
-			return Absence{}, fmt.Errorf("%w: read namespace %s again after its hold: %w", ErrNotAbsent, name, err)
-		}
-		if again.UID != ns.UID {
-			return Absence{}, fmt.Errorf("%w: namespace %s was created again (UID %s) while its hold was read", ErrNotAbsent, name, again.UID)
 		}
 		if !released {
 			if err := held(hold); err != nil {
