@@ -40,6 +40,7 @@ const consistencyBytes = "archive"
 type consistencyFixture struct {
 	t             *testing.T
 	tenant, other string
+	owner         string                            // the user the fixture seeds; it submits the builds
 	sources       *store.PostgresSourceArchiveStore // the worker pool, as the collector and the webhook path use it
 	db            *pgxpool.Pool                     // reads and probes of the test itself
 	objects       *dirObjects
@@ -50,7 +51,7 @@ func newConsistencyFixture(t *testing.T, prefix string) consistencyFixture {
 	requireTheWorkerRolesOwnPrivileges(t)
 	seed := openSeed(t)
 	owner, acct := prefix+"-uid", "acct-"+prefix
-	f := consistencyFixture{t: t, tenant: "tn-" + prefix + "-a", other: "tn-" + prefix + "-b"}
+	f := consistencyFixture{t: t, tenant: "tn-" + prefix + "-a", other: "tn-" + prefix + "-b", owner: owner}
 	forgetSources(t, f.tenant, f.other)
 	forgetBuilds(t, f.tenant, f.other)
 	projectCapSeed(t, seed, owner, acct, f.tenant, f.other, "starter")
