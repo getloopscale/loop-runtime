@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -666,4 +667,73 @@ func (w *recordRace) Create(ctx context.Context, obj client.Object, opts ...clie
 	err := w.Client.Create(ctx, obj, opts...)
 	*w.result = err
 	return err
+}
+
+// An apply the registration approved when the agent took it, and that a tombstone
+// recorded right after leaves without authority (StatusBinding.tla: Target, then
+// WriteRefused and a new Claim, or WriteFailed, or AgentWrite). The tenant controller derives no
+// parameter from a tombstoned registration (EnvironmentRegistration.ParameterFor), so
+// once the parameter is gone the admission policy refuses the write and the apply ends
+// failed: at once today, or, given back with RetryRefused, on the next claim, which
+// reads the registration again and fails it on the tombstone. While the parameter is
+// still there the write is admitted and acknowledged. Neither order leaves the command
+// held without an outcome.
+func TestAgentEndsAnApplyTombstonedAfterItWasApproved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dropParameter bool
+		check         func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call)
+	}{
+		"the parameter is gone": {dropParameter: true, check: func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call) {
+			if r := e.release(t); r == nil || r.Spec.Epoch != 1 {
+				t.Fatalf("release %+v after a refused write, want the release of epoch 1 left as it was", r)
+			}
+			if len(first) == 1 && first[0].route == "fail" {
+				// The API server answers a missing parameter with 422 Invalid, which the
+				// agent takes for a refusal of the content and fails at once (#1245).
+				wantReply(t, first, "fail", cmd, "refuses the release")
+				return
+			}
+			wantDeferral(t, first, cmd, deliveryagent.RetryRefused, "forbids the release")
+			again := cmd
+			again.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
+			wantReply(t, roundOn(t, a, g, again), "fail", again, "deleted in the cell up to epoch 2")
+		}},
+		"the parameter is still there": {check: func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call) {
+			wantAck(t, e, cmd, first)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 1)
+			g := &gateway{}
+			plain := newAgent(t, g, nil)
+			first := e.command(1, 1, "one")
+			wantAck(t, e, first, roundOn(t, plain, g, first))
+			updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
+			var ns corev1.Namespace
+			if err := cell.Admin.Get(context.Background(), client.ObjectKey{Name: e.namespace}, &ns); err != nil {
+				t.Fatal(err)
+			}
+			e.setParameter(t, string(ns.UID), 2)
+
+			// The tombstone lands after Agent.target approved the apply, before its write.
+			var once sync.Once
+			w := &writer{Client: agent, before: func() {
+				once.Do(func() {
+					updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+						s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 2}
+					})
+					if tc.dropParameter {
+						p := &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{
+							Namespace: e.namespace, Name: loopruntimev1.CellEnvironmentParameterName}}
+						if err := cell.Admin.Delete(context.Background(), p); err != nil {
+							t.Error(err)
+						}
+					}
+				})
+			}}
+			a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
+			cmd := e.command(2, 2, "two")
+			tc.check(t, e, a, g, cmd, roundOn(t, a, g, cmd))
+		})
+	}
 }
