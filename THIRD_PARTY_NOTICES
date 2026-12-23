@@ -15,7 +15,7 @@ directories under /licenses/, the license files of every Go module their binarie
 operators/third_party/kubernetes
   Project:   Kubernetes, https://github.com/kubernetes/kubernetes
   Version:   v1.34.1 (commit 93248f9ae092f571eb870b7664c534bfc7d00f03)
-  Copyright: Copyright The Kubernetes Authors
+  Copyright: Copyright 2014, 2015 and 2016 The Kubernetes Authors
   License:   Apache License, Version 2.0
   Use:       the Deployment controller's choice of a Deployment's new ReplicaSet, and its tests
 
@@ -25,6 +25,41 @@ infra/helm/gateway-api-crds
   Copyright: Copyright The Kubernetes Authors
   License:   Apache License, Version 2.0
   Use:       the standard channel CRDs, unmodified
+
+infra/helm/traefik-crds
+  Project:   Traefik Helm chart, https://github.com/traefik/traefik-helm-chart
+  Version:   v43.3.0 (commit cc77fe9e1bc19d86491a98beab7e7bbe64166711)
+  Copyright: Copyright 2020 Containous, Copyright 2020 Traefik Labs
+  License:   Apache License, Version 2.0
+  Use:       the traefik.io CRDs, unmodified
+
+operators/internal/deliveryadmission/testdata/crds/argo-rollouts
+  Project:   Argo Rollouts, https://github.com/argoproj/argo-rollouts
+  Version:   v1.7.2 (commit 59e5bd385c031600f86075beb9d77620f8d7915e)
+  Copyright: Copyright The Argo Authors
+  License:   Apache License, Version 2.0
+  Use:       test data, two CRDs under a two-line header; no image carries them
+
+operators/internal/deliveryadmission/testdata/crds/cert-manager
+  Project:   cert-manager, https://github.com/cert-manager/cert-manager
+  Version:   v1.21.4 (commit f692d2c6bf7b69d4f29d553354b527ced30c72c4)
+  Copyright: Copyright The cert-manager Authors
+  License:   Apache License, Version 2.0
+  Use:       test data, one CRD under a two-line header; no image carries it
+
+operators/internal/deliveryadmission/testdata/crds/keda
+  Project:   KEDA, https://github.com/kedacore/keda
+  Version:   v2.16.1 (commit ce14b239e0300f388b0425aef68154d8070cd66f)
+  Copyright: Copyright The KEDA Authors
+  License:   Apache License, Version 2.0
+  Use:       test data, one CRD under a two-line header; no image carries it
+
+operators/internal/deliveryadmission/testdata/crds/keda-http-add-on
+  Project:   KEDA HTTP add-on, https://github.com/kedacore/http-add-on
+  Version:   v0.8.0 (commit 1c9f7348b8d481ae044f2ec58627cba1ce859b8c)
+  Copyright: Copyright The KEDA Authors
+  License:   Apache License, Version 2.0
+  Use:       test data, one CRD under a two-line header; no image carries it
 
 --------------------------------------------------------------------------------
 

@@ -213,8 +213,10 @@ jobs:
           go build ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
 
       # The licenses of the modules each shipped Go module links (go-licenses v2.0.1, whose
-      # classification puts GPL and LGPL under restricted and AGPL under forbidden), and the
-      # code copied into the repository, which go-licenses cannot see.
+      # classification puts GPL and LGPL under restricted and AGPL under forbidden): an early
+      # signal, in the workspace. Each image build checks again on the graph its binary is
+      # built from, before it saves the license texts. The code copied into the repository,
+      # which go-licenses cannot see, is the third-party-code gate's, in public-checks.
       # github.com/minio/madmin-go/v3 is AGPL-3.0 and ignored by name until #1263 removes it.
       - name: Third-party licenses
         if: matrix.shard == 'build'
@@ -225,10 +227,8 @@ jobs:
           for module in pkg api operators cmd/loop-runtime-ops; do
             (cd "$module" && "${RUNNER_TEMP}/bin/go-licenses" check ./... \
               --disallowed_types=forbidden,restricted,unknown \
-              --ignore github.com/getloopscale --ignore github.com/minio/madmin-go/v3)
+              --ignore github.com/getloopscale/ --ignore github.com/minio/madmin-go/v3)
           done
-          (cd cmd/loop-runtime-ops && go build -o "${RUNNER_TEMP}/loop-runtime-ops" .)
-          "${RUNNER_TEMP}/loop-runtime-ops" quality third-party-code
 
       - name: Vet every module
         if: matrix.shard == 'build'
@@ -682,6 +682,9 @@ jobs:
           (cd cmd/loop-runtime-ops && go build -o /tmp/loop-runtime-ops .)
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
+          # Code copied from other projects (THIRD_PARTY_NOTICES), over the whole tree: it runs
+          # here so a pull request from a fork meets it too.
+          /tmp/loop-runtime-ops quality third-party-code
 
   # The admission contract of cell delivery (#1066) against a real API server: the
   # ValidatingAdmissionPolicies and RBAC of charts/loop-runtime-admission-policies,

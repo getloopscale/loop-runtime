@@ -22,6 +22,7 @@ version: v1.0.0
 commit: 0123456789abcdef0123456789abcdef01234567
 license: Apache-2.0
 license_file: LICENSE
+copyright: Copyright The Example Authors
 
 copied:
   copy/copy.go
@@ -98,13 +99,13 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		}, `gives "license" twice`},
 		{"the license file is missing", func(f map[string]string) {
 			delete(f, "mod/third_party/example/LICENSE")
-		}, "license file LICENSE is missing or empty"},
+		}, "license file LICENSE is missing, empty or not a plain file"},
 		{"the license file is empty", func(f map[string]string) {
 			f["mod/third_party/example/LICENSE"] = ""
-		}, "license file LICENSE is missing or empty"},
+		}, "license file LICENSE is missing, empty or not a plain file"},
 		{"the license file is outside the root", func(f map[string]string) {
 			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: ../LICENSE", 1)
-		}, "is not a file of the root"},
+		}, "is not a license file of the root"},
 		{"a copied Go file has no SPDX line", func(f map[string]string) {
 			f["mod/third_party/example/copy/copy.go"] = "package copy\n"
 		}, "copy.go: no SPDX"},
@@ -122,7 +123,7 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		{"a directory outside third_party has METADATA and no license", func(f map[string]string) {
 			f["charts/vendored/METADATA"] = goodMetadata
 			f[NoticesFile] = "mod/third_party/example\ncharts/vendored\n"
-		}, "charts/vendored: license file LICENSE is missing or empty"},
+		}, "charts/vendored: license file LICENSE is missing, empty or not a plain file"},
 		{"another project's license text sits outside a root", func(f map[string]string) {
 			f["mod/copied.go"] = "/*\n" + apacheText + "\n*/\npackage mod\n"
 		}, `mod/copied.go: carries "Licensed under the Apache ` + "License\""},
@@ -132,6 +133,36 @@ func TestEachBrokenRuleIsReported(t *testing.T) {
 		{"a BSD grant sits outside a root", func(f map[string]string) {
 			f["mod/bsd.go"] = "// Redistribution and use in source and binary " + "forms, with or without\n"
 		}, "mod/bsd.go: carries"},
+		{"the license file holds another text", func(f map[string]string) {
+			f["mod/third_party/example/LICENSE"] = "placeholder\n"
+		}, "license file LICENSE does not hold the text of Apache-2.0"},
+		{"the license file is METADATA", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "license_file: LICENSE", "license_file: METADATA", 1)
+		}, `license_file "METADATA" is not a license file of the root`},
+		{"the copyright is missing", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = strings.Replace(goodMetadata, "copyright: Copyright The Example Authors\n", "", 1)
+		}, `no "copyright"`},
+		{"the copied list is missing", func(f map[string]string) {
+			f["mod/third_party/example/METADATA"] = goodMetadata[:strings.Index(goodMetadata, "copied:")]
+		}, `no "copied"`},
+		{"the notices file names the root only as part of a longer path", func(f map[string]string) {
+			f[NoticesFile] = "mod/third_party/example-old\n"
+		}, "THIRD_PARTY_NOTICES does not name this root"},
+		{"a copied Go file carries a second SPDX line", func(f map[string]string) {
+			f["mod/third_party/example/copy/copy.go"] = "// " + spdx + "Apache-2.0\n// " + spdx + "GPL-3.0-only\n\npackage copy\n"
+		}, "GPL-3.0-only, and the root's METADATA says Apache-2.0"},
+		{"a copied Go file carries a compound SPDX expression", func(f map[string]string) {
+			f["mod/third_party/example/copy/copy.go"] = "// " + spdx + "Apache-2.0 AND GPL-3.0-only\n\npackage copy\n"
+		}, "Apache-2.0 AND GPL-3.0-only, and the root's METADATA says Apache-2.0"},
+		{"a parenthesized SPDX expression sits outside a root", func(f map[string]string) {
+			f["web/dual.js"] = "// " + spdx + "(MIT OR Apache-2.0)\n"
+		}, "web/dual.js: SPDX-License-" + "Identifier: (MIT OR Apache-2.0) outside"},
+		{"a source file named like a license sits outside a root", func(f map[string]string) {
+			f["mod/license.go"] = "// " + spdx + "MIT\npackage mod\n"
+		}, "mod/license.go: SPDX-License-" + "Identifier: MIT outside"},
+		{"a License: header sits outside a root", func(f map[string]string) {
+			f["crds/rollouts.yaml"] = "# Source: https://example.com/crd.yaml\n# Lic" + "ense: Apache-2.0. Unmodified below this header.\napiVersion: v1\n"
+		}, "crds/rollouts.yaml: a License: Apache-2.0 header outside a third-party root"},
 		{"another SPDX identifier sits outside a root", func(f map[string]string) {
 			f["db/001.up.sql"] = "-- " + spdx + "Apache-2.0\n"
 		}, "db/001.up.sql: " + spdx + "Apache-2.0 outside a third-party root"},
@@ -185,4 +216,28 @@ func anyContains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestALicenseFileThatIsALinkFails(t *testing.T) {
+	files := good()
+	delete(files, "mod/third_party/example/LICENSE")
+	files["LICENSE"] = "Apache License\n"
+	root := tree(t, files)
+	if err := os.Symlink("../../../LICENSE", filepath.Join(root, "mod/third_party/example/LICENSE")); err != nil {
+		t.Fatal(err)
+	}
+	o := Check(Config{Root: root})
+	if o.Pass || !anyContains(o.Violations, "license file LICENSE is missing, empty or not a plain file") {
+		t.Fatalf("violations %v; want the link refused", o.Violations)
+	}
+}
+
+func TestLicenseDocumentsWithASuffixAreNotScanned(t *testing.T) {
+	files := good()
+	files["web/LICENSE-MIT"] = "// " + spdx + "MIT\n"
+	files["vendor/yaml/LICENSE.libyaml"] = apacheText + "\n"
+	files["web/NOTICE.txt"] = apacheText + "\n"
+	if o := Check(Config{Root: tree(t, files)}); !o.Pass {
+		t.Fatalf("violations: %v", o.Violations)
+	}
 }

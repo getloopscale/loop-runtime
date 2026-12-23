@@ -44,7 +44,8 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
-    && cd cmd/loop-runtime-ops && go-licenses save . --save_path /licenses/modules --ignore github.com/getloopscale \
+    && cd cmd/loop-runtime-ops && go-licenses check . --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
+    && go-licenses save . --save_path /licenses/modules --ignore github.com/getloopscale/ \
     && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE
 COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
 

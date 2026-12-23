@@ -34,9 +34,11 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
-    && cd operators && go-licenses save ./cmd/preview-operator --save_path /licenses/modules --ignore github.com/getloopscale \
+    && cd operators && go-licenses check ./cmd/preview-operator --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
+    && go-licenses save ./cmd/preview-operator --save_path /licenses/modules --ignore github.com/getloopscale/ \
     && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE \
-    && tar -cf - $(find third_party -name LICENSE -o -name METADATA) | tar -xf - -C /licenses
+    && mkdir -p /licenses/third_party && cp -R third_party/. /licenses/third_party/ \
+    && find /licenses/third_party -type f ! \( -name METADATA -o -name 'LICEN[CS]E*' -o -name 'NOTICE*' -o -name 'COPYING*' \) -exec rm -f {} +
 COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35

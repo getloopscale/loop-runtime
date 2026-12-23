@@ -53,12 +53,31 @@ var (
 		"Permission is hereby granted, " + "free of charge",
 		"Redistribution and use in source and binary " + "forms",
 	}
-	spdxLine = regexp.MustCompile(regexp.QuoteMeta(spdxMarker) + `\s*([A-Za-z0-9.+-]+)`)
-	commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// spdxLine captures the whole expression after the marker, up to the end of the line or
+	// the end of a block comment: "Apache-2.0 AND GPL-3.0-only" is one expression, not Apache.
+	spdxLine = regexp.MustCompile(regexp.QuoteMeta(spdxMarker) + `[ \t]*([^\r\n]*?)[ \t]*(?:\*/.*)?$`)
+	// licenseHeader is a comment that names a file's license by its SPDX identifier, as the
+	// vendored CRDs do: "# License: Apache-2.0. Unmodified below this header".
+	licenseHeader = regexp.MustCompile(`(?m)^[ \t]*(?:#|//|--|\*)[ \t]*License:[ \t]*(Apache-2\.0|MIT|BSD-[23]-Clause|[A-Z][A-Za-z0-9.+-]*-[0-9][A-Za-z0-9.+-]*)\b`)
+	commitID      = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// licenseDocument is the name of a license or notice file: LICENSE, LICENSE.txt,
+	// LICENSE-MIT, LICENSE.libyaml, COPYING, NOTICE.md and the like, never a source file such
+	// as license.go.
+	licenseDocument = regexp.MustCompile(`(?i)^(LICEN[CS]E|COPYING|NOTICE)([.-][A-Za-z0-9]+)?$`)
+	sourceExtension = regexp.MustCompile(`(?i)\.(go|js|ts|tsx|jsx|py|sh|rs|java|c|h|cc|yaml|yml|json|sql|tf|hcl|toml)$`)
 )
 
+// licenseText is a phrase the full text of each allowed license contains, so a placeholder
+// or another license under the name LICENSE is refused.
+var licenseText = map[string]string{
+	"Apache-2.0":   "Apache License",
+	"MIT":          "Permission is hereby granted, " + "free of charge",
+	"BSD-2-Clause": "Redistribution and use in source and binary " + "forms",
+	"BSD-3-Clause": "Redistribution and use in source and binary " + "forms",
+}
+
 // metadataKeys are the keys a METADATA file must give.
-var metadataKeys = []string{"name", "url", "version", "commit", "license", "license_file"}
+var metadataKeys = []string{"name", "url", "version", "commit", "license", "license_file", "copyright", "copied"}
 
 // skippedDirs are never walked: version control, installed dependencies, local tool caches.
 var skippedDirs = []string{".git", "node_modules", ".envtest", ".terraform", ".task"}
@@ -151,7 +170,9 @@ func checkRoot(repo, rel string, notices []byte) []string {
 		return []string{fmt.Sprintf("%s: %v", rel, err)}
 	}
 	for _, k := range metadataKeys {
-		if meta[k] == "" {
+		val, ok := meta[k]
+		// copied lists the files on the indented lines below it.
+		if !ok || (val == "" && k != "copied") {
 			v = append(v, fmt.Sprintf("%s/METADATA: no %q", rel, k))
 		}
 	}
@@ -163,13 +184,9 @@ func checkRoot(repo, rel string, notices []byte) []string {
 		v = append(v, fmt.Sprintf("%s/METADATA: commit %q is not a full 40-character commit id", rel, c))
 	}
 	if lf := meta["license_file"]; lf != "" {
-		if strings.Contains(lf, "/") || strings.Contains(lf, `\`) {
-			v = append(v, fmt.Sprintf("%s/METADATA: license_file %q is not a file of the root", rel, lf))
-		} else if info, err := os.Stat(filepath.Join(dir, lf)); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			v = append(v, fmt.Sprintf("%s: license file %s is missing or empty", rel, lf))
-		}
+		v = append(v, checkLicenseFile(dir, rel, lf, license)...)
 	}
-	if !bytes.Contains(notices, []byte(rel)) {
+	if !namesRoot(notices, rel) {
 		v = append(v, fmt.Sprintf("%s: %s does not name this root", rel, NoticesFile))
 	}
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -179,16 +196,18 @@ func checkRoot(repo, rel string, notices []byte) []string {
 		if d.IsDir() || !strings.HasSuffix(path, ".go") {
 			return nil
 		}
-		got, err := spdxOf(path)
+		ids, err := spdxOf(path)
 		if err != nil {
 			return err
 		}
 		frel, _ := filepath.Rel(repo, path)
-		switch {
-		case got == "":
+		if len(ids) == 0 {
 			v = append(v, fmt.Sprintf("%s: no %s line", filepath.ToSlash(frel), spdxMarker))
-		case license != "" && got != license:
-			v = append(v, fmt.Sprintf("%s: %s %s, and the root's METADATA says %s", filepath.ToSlash(frel), spdxMarker, got, license))
+		}
+		for _, got := range ids {
+			if license != "" && got != license {
+				v = append(v, fmt.Sprintf("%s: %s %s, and the root's METADATA says %s", filepath.ToSlash(frel), spdxMarker, got, license))
+			}
 		}
 		return nil
 	})
@@ -196,6 +215,42 @@ func checkRoot(repo, rel string, notices []byte) []string {
 		v = append(v, fmt.Sprintf("%s: read its files: %v", rel, err))
 	}
 	return v
+}
+
+// checkLicenseFile returns the violations of a root's license file: a plain file of the root,
+// not a link, not METADATA, holding the text of the license METADATA declares.
+func checkLicenseFile(dir, rel, name, license string) []string {
+	if strings.Contains(name, "/") || strings.Contains(name, `\`) || name == "METADATA" || !licenseDocument.MatchString(name) || sourceExtension.MatchString(name) {
+		return []string{fmt.Sprintf("%s/METADATA: license_file %q is not a license file of the root", rel, name)}
+	}
+	path := filepath.Join(dir, name)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return []string{fmt.Sprintf("%s: license file %s is missing, empty or not a plain file", rel, name)}
+	}
+	want, ok := licenseText[license]
+	if !ok {
+		return nil // the license itself is reported
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: read license file %s: %v", rel, name, err)}
+	}
+	if !bytes.Contains(text, []byte(want)) {
+		return []string{fmt.Sprintf("%s: license file %s does not hold the text of %s", rel, name, license)}
+	}
+	return nil
+}
+
+// namesRoot reports whether the notices file has a line that is the root's path, alone or
+// followed by spaces.
+func namesRoot(notices []byte, rel string) bool {
+	for _, line := range strings.Split(string(notices), "\n") {
+		if strings.TrimRight(line, " \t\r") == rel {
+			return true
+		}
+	}
+	return false
 }
 
 // readMetadata reads the top-level "key: value" lines of a METADATA file. Indented lines and
@@ -228,17 +283,24 @@ func readMetadata(path string) (map[string]string, error) {
 	return meta, nil
 }
 
-// spdxOf returns the identifier of the first SPDX line of a file, or "" if it has none.
-func spdxOf(path string) (string, error) {
+// spdxOf returns the expression of every SPDX line of a file.
+func spdxOf(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	m := spdxLine.FindSubmatch(data)
-	if m == nil {
-		return "", nil
+	return spdxExpressions(data), nil
+}
+
+// spdxExpressions returns the expression of every SPDX line in data.
+func spdxExpressions(data []byte) []string {
+	var ids []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if m := spdxLine.FindStringSubmatch(line); m != nil {
+			ids = append(ids, strings.TrimSpace(m[1]))
+		}
 	}
-	return string(m[1]), nil
+	return ids
 }
 
 // strayLicenses returns the files outside every root that carry another project's license
@@ -260,7 +322,7 @@ func strayLicenses(repo string, roots []string) ([]string, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || licenseText(d.Name()) {
+		if !d.Type().IsRegular() || isLicenseDocument(d.Name()) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -276,25 +338,22 @@ func strayLicenses(repo string, roots []string) ([]string, error) {
 				return nil
 			}
 		}
-		for _, m := range spdxLine.FindAllSubmatch(data, -1) {
-			if id := string(m[1]); id != OwnLicense {
+		for _, id := range spdxExpressions(data) {
+			if id != OwnLicense {
 				v = append(v, fmt.Sprintf("%s: %s %s outside a third-party root", rel, spdxMarker, id))
 				return nil
 			}
+		}
+		if m := licenseHeader.FindSubmatch(data); m != nil {
+			v = append(v, fmt.Sprintf("%s: a License: %s header outside a third-party root", rel, m[1]))
 		}
 		return nil
 	})
 	return v, err
 }
 
-// licenseText reports whether a file name is a license or notice file, which carries license
-// text by design.
-func licenseText(name string) bool {
-	upper := strings.ToUpper(name)
-	for _, p := range []string{"LICENSE", "LICENCE", "COPYING", "NOTICE", NoticesFile} {
-		if strings.HasPrefix(upper, p) {
-			return true
-		}
-	}
-	return false
+// isLicenseDocument reports whether a file name is a license or notice file, which carries
+// license text by design.
+func isLicenseDocument(name string) bool {
+	return name == NoticesFile || (licenseDocument.MatchString(name) && !sourceExtension.MatchString(name))
 }

@@ -105,7 +105,8 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
 RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
-    && cd api && go-licenses save ./cmd/ ./cmd/controller/ ./cmd/mcp/ --save_path /licenses/modules --ignore github.com/getloopscale \
+    && cd api && go-licenses check ./cmd/ ./cmd/controller/ ./cmd/mcp/ --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
+    && go-licenses save ./cmd/ ./cmd/controller/ ./cmd/mcp/ --save_path /licenses/modules --ignore github.com/getloopscale/ \
     && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE
 COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
 
@@ -122,6 +123,7 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
     && mkdir /migrate-licenses && cd /migrate-licenses && go mod init migrate-licenses \
     && go get github.com/golang-migrate/migrate/v4/cmd/migrate@v4.19.1 \
+    && GOFLAGS=-tags=postgres go-licenses check github.com/golang-migrate/migrate/v4/cmd/migrate --disallowed_types=forbidden,restricted,unknown \
     && GOFLAGS=-tags=postgres go-licenses save github.com/golang-migrate/migrate/v4/cmd/migrate --save_path /licenses/migrate
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
