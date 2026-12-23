@@ -15,8 +15,8 @@ package health
 
 import (
 	"fmt"
+	"math"
 	"slices"
-	"sort"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -29,7 +29,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/endpointslice"
 	"sigs.k8s.io/cli-utils/pkg/kstatus/status"
+
+	"github.com/getloopscale/loop-runtime/operators/third_party/kubernetes/deploymentutil"
 )
 
 // Role is what a long-running component does, which decides what makes it ready.
@@ -90,6 +93,7 @@ const (
 	ReasonTemplateNotApplied        Reason = "TemplateNotApplied"
 	ReasonUnreadableWorkload        Reason = "UnreadableWorkload"
 	ReasonProgressDeadline          Reason = "ProgressDeadlineExceeded"
+	ReasonWorkloadPaused            Reason = "WorkloadPaused"
 	ReasonScaleOutsideRole          Reason = "ScaleOutsideRole"
 	ReasonScaleBelowRelease         Reason = "ScaleBelowRelease"
 	ReasonReplicasNotUpdated        Reason = "ReplicasNotUpdated"
@@ -210,6 +214,11 @@ func Evaluate(exp Expectation, obs Observation) Result {
 	if !obs.Stable {
 		return set(StatusUnknown, ReasonChangedDuringReading, "the objects of %s changed while they were read", exp.Component)
 	}
+	// A paused Deployment takes no new template until someone resumes it, whatever its counts
+	// say; Argo CD reports it Suspended (gitops-engine pkg/health).
+	if dep.Spec.Paused {
+		return set(StatusStalled, ReasonWorkloadPaused, "Deployment %s is paused", dep.Name)
+	}
 	switch {
 	case dep.Status.ObservedGeneration < dep.Generation:
 		return set(StatusProgressing, ReasonGenerationNotObserved, "the Deployment controller observed generation %d of %d", dep.Status.ObservedGeneration, dep.Generation)
@@ -289,37 +298,21 @@ func progressDeadline(dep *appsv1.Deployment) (bool, string, error) {
 }
 
 // currentReplicaSet is the ReplicaSet the Deployment controller treats as the Deployment's
-// new one (FindNewReplicaSet): among those the Deployment controls, the oldest whose
-// template equals the Deployment's but for the pod-template-hash label. The revision
-// annotation is not used: it is copied, and it does not say which template a ReplicaSet holds.
+// new one, chosen by the controller's own FindNewReplicaSet among those the Deployment
+// controls: the oldest whose template equals the Deployment's but for the pod-template-hash
+// label. The revision annotation is not used: it is copied, and it does not say which template
+// a ReplicaSet holds.
 func currentReplicaSet(dep *appsv1.Deployment, sets []appsv1.ReplicaSet) (appsv1.ReplicaSet, bool) {
-	owned := make([]appsv1.ReplicaSet, 0, len(sets))
-	for _, rs := range sets {
-		if controlledBy(rs.OwnerReferences, dep.UID) {
-			owned = append(owned, rs)
+	owned := make([]*appsv1.ReplicaSet, 0, len(sets))
+	for i := range sets {
+		if controlledBy(sets[i].OwnerReferences, dep.UID) {
+			owned = append(owned, &sets[i])
 		}
 	}
-	sort.SliceStable(owned, func(i, j int) bool {
-		a, b := owned[i].CreationTimestamp, owned[j].CreationTimestamp
-		if a.Equal(&b) {
-			return owned[i].Name < owned[j].Name
-		}
-		return a.Before(&b)
-	})
-	for _, rs := range owned {
-		if equalIgnoreHash(rs.Spec.Template, dep.Spec.Template) {
-			return rs, true
-		}
+	if rs := deploymentutil.FindNewReplicaSet(dep, owned); rs != nil {
+		return *rs, true
 	}
 	return appsv1.ReplicaSet{}, false
-}
-
-// equalIgnoreHash is the Deployment controller's EqualIgnoreHash.
-func equalIgnoreHash(a, b corev1.PodTemplateSpec) bool {
-	a, b = *a.DeepCopy(), *b.DeepCopy()
-	delete(a.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-	delete(b.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-	return apiequality.Semantic.DeepEqual(a, b)
 }
 
 func controlledBy(refs []metav1.OwnerReference, uid types.UID) bool {
@@ -559,36 +552,22 @@ func servicePort(svc *corev1.Service, port discoveryv1.EndpointPort) (corev1.Ser
 }
 
 // targetPort is the port of pod a port of the Service sends to, as the EndpointSlice
-// controller resolves it (FindPort): a number is itself, an absent one is the Service's port,
-// and a name is the port of that name and protocol a container of the pod declares, or else a
-// restartable init container (a sidecar, such as the in-flight proxy of routes).
+// controller resolves it: an absent target port is the Service's port, as the API defaults it,
+// and anything else is the controller's own FindPort (a number is itself; a name is the port of
+// that name and protocol a container declares, or else a restartable init container, such as
+// the in-flight proxy of routes).
 func targetPort(sp corev1.ServicePort, pod corev1.Pod) (int32, bool) {
-	switch {
-	case sp.TargetPort.Type == intstr.String && sp.TargetPort.StrVal != "":
-		protocol := sp.Protocol
-		if protocol == "" {
-			protocol = corev1.ProtocolTCP
-		}
-		sidecars := slices.DeleteFunc(slices.Clone(pod.Spec.InitContainers), func(c corev1.Container) bool {
-			return c.RestartPolicy == nil || *c.RestartPolicy != corev1.ContainerRestartPolicyAlways
-		})
-		for _, c := range append(slices.Clone(pod.Spec.Containers), sidecars...) {
-			for _, cp := range c.Ports {
-				p := cp.Protocol
-				if p == "" {
-					p = corev1.ProtocolTCP
-				}
-				if cp.Name == sp.TargetPort.StrVal && p == protocol {
-					return cp.ContainerPort, true
-				}
-			}
-		}
-		return 0, false
-	case sp.TargetPort.Type == intstr.Int && sp.TargetPort.IntVal != 0:
-		return sp.TargetPort.IntVal, true
-	default:
+	if sp.TargetPort == (intstr.IntOrString{}) {
 		return sp.Port, true
 	}
+	if sp.Protocol == "" {
+		sp.Protocol = corev1.ProtocolTCP
+	}
+	port, err := endpointslice.FindPort(&pod, &sp)
+	if err != nil || port <= 0 || port > math.MaxInt32 {
+		return 0, false
+	}
+	return int32(port), true
 }
 
 // readyEndpoint: an absent ready condition means ready (EndpointConditions).

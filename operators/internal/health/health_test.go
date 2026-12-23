@@ -4,6 +4,8 @@
 package health_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -244,6 +247,10 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a named target port the pods declare", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
 		}, health.StatusReady, health.ReasonReady},
+		{"a named target port of a Service port with no protocol", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
+			o.Service.Spec.Ports[0].Protocol = ""
+		}, health.StatusReady, health.ReasonReady},
 		{"a named target port the pods declare at another number", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Service.Spec.Ports[0].TargetPort = intstr.FromString("platform-http")
 			o.EndpointSlices[0].Ports[0].Port = ptr.To(int32(9090))
@@ -370,6 +377,9 @@ func TestReadinessByComponentRole(t *testing.T) {
 		{"a template applied for the same revision of another epoch", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Evidence.TemplateApplied = health.Release{Environment: release.Environment, Epoch: 2, Revision: 7}
 		}, health.StatusProgressing, health.ReasonTemplateNotApplied},
+		// A paused Deployment takes no new template (Argo CD calls it Suspended).
+		{"a paused Deployment otherwise ready", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Spec.Paused = true },
+			health.StatusStalled, health.ReasonWorkloadPaused},
 		{"a rollout past its progress deadline", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Deployment.Status.Conditions[0] = appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}
 		}, health.StatusStalled, health.ReasonProgressDeadline},
@@ -575,5 +585,38 @@ func TestReleaseNeedsEveryComponent(t *testing.T) {
 	elsewhere := health.Evaluate(wexp, wobs)
 	if health.CertifiesAll(components, []health.Result{server, elsewhere}, release) {
 		t.Fatalf("a release was certified with the worker of another environment: %+v", elsewhere)
+	}
+}
+
+// Argo CD's health checks of a Deployment (gitops-engine pkg/health, Apache-2.0), on its own
+// test objects (testdata/gitops-engine, see NOTICE there): what Argo CD calls Progressing is
+// progressing here, what it calls Degraded or Suspended does not get there without a change.
+func TestArgoCDDeploymentVerdicts(t *testing.T) {
+	for _, tc := range []struct {
+		file   string
+		status health.Status
+		reason health.Reason
+	}{
+		{"deployment-progressing.yaml", health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"deployment-degraded.yaml", health.StatusStalled, health.ReasonProgressDeadline},
+		{"deployment-suspended.yaml", health.StatusStalled, health.ReasonWorkloadPaused},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("testdata", "gitops-engine", tc.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dep := &appsv1.Deployment{}
+			if err := yaml.Unmarshal(b, dep); err != nil {
+				t.Fatal(err)
+			}
+			exp, obs := worker()
+			dep.UID, exp.MinReplicas = depUID, 1
+			obs.Deployment = dep
+			got := health.Evaluate(exp, obs)
+			if got.Status != tc.status || got.Reason != tc.reason {
+				t.Fatalf("got %s/%s (%s), want %s/%s", got.Status, got.Reason, got.Message, tc.status, tc.reason)
+			}
+		})
 	}
 }
