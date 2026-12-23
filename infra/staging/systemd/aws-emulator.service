@@ -29,6 +29,9 @@ Environment=EMULATOR_ECR_MAX_STORED_BYTES=8589934592
 # The emulator deletes this directory's ecr-blobs subdirectory when it starts, as a
 # restart empties every other record of it too.
 Environment=EMULATOR_ECR_BLOB_DIR=/var/lib/aws-emulator/registry
+# The emulator refuses to start when it cannot write that directory, so systemd creates
+# it, owned by the unit's user, before ExecStart, on a clean host too.
+StateDirectory=aws-emulator/registry
 # The emulated S3 keeps objects in this process's memory too; the defaults are 1,000
 # objects and 64 MiB per bucket, which Loki's chunk writes reach within hours and are
 # then refused. The host has 31 GiB: 100,000 objects and 2 GiB per bucket, 250,000

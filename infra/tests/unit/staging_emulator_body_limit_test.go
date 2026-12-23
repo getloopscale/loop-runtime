@@ -47,6 +47,36 @@ func TestTheStagingEmulatorKeepsRegistryBlobsOnTheDataDisk(t *testing.T) {
 	}
 }
 
+// The emulator refuses to start when it cannot write EMULATOR_ECR_BLOB_DIR, so on a clean
+// host the directory must exist before it starts. systemd creates the unit's
+// StateDirectory under /var/lib, with the unit's user as its owner, before ExecStart, so
+// the blob directory is declared as one.
+func TestTheStagingEmulatorUnitCreatesItsBlobDirectory(t *testing.T) {
+	dir := filepath.Clean(emulatorEnv(t, "EMULATOR_ECR_BLOB_DIR"))
+	states := emulatorDirective(t, "StateDirectory")
+	for _, state := range strings.Fields(states) {
+		if filepath.Join("/var/lib", state) == dir {
+			return
+		}
+	}
+	t.Errorf("StateDirectory=%q does not create EMULATOR_ECR_BLOB_DIR=%q", states, dir)
+}
+
+// emulatorDirective reads a directive of the staging emulator unit; empty when it is unset.
+func emulatorDirective(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), name+"="); found {
+			return value
+		}
+	}
+	return ""
+}
+
 // emulatorEnv reads a value the staging emulator unit sets in its environment.
 func emulatorEnv(t *testing.T, name string) string {
 	t.Helper()
