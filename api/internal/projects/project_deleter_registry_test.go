@@ -20,7 +20,7 @@ type fakeRegistry struct {
 	deleteErr     error
 }
 
-func (r *fakeRegistry) UnnamedPushes(_ context.Context, tenantID, projectName string) (int, error) {
+func (r *fakeRegistry) UnnamedPushes(_ context.Context, tenantID, projectName, projectID string) (int, error) {
 	return r.unnamedPushes, nil
 }
 
@@ -94,7 +94,7 @@ func TestProjectDeleterFailsWhenAPushNamesNoRepository(t *testing.T) {
 
 	_, err := deleter.Delete(context.Background(), projects.ProjectDeleteInput{TenantID: "tn-1", ProjectID: "p-1", ProjectName: "web"})
 
-	if err == nil || !strings.Contains(err.Error(), "2 succeeded builds of web record no app") {
+	if err == nil || !strings.Contains(err.Error(), "2 succeeded builds of web or of a project sharing its repository paths name no app") {
 		t.Fatalf("delete answered %v, want the builds whose repositories cannot be named", err)
 	}
 	if got := strings.Join(registry.deleted, ","); got != "tn-1/web-api" {

@@ -367,23 +367,44 @@ func (q *Queries) MarkRegistryRepositoryDeleted(ctx context.Context, db DBTX, ar
 const projectBuildsWithoutApps = `-- name: ProjectBuildsWithoutApps :one
 SELECT count(*)::bigint AS unnamed
 FROM builds b
-WHERE b.tenant_id = $1 AND b.project_id = $2 AND b.status = 'SUCCEEDED'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-    WHERE ba.spec->>'name' <> ''
+WHERE b.tenant_id = $1 AND b.status = 'SUCCEEDED'
+  AND (
+    b.project_ref = $2::text
+    OR EXISTS (
+      SELECT 1 FROM projects p
+      WHERE p.tenant_id = b.tenant_id AND p.id = b.project_ref AND p.id <> $2::text
+        AND (starts_with(p.name, $3::text || '-') OR starts_with($3::text, p.name || '-'))
+    )
+  )
+  AND (
+    NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
+      WHERE ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
+      WHERE ba.spec->>'name' IS NULL OR ba.spec->>'name' !~ '^[a-z][a-z0-9-]{0,62}$'
+    )
   )
 `
 
 type ProjectBuildsWithoutAppsParams struct {
 	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
 	ProjectName string `json:"project_name"`
 }
 
-// Request pool, tenant scoped. The project's succeeded builds whose apps_spec names no app:
-// each pushed an image to a repository ProjectRegistryRepositories cannot name.
+// Request pool, tenant scoped. Succeeded builds that pushed to a repository the deletion
+// cannot name: their apps_spec names no app, or names one that is not an app name
+// (validation.ValidateAppName), which the listing above leaves out. Counted for the
+// project's own builds (project_ref), and for the builds of a live project whose
+// repositories could be the same paths (one name is the other's followed by "-"), whose
+// shared repository the listing could then not hold back. Builds of a deleted project of
+// the same name do not count: that deletion is over, and its repositories are the sweep's.
 func (q *Queries) ProjectBuildsWithoutApps(ctx context.Context, db DBTX, arg ProjectBuildsWithoutAppsParams) (int64, error) {
-	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectName)
+	row := db.QueryRow(ctx, projectBuildsWithoutApps, arg.TenantID, arg.ProjectID, arg.ProjectName)
 	var unnamed int64
 	err := row.Scan(&unnamed)
 	return unnamed, err
@@ -392,15 +413,15 @@ func (q *Queries) ProjectBuildsWithoutApps(ctx context.Context, db DBTX, arg Pro
 const projectRegistryRepositories = `-- name: ProjectRegistryRepositories :many
 SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS repository_path
 FROM builds b
-JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
 WHERE b.tenant_id = $1 AND b.project_id = $2
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = b.tenant_id
-      AND p.id <> $3
+      AND p.id <> $3::text
       AND b2.project_id || '-' || (ba2.spec->>'name') = b.project_id || '-' || (ba.spec->>'name')
   )
 ORDER BY 1
@@ -472,7 +493,7 @@ FROM (
     SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
            b.tenant_id, b.project_id AS project_name
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     WHERE b.tenant_id = ANY($1::text[])
 ) r
 ORDER BY path
@@ -498,7 +519,7 @@ const registryRepositoryInUse = `-- name: RegistryRepositoryInUse :one
 SELECT EXISTS (
     SELECT 1
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b.tenant_id AND p.name = b.project_id
     WHERE b.tenant_id = $1
       AND (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name')) = $2::text
@@ -599,7 +620,7 @@ FROM (
            max(b.created_at) AS last_push,
            bool_and(b.project_ref IS NULL) AS project_deleted
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     GROUP BY 1, 2, 3
 ) c
 WHERE c.project_deleted
@@ -611,7 +632,7 @@ WHERE c.project_deleted
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = c.tenant_id
       AND (b2.tenant_id || '/' || b2.project_id || '-' || (ba2.spec->>'name')) = c.path

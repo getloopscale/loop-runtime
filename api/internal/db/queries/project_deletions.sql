@@ -80,29 +80,49 @@ WHERE state = 'deleting';
 -- with app "x" share one repository, and deleting one project must not delete the other's.
 SELECT DISTINCT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS repository_path
 FROM builds b
-JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
 WHERE b.tenant_id = @tenant_id AND b.project_id = @project_name
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = b.tenant_id
-      AND p.id <> @project_id
+      AND p.id <> @project_id::text
       AND b2.project_id || '-' || (ba2.spec->>'name') = b.project_id || '-' || (ba.spec->>'name')
   )
 ORDER BY 1;
 
 -- name: ProjectBuildsWithoutApps :one
--- Request pool, tenant scoped. The project's succeeded builds whose apps_spec names no app:
--- each pushed an image to a repository ProjectRegistryRepositories cannot name.
+-- Request pool, tenant scoped. Succeeded builds that pushed to a repository the deletion
+-- cannot name: their apps_spec names no app, or names one that is not an app name
+-- (validation.ValidateAppName), which the listing above leaves out. Counted for the
+-- project's own builds (project_ref), and for the builds of a live project whose
+-- repositories could be the same paths (one name is the other's followed by "-"), whose
+-- shared repository the listing could then not hold back. Builds of a deleted project of
+-- the same name do not count: that deletion is over, and its repositories are the sweep's.
 SELECT count(*)::bigint AS unnamed
 FROM builds b
-WHERE b.tenant_id = @tenant_id AND b.project_id = @project_name AND b.status = 'SUCCEEDED'
-  AND NOT EXISTS (
-    SELECT 1
-    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
-    WHERE ba.spec->>'name' <> ''
+WHERE b.tenant_id = @tenant_id AND b.status = 'SUCCEEDED'
+  AND (
+    b.project_ref = @project_id::text
+    OR EXISTS (
+      SELECT 1 FROM projects p
+      WHERE p.tenant_id = b.tenant_id AND p.id = b.project_ref AND p.id <> @project_id::text
+        AND (starts_with(p.name, @project_name::text || '-') OR starts_with(@project_name::text, p.name || '-'))
+    )
+  )
+  AND (
+    NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
+      WHERE ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec)
+      WHERE ba.spec->>'name' IS NULL OR ba.spec->>'name' !~ '^[a-z][a-z0-9-]{0,62}$'
+    )
   );
 
 -- tenantpredicate:exempt
@@ -116,7 +136,7 @@ FROM (
     SELECT (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name'))::text AS path,
            b.tenant_id, b.project_id AS project_name
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     WHERE b.tenant_id = ANY(@tenant_ids::text[])
 ) r
 ORDER BY path
@@ -138,7 +158,7 @@ FROM (
            max(b.created_at) AS last_push,
            bool_and(b.project_ref IS NULL) AS project_deleted
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     GROUP BY 1, 2, 3
 ) c
 WHERE c.project_deleted
@@ -150,7 +170,7 @@ WHERE c.project_deleted
   AND NOT EXISTS (
     SELECT 1
     FROM builds b2
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b2.apps_spec) = 'array' THEN b2.apps_spec ELSE '[]'::jsonb END) AS ba2(spec) ON ba2.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b2.tenant_id AND p.name = b2.project_id
     WHERE b2.tenant_id = c.tenant_id
       AND (b2.tenant_id || '/' || b2.project_id || '-' || (ba2.spec->>'name')) = c.path
@@ -198,7 +218,7 @@ RETURNING *;
 SELECT EXISTS (
     SELECT 1
     FROM builds b
-    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' <> ''
+    JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(b.apps_spec) = 'array' THEN b.apps_spec ELSE '[]'::jsonb END) AS ba(spec) ON ba.spec->>'name' ~ '^[a-z][a-z0-9-]{0,62}$'
     JOIN projects p ON p.tenant_id = b.tenant_id AND p.name = b.project_id
     WHERE b.tenant_id = @tenant_id
       AND (b.tenant_id || '/' || b.project_id || '-' || (ba.spec->>'name')) = @repository_path::text

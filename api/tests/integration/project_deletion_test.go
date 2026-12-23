@@ -429,21 +429,36 @@ func TestProjectDeletionHoldsDeploysToWhatItDeletes(t *testing.T) {
 	}
 }
 
-// A succeeded build that records no app pushed to a repository no path names; the deletion
-// counts it and refuses to end done (#1018). A build that names its apps does not count.
+// A succeeded build that names no app, or names something no app is called, pushed to a
+// repository no path names; the deletion counts it and refuses to end done (#1018). So does
+// one of a live project whose repositories could share the project's paths ("web-api" for
+// "web"). A build of a deleted project of the same name does not count, nor does one of an
+// unrelated project or another team.
 func TestProjectDeletionCountsSucceededBuildsThatNameNoApp(t *testing.T) {
 	f := newProjectDeletionFixture(t)
-	f.createProject(t, pdTenant, "web")
+	f.pushBuild(t, pdTenant, "web", 0) // a deleted predecessor's build
+	f.deleteProjectRow(t, pdTenant, "web")
+	web := f.createProject(t, pdTenant, "web")
 	f.pushBuild(t, pdTenant, "web", 0, "front")
 	f.pushBuild(t, pdTenant, "web", 0)
+	f.pushBuild(t, pdTenant, "web", 0, "backend/api")
+	f.pushBuild(t, pdTenant, "web-api", 0)
+	f.pushBuild(t, pdTenant, "shop", 0)
 	f.pushBuild(t, pdOther, "web", 0)
 
-	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web")
+	got, err := f.deletions.ProjectBuildsWithoutApps(asTenant(pdTenant), pdTenant, "web", web.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != 1 {
-		t.Errorf("builds of web that name no app = %d, want 1 (the other team's does not count)", got)
+	if got != 3 {
+		t.Errorf("builds that push where no path names = %d, want 3 (web's two and web-api's one)", got)
+	}
+	repositories, err := f.deletions.ProjectRegistryRepositories(asTenant(pdTenant), pdTenant, "web", web.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{pdTenant + "/web-front"}; !equalStrings(repositories, want) {
+		t.Errorf("repositories of web = %v, want %v (no path from a name no app has)", repositories, want)
 	}
 }
 
