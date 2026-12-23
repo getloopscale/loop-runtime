@@ -135,9 +135,18 @@ type AuditFile struct {
 // audit event fails the scan: a log the barrier cannot read is not an empty one.
 func (f AuditFile) Scan(ctx context.Context, term string, keep func(AuditEvent) bool) ([]AuditEvent, error) {
 	ext := filepath.Ext(f.Path)
-	rotated, err := filepath.Glob(strings.TrimSuffix(f.Path, ext) + "-*" + ext)
+	stem := strings.TrimSuffix(filepath.Base(f.Path), ext) + "-"
+	// os.ReadDir, not filepath.Glob: a directory that cannot be listed is an error, not one
+	// without rotated files.
+	entries, err := os.ReadDir(filepath.Dir(f.Path))
 	if err != nil {
 		return nil, fmt.Errorf("barrier: list the rotated audit logs of %s: %w", f.Path, err)
+	}
+	var rotated []string
+	for _, e := range entries {
+		if n := e.Name(); !e.IsDir() && strings.HasPrefix(n, stem) && strings.HasSuffix(n, ext) {
+			rotated = append(rotated, filepath.Join(filepath.Dir(f.Path), n))
+		}
 	}
 	sort.Strings(rotated)
 	var events []AuditEvent
