@@ -179,11 +179,11 @@ kubectl create namespace kind-images
 kubectl -n kind-images run envoy --restart=Never --image="mirror.gcr.io/envoyproxy/envoy:$(pinned mirror.gcr.io/envoyproxy/envoy)" -- --version
 kubectl -n kind-images wait --for=jsonpath='{.status.phase}'=Succeeded pod/envoy --timeout=180s
 
-# The app of the backend pods (operators/internal/kindtest/backend), built from this checkout and
+# The app of the backend pods (operators/cmd/proof-backend), built from this checkout and
 # loaded into the node, never pulled. Its tag is the binary's SHA-256, and the tests read the
 # reference from KIND_BACKEND_IMAGE, as the awsemulator tests read the API image they build.
 mkdir -p "$work/backend-image"
-(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./internal/kindtest/backend)
+(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/backend-image/backend" ./cmd/proof-backend)
 printf 'FROM scratch\nCOPY backend /backend\nUSER 65532\nENTRYPOINT ["/backend"]\n' >"$work/backend-image/Dockerfile"
 backend_image="localhost/loop-runtime-kind-backend:$(sha256sum "$work/backend-image/backend" | cut -c1-16)"
 docker build -q -t "$backend_image" "$work/backend-image"
