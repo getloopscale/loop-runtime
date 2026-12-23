@@ -49,6 +49,17 @@ func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
 }
 
+// MaxScaledObjectName is the longest ScaledObject name KEDA 2.16.1 reconciles: it copies the
+// name into a label value (controllers/keda/scaledobject_controller.go,
+// ensureScaledObjectLabel), and a label value holds 63 characters.
+const MaxScaledObjectName = 63
+
+// ScaledObjectName is the name of the ScaledObject the renderer makes for an autoscaled app of
+// a project.
+func ScaledObjectName(project, app string) string {
+	return resourceName(project, app) + "-scaledobject"
+}
+
 // WorkloadName is the name of the Deployment or Rollout the renderer makes for an app of a
 // project: the name Argo CD reports the app's health under.
 func WorkloadName(project, app string) string {

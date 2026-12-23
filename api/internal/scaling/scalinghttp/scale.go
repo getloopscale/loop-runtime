@@ -278,6 +278,13 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if hasAuto {
+		if nerr := scaling.CheckScaledObjectName(name, req.App); nerr != nil {
+			httpio.WriteLoopRuntimeError(w, nerr)
+			return
+		}
+	}
+
 	planTier, terr := plantier.Resolve(r.Context(), h.planTierStore, uc.TenantID)
 	if terr != nil {
 		httpio.WriteLoopRuntimeError(w, terr)
