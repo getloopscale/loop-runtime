@@ -44,9 +44,13 @@ var (
 
 func producers() []producer {
 	return []producer{
-		{name: "deployment", root: func(t *testing.T, ns string) *unstructured.Unstructured { return workload(t, "apps/v1", "Deployment", ns, "web", 1) },
+		{name: "deployment", root: func(t *testing.T, ns string) *unstructured.Unstructured {
+			return workload(t, "apps/v1", "Deployment", ns, "web", 1)
+		},
 			rootGVR: deployments, depGVR: replicaSets},
-		{name: "replicaset", root: func(t *testing.T, ns string) *unstructured.Unstructured { return workload(t, "apps/v1", "ReplicaSet", ns, "web", 1) },
+		{name: "replicaset", root: func(t *testing.T, ns string) *unstructured.Unstructured {
+			return workload(t, "apps/v1", "ReplicaSet", ns, "web", 1)
+		},
 			rootGVR: replicaSets, depGVR: pods},
 		{name: "job", root: func(t *testing.T, ns string) *unstructured.Unstructured { return job(t, ns, "task") },
 			rootGVR: schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}, depGVR: pods},
@@ -68,7 +72,9 @@ func producers() []producer {
 					return err == nil && len(l.Items) > 0
 				})
 			},
-			root:    func(_ *testing.T, ns string) *unstructured.Unstructured { return cronScaledObject(ns, "scaler", "target") },
+			root: func(_ *testing.T, ns string) *unstructured.Unstructured {
+				return cronScaledObject(ns, "scaler", "target")
+			},
 			rootGVR: schema.GroupVersionResource{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"},
 			depGVR:  schema.GroupVersionResource{Group: "autoscaling", Version: "v2", Resource: "horizontalpodautoscalers"}},
 	}
