@@ -50,8 +50,10 @@ CONSTANTS
                     \* the namespace gone before when the name is created again (#1249)
     CheckSystemLive, \* the cleanup admission reads the namespace from the API server, not its cache,
                     \* for the CREATEs of the controllers that write in every new namespace (#1249)
-    CheckSystemFenced \* the barrier puts those controllers' CREATEs in the environment's namespace on
+    CheckSystemFenced, \* the barrier puts those controllers' CREATEs in the environment's namespace on
                     \* record, and refuses them once the record is closed (#1235)
+    CheckSystemFencedAgain \* ... in the namespace created again too, where its live read finds the
+                    \* environment's label
 
 VARIABLES
     phase,        \* "active", "terminating" or "gone"
@@ -273,11 +275,12 @@ StoreRecreate ==
               /\ fObjects' = fOrphans /\ uObjects' = uOrphans /\ fOrphans' = 0 /\ uOrphans' = 0
               \* A system object left under the name is in the namespace again, and goes with it.
               /\ sys1' = IF sys1 = "orphan" THEN "stored" ELSE sys1
+              /\ sys' = IF sys = "orphan" THEN "stored" ELSE sys
               /\ seenTerm' = FALSE /\ listedEmpty' = FALSE /\ sawEmpty' = FALSE
               /\ releasedHere' = FALSE
               \* The API server's cache may not have seen the namespace created again yet.
               /\ stale' \in {FALSE, StaleAdmission}
-              /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, sys, nsAdmitted>>
+              /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, nsAdmitted>>
          ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, releasedHere, stale>>
     \* Its end is resolved on the record.
     /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
@@ -311,7 +314,7 @@ AdmitSystem ==
     \* A stale cache shows the namespace gone before: active, with the environment's label.
     /\ recreated /\ phase = "active" /\ (label = "env" \/ (stale /\ ~CheckSystemLive)) /\ sys = "none" /\ sys' = "pending"
     \* The barrier reads the namespace live: it fences the write only where the label is there.
-    /\ (label = "env" /\ CheckSystemFenced) => ~closed
+    /\ (label = "env" /\ CheckSystemFencedAgain) => ~closed
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
 
 \* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
