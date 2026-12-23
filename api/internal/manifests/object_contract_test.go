@@ -224,7 +224,7 @@ var wantContracts = map[contractKey]expectedContract{
 	{gk("argoproj.io", "Rollout"), ProducerRenderer}:                 {OriginRenderer, ApplyServerSide, HealthRolloutHealthy, DeleteBackground, true},
 	{gk("", "Service"), ProducerRenderer}:                            {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, true},
 	{gk("keda.sh", "ScaledObject"), ProducerRenderer}:                {OriginRenderer, ApplyServerSide, HealthScaledObjectReady, DeleteBackground, false},
-	{gk("http.keda.sh", "HTTPScaledObject"), ProducerRenderer}:       {OriginRenderer, ApplyServerSide, HealthHTTPScaledObjectReady, DeleteBackground, false},
+	{gk("http.keda.sh", "InterceptorRoute"), ProducerRenderer}:       {OriginRenderer, ApplyServerSide, HealthInterceptorRouteServing, DeleteBackground, false},
 	{gk("autoscaling", "HorizontalPodAutoscaler"), ProducerRenderer}: {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
 	{gk("traefik.io", "IngressRoute"), ProducerRenderer}:             {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
 	{gk("traefik.io", "Middleware"), ProducerRenderer}:               {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
@@ -243,7 +243,6 @@ var wantContracts = map[contractKey]expectedContract{
 	{gk("", "Pod"), ProducerKubernetes}:                                {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("argoproj.io", "AnalysisRun"), ProducerRollouts}:               {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("autoscaling", "HorizontalPodAutoscaler"), ProducerKEDA}:       {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
-	{gk("keda.sh", "ScaledObject"), ProducerKEDAHTTP}:                  {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("", "Secret"), ProducerExternalSecrets}:                        {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("", "Secret"), ProducerCertManager}:                            {OriginDerived, ApplyNone, HealthNotChecked, DeleteAfterCertificate, false},
 	{gk("cert-manager.io", "CertificateRequest"), ProducerCertManager}: {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
@@ -381,8 +380,8 @@ func TestHealthRulesUseWhatTheKindReports(t *testing.T) {
 	want := map[HealthRule][]HealthEvidence{
 		HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
 			EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
-		HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
-			EvidenceAddOnScaledObjectMatches, EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
+		HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHosts,
+			EvidenceFunctionalRequest},
 	}
 	for rule, evidence := range want {
 		if got := HealthEvidenceFor(rule); !slices.Equal(got, evidence) {
@@ -404,7 +403,6 @@ func TestProducerDecidesTheContract(t *testing.T) {
 		{"rendered HPA", gk("autoscaling", "HorizontalPodAutoscaler"), ProducerEvidence{Rendered: true}, ProducerRenderer},
 		{"HPA of a ScaledObject", gk("autoscaling", "HorizontalPodAutoscaler"), ProducerEvidence{Controller: ptr(gk("keda.sh", "ScaledObject"))}, ProducerKEDA},
 		{"rendered ScaledObject", gk("keda.sh", "ScaledObject"), ProducerEvidence{Rendered: true}, ProducerRenderer},
-		{"ScaledObject of an HTTPScaledObject", gk("keda.sh", "ScaledObject"), ProducerEvidence{Controller: ptr(gk("http.keda.sh", "HTTPScaledObject"))}, ProducerKEDAHTTP},
 		{"ReplicaSet of a Deployment", gk("apps", "ReplicaSet"), ProducerEvidence{Controller: ptr(gk("apps", "Deployment"))}, ProducerKubernetes},
 		{"ReplicaSet of a Rollout", gk("apps", "ReplicaSet"), ProducerEvidence{Controller: ptr(gk("argoproj.io", "Rollout"))}, ProducerRollouts},
 		{"Secret of an ExternalSecret", gk("", "Secret"), ProducerEvidence{Controller: ptr(gk("external-secrets.io", "ExternalSecret"))}, ProducerExternalSecrets},
@@ -431,6 +429,9 @@ func TestProducerDecidesTheContract(t *testing.T) {
 		{"Secret with an unknown controller", gk("", "Secret"), ProducerEvidence{Controller: ptr(gk("example.com", "Vault"))}},
 		{"HPA controlled by a Deployment", gk("autoscaling", "HorizontalPodAutoscaler"), ProducerEvidence{Controller: ptr(gk("apps", "Deployment"))}},
 		{"Secret claimed by the renderer", gk("", "Secret"), ProducerEvidence{Rendered: true}},
+		// keda-add-ons-http 0.16.1 creates no ScaledObject for an InterceptorRoute: a
+		// ScaledObject it controls is not one the operator knows.
+		{"ScaledObject of an InterceptorRoute", gk("keda.sh", "ScaledObject"), ProducerEvidence{Controller: ptr(gk("http.keda.sh", "InterceptorRoute"))}},
 	}
 	for _, tc := range refused {
 		if c, err := ResolveProducer(tc.kind, tc.ev); !errors.Is(err, ErrUnknownProducer) {

@@ -422,7 +422,7 @@ func TestBuildScaledObject_LegacyDeployment(t *testing.T) {
 	}
 }
 
-func TestBuildHTTPScaledObject_PointsToStableService_Progressive(t *testing.T) {
+func TestBuildInterceptorRoute_PointsToStableService_Progressive(t *testing.T) {
 	input := rolloutBaseInput()
 	app := AppManifestInput{
 		Name:        "api",
@@ -431,15 +431,18 @@ func TestBuildHTTPScaledObject_PointsToStableService_Progressive(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	httpSO := buildHTTPScaledObject(scopeFor(t, input), app)
+	route, err := buildInterceptorRoute(scopeFor(t, input), app)
+	if err != nil {
+		t.Fatalf("buildInterceptorRoute: %v", err)
+	}
 	expected := resourceName(input.ProjectID, app.Name) + "-stable"
-	if httpSO.Spec.ScaleTargetRef.Service != expected {
-		t.Errorf("HTTPScaledObject Service = %q, want %q (-stable suffix when progressive delivery on)",
-			httpSO.Spec.ScaleTargetRef.Service, expected)
+	if route.Spec.Target.Service != expected {
+		t.Errorf("InterceptorRoute target Service = %q, want %q (-stable suffix when progressive delivery on)",
+			route.Spec.Target.Service, expected)
 	}
 }
 
-func TestBuildHTTPScaledObject_PointsToServiceLegacy(t *testing.T) {
+func TestBuildInterceptorRoute_PointsToServiceLegacy(t *testing.T) {
 	input := rolloutBaseInput()
 	input.ProgressiveDelivery = false
 	app := AppManifestInput{
@@ -449,9 +452,12 @@ func TestBuildHTTPScaledObject_PointsToServiceLegacy(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	httpSO := buildHTTPScaledObject(scopeFor(t, input), app)
+	route, err := buildInterceptorRoute(scopeFor(t, input), app)
+	if err != nil {
+		t.Fatalf("buildInterceptorRoute: %v", err)
+	}
 	expected := resourceName(input.ProjectID, app.Name)
-	if httpSO.Spec.ScaleTargetRef.Service != expected {
-		t.Errorf("Legacy HTTPScaledObject Service = %q, want %q", httpSO.Spec.ScaleTargetRef.Service, expected)
+	if route.Spec.Target.Service != expected {
+		t.Errorf("Legacy InterceptorRoute target Service = %q, want %q", route.Spec.Target.Service, expected)
 	}
 }

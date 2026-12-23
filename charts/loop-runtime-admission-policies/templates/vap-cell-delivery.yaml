@@ -141,9 +141,9 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["scaledobjects"]
       - apiGroups: ["http.keda.sh"]
-        apiVersions: ["v1alpha1"]
+        apiVersions: ["v1beta1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
-        resources: ["httpscaledobjects"]
+        resources: ["interceptorroutes"]
       - apiGroups: ["traefik.io"]
         apiVersions: ["v1alpha1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
@@ -205,6 +205,14 @@ spec:
         (has(object.spec.dnsNames) && object.spec.dnsNames.all(h, has(params.spec.hosts) && h in params.spec.hosts))
       message: "A certificate asks only for hosts of the environment's registration."
       reason: Forbidden
+    # The interceptor routes a host to the first InterceptorRoute that claims it, across
+    # namespaces, so a route claims only hosts of its environment.
+    - expression: >-
+        request.resource.resource != 'interceptorroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.rules) && object.spec.rules.all(r, has(r.hosts) && size(r.hosts) > 0 &&
+          r.hosts.all(h, has(params.spec.hosts) && h in params.spec.hosts)))
+      message: "An InterceptorRoute claims only hosts of the environment's registration."
+      reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
         variables.pod == null || (
@@ -233,8 +241,6 @@ spec:
             object.spec.replicas <= params.spec.limits.maxReplicas) &&
           (variables.resource != 'scaledobjects' ||
             (has(object.spec.maxReplicaCount) && object.spec.maxReplicaCount <= params.spec.limits.maxReplicas)) &&
-          (variables.resource != 'httpscaledobjects' ||
-            (has(object.spec.replicas) && has(object.spec.replicas.max) && object.spec.replicas.max <= params.spec.limits.maxReplicas)) &&
           (variables.resource != 'horizontalpodautoscalers' || object.spec.maxReplicas <= params.spec.limits.maxReplicas))
       message: "No workload or scaler goes above the environment's replica limit."
       reason: Forbidden

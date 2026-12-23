@@ -80,7 +80,7 @@ func startCell(t *testing.T) *cell {
 
 // thirdPartyCRDs are the CRDs of the controllers a cell runs beside the
 // operator, at the versions the cells install: Argo Rollouts v1.7.2, KEDA
-// 2.16.1, the KEDA HTTP add-on 0.8.0 and cert-manager v1.21.4 (vendored in
+// 2.21.2, the KEDA HTTP add-on 0.16.1 and cert-manager v1.21.4 (vendored in
 // testdata/crds, one directory per project with its license), and Traefik's from the
 // traefik-crds chart the cells install.
 var thirdPartyCRDs = []string{

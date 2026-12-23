@@ -4,6 +4,7 @@
 package manifests
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -193,6 +194,17 @@ func buildScaledObject(ri renderScope, app AppManifestInput) kedaScaledObject {
 	if as.TargetMemory > 0 {
 		triggers = append(triggers, utilizationTrigger("memory", as.TargetMemory))
 	}
+	if receivesInterceptorRoute(app) {
+		// The HTTP trigger: the add-on's scaler counts the requests of the app's
+		// InterceptorRoute, and a request held at zero activates it.
+		triggers = append(triggers, kedaTrigger{
+			Type: "external-push",
+			Metadata: map[string]string{
+				"scalerAddress":    kedaHTTPScalerAddress,
+				"interceptorRoute": InterceptorRouteName(ri.ProjectID, app.Name),
+			},
+		})
+	}
 
 	return kedaScaledObject{
 		APIVersion: "keda.sh/v1alpha1",
@@ -223,59 +235,107 @@ func utilizationTrigger(resource string, percent int) kedaTrigger {
 	}
 }
 
-// buildHTTPScaledObject creates a KEDA HTTP Add-on interceptor for cold start.
-// Only called for server/frontend apps with scale-to-zero (workers don't receive HTTP).
-func buildHTTPScaledObject(ri renderScope, app AppManifestInput) kedaHTTPScaledObject {
-	maxR := app.Autoscaling.MaxReplicas
-	if maxR < 1 {
-		maxR = 3
+// The InterceptorRoute of an app that scales to zero (keda-add-ons-http 0.16.1).
+const (
+	// interceptorConcurrencyTarget is the concurrent requests per replica the HTTP trigger
+	// aims at, the add-on's own default before InterceptorRoute (targetPendingRequests 100).
+	interceptorConcurrencyTarget = 100
+	// interceptorMaxPendingRequests bounds the requests one interceptor replica holds for a
+	// route while its app has no ready endpoint; past it a request gets 503 at once instead
+	// of piling up in the interceptor's memory (128Mi limit, infra/helm/keda-http-addon).
+	// The add-on's default is unbounded.
+	interceptorMaxPendingRequests int32 = 500
+	// kedaHTTPScalerAddress is the add-on's external scaler, release keda-http-addon in
+	// namespace keda (infra/helmfile/cell.helmfile.yaml.gotmpl), Service
+	// <chart>-external-scaler on its gRPC port 9090 (chart keda-add-ons-http 0.16).
+	kedaHTTPScalerAddress = "keda-add-ons-http-external-scaler.keda:9090"
+)
+
+// InterceptorRouteName is the name of the InterceptorRoute of an app that scales to zero. The
+// add-on counts its requests under this name and the ScaledObject's trigger names it.
+func InterceptorRouteName(project, app string) string {
+	return resourceName(project, app)
+}
+
+// ErrInterceptorRouteHostLimit refuses a render whose app has more hosts than one
+// InterceptorRoute holds: the CRD of add-on 0.16.1 takes at most interceptorRouteMaxRules
+// rules of interceptorRouteMaxHostsPerRule hosts each.
+var ErrInterceptorRouteHostLimit = errors.New("more hosts than an InterceptorRoute holds")
+
+// The size limits the InterceptorRoute CRD of add-on 0.16.1 validates (spec.rules maxItems
+// and spec.rules[].hosts maxItems).
+const (
+	interceptorRouteMaxRules        = 16
+	interceptorRouteMaxHostsPerRule = 16
+)
+
+// MaxCustomDomainsPerApp is the most custom domains an app can have: its InterceptorRoute holds
+// them and the app's own host. The API refuses the domain past it when it is added; the render
+// refuses more as a second line (ErrInterceptorRouteHostLimit).
+const MaxCustomDomainsPerApp = interceptorRouteMaxRules*interceptorRouteMaxHostsPerRule - 1
+
+// interceptorRouteRules spreads hosts over rules of at most interceptorRouteMaxHostsPerRule
+// hosts, each one full before the next starts. The rules match any path.
+func interceptorRouteRules(appName string, hosts []string) ([]kedaRoutingRule, error) {
+	if limit := interceptorRouteMaxRules * interceptorRouteMaxHostsPerRule; len(hosts) > limit {
+		return nil, fmt.Errorf("%w: app %q has %d hosts and one InterceptorRoute holds %d", ErrInterceptorRouteHostLimit, appName, len(hosts), limit)
 	}
+	var rules []kedaRoutingRule
+	for start := 0; start < len(hosts); start += interceptorRouteMaxHostsPerRule {
+		end := min(start+interceptorRouteMaxHostsPerRule, len(hosts))
+		rules = append(rules, kedaRoutingRule{Hosts: hosts[start:end]})
+	}
+	return rules, nil
+}
+
+// buildInterceptorRoute routes the hosts of a server that scales to zero through the
+// interceptor, which holds a request while the app has no ready endpoint and counts it for
+// the external-push trigger of the canonical ScaledObject. The health path answers from the
+// interceptor while the app is at zero, so a health check from outside does not wake it.
+func buildInterceptorRoute(ri renderScope, app AppManifestInput) (kedaInterceptorRoute, error) {
 	port := app.Port
 	if port == 0 {
 		port = DefaultAppPort
 	}
-
-	// Collect all hostnames: auto-generated + custom domains
 	hosts := []string{appHostname(ri.TenantID, ri.ProjectID, app.Name, ri.Environment, ri.BaseDomain)}
 	for _, cd := range app.CustomDomains {
 		hosts = append(hosts, cd.Domain)
 	}
-
-	cooldown := app.Autoscaling.CooldownPeriod
-	if cooldown < 1 {
-		cooldown = 300
-	}
-
 	resName := resourceName(ri.ProjectID, app.Name)
-	// argo-rollouts-progressive-delivery-plan T3.1 / EC-1 — when progressive
-	// delivery is enabled, the canonical app Service no longer exists (replaced
-	// by -stable / -canary). HTTPScaledObject must point its Service field at
-	// the -stable Service so the interceptor proxies to running pods. The
-	// Name (Rollout target) stays the same.
+	// With progressive delivery the app's Service is <name>-stable (argo-rollouts plan EC-1).
 	serviceName := resName
 	if ri.ProgressiveDelivery {
 		serviceName = resName + "-stable"
 	}
-	return kedaHTTPScaledObject{
-		APIVersion: "http.keda.sh/v1alpha1",
-		Kind:       "HTTPScaledObject",
+	healthPath := app.HealthPath
+	if healthPath == "" {
+		healthPath = DefaultHealthPath
+	}
+	rules, err := interceptorRouteRules(app.Name, hosts)
+	if err != nil {
+		return kedaInterceptorRoute{}, err
+	}
+	maxPending := interceptorMaxPendingRequests
+	return kedaInterceptorRoute{
+		APIVersion: "http.keda.sh/v1beta1",
+		Kind:       "InterceptorRoute",
 		Metadata: k8sMetadata{
-			Name:      resName + "-httpso",
+			Name:      InterceptorRouteName(ri.ProjectID, app.Name),
 			Namespace: ri.ns,
 			Labels:    commonLabels(ri, app),
 		},
-		Spec: kedaHTTPScaledObjectSpec{
-			Hosts:                 hosts,
-			TargetPendingRequests: 100,
-			ScaleTargetRef: kedaHTTPScaleTargetRef{
-				Name:    resName,
-				Service: serviceName,
-				Port:    port,
-			},
-			Replicas:        &kedaHTTPReplicas{Min: 0, Max: maxR},
-			ScaledownPeriod: cooldown,
+		Spec: kedaInterceptorRouteSpec{
+			Target:        kedaRouteTarget{Service: serviceName, Port: port},
+			ColdStart:     &kedaRouteColdStart{MaxPendingRequests: &maxPending, Overflow: "Reject"},
+			Rules:         rules,
+			ScalingMetric: kedaRouteScaling{Concurrency: &kedaRouteTargetValue{TargetValue: interceptorConcurrencyTarget}},
+			StaticRoutes: []kedaRouteStaticRule{{
+				Rules:        []kedaRoutingRule{{Paths: []kedaRoutePath{{Value: healthPath}}}},
+				Response:     kedaRouteStaticBody{StatusCode: 200, Headers: map[string]string{"X-LoopScale-Scaled-To-Zero": "true"}},
+				ResponseMode: "WhenUnavailable",
+			}},
 		},
-	}
+	}, nil
 }
 
 // buildPDB creates a PodDisruptionBudget for an app.

@@ -17,6 +17,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -174,8 +175,11 @@ func eventually(t *testing.T, what string, d time.Duration, cond func() bool) {
 
 // The real HPA decides to scale up and its write of /scale is admitted; the pause lands and
 // KEDA scales to the paused 0 before that write is stored. The write conflicts on its
-// resourceVersion and the HPA controller retries it with the same decision on a fresh read:
-// the guard refuses that retry, the workload stays at 0, and the pause is certified.
+// resourceVersion. KEDA 2.21 deletes the HPA of a paused ScaledObject before it writes the
+// paused count (controllers/keda/scaledobject_controller.go, handlePause), so the HPA
+// controller may find no HPA to retry for; when it does retry with the same decision on a
+// fresh read, the guard refuses that retry. Either way the workload stays at 0 and the pause is
+// certified.
 func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	ctx := context.Background()
 	s := scaledEnvironment(t, "scalelate")
@@ -222,9 +226,9 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	before := scaleRefusals.count()
 	release()
 
-	// The retry asks for the same replicas of the same workload, with the resourceVersion of
-	// the read after the conflict, not the held one.
-	eventually(t, "the guard refuses the HPA's retry", 30*time.Second, func() bool {
+	// A retry asks for the same replicas of the same workload, with the resourceVersion of
+	// the read after the conflict, not the held one. It comes only while the HPA exists.
+	eventually(t, "the guard refuses the HPA's retry, or KEDA deleted the HPA", 30*time.Second, func() bool {
 		// The replicas are read first: a retry stored by then was admitted, and its answer
 		// was kept before the API server received it.
 		n := replicasOf(t, s.ns, "web")
@@ -239,7 +243,11 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 		if n != 0 {
 			t.Fatalf("the paused workload left 0 for %d replicas", n)
 		}
-		return false
+		err := admin.Get(ctx, client.ObjectKey{Namespace: s.ns, Name: hpa}, &autoscalingv2.HorizontalPodAutoscaler{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			t.Fatalf("read the HPA: %v", err)
+		}
+		return apierrors.IsNotFound(err)
 	})
 	// The guard refused the retry, and refuses every later change off 0 while the pause holds.
 	if n := replicasOf(t, s.ns, "web"); n != 0 {

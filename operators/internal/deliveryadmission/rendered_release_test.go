@@ -190,6 +190,19 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				if lost := missingFields(want.Object["spec"], stored.Object["spec"], "spec"); len(lost) > 0 {
 					t.Errorf("%s lost what the operator wrote: %v", what, lost)
 				}
+				if want.GetKind() == "InterceptorRoute" {
+					// The interceptor routes a host to the first route that claims it,
+					// across namespaces: a route for a host outside the registration
+					// is refused.
+					foreign := want.DeepCopy()
+					foreign.SetName(want.GetName() + "-foreign")
+					foreign.SetResourceVersion("")
+					if err := unstructured.SetNestedSlice(foreign.Object, []any{map[string]any{"hosts": []any{"shop.other-tenant.example.com"}}}, "spec", "rules"); err != nil {
+						t.Fatal(err)
+					}
+					expectPolicy(t, "operator writes an InterceptorRoute for a foreign host", c.operator.Create(ctx, foreign), writesPolicy,
+						"claims only hosts of the environment's registration")
+				}
 			}
 		})
 	}

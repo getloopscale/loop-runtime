@@ -5,11 +5,11 @@
 # (cell.helmfile.yaml.gotmpl).
 #
 # The `keda` release installs the UPSTREAM chart directly (kedacore/keda), so
-# every key here must be in the shape kedacore/keda 2.16.1 reads. This file used
+# every key here must be in the shape kedacore/keda 2.21.2 reads. This file used
 # to nest everything under `keda:` (the shape of a wrapper chart nobody
 # installs), and the upstream chart ignored all of it — KEDA ran with chart
 # defaults. Verify a change with:
-#   helm template keda kedacore/keda --version 2.16.1 -f values.yaml
+#   helm template keda kedacore/keda --version 2.21.2 -f values.yaml
 
 # ---------------------------------------------------------------------------
 # Replicas (operator = core controller; metricsServer serves external metrics

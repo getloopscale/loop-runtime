@@ -46,8 +46,8 @@ type KindInfo struct {
 const (
 	componentKubernetes  = "kubernetes v1.34.11"
 	componentRollouts    = "argo-rollouts v1.7.2"
-	componentKEDA        = "keda 2.16.1"
-	componentKEDAHTTP    = "keda-add-ons-http 0.8.0"
+	componentKEDA        = "keda 2.21.2"
+	componentKEDAHTTP    = "keda-add-ons-http 0.16.1"
 	componentTraefik     = "traefik v3.8.2"
 	componentCertManager = "cert-manager v1.21.4"
 	componentESO         = "external-secrets v0.18.2"
@@ -57,11 +57,13 @@ var kindRegistry = []KindInfo{
 	{Group: "apps", Kind: "Deployment", Resource: "deployments", Version: "v1", ServedVersions: []string{"v1"}, Namespaced: true, Component: componentKubernetes, ReportsObservedGeneration: true},
 	{Group: "argoproj.io", Kind: "Rollout", Resource: "rollouts", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentRollouts, ReportsObservedGeneration: true},
 	{Group: "", Kind: "Service", Resource: "services", Version: "v1", ServedVersions: []string{"v1"}, Namespaced: true, Component: componentKubernetes},
-	// KEDA 2.16.1 ScaledObject and keda-add-ons-http 0.8.0 HTTPScaledObject
-	// conditions carry no observedGeneration (apis/keda/v1alpha1/condition_types.go,
-	// config/crd/bases/http.keda.sh_httpscaledobjects.yaml).
+	// KEDA 2.21.2 ScaledObject and keda-add-ons-http 0.16.1 InterceptorRoute
+	// conditions carry no observedGeneration the operator can rely on: KEDA's
+	// condition type has no such field (apis/keda/v1alpha1/condition_types.go), and
+	// the add-on sets Ready=True on every reconcile without checking the route
+	// (operator/controllers/http/interceptorroute_controller.go).
 	{Group: "keda.sh", Kind: "ScaledObject", Resource: "scaledobjects", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentKEDA},
-	{Group: "http.keda.sh", Kind: "HTTPScaledObject", Resource: "httpscaledobjects", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentKEDAHTTP},
+	{Group: "http.keda.sh", Kind: "InterceptorRoute", Resource: "interceptorroutes", Version: "v1beta1", ServedVersions: []string{"v1beta1"}, Namespaced: true, Component: componentKEDAHTTP},
 	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Resource: "horizontalpodautoscalers", Version: "v2", ServedVersions: []string{"v2", "v1"}, Namespaced: true, Component: componentKubernetes, ReportsObservedGeneration: true},
 	{Group: "traefik.io", Kind: "IngressRoute", Resource: "ingressroutes", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentTraefik},
 	{Group: "traefik.io", Kind: "Middleware", Resource: "middlewares", Version: "v1alpha1", ServedVersions: []string{"v1alpha1"}, Namespaced: true, Component: componentTraefik},
@@ -100,7 +102,6 @@ const (
 	ProducerKubernetes            Producer = "kubernetes"             // in-tree controllers: ReplicaSets of a Deployment, Pods
 	ProducerRollouts              Producer = "argo-rollouts"
 	ProducerKEDA                  Producer = "keda"
-	ProducerKEDAHTTP              Producer = "keda-http-add-on"
 	ProducerCertManager           Producer = "cert-manager"
 	ProducerExternalSecrets       Producer = "external-secrets"
 )
@@ -200,14 +201,14 @@ type FieldOwnership struct {
 type HealthRule string
 
 const (
-	HealthRolloutHealthy        HealthRule = "rollout-healthy"
-	HealthDeploymentAvailable   HealthRule = "deployment-available"
-	HealthExists                HealthRule = "exists"
-	HealthScaledObjectReady     HealthRule = "scaledobject-ready"
-	HealthHTTPScaledObjectReady HealthRule = "httpscaledobject-ready"
-	HealthCertificateReady      HealthRule = "certificate-ready"
-	HealthJobTerminal           HealthRule = "job-terminal"
-	HealthNotChecked            HealthRule = "not-checked"
+	HealthRolloutHealthy          HealthRule = "rollout-healthy"
+	HealthDeploymentAvailable     HealthRule = "deployment-available"
+	HealthExists                  HealthRule = "exists"
+	HealthScaledObjectReady       HealthRule = "scaledobject-ready"
+	HealthInterceptorRouteServing HealthRule = "interceptorroute-serving"
+	HealthCertificateReady        HealthRule = "certificate-ready"
+	HealthJobTerminal             HealthRule = "job-terminal"
+	HealthNotChecked              HealthRule = "not-checked"
 )
 
 // HealthEvidence is one observation a health rule requires.
@@ -234,14 +235,11 @@ const (
 	// desiredReplicas never reaches the HPA), so this proves the bounds and
 	// metrics, not that KEDA processed every field.
 	EvidenceHPAProjectionMatches HealthEvidence = "hpa-projection-matches"
-	// EvidenceAddOnScaledObjectMatches: the ScaledObject the HTTP add-on
-	// derives targets the applied workload with the applied bounds.
-	EvidenceAddOnScaledObjectMatches HealthEvidence = "add-on-scaledobject-matches"
 	// EvidenceActivityMatchesSource: zero replicas only while the trigger is
 	// inactive; when active, ready pods at the desired scale (plan B28).
 	EvidenceActivityMatchesSource HealthEvidence = "activity-matches-source"
 	// EvidenceInterceptorRoutesHosts: the interceptor's routing table serves
-	// every host of the HTTPScaledObject (plan B28).
+	// every host of the InterceptorRoute (plan B28).
 	EvidenceInterceptorRoutesHosts HealthEvidence = "interceptor-routes-hosts"
 	// EvidenceFunctionalRequest: a request through the external hostname
 	// reached this workload, recorded by workloadDigest and routeDigest (plan B28).
@@ -260,8 +258,11 @@ var healthEvidence = map[HealthRule][]HealthEvidence{
 	// derived HPA or ScaledObject, and the triggers through the activity.
 	HealthScaledObjectReady: {EvidenceReadyCondition, EvidenceNoScalerError, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
 		EvidenceHPAProjectionMatches, EvidenceActivityMatchesSource},
-	HealthHTTPScaledObjectReady: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceTargetMatchesSpec,
-		EvidenceAddOnScaledObjectMatches, EvidenceInterceptorRoutesHosts, EvidenceFunctionalRequest},
+	// The add-on's Ready=True proves only that it reconciled the object, not that a
+	// request reaches the app, so the route is healthy on the routing table and a
+	// functional request.
+	HealthInterceptorRouteServing: {EvidenceReadyCondition, EvidenceAppliedSpecMatches, EvidenceInterceptorRoutesHosts,
+		EvidenceFunctionalRequest},
 	HealthCertificateReady: {EvidenceObservedGeneration, EvidenceReadyCondition, EvidenceCertificateHosts},
 	HealthJobTerminal:      {EvidenceJobTerminal},
 	HealthNotChecked:       nil,
@@ -347,8 +348,8 @@ var objectContracts = []ObjectContract{
 		Health: HealthExists, Deletion: DeleteBackground, RecreateOnImmutableChange: true},
 	{Group: "keda.sh", Kind: "ScaledObject", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
 		Health: HealthScaledObjectReady, Deletion: DeleteBackground},
-	{Group: "http.keda.sh", Kind: "HTTPScaledObject", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
-		Health: HealthHTTPScaledObjectReady, Deletion: DeleteBackground},
+	{Group: "http.keda.sh", Kind: "InterceptorRoute", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
+		Health: HealthInterceptorRouteServing, Deletion: DeleteBackground},
 	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
 		Health: HealthExists, Deletion: DeleteBackground},
 	{Group: "traefik.io", Kind: "IngressRoute", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
@@ -386,12 +387,9 @@ var objectContracts = []ObjectContract{
 	{Group: "apps", Kind: "ReplicaSet", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
 	{Group: "", Kind: "Pod", Producer: ProducerKubernetes, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
 	{Group: "argoproj.io", Kind: "AnalysisRun", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	// KEDA 2.16.1 creates the HPA of a ScaledObject with a controller
+	// KEDA 2.21.2 creates the HPA of a ScaledObject with a controller
 	// reference to it (controllers/keda/hpa.go).
 	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Producer: ProducerKEDA, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	// keda-add-ons-http 0.8.0 creates the ScaledObject of an HTTPScaledObject
-	// with a controller reference to it (operator/controllers/http/scaled_object.go).
-	{Group: "keda.sh", Kind: "ScaledObject", Producer: ProducerKEDAHTTP, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
 	// The secret sync writes ExternalSecrets with creationPolicy: Owner
 	// (api/internal/k8s/secretsync/secret_k8s_manager.go).
 	{Group: "", Kind: "Secret", Producer: ProducerExternalSecrets, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
@@ -422,7 +420,6 @@ var derivations = []derivation{
 	{owner: schema.GroupKind{Group: "apps", Kind: "ReplicaSet"}, child: schema.GroupKind{Kind: "Pod"}, producer: ProducerKubernetes},
 	{owner: schema.GroupKind{Group: "batch", Kind: "Job"}, child: schema.GroupKind{Kind: "Pod"}, producer: ProducerKubernetes},
 	{owner: schema.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}, child: schema.GroupKind{Group: "autoscaling", Kind: "HorizontalPodAutoscaler"}, producer: ProducerKEDA},
-	{owner: schema.GroupKind{Group: "http.keda.sh", Kind: "HTTPScaledObject"}, child: schema.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}, producer: ProducerKEDAHTTP},
 	{owner: schema.GroupKind{Group: "external-secrets.io", Kind: "ExternalSecret"}, child: schema.GroupKind{Kind: "Secret"}, producer: ProducerExternalSecrets},
 	{owner: schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"}, child: schema.GroupKind{Group: "cert-manager.io", Kind: "CertificateRequest"}, producer: ProducerCertManager},
 }

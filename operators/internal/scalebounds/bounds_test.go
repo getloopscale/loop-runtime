@@ -76,7 +76,7 @@ func TestReplicasStayWithinTheScaledObjectBounds(t *testing.T) {
 	refusedByGuard(t, "an update of the deployment below the minimum", admin.Update(ctx, updated))
 }
 
-// The bounds admit every count KEDA 2.16 writes for the ScaledObject's configuration: the idle
+// The bounds admit every count KEDA 2.21.2 writes for the ScaledObject's configuration: the idle
 // count below the minimum, the fallback count outside the bounds, and up to 100 when no
 // maximum is set.
 func TestBoundsAdmitEveryCountKEDAWrites(t *testing.T) {

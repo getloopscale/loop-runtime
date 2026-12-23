@@ -167,7 +167,7 @@ rules:
     resources: ["scaledobjects"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["http.keda.sh"]
-    resources: ["httpscaledobjects"]
+    resources: ["interceptorroutes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["traefik.io"]
     resources: ["ingressroutes", "middlewares", "traefikservices"]

@@ -45,7 +45,7 @@ func TestDirectAutoscalingIsOnlyTheCanonicalScaledObject(t *testing.T) {
 		{"autoscaling with every default", AppManifestInput{Name: "api", Type: ServiceTypeServer, Port: 8080,
 			Autoscaling: &AutoscalingConfig{}}, 1, 3, []string{"cpu=80"}},
 		{"scale to zero", AppManifestInput{Name: "api", Type: ServiceTypeServer, Port: 8080,
-			Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3}}, 0, 3, []string{"cpu=80"}},
+			Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3}}, 0, 3, []string{"cpu=80", "external-push=webapp-api"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			input := baseInput()
@@ -73,6 +73,11 @@ func TestDirectAutoscalingIsOnlyTheCanonicalScaledObject(t *testing.T) {
 			}
 			var got []string
 			for _, tr := range so.Spec.Triggers {
+				if tr.Type == "external-push" {
+					// The HTTP trigger of a server that scales to zero, by its route.
+					got = append(got, tr.Type+"="+tr.Metadata["interceptorRoute"])
+					continue
+				}
 				if tr.Metadata["type"] != "Utilization" {
 					t.Errorf("trigger %s measures %q, want Utilization", tr.Type, tr.Metadata["type"])
 				}
@@ -129,8 +134,9 @@ func TestProgressiveDeliveryKeepsTheRolloutUntilTheCanary(t *testing.T) {
 		t.Fatalf("progressive delivery to zero renders %d Rollouts and %d Deployments, want the Rollout alone",
 			len(zero["Rollout"]), len(zero["Deployment"]))
 	}
-	if len(zero["HTTPScaledObject"]) != 1 {
-		t.Errorf("a server that scales to zero has %d HTTPScaledObjects, want 1", len(zero["HTTPScaledObject"]))
+	if len(zero["InterceptorRoute"]) != 1 || len(zero["HTTPScaledObject"]) != 0 {
+		t.Errorf("a server that scales to zero has %d InterceptorRoutes and %d HTTPScaledObjects, want one InterceptorRoute",
+			len(zero["InterceptorRoute"]), len(zero["HTTPScaledObject"]))
 	}
 	if len(zero["ScaledObject"]) != 1 || len(zero["HorizontalPodAutoscaler"]) != 0 {
 		t.Fatalf("a Rollout that scales to zero has %d ScaledObjects and %d HPAs, want one ScaledObject",

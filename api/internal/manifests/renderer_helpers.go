@@ -49,7 +49,7 @@ func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
 }
 
-// MaxScaledObjectName is the longest ScaledObject name KEDA 2.16.1 reconciles: it copies the
+// MaxScaledObjectName is the longest ScaledObject name KEDA 2.21.2 reconciles: it copies the
 // name into a label value (controllers/keda/scaledobject_controller.go,
 // ensureScaledObjectLabel), and a label value holds 63 characters.
 const MaxScaledObjectName = 63
@@ -135,6 +135,13 @@ func (d *docSet) add(v interface{}) {
 	d.docs = append(d.docs, strings.TrimSpace(string(data)))
 }
 
+// fail records err as the render's error unless one is already recorded.
+func (d *docSet) fail(err error) {
+	if d.err == nil {
+		d.err = err
+	}
+}
+
 func (d *docSet) addAll(docs []string, err error) {
 	if d.err != nil {
 		return
@@ -159,7 +166,8 @@ func (d *docSet) result() ([]string, error) {
 // the Deployment and targeting it, and KEDA derives the only HPA from it: a mode change is a
 // new configuration of that ScaledObject, never another controller (the chain admission of
 // operators/internal/scalebounds refuses anything else). Scale to zero, MinReplicas 0 with
-// MaxReplicas above 0, adds the HTTP add-on's HTTPScaledObject for a server.
+// MaxReplicas above 0, adds the HTTP add-on's InterceptorRoute for a server, and the
+// ScaledObject carries the external-push trigger that names it.
 //
 // With progressive delivery the workload is an Argo Rollout, which the chain admission does
 // not admit as a target: an HPA of its own, or a ScaledObject that takes the Rollout's HPA over
@@ -174,9 +182,20 @@ func maybeAutoscaler(docs *docSet, ri renderScope, app AppManifestInput) {
 		return
 	}
 	docs.add(buildScaledObject(ri, app))
-	if isScaleToZero(app.Autoscaling) && (app.Type == ServiceTypeServer || app.Type == "") {
-		docs.add(buildHTTPScaledObject(ri, app))
+	if receivesInterceptorRoute(app) {
+		route, err := buildInterceptorRoute(ri, app)
+		if err != nil {
+			docs.fail(err)
+			return
+		}
+		docs.add(route)
 	}
+}
+
+// receivesInterceptorRoute reports whether an app scales to zero behind the interceptor: a
+// server (workers receive no HTTP) whose autoscaling goes down to zero.
+func receivesInterceptorRoute(app AppManifestInput) bool {
+	return isScaleToZero(app.Autoscaling) && (app.Type == ServiceTypeServer || app.Type == "")
 }
 
 // isScaleToZero returns true when autoscaling is explicitly configured for
