@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 )
@@ -41,5 +42,21 @@ func TestStaticBuildRegistryHandsOutItsConfig(t *testing.T) {
 	}
 	if _, err := (StaticBuildRegistry{}).PushCredential(context.Background(), "tn-a"); err == nil {
 		t.Error("a static registry with no config handed out an empty credential")
+	}
+}
+
+// The build cache's push time is read through the tenant's session.
+func TestECRBuildRegistryReadsWhenTheCacheWasPushed(t *testing.T) {
+	repos, clients := newRepositories(t)
+	at := time.Date(2026, 12, 23, 12, 5, 0, 0, time.UTC)
+	clients.client("tn-a")
+	clients.byTenant["tn-a"].cachePushedAt = map[string]time.Time{"loop-runtime-tenants/tn-a/proj-0a1b2c3d/api": at}
+	registry := ECRBuildRegistry{Repositories: repos}
+	got, ok, err := registry.CachePushedAt(context.Background(), "tn-a", "proj-0a1b2c3d", "api")
+	if err != nil || !ok || !got.Equal(at) {
+		t.Errorf("CachePushedAt = %s, %v, %v", got, ok, err)
+	}
+	if _, ok, err := registry.CachePushedAt(context.Background(), "tn-a", "proj-0a1b2c3d", "worker"); err != nil || ok {
+		t.Errorf("an app with no cache tag: %v, %v", ok, err)
 	}
 }

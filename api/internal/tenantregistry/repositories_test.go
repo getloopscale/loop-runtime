@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
@@ -24,6 +25,16 @@ type fakeECR struct {
 	created   []*ecr.CreateRepositoryInput
 	lifecycle map[string]string
 	createErr error
+	// cachePushedAt is when each repository's buildcache tag was pushed.
+	cachePushedAt map[string]time.Time
+}
+
+func (f *fakeECR) DescribeImages(_ context.Context, in *ecr.DescribeImagesInput, _ ...func(*ecr.Options)) (*ecr.DescribeImagesOutput, error) {
+	at, ok := f.cachePushedAt[aws.ToString(in.RepositoryName)]
+	if !ok || len(in.ImageIds) != 1 || aws.ToString(in.ImageIds[0].ImageTag) != naming.BuildCacheTag {
+		return nil, &ecrtypes.ImageNotFoundException{Message: aws.String("no such image")}
+	}
+	return &ecr.DescribeImagesOutput{ImageDetails: []ecrtypes.ImageDetail{{ImagePushedAt: &at}}}, nil
 }
 
 func (f *fakeECR) CreateRepository(_ context.Context, in *ecr.CreateRepositoryInput, _ ...func(*ecr.Options)) (*ecr.CreateRepositoryOutput, error) {
