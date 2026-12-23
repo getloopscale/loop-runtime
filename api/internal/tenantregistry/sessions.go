@@ -11,6 +11,8 @@ package tenantregistry
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"regexp"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // TenantTagKey is the session tag the tenant-registry role's policy reads.
@@ -36,11 +39,23 @@ const (
 	maxSessionDuration = 12 * time.Hour
 )
 
-// tenantPattern is one path level of a tenant repository name, short enough for the role
-// session name (64 characters, "tenant-" included).
+// tenantPattern is one path level of a tenant repository name.
 var tenantPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
-const maxTenantLength = 64 - len("tenant-")
+// maxSessionNameLength is the longest RoleSessionName STS accepts.
+const maxSessionNameLength = 64
+
+// sessionName is the RoleSessionName of tenant's sessions, which CloudTrail shows: the tenant
+// itself, or, for a tenant id longer than STS accepts, its start and a hash of the whole id so
+// two long tenants never share a name. Access rests on the session tag, never on the name.
+func sessionName(tenant string) string {
+	if len(tenant) <= maxSessionNameLength {
+		return tenant
+	}
+	sum := sha256.Sum256([]byte(tenant))
+	suffix := "-" + hex.EncodeToString(sum[:4])
+	return tenant[:maxSessionNameLength-len(suffix)] + suffix
+}
 
 // AssumeRoleAPI is the STS call the package makes.
 type AssumeRoleAPI = stscreds.AssumeRoleAPIClient
@@ -83,7 +98,7 @@ func (s *Sessions) Duration() time.Duration { return s.duration }
 // renewBefore) from now. A cached session that would not is renewed; a fresh one that still
 // would not is an error.
 func (s *Sessions) Credentials(ctx context.Context, tenant string, minRemaining time.Duration) (aws.Credentials, error) {
-	if len(tenant) > maxTenantLength || !tenantPattern.MatchString(tenant) {
+	if len(tenant) > naming.MaxTenantIDLength || !tenantPattern.MatchString(tenant) {
 		return aws.Credentials{}, fmt.Errorf("tenantregistry: tenant %q is not one path level of a repository name", tenant)
 	}
 	need := max(minRemaining, renewBefore)
@@ -117,7 +132,7 @@ func (s *Sessions) cache(tenant string, window time.Duration) *aws.CredentialsCa
 	cache, ok := s.caches[key]
 	if !ok {
 		provider := stscreds.NewAssumeRoleProvider(s.sts, s.roleARN, func(o *stscreds.AssumeRoleOptions) {
-			o.RoleSessionName = "tenant-" + tenant
+			o.RoleSessionName = sessionName(tenant)
 			o.Duration = s.duration
 			o.Tags = []ststypes.Tag{{Key: aws.String(TenantTagKey), Value: aws.String(tenant)}}
 		})
