@@ -1,0 +1,280 @@
+--------------------------- MODULE StatusVersion ---------------------------
+(***************************************************************************)
+(* The status of one environment in one cell, ordered by a version the     *)
+(* outbox keeps (#1094, phase 5 of #1062). It replaces StatusBinding and   *)
+(* StatusEmission: no status record in the cell, no bound pair, no rebind. *)
+(*                                                                         *)
+(* The outbox keeps, for the environment in the cell, the key of the last  *)
+(* acknowledged apply (epoch and revision; the revision stands for the     *)
+(* snapshot digest too), the last accepted status and a version that grows *)
+(* with every change of either. An emitter asks the outbox for the version,*)
+(* reads the release after that, and sends the observation with the        *)
+(* version. The outbox accepts it only while the version is still current *)
+(* (compare and set) and the observation is of the acknowledged key; an    *)
+(* accepted change moves the version on. An observation equal to the       *)
+(* accepted status changes nothing, so the version only moves when the     *)
+(* cell or the key changes.                                                *)
+(*                                                                         *)
+(* Why the version orders observations across releases deleted and created *)
+(* again: an observation is read after its version was handed out. If any *)
+(* other change was accepted since, the version moved and the observation  *)
+(* is refused; its emitter reads again, and a release deleted before that  *)
+(* read is not seen, since a UID never comes back. No order between UIDs   *)
+(* is needed.                                                              *)
+(*                                                                         *)
+(* Actors. The outbox (Issue, Ack, Receive, GetVersion's answer). The cell *)
+(* agent: the elected one and the one that lost its lease both emit, and   *)
+(* either can write an apply it holds. The tenant controller writes the    *)
+(* namespace's parameter (SyncParam). Anyone with access to the cell can   *)
+(* delete the release, or create it again from an apply it saw, within the *)
+(* admission policy: the epoch of the parameter, and a higher revision for *)
+(* a changed spec in place.                                                *)
+(*                                                                         *)
+(* Steps and failures: a status can be lost, duplicated, delayed past any  *)
+(* other step and received out of order; an emitter can stop between any  *)
+(* two of its steps. The model does not tie the apply's write to its       *)
+(* acknowledgement beyond the read-back: the outbox acknowledges a pending *)
+(* apply that an agent read back in the cell, and AckAttempt.tla checks    *)
+(* the attempt that carries it.                                            *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+    MaxUID,            \* bound on creations of the release
+    MaxApply,          \* bound on applies the outbox issues
+    MaxEpoch,          \* bound on placement epochs
+    MaxFlips,          \* bound on changes of the release's health
+    MaxDrops,          \* bound on lost statuses (H1)
+    MaxInFlight,       \* bound on statuses in flight at once
+    CheckVersion,      \* the outbox accepts a status only at the current version
+    CheckRevision,     \* ... only of the acknowledged revision
+    CheckEpoch,        \* ... only of the acknowledged epoch
+    CheckReadAfter,    \* the emitter reads the release after it got the version
+    TrackAge           \* keep the ghost hv for NeverOlder (off in liveness checks)
+
+Emitters == {"leader", "old"}
+AllGuards == CheckVersion /\ CheckRevision /\ CheckEpoch /\ CheckReadAfter
+
+NoRel == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE]
+NoStatus == [uid |-> 0, ep |-> 0, rev |-> 0, h |-> FALSE, at |-> 0]
+Content(o) == [uid |-> o.uid, ep |-> o.ep, rev |-> o.rev, h |-> o.h]
+
+VARIABLES
+    rel,       \* cell: the release (uid 0: none)
+    nextUID,   \* cell: next UID; UIDs never come back
+    hv,        \* ghost: counts changes of the release, to order observations
+    flips,     \* cell: health changes so far
+    paramEp,   \* cell: the epoch the namespace's parameter authorizes
+    seen,      \* cell: the keys some agent could write (applies it saw)
+    cmd,       \* outbox: the current apply [ep, rev, state]
+    applies,   \* outbox: applies issued
+    apiEpoch,  \* outbox: the epoch of the placement
+    ackedEp,   \* outbox: the acknowledged key
+    ackedRev,
+    ver,       \* outbox: the version
+    st,        \* outbox: the accepted status
+    em,        \* agents: each emitter's step [phase, ver, obs]
+    msgs,      \* statuses in flight [ver, obs]
+    drops,     \* statuses lost so far
+    readBack   \* agents: the key some agent read back in the cell, for the ack
+
+vars == <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
+          ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+Idle == [phase |-> "idle", ver |-> 0, obs |-> NoStatus]
+
+Init ==
+    /\ rel = NoRel /\ nextUID = 1 /\ hv = 0 /\ flips = 0
+    /\ paramEp = 1 /\ seen = {}
+    /\ cmd = [ep |-> 0, rev |-> 0, state |-> "none"] /\ applies = 0 /\ apiEpoch = 1
+    /\ ackedEp = 0 /\ ackedRev = 0 /\ ver = 0 /\ st = NoStatus
+    /\ em = [g \in Emitters |-> Idle] /\ msgs = {} /\ drops = 0
+    /\ readBack = [ep |-> 0, rev |-> 0]
+
+Observe == [uid |-> rel.uid, ep |-> rel.ep, rev |-> rel.rev, h |-> rel.h, at |-> hv]
+\* The ghost moves with every change of the release, when it is tracked.
+Aged == hv' = IF TrackAge THEN hv + 1 ELSE hv
+
+-----------------------------------------------------------------------------
+\* The outbox.
+
+\* A new apply: a new revision in the same epoch, the same revision placed in a
+\* new epoch (a move back to this cell keeps the revision), or both. It
+\* supersedes a pending one.
+Issue ==
+    /\ applies < MaxApply
+    /\ \E e \in {apiEpoch, apiEpoch + 1} \cap 1..MaxEpoch, r \in {cmd.rev, cmd.rev + 1} :
+        /\ (e # apiEpoch \/ r # cmd.rev) /\ r >= 1
+        /\ cmd' = [ep |-> e, rev |-> r, state |-> "pending"]
+        /\ apiEpoch' = e
+        /\ seen' = seen \cup {[ep |-> e, rev |-> r]}
+    /\ applies' = applies + 1
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+\* The acknowledgement of the pending apply some agent read back. It moves the
+\* key and the version, and drops the status of the old key.
+Ack ==
+    /\ cmd.state = "pending" /\ readBack = [ep |-> cmd.ep, rev |-> cmd.rev]
+    /\ cmd' = [cmd EXCEPT !.state = "acked"]
+    /\ ackedEp' = cmd.ep /\ ackedRev' = cmd.rev
+    /\ ver' = ver + 1 /\ st' = NoStatus
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, applies, apiEpoch, em, msgs, drops, readBack>>
+
+OfAckedKey(o) ==
+    /\ ackedEp # 0
+    /\ CheckEpoch => o.ep = ackedEp
+    /\ IF CheckRevision THEN o.rev = ackedRev ELSE o.rev <= ackedRev
+
+\* The outbox receives a status. Accepted at the current version, of the
+\* acknowledged key, and different from the accepted status: it is stored and
+\* the version moves. Anything else changes nothing in the outbox.
+Receive(m) ==
+    /\ m \in msgs
+    /\ msgs' = msgs \ {m}
+    /\ IF /\ CheckVersion => m.ver = ver
+          /\ OfAckedKey(m.obs)
+          /\ Content(m.obs) # Content(st)
+       THEN /\ st' = m.obs /\ ver' = ver + 1
+       ELSE UNCHANGED <<st, ver>>
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
+                   ackedEp, ackedRev, em, drops, readBack>>
+
+Drop(m) ==
+    /\ m \in msgs /\ drops < MaxDrops
+    /\ msgs' = msgs \ {m} /\ drops' = drops + 1
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
+                   ackedEp, ackedRev, ver, st, em, readBack>>
+
+-----------------------------------------------------------------------------
+\* The emitters. With CheckReadAfter: get the version, read the release, send.
+\* The mutant reads first and gets the version after.
+
+\* Everything an emitter's step leaves alone.
+EmFrame == UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch,
+                       ackedEp, ackedRev, ver, st, drops, readBack>>
+
+GetVersion(g) ==
+    /\ \/ /\ CheckReadAfter /\ em[g].phase = "idle"
+          /\ em' = [em EXCEPT ![g] = [phase |-> "version", ver |-> ver, obs |-> NoStatus]]
+       \/ /\ ~CheckReadAfter /\ em[g].phase = "read"
+          /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "ready", !.ver = ver]]
+    /\ UNCHANGED msgs /\ EmFrame
+
+Read(g) ==
+    /\ rel.uid # 0
+    /\ \/ /\ CheckReadAfter /\ em[g].phase = "version"
+          /\ em' = [em EXCEPT ![g] = [@ EXCEPT !.phase = "ready", !.obs = Observe]]
+       \/ /\ ~CheckReadAfter /\ em[g].phase = "idle"
+          /\ em' = [em EXCEPT ![g] = [phase |-> "read", ver |-> 0, obs |-> Observe]]
+    /\ UNCHANGED msgs /\ EmFrame
+
+\* Sending puts the status in flight and starts over. An emitter can send the
+\* same status again later only by reading again.
+Send(g) ==
+    /\ em[g].phase = "ready" /\ Cardinality(msgs) < MaxInFlight
+    /\ msgs' = msgs \cup {[ver |-> em[g].ver, obs |-> em[g].obs]}
+    /\ em' = [em EXCEPT ![g] = Idle]
+    /\ EmFrame
+
+\* The agent that lost its lease stops between any two steps and starts over.
+\* The elected agent's steps always run to the send (H2); one that stops is the
+\* other agent here.
+Restart(g) ==
+    /\ g = "old" /\ em[g].phase # "idle"
+    /\ em' = [em EXCEPT ![g] = Idle]
+    /\ UNCHANGED msgs /\ EmFrame
+
+EmitterStep(g) == GetVersion(g) \/ Read(g) \/ Send(g) \/ Restart(g)
+
+-----------------------------------------------------------------------------
+\* The cell.
+
+Admitted(k) == k.ep = paramEp
+
+\* An agent writes the pending apply over the release, or creates it. In place,
+\* the admission policy wants a higher revision for a changed spec.
+Write ==
+    /\ cmd.state = "pending" /\ Admitted(cmd)
+    /\ IF rel.uid = 0
+       THEN /\ nextUID <= MaxUID
+            /\ rel' = [uid |-> nextUID, ep |-> cmd.ep, rev |-> cmd.rev, h |-> FALSE]
+            /\ nextUID' = nextUID + 1
+       ELSE /\ cmd.rev > rel.rev
+            /\ rel' = [rel EXCEPT !.ep = cmd.ep, !.rev = cmd.rev, !.h = FALSE]
+            /\ UNCHANGED nextUID
+    /\ Aged
+    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+\* An agent reads the release back for the pending apply.
+ReadBack ==
+    /\ cmd.state = "pending" /\ rel.uid # 0
+    /\ rel.ep = cmd.ep /\ rel.rev = cmd.rev
+    /\ readBack' = [ep |-> rel.ep, rev |-> rel.rev]
+    /\ UNCHANGED <<rel, nextUID, hv, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops>>
+
+\* Anyone deletes the release, or creates it again from any apply it saw that
+\* the parameter admits: a stale apply too.
+Delete ==
+    /\ rel.uid # 0 /\ rel' = NoRel /\ Aged
+    /\ UNCHANGED <<nextUID, flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+Recreate ==
+    /\ rel.uid = 0 /\ nextUID <= MaxUID
+    /\ \E k \in seen :
+        /\ Admitted(k)
+        /\ rel' = [uid |-> nextUID, ep |-> k.ep, rev |-> k.rev, h |-> FALSE]
+    /\ nextUID' = nextUID + 1 /\ Aged
+    /\ UNCHANGED <<flips, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+Flip ==
+    /\ rel.uid # 0 /\ flips < MaxFlips
+    /\ rel' = [rel EXCEPT !.h = ~rel.h] /\ flips' = flips + 1 /\ Aged
+    /\ UNCHANGED <<nextUID, paramEp, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+\* The tenant controller writes the parameter from the placement.
+SyncParam ==
+    /\ paramEp # apiEpoch /\ paramEp' = apiEpoch
+    /\ UNCHANGED <<rel, nextUID, hv, flips, seen, cmd, applies, apiEpoch, ackedEp, ackedRev, ver, st, em, msgs, drops, readBack>>
+
+Next ==
+    \/ Issue \/ Ack \/ \E m \in msgs : Receive(m) \/ Drop(m)
+    \/ \E g \in Emitters : EmitterStep(g)
+    \/ Write \/ ReadBack \/ Delete \/ Recreate \/ Flip \/ SyncParam
+
+SafetySpec == Init /\ [][Next]_vars
+
+\* H1. The outbox receives what is in flight (weak fairness); at most MaxDrops
+\*     statuses are lost.
+\* H2. The elected agent keeps emitting: it gets the version, reads and sends
+\*     (weak fairness), and does not stop in between.
+\* H3. The tenant controller follows the placement (weak fairness).
+\* The cell's own changes (writes, deletions, health) are finite by the bounds
+\* and get no fairness, nor does the agent that lost its lease.
+Fairness ==
+    /\ WF_vars(\E m \in msgs : Receive(m))
+    /\ WF_vars(GetVersion("leader")) /\ WF_vars(Read("leader")) /\ WF_vars(Send("leader"))
+    /\ WF_vars(SyncParam)
+
+LiveSpec == SafetySpec /\ Fairness
+
+-----------------------------------------------------------------------------
+\* Properties.
+
+\* An accepted status describes the acknowledged key: no status of an apply
+\* that is pending, superseded, of another epoch or of an older revision.
+AcceptedOfAckedKey == st.uid # 0 => st.ep = ackedEp /\ st.rev = ackedRev
+
+\* The accepted status never goes back to an older observation of the cell.
+NeverOlder == [][st.uid # 0 /\ st'.uid # 0 => st'.at >= st.at]_vars
+
+\* The cell is heard: once the release of the acknowledged key stays, the
+\* accepted status ends up equal to it.
+Stable == rel.uid # 0 /\ rel.ep = ackedEp /\ rel.rev = ackedRev /\ cmd.state = "acked"
+Heard == Content(st) = Content(Observe)
+LatestHeard == <>[]Stable => <>[]Heard
+
+TypeOK ==
+    /\ rel.uid \in 0..MaxUID /\ nextUID \in 1..MaxUID + 1
+    /\ ver \in Nat /\ drops \in 0..MaxDrops /\ applies \in 0..MaxApply
+    /\ \A g \in Emitters : em[g].phase \in {"idle", "version", "read", "ready"}
+=============================================================================

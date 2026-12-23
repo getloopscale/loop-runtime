@@ -37,6 +37,12 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 14
             job-minutes: 17
+          # StatusVersion: safety and liveness took about 6 minutes each on 4
+          # local workers.
+          - group: status-version
+            script: formal/delivery/check.sh
+            minutes: 25
+            job-minutes: 28
           # Postgres restore, cell rebuild and operator upgrade (phase 8 of
           # #1062): about 2 minutes on 2 workers off CI, under 1 MB of states.
           - group: evolution
