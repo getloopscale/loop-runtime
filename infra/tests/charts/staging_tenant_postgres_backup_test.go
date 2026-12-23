@@ -43,7 +43,7 @@ func TestStaging_TenantPostgresBacksUpToTheCustomerBucketAsItsRole(t *testing.T)
 // operator refuses the cluster on a fresh environment.
 func TestStaging_TenantPostgresIsInstalledAfterTheBarmanCloudPlugin(t *testing.T) {
 	out := helmfileRun(t, append(append([]string{}, helmfileCoreEnv...), stagingOutputs...),
-		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", "--state-values-set", "chartMirror=", "build")
+		"-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", "staging", upstreamCharts[0], upstreamCharts[1], "build")
 
 	var state struct {
 		Releases []struct {

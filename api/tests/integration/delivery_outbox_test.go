@@ -80,6 +80,7 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	cleanup := func() {
 		for _, q := range []string{
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_retired_records WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
@@ -1196,7 +1197,8 @@ func (f deliveryOutboxFixture) deliveryTenantRows(t *testing.T, tenant string) s
 		      UNION ALL SELECT r::text FROM delivery_revisions r WHERE tenant_id = $1
 		      UNION ALL SELECT c::text FROM delivery_commands c WHERE tenant_id = $1
 		      UNION ALL SELECT s::text FROM delivery_cell_states s WHERE tenant_id = $1
-		      UNION ALL SELECT u::text FROM delivery_retired_uids u WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
+		      UNION ALL SELECT u::text FROM delivery_retired_uids u WHERE tenant_id = $1
+		      UNION ALL SELECT k::text FROM delivery_retired_records k WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
 	return sum
@@ -1349,7 +1351,8 @@ func TestDeliveryFinishedCommandAnswersItsClaimAsNotCurrent(t *testing.T) {
 			}
 			if _, err := f.admin.Exec(context.Background(),
 				`UPDATE delivery_commands SET state = 'acknowledged', completed_at = now(),
-					acked_resource_uid = 'uid-1', acked_generation = 1 WHERE id = $1`, held[0].ID); err != nil {
+					acked_resource_uid = 'uid-1', acked_record_uid = 'rec-1', acked_generation = 1,
+					acked_snapshot_digest = snapshot_digest WHERE id = $1`, held[0].ID); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.dispatch.Defer(context.Background(), claimOf(held[0]), 0, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {

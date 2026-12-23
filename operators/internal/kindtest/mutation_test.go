@@ -45,7 +45,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "naming the gone root"},
 	{Name: "the deletions webhook selects namespaces by their labels", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
-		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
+		CaughtBy: []string{"TestObjectStoredInAGoneNamespaceCanBeDeleted"},
 		Cause:    "the administrator's DELETE of the orphan in the gone namespace"},
 	{Name: "a root is retired while a router replica still routes to it", Edits: []mutationtest.Edit{
 		{File: "../roots/retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},
@@ -86,6 +86,13 @@ var mutants = []mutationtest.Mutant{
 		{File: "../scalebounds/pause.go", From: "\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n", To: "\tif _, err := p.Writer.Create(ctx, so); err != nil {\n\t\treturn fmt.Errorf(\"scalebounds: create ScaledObject first: %w\", err)\n\t}\n\tif _, err := p.Writer.Create(ctx, dep); err != nil {\n"}},
 		CaughtBy: []string{"TestRootWithACPUTriggerIsCreated"},
 		Cause:    "CreateRoot of a root with a CPU trigger"},
+	// The cell before External Secrets joined the fenced controllers: the namespace exclusion
+	// lets it write, and the barrier never sees its writes.
+	{Name: "the barrier does not fence External Secrets", Edits: []mutationtest.Edit{
+		{File: "harness_test.go", From: "\t\tControllers: fencedControllers,\n\t\tRecord:", To: "\t\tControllers: []string{certManagerUser},\n\t\tRecord:"},
+		{File: "harness_test.go", From: `barrier.ControllerWebhook(url("/barrier"), fencedControllers)`, To: `barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})`}},
+		CaughtBy: []string{"TestExternalSecretsCannotWriteAfterTheBarrierCloses"},
+		Cause:    "again after the barrier closed"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -201,7 +202,8 @@ func newNamespace(ctx context.Context, prefix string) (string, error) {
 	return name, operator.Create(ctx, ns)
 }
 
-// environment creates the namespace of an environment and opens its barrier record.
+// environment creates the namespace of an environment, opens its barrier record and holds
+// the namespace, as the operator does.
 func environment(t *testing.T, prefix string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -210,6 +212,10 @@ func environment(t *testing.T, prefix string) string {
 		t.Fatal(err)
 	}
 	if err := writes().Open(ctx, name, 1, name); err != nil {
+		t.Fatal(err)
+	}
+	w := &barrier.Writer{Client: operator, Record: writes(), Environment: name, Generation: 1}
+	if err := w.Hold(ctx, name, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: operatorName}); err != nil {
 		t.Fatal(err)
 	}
 	return name

@@ -108,6 +108,12 @@ func isLocalChart(chart string) bool { return strings.HasPrefix(chart, ".") }
 // pull request has no credential for them.
 const ourChartRegistry = "ghcr.io/getloopscale/"
 
+// isOurPrivateChart says whether a repository URL holds charts of ours, which a pull request
+// cannot pull. The public copies of third-party charts (ociChartCopies) are not.
+func isOurPrivateChart(url string) bool {
+	return url != ociChartCopies && strings.HasPrefix(url, ourChartRegistry)
+}
+
 // isThirdParty says whether a release installs a chart somebody else publishes: directly, or
 // through a chart of ours that only wraps it (velero, opencost).
 func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepository) bool {
@@ -116,7 +122,8 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 		return len(remoteDependencies(t, localChartDir(t, r.Chart))) > 0
 	}
 	repo, _, _ := strings.Cut(r.Chart, "/")
-	return !strings.HasPrefix(repos[repo].URL, ourChartRegistry)
+	url := repos[repo].URL
+	return !isOurPrivateChart(url)
 }
 
 // upstreamRepositories returns a helmfile's chart repositories by name. Staging reads the
@@ -124,7 +131,7 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 func upstreamRepositories(t *testing.T, helmfile, env string, extraEnv []string) map[string]builtRepository {
 	t.Helper()
 	repos := map[string]builtRepository{}
-	for _, r := range builtRepositoriesWith(t, slices.Concat(helmfileBuildEnv, extraEnv), helmfile, env, "--state-values-set", "chartMirror=") {
+	for _, r := range builtRepositoriesWith(t, slices.Concat(helmfileBuildEnv, extraEnv), helmfile, env, upstreamCharts...) {
 		repos[r.Name] = r
 	}
 	return repos
