@@ -174,6 +174,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 		_, createErr = w.Create(ctx, analysisRun(exec, "step-1"))
 	}()
 	within(t, "the CREATE of the AnalysisRun reaching the hold point", time.Minute, held)
+	heldAt := time.Now()
 
 	// The webhooks run in parallel: the barrier answers while the hold point holds.
 	attempt, err := pendingFor(ctx, env, exec, 15*time.Second)
@@ -195,10 +196,10 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	// The namespace controller reaches each hold (it marks it deleted, and its finalizer keeps
 	// it), and the namespace stays: without the hold, the empty namespace would be finalized
-	// right after. One deadline, 20s after the deletions, covers both holds, inside the 30
-	// seconds the hold point answers within: this waits on the namespace controller, not on a
-	// span of time.
-	reached := deleted.Add(20 * time.Second)
+	// right after. One deadline, 25s after the hold point took the CREATE, covers both holds,
+	// inside the webhook's 30 seconds that started then: this waits on the namespace
+	// controller, not on a span of time.
+	reached := heldAt.Add(25 * time.Second)
 	for _, ns := range []string{app, exec} {
 		for {
 			rb := &rbacv1.RoleBinding{}
@@ -209,7 +210,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 				break
 			}
 			if time.Now().After(reached) {
-				t.Fatalf("the namespace controller did not reach the hold of %s within 20s of the deletions", ns)
+				t.Fatalf("the namespace controller did not reach the hold of %s within 25s of the hold point holding the CREATE", ns)
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -329,6 +330,11 @@ func TestObjectStoredInAGoneNamespaceCanBeDeleted(t *testing.T) {
 		_, createErr = w.Create(ctx, analysisRun(ns, "orphan"))
 	}()
 	within(t, "the CREATE of the AnalysisRun reaching the hold point", time.Minute, held)
+	// The webhooks run in parallel: the namespace goes only once the barrier admitted the
+	// CREATE, which reads the namespace.
+	if _, err := pendingFor(ctx, env, ns, 15*time.Second); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 		t.Fatal(err)
 	}

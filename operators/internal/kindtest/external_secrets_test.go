@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 var (
@@ -92,8 +94,8 @@ func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 		t.Fatalf("Secret %s/synced does not name the ExternalSecret %s as owner: %+v", ns, created.GetUID(), secret.OwnerReferences)
 	}
 
-	// Closed, the barrier refuses the Secret External Secrets writes again. Only answers
-	// given after the close count.
+	// Closed, the barrier refuses the Secret External Secrets writes again. Only refusals
+	// given after the close, because the record is closed, count.
 	closed := controllerAnswers.count()
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
@@ -110,7 +112,7 @@ func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 		if !apierrors.IsNotFound(err) {
 			t.Fatal(err)
 		}
-		if refused, ok := controllerAnswers.refusedSince(closed, ns, "synced"); ok {
+		if refused, ok := controllerAnswers.refusedSince(closed, ns, "synced"); ok && strings.Contains(refused.Message, barrier.ErrClosed.Error()) {
 			t.Logf("the barrier refused External Secrets' %s of Secret %s/synced: %s", refused.Operation, ns, refused.Message)
 			return
 		}
