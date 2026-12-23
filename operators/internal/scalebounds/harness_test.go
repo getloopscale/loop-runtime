@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-package scalepause_test
+package scalebounds_test
 
 import (
 	"bytes"
@@ -45,7 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
-	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // The tests run against a real API server and etcd (envtest, the versions the
@@ -60,7 +60,7 @@ const (
 	autoscalerName    = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
 	kedaName          = "system:serviceaccount:keda:keda-operator"
 	intruderName      = "someone-else"
-	registration      = "scalepause-test"
+	registration      = "scalebounds-test"
 )
 
 var (
@@ -75,6 +75,9 @@ var (
 	holds       = &holdPoint{}
 	// createHolds holds an intruder's CREATE of a Deployment after the guard admitted it.
 	createHolds = &holdPoint{}
+	// fenceHolds holds the operator's update of a Deployment (the certifying write), after
+	// the guard admitted it and before it is stored.
+	fenceHolds = &holdPoint{}
 	// guardHooks are the guard's webhooks as this run registers them.
 	guardHooks []admissionregistrationv1.ValidatingWebhook
 	// answers are the guard's answers, by writeKey.
@@ -83,17 +86,21 @@ var (
 
 // restoreLabel marks a namespace where a mutating webhook turns the operator's updates of
 // Deployments into no-ops: it restores the stored annotations and managed fields.
-const restoreLabel = "scalepause.test/restore"
+const restoreLabel = "scalebounds.test/restore"
 
 // denyLabel marks a namespace where another webhook refuses every write of /scale with a
 // message that names the guard; stripLabel one where a mutating webhook drops the pause from
 // a ScaledObject created there.
 const (
-	denyLabel  = "scalepause.test/deny"
-	stripLabel = "scalepause.test/strip-pause"
+	denyLabel  = "scalebounds.test/deny"
+	stripLabel = "scalebounds.test/strip-pause"
 	// raiseLabel marks a namespace where a mutating webhook raises every Deployment created
 	// there to 3 replicas.
-	raiseLabel = "scalepause.test/raise"
+	raiseLabel = "scalebounds.test/raise"
+	// keepLabel marks a namespace where a mutating webhook keeps the stored replicas and
+	// resourceVersion in the operator's updates of Deployments, so a stale update applies to
+	// whatever the Deployment has become.
+	keepLabel = "scalebounds.test/keep"
 )
 
 func TestMain(m *testing.M) {
@@ -188,7 +195,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	guard, err := scalepause.Admission{Reader: reader}.Handler()
+	guard, err := scalebounds.Admission{Reader: reader}.Handler()
 	if err != nil {
 		return nil, err
 	}
@@ -204,9 +211,11 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/restore", restore)
 	mux.HandleFunc("/hold-create", createHolds.serve)
+	mux.HandleFunc("/hold-fence", fenceHolds.serve)
 	mux.HandleFunc("/deny", denyNamingTheGuard)
 	mux.HandleFunc("/strip-pause", stripPause)
 	mux.HandleFunc("/raise", raiseReplicas)
+	mux.HandleFunc("/keep", keepStored)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -217,9 +226,9 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(30)
 	namespaced := admissionregistrationv1.NamespacedScope
 	hold := &admissionregistrationv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: "scalepause-test-hold"},
+		ObjectMeta: metav1.ObjectMeta{Name: "scalebounds-test-hold"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{{
-			Name: "hold.scalepause.test", ClientConfig: url("/hold"),
+			Name: "hold.scalebounds.test", ClientConfig: url("/hold"),
 			Rules: []admissionregistrationv1.RuleWithOperations{{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
 				Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
@@ -228,15 +237,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 		}},
 	}
-	guardHooks = scalepause.Webhooks(url("/guard"))
+	guardHooks = scalebounds.Webhooks(url("/guard"))
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: registration}, Webhooks: guardHooks,
 	}
 	never := admissionregistrationv1.NeverReinvocationPolicy
 	restoring := &admissionregistrationv1.MutatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: "scalepause-test-restore"},
+		ObjectMeta: metav1.ObjectMeta{Name: "scalebounds-test-restore"},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{{
-			Name: "restore.scalepause.test", ClientConfig: url("/restore"),
+			Name: "restore.scalebounds.test", ClientConfig: url("/restore"),
 			Rules: []admissionregistrationv1.RuleWithOperations{{
 				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
 				Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
@@ -247,7 +256,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		}},
 	}
 	hold.Webhooks = append(hold.Webhooks, admissionregistrationv1.ValidatingWebhook{
-		Name: "hold-create.scalepause.test", ClientConfig: url("/hold-create"),
+		Name: "hold-create.scalebounds.test", ClientConfig: url("/hold-create"),
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
@@ -255,8 +264,16 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "intruder", Expression: fmt.Sprintf("request.userInfo.username == %q", intruderName)}},
 		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-fence.scalebounds.test", ClientConfig: url("/hold-fence"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q && !request.dryRun", operatorName)}},
+		FailurePolicy:   &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.ValidatingWebhook{
 		// Another webhook whose refusal names the guard, in the namespaces labelled denyLabel.
-		Name: "deny.scalepause.test", ClientConfig: url("/deny"),
+		Name: "deny.scalebounds.test", ClientConfig: url("/deny"),
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
@@ -267,7 +284,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	restoring.Webhooks = append(restoring.Webhooks, admissionregistrationv1.MutatingWebhook{
 		// A mutating webhook that drops the pause from a ScaledObject created in the namespaces
 		// labelled stripLabel.
-		Name: "strip-pause.scalepause.test", ClientConfig: url("/strip-pause"),
+		Name: "strip-pause.scalebounds.test", ClientConfig: url("/strip-pause"),
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"keda.sh"}, APIVersions: []string{"*"}, Resources: []string{"scaledobjects"}, Scope: &namespaced},
@@ -275,12 +292,21 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{stripLabel: "true"}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
 	}, admissionregistrationv1.MutatingWebhook{
-		Name: "raise.scalepause.test", ClientConfig: url("/raise"),
+		Name: "raise.scalebounds.test", ClientConfig: url("/raise"),
 		Rules: []admissionregistrationv1.RuleWithOperations{{
 			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
 		}},
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{raiseLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.MutatingWebhook{
+		Name: "keep.scalebounds.test", ClientConfig: url("/keep"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{keepLabel: "true"}},
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == %q && !request.dryRun", operatorName)}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, ReinvocationPolicy: &never, AdmissionReviewVersions: []string{"v1"},
 	})
 	stop := func() {
@@ -375,9 +401,9 @@ func writer(t *testing.T, env string) *barrier.Writer {
 	return &barrier.Writer{Client: c, Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
 }
 
-func pause(t *testing.T, env string) scalepause.Pause {
+func chain(t *testing.T, env string) scalebounds.Chain {
 	t.Helper()
-	return scalepause.Pause{Writer: writer(t, env), Reader: admin, Registration: registration, Guard: guardHooks}
+	return scalebounds.Chain{Writer: writer(t, env), Reader: admin, Registration: registration, Guard: guardHooks}
 }
 
 func deployment(ns, name string, replicas int32) *appsv1.Deployment {
@@ -400,9 +426,9 @@ func scaledObject(ns, target string) *unstructured.Unstructured {
 	so := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{"scaleTargetRef": map[string]any{"name": target}, "minReplicaCount": int64(0), "maxReplicaCount": int64(3)},
 	}}
-	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
+	so.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
 	so.SetNamespace(ns)
-	so.SetName(scalepause.ScaledObjectName(target))
+	so.SetName(scalebounds.ScaledObjectName(target))
 	return so
 }
 
@@ -424,8 +450,8 @@ func reportPaused(t *testing.T, ns, target string, status metav1.ConditionStatus
 	t.Helper()
 	ctx := context.Background()
 	so := &unstructured.Unstructured{}
-	so.SetGroupVersionKind(scalepause.ScaledObjectGVK)
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: scalepause.ScaledObjectName(target)}, so); err != nil {
+	so.SetGroupVersionKind(scalebounds.ScaledObjectGVK)
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: scalebounds.ScaledObjectName(target)}, so); err != nil {
 		t.Fatal(err)
 	}
 	conditions := []any{map[string]any{"type": "Paused", "status": string(status), "reason": "ScaledObjectPaused"}}
@@ -527,7 +553,7 @@ func selfSigned(ip string) (tls.Certificate, []byte, error) {
 		return tls.Certificate{}, nil, err
 	}
 	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "scalepause-test"},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "scalebounds-test"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(3 * time.Hour),
 		IPAddresses: []net.IP{net.ParseIP(ip)}, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true,
@@ -660,11 +686,11 @@ func restore(w http.ResponseWriter, r *http.Request) {
 type notFoundReader struct{}
 
 func (notFoundReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
-	return apierrors.NewNotFound(scalepause.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
+	return apierrors.NewNotFound(scalebounds.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
 }
 
 func (notFoundReader) List(context.Context, client.ObjectList, ...client.ListOption) error {
-	return apierrors.NewNotFound(scalepause.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
+	return apierrors.NewNotFound(scalebounds.ScaledObjectGVK.GroupVersion().WithResource("scaledobjects").GroupResource(), "")
 }
 
 // denyNamingTheGuard refuses the write with a message that names the guard.
@@ -695,8 +721,8 @@ func stripPause(w http.ResponseWriter, r *http.Request) {
 		Metadata metav1.ObjectMeta `json:"metadata"`
 	}
 	if json.Unmarshal(review.Request.Object.Raw, &obj) == nil {
-		if _, ok := obj.Metadata.Annotations[scalepause.PausedReplicasAnnotation]; ok {
-			raw, _ := json.Marshal([]map[string]any{{"op": "remove", "path": "/metadata/annotations/" + strings.ReplaceAll(scalepause.PausedReplicasAnnotation, "/", "~1")}})
+		if _, ok := obj.Metadata.Annotations[scalebounds.PausedReplicasAnnotation]; ok {
+			raw, _ := json.Marshal([]map[string]any{{"op": "remove", "path": "/metadata/annotations/" + strings.ReplaceAll(scalebounds.PausedReplicasAnnotation, "/", "~1")}})
 			pt := admissionv1.PatchTypeJSONPatch
 			resp.PatchType, resp.Patch = &pt, raw
 		}
@@ -710,9 +736,9 @@ func stripPause(w http.ResponseWriter, r *http.Request) {
 func denial(namespace string) string {
 	ns := &corev1.Namespace{}
 	if err := admin.Get(context.Background(), client.ObjectKey{Name: namespace}, ns); err == nil && ns.Labels[denyLabel] == "quote" {
-		return fmt.Sprintf("policy error: admission webhook %q denied the request", scalepause.WebhookName)
+		return fmt.Sprintf("policy error: admission webhook %q denied the request", scalebounds.WebhookName)
 	}
-	return "policy requires " + scalepause.WebhookName
+	return "policy requires " + scalebounds.WebhookName
 }
 
 // raiseReplicas sets the Deployment being created to 3 replicas.
@@ -723,6 +749,32 @@ func raiseReplicas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := json.Marshal([]map[string]any{{"op": "replace", "path": "/spec/replicas", "value": 3}})
+	pt := admissionv1.PatchTypeJSONPatch
+	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(&admissionv1.AdmissionReview{TypeMeta: review.TypeMeta, Response: resp})
+}
+
+// keepStored copies the stored replicas and resourceVersion into the update it reviews.
+func keepStored(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, fmt.Sprintf("decode the review: %v", err), http.StatusBadRequest)
+		return
+	}
+	old := &appsv1.Deployment{}
+	if err := json.Unmarshal(review.Request.OldObject.Raw, old); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	raw, err := json.Marshal([]map[string]any{
+		{"op": "replace", "path": "/spec/replicas", "value": old.Spec.Replicas},
+		{"op": "replace", "path": "/metadata/resourceVersion", "value": old.ResourceVersion},
+	})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	pt := admissionv1.PatchTypeJSONPatch
 	resp := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &pt, Patch: raw}
 	w.Header().Set("Content-Type", "application/json")

@@ -64,11 +64,13 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 // The errors the migration's functions raise, by SQLSTATE. LD005 (a kind the outbox does
 // not carry) and LD006 (a claim without a lease or batch, a negative delay) are refused by
 // the outbox before any statement; the functions refuse them again for a direct call.
+// LD007 is a worker's call in a transaction that already held another (migration 000098).
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,
 	"LD003": ports.ErrDeliveryOperationInFlight,
 	"LD004": ports.ErrDeliveryOperationNotInFlight,
+	"LD007": ports.ErrDeliveryWorkerCallNotAlone,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
@@ -201,7 +203,7 @@ func (o *PostgresDeliveryOutbox) Claim(ctx context.Context, cellID string, lease
 		CellID: cellID, LeaseSeconds: lease.Seconds(), Batch: batch,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("delivery outbox: claim the commands of cell %s: %w", cellID, err)
+		return nil, deliveryError("claim the commands of cell "+cellID, err)
 	}
 	out := make([]ports.ClaimedDeliveryCommand, 0, len(rows))
 	for _, r := range rows {

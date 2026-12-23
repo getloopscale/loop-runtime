@@ -35,7 +35,7 @@ type StatusRecords struct {
 	// Reader reads records from the API server, never from a cache.
 	Reader client.Reader
 	// Writer creates and updates them.
-	Writer client.Client
+	Writer client.Writer
 	// Namespace is the platform namespace, where the records live.
 	Namespace string
 	// CellID is this cell's ID, written into a record the agent creates.
@@ -100,7 +100,7 @@ func (s StatusRecords) Reserve(ctx context.Context, environmentUID string, read 
 			ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: environmentUID},
 			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: environmentUID, CellID: s.CellID, Sequence: 1},
 		}
-		if err := s.Writer.Create(ctx, rec); err != nil {
+		if err := s.Writer.Create(ctx, rec, client.FieldOwner(FieldOwner)); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				return Reservation{}, ErrRecordContended
 			}
@@ -121,7 +121,7 @@ func (s StatusRecords) Reserve(ctx context.Context, environmentUID string, read 
 	next.Spec.Sequence++
 	// The update carries the UID and resourceVersion read: the API server applies it
 	// only to that record at that version.
-	if err := s.Writer.Update(ctx, next); err != nil {
+	if err := s.Writer.Update(ctx, next, client.FieldOwner(FieldOwner)); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return Reservation{}, ErrRecordContended
 		}

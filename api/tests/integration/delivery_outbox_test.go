@@ -80,6 +80,7 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	cleanup := func() {
 		for _, q := range []string{
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_retired_records WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
@@ -1196,7 +1197,8 @@ func (f deliveryOutboxFixture) deliveryTenantRows(t *testing.T, tenant string) s
 		      UNION ALL SELECT r::text FROM delivery_revisions r WHERE tenant_id = $1
 		      UNION ALL SELECT c::text FROM delivery_commands c WHERE tenant_id = $1
 		      UNION ALL SELECT s::text FROM delivery_cell_states s WHERE tenant_id = $1
-		      UNION ALL SELECT u::text FROM delivery_retired_uids u WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
+		      UNION ALL SELECT u::text FROM delivery_retired_uids u WHERE tenant_id = $1
+		      UNION ALL SELECT k::text FROM delivery_retired_records k WHERE tenant_id = $1) rows`, tenant).Scan(&sum); err != nil {
 		t.Fatal(err)
 	}
 	return sum
@@ -1349,7 +1351,8 @@ func TestDeliveryFinishedCommandAnswersItsClaimAsNotCurrent(t *testing.T) {
 			}
 			if _, err := f.admin.Exec(context.Background(),
 				`UPDATE delivery_commands SET state = 'acknowledged', completed_at = now(),
-					acked_resource_uid = 'uid-1', acked_generation = 1 WHERE id = $1`, held[0].ID); err != nil {
+					acked_resource_uid = 'uid-1', acked_record_uid = 'rec-1', acked_generation = 1,
+					acked_snapshot_digest = snapshot_digest WHERE id = $1`, held[0].ID); err != nil {
 				t.Fatal(err)
 			}
 			if err := f.dispatch.Defer(context.Background(), claimOf(held[0]), 0, "x"); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
@@ -1775,7 +1778,8 @@ func TestDeliveryEnvironmentKeepsItsIdentity(t *testing.T) {
 
 // The worker role runs the outbox's whole write path with the privileges it is granted:
 // registering an environment, recording and superseding revisions, and settling them, as
-// the platform's own operations do across tenants.
+// the platform's own operations do across tenants. Each call runs in a transaction of its
+// own, as every worker call does (migration 000098).
 func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env, err := f.dispatch.RegisterEnvironment(context.Background(), doutTenant, "p-worker", "worker", "cell-0")
@@ -1784,20 +1788,26 @@ func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 	}
 	for _, content := range []string{"a", "b"} {
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), content)
-		tx, err := f.worker.Begin(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.dispatch.RecordRevision(context.Background(), &db.PgxTxAdapter{Tx: tx}, in); err != nil {
-			_ = tx.Rollback(context.Background())
-			t.Fatalf("record %s on the worker role: %v", content, err)
-		}
-		if err := f.dispatch.SettleOperation(context.Background(), &db.PgxTxAdapter{Tx: tx}, doutTenant, env.UID, in.OperationID); err != nil {
-			_ = tx.Rollback(context.Background())
-			t.Fatalf("settle %s on the worker role: %v", content, err)
-		}
-		if err := tx.Commit(context.Background()); err != nil {
-			t.Fatal(err)
+		for step, call := range []func(*db.PgxTxAdapter) error{
+			func(tx *db.PgxTxAdapter) error {
+				_, err := f.dispatch.RecordRevision(context.Background(), tx, in)
+				return err
+			},
+			func(tx *db.PgxTxAdapter) error {
+				return f.dispatch.SettleOperation(context.Background(), tx, doutTenant, env.UID, in.OperationID)
+			},
+		} {
+			tx, err := f.worker.Begin(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := call(&db.PgxTxAdapter{Tx: tx}); err != nil {
+				_ = tx.Rollback(context.Background())
+				t.Fatalf("step %d of %s on the worker role: %v", step, content, err)
+			}
+			if err := tx.Commit(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	cmds := f.commands(t, doutTenant, env)

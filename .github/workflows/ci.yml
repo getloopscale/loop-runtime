@@ -669,7 +669,7 @@ jobs:
   # exercised by impersonating each identity, the write barrier of the cell operator
   # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
   # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
-  # that keeps a paused workload at its paused count (operators/internal/scalepause), and the cell's delivery
+  # that keeps a paused workload at its paused count (operators/internal/scalebounds), and the cell's delivery
   # agent writing releases as its ServiceAccount (operators/internal/deliveryagent). All run on the
   # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
   # 1.34.1 is the newest 1.34 envtest release). setup-envtest verifies every binary against the release index.
@@ -722,7 +722,7 @@ jobs:
 
       - name: Admission tests
         working-directory: loop-runtime/operators
-        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/scalepause/ ./internal/deliveryagent/
+        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/scalebounds/ ./internal/deliveryagent/
 
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field

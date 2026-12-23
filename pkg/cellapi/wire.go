@@ -41,6 +41,11 @@ const (
 	CommandApply = "apply"
 	// CommandRetire removes what the cell holds of the environment.
 	CommandRetire = "retire"
+	// CommandRebind writes no release: the agent reads back the environment's
+	// EnvironmentRelease and EnvironmentStatusRecord, creating the record when there is
+	// none, and acknowledges what it read, which the API binds. The API issues one when a status came from a pair it has not bound.
+	// It carries the key and snapshot the cell last acknowledged.
+	CommandRebind = "rebind"
 )
 
 // The codes of the answers. The agent acts on the code, never on the message:
@@ -51,11 +56,14 @@ const (
 //     the agent sends the same request again, which every route makes safe.
 //   - claim_not_current: the claim expired or was replaced; the agent drops the command,
 //     which comes back in a later claim if it is still due.
-//   - digest_diverged, uid_not_bound, uid_retired, operation_not_supported: the outbox
-//     refused the acknowledgement for good; the command stays as the outbox left it.
+//   - digest_diverged, uid_retired, operation_not_supported: the outbox refused the
+//     acknowledgement for good; the command stays as the outbox left it.
 //   - status_stale: the status will never be accepted; the agent drops it.
 //   - status_ahead_of_ack: the acknowledgement of the status's key can still come; the
 //     agent keeps the status and reports it again after the acknowledgement.
+//   - pair_not_bound: the status's resource and record are not the pair the API bound.
+//     The binding comes back through the outbox (a rebind, or the pending command), so
+//     the agent drops the status; its next status is judged again.
 const (
 	CodeInvalidRequest        = "invalid_request"
 	CodeUnauthenticated       = "unauthenticated"
@@ -63,11 +71,11 @@ const (
 	CodeUnavailable           = "unavailable"
 	CodeClaimNotCurrent       = "claim_not_current"
 	CodeDigestDiverged        = "digest_diverged"
-	CodeUIDNotBound           = "uid_not_bound"
 	CodeUIDRetired            = "uid_retired"
 	CodeOperationNotSupported = "operation_not_supported"
 	CodeStatusStale           = "status_stale"
 	CodeStatusAheadOfAck      = "status_ahead_of_ack"
+	CodePairNotBound          = "pair_not_bound"
 )
 
 // The outcomes of a reply the outbox took.
@@ -105,15 +113,16 @@ type ClaimResponse struct {
 	Commands []Command `json:"commands"`
 }
 
-// Acknowledgement is AckAttempt's reply: what the agent read back from the cell after
-// writing the command.
+// Acknowledgement is AckAttempt's reply: what the agent read back from the cell after it
+// took the claim, and wrote the command when it is an apply.
 type Acknowledgement struct {
-	ClaimID        string `json:"claim_id"`
+	ClaimID string `json:"claim_id"`
+	// ResourceUID, Generation and SnapshotDigest are the EnvironmentRelease's.
 	ResourceUID    string `json:"resource_uid"`
 	Generation     int64  `json:"generation"`
 	SnapshotDigest string `json:"snapshot_digest"`
-	// ReplacesUID names the bound UID the agent found gone, when it created another.
-	ReplacesUID string `json:"replaces_uid,omitempty"`
+	// RecordUID is the environment's EnvironmentStatusRecord's. The API binds the pair.
+	RecordUID string `json:"record_uid"`
 }
 
 // Deferral gives a claimed command back, to be claimed again after RetryAfterSeconds.
@@ -131,8 +140,10 @@ type Failure struct {
 
 // Status is one observation of an environment's EnvironmentRelease in the cell.
 type Status struct {
-	EnvironmentUID     string `json:"environment_uid"`
-	ResourceUID        string `json:"resource_uid"`
+	EnvironmentUID string `json:"environment_uid"`
+	ResourceUID    string `json:"resource_uid"`
+	// RecordUID is the EnvironmentStatusRecord Seq was reserved in.
+	RecordUID          string `json:"record_uid"`
 	Seq                int64  `json:"seq"`
 	PlacementEpoch     int64  `json:"placement_epoch"`
 	Revision           int64  `json:"revision"`

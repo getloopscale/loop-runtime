@@ -26,10 +26,10 @@ const (
 
 // replyBodies are one valid request of each reply route.
 var replyBodies = map[string]string{
-	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `","replaces_uid":"uid-1"}`,
+	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `","record_uid":"rec-1"}`,
 	"/v1/cell/commands/" + replyCommand + "/defer":       `{"claim_id":"` + replyClaim + `","retry_after_seconds":30,"reason":"cell busy"}`,
 	"/v1/cell/commands/" + replyCommand + "/fail":        `{"claim_id":"` + replyClaim + `","reason":"bad manifest"}`,
-	"/v1/cell/statuses": `{"environment_uid":"` + replyCommand + `","resource_uid":"uid-2","seq":7,"placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `"}`,
+	"/v1/cell/statuses": `{"environment_uid":"` + replyCommand + `","resource_uid":"uid-2","record_uid":"rec-1","seq":7,"placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `"}`,
 }
 
 func decodeAnswer(t *testing.T, raw []byte) map[string]string {
@@ -51,11 +51,11 @@ func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 		outcome string
 		call    any
 	}{
-		"/v1/cell/commands/" + replyCommand + "/acknowledge": {"acknowledged", ports.DeliveryAck{Claim: claim, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: replyDigest, ReplacesUID: "uid-1"}},
+		"/v1/cell/commands/" + replyCommand + "/acknowledge": {"acknowledged", ports.DeliveryAck{Claim: claim, ResourceUID: "uid-2", RecordUID: "rec-1", Generation: 3, SnapshotDigest: replyDigest}},
 		"/v1/cell/commands/" + replyCommand + "/defer":       {"deferred", deferCall{claim, 30 * time.Second, "cell busy"}},
 		"/v1/cell/commands/" + replyCommand + "/fail":        {"failed", failCall{claim, "bad manifest"}},
 		"/v1/cell/statuses": {"accepted", ports.DeliveryStatus{
-			CellID: "cell-1", EnvironmentUID: replyCommand, ResourceUID: "uid-2", Seq: 7, PlacementEpoch: 1,
+			CellID: "cell-1", EnvironmentUID: replyCommand, ResourceUID: "uid-2", RecordUID: "rec-1", Seq: 7, PlacementEpoch: 1,
 			Revision: 4, Generation: 3, ObservedGeneration: 3, Ready: true, SnapshotDigest: replyDigest,
 		}},
 	}
@@ -96,11 +96,11 @@ func TestGatewayAnswersEachRefusalOfTheOutboxWithItsCode(t *testing.T) {
 		{ports.ErrDeliveryInvalidRequest, http.StatusBadRequest, "invalid_request"},
 		{ports.ErrDeliveryClaimNotCurrent, http.StatusConflict, "claim_not_current"},
 		{ports.ErrDeliveryDigestDiverged, http.StatusConflict, "digest_diverged"},
-		{ports.ErrDeliveryUIDNotBound, http.StatusConflict, "uid_not_bound"},
 		{ports.ErrDeliveryUIDRetired, http.StatusConflict, "uid_retired"},
 		{ports.ErrDeliveryOperationNotSupported, http.StatusConflict, "operation_not_supported"},
 		{ports.ErrDeliveryStatusStale, http.StatusConflict, "status_stale"},
 		{ports.ErrDeliveryStatusAheadOfAck, http.StatusConflict, "status_ahead_of_ack"},
+		{ports.ErrDeliveryPairNotBound, http.StatusConflict, "pair_not_bound"},
 		{errors.New("pool closed: secret-host:5432"), http.StatusServiceUnavailable, "unavailable"},
 	} {
 		g.outbox.refuseWith(fmt.Errorf("delivery outbox: wrapped: %w", c.err))

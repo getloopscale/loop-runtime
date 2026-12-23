@@ -56,11 +56,20 @@ esac
 group=${FORMAL_GROUP:-}
 listing=${FORMAL_LIST_GROUPS:-false}
 
-# group_of <module> prints the CI job that checks the module.
+# group_of <module> <config> prints the CI job that checks the configuration.
+# The configurations of ApplyDesign that take most of a job's time each have
+# a job of their own.
 group_of() {
   case "$1" in
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
     StatusBinding) echo status-binding ;;
+    ApplyProtection|ApplyProtocol) echo apply-protocol ;;
+    ApplyDesign)
+      case "$2" in
+        apply-design-scale-safety) echo apply-design-scale ;;
+        apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
+        *) echo apply-design ;;
+      esac ;;
     *) echo "" ;;
   esac
 }
@@ -74,7 +83,8 @@ curl --fail --silent --show-error --location --retry 3 \
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
-echo "TLC ${TLA_VERSION}, $(nproc) processors, profile ${profile}, group ${group:-all}"
+echo "TLC ${TLA_VERSION}, $(nproc) processors, ${FORMAL_WORKERS:-auto} workers, profile ${profile}," \
+  "group ${group:-all}, commit $(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 fi
 
 failures=0
@@ -85,7 +95,7 @@ ran=0
 check() {
   local config=$1 module=$2 expected=$3 minutes=$4
   local in
-  in=$(group_of "$module")
+  in=$(group_of "$module" "$config")
   if [ -z "$in" ]; then
     echo "FAIL  ${config}: module ${module} has no group in group_of, so no CI job checks it"
     failures=$((failures + 1))
@@ -181,6 +191,57 @@ check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
 check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
 
+# Protection and DELETE of one object on the apply journal (#1071).
+check apply-protection ApplyProtection pass 10
+check apply-protection-without-begin-check ApplyProtection invariant:NeverDeletedWhileProtected 10
+check apply-protection-without-pending-check ApplyProtection invariant:NeverDeletedWhileProtected 10
+check apply-protection-unconditional-abort ApplyProtection invariant:NeverStoredAfterAbort 10
+check apply-protection-admit-without-check ApplyProtection invariant:NeverStoredAfterAbort 10
+
+# The whole apply protocol (#1071), one part at a time: each part alone with
+# every guard, then one configuration per finding of the fourth review with its
+# guard removed. A CREATE the webhook admitted and that has no terminal proof
+# stays pending under weak fairness: create-unprovable shows it.
+for part in create issuance issuance-owner-reference protection scale canary pause port; do
+  check "apply-protocol-${part}" ApplyProtocol pass 10
+done
+check apply-protocol-create-progress ApplyProtocol pass 10
+check apply-protocol-create-unprovable ApplyProtocol property:CreateEndsWithoutException 10
+check apply-protocol-read-before-evidence ApplyProtocol invariant:NoOrphanCreate 10
+check apply-protocol-unconditional-abort ApplyProtocol invariant:NeverStoredAfterAbort 10
+check apply-protocol-admit-without-check ApplyProtocol invariant:NeverStoredAfterAbort 10
+check apply-protocol-forged-manager ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-rebound-issuance ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-late-reference ApplyProtocol invariant:NoForeignSecretDeleted 10
+check apply-protocol-expect-after-create ApplyProtocol invariant:NoOrphanAfterAbsence 10
+check apply-protocol-forget-before-drain ApplyProtocol invariant:NoOrphanAfterAbsence 10
+check apply-protocol-serve-terminating ApplyProtocol invariant:ProtectedNeverDeleted 10
+check apply-protocol-stale-retire ApplyProtocol invariant:ProtectedNeverDeleted 10
+check apply-protocol-retargeted-writer ApplyProtocol invariant:NoForeignAutoscalerDeleted 10
+check apply-protocol-no-reservation ApplyProtocol invariant:SingleScaleWriter 10
+check apply-protocol-past-safe-step ApplyProtocol invariant:ReturnsToSafeStep 10
+check apply-protocol-pause-race ApplyProtocol invariant:NeverLiftsAnotherPause 10
+check apply-protocol-unkeyed-path ApplyProtocol invariant:ServedPathKept 10
+
+# The simplified apply design on shared state (#1071). apply_design_configs.py
+# writes one configuration per scenario, mutant, witness and progress profile
+# and lists each with its expected result in apply-design-checks.txt: a
+# mutant must violate the property its guard protects, a witness must reach
+# the end of its interleaving. Deep lines run in the deep profile only.
+while read -r scope config expected; do
+  if [ "$scope" = quick ]; then
+    # The configurations with a job of their own (group_of) take most of it:
+    # 292s and 339s on ubuntu-latest (run 51251074762).
+    case "$(group_of ApplyDesign "$config")" in
+      apply-design) minutes=20 ;;
+      *) minutes=10 ;;
+    esac
+    check "$config" ApplyDesign "$expected" "$minutes"
+  elif [ "$profile" = deep ]; then
+    check "$config" ApplyDesign "$expected" 240
+  fi
+done < "$here/apply-design-checks.txt"
+
 # Proof of absence: the listing binding holds the namespace until the drain (#1180). The
 # drain and the hold keep orphans out; the listing is what shows nothing fenced was left
 # when the release went on record.
@@ -213,6 +274,8 @@ else
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
   check progress-return DeliveryProgress pass 120
+  check apply-protocol-protection-deep ApplyProtocol pass 60
+  check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-binding-deep StatusBinding pass 240
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240

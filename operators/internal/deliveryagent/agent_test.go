@@ -346,14 +346,32 @@ func roundOn(t *testing.T, a *deliveryagent.Agent, g *gateway, cmds ...cellapi.C
 	return g.replies()[before:]
 }
 
-// wantAck checks that the only reply acknowledges cmd with what the cell holds.
+// statusRecord reads the environment's status record as the admin sees it, or nil.
+func (e *env) statusRecord(t *testing.T) *loopruntimev1.EnvironmentStatusRecord {
+	t.Helper()
+	r := &loopruntimev1.EnvironmentStatusRecord{}
+	err := cell.Admin.Get(context.Background(), client.ObjectKey{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID}, r)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// wantAck checks that the only reply acknowledges cmd with the release and the status
+// record the cell holds.
 func wantAck(t *testing.T, e *env, cmd cellapi.Command, got []call) cellapi.Acknowledgement {
 	t.Helper()
-	r := e.release(t)
-	if len(got) != 1 || got[0].route != "acknowledge" || got[0].id != cmd.ID || r == nil {
-		t.Fatalf("replies %+v with release %v, want one acknowledgement of %s", got, r, cmd.ID)
+	r, rec := e.release(t), e.statusRecord(t)
+	if len(got) != 1 || got[0].route != "acknowledge" || got[0].id != cmd.ID || r == nil || rec == nil {
+		t.Fatalf("replies %+v with release %v and record %v, want one acknowledgement of %s", got, r, rec, cmd.ID)
 	}
-	want := cellapi.Acknowledgement{ClaimID: cmd.ClaimID, ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digest(r.Spec.Snapshot)}
+	want := cellapi.Acknowledgement{
+		ClaimID: cmd.ClaimID, ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digest(r.Spec.Snapshot),
+		RecordUID: string(rec.UID),
+	}
 	if got[0].ack != want {
 		t.Fatalf("acknowledgement %+v, want %+v", got[0].ack, want)
 	}

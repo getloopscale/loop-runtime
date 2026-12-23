@@ -1,0 +1,1659 @@
+----------------------------- MODULE ApplyDesign -----------------------------
+\* The simplified apply design of phase 3 (#1071) on one shared state.
+\*
+\* Actors: the core API (intent, certification requests, activation), the
+\* agent (delivery of the intent to the cell), two operator leaders, the
+\* webhook of the write barrier, the API server (storage, refusal, 5xx while
+\* the handler runs, crash), the namespace controller, the garbage collector,
+\* cert-manager, KEDA and the HPA it derives, the analysis controller, two
+\* routers, the external deleter of the weighted object, the administrator
+\* (pause) and the environment (worker health).
+\*
+\* One module, one state. Each configuration enables the mechanisms of one
+\* scenario (constant Mechanisms) so that every interaction the design must
+\* survive is explored with the mechanisms it involves, at a size TLC
+\* finishes. Each Guard constant is one guarantee of the design: TRUE is the
+\* design, and a configuration with one guard FALSE must violate the property
+\* that guard protects.
+EXTENDS Integers, FiniteSets
+
+CONSTANTS
+  NRev,          \* revisions A, B, C (1..3); C repeats A's server content
+  NSteps,        \* canary steps after 100/0: 1 means 0/100, 3 means 20, 50, 100
+  MaxLosses,     \* losses of the weighted object
+  NAttempts,     \* slots of the write barrier
+  ScaleBudget,   \* writes of /scale and configuration changes per server root
+  Mechanisms,    \* subset of the mechanism names below
+  Feasible,      \* the candidate's worker can become healthy
+  AssumeEvidence,\* a crashed request eventually has terminal evidence (audit)
+  Witness,       \* 0, or the interleaving of section 11.3 whose monitor runs
+  GActivationIntent, GCertCurrent, GBarrierCAS, GEvidenceSameAttempt,
+  GReadAfterStore, GUpdateProof, GResolveCAS, GDrainPending, GNo5xxProof,
+  GVerifyAbsence, GExclusiveNamespace, GExclusiveIssuer, GNoIssuanceInFlight,
+  GSingleChain, GChainTarget, GCanonicalChain, GScaleOrder, GHttpZeroProven,
+  GPauseDrain, GResumeExact, GAnalysisCurrent,
+  GPublishBeforeAdvance, GInvalidateOnLoss,
+  GSingleWeightWriter, GIndependentPause, GQueuePause, GStableRoute,
+  GBackendReady, GDrainInflight, GDrainInstalled, GAdmitLiveOwner, GFreshIdentity,
+  GAnalysisBarrier, GRecoverInitial, GResultBound, GCreatePaused, GScaleObserved,
+  GProtectClosure, GProtectedCheck, GDecisionVersion,
+  GPreserveBoth, GRequery, GRestoreWorker, GRestore,
+  GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
+  GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
+  GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
+  GDeleteCollection, \* ... and by collection, whose request names no object
+  GLastFinalizer, \* ... and the update that removes its last finalizer
+  GScaleBounds,  \* the admission checks the ScaledObject's minimum, not only the pause
+  GNoWriterExemption \* the admission applies the bounds to the operator's writes too
+                 \* its attempt carries (FALSE is a mutant of the environment, not of ours)
+
+On(m) == m \in Mechanisms
+\* "revisions"  the agent delivers B and C
+\* "leaders"    a second leader takes over
+\* "b9"         creations go through the write barrier
+\* "update"     the operator patches an existing object through the barrier
+\* "issuance"   cert-manager writes the Secret through the barrier
+\* "deletion"   the environment is deleted
+\* "promote"    a prepared candidate is promoted
+\* "canary"     the server is promoted by steps; otherwise its stable route
+\*              moves to the candidate in one write
+\* "loss"       the weighted object can be lost
+\* "analysis"   each step is analysed by an AnalysisRun
+\* "traffic"    requests are forwarded and answered
+\* "routers"    the two routers install configurations independently
+\* "scale"      KEDA, the HPA and mode changes act on the servers
+\* "pause"      the administrator pauses and resumes
+\* "worker"     the candidate's worker can fail
+
+Revs == 1..NRev
+Comps == {"srv", "wrk"}
+\* Content of each revision per component: A = (1, 1), B = (2, 2), C = (1, 2).
+Content(r, c) == IF r = 1 THEN 1 ELSE IF r = 2 THEN 2 ELSE IF c = "srv" THEN 1 ELSE 2
+Units == Revs \X Comps          \* <<r, c>>: the root first created for revision r
+NoUnit == <<0, "none">>
+UnitsOrNone == Units \cup {NoUnit}
+Leaders == {"L1", "L2"}
+LeaderGen(l) == IF l = "L1" THEN 1 ELSE 2
+Routers == {"R1", "R2"}
+Attempts == 1..NAttempts
+Steps == 0..NSteps               \* index of the canary step; NSteps is 100%
+UnitStates == {"none", "Preparing", "Retained", "Retiring", "Terminating", "Gone"}
+Live(s) == s \in {"Preparing", "Retained", "Retiring", "Terminating"}
+\* Resources written through the barrier.
+ResKinds == {"unit", "update", "weighted", "secret", "analysis"}
+
+VARIABLES
+  auth,      \* the administrative record: gen, applied (generation allowed to write), ver, phase
+  core,      \* core API: desired, delivered, req (certification request), cert, active, answer, terminal, deleting
+  dec,       \* cell decision: confirmed, candidate, phase, known (answer the cell knows)
+  plan,      \* per leader: a retirement decided on a read of the record
+  st,        \* per unit: lifecycle state
+  retired,   \* units that ever entered Retiring
+  snap,      \* per revision: the unit of each component
+  urv,       \* per unit: resourceVersion of its root object
+  cn,        \* canary of the server component
+  rt,        \* per router: installed configuration
+  inflight,  \* requests in flight: <<router, unit>>
+  sc,        \* per unit: scale chain and replicas
+  pz,        \* pause: req (queued), eff (effective), cert (certified at zero)
+  att,       \* barrier: per attempt slot
+  pend,      \* barrier: pending admissions in the record
+  rsv,       \* barrier: a resolution read and not yet written
+  secret,    \* per destination: owner unit of the Secret, NoUnit when absent
+  ns,        \* namespaces: app, exec, listed, verified
+  wk,        \* worker: running unit, unhealthy units
+  fl,        \* observation flags and the deletion tomb, ack, reserve
+  mon        \* sequence monitor of the witness under check
+
+coreVars == <<core>>
+decVars == <<dec, plan>>
+unitVars == <<st, retired, snap, urv>>
+trafVars == <<rt, inflight>>
+scaleVars == <<sc, pz>>
+barVars == <<att, pend, rsv>>
+worldVars == <<secret, ns, wk, fl>>
+vars == <<auth, core, dec, plan, st, retired, snap, urv, cn, rt, inflight, sc, pz,
+          att, pend, rsv, secret, ns, wk, fl, mon>>
+
+-----------------------------------------------------------------------------
+\* Derived views.
+
+Open == auth.phase = "Open"
+Writer == auth.applied = auth.gen        \* the current leader may write
+SrvOf(r) == IF r = 0 THEN NoUnit ELSE snap[r]["srv"]
+WrkOf(r) == IF r = 0 THEN NoUnit ELSE snap[r]["wrk"]
+SnapUnits(r) == IF r = 0 THEN {} ELSE {snap[r][c] : c \in Comps} \ {NoUnit}
+\* A worker root references the server of the revision it was created for.
+Refs(u) == IF u[2] = "wrk" THEN {snap[u[1]]["srv"]} \ {NoUnit} ELSE {}
+Closure(S) == S \cup UNION {Refs(u) : u \in S}
+
+Eff(c) ==
+  IF c.w # 0
+    THEN IF c.step = 0 THEN {c.from}
+         ELSE IF c.step = NSteps THEN {c.to}
+         ELSE {c.from, c.to}
+    ELSE IF c.stable = NoUnit THEN {} ELSE {c.stable}
+CurCfg == [w |-> cn.w, step |-> cn.pub, stable |-> cn.stable, from |-> cn.from, to |-> cn.to]
+Installed == UNION {Eff(rt[x]) : x \in Routers}
+InFlightUnits == {q[2] : q \in inflight}
+Serving == Installed \cup Eff(CurCfg) \cup InFlightUnits
+
+\* What the operator protects, from its own decision record.
+DirectProtected ==
+  (SnapUnits(dec.confirmed) \cup SnapUnits(dec.candidate) \cup Eff(CurCfg) \cup {cn.stable}) \ {NoUnit}
+OperatorProtected == IF GProtectClosure THEN Closure(DirectProtected) ELSE DirectProtected
+\* What must really survive: the operator's roots, the core's ACTIVE revision
+\* and everything they reference.
+TrueProtected ==
+  Closure(DirectProtected \cup Installed \cup InFlightUnits \cup (IF Open THEN SnapUnits(core.active) ELSE {}))
+
+Paused == pz.eff \/ pz.resuming
+Usable(u) == st[u] = "Retained" /\ (sc[u].rep > 0 \/ sc[u].icpt)
+\* The capacity the served path needs: none while the interceptor routes it,
+\* otherwise the floor the operator certified.
+Required(u) == IF sc[u].icpt THEN 0 ELSE sc[u].floor
+Healthy(u) == u \notin wk.bad
+
+\* Objects of the environment, wherever they live.
+EnvObjects ==
+  {<<"unit", u>> : u \in {v \in Units : Live(st[v])}}
+  \cup {<<"secret", d>> : d \in {e \in Units : secret[e] # NoUnit}}
+  \cup (IF cn.w # 0 THEN {<<"weighted", NoUnit>>} ELSE {})
+  \cup (IF cn.ar.uid # 0 \/ cn.old.uid # 0 THEN {<<"analysis", NoUnit>>} ELSE {})
+  \cup (IF fl.foreign THEN {<<"foreign", NoUnit>>} ELSE {})
+AppObjects == {o \in EnvObjects : o[1] # "analysis"}
+ExecObjects == {o \in EnvObjects : o[1] = "analysis"}
+
+Dest(u) == IF GExclusiveIssuer THEN u ELSE <<1, "srv">>
+FreeSlot == {a \in Attempts : att[a].st = "free"}
+NoRun == [uid |-> 0, gen |-> 0, step |-> 0, w |-> 0, done |-> FALSE]
+NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open",
+          lost |-> FALSE, ev |-> "none"]
+
+\* The monitor; each action ends with Mon.
+MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Witness = 4 -> 3
+              [] Witness = 5 -> 4 [] Witness = 6 -> 4 [] Witness = 7 -> 5 [] Witness = 8 -> 4
+              [] Witness = 9 -> 6 [] Witness = 10 -> 5 [] OTHER -> 0
+
+-----------------------------------------------------------------------------
+\* Witness monitors. Each advances on events of its interleaving, tied to the
+\* same identities; reaching MonFinal is the trace of the interleaving.
+
+PendCreate(a) == att[a].kind = "unit" /\ att[a].st \in {"admitted", "executing"}
+StoredNow(a) == att[a].st # "stored" /\ att'[a].st = "stored"
+
+MonNext ==
+  CASE Witness = 1 ->
+         \* CREATE admitted, closing, storage during closing, namespace finalized after drain
+         IF mon = 0 /\ \E a \in Attempts : PendCreate(a) /\ auth'.phase = "Closing" /\ auth.phase = "Open" THEN 1
+         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].kind = "unit" /\ StoredNow(a) /\ auth.phase = "Closing" THEN 2
+         ELSE IF mon = 2 /\ auth.phase = "Closing" /\ auth'.phase = "Drained" THEN 3
+         ELSE IF mon = 3 /\ ns.app # "Gone" /\ ns'.app = "Gone" THEN 4 ELSE mon
+    [] Witness = 2 ->
+         \* 5xx answered, the same attempt stores later, resolved by reading its UID
+         IF mon = 0 /\ \E a \in Attempts : att[a].st = "admitted" /\ att'[a].st = "executing" THEN 1
+         ELSE IF mon = 1 /\ \E a \in Attempts : att[a].st = "executing" /\ att'[a].st = "stored" THEN 2
+         ELSE IF mon = 2 /\ \E a \in Attempts : a \in pend /\ a \notin pend' /\ att[a].st = "stored" THEN 3 ELSE mon
+    [] Witness = 3 ->
+         \* issuance admitted, closing, late storage of the Secret, collected with the namespace
+         IF mon = 0 /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st = "sent" /\ att'[a].st = "admitted" THEN 1
+         ELSE IF mon = 1 /\ auth.phase = "Open" /\ auth'.phase = "Closing" /\ \E a \in Attempts : att[a].prod = "cm" /\ att[a].st \in {"admitted", "executing"} THEN 2
+         ELSE IF mon = 2 /\ \E a \in Attempts : att[a].prod = "cm" /\ StoredNow(a) THEN 3
+         ELSE IF mon = 3 /\ \E d \in Units : secret[d] # NoUnit /\ secret'[d] = NoUnit /\ ns.app # "Active" THEN 4 ELSE mon
+    [] Witness = 4 ->
+         \* DELETE accepted with a finalizer, reuse of that content refused, removal after
+         IF mon = 0 /\ \E u \in Units : st[u] = "Retiring" /\ st'[u] = "Terminating" THEN 1
+         ELSE IF mon = 1 /\ \E d \in Revs, u \in Units : st[u] = "Terminating" /\ snap[d]["srv"] = NoUnit /\ snap'[d]["srv"] # NoUnit
+                               /\ u[2] = "srv" /\ Content(u[1], "srv") = Content(d, "srv") /\ snap'[d]["srv"] # u THEN 2
+         ELSE IF mon = 2 /\ \E u \in Units : st[u] = "Terminating" /\ st'[u] = "Gone" THEN 3 ELSE mon
+    [] Witness = 5 ->
+         \* L1 decides, L2 takes over and writes, L1's late write is refused, L2's stays
+         IF mon = 0 /\ plan["L1"].u = NoUnit /\ plan'["L1"].u # NoUnit THEN 1
+         ELSE IF mon = 1 /\ auth'.gen = 2 /\ auth.gen = 1 THEN 2
+         ELSE IF mon = 2 /\ auth.applied = 1 /\ auth'.applied = 2 THEN 3
+         ELSE IF mon = 3 /\ plan["L1"].u # NoUnit /\ plan'["L1"].u = NoUnit /\ retired' = retired THEN 4 ELSE mon
+    [] Witness = 6 ->
+         \* KEDA and HPA decide, limits and pause change, both writes land late
+         IF mon = 0 /\ \E u \in Units : sc[u].kd # -1 /\ sc'[u].hd # -1 /\ sc[u].hd = -1 THEN 1
+         ELSE IF mon = 0 /\ \E u \in Units : sc[u].hd # -1 /\ sc'[u].kd # -1 /\ sc[u].kd = -1 THEN 1
+         ELSE IF mon = 1 /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 /\ sc'[u].mode # sc[u].mode THEN 2
+         ELSE IF mon = 2 /\ ~pz.eff /\ pz'.eff /\ \E u \in Units : sc[u].kd # -1 /\ sc[u].hd # -1 THEN 3
+         ELSE IF mon = 3 /\ \E u \in Units : (sc[u].kd # -1 \/ sc[u].hd # -1) /\ sc'[u].kd = -1 /\ sc'[u].hd = -1 THEN 4
+         ELSE mon
+    [] Witness = 7 ->
+         \* 20 certified, 50 published, loss, second loss during recovery, exact recertification of 20, resume
+         IF mon = 0 /\ cn.vstep = 1 /\ cn.pub = 2 /\ cn.w # 0 /\ cn'.w = 0 THEN 1
+         ELSE IF mon = 1 /\ cn.phase = "recovering" /\ cn.w # 0 /\ cn'.w = 0 THEN 2
+         ELSE IF mon = 2 /\ cn'.vgen = cn'.gen /\ cn.vgen # cn.gen /\ cn'.vstep = 1 THEN 3
+         ELSE IF mon = 3 /\ cn.phase = "recovering" /\ cn'.phase = "progress" THEN 4
+         ELSE IF mon = 4 /\ cn'.vstep = 2 /\ cn.vstep = 1 THEN 5 ELSE mon
+    [] Witness = 8 ->
+         \* routers diverge, a request to a draining root, retirement blocked until it ends and every router drains
+         IF mon = 0 /\ rt["R1"] # rt["R2"] /\ \E q \in inflight' \ inflight : q[2] \notin Eff(CurCfg) THEN 1
+         ELSE IF mon = 1 /\ \E q \in inflight \ inflight' : q[2] \notin Eff(CurCfg) THEN 2
+         ELSE IF mon = 2 /\ rt'["R1"] = rt'["R2"] /\ rt["R1"] # rt["R2"] THEN 3
+         ELSE IF mon = 3 /\ retired' # retired THEN 4 ELSE mon
+    [] Witness = 9 ->
+         \* confirmation, answer lost, local failure, restoration, requery, reconciliation
+         IF mon = 0 /\ core.answer = "none" /\ core'.answer = "lost" /\ core'.active # core.active THEN 1
+         ELSE IF mon = 1 /\ wk'.bad # wk.bad THEN 2
+         ELSE IF mon = 2 /\ dec.phase = "promoting" /\ dec'.phase = "compensating" THEN 3
+         ELSE IF mon = 3 /\ dec.phase = "compensating" /\ dec'.phase = "compensated" THEN 4
+         ELSE IF mon = 4 /\ dec.known = "none" /\ dec'.known = "confirmed" THEN 5
+         ELSE IF mon = 5 /\ dec'.confirmed # dec.confirmed THEN 6 ELSE mon
+    [] Witness = 10 ->
+         \* A confirmed, B in recovery, C arrives, B's certification refused late, C prepared, C active
+         IF mon = 0 /\ dec.candidate = 2 /\ cn.phase = "progress" /\ cn'.phase = "recovering" THEN 1
+         ELSE IF mon = 1 /\ core.desired = 2 /\ core'.desired = 3 THEN 2
+         ELSE IF mon = 2 /\ core.cert.rev = 2 /\ core'.answer = "rejected" /\ core.answer = "none" THEN 3
+         ELSE IF mon = 3 /\ snap[3]["srv"] = NoUnit /\ snap'[3]["srv"] # NoUnit THEN 4
+         ELSE IF mon = 4 /\ core'.active = 3 /\ core.active # 3 THEN 5 ELSE mon
+    [] OTHER -> mon
+
+Mon == mon' = MonNext
+
+-----------------------------------------------------------------------------
+Init ==
+  /\ auth = [gen |-> 1, applied |-> 1, ver |-> 0, phase |-> "Open"]
+  /\ core = [desired |-> IF On("revisions") THEN 1 ELSE NRev, delivered |-> IF On("revisions") THEN 1 ELSE NRev,
+             req |-> [id |-> 0, rev |-> 0, valid |-> FALSE],
+             cert |-> [req |-> 0, rev |-> 0, gen |-> 0, w |-> 0, on |-> FALSE],
+             active |-> 1, answer |-> "none",
+             terminal |-> [r \in Revs |-> IF r = 1 THEN "active" ELSE "none"],
+             deleting |-> FALSE]
+  /\ dec = [confirmed |-> 1, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
+  /\ plan = [l \in Leaders |-> [ver |-> 0, u |-> NoUnit]]
+  /\ st = [u \in Units |-> IF u[1] = 1 THEN "Retained" ELSE "none"]
+  /\ retired = {}
+  /\ snap = [r \in Revs |-> [c \in Comps |-> IF r = 1 THEN <<1, c>> ELSE NoUnit]]
+  /\ urv = [u \in Units |-> IF u[1] = 1 THEN 1 ELSE 0]
+  /\ cn = [phase |-> "idle", w |-> 0, wNext |-> 0, wrv |-> 0, pub |-> 0,
+           patch |-> [on |-> FALSE, w |-> 0, rv |-> 0, step |-> 0],
+           vstep |-> -1, vgen |-> 0, frozen |-> -1, gen |-> 0,
+           ev |-> [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0],
+           ar |-> NoRun, old |-> NoRun, res |-> NoRun, arNext |-> 0,
+           stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit, losses |-> 0]
+  /\ rt = [x \in Routers |-> [w |-> 0, step |-> 0, stable |-> <<1, "srv">>, from |-> NoUnit, to |-> NoUnit]]
+  /\ inflight = {}
+  /\ sc = [u \in Units |-> [rep |-> IF u[1] = 1 THEN 2 ELSE 0, mode |-> "manual",
+                            kd |-> -1, hd |-> -1, gen |-> 0, srv |-> 0, kdv |-> 0, hdv |-> 0,
+                            ka |-> -1, ha |-> -1, hr |-> FALSE,
+                            floor |-> IF u[1] = 1 THEN 2 ELSE 0,
+                            chains |-> IF u[1] = 1 THEN 1 ELSE 0,
+                            target |-> u, icpt |-> FALSE,
+                            dep |-> "present", cr |-> -1, cu |-> FALSE, sod |-> FALSE,
+                            od |-> -1, odv |-> 0, oa |-> -1, ou |-> FALSE]]
+  /\ pz = [req |-> FALSE, eff |-> FALSE, cert |-> FALSE, resuming |-> FALSE]
+  /\ att = [a \in Attempts |-> NoAtt]
+  /\ pend = {}
+  /\ rsv = [on |-> FALSE, a |-> 0, ver |-> 0, pend |-> {}]
+  /\ secret = [d \in Units |-> IF d = <<1, "srv">> /\ On("issuance") THEN <<1, "srv">> ELSE NoUnit]
+  /\ ns = [app |-> "Active", exec |-> "Active", listed |-> {}, verified |-> FALSE, cleaned |-> {}]
+  /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {}]
+  /\ fl = [foreign |-> ~GExclusiveNamespace, foreignHit |-> FALSE, leaked |-> FALSE,
+           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}]
+  /\ mon = 0
+
+-----------------------------------------------------------------------------
+\* Core API and agent.
+
+AgentAdvance ==
+  /\ On("revisions") /\ core.desired < NRev /\ ~core.deleting
+  /\ core' = [core EXCEPT !.desired = @ + 1, !.req.valid = FALSE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Deliver ==
+  /\ core.delivered < core.desired
+  /\ core' = [core EXCEPT !.delivered = core.desired]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The core issues a certification request bound to the current intent.
+IssueRequest ==
+  /\ ~core.req.valid /\ ~core.deleting /\ core.active # core.desired
+  /\ core.terminal[core.desired] = "none"
+  /\ core' = [core EXCEPT !.req = [id |-> @.id + 1, rev |-> core.desired, valid |-> TRUE]]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The cell's certification is truthful when it is produced: the candidate
+\* serves 100% on every router through the stable route, and its worker runs
+\* healthy.
+CandidateServes ==
+  /\ dec.candidate # 0
+  /\ cn.stable = SrvOf(dec.candidate) /\ cn.w = 0
+  /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(dec.candidate)}
+  /\ wk.active = WrkOf(dec.candidate) /\ Healthy(WrkOf(dec.candidate))
+
+Certify ==
+  /\ Open /\ dec.phase = "promoting" /\ CandidateServes
+  /\ core.req.valid /\ dec.known # "confirmed"
+  /\ GActivationIntent => core.req.rev = dec.candidate
+  /\ core.cert.req # core.req.id
+  /\ core' = [core EXCEPT !.cert = [req |-> core.req.id, rev |-> dec.candidate, gen |-> cn.gen, w |-> cn.w, on |-> TRUE],
+                          !.answer = "none"]
+  /\ dec' = [dec EXCEPT !.known = "none"]
+  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Activation transaction of the core: the request is current, the evidence
+\* answers it and is for the current intent. The answer to the cell can be lost.
+CertAcceptable ==
+  /\ core.cert.on /\ core.req.valid /\ ~core.deleting
+  /\ GCertCurrent => core.cert.req = core.req.id
+  /\ GActivationIntent => core.cert.rev = core.desired
+
+ApiConfirm ==
+  /\ CertAcceptable /\ core.answer = "none"
+  /\ \E ans \in {"confirmed", "lost"} :
+       core' = [core EXCEPT !.active = core.cert.rev, !.req.valid = FALSE,
+                            !.terminal[core.cert.rev] = "active", !.answer = ans]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+ApiReject ==
+  /\ core.cert.on /\ core.answer = "none" /\ ~CertAcceptable
+  /\ \E ans \in {"rejected", "lost"} : core' = [core EXCEPT !.answer = ans, !.cert.on = FALSE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The cell reports a finished compensation; the core records the terminal
+\* result of the intent (the compensatory revision keeps the confirmed content).
+RecordCompensation ==
+  /\ dec.phase = "abandoned"
+  /\ LET r == dec.ab IN
+       core' = IF core.terminal[r] = "none"
+                 THEN [core EXCEPT !.terminal[r] = IF r = core.desired THEN "compensated" ELSE "superseded",
+                                   !.req.valid = IF r = core.desired THEN FALSE ELSE @]
+                 ELSE core
+  /\ dec' = [dec EXCEPT !.phase = "idle", !.ab = 0]
+  /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The observation session is lost: the request is void, a new one follows.
+InvalidateRequest ==
+  /\ core.req.valid /\ core.req.id < NRev + 1
+  /\ core' = [core EXCEPT !.req.valid = FALSE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+CoreDelete ==
+  /\ On("deletion") /\ ~core.deleting
+  /\ core' = [core EXCEPT !.deleting = TRUE, !.req.valid = FALSE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* The write barrier (B9). Every creation, the operator's patch of an existing
+\* object and cert-manager's Secret are attempts: the webhook admits each one
+\* by a conditional update of the record, the API server stores, refuses,
+\* answers 5xx while still running, or dies; a pending attempt leaves the
+\* record only on evidence of that same attempt, by a conditional update.
+
+Send(kind, prod, u) ==
+  \E a \in FreeSlot :
+    att' = [att EXCEPT ![a] = [st |-> "sent", prod |-> prod, kind |-> kind, u |-> u,
+                               rv |-> IF kind = "update" THEN urv[u] ELSE 0,
+                               gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none"]]
+
+Pending(kind, u) == \E a \in Attempts : att[a].kind = kind /\ att[a].u = u /\ att[a].st # "free"
+
+\* The webhook admits on the record's current phase and generation; a write
+\* that adds a dependent (the Secret of a Certificate) needs a live owner.
+Admissible(a) ==
+  /\ IF GBarrierCAS THEN Open ELSE att[a].phaseRead = "Open"
+  /\ att[a].gen = auth.gen
+  /\ GAdmitLiveOwner /\ att[a].kind = "secret" => st[att[a].u] \in {"Preparing", "Retained"}
+
+Admit(a) ==
+  /\ att[a].st = "sent" /\ Admissible(a)
+  /\ att' = [att EXCEPT ![a].st = "admitted"]
+  /\ pend' = pend \cup {a}
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+Deny(a) ==
+  /\ att[a].st = "sent" /\ ~Admissible(a)
+  /\ att' = [att EXCEPT ![a].st = "refused"]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* A 5xx while the handler still runs: the client loses the answer. Taking
+\* the 5xx as evidence is the mutant.
+Timeout(a) ==
+  /\ att[a].st = "admitted"
+  /\ att' = [att EXCEPT ![a].st = "executing", ![a].lost = TRUE, ![a].ev = IF GNo5xxProof THEN @ ELSE "5xx"]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+Crash(a) ==
+  /\ att[a].st \in {"admitted", "executing"}
+  /\ att' = [att EXCEPT ![a].st = "dead", ![a].lost = TRUE]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* A server root created while a pause is effective starts at zero replicas:
+\* its ScaledObject carries the pause from the start.
+NewReplicas == IF GCreatePaused /\ pz.eff THEN 0 ELSE 2
+
+Gone == ns.app = "Gone" \/ auth.phase = "Deleted"
+Running(a) == att[a].st \in {"admitted", "executing"}
+LateStore(a) == fl' = [fl EXCEPT !.leaked = @ \/ Gone, !.stale = @ \/ att[a].gen < auth.applied]
+
+\* Storage of a creation of a server root.
+StoreUnit(a) ==
+  /\ Running(a) /\ att[a].kind = "unit"
+  /\ LET u == att[a].u IN
+       IF st[u] = "none"
+         THEN /\ att' = [att EXCEPT ![a].st = "stored"]
+              /\ st' = [st EXCEPT ![u] = "Preparing"]
+              /\ urv' = [urv EXCEPT ![u] = 1]
+              /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.rep = NewReplicas, !.floor = 2, !.chains = 1, !.target = u]]
+              /\ LateStore(a)
+         ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+              /\ UNCHANGED <<st, urv, sc, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, retired, snap, cn, trafVars, pz, secret, ns, wk>>
+  /\ Mon
+
+\* A patch of an existing object, conditional on its resourceVersion.
+StoreUpdate(a) ==
+  /\ Running(a) /\ att[a].kind = "update"
+  /\ LET u == att[a].u IN
+       IF urv[u] = att[a].rv /\ st[u] \in {"Preparing", "Retained"}
+         THEN /\ att' = [att EXCEPT ![a].st = "stored"]
+              /\ urv' = [urv EXCEPT ![u] = @ + 1]
+              /\ LateStore(a)
+         ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+              /\ UNCHANGED <<urv, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* Creation of the weighted object (start of the canary or its recovery).
+StoreWeighted(a) ==
+  /\ Running(a) /\ att[a].kind = "weighted"
+  /\ IF cn.w = 0 /\ cn.phase \in {"starting", "recovering"}
+       THEN /\ att' = [att EXCEPT ![a].st = "stored", ![a].rv = cn.wNext + 1]
+            /\ cn' = [cn EXCEPT !.w = cn.wNext + 1, !.wNext = @ + 1, !.wrv = 1, !.pub = 0,
+                                !.phase = IF @ = "starting" THEN "progress" ELSE @]
+            /\ LateStore(a)
+       ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+            /\ UNCHANGED <<cn, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* cert-manager stores the Secret of a root's Certificate, owner reference set.
+StoreSecret(a) ==
+  /\ Running(a) /\ att[a].kind = "secret"
+  /\ LET u == att[a].u
+         d == Dest(u) IN
+       /\ att' = [att EXCEPT ![a].st = "stored"]
+       /\ secret' = [secret EXCEPT ![d] = u]
+       /\ fl' = [fl EXCEPT !.leaked = @ \/ Gone, !.stale = @ \/ att[a].gen < auth.applied,
+                           !.foreignHit = @ \/ (secret[d] \notin {NoUnit, u} /\ Live(st[secret[d]]))]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, ns, wk>>
+  /\ Mon
+
+Refuse(a) ==
+  /\ att[a].st = "admitted"
+  /\ att' = [att EXCEPT ![a].st = "refused"]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Evidence that ends an attempt (plan section 4.3). The API server's internal
+\* result (att[a].st) is never read by the resolution: only evidence an
+\* observer gets is, recorded in att[a].ev by the action that produces it.
+\*   "answer"        the terminal answer of this attempt reached the client
+\*   "uid"           a consistent read finds the object with the UID the
+\*                   webhook recorded for this attempt (only the attempt that
+\*                   stored a creation has that UID; the others are refused)
+\*   "precondition"  the resourceVersion a patch was conditional on moved
+\*   "audit"         the audit log holds the attempt's terminal event; it
+\*                   exists eventually only under AssumeEvidence
+\* The other values are wrong proofs, produced only by mutants.
+SetEv(a, e) == att' = [att EXCEPT ![a].ev = e]
+EvidenceUnchanged == UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+
+DeliverResult(a) ==
+  /\ att[a].st \in {"stored", "refused"} /\ ~att[a].lost /\ att[a].ev = "none"
+  /\ SetEv(a, "answer") /\ EvidenceUnchanged /\ Mon
+
+\* The object this attempt created, found by the UID recorded for it (for the
+\* weighted object and the AnalysisRun the attempt keeps that identity in rv).
+CreatedPresent(a) ==
+  CASE att[a].kind = "unit"     -> st[att[a].u] \in {"Preparing", "Retained", "Retiring", "Terminating"}
+    [] att[a].kind = "weighted" -> cn.w = att[a].rv
+    [] att[a].kind = "analysis" -> cn.ar.uid = att[a].rv
+    [] att[a].kind = "secret"   -> secret[Dest(att[a].u)] = att[a].u
+    [] OTHER                    -> FALSE
+
+ReadUID(a) ==
+  /\ att[a].kind # "update" /\ att[a].st = "stored" /\ att[a].ev = "none" /\ CreatedPresent(a)
+  /\ SetEv(a, "uid") /\ EvidenceUnchanged /\ Mon
+
+PreconditionMoved(a) ==
+  /\ att[a].kind = "update" /\ att[a].st # "free" /\ att[a].ev = "none" /\ urv[att[a].u] # att[a].rv
+  /\ SetEv(a, "precondition") /\ EvidenceUnchanged /\ Mon
+
+AuditEvidence(a) ==
+  /\ AssumeEvidence /\ att[a].st \in {"stored", "refused", "dead"} /\ att[a].ev = "none"
+  /\ SetEv(a, "audit") /\ EvidenceUnchanged /\ Mon
+
+\* Mutant: a read before the storage finds no object and takes it as proof.
+ReadAbsent(a) ==
+  /\ ~GReadAfterStore /\ att[a].kind = "unit" /\ Running(a) /\ st[att[a].u] = "none" /\ att[a].ev = "none"
+  /\ SetEv(a, "absent") /\ EvidenceUnchanged /\ Mon
+
+\* Mutant: the UID of the object that existed before a patch taken as proof.
+ReadPreexisting(a) ==
+  /\ ~GUpdateProof /\ att[a].kind = "update" /\ Running(a) /\ st[att[a].u] = "Retained" /\ att[a].ev = "none"
+  /\ SetEv(a, "preexisting") /\ EvidenceUnchanged /\ Mon
+
+OwnProof(a) == att[a].ev # "none"
+Proof(a) ==
+  \/ OwnProof(a)
+  \/ ~GEvidenceSameAttempt /\ \E b \in Attempts \ {a} :
+        att[b].kind = att[a].kind /\ att[b].u = att[a].u /\ att[b].ev # "none"
+
+ResolveRead(a) ==
+  /\ a \in pend /\ ~rsv.on /\ Proof(a)
+  /\ rsv' = [on |-> TRUE, a |-> a, ver |-> auth.ver, pend |-> pend]
+  /\ UNCHANGED <<auth, att, pend, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+ResolveWrite ==
+  /\ rsv.on
+  /\ IF ~GResolveCAS \/ rsv.ver = auth.ver
+       THEN /\ pend' = rsv.pend \ {rsv.a}
+            /\ auth' = [auth EXCEPT !.ver = @ + 1]
+       ELSE UNCHANGED <<pend, auth>>
+  /\ UNCHANGED att
+  /\ rsv' = [on |-> FALSE, a |-> 0, ver |-> 0, pend |-> {}]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* The client retries a creation whose answer was a 5xx or never came: a new,
+\* distinguishable attempt for the same object.
+RetryCreate(a) ==
+  /\ On("b9") /\ att[a].kind = "unit" /\ att[a].st \in {"executing", "dead"}
+  /\ st[att[a].u] = "none" /\ FreeSlot # {}
+  /\ \A b \in Attempts \ {a} : ~(att[b].kind = "unit" /\ att[b].st \in {"sent", "admitted"})
+  /\ Send("unit", "op", att[a].u)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* An attempt out of the record whose execution ended frees its slot. The
+\* API server's execution does not depend on the record: a resolution only
+\* removes the pending entry.
+Forget(a) ==
+  /\ att[a].st \in {"refused", "stored", "dead"} /\ a \notin pend /\ ~(rsv.on /\ rsv.a = a)
+  /\ att' = [att EXCEPT ![a] = NoAtt]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* The operator patches the confirmed server's root (a configuration change).
+SendUpdate ==
+  /\ On("update") /\ Open /\ Writer /\ FreeSlot # {}
+  /\ LET u == SrvOf(dec.confirmed) IN
+       /\ st[u] = "Retained" /\ ~Pending("update", u) /\ urv[u] <= 2
+       /\ Send("update", "op", u)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Cleanup during closing rewrites the root (finalizer removal), which also
+\* invalidates the precondition of any older patch.
+CleanupPatch(u) ==
+  /\ On("deletion") /\ auth.phase = "Closing" /\ st[u] \in {"Preparing", "Retained"}
+  /\ u \notin ns.cleaned
+  /\ urv' = [urv EXCEPT ![u] = @ + 1]
+  /\ ns' = [ns EXCEPT !.cleaned = @ \cup {u}]
+  /\ UNCHANGED <<auth, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+\* cert-manager issues the Secret of a server root.
+Issue(u) ==
+  /\ On("issuance") /\ u[2] = "srv" /\ st[u] \in {"Preparing", "Retained"}
+  /\ ~Pending("secret", u) /\ FreeSlot # {}
+  \* first issuance, or one renewal
+  /\ secret[Dest(u)] # u \/ u \notin fl.renewed
+  /\ fl' = [fl EXCEPT !.renewed = IF secret[Dest(u)] = u THEN @ \cup {u} ELSE @]
+  /\ Send("secret", "cm", u)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* The garbage collector deletes a Secret whose owner is terminating or gone.
+CollectSecret(d) ==
+  /\ secret[d] # NoUnit /\ st[secret[d]] \in {"Terminating", "Gone", "none"}
+  /\ secret' = [secret EXCEPT ![d] = NoUnit]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, ns, wk, fl>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Revisions, roots and leaders.
+
+\* A component reuses a retained root of the same content, never a retiring
+\* one; otherwise a fresh identity.
+ReuseFor(d, c) ==
+  {v \in Units : v[2] = c /\ v[1] < d /\ Content(v[1], c) = Content(d, c)
+                 /\ IF GFreshIdentity THEN st[v] = "Retained" /\ \A w \in Refs(v) : st[w] = "Retained"
+                                       ELSE st[v] # "none"}
+UnitFor(d, c) == IF ReuseFor(d, c) # {} THEN CHOOSE v \in ReuseFor(d, c) : TRUE ELSE <<d, c>>
+
+Prepare ==
+  /\ Open /\ Writer /\ dec.phase = "idle" /\ dec.candidate = 0
+  /\ core.delivered > dec.confirmed /\ core.terminal[core.delivered] = "none"
+  /\ core.delivered # core.active
+  /\ LET d == core.delivered
+         s == [c \in Comps |-> UnitFor(d, c)]
+         fresh(c) == s[c] = <<d, c>> IN
+       /\ snap[d]["srv"] = NoUnit
+       /\ snap' = [snap EXCEPT ![d] = s]
+       /\ dec' = [dec EXCEPT !.candidate = d, !.phase = "preparing", !.known = "none"]
+       \* The worker is created directly; the server root through the barrier
+       \* when it is on (one producer per class of effect).
+       /\ IF fresh("srv") /\ On("b9")
+            THEN /\ FreeSlot # {} /\ Send("unit", "op", s["srv"])
+                 /\ st' = [st EXCEPT ![s["wrk"]] = IF fresh("wrk") THEN "Retained" ELSE @]
+                 /\ sc' = [sc EXCEPT ![s["wrk"]] = IF fresh("wrk") THEN [@ EXCEPT !.chains = 1, !.target = s["wrk"]] ELSE @]
+            ELSE /\ st' = [u \in Units |-> IF (u = s["srv"] /\ fresh("srv")) \/ (u = s["wrk"] /\ fresh("wrk"))
+                                                THEN "Retained" ELSE st[u]]
+                 /\ sc' = [u \in Units |-> IF (u = s["srv"] /\ fresh("srv")) \/ (u = s["wrk"] /\ fresh("wrk"))
+                                                THEN [sc[u] EXCEPT !.rep = IF u[2] = "srv" THEN NewReplicas ELSE 0, !.floor = IF u[2] = "srv" THEN 2 ELSE 0,
+                                                                   !.chains = 1, !.target = u]
+                                                ELSE sc[u]]
+                 /\ UNCHANGED att
+       /\ urv' = [u \in Units |-> IF st[u] = "none" /\ u \in {s["srv"], s["wrk"]} THEN 1 ELSE urv[u]]
+       /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]}]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, retired, cn, trafVars, pz, pend, rsv, secret, ns, fl>>
+  /\ Mon
+
+RootReady(u) ==
+  /\ st[u] = "Preparing"
+  /\ st' = [st EXCEPT ![u] = "Retained"]
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Takeover ==
+  /\ On("leaders") /\ auth.gen = 1 /\ Open
+  /\ auth' = [auth EXCEPT !.gen = 2, !.ver = @ + 1]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The new generation writes only after every attempt of the old one ended.
+GenReady ==
+  /\ auth.applied < auth.gen
+  /\ \A a \in pend : att[a].gen = auth.gen
+  /\ auth' = [auth EXCEPT !.applied = auth.gen, !.ver = @ + 1]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Retirement: a leader decides on a read of the record, then writes the
+\* decision by a conditional update of the same version.
+\* Drained: no router installs the root and no request to it is in flight.
+\* A roll forward commits before the routers install the candidate, so the
+\* installed configurations must be drained too.
+Drained(u) ==
+  /\ u \notin Eff(CurCfg)
+  /\ GDrainInstalled => u \notin Installed
+  /\ GDrainInflight => u \notin InFlightUnits
+  /\ u # cn.stable
+
+Retirable(u) ==
+  /\ st[u] \in {"Preparing", "Retained"}
+  /\ GProtectedCheck => u \notin OperatorProtected
+  /\ Drained(u)
+  /\ GNoIssuanceInFlight => ~Pending("secret", u)
+  /\ ~Pending("unit", u) /\ ~Pending("update", u)
+  /\ dec.phase \in {"idle", "abandoned"}
+
+PlanRetire(l, u) ==
+  /\ LeaderGen(l) = auth.gen /\ auth.applied = auth.gen /\ Open /\ plan[l].u = NoUnit
+  /\ Retirable(u)
+  /\ plan' = [plan EXCEPT ![l] = [ver |-> auth.ver, u |-> u]]
+  /\ UNCHANGED <<auth, coreVars, dec, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+CommitRetire(l) ==
+  /\ plan[l].u # NoUnit
+  /\ LET u == plan[l].u IN
+       IF /\ GDecisionVersion => plan[l].ver = auth.ver
+          /\ st[u] \in {"Preparing", "Retained"}
+         THEN /\ st' = [st EXCEPT ![u] = "Retiring"]
+              /\ retired' = retired \cup {u}
+              /\ auth' = [auth EXCEPT !.ver = @ + 1]
+              /\ fl' = [fl EXCEPT !.stale = @ \/ LeaderGen(l) < auth.gen]
+         ELSE UNCHANGED <<st, retired, auth, fl>>
+  /\ plan' = [plan EXCEPT ![l] = [ver |-> 0, u |-> NoUnit]]
+  /\ UNCHANGED <<coreVars, dec, snap, urv, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ Mon
+
+\* DELETE with UID and resourceVersion preconditions, foreground: the root
+\* terminates while the garbage collector removes its dependents.
+DeleteRoot(u) ==
+  /\ st[u] = "Retiring"
+  /\ st' = [st EXCEPT ![u] = "Terminating"]
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.chains = 0, !.rep = 0, !.kd = -1, !.hd = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+FinalizeRoot(u) ==
+  /\ st[u] = "Terminating" /\ \A d \in Units : secret[d] # u
+  /\ st' = [st EXCEPT ![u] = "Gone"]
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Promotion of a revision: canary of the server (two Deployments, the
+\* operator as the only writer of the weights), then the worker.
+
+SwitchServers ==
+  /\ On("promote") /\ Open /\ Writer /\ dec.phase = "preparing"
+  /\ LET d == dec.candidate IN
+       /\ GBackendReady => \A c \in Comps : st[snap[d][c]] = "Retained"
+       /\ cn.phase = "idle"
+       /\ dec' = [dec EXCEPT !.phase = "promoting"]
+       /\ ~On("canary")
+       /\ cn' = [cn EXCEPT !.phase = "full", !.stable = SrvOf(d), !.from = SrvOf(dec.confirmed), !.to = SrvOf(d)]
+       /\ UNCHANGED att
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, pend, rsv, worldVars>>
+  /\ Mon
+
+StartCanary ==
+  /\ On("promote") /\ Open /\ Writer /\ dec.phase = "preparing"
+  /\ LET d == dec.candidate IN
+       /\ GBackendReady => \A c \in Comps : st[snap[d][c]] = "Retained"
+       /\ cn.phase = "idle"
+       /\ dec' = [dec EXCEPT !.phase = "promoting"]
+       /\ On("canary")
+       /\ cn' = [cn EXCEPT !.phase = IF On("b9") THEN "starting" ELSE "progress",
+                           !.w = IF On("b9") THEN 0 ELSE cn.wNext + 1,
+                           !.wNext = IF On("b9") THEN @ ELSE @ + 1, !.wrv = 1, !.pub = 0,
+                           !.vstep = -1, !.vgen = cn.gen, !.frozen = -1,
+                           !.ev = [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0],
+                           !.from = SrvOf(dec.confirmed), !.to = SrvOf(d),
+                           !.stable = IF GStableRoute THEN @ ELSE NoUnit]
+       /\ IF On("b9") THEN /\ FreeSlot # {} /\ Send("weighted", "op", NoUnit) ELSE UNCHANGED att
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, pend, rsv, worldVars>>
+  /\ Mon
+
+\* Publish the next step (or, in recovery, the frozen one) as a patch
+\* conditional on the weighted object's identity and resourceVersion.
+PublishSend ==
+  /\ Writer /\ cn.w # 0 /\ ~cn.patch.on
+  /\ \/ /\ cn.phase = "progress" /\ cn.vstep < NSteps /\ cn.vstep >= 0
+        /\ GPublishBeforeAdvance => (cn.pub = cn.vstep /\ cn.vgen = cn.gen)
+        /\ cn' = [cn EXCEPT !.patch = [on |-> TRUE, w |-> cn.w, rv |-> cn.wrv, step |-> cn.vstep + 1]]
+     \/ /\ cn.phase = "recovering" /\ cn.pub # cn.frozen /\ cn.frozen >= 0
+        /\ cn' = [cn EXCEPT !.patch = [on |-> TRUE, w |-> cn.w, rv |-> cn.wrv, step |-> cn.frozen]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+PatchLand ==
+  /\ cn.patch.on
+  /\ cn' = [cn EXCEPT !.patch.on = FALSE,
+                      !.pub = IF cn.w = cn.patch.w /\ cn.wrv = cn.patch.rv THEN cn.patch.step ELSE @,
+                      !.wrv = IF cn.w = cn.patch.w /\ cn.wrv = cn.patch.rv THEN @ + 1 ELSE @]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Another writer of the weights (absent from the design).
+SecondWeightWriter ==
+  /\ ~GSingleWeightWriter /\ cn.w # 0 /\ cn.pub < NSteps
+  /\ cn' = [cn EXCEPT !.pub = @ + 1, !.wrv = @ + 1]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Certification of the published step: endpoints, traffic on every router,
+\* analysis of the AnalysisRun created for this step and generation.
+VerifyEndpoints ==
+  /\ cn.phase \in {"progress", "recovering"} /\ cn.w # 0 /\ cn.ev.stage = 0 /\ ~cn.patch.on
+  /\ cn.phase = "recovering" => cn.pub = cn.frozen
+  /\ ~(cn.vstep = cn.pub /\ cn.vgen = cn.gen)
+  /\ \A u \in Eff(CurCfg) : Usable(u)
+  /\ cn' = [cn EXCEPT !.ev = [stage |-> 1, w |-> cn.w, gen |-> cn.gen, step |-> cn.pub]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+VerifyTraffic ==
+  /\ cn.ev.stage = 1
+  /\ \A x \in Routers : rt[x] = CurCfg /\ CurCfg.w = cn.ev.w /\ CurCfg.step = cn.ev.step
+  /\ cn' = [cn EXCEPT !.ev.stage = 2]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The AnalysisRun is a creation that can land late: through the barrier when
+\* it is on, otherwise only while the environment is open. The mutant creates
+\* it directly, whatever the phase.
+StartAnalysis ==
+  /\ On("analysis") /\ cn.ev.stage = 2
+  /\ ~On("b9") \/ ~GAnalysisBarrier
+  /\ GAnalysisBarrier => (Open /\ Writer)
+  /\ cn' = [cn EXCEPT !.ev.stage = 3, !.arNext = @ + 1, !.old = cn.ar,
+                      !.ar = [uid |-> cn.arNext + 1, gen |-> cn.ev.gen, step |-> cn.ev.step, w |-> cn.ev.w, done |-> FALSE]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+SendAnalysis ==
+  /\ On("analysis") /\ On("b9") /\ GAnalysisBarrier /\ cn.ev.stage = 2 /\ Writer
+  /\ ~Pending("analysis", NoUnit) /\ FreeSlot # {}
+  /\ Send("analysis", "op", NoUnit)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Storage of the AnalysisRun: only for the evidence still current.
+StoreAnalysis(a) ==
+  /\ Running(a) /\ att[a].kind = "analysis"
+  /\ IF cn.ev.stage = 2 /\ cn.w # 0 /\ cn.ev.w = cn.w
+       THEN /\ att' = [att EXCEPT ![a].st = "stored", ![a].rv = cn.arNext + 1]
+            /\ cn' = [cn EXCEPT !.ev.stage = 3, !.arNext = @ + 1, !.old = cn.ar,
+                                !.ar = [uid |-> cn.arNext + 1, gen |-> cn.ev.gen, step |-> cn.ev.step, w |-> cn.ev.w, done |-> FALSE]]
+            /\ LateStore(a)
+       ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+            /\ UNCHANGED <<cn, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* The analysis controller writes a run's result; a run of an older step or
+\* generation can still deliver after a loss. The operator reads the latest
+\* result it sees.
+DeliverAnalysis ==
+  /\ \E run \in {cn.ar, cn.old} : run.uid # 0 /\ ~run.done
+       /\ cn' = [cn EXCEPT !.res = [run EXCEPT !.done = TRUE],
+                           !.ar.done = IF run.uid = cn.ar.uid THEN TRUE ELSE @,
+                           !.old.done = IF run.uid = cn.old.uid THEN TRUE ELSE @]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The result is the current run's own: an older run delivering later changes
+\* nothing. Without that binding (mutant) the operator reads the latest result
+\* delivered, and an older one can block the current step for good.
+AnalysisMatches ==
+  IF ~On("analysis") THEN cn.ev.stage = 2
+  ELSE /\ cn.ev.stage = 3
+       /\ IF ~GAnalysisCurrent THEN cn.res.done
+          ELSE IF GResultBound THEN cn.ar.done
+          ELSE cn.res.done /\ cn.res.uid = cn.ar.uid
+       /\ GAnalysisCurrent => (cn.ar.gen = cn.ev.gen /\ cn.ar.step = cn.ev.step /\ cn.ar.w = cn.ev.w)
+
+CommitVerified ==
+  /\ AnalysisMatches /\ cn.phase \in {"progress", "recovering"}
+  /\ GInvalidateOnLoss => (cn.ev.w = cn.w /\ cn.ev.gen = cn.gen /\ cn.pub = cn.ev.step)
+  /\ LET k == IF GAnalysisCurrent \/ ~On("analysis") THEN cn.ev.step ELSE cn.res.step IN
+       cn' = [cn EXCEPT !.vstep = k, !.vgen = cn.gen,
+                        !.ev = [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The weighted object disappears: the last certified step is frozen, the
+\* recovery generation grows, older evidence is void. Before the first
+\* certification the frozen step is the initial distribution, 100/0, which
+\* the recovery certifies like any other.
+Lose ==
+  /\ On("loss") /\ cn.w # 0 /\ cn.losses < MaxLosses /\ cn.phase \in {"progress", "recovering"}
+  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "recovering", !.losses = @ + 1, !.gen = @ + 1,
+                      !.frozen = IF cn.phase = "recovering" THEN @
+                                 ELSE IF GRecoverInitial /\ cn.vstep < 0 THEN 0 ELSE cn.vstep,
+                      !.ev = IF GInvalidateOnLoss THEN [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0] ELSE @]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Recreate ==
+  /\ Writer /\ Open /\ cn.phase = "recovering" /\ cn.w = 0
+  /\ IF On("b9")
+       THEN /\ ~Pending("weighted", NoUnit) /\ FreeSlot # {} /\ Send("weighted", "op", NoUnit)
+            /\ UNCHANGED cn
+       ELSE /\ cn' = [cn EXCEPT !.w = cn.wNext + 1, !.wNext = @ + 1, !.wrv = 1, !.pub = 0]
+            /\ UNCHANGED att
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, pend, rsv, worldVars>>
+  /\ Mon
+
+\* Resume after the exact recertification of the frozen step in the current
+\* generation, on the published object.
+Resume ==
+  /\ cn.phase = "recovering" /\ cn.w # 0
+  /\ GResumeExact => (cn.pub = cn.frozen /\ cn.vstep = cn.frozen /\ cn.vgen = cn.gen)
+  /\ cn' = [cn EXCEPT !.phase = "progress"]
+  /\ pz' = IF GIndependentPause THEN pz ELSE [pz EXCEPT !.req = FALSE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, sc, barVars, worldVars>>
+  /\ Mon
+
+\* At 100% certified the stable route moves to the candidate, then the
+\* weighted object is dropped once every router installed that route.
+SwitchStable ==
+  /\ Writer /\ cn.phase = "progress" /\ cn.vstep = NSteps /\ cn.vgen = cn.gen /\ cn.pub = NSteps
+  /\ cn' = [cn EXCEPT !.stable = cn.to, !.phase = "switching"]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+DropWeighted ==
+  /\ cn.phase = "switching" /\ \A x \in Routers : rt[x].stable = cn.stable
+  /\ cn' = [cn EXCEPT !.w = 0, !.phase = "full", !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* After the servers' barrier, the worker switches to the candidate.
+SwitchWorker ==
+  /\ dec.phase = "promoting" /\ cn.phase = "full"
+  /\ wk.active # WrkOf(dec.candidate)
+  /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+WorkerFail ==
+  /\ On("worker") /\ dec.candidate # 0 /\ Healthy(WrkOf(dec.candidate))
+  /\ WrkOf(dec.candidate) \notin wk.failed
+  /\ wk' = [wk EXCEPT !.bad = @ \cup {WrkOf(dec.candidate)}, !.failed = @ \cup {WrkOf(dec.candidate)}]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+WorkerHeal(u) ==
+  /\ Feasible /\ u \in wk.bad
+  /\ wk' = [wk EXCEPT !.bad = @ \ {u}]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Activation, compensation and reconciliation in the cell.
+
+\* The cell learns the answer, or asks again after losing it.
+LearnAnswer ==
+  /\ core.answer \in {"confirmed", "rejected"} /\ dec.known = "none" /\ dec.candidate # 0
+  /\ core.cert.rev = dec.candidate
+  /\ dec' = [dec EXCEPT !.known = core.answer]
+  /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Requery ==
+  /\ GRequery /\ core.answer = "lost" /\ dec.known = "none" /\ dec.candidate # 0
+  /\ dec' = [dec EXCEPT !.known = IF core.active = dec.candidate THEN "confirmed" ELSE "rejected"]
+  /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* A local failure during promotion: the decision is persisted, then the
+\* confirmed Deployment takes the stable route back and the worker returns.
+DetectFailure ==
+  /\ Open /\ dec.phase = "promoting" /\ ~Healthy(WrkOf(dec.candidate)) /\ dec.known # "confirmed"
+  /\ dec' = [dec EXCEPT !.phase = "compensating"]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Restore ==
+  /\ GRestore /\ Writer /\ dec.phase = "compensating"
+  /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.confirmed), !.w = 0, !.phase = "idle", !.patch.on = FALSE,
+                      !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+  /\ wk' = [wk EXCEPT !.active = IF GRestoreWorker THEN WrkOf(dec.confirmed) ELSE @]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+RestoreDone ==
+  /\ dec.phase = "compensating" /\ cn.phase = "idle" /\ cn.stable = SrvOf(dec.confirmed)
+  /\ \A x \in Routers : rt[x] = CurCfg
+  /\ dec' = [dec EXCEPT !.phase = "compensated"]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Both snapshots stay until the outcome is known; a rejection, or no
+\* certification sent, abandons the candidate by a persisted decision.
+Abandon ==
+  /\ dec.phase = "compensated" /\ dec.known # "confirmed"
+  /\ GPreserveBoth => (dec.known = "rejected" \/ core.cert.rev # dec.candidate)
+  /\ dec' = [dec EXCEPT !.candidate = 0, !.phase = "abandoned", !.known = "none", !.ab = dec.candidate]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* Without a requery, a lost answer is taken as a rejection (mutant).
+AbandonOnLost ==
+  /\ ~GRequery /\ dec.phase = "compensated" /\ core.answer = "lost" /\ dec.known = "none"
+  /\ dec' = [dec EXCEPT !.candidate = 0, !.phase = "abandoned", !.known = "none", !.ab = dec.candidate]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The core confirmed a candidate the cell had restored away from: the cell
+\* rolls forward to it, then commits.
+RollForward ==
+  /\ Writer /\ dec.phase = "compensated" /\ dec.known = "confirmed"
+  /\ cn' = [cn EXCEPT !.stable = SrvOf(dec.candidate), !.phase = "full"]
+  /\ wk' = [wk EXCEPT !.active = WrkOf(dec.candidate)]
+  /\ dec' = [dec EXCEPT !.phase = "promoting"]
+  /\ UNCHANGED <<auth, core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
+  /\ Mon
+
+CommitActivation ==
+  /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
+  /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
+  /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
+  /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* A candidate superseded by a newer intent before certification is abandoned.
+Supersede ==
+  /\ Open /\ dec.candidate # 0 /\ core.desired > dec.candidate /\ core.delivered > dec.candidate
+  /\ dec.phase \in {"preparing", "promoting"} /\ dec.known # "confirmed"
+  /\ core.active # dec.candidate
+  /\ dec' = [dec EXCEPT !.phase = "compensating"]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Traffic: two routers install the configuration with their own delay.
+
+\* With "routers" each router installs on its own; otherwise both together.
+Propagate(x) ==
+  /\ rt[x] # CurCfg
+  /\ rt' = IF On("routers") THEN [rt EXCEPT ![x] = CurCfg] ELSE [y \in Routers |-> CurCfg]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, inflight, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Forward(x, u) ==
+  /\ On("traffic") /\ u \in Eff(rt[x]) /\ <<x, u>> \notin inflight /\ ns.app = "Active"
+  /\ inflight' = inflight \cup {<<x, u>>}
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, rt, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Answer(x, u) ==
+  /\ <<x, u>> \in inflight
+  /\ inflight' = inflight \ {<<x, u>>}
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, rt, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Scale: one ScaledObject per workload; KEDA and the HPA it derives are the
+\* two writers of one chain, each deciding on what it observed and writing
+\* later. Only the server roots are scaled in the model.
+
+ScaleUnit(u) == On("scale") /\ u[2] = "srv" /\ st[u] \in {"Preparing", "Retained"}
+InBudget(u) == sc[u].srv < ScaleBudget /\ sc[u].gen < ScaleBudget
+MinOf(m) == IF m = "manual" THEN 2 ELSE IF m = "hpa" THEN 1 ELSE 0
+\* The floor of a mode while the interceptor does not route: HTTP at zero
+\* keeps one replica until the interceptor is proven.
+FloorOf(m) == IF m = "http0" THEN 1 ELSE MinOf(m)
+\* The minimum the operator configures in the ScaledObject: under HTTP at
+\* zero, 1 until the interceptor's routing is proven.
+MinCfg(u) == IF sc[u].mode = "http0" /\ ~sc[u].icpt /\ GHttpZeroProven THEN 1 ELSE MinOf(sc[u].mode)
+Min2(a, b) == IF a < b THEN a ELSE b
+\* Pause and resume are new configurations of every chain; a chain observed
+\* its configuration when no write decided under an older one is on its way.
+NewScaleGen == [u \in Units |-> IF u[2] = "srv" THEN [sc[u] EXCEPT !.gen = @ + 1] ELSE sc[u]]
+\* The operator does not see the writes in flight. It ends the attempts decided
+\* under an older configuration with a conditional write on the workload
+\* (GScaleObserved): an attempt admitted earlier carries an older
+\* resourceVersion and conflicts; its retry meets the admission under the
+\* current bounds.
+Fence(x) == IF GScaleObserved THEN [x EXCEPT !.srv = @ + 1] ELSE x
+
+
+\* A mode change is a new configuration of the chain; lowering the floor is
+\* the operator's decision and goes with it, raising it waits (RaiseFloor).
+SetMode(u, m) ==
+  /\ ScaleUnit(u) /\ Open /\ sc[u].mode # m /\ InBudget(u)
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.mode = m, !.gen = @ + 1, !.floor = Min2(@, FloorOf(m)),
+              !.chains = IF GSingleChain THEN (IF GCanonicalChain THEN @ ELSE 0) ELSE 2]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* Without a canonical chain, the replaced controller comes back later.
+RecreateChain(u) ==
+  /\ ~GCanonicalChain /\ ScaleUnit(u) /\ sc[u].chains = 0
+  /\ sc' = [sc EXCEPT ![u].chains = 1]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+Retarget(u, v) ==
+  /\ ~GChainTarget /\ ScaleUnit(u) /\ v # u /\ st[v] = "Retained" /\ v[2] = "srv"
+  /\ sc' = [sc EXCEPT ![u].target = v]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The floor rises to the mode's once the capacity is there and no write
+\* decided under an older configuration is still on its way.
+RaiseFloor(u) ==
+  /\ ScaleUnit(u) /\ sc[u].floor < FloorOf(sc[u].mode)
+  /\ GScaleOrder => sc[u].rep >= FloorOf(sc[u].mode)
+  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.floor = FloorOf(sc[u].mode)])]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+Idle(u) == u \notin InFlightUnits
+
+\* KEDA: zero when paused, or under HTTP at zero when idle with the
+\* interceptor's routing proven; the minimum when waking from zero.
+KedaDecide(u) ==
+  /\ ScaleUnit(u) /\ sc[u].kd = -1 /\ InBudget(u)
+  /\ \/ /\ pz.eff /\ sc[u].rep > 0
+        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdv = sc[u].srv]
+     \/ /\ ~pz.eff /\ sc[u].mode = "http0" /\ Idle(u) /\ sc[u].rep > 0
+        /\ MinCfg(u) = 0
+        /\ sc' = [sc EXCEPT ![u].kd = 0, ![u].kdv = sc[u].srv]
+     \/ /\ ~pz.eff /\ sc[u].rep < FloorOf(sc[u].mode) /\ ~(sc[u].mode = "http0" /\ Idle(u))
+        /\ sc' = [sc EXCEPT ![u].kd = FloorOf(sc[u].mode), ![u].kdv = sc[u].srv]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The HPA computes the load's demand within the mode's limits.
+HpaDecide(u, n) ==
+  /\ ScaleUnit(u) /\ sc[u].hd = -1 /\ InBudget(u) /\ ~pz.eff /\ sc[u].rep > 0
+  /\ n # sc[u].rep /\ n >= MinCfg(u)
+  /\ sc' = [sc EXCEPT ![u].hd = n, ![u].hdv = sc[u].srv]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* A write of /scale is an attempt the admission sees and the API server then
+\* stores. Each attempt carries a resourceVersion and is stored only on it
+\* (GAttemptRV): KEDA reads the scale right before its write, so its attempt
+\* carries the current version, and on a conflict it gives up; the HPA's first
+\* attempt carries the version its decision read, and on a conflict it reads
+\* the scale again and retries with the same decision (RetryOnConflict in the
+\* HPA controller). The resourceVersion orders an attempt after every write it
+\* read, and does not bind the decision to the read it was made on: a decision
+\* made before the pause can be stored after it. The admission refuses an
+\* autoscaler's write off the paused count while the ScaledObject is paused
+\* (GScaleAdmit); a refused attempt drops the decision.
+CanLand(u, v) == Live(st[u]) /\ st[u] # "Terminating" /\ sc[u].dep # "absent"
+\* A ScaledObject being deleted no longer pauses (sod): its pause ends there.
+PausedFor(u) == pz.eff /\ ~sc[u].sod
+\* One rule for every writer of the replicas: within the bounds of the
+\* canonical ScaledObject (MinCfg), 0..0 while it is paused.
+Lo(u) == IF PausedFor(u) \/ ~GScaleBounds THEN 0 ELSE MinCfg(u)
+Hi(u) == IF PausedFor(u) THEN 0 ELSE 2
+Refused(u, n) == GScaleAdmit /\ (n < Lo(u) \/ n > Hi(u))
+Stores(u, rv) == ~GAttemptRV \/ rv = sc[u].srv
+
+KedaAdmit(u) ==
+  /\ sc[u].kd # -1 /\ sc[u].ka = -1
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(u, sc[u].kd) THEN [@ EXCEPT !.kd = -1] ELSE [@ EXCEPT !.ka = sc[u].srv]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+KedaLand(u) ==
+  /\ sc[u].ka # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].ka) /\ CanLand(u, sc[u].kdv)
+                               THEN [@ EXCEPT !.rep = sc[u].kd, !.srv = @ + 1, !.kd = -1, !.ka = -1]
+                               ELSE [@ EXCEPT !.kd = -1, !.ka = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+HpaAdmit(u) ==
+  /\ sc[u].hd # -1 /\ sc[u].ha = -1
+  /\ sc' = [sc EXCEPT ![u] = IF Refused(u, sc[u].hd) THEN [@ EXCEPT !.hd = -1, !.hr = FALSE]
+                               ELSE [@ EXCEPT !.ha = IF sc[u].hr THEN sc[u].srv ELSE sc[u].hdv]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+HpaLand(u) ==
+  /\ sc[u].ha # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].ha)
+                               THEN IF CanLand(u, sc[u].hdv)
+                                      THEN [@ EXCEPT !.rep = sc[u].hd, !.srv = @ + 1, !.hd = -1, !.ha = -1, !.hr = FALSE]
+                                      ELSE [@ EXCEPT !.hd = -1, !.ha = -1, !.hr = FALSE]
+                               ELSE [@ EXCEPT !.ha = -1, !.hr = TRUE]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The operator writes the replicas only through the same admission: it
+\* raises a workload to the floor of the mode it read, with a write conditional
+\* on its read of the workload (barrier.Writer.Update needs the
+\* resourceVersion). The write can land after a mode change or a pause it did
+\* not see; a conflict sends it back to read again, so it is not retried with
+\* the same decision. The model bounds one such write per workload.
+OpDecide(u) ==
+  /\ On("opwrite") /\ ScaleUnit(u) /\ sc[u].od = -1 /\ ~sc[u].ou /\ InBudget(u)
+  /\ sc[u].rep < FloorOf(sc[u].mode)
+  /\ sc' = [sc EXCEPT ![u].od = FloorOf(sc[u].mode), ![u].odv = sc[u].srv, ![u].ou = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+OpAdmit(u) ==
+  /\ sc[u].od # -1 /\ sc[u].oa = -1
+  /\ sc' = [sc EXCEPT ![u] = IF GNoWriterExemption /\ Refused(u, sc[u].od) THEN [@ EXCEPT !.od = -1]
+                               ELSE [@ EXCEPT !.oa = sc[u].odv]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+OpLand(u) ==
+  /\ sc[u].oa # -1
+  /\ sc' = [sc EXCEPT ![u] = IF Stores(u, sc[u].oa) /\ CanLand(u, sc[u].odv)
+                               THEN [@ EXCEPT !.rep = sc[u].od, !.srv = @ + 1, !.od = -1, !.oa = -1]
+                               ELSE [@ EXCEPT !.od = -1, !.oa = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The interceptor's routing to the workload is proven under HTTP at zero;
+\* leaving that mode keeps the interceptor until the capacity is back.
+ProveInterceptor(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode = "http0" /\ ~sc[u].icpt
+  /\ sc' = [sc EXCEPT ![u].icpt = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The transition is authorized once the chain observed the new configuration:
+\* no write decided under an older generation is still on its way.
+DropInterceptor(u) ==
+  /\ ScaleUnit(u) /\ sc[u].mode # "http0" /\ sc[u].icpt /\ sc[u].rep >= sc[u].floor
+  /\ sc' = [sc EXCEPT ![u] = Fence([@ EXCEPT !.icpt = FALSE])]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* Pause: a request is queued while a promotion runs and becomes a pause
+\* revision after the terminal transition; recovery never consumes it.
+RequestPause ==
+  /\ On("pause") /\ ~pz.req /\ ~pz.eff /\ ~pz.resuming
+  /\ \A u \in Units : u[2] = "srv" => sc[u].gen + 2 <= ScaleBudget
+  /\ pz' = [pz EXCEPT !.req = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, sc, barVars, worldVars>>
+  /\ Mon
+
+ApplyPause ==
+  /\ pz.req /\ Open
+  /\ GQueuePause => (dec.phase = "idle" /\ dec.candidate = 0)
+  /\ pz' = [req |-> FALSE, eff |-> TRUE, cert |-> FALSE, resuming |-> FALSE]
+  /\ sc' = NewScaleGen
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
+  /\ Mon
+
+\* The operator sees the workloads, not the autoscalers' decisions in flight.
+\* It certifies on zero replicas observed, with a conditional write on that
+\* read (GPauseDrain): an attempt admitted before the pause carries an older
+\* resourceVersion, conflicts, and is admitted again under the pause.
+CertifyPause ==
+  /\ pz.eff /\ ~pz.cert
+  /\ \A u \in Units : (u[2] = "srv" /\ Live(st[u])) => sc[u].rep = 0 /\ sc[u].dep # "absent"
+  /\ pz' = [pz EXCEPT !.cert = TRUE]
+  /\ sc' = IF GPauseDrain
+            THEN [u \in Units |-> IF u[2] = "srv" /\ Live(st[u]) /\ sc[u].dep # "absent" THEN [sc[u] EXCEPT !.srv = @ + 1] ELSE sc[u]]
+            ELSE sc
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
+  /\ Mon
+
+\* The Deployment object of a workload, apart from the operator's lifecycle of
+\* its root (mechanism "objects"). A create carries no resourceVersion: one
+\* admitted before the pause is stored whenever the name is free, so the guard
+\* keeps the name taken during the pause. The deletion has three paths: by
+\* name, by collection (the request names no object; the guard reads it from
+\* the old object), and an update that removes the last finalizer of an
+\* object deleted earlier. The model bounds one create per workload.
+ObjUnit(u) == On("objects") /\ ScaleUnit(u)
+DeleteRefused(guard, u) == guard /\ PausedFor(u)
+
+CreateAdmit(u, n) ==
+  /\ ObjUnit(u) /\ ~sc[u].cu
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.cu = TRUE, !.cr = IF Refused(u, n) THEN -1 ELSE n]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The API server stores the create only when the name is free.
+CreateLand(u) ==
+  /\ sc[u].cr # -1
+  /\ sc' = [sc EXCEPT ![u] = IF sc[u].dep = "absent"
+                               THEN [@ EXCEPT !.dep = "present", !.rep = sc[u].cr, !.srv = @ + 1, !.cr = -1]
+                               ELSE [@ EXCEPT !.cr = -1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* A deletion by name or by collection; with a finalizer the object stays,
+\* being deleted, until the update that removes it.
+DeleteObject(u, byName, finalizer) ==
+  /\ ObjUnit(u) /\ sc[u].dep = "present"
+  /\ ~DeleteRefused(IF byName THEN GDeleteAdmit ELSE GDeleteCollection, u)
+  /\ sc' = [sc EXCEPT ![u] = IF finalizer THEN [@ EXCEPT !.dep = "deleting"]
+                               ELSE [@ EXCEPT !.dep = "absent", !.rep = 0, !.srv = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+RemoveLastFinalizer(u) ==
+  /\ sc[u].dep = "deleting" /\ ~DeleteRefused(GLastFinalizer, u)
+  /\ sc' = [sc EXCEPT ![u] = [@ EXCEPT !.dep = "absent", !.rep = 0, !.srv = @ + 1]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+\* The deletion of the ScaledObject ends the pause of its workload, so the
+\* garbage collector may delete a Deployment the ScaledObject owns.
+DeleteScaledObject(u) ==
+  /\ ObjUnit(u) /\ ~sc[u].sod
+  /\ sc' = [sc EXCEPT ![u].sod = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, pz, barVars, worldVars>>
+  /\ Mon
+
+Unpause ==
+  /\ On("pause") /\ pz.eff
+  /\ pz' = [pz EXCEPT !.eff = FALSE, !.cert = FALSE, !.resuming = TRUE]
+  /\ sc' = NewScaleGen
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
+  /\ Mon
+
+\* The resumed workloads are back in traffic once their capacity is back.
+ResumeDone ==
+  /\ pz.resuming
+  /\ \A u \in Units : (u[2] = "srv" /\ st[u] = "Retained") => sc[u].rep >= Required(u)
+  /\ pz' = [pz EXCEPT !.resuming = FALSE]
+  /\ sc' = [u \in Units |-> IF u[2] = "srv" /\ st[u] = "Retained" THEN Fence(sc[u]) ELSE sc[u]]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, barVars, worldVars>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+\* Deletion of the environment: closing, drain of every pending write, the
+\* application namespace (listing, deletion, finalization), the execution
+\* namespace, verified absence, the tomb, the acknowledgement.
+
+NoEv == [stage |-> 0, w |-> 0, gen |-> 0, step |-> 0]
+
+\* Closing voids the canary evidence in progress, so no AnalysisRun can be
+\* created from it afterwards (GAnalysisBarrier also covers that creation's
+\* path; the mutant drops both halves).
+Close ==
+  /\ core.deleting /\ Open
+  /\ auth' = [auth EXCEPT !.phase = "Closing", !.ver = @ + 1]
+  /\ cn' = IF GAnalysisBarrier THEN [cn EXCEPT !.ev = NoEv] ELSE cn
+  /\ UNCHANGED <<coreVars, decVars, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+Drain ==
+  /\ auth.phase = "Closing" /\ ~rsv.on
+  /\ GDrainPending => pend = {}
+  /\ auth' = [auth EXCEPT !.phase = "Drained", !.ver = @ + 1]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+DeleteAppNs ==
+  /\ auth.phase = "Drained" /\ ns.app = "Active"
+  /\ ns' = [ns EXCEPT !.app = "Terminating"]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+\* The namespace controller lists what it finds; a listing can miss an object.
+Listings == {AppObjects} \cup {AppObjects \ {o} : o \in AppObjects}
+ListApp(S) ==
+  /\ ns.app = "Terminating" /\ S \in Listings /\ S # {}
+  /\ ns' = [ns EXCEPT !.listed = S]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+DeleteListed ==
+  /\ ns.app = "Terminating" /\ ns.listed # {}
+  /\ LET L == ns.listed IN
+       /\ st' = [u \in Units |-> IF <<"unit", u>> \in L THEN "Gone" ELSE st[u]]
+       /\ sc' = [u \in Units |-> IF <<"unit", u>> \in L THEN [sc[u] EXCEPT !.chains = 0, !.rep = 0] ELSE sc[u]]
+       /\ secret' = [d \in Units |-> IF <<"secret", d>> \in L THEN NoUnit ELSE secret[d]]
+       /\ cn' = IF <<"weighted", NoUnit>> \in L THEN [cn EXCEPT !.w = 0, !.ev = IF GAnalysisBarrier THEN NoEv ELSE @] ELSE cn
+       /\ fl' = [fl EXCEPT !.foreign = @ /\ <<"foreign", NoUnit>> \notin L,
+                           !.foreignHit = @ \/ <<"foreign", NoUnit>> \in L]
+       /\ ns' = [ns EXCEPT !.listed = {}]
+  /\ UNCHANGED <<auth, coreVars, decVars, retired, snap, urv, trafVars, pz, barVars, wk>>
+  /\ Mon
+
+\* Finalization follows a listing that found the namespace empty; without
+\* that check (mutant) it follows any deletion of listed objects.
+FinalizeApp ==
+  /\ ns.app = "Terminating" /\ ns.listed = {}
+  /\ GVerifyAbsence => AppObjects = {}
+  /\ ns' = [ns EXCEPT !.app = "Gone"]
+  /\ inflight' = {}
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, rt, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+DeleteExecNs ==
+  /\ ns.app = "Gone" /\ ns.exec = "Active"
+  /\ ns' = [ns EXCEPT !.exec = "Gone"]
+  /\ cn' = [cn EXCEPT !.ar = NoRun, !.old = NoRun, !.res = NoRun]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+VerifyAbsence ==
+  /\ auth.phase = "Drained" /\ ns.app = "Gone" /\ ns.exec = "Gone" /\ ~ns.verified
+  /\ GVerifyAbsence => EnvObjects = {}
+  /\ ns' = [ns EXCEPT !.verified = TRUE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, wk, fl>>
+  /\ Mon
+
+MarkDeleted ==
+  /\ auth.phase = "Drained" /\ ns.verified /\ ~rsv.on
+  /\ GDrainPending => pend = {}
+  /\ auth' = [auth EXCEPT !.phase = "Deleted", !.ver = @ + 1]
+  /\ fl' = [fl EXCEPT !.tomb = TRUE]
+  /\ UNCHANGED <<coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ Mon
+
+Acknowledge ==
+  /\ auth.phase = "Deleted" /\ ~fl.ack
+  /\ fl' = [fl EXCEPT !.ack = TRUE, !.reserve = FALSE]
+  /\ UNCHANGED <<auth, coreVars, decVars, unitVars, cn, trafVars, scaleVars, barVars, secret, ns, wk>>
+  /\ Mon
+
+-----------------------------------------------------------------------------
+
+Next ==
+  \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ ApiConfirm \/ ApiReject
+  \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
+  \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
+                         \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
+                         \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
+                         \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
+                         \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
+  \/ ResolveWrite \/ SendUpdate
+  \/ \E u \in Units : CleanupPatch(u) \/ Issue(u) \/ CollectSecret(u) \/ RootReady(u)
+                      \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
+                      \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
+                      \/ KedaLand(u) \/ HpaAdmit(u) \/ HpaLand(u) \/ ProveInterceptor(u) \/ DropInterceptor(u) \/ RaiseFloor(u)
+                      \/ OpDecide(u) \/ OpAdmit(u) \/ OpLand(u)
+                      \/ \E m \in {"manual", "hpa", "http0"} : SetMode(u, m)
+                      \/ CreateAdmit(u, 0) \/ CreateAdmit(u, 2) \/ CreateLand(u) \/ RemoveLastFinalizer(u)
+                      \/ DeleteScaledObject(u) \/ \E b, f \in BOOLEAN : DeleteObject(u, b, f)
+                      \/ \E v \in Units : Retarget(u, v)
+  \/ Prepare \/ Takeover \/ GenReady
+  \/ \E l \in Leaders : CommitRetire(l) \/ \E u \in Units : PlanRetire(l, u)
+  \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
+  \/ VerifyTraffic \/ StartAnalysis \/ SendAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
+  \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ SwitchWorker \/ WorkerFail
+  \/ LearnAnswer \/ Requery \/ DetectFailure \/ Restore \/ RestoreDone \/ Abandon
+  \/ AbandonOnLost \/ RollForward \/ CommitActivation \/ Supersede
+  \/ \E x \in Routers : Propagate(x) \/ \E u \in Units : Forward(x, u) \/ Answer(x, u)
+  \/ RequestPause \/ ApplyPause \/ CertifyPause \/ Unpause \/ ResumeDone
+  \/ Close \/ Drain \/ DeleteAppNs \/ \E S \in Listings : ListApp(S)
+  \/ DeleteListed \/ FinalizeApp \/ DeleteExecNs \/ VerifyAbsence \/ MarkDeleted \/ Acknowledge
+
+Spec == Init /\ [][Next]_vars
+
+-----------------------------------------------------------------------------
+\* Safety.
+
+\* The record's version only grows and is only compared for equality with a
+\* version read earlier, so the view keeps whether each read is still
+\* current instead of the numbers. Safety configurations use it.
+View ==
+  <<[auth EXCEPT !.ver = 0], core, dec,
+    [l \in Leaders |-> [plan[l] EXCEPT !.ver = (plan[l].ver = auth.ver)]],
+    st, retired, snap, urv, cn, rt, inflight, sc, pz, att, pend,
+    [rsv EXCEPT !.ver = (rsv.ver = auth.ver)], secret, ns, wk, fl, mon>>
+
+TypeOK ==
+  /\ auth.phase \in {"Open", "Closing", "Drained", "Deleted"} /\ auth.applied <= auth.gen
+  /\ core.desired \in Revs /\ core.delivered \in Revs /\ core.delivered <= core.desired
+  /\ core.active \in Revs
+  /\ dec.confirmed \in Revs /\ dec.candidate \in 0..NRev
+  /\ dec.phase \in {"idle", "preparing", "promoting", "compensating", "compensated", "abandoned"}
+  /\ dec.ab \in 0..NRev
+  /\ \A u \in Units : st[u] \in UnitStates /\ sc[u].rep \in 0..2 /\ sc[u].chains \in 0..2 /\ sc[u].floor \in 0..2
+                      /\ sc[u].ka >= -1 /\ sc[u].ha >= -1 /\ sc[u].hr \in BOOLEAN
+                      /\ sc[u].dep \in {"present", "deleting", "absent"} /\ sc[u].cr \in {-1, 0, 2}
+                      /\ sc[u].cu \in BOOLEAN /\ sc[u].sod \in BOOLEAN /\ sc[u].od \in -1..2 /\ sc[u].oa >= -1 /\ sc[u].ou \in BOOLEAN
+  /\ retired \subseteq Units
+  /\ \A r \in Revs : \A c \in Comps : snap[r][c] \in UnitsOrNone
+  /\ cn.pub \in Steps /\ cn.vstep \in -1..NSteps /\ cn.frozen \in -1..NSteps
+  /\ cn.phase \in {"idle", "starting", "progress", "recovering", "switching", "full"}
+  /\ pend \subseteq Attempts /\ \A a \in pend : att[a].st # "free"
+  /\ inflight \subseteq Routers \X Units
+  /\ \A d \in Units : secret[d] \in UnitsOrNone
+  /\ wk.active \in Units
+
+NoForeignMutation == ~fl.foreignHit
+NoResurrection == ~fl.leaked
+NoStaleMutation == ~fl.stale
+
+\* Deleted only with every object gone, no pending write and the tomb.
+NoFalseDeletion ==
+  auth.phase = "Deleted" => EnvObjects = {} /\ pend = {} /\ fl.tomb
+\* After Deleted nothing of the environment ever appears again.
+NoLateEffect == [][auth.phase = "Deleted" => EnvObjects' = {}]_vars
+
+RetirementIsMonotonic ==
+  \A u \in retired : st[u] \in {"Retiring", "Terminating", "Gone"} /\ u \notin TrueProtected
+
+NoLiveChildDeleted ==
+  Open => \A u \in TrueProtected : u \in Units => st[u] \in {"none", "Preparing", "Retained"}
+
+\* A root that is gone never gets a dependent again.
+NoLateDependent ==
+  [][\A u \in Units : st[u] = "Gone" => \A d \in Units : (secret'[d] = u => secret[d] = u)]_vars
+
+SingleScaleChain ==
+  \A u \in Units : (u[2] = "srv" /\ st[u] \in {"Preparing", "Retained"} /\ On("scale")) =>
+     sc[u].chains = 1 /\ sc[u].target = u
+
+\* The served path keeps the capacity it requires until an authorized
+\* transition (pause certified, or the interceptor proven under HTTP at zero).
+ScaleCapacity ==
+  (Open /\ ~Paused /\ On("scale")) => \A u \in Installed : sc[u].rep >= Required(u)
+
+\* The deletion of a ScaledObject ends the pause of its workload.
+ScaleTransitionSafe ==
+  pz.cert => \A u \in Units : (u[2] = "srv" /\ Live(st[u]) /\ ~sc[u].sod) => sc[u].rep = 0
+
+StablePathAvailable ==
+  (Open /\ ~Paused) => \A x \in Routers : Eff(rt[x]) # {} /\ \A u \in Eff(rt[x]) : Usable(u)
+
+NoTrafficCut == (Open /\ ~Paused) => \A q \in inflight : Usable(q[2])
+
+\* The weights follow the certification: never more than one step beyond the
+\* certified one, never beyond the frozen step in recovery.
+WeightsFollowCertification ==
+  /\ cn.w # 0 /\ cn.phase = "progress" => cn.pub <= cn.vstep + 1
+  /\ cn.w # 0 /\ cn.phase = "recovering" /\ cn.frozen >= 0 => cn.pub <= cn.frozen
+
+\* Recovery resumes only on the exact frozen step, certified in the current
+\* generation, published on the current object.
+ExactSafeStepRecovery ==
+  [][cn.phase = "recovering" /\ cn'.phase = "progress" =>
+       (cn.pub = cn.frozen /\ cn.vstep = cn.frozen /\ cn.vgen = cn.gen /\ cn.w # 0)]_vars
+\* An advance is written only from a step certified in the current generation.
+NoAdvanceBeforeRecert ==
+  [][(cn'.patch.on /\ ~cn.patch.on /\ cn'.patch.step > cn.vstep) =>
+       (cn.vgen = cn.gen /\ cn.pub = cn.vstep /\ cn.phase = "progress")]_vars
+\* A certification is of the current generation and object.
+CertifiedIsCurrent ==
+  [][cn'.vstep # cn.vstep /\ cn'.vstep >= 0 => (cn'.vstep <= cn.pub /\ cn.ev.gen = cn.gen /\ cn.ev.w = cn.w)]_vars
+
+\* An effective pause ends only by the administrator; a queued request is
+\* never consumed without the pause taking effect, and takes effect only
+\* outside a promotion.
+PauseKept == [][pz.eff /\ ~pz'.eff => Unpause]_vars
+PauseRequestKept == [][pz.req /\ ~pz'.req => pz'.eff]_vars
+PauseAfterPromotion == [][~pz.eff /\ pz'.eff => (dec.phase = "idle" /\ dec.candidate = 0)]_vars
+
+\* After a compensation the served content is the confirmed one.
+CompensationRestoresContent ==
+  (Open /\ dec.phase \in {"compensated", "abandoned"} /\ dec.known # "confirmed") =>
+    /\ cn.stable = SrvOf(dec.confirmed) /\ wk.active = WrkOf(dec.confirmed)
+    /\ \A u \in SnapUnits(dec.confirmed) : st[u] = "Retained"
+
+\* Each activation is the current intent, on a certification that answers the
+\* current request, for a cell that served the candidate when it certified.
+ActivationSound ==
+  [][ApiConfirm => (/\ ~core.deleting /\ core.cert.rev = core.desired
+                    /\ core.req.valid /\ core.cert.req = core.req.id)]_vars
+
+\* The core's ACTIVE revision keeps its content in the cell.
+ActiveContentKept == Open => \A u \in SnapUnits(core.active) : st[u] \in {"Preparing", "Retained"}
+
+-----------------------------------------------------------------------------
+\* Progress (section 11.4). Hypotheses, each explicit: the API server is
+\* eventually healthy (strong fairness on storage of a write admitted again
+\* and again); evidence of a crashed write eventually exists (AssumeEvidence);
+\* the garbage collector, the namespace controller, KEDA, the HPA, the
+\* analysis controller and the routers keep acting; the worker of a feasible
+\* candidate eventually heals; the administrator eventually stops toggling the
+\* pause (AdminSettles).
+
+AdminSettles == <>[][~(RequestPause \/ Unpause)]_vars
+EnvironmentSettles ==
+  <>[][~(Lose \/ WorkerFail \/ InvalidateRequest \/ \E a \in Attempts : Crash(a) \/ Timeout(a))]_vars
+
+StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ StoreAnalysis(a)
+
+Fairness ==
+  /\ \A a \in Attempts : /\ WF_vars(Admit(a) \/ Deny(a)) /\ SF_vars(StoreAny(a))
+                         /\ WF_vars(ResolveRead(a)) /\ WF_vars(Forget(a))
+                         /\ WF_vars(DeliverResult(a)) /\ WF_vars(ReadUID(a))
+                         /\ WF_vars(PreconditionMoved(a)) /\ WF_vars(AuditEvidence(a))
+  /\ WF_vars(ResolveWrite)
+  /\ \A u \in Units : /\ WF_vars(CollectSecret(u)) /\ WF_vars(RootReady(u)) /\ WF_vars(DeleteRoot(u))
+                      /\ WF_vars(FinalizeRoot(u)) /\ WF_vars(WorkerHeal(u)) /\ WF_vars(KedaLand(u))
+                      /\ WF_vars(HpaLand(u)) /\ WF_vars(KedaAdmit(u)) /\ WF_vars(HpaAdmit(u)) /\ WF_vars(Issue(u)) /\ WF_vars(CleanupPatch(u))
+  /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
+  /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
+  /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
+  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(ApiConfirm \/ ApiReject)
+  /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
+  /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
+  /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)
+  /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(SwitchWorker)
+  /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(Restore)
+  /\ WF_vars(RestoreDone) /\ WF_vars(Abandon) /\ WF_vars(RollForward) /\ WF_vars(CommitActivation)
+  /\ WF_vars(Supersede) /\ WF_vars(ApplyPause) /\ WF_vars(CertifyPause) /\ WF_vars(ResumeDone)
+  /\ \A u \in Units : WF_vars(KedaDecide(u)) /\ WF_vars(DropInterceptor(u)) /\ WF_vars(RaiseFloor(u))
+  /\ \A x \in Routers : WF_vars(Propagate(x)) /\ \A u \in Units : WF_vars(Answer(x, u))
+  /\ \A l \in Leaders : WF_vars(\E u \in Units : PlanRetire(l, u)) /\ WF_vars(CommitRetire(l))
+
+FairSpec == Spec /\ Fairness
+
+ServesRev(r) ==
+  /\ cn.stable = SrvOf(r) /\ cn.w = 0 /\ wk.active = WrkOf(r)
+  /\ \A x \in Routers : Eff(rt[x]) = {SrvOf(r)}
+
+\* Every intent ends: active or compensated, and the cell serves the content
+\* of the active revision, confirmed in both places.
+Resolves ==
+  (AdminSettles /\ EnvironmentSettles) =>
+    <>[](/\ core.terminal[core.desired] # "none" /\ dec.candidate = 0
+         /\ dec.confirmed = core.active /\ ServesRev(core.active))
+
+\* Profile 1: an executable intent, with no failure, converges for good
+\* (intent, confirmation, content, traffic).
+Converges ==
+  AdminSettles =>
+    <>[](/\ core.active = core.desired /\ dec.confirmed = core.desired /\ dec.candidate = 0
+         /\ ServesRev(core.desired))
+
+\* Profile 2: an inexecutable intent ends compensated with the confirmed content.
+CompensationCompletes ==
+  (AdminSettles /\ EnvironmentSettles) =>
+    <>[](/\ core.terminal[core.desired] = "compensated" /\ dec.candidate = 0
+         /\ dec.phase = "idle" /\ ServesRev(dec.confirmed))
+
+\* A root no role protects is retired, and its dependents are gone.
+RetirementCompletes ==
+  \A u \in Units : (Open /\ st[u] = "Retained" /\ u \notin TrueProtected)
+                     ~> ((st[u] = "Gone" /\ \A d \in Units : secret[d] # u) \/ u \in TrueProtected \/ ~Open)
+
+\* With evidence, a deletion ends acknowledged and empty.
+DeletionCompletes == core.deleting ~> (fl.ack /\ EnvObjects = {})
+
+\* Without evidence for a crashed write, the deletion stays pending: no
+\* Deleted, no ACK, the reserve kept.
+LostStaysPending ==
+  \A a \in Attempts :
+    [](a \in pend /\ att[a].st = "dead" =>
+         [](a \in pend /\ auth.phase # "Deleted" /\ ~fl.ack /\ fl.reserve))
+
+\* Witness: the monitor never reaches the end of its sequence (must fail).
+WitnessUnreached == mon < MonFinal
+=============================================================================

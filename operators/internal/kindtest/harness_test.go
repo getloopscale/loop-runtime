@@ -69,7 +69,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
-	"github.com/getloopscale/loop-runtime/operators/internal/scalepause"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 const (
@@ -343,7 +343,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux.HandleFunc("/hold", holds.serve)
 	mux.HandleFunc("/hold-secret", secretHolds.serve)
 	mux.HandleFunc("/hold-early", earlyHolds.serve)
-	guard, err := scalepause.Admission{Reader: operatorAPI}.Handler()
+	guard, err := scalebounds.Admission{Reader: operatorAPI}.Handler()
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +431,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	// The guard, registered as production registers it, narrowed to this run's namespaces: a
 	// mutant's run, in a process of its own, meets its own guard and not this one.
 	scaleGuard = "kindtest-scale-guard-" + runID
-	guardHooks = scalepause.Webhooks(url("/scale-guard"))
+	guardHooks = scalebounds.Webhooks(url("/scale-guard"))
 	for i := range guardHooks {
 		guardHooks[i].NamespaceSelector.MatchLabels = map[string]string{runLabel: runID}
 	}
