@@ -67,6 +67,7 @@ group_of() {
   case "$1" in
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
     StatusBinding) echo status-binding ;;
+    StatusVersion) echo status-version ;;
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|OperatorUpgrade) echo evolution ;;
@@ -192,6 +193,12 @@ check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
 check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
 check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
+check status-version StatusVersion pass 15
+check status-version-liveness StatusVersion pass 15
+check status-version-without-version StatusVersion property:NeverOlder 10
+check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey 10
+check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
+check status-version-without-read-after StatusVersion property:NeverOlder 10
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
@@ -347,6 +354,7 @@ else
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-binding-deep StatusBinding pass 240
+  check status-version-liveness-deep StatusVersion pass 240
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
   check restore-recovery-deep RestoreRecovery pass 60
