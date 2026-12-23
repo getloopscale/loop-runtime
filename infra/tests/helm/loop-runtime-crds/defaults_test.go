@@ -51,7 +51,6 @@ var deliveryCRDs = []string{
 	"cellenvironments.runtime.getloopscale.com",
 	"environmentregistrations.runtime.getloopscale.com",
 	"environmentreleases.runtime.getloopscale.com",
-	"environmentstatusrecords.runtime.getloopscale.com",
 }
 
 // orphanCRDs were deleted 2026-05-13 (sponsor-direct-approval).

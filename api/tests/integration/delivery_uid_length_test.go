@@ -16,48 +16,35 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// A UID the outbox binds can always be retired later: a resource and a record UID of 128
-// bytes are bound and then retired by a rebinding, and a longer one is refused as malformed
-// when it is first acknowledged or reported, before it could be bound and never retired
-// (the keys of the retired UIDs and records hold the UID, and a B-tree key is at most 2704
-// bytes).
-func TestDeliveryBoundUIDCanAlwaysBeRetired(t *testing.T) {
+// A UID the outbox records can always be retired later: a resource UID of 128 bytes is
+// acknowledged and then retired by an acknowledgement of another, and a longer one is
+// refused as malformed when it is first acknowledged or reported, before it could be
+// recorded and never retired (the key of the retired UIDs holds the UID, and a B-tree key
+// is at most 2704 bytes).
+func TestDeliveryAcknowledgedUIDCanAlwaysBeRetired(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "uid-length", "cell-0")
 	longest := strings.Repeat("u", 128)
 	op1, op2 := uuid.NewString(), uuid.NewString()
 	held := f.deliver(t, env, op1, "a")
-	for name, mutate := range map[string]func(*ports.DeliveryAck){
-		"UID":        func(a *ports.DeliveryAck) { a.ResourceUID = longest + "u" },
-		"record UID": func(a *ports.DeliveryAck) { a.RecordUID = longest + "u" },
-	} {
-		ack := ackPair(held, longest, longest, 1)
-		mutate(&ack)
-		if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "a UID is above 128 bytes") {
-			t.Fatalf("acknowledgement with a %s of 129 bytes: %v, want ErrDeliveryInvalidRequest before any statement", name, err)
-		}
+	if err := f.dispatch.Acknowledge(context.Background(), ackOf(held, longest+"u", 1)); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "above 128 bytes") {
+		t.Fatalf("acknowledgement with a UID of 129 bytes: %v, want ErrDeliveryInvalidRequest before any statement", err)
 	}
-	st := statusOf(env, longest+"u", 1, 1, true)
-	if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "a UID is above 128 bytes") {
+	if err := f.reportErr(statusOf(env, longest+"u", 1, 1, true)); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "above 128 bytes") {
 		t.Fatalf("status of a UID of 129 bytes: %v, want ErrDeliveryInvalidRequest before any statement", err)
 	}
-	st = statusOf(env, "uid-1", 1, 1, true)
-	st.RecordUID = longest + "u"
-	if err := f.dispatch.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryInvalidRequest) || !strings.Contains(err.Error(), "a UID is above 128 bytes") {
-		t.Fatalf("status of a record UID of 129 bytes: %v, want ErrDeliveryInvalidRequest before any statement", err)
-	}
-	f.acknowledge(t, ackPair(held, longest, longest, 1))
+	f.acknowledge(t, ackOf(held, longest, 1))
 	f.settle(t, doutTenant, env, op1)
-	f.acknowledge(t, ackPair(f.deliver(t, env, op2, "b"), "uid-2", "rec-2", 1))
-	if cs := f.cellState(t, env); cs.BoundUID != "uid-2" || cs.BoundRecordUID != "rec-2" {
-		t.Fatalf("cell state = %+v, want uid-2 and rec-2 after the 128-byte UIDs were retired", cs)
+	f.acknowledge(t, ackOf(f.deliver(t, env, op2, "b"), "uid-2", 1))
+	if cs := f.cellState(t, env); cs.AckedResourceUID != "uid-2" {
+		t.Fatalf("cell state = %+v, want uid-2 after the 128-byte UID was retired", cs)
 	}
-	if u, r := f.retiredUIDs(t, env), f.retiredRecords(t, env); len(u) != 1 || u[0] != longest || len(r) != 1 || r[0] != longest {
-		t.Fatalf("retired %v and %v, want the 128-byte UID and record", u, r)
+	if u := f.retiredUIDs(t, env); len(u) != 1 || u[0] != longest {
+		t.Fatalf("retired %v, want the 128-byte UID", u)
 	}
 }
 
-// The tables refuse a UID above 128 bytes (migrations 000095 and 000099) even from the
+// The tables refuse a UID above 128 bytes (migrations 000095 and 000101) even from the
 // schema's owner, under the functions' own refusal, and nothing changes.
 func TestDeliveryTablesRefuseAResourceUIDAbove128Bytes(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
@@ -67,20 +54,17 @@ func TestDeliveryTablesRefuseAResourceUIDAbove128Bytes(t *testing.T) {
 	before := f.deliveryTenantRows(t, doutTenant)
 	long := strings.Repeat("u", 129)
 	for name, q := range map[string]string{
-		"bound UID":       `UPDATE delivery_cell_states SET bound_uid = $2 WHERE environment_uid = $1`,
-		"bound record":    `UPDATE delivery_cell_states SET bound_record_uid = $2 WHERE environment_uid = $1`,
-		"retired UID":     `INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid) SELECT $1, 'cell-0', tenant_id, $2 FROM delivery_environments WHERE environment_uid = $1`,
-		"retired record":  `INSERT INTO delivery_retired_records (environment_uid, cell_id, tenant_id, record_uid) SELECT $1, 'cell-0', tenant_id, $2 FROM delivery_environments WHERE environment_uid = $1`,
-		"acked record":    `UPDATE delivery_commands SET acked_record_uid = $2 WHERE environment_uid = $1 AND state = 'acknowledged'`,
-		"rebind's target": `INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid) SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, $2, 'rec-1' FROM delivery_revisions WHERE environment_uid = $1`,
-		"rebind's record": `INSERT INTO delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, target_resource_uid, target_record_uid) SELECT tenant_id, environment_uid, cell_id, placement_epoch, revision, cell_id, 'rebind', snapshot_digest, 'uid-1', $2 FROM delivery_revisions WHERE environment_uid = $1`,
+		"acknowledged UID": `UPDATE delivery_cell_states SET acked_resource_uid = $2 WHERE environment_uid = $1`,
+		"status UID":       `UPDATE delivery_cell_states SET status_uid = $2 WHERE environment_uid = $1`,
+		"retired UID":      `INSERT INTO delivery_retired_uids (environment_uid, cell_id, tenant_id, resource_uid) SELECT $1, 'cell-0', tenant_id, $2 FROM delivery_environments WHERE environment_uid = $1`,
+		"command's UID":    `UPDATE delivery_commands SET acked_resource_uid = $2 WHERE environment_uid = $1 AND state = 'acknowledged'`,
 	} {
 		if err := f.execAsOwnerRolledBack(t, q, env.UID, long); !isDeliverySQLState(err, "23514") {
 			t.Errorf("a %s of 129 bytes as the owner: %v, want a check violation", name, err)
 		}
 	}
-	_, err := f.worker.Exec(context.Background(), `SELECT delivery_acknowledge_command('cell-0', $1::uuid, $2::uuid, $3, $4, 1, $5)`,
-		held.ID, held.ClaimID, long, testRecord, held.SnapshotDigest)
+	_, err := f.worker.Exec(context.Background(), `SELECT delivery_acknowledge_command('cell-0', $1::uuid, $2::uuid, $3, 1, $4)`,
+		held.ID, held.ClaimID, long, held.SnapshotDigest)
 	if !isDeliverySQLState(err, "LD006") {
 		t.Fatalf("direct acknowledgement of a 129-byte UID: %v, want LD006", err)
 	}
@@ -116,7 +100,7 @@ func TestDeliveryUIDBoundMigratesADatabaseWithALongerUID(t *testing.T) {
 	tx, _ := f.beginAdmin(t)
 	ctx := context.Background()
 	// The database before 000095 knew none of the later delivery migrations either.
-	for _, down := range []string{"000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
+	for _, down := range []string{"000101_delivery_status_version.down.sql", "000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
 		"000095_delivery_resource_uid_length.down.sql"} {
 		if _, err := tx.Exec(ctx, migrationStatements(t, down)); err != nil {
 			t.Fatalf("roll back %s: %v", down, err)

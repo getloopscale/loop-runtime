@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -136,6 +137,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g.answer("/v1/cell/commands/"+commandID+"/defer", http.StatusOK, `{"outcome":"deferred"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/fail", http.StatusOK, `{"outcome":"failed"}`)
 	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"accepted"}`)
+	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[4,0]}`)
 
 	cmds, err := c.Claim(ctx, 4)
 	if err != nil || len(cmds) != 1 || cmds[0].ID != commandID || cmds[0].Revision != 3 || string(cmds[0].Snapshot) != "snapshot" {
@@ -148,8 +150,8 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 		want string
 	}{
 		{"acknowledge", func() error {
-			return c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: "ab", RecordUID: "rec-1"})
-		}, ackPath, `{"claim_id":"` + claimID + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"ab","record_uid":"rec-1"}`},
+			return c.Acknowledge(ctx, commandID, cellapi.Acknowledgement{ClaimID: claimID, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: "ab"})
+		}, ackPath, `{"claim_id":"` + claimID + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"ab"}`},
 		{"defer", func() error {
 			return c.Defer(ctx, commandID, cellapi.Deferral{ClaimID: claimID, RetryAfterSeconds: 30, Reason: "busy"})
 		}, "/v1/cell/commands/" + commandID + "/defer", `{"claim_id":"` + claimID + `","retry_after_seconds":30,"reason":"busy"}`},
@@ -157,8 +159,19 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 			return c.Fail(ctx, commandID, cellapi.Failure{ClaimID: claimID, Reason: "bad"})
 		}, "/v1/cell/commands/" + commandID + "/fail", `{"claim_id":"` + claimID + `","reason":"bad"}`},
 		{"status", func() error {
-			return c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", ResourceUID: "u", RecordUID: "r", Seq: 7, PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab"})
-		}, "/v1/cell/statuses", `{"environment_uid":"e","resource_uid":"u","record_uid":"r","seq":7,"placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab"}`},
+			changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", Version: 7, ResourceUID: "u", PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab"})
+			if err == nil && !changed {
+				return errors.New("an accepted status is reported unchanged")
+			}
+			return err
+		}, "/v1/cell/statuses", `{"environment_uid":"e","version":7,"resource_uid":"u","placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab"}`},
+		{"versions", func() error {
+			versions, err := c.StatusVersions(ctx, []string{"e", "f"})
+			if err == nil && (len(versions) != 2 || versions[0] != 4 || versions[1] != 0) {
+				return fmt.Errorf("versions %v, want [4 0]", versions)
+			}
+			return err
+		}, "/v1/cell/statuses/versions", `{"environment_uids":["e","f"]}`},
 	}
 	for _, s := range steps {
 		if err := s.call(); err != nil {
@@ -222,6 +235,30 @@ func TestClientTellsARefusalFromAnUnknownOutcome(t *testing.T) {
 		if !errors.Is(err, cellapi.ErrUnavailable) || cellapi.CodeOf(err) != "" {
 			t.Fatalf("%s: %v, want ErrUnavailable and no code", tc.name, err)
 		}
+	}
+}
+
+// A status the outbox held is unchanged, not an error; versions must answer one number per
+// environment asked, and no more environments than MaxVersionsBatch are asked.
+func TestClientReadsStatusOutcomesAndVersions(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	c := p.client(t, g, 1<<20)
+	ctx := context.Background()
+	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"unchanged"}`)
+	if changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e"}); err != nil || changed {
+		t.Fatalf("unchanged: %v, %v, want false and no error", changed, err)
+	}
+	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[1]}`)
+	if _, err := c.StatusVersions(ctx, []string{"e", "f"}); !errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("one version for two environments: %v, want ErrUnavailable", err)
+	}
+	before := len(g.requests())
+	if _, err := c.StatusVersions(ctx, make([]string, cellapi.MaxVersionsBatch+1)); err == nil || errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("%d environments: %v, want a refusal before any request", cellapi.MaxVersionsBatch+1, err)
+	}
+	if len(g.requests()) != before {
+		t.Fatal("an oversized versions request was sent")
 	}
 }
 

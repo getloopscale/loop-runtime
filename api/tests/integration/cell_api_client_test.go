@@ -75,7 +75,7 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 	}
 	ack, deferred, failed := byName["client-ack"], byName["client-defer"], byName["client-fail"]
 
-	reply := cellapi.Acknowledgement{ClaimID: ack.ClaimID, ResourceUID: "uid-a", RecordUID: testRecord, Generation: 1, SnapshotDigest: ack.SnapshotDigest}
+	reply := cellapi.Acknowledgement{ClaimID: ack.ClaimID, ResourceUID: "uid-a", Generation: 1, SnapshotDigest: ack.SnapshotDigest}
 	if err := client.Acknowledge(ctx, ack.ID, reply); err != nil {
 		t.Fatalf("acknowledge: %v", err)
 	}
@@ -83,22 +83,26 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 	if err := client.Acknowledge(ctx, ack.ID, reply); err != nil {
 		t.Fatalf("acknowledge again: %v", err)
 	}
+	versions, err := client.StatusVersions(ctx, []string{ack.EnvironmentUID, deferred.EnvironmentUID})
+	if err != nil || len(versions) != 2 || versions[0] != 1 || versions[1] != 0 {
+		t.Fatalf("status versions = %v, %v, want [1 0]", versions, err)
+	}
 	status := cellapi.Status{
-		EnvironmentUID: ack.EnvironmentUID, ResourceUID: "uid-a", RecordUID: testRecord, Seq: 1, PlacementEpoch: ack.PlacementEpoch,
+		EnvironmentUID: ack.EnvironmentUID, Version: versions[0], ResourceUID: "uid-a", PlacementEpoch: ack.PlacementEpoch,
 		Revision: ack.Revision, Generation: 1, ObservedGeneration: 1, Ready: true, SnapshotDigest: ack.SnapshotDigest,
 	}
-	if err := client.ReportStatus(ctx, status); err != nil {
-		t.Fatalf("report a status: %v", err)
+	if changed, err := client.ReportStatus(ctx, status); err != nil || !changed {
+		t.Fatalf("report a status: %v, %v", changed, err)
 	}
-	if got := cellapi.CodeOf(client.ReportStatus(ctx, status)); got != cellapi.CodeStatusStale {
-		t.Fatalf("the same status again: code %q, want %s", got, cellapi.CodeStatusStale)
+	if _, err := client.ReportStatus(ctx, status); cellapi.CodeOf(err) != cellapi.CodeStatusStale {
+		t.Fatalf("the same status at the old version: %v, want %s", err, cellapi.CodeStatusStale)
 	}
 
 	if err := client.Defer(ctx, deferred.ID, cellapi.Deferral{ClaimID: deferred.ClaimID, RetryAfterSeconds: 30, Reason: "cell busy"}); err != nil {
 		t.Fatalf("defer: %v", err)
 	}
 	if got := cellapi.CodeOf(client.Acknowledge(ctx, deferred.ID, cellapi.Acknowledgement{
-		ClaimID: deferred.ClaimID, ResourceUID: "uid-d", RecordUID: testRecord, Generation: 1, SnapshotDigest: deferred.SnapshotDigest,
+		ClaimID: deferred.ClaimID, ResourceUID: "uid-d", Generation: 1, SnapshotDigest: deferred.SnapshotDigest,
 	})); got != cellapi.CodeClaimNotCurrent {
 		t.Fatalf("acknowledge a deferred command: code %q, want %s", got, cellapi.CodeClaimNotCurrent)
 	}
@@ -121,8 +125,8 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 			t.Fatalf("commands are %q, want %q", states, want)
 		}
 	}
-	if st := f.cellState(t, envs[ack.EnvironmentUID]); st.BoundUID != "uid-a" || st.AcceptedSeq != 1 {
-		t.Fatalf("cell state = %+v, want uid-a bound and status 1 accepted", st)
+	if st := f.cellState(t, envs[ack.EnvironmentUID]); st.AckedResourceUID != "uid-a" || st.StatusVersion != 2 || st.Status == nil {
+		t.Fatalf("cell state = %+v, want uid-a acknowledged and its status accepted at version 2", st)
 	}
 
 	gw.stop(t)
