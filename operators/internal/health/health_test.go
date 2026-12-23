@@ -20,45 +20,80 @@ const (
 	svcUID     = types.UID("svc-uid")
 	currentRS  = types.UID("rs-current")
 	previousRS = types.UID("rs-previous")
-	revision   = int64(7)
+	newImage   = "registry.example/web@sha256:3333"
+	oldImage   = "registry.example/web@sha256:2222"
+	newHash    = "h3"
+	oldHash    = "h2"
+)
+
+var (
+	release = health.Release{Epoch: 1, Revision: 7}
+	created = metav1.Unix(1000, 0)
 )
 
 func controller(uid types.UID) []metav1.OwnerReference {
 	return []metav1.OwnerReference{{UID: uid, Controller: ptr.To(true)}}
 }
 
-func pod(name string, rs types.UID, ready bool) corev1.Pod {
+func template(image, hash string) corev1.PodTemplateSpec {
+	labels := map[string]string{"app": "web"}
+	if hash != "" {
+		labels[appsv1.DefaultDeploymentUniqueLabelKey] = hash
+	}
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: labels},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: image}}},
+	}
+}
+
+func replicaSet(name string, uid types.UID, image, hash, revision string, at metav1.Time) appsv1.ReplicaSet {
+	return appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid, CreationTimestamp: at, OwnerReferences: controller(depUID),
+			Labels:      map[string]string{"app": "web", appsv1.DefaultDeploymentUniqueLabelKey: hash},
+			Annotations: map[string]string{"deployment.kubernetes.io/revision": revision}},
+		Spec: appsv1.ReplicaSetSpec{Template: template(image, hash)},
+	}
+}
+
+func pod(name string, rs types.UID, image, hash, ip string, ready bool) corev1.Pod {
 	cond := corev1.ConditionFalse
 	if ready {
 		cond = corev1.ConditionTrue
 	}
+	t := template(image, hash)
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), OwnerReferences: controller(rs)},
-		Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: cond}}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), OwnerReferences: controller(rs), Labels: t.Labels},
+		Spec:       t.Spec,
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, PodIPs: []corev1.PodIP{{IP: ip}},
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: cond}}},
 	}
 }
 
-func endpoint(podName string, ready bool) discoveryv1.Endpoint {
+func endpoint(podName, ip string, ready *bool) discoveryv1.Endpoint {
 	return discoveryv1.Endpoint{
-		Conditions: discoveryv1.EndpointConditions{Ready: ptr.To(ready)},
+		Addresses:  []string{ip},
+		Conditions: discoveryv1.EndpointConditions{Ready: ready},
 		TargetRef:  &corev1.ObjectReference{Kind: "Pod", Name: podName, UID: types.UID(podName)},
 	}
 }
 
-func slice(owner types.UID, endpoints ...discoveryv1.Endpoint) discoveryv1.EndpointSlice {
+func slice(name string, owner types.UID, family discoveryv1.AddressType, endpoints ...discoveryv1.Endpoint) discoveryv1.EndpointSlice {
 	return discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Name: "web-x", Labels: map[string]string{discoveryv1.LabelServiceName: "web"}, OwnerReferences: controller(owner)},
-		Endpoints:  endpoints,
+		ObjectMeta:  metav1.ObjectMeta{Name: name, Labels: map[string]string{discoveryv1.LabelServiceName: "web"}, OwnerReferences: controller(owner)},
+		AddressType: family,
+		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Port: ptr.To(int32(8080))}},
+		Endpoints:   endpoints,
 	}
 }
 
 // healthy is a server at two replicas of its current template, both ready and behind its
-// Service, with the route proven.
+// Service, with the route proven, and the ReplicaSet of the previous template scaled to zero.
 func healthy() (health.Expectation, health.Observation) {
-	exp := health.Expectation{Role: health.RoleServerDirect, Revision: revision, DeploymentUID: depUID, ServiceUID: svcUID}
+	exp := health.Expectation{Component: "web", Role: health.RoleServerDirect, Release: release, MinReplicas: 2, DeploymentUID: depUID, ServiceUID: svcUID}
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", UID: depUID, Generation: 4, Annotations: map[string]string{"deployment.kubernetes.io/revision": "3"}},
-		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))},
+		Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+			Template: template(newImage, "")},
 		Status: appsv1.DeploymentStatus{ObservedGeneration: 4, Replicas: 2, UpdatedReplicas: 2, ReadyReplicas: 2, AvailableReplicas: 2,
 			Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionTrue, Reason: "NewReplicaSetAvailable"},
 				{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}}},
@@ -66,22 +101,24 @@ func healthy() (health.Expectation, health.Observation) {
 	obs := health.Observation{
 		Deployment: dep,
 		ReplicaSets: []appsv1.ReplicaSet{
-			{ObjectMeta: metav1.ObjectMeta{Name: "web-3", UID: currentRS, OwnerReferences: controller(depUID), Annotations: map[string]string{"deployment.kubernetes.io/revision": "3"}}},
-			{ObjectMeta: metav1.ObjectMeta{Name: "web-2", UID: previousRS, OwnerReferences: controller(depUID), Annotations: map[string]string{"deployment.kubernetes.io/revision": "2"}}},
+			replicaSet("web-h2", previousRS, oldImage, oldHash, "2", metav1.Unix(500, 0)),
+			replicaSet("web-h3", currentRS, newImage, newHash, "3", created),
 		},
-		Pods:           []corev1.Pod{pod("web-3-a", currentRS, true), pod("web-3-b", currentRS, true)},
-		Service:        &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: svcUID}},
-		EndpointSlices: []discoveryv1.EndpointSlice{slice(svcUID, endpoint("web-3-a", true), endpoint("web-3-b", true))},
-		Evidence:       health.Evidence{TemplateApplied: true, RouteProven: true},
-		Stable:         true,
+		Pods: []corev1.Pod{pod("web-a", currentRS, newImage, newHash, "10.0.0.1", true), pod("web-b", currentRS, newImage, newHash, "10.0.0.2", true)},
+		Service: &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: svcUID},
+			Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}, IPFamilies: []corev1.IPFamily{corev1.IPv4Protocol}}},
+		EndpointSlices: []discoveryv1.EndpointSlice{slice("web-x", svcUID, discoveryv1.AddressTypeIPv4,
+			endpoint("web-a", "10.0.0.1", ptr.To(true)), endpoint("web-b", "10.0.0.2", ptr.To(true)))},
+		Evidence: health.Evidence{TemplateApplied: release, RouteProven: release},
+		Stable:   true,
 	}
 	return exp, obs
 }
 
 func worker() (health.Expectation, health.Observation) {
 	exp, obs := healthy()
-	exp.Role, exp.ServiceUID = health.RoleWorkerReplicas, ""
-	obs.Service, obs.EndpointSlices, obs.Evidence.RouteProven = nil, nil, false
+	exp.Component, exp.Role, exp.ServiceUID = "worker", health.RoleWorkerReplicas, ""
+	obs.Service, obs.EndpointSlices, obs.Evidence.RouteProven = nil, nil, health.Release{}
 	return exp, obs
 }
 
@@ -97,61 +134,176 @@ func TestReadinessByComponentRole(t *testing.T) {
 	}{
 		{"a server meeting every rule", healthy, func(*health.Expectation, *health.Observation) {}, health.StatusReady, health.ReasonReady},
 		{"a worker meeting every rule, with no Service or route", worker, func(*health.Expectation, *health.Observation) {}, health.StatusReady, health.ReasonReady},
+		{"endpoints with no ready condition, which means ready", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints = []discoveryv1.Endpoint{endpoint("web-a", "10.0.0.1", nil), endpoint("web-b", "10.0.0.2", nil)}
+		}, health.StatusReady, health.ReasonReady},
+		{"the replica sets listed in the other order", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.ReplicaSets[0], o.ReplicaSets[1] = o.ReplicaSets[1], o.ReplicaSets[0]
+		}, health.StatusReady, health.ReasonReady},
+		{"a Deployment with no revision annotation", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Deployment.Annotations = nil
+		}, health.StatusReady, health.ReasonReady},
 		{"a role with no rule here", healthy, func(e *health.Expectation, _ *health.Observation) { e.Role = "server-canary" },
 			health.StatusUnknown, health.ReasonUnsupportedRole},
+		{"an expectation with no release", healthy, func(e *health.Expectation, o *health.Observation) {
+			e.Release, o.Evidence = health.Release{}, health.Evidence{}
+		}, health.StatusUnknown, health.ReasonInvalidExpectation},
+		{"an expectation with no required replica", healthy, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = 0 },
+			health.StatusUnknown, health.ReasonInvalidExpectation},
 		{"no Deployment", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment = nil },
 			health.StatusUnknown, health.ReasonWorkloadNotFound},
 		{"a Deployment of the same name the operator did not create", healthy, func(e *health.Expectation, _ *health.Observation) { e.DeploymentUID = "other" },
 			health.StatusUnknown, health.ReasonWorkloadReplaced},
-		{"the scale changed while the Deployment was read", healthy, func(_ *health.Expectation, o *health.Observation) { o.Stable = false },
+		{"a Deployment being deleted", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Deployment.DeletionTimestamp, o.Deployment.Finalizers = &created, []string{"example.com/hold"}
+		}, health.StatusUnknown, health.ReasonWorkloadDeleting},
+		{"objects that changed while they were read", healthy, func(_ *health.Expectation, o *health.Observation) { o.Stable = false },
 			health.StatusUnknown, health.ReasonChangedDuringReading},
 		{"a generation the controller has not observed", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Generation = 5 },
 			health.StatusProgressing, health.ReasonGenerationNotObserved},
-		{"a template the operator did not apply", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.TemplateApplied = false },
+		{"an observed generation ahead of the Deployment", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Status.ObservedGeneration = 5 },
+			health.StatusUnknown, health.ReasonGenerationAhead},
+		{"a template the operator did not apply", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.TemplateApplied = health.Release{} },
 			health.StatusProgressing, health.ReasonTemplateNotApplied},
+		{"a template applied for the previous release", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.TemplateApplied = health.Release{Epoch: 1, Revision: 6}
+		}, health.StatusProgressing, health.ReasonTemplateNotApplied},
+		{"a template applied for the same revision of another epoch", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.TemplateApplied = health.Release{Epoch: 2, Revision: 7}
+		}, health.StatusProgressing, health.ReasonTemplateNotApplied},
 		{"a rollout past its progress deadline", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Deployment.Status.Conditions[0] = appsv1.DeploymentCondition{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}
 		}, health.StatusStalled, health.ReasonProgressDeadline},
 		{"zero replicas", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Spec.Replicas = ptr.To(int32(0)) },
 			health.StatusUnknown, health.ReasonScaleOutsideRole},
+		{"a scale below what the release requires", healthy, func(e *health.Expectation, _ *health.Observation) { e.MinReplicas = 4 },
+			health.StatusProgressing, health.ReasonScaleBelowRelease},
 		{"a scale raised past the updated replicas", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Spec.Replicas = ptr.To(int32(3)) },
 			health.StatusProgressing, health.ReasonReplicasNotUpdated},
-		{"the previous version still ready", healthy, func(_ *health.Expectation, o *health.Observation) {
+		{"the previous version still counted", healthy, func(_ *health.Expectation, o *health.Observation) {
 			o.Deployment.Status.Replicas = 3
-			o.Pods = append(o.Pods, pod("web-2-a", previousRS, true))
+			o.Pods = append(o.Pods, pod("web-old", previousRS, oldImage, oldHash, "10.0.0.9", true))
 		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a scale down not converged yet", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Deployment.Status = appsv1.DeploymentStatus{ObservedGeneration: 4, Replicas: 3, UpdatedReplicas: 3, ReadyReplicas: 3, AvailableReplicas: 3, Conditions: o.Deployment.Status.Conditions}
+		}, health.StatusProgressing, health.ReasonReplicasNotConverged},
+		{"more pods of the current template than the scale", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods = append(o.Pods, pod("web-c", currentRS, newImage, newHash, "10.0.0.3", true))
+		}, health.StatusProgressing, health.ReasonReplicasNotConverged},
 		{"replicas not ready", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Status.ReadyReplicas = 1 },
 			health.StatusProgressing, health.ReasonReplicasNotReady},
 		{"replicas not available", healthy, func(_ *health.Expectation, o *health.Observation) { o.Deployment.Status.AvailableReplicas = 1 },
 			health.StatusProgressing, health.ReasonReplicasNotAvailable},
-		{"no ReplicaSet at the Deployment's revision", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Deployment.Annotations["deployment.kubernetes.io/revision"] = "4"
-		}, health.StatusUnknown, health.ReasonCurrentPodsUnknown},
-		{"a ReplicaSet at the revision controlled by another Deployment", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.ReplicaSets[0].OwnerReferences = controller("other")
-		}, health.StatusUnknown, health.ReasonCurrentPodsUnknown},
-		{"a status counting a pod that is not ready", healthy, func(_ *health.Expectation, o *health.Observation) { o.Pods[1] = pod("web-3-b", currentRS, false) },
+		{"no ReplicaSet with the Deployment's template", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.ReplicaSets = o.ReplicaSets[:1]
+		}, health.StatusProgressing, health.ReasonCurrentReplicaSetNotFound},
+		{"a ReplicaSet with the Deployment's template controlled by another Deployment", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.ReplicaSets[1].OwnerReferences = controller("other")
+		}, health.StatusProgressing, health.ReasonCurrentReplicaSetNotFound},
+		{"a ReplicaSet at the Deployment's revision with the previous template", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.ReplicaSets[0].Annotations["deployment.kubernetes.io/revision"] = "3"
+			o.ReplicaSets = o.ReplicaSets[:1]
+			o.Pods = []corev1.Pod{pod("web-a", previousRS, oldImage, oldHash, "10.0.0.1", true), pod("web-b", previousRS, oldImage, oldHash, "10.0.0.2", true)}
+		}, health.StatusProgressing, health.ReasonCurrentReplicaSetNotFound},
+		{"two ReplicaSets with the Deployment's template, the oldest is the controller's", healthy, func(_ *health.Expectation, o *health.Observation) {
+			twin := replicaSet("web-h3b", "rs-twin", newImage, "h3b", "3", metav1.Unix(2000, 0))
+			o.ReplicaSets = append([]appsv1.ReplicaSet{twin}, o.ReplicaSets...)
+			o.Pods = []corev1.Pod{pod("web-a", "rs-twin", newImage, "h3b", "10.0.0.1", true), pod("web-b", "rs-twin", newImage, "h3b", "10.0.0.2", true)}
+		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a ReplicaSet being deleted", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.ReplicaSets[1].DeletionTimestamp, o.ReplicaSets[1].Finalizers = &created, []string{"example.com/hold"}
+		}, health.StatusUnknown, health.ReasonWorkloadDeleting},
+		{"a status counting a pod that is not ready", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1] = pod("web-b", currentRS, newImage, newHash, "10.0.0.2", false)
+		}, health.StatusProgressing, health.ReasonReplicasNotReady},
+		{"a ready pod of the current template being deleted", healthy, func(_ *health.Expectation, o *health.Observation) { o.Pods[1].DeletionTimestamp = &created },
 			health.StatusProgressing, health.ReasonReplicasNotReady},
-		{"a ready pod being deleted", healthy, func(_ *health.Expectation, o *health.Observation) { o.Pods[1].DeletionTimestamp = &metav1.Time{} },
-			health.StatusProgressing, health.ReasonReplicasNotReady},
+		{"a pod adopted by the current ReplicaSet with another image", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Spec.Containers[0].Image = oldImage
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod of the current ReplicaSet with another template hash", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[1].Labels = map[string]string{"app": "web", appsv1.DefaultDeploymentUniqueLabelKey: oldHash}
+		}, health.StatusProgressing, health.ReasonPodsNotOfTemplate},
+		{"a pod of the previous version still running while being deleted", worker, func(_ *health.Expectation, o *health.Observation) {
+			old := pod("web-old", previousRS, oldImage, oldHash, "10.0.0.9", true)
+			old.DeletionTimestamp = &created
+			o.Pods = append(o.Pods, old)
+		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a pod of the previous version the status does not count yet", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods = append(o.Pods, pod("web-old", previousRS, oldImage, oldHash, "10.0.0.9", true))
+		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a pod of the previous version the Deployment no longer selects", worker, func(_ *health.Expectation, o *health.Observation) {
+			old := pod("web-old", previousRS, oldImage, oldHash, "10.0.0.9", true)
+			old.Labels = map[string]string{"app": "web-before"}
+			o.Pods = append(o.Pods, old)
+		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a pod the Deployment selects that no ReplicaSet controls", worker, func(_ *health.Expectation, o *health.Observation) {
+			orphan := pod("web-orphan", "", oldImage, "", "10.0.0.8", true)
+			orphan.OwnerReferences = nil
+			o.Pods = append(o.Pods, orphan)
+		}, health.StatusProgressing, health.ReasonOldReplicasPending},
+		{"a pod of the previous version that has ended", worker, func(_ *health.Expectation, o *health.Observation) {
+			old := pod("web-old", previousRS, oldImage, oldHash, "10.0.0.9", false)
+			old.Status.Phase = corev1.PodSucceeded
+			o.Pods = append(o.Pods, old)
+		}, health.StatusReady, health.ReasonReady},
 		{"no Service", healthy, func(_ *health.Expectation, o *health.Observation) { o.Service = nil },
 			health.StatusUnknown, health.ReasonServiceNotFound},
 		{"a Service of the same name the operator did not create", healthy, func(e *health.Expectation, _ *health.Observation) { e.ServiceUID = "other" },
 			health.StatusUnknown, health.ReasonServiceReplaced},
+		{"a Service being deleted", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.DeletionTimestamp, o.Service.Finalizers = &created, []string{"example.com/hold"}
+		}, health.StatusUnknown, health.ReasonServiceDeleting},
 		{"a Service routing to a pod of the previous version", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.Pods = append(o.Pods, pod("web-2-a", previousRS, true))
-			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, endpoint("web-2-a", true))
-		}, health.StatusProgressing, health.ReasonEndpointsServeOldPods},
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, endpoint("web-old", "10.0.0.9", ptr.To(true)))
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a pod of the previous version behind the Service with no ready condition", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, endpoint("web-old", "10.0.0.9", nil))
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a terminating pod of the previous version still serving", healthy, func(_ *health.Expectation, o *health.Observation) {
+			ep := endpoint("web-old", "10.0.0.9", ptr.To(false))
+			ep.Conditions.Serving, ep.Conditions.Terminating = ptr.To(true), ptr.To(true)
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, ep)
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"an endpoint with no pod behind the Service", healthy, func(_ *health.Expectation, o *health.Observation) {
+			ep := endpoint("x", "10.0.0.7", nil)
+			ep.TargetRef = nil
+			o.EndpointSlices[0].Endpoints = append(o.EndpointSlices[0].Endpoints, ep)
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"an endpoint naming something other than a pod, with a pod's UID", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints[1].TargetRef.Kind = "Node"
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"an endpoint naming a current pod at another address", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints[1].Addresses = []string{"10.0.0.9"}
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
+		{"a slice of the previous Service still labelled for this one", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices = append(o.EndpointSlices, slice("web-old", "svc-before", discoveryv1.AddressTypeIPv4, endpoint("web-old", "10.0.0.9", ptr.To(true))))
+		}, health.StatusProgressing, health.ReasonEndpointsServeOtherPods},
 		{"a Service with an endpoint not ready", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.EndpointSlices[0].Endpoints[1] = endpoint("web-3-b", false)
+			o.EndpointSlices[0].Endpoints[1] = endpoint("web-b", "10.0.0.2", ptr.To(false))
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
-		{"endpoints of a slice another Service owns", healthy, func(_ *health.Expectation, o *health.Observation) {
-			o.EndpointSlices[0].OwnerReferences = controller("other")
+		{"a current pod behind the Service serving but not ready", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Endpoints[1].Conditions = discoveryv1.EndpointConditions{Ready: ptr.To(false), Serving: ptr.To(true)}
 		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
-		{"a route not proven for the revision", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.RouteProven = false },
+		{"a slice of another Service", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Labels[discoveryv1.LabelServiceName] = "other"
+		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		{"a slice without the Service's port", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.EndpointSlices[0].Ports = nil
+		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		{"a pod behind a dual-stack Service in one address family only", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Service.Spec.IPFamilies = []corev1.IPFamily{corev1.IPv4Protocol, corev1.IPv6Protocol}
+			o.Pods[1].Status.PodIPs = append(o.Pods[1].Status.PodIPs, corev1.PodIP{IP: "fd00::2"})
+			o.EndpointSlices = append(o.EndpointSlices, slice("web-6", svcUID, discoveryv1.AddressTypeIPv6, endpoint("web-b", "fd00::2", ptr.To(true))))
+		}, health.StatusProgressing, health.ReasonEndpointsNotReady},
+		{"a route not proven for the release", healthy, func(_ *health.Expectation, o *health.Observation) { o.Evidence.RouteProven = health.Release{} },
 			health.StatusProgressing, health.ReasonRouteNotProven},
-		{"a worker with a pod not ready", worker, func(_ *health.Expectation, o *health.Observation) { o.Pods[0] = pod("web-3-a", currentRS, false) },
-			health.StatusProgressing, health.ReasonReplicasNotReady},
+		{"a route proven for the previous release", healthy, func(_ *health.Expectation, o *health.Observation) {
+			o.Evidence.RouteProven = health.Release{Epoch: 1, Revision: 6}
+		}, health.StatusProgressing, health.ReasonRouteNotProven},
+		{"a worker with a pod not ready", worker, func(_ *health.Expectation, o *health.Observation) {
+			o.Pods[0] = pod("web-a", currentRS, newImage, newHash, "10.0.0.1", false)
+		}, health.StatusProgressing, health.ReasonReplicasNotReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exp, obs := tc.base()
@@ -160,42 +312,61 @@ func TestReadinessByComponentRole(t *testing.T) {
 			if got.Status != tc.status || got.Reason != tc.reason {
 				t.Fatalf("got %s/%s (%s), want %s/%s", got.Status, got.Reason, got.Message, tc.status, tc.reason)
 			}
-			if got.Certifies(revision) != (tc.status == health.StatusReady) {
-				t.Fatalf("Certifies(%d) = %v for %s", revision, got.Certifies(revision), got.Status)
+			if got.Certifies(exp.Component, release) != (tc.status == health.StatusReady) {
+				t.Fatalf("Certifies(%s, %v) = %v for %s", exp.Component, release, got.Certifies(exp.Component, release), got.Status)
 			}
 		})
 	}
 }
 
-// A ready result certifies its own revision and no other: starting a new revision
-// invalidates the readiness of the previous one.
-func TestReadinessIsOfOneRevision(t *testing.T) {
+// A ready result certifies its own component and release and no other: a new release
+// invalidates the readiness of the previous one, and an observation made for the previous
+// release does not certify the new one.
+func TestReadinessIsOfOneRelease(t *testing.T) {
 	exp, obs := healthy()
 	got := health.Evaluate(exp, obs)
-	if !got.Certifies(revision) {
-		t.Fatalf("the healthy server does not certify its revision: %+v", got)
+	if !got.Certifies("web", release) {
+		t.Fatalf("the healthy server does not certify its release: %+v", got)
 	}
-	if got.Certifies(revision + 1) {
-		t.Fatal("a result of the previous revision certified the next one")
+	next := health.Release{Epoch: release.Epoch, Revision: release.Revision + 1}
+	if got.Certifies("web", next) || got.Certifies("web", health.Release{Epoch: release.Epoch + 1, Revision: release.Revision}) {
+		t.Fatal("a result of one release certified another")
+	}
+	if got.Certifies("worker", release) {
+		t.Fatal("a result of one component certified another")
+	}
+	exp.Release = next
+	if again := health.Evaluate(exp, obs); again.Certifies("web", next) {
+		t.Fatalf("an observation made for release %v certified release %v: %+v", release, next, again)
 	}
 }
 
-// The revision is ready only when every component certifies it: a healthy server with its
-// worker unavailable is not.
-func TestRevisionNeedsEveryComponent(t *testing.T) {
+// The release is ready only when every component it declares certifies it: a healthy server
+// with its worker unavailable is not, nor a server alone, nor a result counted twice.
+func TestReleaseNeedsEveryComponent(t *testing.T) {
 	sexp, sobs := healthy()
 	wexp, wobs := worker()
-	wobs.Pods[0] = pod("web-3-a", currentRS, false)
-	results := []health.Result{health.Evaluate(sexp, sobs), health.Evaluate(wexp, wobs)}
-	if health.CertifiesAll(results, revision) {
-		t.Fatal("a revision with its worker unavailable was certified")
+	components := []string{"web", "worker"}
+	wobs.Pods[0] = pod("web-a", currentRS, newImage, newHash, "10.0.0.1", false)
+	server, sick := health.Evaluate(sexp, sobs), health.Evaluate(wexp, wobs)
+	if health.CertifiesAll(components, []health.Result{server, sick}, release) {
+		t.Fatal("a release with its worker unavailable was certified")
 	}
-	if health.CertifiesAll(nil, revision) {
-		t.Fatal("a revision with no component was certified")
+	if health.CertifiesAll(components, []health.Result{server}, release) {
+		t.Fatal("a release was certified by its server alone")
 	}
-	wobs.Pods[0] = pod("web-3-a", currentRS, true)
-	results[1] = health.Evaluate(wexp, wobs)
-	if !health.CertifiesAll(results, revision) {
-		t.Fatalf("a revision with every component ready was not certified: %+v", results)
+	if health.CertifiesAll(components, []health.Result{server, server}, release) {
+		t.Fatal("a release was certified by its server counted twice")
+	}
+	if health.CertifiesAll(nil, nil, release) {
+		t.Fatal("a release with no component was certified")
+	}
+	wobs.Pods[0] = pod("web-a", currentRS, newImage, newHash, "10.0.0.1", true)
+	ready := health.Evaluate(wexp, wobs)
+	if !health.CertifiesAll(components, []health.Result{ready, server}, release) {
+		t.Fatalf("a release with every component ready was not certified: %+v %+v", server, ready)
+	}
+	if health.CertifiesAll([]string{"web", "cron"}, []health.Result{server, ready}, release) {
+		t.Fatal("a release was certified with a result of a component it does not declare")
 	}
 }

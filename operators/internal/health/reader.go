@@ -7,89 +7,144 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Reader observes one component from the API server. Client must read from the API server,
-// never from a cache: a cached Deployment can be older than the generation it reports.
+// never from a cache: a cached object can be older than the state it is compared with. The
+// identity behind Client needs get and list on deployments, replicasets, pods, services and
+// discovery.k8s.io endpointslices, and patch on deployments for the dry run.
 type Reader struct {
 	Client client.Client
 	// FieldOwner is the field manager of the operator's applies.
 	FieldOwner string
 }
 
-// Target names the objects of one component, and the Deployment as the operator applied it.
+// Target names the objects of one component, and the Deployment as the operator applied it
+// for a release.
 type Target struct {
 	Namespace  string
 	Deployment string
 	// Service is the server's Service; empty for a worker.
 	Service string
-	// Applied is the Deployment the operator applied for the revision, as it sent it.
+	// Release is the release Applied belongs to.
+	Release Release
+	// Applied is the Deployment the operator applied for Release, as it sent it.
 	Applied *unstructured.Unstructured
 }
 
-// Read observes the component. The Deployment is read first and last: if its resourceVersion
-// moved in between (a scale write, a rollout step), the observation is marked unstable and
-// Evaluate decides nothing on it.
-func (r Reader) Read(ctx context.Context, t Target) (Observation, error) {
-	if r.Client == nil || r.FieldOwner == "" || t.Applied == nil {
-		return Observation{}, errors.New("health: the reader needs a client, the operator's field manager and the applied Deployment")
+// snapshot is one read of every object of a component.
+type snapshot struct {
+	deployment *appsv1.Deployment
+	sets       []appsv1.ReplicaSet
+	pods       []corev1.Pod
+	service    *corev1.Service
+	slices     []discoveryv1.EndpointSlice
+}
+
+// version is what a later read compares: an object's UID and resourceVersion.
+type version struct {
+	uid types.UID
+	rv  string
+}
+
+// versions maps each object read, by kind and name, to its version.
+func (s snapshot) versions() map[string]version {
+	v := map[string]version{}
+	if s.deployment != nil {
+		v["deployment/"+s.deployment.Name] = version{s.deployment.UID, s.deployment.ResourceVersion}
 	}
-	var obs Observation
-	first := &appsv1.Deployment{}
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Deployment}, first)
+	for _, o := range s.sets {
+		v["replicaset/"+o.Name] = version{o.UID, o.ResourceVersion}
+	}
+	for _, o := range s.pods {
+		v["pod/"+o.Name] = version{o.UID, o.ResourceVersion}
+	}
+	if s.service != nil {
+		v["service/"+s.service.Name] = version{s.service.UID, s.service.ResourceVersion}
+	}
+	for _, o := range s.slices {
+		v["endpointslice/"+o.Name] = version{o.UID, o.ResourceVersion}
+	}
+	return v
+}
+
+// Read observes the component. It reads every object twice, the dry run between the two
+// reads; the Kubernetes API has no transaction across objects, but an object read at the same
+// resourceVersion twice did not change between the two reads, so when every object did and
+// none came or went, all of them were in the state read at the moment the first read ended.
+// Anything else marks the observation unstable, and Evaluate decides nothing on it.
+func (r Reader) Read(ctx context.Context, t Target) (Observation, error) {
+	if r.Client == nil || r.FieldOwner == "" || t.Applied == nil || !t.Release.valid() {
+		return Observation{}, errors.New("health: the reader needs a client, the operator's field manager, a release and the Deployment applied for it")
+	}
+	first, err := r.read(ctx, t)
+	if err != nil || first.deployment == nil {
+		return Observation{}, err
+	}
+	obs := Observation{Deployment: first.deployment, ReplicaSets: first.sets, Pods: first.pods, Service: first.service, EndpointSlices: first.slices}
+	applied, err := r.templateApplied(ctx, first.deployment, t.Applied)
+	if err != nil {
+		return Observation{}, err
+	}
+	if applied {
+		obs.Evidence.TemplateApplied = t.Release
+	}
+	second, err := r.read(ctx, t)
+	if err != nil {
+		return Observation{}, err
+	}
+	obs.Stable = maps.Equal(first.versions(), second.versions())
+	return obs, nil
+}
+
+func (r Reader) read(ctx context.Context, t Target) (snapshot, error) {
+	var s snapshot
+	dep := &appsv1.Deployment{}
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Deployment}, dep)
 	switch {
 	case apierrors.IsNotFound(err):
-		return obs, nil
+		return s, nil
 	case err != nil:
-		return obs, fmt.Errorf("read Deployment %s/%s: %w", t.Namespace, t.Deployment, err)
+		return s, fmt.Errorf("read Deployment %s/%s: %w", t.Namespace, t.Deployment, err)
 	}
-	obs.Deployment = first
-	if obs.Evidence.TemplateApplied, err = r.templateApplied(ctx, first, t.Applied); err != nil {
-		return obs, err
-	}
+	s.deployment = dep
 	sets := &appsv1.ReplicaSetList{}
 	if err := r.Client.List(ctx, sets, client.InNamespace(t.Namespace)); err != nil {
-		return obs, fmt.Errorf("list the ReplicaSets of %s: %w", t.Namespace, err)
+		return s, fmt.Errorf("list the ReplicaSets of %s: %w", t.Namespace, err)
 	}
-	obs.ReplicaSets = sets.Items
+	s.sets = sets.Items
 	pods := &corev1.PodList{}
 	if err := r.Client.List(ctx, pods, client.InNamespace(t.Namespace)); err != nil {
-		return obs, fmt.Errorf("list the pods of %s: %w", t.Namespace, err)
+		return s, fmt.Errorf("list the pods of %s: %w", t.Namespace, err)
 	}
-	obs.Pods = pods.Items
-	if t.Service != "" {
-		svc := &corev1.Service{}
-		err := r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Service}, svc)
-		switch {
-		case apierrors.IsNotFound(err):
-		case err != nil:
-			return obs, fmt.Errorf("read Service %s/%s: %w", t.Namespace, t.Service, err)
-		default:
-			obs.Service = svc
-			slices := &discoveryv1.EndpointSliceList{}
-			if err := r.Client.List(ctx, slices, client.InNamespace(t.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: t.Service}); err != nil {
-				return obs, fmt.Errorf("list the EndpointSlices of Service %s/%s: %w", t.Namespace, t.Service, err)
-			}
-			obs.EndpointSlices = slices.Items
-		}
+	s.pods = pods.Items
+	if t.Service == "" {
+		return s, nil
 	}
-	last := &appsv1.Deployment{}
-	err = r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Deployment}, last)
+	svc := &corev1.Service{}
+	err = r.Client.Get(ctx, client.ObjectKey{Namespace: t.Namespace, Name: t.Service}, svc)
 	switch {
 	case apierrors.IsNotFound(err):
+		return s, nil
 	case err != nil:
-		return obs, fmt.Errorf("read Deployment %s/%s again: %w", t.Namespace, t.Deployment, err)
-	default:
-		obs.Stable = last.UID == first.UID && last.ResourceVersion == first.ResourceVersion
+		return s, fmt.Errorf("read Service %s/%s: %w", t.Namespace, t.Service, err)
 	}
-	return obs, nil
+	s.service = svc
+	slices := &discoveryv1.EndpointSliceList{}
+	if err := r.Client.List(ctx, slices, client.InNamespace(t.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: t.Service}); err != nil {
+		return s, fmt.Errorf("list the EndpointSlices of Service %s/%s: %w", t.Namespace, t.Service, err)
+	}
+	s.slices = slices.Items
+	return s, nil
 }
 
 // templateApplied asks the API server whether applying the operator's Deployment again would

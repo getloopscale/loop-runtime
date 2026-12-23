@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -25,37 +27,52 @@ import (
 
 const fieldOwner = "loop-cell-operator"
 
+var testRelease = health.Release{Epoch: 1, Revision: 1}
+
 var (
 	scheme = runtime.NewScheme()
-	admin  client.WithWatch
+	// admin is the API server's client, set by the first test that asks for the server.
+	admin   client.WithWatch
+	started sync.Once
+	env     *envtest.Environment
+	startup error
 )
 
+// TestMain stops the API server if a test started it. Only the Reader tests start one, so
+// the tests of Evaluate, and each mutant run on them alone, start no API server.
 func TestMain(m *testing.M) {
-	code, err := run(m)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+	code := m.Run()
+	if env != nil {
+		if err := env.Stop(); err != nil {
+			fmt.Fprintln(os.Stderr, "stop envtest:", err)
+			code = 2
+		}
 	}
 	os.Exit(code)
 }
 
-func run(m *testing.M) (int, error) {
-	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		return 0, errors.New("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
+// apiServer starts the API server once for the tests that read from one.
+func apiServer(t *testing.T) {
+	t.Helper()
+	started.Do(func() {
+		if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+			startup = errors.New("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
+			return
+		}
+		if startup = clientgoscheme.AddToScheme(scheme); startup != nil {
+			return
+		}
+		env = &envtest.Environment{}
+		cfg, err := env.Start()
+		if err != nil {
+			env, startup = nil, fmt.Errorf("start envtest: %w", err)
+			return
+		}
+		admin, startup = client.NewWithWatch(cfg, client.Options{Scheme: scheme})
+	})
+	if startup != nil {
+		t.Fatal(startup)
 	}
-	if err := clientgoscheme.AddToScheme(scheme); err != nil {
-		return 0, err
-	}
-	env := &envtest.Environment{}
-	cfg, err := env.Start()
-	if err != nil {
-		return 0, fmt.Errorf("start envtest: %w", err)
-	}
-	defer func() { _ = env.Stop() }()
-	if admin, err = client.NewWithWatch(cfg, client.Options{Scheme: scheme}); err != nil {
-		return 0, err
-	}
-	return m.Run(), nil
 }
 
 // applied is the Deployment the operator applies: in an autoscaled modality it leaves the
@@ -80,6 +97,7 @@ func applied(ns, image string, replicas *int64) *unstructured.Unstructured {
 
 func namespace(t *testing.T, name string) string {
 	t.Helper()
+	apiServer(t)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: name + "-"}}
 	if err := admin.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
@@ -112,16 +130,16 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	want := applied(ns, "registry.example/web@sha256:aaaa", nil)
 	apply(t, want)
 	r := health.Reader{Client: admin, FieldOwner: fieldOwner}
-	target := health.Target{Namespace: ns, Deployment: "web", Applied: want}
+	target := health.Target{Namespace: ns, Deployment: "web", Release: testRelease, Applied: want}
 	obs, err := r.Read(ctx, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if obs.Deployment == nil || !obs.Evidence.TemplateApplied || !obs.Stable {
+	if obs.Deployment == nil || obs.Evidence.TemplateApplied != testRelease || !obs.Stable {
 		t.Fatalf("the Deployment as applied: %+v", obs.Evidence)
 	}
 	scale(t, admin, ns, 5)
-	if obs, err = r.Read(ctx, target); err != nil || !obs.Evidence.TemplateApplied {
+	if obs, err = r.Read(ctx, target); err != nil || obs.Evidence.TemplateApplied != testRelease {
 		t.Fatalf("a scale the operator does not apply was taken for drift: %v, %+v", err, obs.Evidence)
 	}
 	dep := &appsv1.Deployment{}
@@ -132,7 +150,7 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	if err := admin.Update(ctx, dep, client.FieldOwner("someone-else")); err != nil {
 		t.Fatal(err)
 	}
-	if obs, err = r.Read(ctx, target); err != nil || obs.Evidence.TemplateApplied {
+	if obs, err = r.Read(ctx, target); err != nil || obs.Evidence.TemplateApplied != (health.Release{}) {
 		t.Fatalf("a template another writer changed was taken for the applied one: %v, %+v", err, obs.Evidence)
 	}
 	// An apply under the operator's own field manager takes no field from it, so no conflict
@@ -141,11 +159,11 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	same := applied(ns3, "registry.example/web@sha256:aaaa", nil)
 	apply(t, same)
 	apply(t, applied(ns3, "registry.example/web@sha256:cccc", nil))
-	if obs, err = r.Read(ctx, health.Target{Namespace: ns3, Deployment: "web", Applied: same}); err != nil || obs.Evidence.TemplateApplied {
+	if obs, err = r.Read(ctx, health.Target{Namespace: ns3, Deployment: "web", Release: testRelease, Applied: same}); err != nil || obs.Evidence.TemplateApplied != (health.Release{}) {
 		t.Fatalf("a template applied again under the operator's own field manager was taken for the applied one: %v, %+v", err, obs.Evidence)
 	}
-	// Nothing of the dry run was stored.
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil || dep.Spec.Template.Spec.Containers[0].Image != "registry.example/web@sha256:bbbb" {
+	// Nothing of the dry run was stored, where it went through without a conflict.
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns3, Name: "web"}, dep); err != nil || dep.Spec.Template.Spec.Containers[0].Image != "registry.example/web@sha256:cccc" {
 		t.Fatalf("the dry run changed the Deployment: %v, %s", err, dep.Spec.Template.Spec.Containers[0].Image)
 	}
 	// The operator applies a replica count: an autoscaler's write over it is drift.
@@ -153,15 +171,15 @@ func TestReaderAsksTheAPIServerWhetherTheTemplateIsTheApplied(t *testing.T) {
 	manual := applied(ns2, "registry.example/web@sha256:aaaa", ptr64(2))
 	apply(t, manual)
 	scale(t, admin, ns2, 4)
-	if obs, err = r.Read(ctx, health.Target{Namespace: ns2, Deployment: "web", Applied: manual}); err != nil || obs.Evidence.TemplateApplied {
+	if obs, err = r.Read(ctx, health.Target{Namespace: ns2, Deployment: "web", Release: testRelease, Applied: manual}); err != nil || obs.Evidence.TemplateApplied != (health.Release{}) {
 		t.Fatalf("a replica count the operator applies, written over, was taken for the applied one: %v, %+v", err, obs.Evidence)
 	}
 }
 
 func ptr64(v int64) *int64 { return &v }
 
-// A scale written between the first and the last read of the Deployment makes the
-// observation unstable, and Evaluate decides nothing on it.
+// A scale written between the two reads of the Deployment makes the observation unstable,
+// and Evaluate decides nothing on it.
 func TestReaderMarksAnObservationTheScaleMovedUnder(t *testing.T) {
 	ctx := context.Background()
 	ns := namespace(t, "moved")
@@ -177,14 +195,14 @@ func TestReaderMarksAnObservationTheScaleMovedUnder(t *testing.T) {
 			return c.List(ctx, list, opts...)
 		},
 	})
-	obs, err := health.Reader{Client: c, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Applied: want})
+	obs, err := health.Reader{Client: c, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Release: testRelease, Applied: want})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if obs.Stable {
 		t.Fatal("an observation the scale moved under was taken as one state")
 	}
-	got := health.Evaluate(health.Expectation{Role: health.RoleWorkerReplicas, Revision: 1, DeploymentUID: obs.Deployment.UID}, obs)
+	got := health.Evaluate(health.Expectation{Component: "web", Role: health.RoleWorkerReplicas, Release: testRelease, MinReplicas: 1, DeploymentUID: obs.Deployment.UID}, obs)
 	if got.Status != health.StatusUnknown || got.Reason != health.ReasonChangedDuringReading {
 		t.Fatalf("got %s/%s, want Unknown/%s", got.Status, got.Reason, health.ReasonChangedDuringReading)
 	}
@@ -193,8 +211,104 @@ func TestReaderMarksAnObservationTheScaleMovedUnder(t *testing.T) {
 // A Deployment that is not there is observed as absent, not as an error.
 func TestReaderObservesAMissingDeployment(t *testing.T) {
 	ns := namespace(t, "missing")
-	obs, err := health.Reader{Client: admin, FieldOwner: fieldOwner}.Read(context.Background(), health.Target{Namespace: ns, Deployment: "web", Applied: applied(ns, "x", nil)})
+	obs, err := health.Reader{Client: admin, FieldOwner: fieldOwner}.Read(context.Background(), health.Target{Namespace: ns, Deployment: "web", Release: testRelease, Applied: applied(ns, "x", nil)})
 	if err != nil || obs.Deployment != nil {
 		t.Fatalf("got %v, %+v", err, obs.Deployment)
+	}
+}
+
+// server creates a server's objects as the cell would have them: the operator's Deployment
+// and Service, one pod and the EndpointSlice that routes to it.
+func server(t *testing.T, c client.Client, ns string) *unstructured.Unstructured {
+	t.Helper()
+	ctx := context.Background()
+	want := applied(ns, "registry.example/web@sha256:aaaa", nil)
+	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(want.DeepCopy()), client.FieldOwner(fieldOwner), client.ForceOwnership); err != nil {
+		t.Fatal(err)
+	}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "web"}, Ports: []corev1.ServicePort{{Name: "http", Port: 80}}}}
+	p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-a", Labels: map[string]string{"app": "web"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "web", Image: "registry.example/web@sha256:aaaa"}}}}
+	for _, o := range []client.Object{svc, p} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	es := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-x", Labels: map[string]string{discoveryv1.LabelServiceName: "web"}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.0.0.1"}, TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: p.Name, UID: p.UID}}}}
+	if err := c.Create(ctx, es); err != nil {
+		t.Fatal(err)
+	}
+	return want
+}
+
+// The Deployment staying at one version is not enough: a pod, a Service or an EndpointSlice
+// written, created or deleted between the two reads makes the observation unstable too.
+func TestReaderMarksAnObservationAnyObjectMovedUnder(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, ns string)
+	}{
+		{"a pod written", func(t *testing.T, ns string) {
+			p := &corev1.Pod{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web-a"}, p); err != nil {
+				t.Fatal(err)
+			}
+			p.Annotations = map[string]string{"example.com/touched": "true"}
+			if err := admin.Update(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"an EndpointSlice created", func(t *testing.T, ns string) {
+			es := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-y", Labels: map[string]string{discoveryv1.LabelServiceName: "web"}},
+				AddressType: discoveryv1.AddressTypeIPv4}
+			if err := admin.Create(ctx, es); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the Service written", func(t *testing.T, ns string) {
+			svc := &corev1.Service{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, svc); err != nil {
+				t.Fatal(err)
+			}
+			svc.Labels = map[string]string{"example.com/touched": "true"}
+			if err := admin.Update(ctx, svc); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := namespace(t, "children")
+			want := server(t, admin, ns)
+			written := false
+			c := interceptor.NewClient(admin, interceptor.Funcs{
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if err := c.List(ctx, list, opts...); err != nil {
+						return err
+					}
+					if _, ok := list.(*discoveryv1.EndpointSliceList); ok && !written {
+						written = true
+						tc.write(t, ns)
+					}
+					return nil
+				},
+			})
+			obs, err := health.Reader{Client: c, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Service: "web", Release: testRelease, Applied: want})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !written || obs.Stable {
+				t.Fatalf("an observation with %s between its reads was taken as one state", tc.name)
+			}
+		})
+	}
+	ns := namespace(t, "still")
+	want := server(t, admin, ns)
+	obs, err := health.Reader{Client: admin, FieldOwner: fieldOwner}.Read(ctx, health.Target{Namespace: ns, Deployment: "web", Service: "web", Release: testRelease, Applied: want})
+	if err != nil || !obs.Stable || obs.Service == nil || len(obs.EndpointSlices) != 1 || len(obs.Pods) != 1 {
+		t.Fatalf("an observation with nothing written between its reads: %v, stable %v, %d slices, %d pods", err, obs.Stable, len(obs.EndpointSlices), len(obs.Pods))
 	}
 }
