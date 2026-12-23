@@ -212,7 +212,15 @@ func TestABuildReusesTheSignedImagesOfItsCommitAndRebuildsThemFromTheSourceOnceL
 	const owner, acct, tenant, other = "source-reuse-uid", "acct-source-reuse", "tn-source-reuse-a", "tn-source-reuse-b"
 	journeyCleanup(t, owner, acct, tenant, other)
 	registry := &registryHolding{holds: true}
-	signed := &imagecheck.PresentImages{Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants"}
+	signed := &imagecheck.PresentImages{
+		RegistryURL: "registry.test/tenants",
+		RegistryFor: func(asked string) imagecheck.ECR {
+			if asked != tenant {
+				t.Errorf("the reuse check asked for a registry of tenant %q, want %q", asked, tenant)
+			}
+			return imagecheck.ECR{API: registry}
+		},
+	}
 	r := newJourneyRig(t, tenant, signed)
 	objects := &dirObjects{root: t.TempDir()}
 
