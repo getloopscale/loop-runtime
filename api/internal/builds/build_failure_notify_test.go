@@ -31,7 +31,7 @@ func captureBuildFailedNotices(t *testing.T) <-chan failedBuildNotice {
 func TestFailingABuildTellsTheBuildFailedCallbackAboutItsCommit(t *testing.T) {
 	notices := captureBuildFailedNotices(t)
 	bs := newFakeBuildStoreOrch()
-	bs.builds["b1"] = &db.Build{ID: "b1", TenantID: "tn-1", ProjectID: "hello", CommitSHA: "0bfe7b5", Status: string(statemachine.BPhRunning)}
+	bs.builds["b1"] = &db.Build{ProjectRef: fakeProjectRef, ID: "b1", TenantID: "tn-1", ProjectID: "hello", CommitSHA: "0bfe7b5", Status: string(statemachine.BPhRunning)}
 
 	if _, err := finalizerOver(bs, &fakeEventStoreContainer{}).fail(context.Background(), bs.builds["b1"],
 		buildFailure{reason: "boom", route: routeToFailed, stageDeployFailed: true}); err != nil {

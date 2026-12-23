@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 
 	"github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
 	"github.com/getloopscale/loop-runtime/pkg/domain"
@@ -43,8 +44,16 @@ type SizeCap struct {
 // delete fails the refusal still stands and the delete error comes with it. An image that
 // cannot be measured, or a cap that cannot be read, is an error with no refusal, and
 // nothing is deleted.
-func (c *SizeCap) Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (string, error) {
-	repository := repositoryName(c.RegistryURL, tenantID, projectID, app)
+func (c *SizeCap) Check(ctx context.Context, tenantID string, projectRef naming.ProjectRef, app, digest string, reused bool) (string, error) {
+	registry, err := naming.ParseTenantRegistry(c.RegistryURL)
+	if err != nil {
+		return "", err
+	}
+	image, err := registry.Image(tenantID, projectRef, app)
+	if err != nil {
+		return "", err
+	}
+	repository := image.Repository
 	size, err := c.Registry.ImageSize(ctx, repository, digest)
 	if err != nil {
 		return "", err

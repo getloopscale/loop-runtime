@@ -33,13 +33,15 @@ func (d *undeliveredSecretsDelivery) Activate(context.Context, deploycontracts.A
 func undeliveredSecretsOrchestrator(status string) (*BuildOrchestrator, *fakeBuildStoreOrch, *fakeEventStoreContainer, *undeliveredSecretsDelivery) {
 	builds := newFakeBuildStoreOrch()
 	builds.builds["bld-1"] = &db.Build{
-		ID: "bld-1", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production", Status: status,
+		ProjectRef: fakeProjectRef,
+		ID:         "bld-1", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production", Status: status,
 	}
 	events := &fakeEventStoreContainer{}
 	delivery := &undeliveredSecretsDelivery{}
 	return NewBuildOrchestrator(BuildOrchestratorDeps{
-		Sources:    everySourceRecorded{},
-		BuildStore: builds, ReleaseStore: newFakeReleaseStoreContainer(),
+		RegistryURL: testRegistryURL,
+		Sources:     everySourceRecorded{},
+		BuildStore:  builds, ReleaseStore: newFakeReleaseStoreContainer(),
 		EnvTargetStore: newFakeEnvTargetStoreContainer(), Locker: &fakeLockerContainer{},
 		Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: events,
 		Sync: &fakeSyncContainer{}, GitOps: &fakeGitOpsContainer{}, Delivery: delivery,

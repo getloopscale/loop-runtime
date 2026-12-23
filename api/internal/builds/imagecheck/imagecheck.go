@@ -12,7 +12,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -78,11 +77,21 @@ type PresentImages struct {
 }
 
 // HeldImages satisfies builds.ImageRegistry: it returns the images of images that the
-// registry still holds, keyed by app name. images is not changed.
-func (p *PresentImages) HeldImages(ctx context.Context, tenantID, projectID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+// registry still holds, keyed by app name. images is not changed. Each image is looked up
+// in the repository of the project id its build was recorded under (ReusedImage.ProjectRef):
+// an image a deleted project of the same name pushed is not there, and is built again.
+func (p *PresentImages) HeldImages(ctx context.Context, tenantID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
+	registry, err := naming.ParseTenantRegistry(p.RegistryURL)
+	if err != nil {
+		return nil, err
+	}
 	held := make(map[string]db.ReusedImage, len(images))
 	for app, img := range images {
-		ok, err := p.Registry.Holds(ctx, repositoryName(p.RegistryURL, tenantID, projectID, app), img.Digest)
+		image, err := registry.Image(tenantID, naming.ProjectRef(img.ProjectRef), app)
+		if err != nil {
+			return nil, err
+		}
+		ok, err := p.Registry.Holds(ctx, image.Repository, img.Digest)
 		if err != nil {
 			return nil, err
 		}
@@ -91,15 +100,4 @@ func (p *PresentImages) HeldImages(ctx context.Context, tenantID, projectID stri
 		}
 	}
 	return held, nil
-}
-
-// repositoryName is the repository of an app's image as the build pushes it
-// (naming.ImageTag), without the registry host and the tag.
-func repositoryName(registryURL, tenantID, projectID, app string) string {
-	ref := naming.ImageTag(strings.TrimSuffix(registryURL, "/"), tenantID, projectID, app, "tag")
-	ref = strings.TrimSuffix(ref, ":tag")
-	if i := strings.Index(ref, "/"); i >= 0 {
-		return ref[i+1:]
-	}
-	return ref
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"log/slog"
 	"time"
 
@@ -82,6 +83,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
+	var projectRef naming.ProjectRef
 	// reusedImages holds, per app, the signed image an earlier build of this
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
@@ -170,6 +172,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return wrapSubmitBuildError(StageCreateBuild, err)
 		}
 		buildID = build.ID
+		projectRef = naming.ProjectRef(build.ProjectRef)
 
 		// C-01 fix: Persist app specs so the reconcile loop can generate
 		// manifests and compute image references when the workflow completes.
@@ -185,7 +188,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 				Build:     a.Build,   // T0.2: persist build mode
 				Runtime:   a.Runtime, // T0.1 (F-dom-2 wiring): persist services.json runtime
 				// #404: the probe path every render of this build's release uses.
-				HealthPath: a.HealthPath,
+				HealthPath:     a.HealthPath,
 				Secrets:        a.Secrets,
 				Replicas:       a.Replicas,
 				TimeoutSeconds: a.TimeoutSeconds,
@@ -286,7 +289,18 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, buildID, o.registryURL)
+	// The build pushes to the repositories of the project row it was recorded
+	// under, named by that row's id; config.Validate guarantees the registry URL.
+	registry, err := naming.ParseTenantRegistry(o.registryURL)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("tenant registry: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
+	plan, err := deploycontracts.CreateBuildPlan(units, registry, req.TenantID, projectRef, req.CommitSHA, buildID)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("build plan: %v", err))
+		return nil, wrapSubmitBuildError(StageNormalizeApp, err)
+	}
 	for i := range plan.Apps {
 		if img, ok := reusedImages[plan.Apps[i].AppName]; ok {
 			plan.Apps[i].ReusedDigest = img.Digest
@@ -407,7 +421,7 @@ func (o *BuildOrchestrator) heldSignedImages(ctx context.Context, req deploycont
 	if len(recorded) == 0 {
 		return nil, nil
 	}
-	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, req.ProjectID, recorded)
+	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, recorded)
 	if err != nil {
 		return nil, wrapSubmitBuildError(StageCheckImageRegistry, fmt.Errorf("check the signed images of commit %s in the tenant registry: %w", req.CommitSHA, err))
 	}
@@ -431,7 +445,7 @@ func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, re
 		return images, nil
 	}
 	for app, img := range images {
-		if h, ok := held[app]; !ok || h.Digest != img.Digest {
+		if h, ok := held[app]; !ok || h.Digest != img.Digest || h.ProjectRef != img.ProjectRef {
 			delete(images, app)
 		}
 	}

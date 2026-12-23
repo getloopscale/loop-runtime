@@ -33,7 +33,8 @@ func TestStageDeployFailed_NilStore_NoOp(t *testing.T) {
 func TestStageDeployFailed_EmitsCustomerSafePayload(t *testing.T) {
 	cap := &captureDeployStore{}
 	b := &db.Build{
-		ID: "bld-abcdef0123456789", TenantID: "tn-1", ProjectID: "my-proj",
+		ProjectRef: fakeProjectRef,
+		ID:         "bld-abcdef0123456789", TenantID: "tn-1", ProjectID: "my-proj",
 		Environment: "production", CommitSHA: "c0ffee", CorrelationID: "corr-1",
 	}
 	if err := stageDeployFailed(context.Background(), nil, cap, b); err != nil {

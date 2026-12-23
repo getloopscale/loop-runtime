@@ -17,7 +17,7 @@ import (
 func TestAReusedAppRecordsTheImageByDigestNotATagItNeverPushed(t *testing.T) {
 	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	apps := []deploycontracts.AppRelease{deploycontracts.BuildAppRelease(
-		"registry.test:5000/tenants", "tn-1", "shop", "api", "c1", "build-00000000000000bb",
+		"registry.test:5000/tenants", "tn-1", "shop", "proj-0a1b2c3d", "api", "c1", "build-00000000000000bb",
 		"production", "example.com", "server", "container")}
 	specs := []db.BuildAppSpec{{Name: "api", ReusedImage: &db.ReusedImage{
 		Digest: digest, Signature: "sig", SignedAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC),
@@ -25,7 +25,7 @@ func TestAReusedAppRecordsTheImageByDigestNotATagItNeverPushed(t *testing.T) {
 
 	applyReusedImages(apps, specs)
 
-	if want := "registry.test:5000/tenants/tn-1/shop-api@" + digest; apps[0].ImageDigest != want {
+	if want := "registry.test:5000/tenants/tn-1/proj-0a1b2c3d/api@" + digest; apps[0].ImageDigest != want {
 		t.Errorf("reused image reference = %q, want %q", apps[0].ImageDigest, want)
 	}
 }
@@ -35,9 +35,9 @@ func TestAReusedAppRecordsTheImageByDigestNotATagItNeverPushed(t *testing.T) {
 // and the API that completes it must not record a tag of the current scheme.
 func TestABuiltAppRecordsTheReferenceItsSigningStepSigned(t *testing.T) {
 	const digest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	const pushed = "registry.test:5000/tenants/tn-1/shop-api:c1"
+	const pushed = "registry.test:5000/tenants/tn-1/proj-0a1b2c3d/api:c1"
 	apps := []deploycontracts.AppRelease{deploycontracts.BuildAppRelease(
-		"registry.test:5000/tenants", "tn-1", "shop", "api", "c1", "build-00000000000000aa",
+		"registry.test:5000/tenants", "tn-1", "shop", "proj-0a1b2c3d", "api", "c1", "build-00000000000000aa",
 		"production", "example.com", "server", "container")}
 	status := &deploycontracts.WorkflowStatus{Outputs: map[string]map[string]string{
 		naming.SignStepName("api"): {"signature": pushed + "@" + digest, "digest": digest},

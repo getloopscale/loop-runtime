@@ -4,6 +4,8 @@
 package deploycontracts
 
 import (
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+
 	"testing"
 )
 
@@ -11,14 +13,14 @@ func TestCreateBuildPlan_SingleApp(t *testing.T) {
 	units := []AppUnit{
 		{Name: "api", Type: "server", Path: ".", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "my-app", "abc123", "build-0123456789abcdef", "registry.do.com")
+	plan := planOf(t, units, naming.TenantRegistry{Host: "registry.do.com", Prefix: "loop-runtime-tenants"}, "acme", "proj-0a1b2c3d", "abc123", "build-0123456789abcdef")
 
 	if len(plan.Apps) != 1 {
 		t.Fatalf("expected 1 app plan, got %d", len(plan.Apps))
 	}
 
 	app := plan.Apps[0]
-	if app.ImageTag != "registry.do.com/acme/my-app-api:abc123-build-0123456789abcdef" {
+	if app.ImageTag != "registry.do.com/loop-runtime-tenants/acme/proj-0a1b2c3d/api:abc123-build-0123456789abcdef" {
 		t.Errorf("ImageTag = %q", app.ImageTag)
 	}
 	if app.DockerfilePath != "/workspace/Dockerfile" {
@@ -30,7 +32,7 @@ func TestCreateBuildPlan_SingleApp(t *testing.T) {
 	if app.LanguageStrategy != "node" {
 		t.Errorf("LanguageStrategy = %q, want node", app.LanguageStrategy)
 	}
-	if app.CacheRef != "registry.do.com/acme/my-app-api:buildcache" {
+	if app.CacheRef != "registry.do.com/loop-runtime-tenants/acme/proj-0a1b2c3d/api:buildcache" {
 		t.Errorf("CacheRef = %q", app.CacheRef)
 	}
 	if app.BuildArgs["COMMIT_SHA"] != "abc123" {
@@ -46,7 +48,7 @@ func TestCreateBuildPlan_MultiApp_Monorepo(t *testing.T) {
 		{Name: "api", Type: "server", Path: "apps/api", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 		{Name: "worker", Type: "worker", Path: "apps/worker", Runtime: "node", Port: 0, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "monorepo", "def456", "build-0123456789abcdef", "reg.io")
+	plan := planOf(t, units, naming.TenantRegistry{Host: "reg.io", Prefix: "loop-runtime-tenants"}, "acme", "proj-0a1b2c3d", "def456", "build-0123456789abcdef")
 
 	if len(plan.Apps) != 2 {
 		t.Fatalf("expected 2 app plans, got %d", len(plan.Apps))
@@ -81,7 +83,7 @@ func TestCreateBuildPlan_UserDockerfileIgnored_D4(t *testing.T) {
 	units := []AppUnit{
 		{Name: "web", Type: "server", Path: "apps/web", Runtime: "node", Port: 3000, Build: "dockerfile", Dockerfile: "Dockerfile.prod", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "app", "sha1", "build-0123456789abcdef", "reg.io")
+	plan := planOf(t, units, naming.TenantRegistry{Host: "reg.io", Prefix: "loop-runtime-tenants"}, "acme", "proj-0a1b2c3d", "sha1", "build-0123456789abcdef")
 
 	app := plan.Apps[0]
 	// D4: user path/dockerfile IGNORED — canonical flat path for a single app.
@@ -98,7 +100,7 @@ func TestCreateBuildPlan_PythonRuntime(t *testing.T) {
 	units := []AppUnit{
 		{Name: "api", Type: "server", Path: ".", Runtime: "python", Port: 8000, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "t", "p", "sha", "build-0123456789abcdef", "r")
+	plan := planOf(t, units, naming.TenantRegistry{Host: "r", Prefix: "loop-runtime-tenants"}, "t", "proj-0a1b2c3d", "sha", "build-0123456789abcdef")
 
 	if plan.Apps[0].LanguageStrategy != "python" {
 		t.Errorf("LanguageStrategy = %q, want python", plan.Apps[0].LanguageStrategy)
@@ -117,7 +119,7 @@ func TestCreateBuildPlan_MixedRuntimes(t *testing.T) {
 		{Name: "api", Type: "server", Path: "apps/api", Runtime: "node", Port: 3000, Build: "buildpack", Secrets: []string{}},
 		{Name: "ml", Type: "worker", Path: "apps/ml", Runtime: "python", Port: 0, Build: "buildpack", Secrets: []string{}},
 	}
-	plan := CreateBuildPlan(units, "acme", "mono", "sha", "build-0123456789abcdef", "reg.io")
+	plan := planOf(t, units, naming.TenantRegistry{Host: "reg.io", Prefix: "loop-runtime-tenants"}, "acme", "proj-0a1b2c3d", "sha", "build-0123456789abcdef")
 
 	strategies := make(map[string]string)
 	for _, app := range plan.Apps {
@@ -129,4 +131,13 @@ func TestCreateBuildPlan_MixedRuntimes(t *testing.T) {
 	if strategies["ml"] != "python" {
 		t.Errorf("ml strategy = %q, want python", strategies["ml"])
 	}
+}
+
+func planOf(t *testing.T, units []AppUnit, registry naming.TenantRegistry, tenantID string, projectRef naming.ProjectRef, commitSHA, buildID string) BuildPlan {
+	t.Helper()
+	plan, err := CreateBuildPlan(units, registry, tenantID, projectRef, commitSHA, buildID)
+	if err != nil {
+		t.Fatalf("CreateBuildPlan: %v", err)
+	}
+	return plan
 }

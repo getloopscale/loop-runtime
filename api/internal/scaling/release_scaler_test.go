@@ -102,7 +102,7 @@ func runningShop(row *store.ScalingConfig) (*ReleaseScaler, *recordingGitOps, *r
 	scaler := &ReleaseScaler{
 		Releases: fakeReleases{active: active, latest: []db.Release{*active}},
 		Builds: fakeBuilds{
-			build: &db.Build{ID: "build-1", TenantID: "tn-1", ProjectID: "shop", Environment: "production", CommitSHA: "abc123"},
+			build: &db.Build{ID: "build-1", ProjectRef: "proj-0a1b2c3d", TenantID: "tn-1", ProjectID: "shop", Environment: "production", CommitSHA: "abc123"},
 			apps: []db.BuildAppSpec{
 				{Name: "api", Type: "server", Port: 8080, Replicas: 2},
 				{Name: "worker", Type: "worker", Replicas: 1},
@@ -203,7 +203,7 @@ func TestScalerKeepsThePodTemplateOfTheRunningBuild(t *testing.T) {
 		Plan: "starter", AppRequestBodyLimit: 32 << 20,
 		Apps: []manifests.AppManifestInput{{
 			Name: "api", Type: "server", Port: 8080, Replicas: 2,
-			ImageRef: naming.ImageDigestRef("registry.example.test", "tn-1", "shop", "api", "sha256:"+strings.Repeat("a", 64)),
+			ImageRef: naming.ImageDigestRef("registry.example.test", "tn-1", "proj-0a1b2c3d", "api", "sha256:"+strings.Repeat("a", 64)),
 		}},
 	})
 	if err != nil {

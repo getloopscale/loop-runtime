@@ -65,7 +65,7 @@ type SignedImageFinder interface {
 // tenant registry still holds. It is a network call: SubmitBuild makes it before
 // it takes the environment lock (#820).
 type ImageRegistry interface {
-	HeldImages(ctx context.Context, tenantID, projectID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error)
+	HeldImages(ctx context.Context, tenantID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error)
 }
 
 // ProjectDeletions says whether a project, or one of its environments, is being deleted.
