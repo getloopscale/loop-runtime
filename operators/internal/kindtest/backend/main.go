@@ -37,9 +37,16 @@ func main() {
 		os.Exit(probe(*get, *want))
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	// The pod's name, so a test that splits traffic between backends tells who answered.
+	pod, err := os.Hostname()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Proto", r.Proto)
+		w.Header().Set("X-Pod", pod)
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/sse", func(w http.ResponseWriter, _ *http.Request) {

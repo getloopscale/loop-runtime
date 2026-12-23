@@ -13,6 +13,18 @@ import (
 // tests that must fail with it, and what they must say (see package mutationtest). A cause is
 // what the test prints only when the guard is gone: "(<nil>)" is srv-r1 taken for drained.
 var mutants = []mutationtest.Mutant{
+	{Name: "a disabled weighted service serves its weights", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "if wrr.Status == \"disabled\" {", To: "if false {"}},
+		CaughtBy: []string{"TestReplicaThatCannotShowItsWeightsServesNone"}},
+	{Name: "a child that no Service built is weighed under its own name", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "\t\tservice := svc.service(namespace)\n", To: "\t\tservice := svc.service(namespace)\n\t\tif service == \"\" {\n\t\t\tservice = child.Name\n\t\t}\n"}},
+		CaughtBy: []string{"TestReplicaThatCannotShowItsWeightsServesNone"}},
+	{Name: "the weighted service of another TraefikService is read", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "!svc.builtFrom(\"traefik.io\", \"TraefikService\", namespace, name, \"/spec\")", To: "!svc.builtFrom(\"traefik.io\", \"TraefikService\", namespace, \"\", \"\") && false"}},
+		CaughtBy: []string{"TestReplicaThatCannotShowItsWeightsServesNone"}},
+	{Name: "a child without a weight is weighed zero", Edits: []mutationtest.Edit{
+		{File: "weights.go", From: "weight := int64(1)", To: "weight := int64(0)"}},
+		CaughtBy: []string{"TestServedWeightsGoByTheServicesOfTheChildren"}},
 	{Name: "a replica that installs a Service no route leads to is drained", Edits: []mutationtest.Edit{
 		{File: "drain.go", From: "\t\tif desired[name] {\n\t\t\tcontinue\n\t\t}", To: "\t\tif true {\n\t\t\tcontinue\n\t\t}"}},
 		CaughtBy: []string{"TestRootInstalledOnOneReplicaIsStillRouted", "TestReplicaWhoseRoutesLagIsNotDrained", "TestDisabledServiceOfTheRootIsStillInstalled"},

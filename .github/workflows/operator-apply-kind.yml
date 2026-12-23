@@ -75,7 +75,7 @@ jobs:
         env:
           KIND_NODE: ${{ env.CLUSTER }}-control-plane
           KIND_AUDIT_LOG: /tmp/loop-runtime-kind-audit/audit.log
-        run: go test -tags kind -count=1 -timeout 15m -v ./internal/kindtest/...
+        run: go test -tags kind -count=1 -timeout 20m -v ./internal/kindtest/...
 
       - name: Cluster state after a failure
         if: failure()
