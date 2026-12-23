@@ -104,14 +104,16 @@ repositories:
   # agentgateway (Linux Foundation / AAIF) fronts every MCP server on the core cluster
   # (docs/decisions.md, "One control plane, and MCP behind agentgateway", #470).
   - name: agentgateway
-    url: cr.agentgateway.dev/charts
+    url: {{ .Values | get "ociChartCopies" "cr.agentgateway.dev/charts" }}
     oci: true
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
-  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81).
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81). ociChartCopies,
+  # which only the chart tests set, reads the copies chart-mirror.sh share keeps under the same
+  # digest (#1191).
   - name: karpenter
-    url: public.ecr.aws/karpenter
+    url: {{ .Values | get "ociChartCopies" "public.ecr.aws/karpenter" }}
     oci: true
   # CloudNativePG's charts: the Barman Cloud plugin that backs the platform's own
   # PostgreSQL up (platformPostgres). The operator itself is ../helm/cloudnative-pg.

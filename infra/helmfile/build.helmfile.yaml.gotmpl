@@ -52,9 +52,11 @@ repositories:
     url: https://charts.external-secrets.io
   - name: eks
     url: https://aws.github.io/eks-charts
-  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81).
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81). ociChartCopies,
+  # which only the chart tests set, reads the copies chart-mirror.sh share keeps under the same
+  # digest (#1191).
   - name: karpenter
-    url: public.ecr.aws/karpenter
+    url: {{ .Values | get "ociChartCopies" "public.ecr.aws/karpenter" }}
     oci: true
   # The Prometheus agent (metricsStore).
   - name: prometheus-community
