@@ -45,7 +45,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "naming the gone root"},
 	{Name: "the deletions webhook selects namespaces by their labels", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: "NamespaceSelector: &metav1.LabelSelector{},\n\t\tMatchConditions:   outside,", To: "NamespaceSelector: selector,\n\t\tMatchConditions:   outside,"}},
-		CaughtBy: []string{"TestAnalysisRunNeverOutlivesDeletion"},
+		CaughtBy: []string{"TestObjectStoredInAGoneNamespaceCanBeDeleted"},
 		Cause:    "the administrator's DELETE of the orphan in the gone namespace"},
 	{Name: "a root is retired while a router replica still routes to it", Edits: []mutationtest.Edit{
 		{File: "../roots/retire.go", From: "if err := s.Drained(ctx, r.Namespace, root); err != nil {", To: "if err := s.Drained(ctx, r.Namespace, root); err != nil && false {"}},

@@ -92,7 +92,9 @@ func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 		t.Fatalf("Secret %s/synced does not name the ExternalSecret %s as owner: %+v", ns, created.GetUID(), secret.OwnerReferences)
 	}
 
-	// Closed, the barrier refuses the Secret External Secrets writes again.
+	// Closed, the barrier refuses the Secret External Secrets writes again. Only answers
+	// given after the close count.
+	closed := controllerAnswers.count()
 	if err := writes().Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +110,7 @@ func TestExternalSecretsCannotWriteAfterTheBarrierCloses(t *testing.T) {
 		if !apierrors.IsNotFound(err) {
 			t.Fatal(err)
 		}
-		if refused, ok := controllerAnswers.refused(ns, "synced"); ok {
+		if refused, ok := controllerAnswers.refusedSince(closed, ns, "synced"); ok {
 			t.Logf("the barrier refused External Secrets' %s of Secret %s/synced: %s", refused.Operation, ns, refused.Message)
 			return
 		}

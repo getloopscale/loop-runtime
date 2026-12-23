@@ -195,10 +195,11 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 	}
 	// The namespace controller reaches each hold (it marks it deleted, and its finalizer keeps
 	// it), and the namespace stays: without the hold, the empty namespace would be finalized
-	// right after. The hold point answers within the webhook's 30 seconds, so this waits on
-	// the namespace controller, not on a span of time.
+	// right after. One deadline, 20s after the deletions, covers both holds, inside the 30
+	// seconds the hold point answers within: this waits on the namespace controller, not on a
+	// span of time.
+	reached := deleted.Add(20 * time.Second)
 	for _, ns := range []string{app, exec} {
-		reached := time.Now().Add(20 * time.Second)
 		for {
 			rb := &rbacv1.RoleBinding{}
 			if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: barrier.HoldName}, rb); err != nil {
@@ -208,7 +209,7 @@ func TestAnalysisRunNeverOutlivesDeletion(t *testing.T) {
 				break
 			}
 			if time.Now().After(reached) {
-				t.Fatalf("the namespace controller did not reach the hold of %s within 20s of its deletion", ns)
+				t.Fatalf("the namespace controller did not reach the hold of %s within 20s of the deletions", ns)
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -301,4 +302,48 @@ func gone(t *testing.T, ns string) bool {
 		t.Fatal(err)
 	}
 	return false
+}
+
+// An object stored in a namespace already gone can still be deleted. Without holds (this
+// environment takes none), the empty namespace is finalized while the operator's CREATE is
+// held after admission, and the CREATE is then stored in the gone namespace. The deletions
+// webhook selects no namespace by label, because the API server would answer 404 for the
+// namespace before it reached the object: the administrator's DELETE of the orphan succeeds.
+func TestObjectStoredInAGoneNamespaceCanBeDeleted(t *testing.T) {
+	ctx := context.Background()
+	env := "orphan-" + runID
+	ns, err := unheldNamespace(ctx, "orphan", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writes().Open(ctx, env, 1, ns); err != nil {
+		t.Fatal(err)
+	}
+	w := &barrier.Writer{Client: operatorClient(t), Dynamic: dyn, Record: writes(), Environment: env, Generation: 1}
+	held, release := holds.arm(ns)
+	t.Cleanup(release)
+	created := make(chan struct{})
+	var createErr error
+	go func() {
+		defer close(created)
+		_, createErr = w.Create(ctx, analysisRun(ns, "orphan"))
+	}()
+	within(t, "the CREATE of the AnalysisRun reaching the hold point", time.Minute, held)
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, ns, 20*time.Second)
+	release()
+	within(t, "the end of the held CREATE", time.Minute, created)
+	if createErr != nil {
+		t.Fatalf("the held CREATE was not stored in the gone namespace: %v", createErr)
+	}
+	orphan, err := adminDyn.Resource(analysisRuns).Namespace(ns).Get(ctx, "orphan", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("the AnalysisRun stored in the gone namespace %s: %v", ns, err)
+	}
+	uid := orphan.GetUID()
+	if err := adminDyn.Resource(analysisRuns).Namespace(ns).Delete(ctx, "orphan", metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
+		t.Fatalf("the administrator's DELETE of the orphan in the gone namespace %s: %v", ns, err)
+	}
 }
