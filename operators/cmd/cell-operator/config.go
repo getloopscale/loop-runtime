@@ -44,6 +44,7 @@ type config struct {
 	batch             int
 	pollInterval      time.Duration
 	maxBackoff        time.Duration
+	statusInterval    time.Duration
 	replyAttempts     int
 	requestTimeout    time.Duration
 	maxClaimBytes     int64
@@ -101,6 +102,7 @@ func loadConfig(args []string) (config, error) {
 	fs.IntVar(&cfg.batch, "batch", 16, "How many commands one claim asks for.")
 	fs.DurationVar(&cfg.pollInterval, "poll-interval", 5*time.Second, "Pause after a claim that brought fewer commands than the batch.")
 	fs.DurationVar(&cfg.maxBackoff, "max-backoff", time.Minute, "Longest pause after failed claims.")
+	fs.DurationVar(&cfg.statusInterval, "status-interval", 10*time.Second, "Pause between two reports of every release's status.")
 	fs.IntVar(&cfg.replyAttempts, "reply-attempts", 3, "How many times one reply is sent while its outcome is unknown.")
 	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included.")
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
@@ -138,6 +140,9 @@ func loadConfig(args []string) (config, error) {
 	// The gateway refuses a claim above its max batch, which is at most 1000.
 	if cfg.batch < 1 || cfg.batch > 1000 {
 		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1000", errInvalidSetting, cfg.batch)
+	}
+	if cfg.statusInterval <= 0 || cfg.statusInterval > cfg.maxBackoff {
+		return config{}, fmt.Errorf("%w: --status-interval %s is outside 0 to --max-backoff %s", errInvalidSetting, cfg.statusInterval, cfg.maxBackoff)
 	}
 	return cfg, nil
 }

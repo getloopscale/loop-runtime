@@ -304,8 +304,13 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 
 // read returns the release in ns, or nil when there is none.
 func (a *Agent) read(ctx context.Context, ns string) (*loopruntimev1.EnvironmentRelease, error) {
+	return readRelease(ctx, a.cfg.Reader, ns)
+}
+
+// readRelease returns the release in ns as reader holds it, or nil when there is none.
+func readRelease(ctx context.Context, reader client.Reader, ns string) (*loopruntimev1.EnvironmentRelease, error) {
 	var r loopruntimev1.EnvironmentRelease
-	err := a.cfg.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: ReleaseName}, &r)
+	err := reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: ReleaseName}, &r)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, nil
