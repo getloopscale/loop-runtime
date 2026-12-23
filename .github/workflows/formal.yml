@@ -1,8 +1,11 @@
 # TLA+ models checked by TLC: the customer delivery protocol (#1064) with
 # formal/delivery/check.sh quick, and the source archive objects (#1072) with
 # formal/sources/check.sh quick. ci.yml calls it for a pull request that changes
-# the models and for every push. The deep profiles of both runs by hand on a
-# dedicated host (see each check.sh), never in a workflow.
+# the models and for every push. Each group of models is its own job, in
+# parallel; the job "TLC (quick)" passes only when every group passed and the
+# groups of the jobs are the groups formal/delivery/check.sh knows. The deep
+# profiles run by hand on a dedicated host (see each check.sh), never in a
+# workflow.
 name: Formal models
 
 on:
@@ -12,10 +15,26 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: TLC (quick)
+  group:
+    name: TLC (quick, ${{ matrix.group }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Twice the time the group took on a hosted runner, plus the job's setup.
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The minutes are twice the group's TLC time measured on ubuntu-latest
+          # (4 processors), at least 10.
+          - group: delivery
+            script: formal/delivery/check.sh
+            minutes: 20
+          - group: status-binding
+            script: formal/delivery/check.sh
+            minutes: 15
+          - group: sources
+            script: formal/sources/check.sh
+            minutes: 10
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
@@ -27,21 +46,39 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Check the models
-        # Below the job limit, so a stuck run still leaves time to upload its logs.
-        timeout-minutes: 45
+      - name: Check the models of the group
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
-        run: formal/delivery/check.sh quick
-      - name: Check the source archive models
-        timeout-minutes: 30
-        env:
-          FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs/sources
-        run: formal/sources/check.sh quick
+          FORMAL_GROUP: ${{ matrix.script == 'formal/delivery/check.sh' && matrix.group || '' }}
+          SCRIPT: ${{ matrix.script }}
+        run: '"$SCRIPT" quick'
       - name: Keep the TLC logs of a failed run
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
         with:
-          name: formal-logs
+          name: formal-logs-${{ matrix.group }}
           path: ${{ runner.temp }}/formal-logs
           retention-days: 14
+
+  quick:
+    name: TLC (quick)
+    needs: group
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Every group passed, and every model has a job
+        env:
+          GROUPS_RESULT: ${{ needs.group.result }}
+          # The groups of the matrix above that formal/delivery/check.sh runs.
+          JOB_GROUPS: delivery status-binding
+        run: |
+          set -euo pipefail
+          [ "$GROUPS_RESULT" = success ] || { echo "a group of models did not pass: $GROUPS_RESULT"; exit 1; }
+          known=$(FORMAL_LIST_GROUPS=true formal/delivery/check.sh quick | sort -u | tr '\n' ' ')
+          jobs=$(tr ' ' '\n' <<<"$JOB_GROUPS" | sort -u | tr '\n' ' ')
+          [ "$known" = "$jobs" ] || { echo "check.sh has the groups ${known}and the jobs run ${jobs}"; exit 1; }
