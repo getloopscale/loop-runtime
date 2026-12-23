@@ -171,7 +171,7 @@ func (s *PostgresProjectDeletionStore) Counts(ctx context.Context) (int64, time.
 // project's builds pushed to and no other live project of the tenant pushed to.
 func (s *PostgresProjectDeletionStore) ProjectRegistryRepositories(ctx context.Context, tenantID, projectName, projectID string) ([]string, error) {
 	paths, err := generated.New().ProjectRegistryRepositories(ctx, db.Generated(s.DB), generated.ProjectRegistryRepositoriesParams{
-		TenantID: tenantID, ProjectID: projectID,
+		TenantID: tenantID, ProjectName: projectName, ProjectID: projectID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("project deletion store: the image repositories of %s: %w", projectName, err)
