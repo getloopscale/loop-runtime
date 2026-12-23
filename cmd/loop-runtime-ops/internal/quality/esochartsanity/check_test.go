@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/quality/helmrender"
@@ -61,5 +62,10 @@ func TestTenantOperatorGiteaTokenResolvesFromTheAPIPath(t *testing.T) {
 	}
 	if tenantOperatorGiteaTokenFromAPI(cr("GITEA_TOKEN", "loop-runtime/vault-local/operators/secrets/gitea/token"), "vault-local") {
 		t.Error("GITEA_TOKEN from the operators path passed for the api path")
+	}
+	twice := []byte(strings.Replace(string(cr("GITEA_TOKEN", "loop-runtime/vault-local/api/secrets/gitea/token")), "---\n",
+		"    - secretKey: GITEA_TOKEN\n      remoteRef:\n        key: loop-runtime/vault-local/operators/secrets/digitalocean/token\n---\n", 1))
+	if tenantOperatorGiteaTokenFromAPI(twice, "vault-local") {
+		t.Error("a second GITEA_TOKEN mapping to another path passed")
 	}
 }

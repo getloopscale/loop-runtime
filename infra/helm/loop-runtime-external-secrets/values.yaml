@@ -171,7 +171,7 @@ externalSecrets:
       - secretKey: webhook-secret
         vaultKey: stripe/webhook_secret
 
-  # === tenant-operator binary (4 secrets + GITEA_TOKEN shared) ===
+  # === tenant-operator binary (DIGITALOCEAN_TOKEN + GITEA_TOKEN shared) ===
   # Phase 3.3 finding: operators use the envFrom.secretRef pattern (not
   # per-key secretKeyRef like loop-runtime-api). Keys MUST be UPPER_SNAKE
   # matching env var names exactly (kubelet exposes Secret data keys

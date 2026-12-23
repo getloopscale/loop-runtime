@@ -177,11 +177,12 @@ func countMatches(content []byte, pattern string) int {
 }
 
 // tenantOperatorGiteaTokenFromAPI reports whether the ExternalSecret named
-// loop-runtime-tenant-operator maps GITEA_TOKEN to loop-runtime/<env>/api/secrets/gitea/token,
-// reading the CR up to the next `---` document separator.
+// loop-runtime-tenant-operator maps GITEA_TOKEN exactly once, and to
+// loop-runtime/<env>/api/secrets/gitea/token, reading the CR up to the next `---`.
 func tenantOperatorGiteaTokenFromAPI(content []byte, env string) bool {
 	want := "key: loop-runtime/" + env + "/api/secrets/gitea/token"
 	inTO, inGitea := false, false
+	mappings, fromAPI := 0, 0
 	for _, line := range strings.Split(string(content), "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
@@ -191,9 +192,12 @@ func tenantOperatorGiteaTokenFromAPI(content []byte, env string) bool {
 			inTO = true
 		case inTO && strings.HasPrefix(trimmed, "- secretKey:"):
 			inGitea = trimmed == "- secretKey: GITEA_TOKEN"
+			if inGitea {
+				mappings++
+			}
 		case inTO && inGitea && trimmed == want:
-			return true
+			fromAPI++
 		}
 	}
-	return false
+	return mappings == 1 && fromAPI == 1
 }
