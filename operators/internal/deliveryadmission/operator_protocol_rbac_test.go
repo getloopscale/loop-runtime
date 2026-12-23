@@ -210,6 +210,8 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	expectAllowed(t, "the operator creates a namespace marked for cleanup", c.operator.Create(ctx, marked("shop-production-c", nil)))
 	expectPolicy(t, "the admin creates a Deployment in a namespace marked for cleanup",
 		c.admin.Create(ctx, deployment("shop-production-c", "other", tenantA, digestImage, nil)), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	expectPolicy(t, "the admin creates a ConfigMap in a namespace marked for cleanup",
+		c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-production-c", Name: "late"}}), cleanupTakesNoObjectsPolicy, "created again for cleanup only")
 	expectAllowed(t, "the operator deletes the namespace it created for cleanup", c.operator.Delete(ctx, marked("shop-production-c", nil)))
 
 	// The way production gets there: a delivery namespace goes with its hold and a late
@@ -299,10 +301,10 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	expectPolicy(t, "the agent creates a release in a namespace marked for cleanup", c.agent.Create(ctx, release(name, "r2", tenantA, 1, 1)),
-		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
-	expectPolicy(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}),
-		cleanupTakesNoObjectsPolicy, "created again for cleanup only")
+	// What the policies refuse in this namespace is not asserted here: the name was in use a
+	// moment ago, and until the API server's namespace cache sees it created again the policies
+	// read the namespace gone before (#1298). A fresh name is read from the API server, and
+	// TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup asserts the refusals there.
 }
 
 // leaveUnderName ends a namespace as the namespace controller does when something was stored
