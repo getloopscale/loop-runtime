@@ -11,15 +11,19 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 )
 
 // The barrier and the retirement of roots run in the cell operator: it keeps the write record in
 // ConfigMaps of the platform namespace, reads the environments' namespaces, creates the
-// AnalysisRuns of a promotion, reads and checks the scale of a paused Deployment, and proves a
-// root has no dependent, or a namespace no object, from a listing of every resource of the
-// namespace (barrier.Verifier), a namespace already gone included. The production RBAC grants
+// AnalysisRuns of a promotion, reads and checks the scale of a paused Deployment and the
+// registration of the guard that holds it, and proves a root has no dependent, or a namespace
+// no object, from a listing of every resource of the namespace (barrier.Verifier), a namespace
+// already gone included. The production RBAC grants
 // that much: the listing reads nothing by name and writes nothing.
 func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 	c := startCell(t)
@@ -72,6 +76,8 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 		// The scale of a paused Deployment.
 		{delivery.Name, "get", "apps", "deployments/scale", true},
 		{delivery.Name, "update", "apps", "deployments/scale", true},
+		{"", "get", "admissionregistration.k8s.io", "validatingwebhookconfigurations", true},
+		{"", "update", "admissionregistration.k8s.io", "validatingwebhookconfigurations", false},
 		// The listing of every resource of a delivery namespace: the dependents cert-manager
 		// derives (Secrets, CertificateRequests) and those of the workload controllers.
 		{delivery.Name, "list", "", "secrets", true},
@@ -95,4 +101,24 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 			t.Errorf("the cell operator %s %s.%s in %q: allowed %v, want %v", want.verb, want.resource, want.group, want.namespace, got, want.allowed)
 		}
 	}
+}
+
+// The barrier's write record lives in ConfigMaps of the platform namespace, which carries no
+// delivery label: the cell's admission lets the operator open and update a record there, and
+// write nothing else outside the delivery namespaces.
+func TestOperatorKeepsTheWriteRecordInThePlatformNamespace(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	ns := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace}
+	expectAllowed(t, "the operator opens the record of an environment", record.Open(ctx, "shop-production-a", 1, ns.Name))
+	expectAllowed(t, "the operator closes the record of an environment", record.Close(ctx, "shop-production-a"))
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "operator-notes"}}
+	expectPolicy(t, "the operator writes another ConfigMap in the platform namespace", c.operator.Create(ctx, other), namespacesPolicy, "writes only into the delivery namespaces")
+	cm := &corev1.ConfigMap{}
+	if err := c.admin.Get(ctx, client.ObjectKey{Namespace: platformNamespace, Name: barrier.Name("shop-production-a")}, cm); err != nil {
+		t.Fatal(err)
+	}
+	expectRBAC(t, "the operator deletes a record", c.operator.Delete(ctx, cm))
 }

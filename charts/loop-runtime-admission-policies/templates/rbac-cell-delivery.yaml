@@ -116,10 +116,14 @@ rules:
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # The scale pause reads a paused Deployment's scale and checks, in a dry run, that the
-  # guard refuses a write to it (scalepause.Pause).
+  # guard refuses a write to it (scalepause.Pause); before that it reads the guard's
+  # registration, to check it is installed as the operator registers it.
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["get", "update"]
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingwebhookconfigurations"]
+    verbs: ["get"]
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

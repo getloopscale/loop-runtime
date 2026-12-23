@@ -263,8 +263,10 @@ spec:
     name: environment
     parameterNotFoundAction: Deny
 ---
-# The cell operator writes only into delivery namespaces. No parameter, so it
-# holds in every namespace, the ones without a CellEnvironment included.
+# The cell operator writes only into delivery namespaces, and its barrier's write
+# record (ConfigMaps barrier-<environment> in loop-runtime-system, created and
+# updated, never deleted). No parameter, so it holds in every namespace, the ones
+# without a CellEnvironment included.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -283,8 +285,11 @@ spec:
       expression: "request.userInfo.username == '{{ $operator }}'"
   validations:
     - expression: >-
-        has(namespaceObject.metadata.labels) &&
-        namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true'
+        (has(namespaceObject.metadata.labels) &&
+        namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true') ||
+        (request.namespace == 'loop-runtime-system' && request.resource.group == '' &&
+        request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
+        object.metadata.name.startsWith('barrier-'))
       message: "The cell operator writes only into the delivery namespaces the tenant controller created."
       reason: Forbidden
 ---
