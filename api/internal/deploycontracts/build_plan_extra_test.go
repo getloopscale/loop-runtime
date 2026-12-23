@@ -5,6 +5,8 @@ package deploycontracts
 
 import (
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // TestCreateBuildPlan_UserDockerfileIgnored_D4_Subpath locks the D4 invariant
@@ -25,7 +27,7 @@ func TestCreateBuildPlan_UserDockerfileIgnored_D4_Subpath(t *testing.T) {
 		},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
+	plan := mustPlan(t, units)
 
 	if plan.Apps[0].DockerfilePath != "/workspace/Dockerfile" {
 		t.Errorf("DockerfilePath = %q, want /workspace/Dockerfile (user Dockerfile/subpath must be ignored — D4)", plan.Apps[0].DockerfilePath)
@@ -41,7 +43,7 @@ func TestCreateBuildPlan_MultiApp_DockerfileNaming(t *testing.T) {
 		{Name: "worker", Type: "worker", Path: ".", Runtime: "node", Build: "buildpack"},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
+	plan := mustPlan(t, units)
 
 	if len(plan.Apps) != 2 {
 		t.Fatalf("expected 2 apps, got %d", len(plan.Apps))
@@ -64,12 +66,47 @@ func TestCreateBuildPlan_PlatformBuildArgsAreAlwaysPresent(t *testing.T) {
 		{Name: "api", Type: "server", Port: 3000, Path: ".", Runtime: "node", Build: "buildpack"},
 	}
 
-	plan := CreateBuildPlan(units, "tn-1", "my-app", "sha123", "build-0123456789abcdef", "registry.example.com")
+	plan := mustPlan(t, units)
 
 	if plan.Apps[0].BuildArgs["COMMIT_SHA"] != "sha123" {
 		t.Errorf("COMMIT_SHA = %q, want sha123", plan.Apps[0].BuildArgs["COMMIT_SHA"])
 	}
 	if plan.Apps[0].BuildArgs["APP_NAME"] != "api" {
 		t.Errorf("APP_NAME = %q, want api", plan.Apps[0].BuildArgs["APP_NAME"])
+	}
+}
+
+// testRegistry is the tenant registry the plans of these tests push to.
+var testRegistry = naming.TenantRegistry{Host: "registry.example.com", Prefix: "loop-runtime-tenants"}
+
+func mustPlan(t *testing.T, units []AppUnit) BuildPlan {
+	t.Helper()
+	plan, err := CreateBuildPlan(units, testRegistry, "tn-1", "proj-0a1b2c3d", "sha123", "build-0123456789abcdef")
+	if err != nil {
+		t.Fatalf("CreateBuildPlan: %v", err)
+	}
+	return plan
+}
+
+// Every app of a build pushes to, and caches in, its own repository under the project's id:
+// the repository the API creates before the push.
+func TestCreateBuildPlanNamesEachAppsRepositoryUnderTheProjectID(t *testing.T) {
+	plan := mustPlan(t, []AppUnit{{Name: "api", Type: "server", Port: 3000, Path: ".", Runtime: "node", Build: "buildpack"}})
+	app := plan.Apps[0]
+	if want := "loop-runtime-tenants/tn-1/proj-0a1b2c3d/api"; app.Repository != want {
+		t.Errorf("Repository = %q, want %q", app.Repository, want)
+	}
+	if want := "registry.example.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/api:sha123-build-0123456789abcdef"; app.ImageTag != want {
+		t.Errorf("ImageTag = %q, want %q", app.ImageTag, want)
+	}
+	if want := "registry.example.com/loop-runtime-tenants/tn-1/proj-0a1b2c3d/api:buildcache"; app.CacheRef != want {
+		t.Errorf("CacheRef = %q, want %q", app.CacheRef, want)
+	}
+}
+
+func TestCreateBuildPlanRefusesABuildWithoutAProjectID(t *testing.T) {
+	units := []AppUnit{{Name: "api", Type: "server", Port: 3000, Path: ".", Runtime: "node", Build: "buildpack"}}
+	if plan, err := CreateBuildPlan(units, testRegistry, "tn-1", "", "sha123", "build-0123456789abcdef"); err == nil {
+		t.Fatalf("a build of no project planned %+v", plan)
 	}
 }
