@@ -8,6 +8,8 @@ notice: none (the source repository ships no NOTICE file)
 copyright: Copyright The KEDA Authors
 
 copied:
+  http.keda.sh_httpscaledobjects.yaml
+    from https://raw.githubusercontent.com/kedacore/http-add-on/v0.16.1/config/crd/bases/http.keda.sh_httpscaledobjects.yaml
   http.keda.sh_interceptorroutes.yaml
     from https://raw.githubusercontent.com/kedacore/http-add-on/v0.16.1/config/crd/bases/http.keda.sh_interceptorroutes.yaml
 
