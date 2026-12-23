@@ -74,7 +74,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "the admin is reachable from the pod network"},
 	// The code before the guard: the resourceVersion of the HPA's write does not keep the pause.
 	{Name: "the guard admits every change of replicas", Edits: []mutationtest.Edit{
-		{File: "../scalebounds/admission.go", From: "\tif after != paused {\n", To: "\tif false {\n"}},
+		{File: "../scalebounds/admission.go", From: "\tif after < b.Min || after > b.Max {\n", To: "\tif false {\n"}},
 		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause"},
 		Cause:    "the guard admitted the HPA's retry"},
 	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
