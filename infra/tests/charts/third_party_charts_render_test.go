@@ -116,7 +116,8 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 		return len(remoteDependencies(t, localChartDir(t, r.Chart))) > 0
 	}
 	repo, _, _ := strings.Cut(r.Chart, "/")
-	return !strings.HasPrefix(repos[repo].URL, ourChartRegistry)
+	url := repos[repo].URL
+	return url == ociChartCopies || !strings.HasPrefix(url, ourChartRegistry)
 }
 
 // upstreamRepositories returns a helmfile's chart repositories by name. Staging reads the
@@ -124,7 +125,7 @@ func isThirdParty(t *testing.T, r listedRelease, repos map[string]builtRepositor
 func upstreamRepositories(t *testing.T, helmfile, env string, extraEnv []string) map[string]builtRepository {
 	t.Helper()
 	repos := map[string]builtRepository{}
-	for _, r := range builtRepositoriesWith(t, slices.Concat(helmfileBuildEnv, extraEnv), helmfile, env, "--state-values-set", "chartMirror=") {
+	for _, r := range builtRepositoriesWith(t, slices.Concat(helmfileBuildEnv, extraEnv), helmfile, env, upstreamCharts...) {
 		repos[r.Name] = r
 	}
 	return repos
