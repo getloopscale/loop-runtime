@@ -144,13 +144,15 @@ func decideChain(req *admissionv1.AdmissionRequest, hpa bool) string {
 }
 
 // ownersRemovedOnly is whether every owner reference in after was already in before, the same
-// owner the same way: an UPDATE that adds or changes none.
+// owner the same way, blocking its deletion no more than before: an UPDATE that adds none and
+// changes none, except that the garbage collector turns blockOwnerDeletion off to break a
+// cycle of blocking owners.
 func ownersRemovedOnly(before, after []ownerReference) bool {
 	for _, a := range after {
 		found := false
 		for _, b := range before {
 			if a.UID == b.UID && a.APIVersion == b.APIVersion && a.Kind == b.Kind && a.Name == b.Name && a.controller() == b.controller() &&
-				blocks(a) == blocks(b) {
+				(!blocks(a) || blocks(b)) {
 				found = true
 				break
 			}

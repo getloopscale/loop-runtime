@@ -331,9 +331,13 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestHPAStatusCannotChangeController"},
 		Cause:    "a status write of the HPA controller"},
 	{Name: "an update may change what blocks the owner's deletion", Edits: []mutationtest.Edit{
-		{File: "chain.go", From: "a.controller() == b.controller() &&\n\t\t\t\tblocks(a) == blocks(b) {", To: "a.controller() == b.controller() &&\n\t\t\t\tblocks(a) == blocks(a) {"}},
+		{File: "chain.go", From: "a.controller() == b.controller() &&\n\t\t\t\t(!blocks(a) || blocks(b)) {", To: "a.controller() == b.controller() &&\n\t\t\t\t(!blocks(a) || !blocks(b)) {"}},
 		CaughtBy: []string{"TestHPAOwnersCanBeTakenAway"},
 		Cause:    "blockOwnerDeletion"},
+	{Name: "the garbage collector cannot turn blockOwnerDeletion off", Edits: []mutationtest.Edit{
+		{File: "chain.go", From: "(!blocks(a) || blocks(b)) {", To: "blocks(a) == blocks(b) {"}},
+		CaughtBy: []string{"TestHPAOwnersCanBeTakenAway"},
+		Cause:    "the garbage collector turning blockOwnerDeletion off"},
 	{Name: "CreateRoot creates a Deployment whose ScaledObject KEDA cannot reconcile", Edits: []mutationtest.Edit{
 		{File: "pause.go", From: "if len(so.GetName()) > maxScaledObjectName {", To: "if false {"}},
 		CaughtBy: []string{"TestCreateRootRefusesANameKEDACannotReconcile"},

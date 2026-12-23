@@ -194,6 +194,25 @@ func TestHPAOwnersCanBeTakenAway(t *testing.T) {
 	yes := true
 	blocking.OwnerReferences[0].BlockOwnerDeletion = &yes
 	refusedByChain(t, "an update that makes the owner left blockOwnerDeletion", admin.Update(ctx, blocking))
+	// The garbage collector breaks a cycle of blocking owners by turning blockOwnerDeletion off:
+	// a reference that blocks less is admitted.
+	unblocking := blocking.DeepCopy()
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(h), unblocking); err != nil {
+		t.Fatal(err)
+	}
+	unblocking.OwnerReferences[0].BlockOwnerDeletion = &yes
+	unblocking.OwnerReferences = append(unblocking.OwnerReferences, metav1.OwnerReference{
+		APIVersion: "keda.sh/v1alpha1", Kind: "ScaledObject", Name: so.GetName(), UID: so.GetUID(), Controller: &yes,
+	})
+	admitted(t, "the canonical controller added back with a blocking owner", admin.Update(ctx, unblocking))
+	unblocking.OwnerReferences = unblocking.OwnerReferences[:1]
+	admitted(t, "the controller taken away again", admin.Update(ctx, unblocking))
+	no := false
+	unblocking.OwnerReferences[0].BlockOwnerDeletion = &no
+	admitted(t, "the garbage collector turning blockOwnerDeletion off", admin.Update(ctx, unblocking))
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(h), h); err != nil {
+		t.Fatal(err)
+	}
 	h.OwnerReferences = append(h.OwnerReferences, metav1.OwnerReference{
 		APIVersion: "keda.sh/v1alpha1", Kind: "ScaledObject", Name: "web-extra", UID: "made-up", Controller: &yes,
 	})
