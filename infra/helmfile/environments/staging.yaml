@@ -152,8 +152,12 @@ platformImages:
     # accepts team invites at sign in, with the pending invites on the Team page
     # (getloopscale/loop-console#880). It reads account_limit_overrides and team_invites
     # (migrations 000096 and 000097 of #1135) and EARLY_ACCESS_FIRST_WAVE from this chart.
+    # Dashboard build 9140fb8 (sha256:f6701ba8adc1a9906b847ca91c496c9022986b6737c1da350aca3507b0f79dee)
+    # keeps "Add domain" disabled until the project's apps are known, so the screen pass's
+    # Domains step no longer meets "has no deployed app" (getloopscale/loop-console#888). The
+    # backend did not change and stays on 9e0c938.
     loopconsole: "develop-9e0c938"
-    loopconsole-dashboard: "develop-9e0c938"
+    loopconsole-dashboard: "develop-9140fb8"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
