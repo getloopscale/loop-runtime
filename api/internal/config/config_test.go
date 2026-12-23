@@ -788,7 +788,7 @@ func TestValidate_RejectsARegistryURLThatBreaksBuildkitConfig(t *testing.T) {
 func TestLoad_DefaultsTheRegistryOnlyInDevelopment(t *testing.T) {
 	t.Setenv("REGISTRY_URL", "")
 	t.Setenv("LOOP_RUNTIME_ENV", "development")
-	if got := Load().RegistryURL; got != "k3d-loop-runtime-registry:5000" {
+	if got := Load().RegistryURL; got != "k3d-loop-runtime-registry:5000/loop-runtime-tenants" {
 		t.Errorf("development: RegistryURL = %q, want the local registry", got)
 	}
 	t.Setenv("LOOP_RUNTIME_ENV", "staging")
@@ -806,6 +806,17 @@ func TestValidate_RequiresARegistryOutsideDevelopment(t *testing.T) {
 	}
 	if err := (Config{Env: "staging", RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants"}).validateRegistryURLs(); err != nil {
 		t.Errorf("a registry with a repository prefix: validateRegistryURLs() = %v, want nil", err)
+	}
+}
+
+// Tenant repositories are "<prefix>/<tenant>/<project id>/<app>" under the registry host, so
+// the registry URL names exactly one repository path level after the host.
+func TestValidate_RequiresARegistryURLWithOneRepositoryPrefix(t *testing.T) {
+	for _, bad := range []string{"registry.example.com", "registry.example.com/", "registry.example.com/a/b", "registry.example.com/Tenants"} {
+		err := (Config{Env: "staging", RegistryURL: bad}).validateRegistryURLs()
+		if err == nil || !contains(err.Error(), "REGISTRY_URL") {
+			t.Errorf("REGISTRY_URL=%q: validateRegistryURLs() = %v, want an error naming REGISTRY_URL", bad, err)
+		}
 	}
 }
 
