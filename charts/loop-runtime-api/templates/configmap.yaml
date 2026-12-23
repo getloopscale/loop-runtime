@@ -1,3 +1,6 @@
+{{- if .Values.config.buildRegistryConfig }}
+{{- fail "loop-runtime-api: config.buildRegistryConfig is set, but a registry credential never sits in the ConfigMap: give it as secrets.buildRegistryConfig or buildRegistryConfigSecret" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -71,7 +74,6 @@ data:
   LOOP_RUNTIME_TENANT_REGISTRY_KMS_KEY_ARN: {{ .Values.config.tenantRegistryKmsKeyArn | quote }}
   LOOP_RUNTIME_TENANT_REGISTRY_UNTAGGED_EXPIRE_DAYS: {{ .Values.config.tenantRegistryUntaggedExpireDays | quote }}
   LOOP_RUNTIME_TENANT_REGISTRY_KEEP_TAGGED_COUNT: {{ .Values.config.tenantRegistryKeepTaggedCount | quote }}
-  LOOP_RUNTIME_BUILD_REGISTRY_CONFIG: {{ .Values.config.buildRegistryConfig | quote }}
   LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN: {{ .Values.config.registrySweepDryRun | quote }}
   LOOP_RUNTIME_PLAN_LIMITS_READERS: {{ .Values.config.planLimitsReaders | quote }}
   LOOP_RUNTIME_TENANT_PROVISIONERS: {{ .Values.config.tenantProvisioners | quote }}

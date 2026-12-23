@@ -825,15 +825,16 @@ log "  ✓ loop-runtime-minio-credentials in argo ns"
 # Bug #64 (loop-runtime-clone reading the chart's default bucket) is rendered by the
 # sync now: build.helmfile passes environments/drill.yaml sourceBucket.
 
-# Bug #72 LIVE FIX (caught 2026-05-18 iter 51): buildkit-registry-config
-# Secret missing in argo ns — BuildKit needs DOCR creds to push images.
-log "Bug #72 fix: buildkit-registry-config Secret with DOCR auth..."
+# BuildKit pushes to DOCR with the token. loop-runtime-api reads this config from the Secret
+# below (chart value buildRegistryConfigSecret) and copies it into each build's own Secret in
+# the build cluster, owned by the build's Workflow.
+log "build registry config Secret with DOCR auth..."
 AUTH_B64=$(printf '%s:%s' "$DO_TOKEN_VAL" "$DO_TOKEN_VAL" | base64 -w0)
 DOCR_CONFIG=$(printf '{"auths":{"registry.digitalocean.com":{"auth":"%s"}}}' "$AUTH_B64")
-KUBECONFIG="$DRILL_KUBECONFIG_DIR/build.yaml" kubectl -n argo create secret generic buildkit-registry-config \
+KUBECONFIG="$CORE_KUBECONFIG" kubectl -n loop-runtime-system create secret generic loop-runtime-build-registry-config \
   --from-literal="config.json=$DOCR_CONFIG" \
-  --dry-run=client -o yaml | KUBECONFIG="$DRILL_KUBECONFIG_DIR/build.yaml" kubectl apply -f - >/dev/null
-log "  ✓ buildkit-registry-config in argo ns"
+  --dry-run=client -o yaml | KUBECONFIG="$CORE_KUBECONFIG" kubectl apply -f - >/dev/null
+log "  ✓ loop-runtime-build-registry-config in loop-runtime-system ns"
 
 # Bug #74 LIVE FIX (caught 2026-05-18 iter 51): cosign-signing-key Secret
 # missing — cosign step needs encrypted keypair to sign images.

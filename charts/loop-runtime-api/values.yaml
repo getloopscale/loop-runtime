@@ -114,8 +114,9 @@ config:
   # The lifecycle every tenant repository the API creates carries.
   tenantRegistryUntaggedExpireDays: 7
   tenantRegistryKeepTaggedCount: 10
-  # Without tenantRegistryEcr, the registry config every build pushes with, such as
-  # {"auths":{}} for a development registry that takes anonymous pushes. Required then.
+  # Without tenantRegistryEcr, builds push with a static registry config, which is a
+  # credential: give it as secrets.buildRegistryConfig or buildRegistryConfigSecret. A value
+  # here fails the render, because the ConfigMap is not for credentials.
   buildRegistryConfig: ""
   # With tenantRegistryEcr, the hourly sweep for image repositories of deleted projects
   # only logs and counts what it would delete until this is false (#1018).
@@ -225,6 +226,10 @@ config:
 secrets:
   create: true
   existingSecret: ""
+  # Without config.tenantRegistryEcr, the Docker config.json every build pushes with
+  # (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for a development registry that
+  # takes anonymous pushes. buildRegistryConfigSecret reads it from a Secret instead.
+  buildRegistryConfig: ""
   databaseUrl: ""
   loopRuntimeWorkerDatabaseUrl: ""
   loopRuntimeApiDatabaseUrl: ""
@@ -300,6 +305,13 @@ serviceAuthNonceStore:
   caConfigMap:
     name: ""
     key: ca.pem
+
+# The Secret, and its key, that holds the static registry config of a registry that is not
+# ECR (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG). Each build copies it into its own Secret, owned by
+# the build's Workflow.
+buildRegistryConfigSecret:
+  name: ""
+  key: config.json
 
 kubeconfig:
   build:

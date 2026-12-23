@@ -31,8 +31,11 @@ func newBuildRegistry(ctx context.Context, cfg config.Config) (builds.BuildRegis
 		if cfg.BuildRegistryConfig == "" {
 			return nil, errors.New("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG is required when the tenant registry is not ECR: builds push with it")
 		}
-		if !json.Valid([]byte(cfg.BuildRegistryConfig)) {
-			return nil, errors.New("LOOP_RUNTIME_BUILD_REGISTRY_CONFIG is not JSON: it is a Docker config.json")
+		var docker struct {
+			Auths map[string]json.RawMessage `json:"auths"`
+		}
+		if err := json.Unmarshal([]byte(cfg.BuildRegistryConfig), &docker); err != nil || docker.Auths == nil {
+			return nil, errors.New(`LOOP_RUNTIME_BUILD_REGISTRY_CONFIG is not a Docker config.json: it must be a JSON object with an "auths" object`)
 		}
 		return tenantregistry.StaticBuildRegistry{Config: []byte(cfg.BuildRegistryConfig)}, nil
 	}

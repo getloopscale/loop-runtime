@@ -444,7 +444,8 @@ type Config struct {
 	TenantRegistryKeepTaggedCount    int
 	// BuildRegistryConfig is the BuildKit registry config every build gets when the tenant
 	// registry is not ECR (LOOP_RUNTIME_BUILD_REGISTRY_CONFIG), such as {"auths":{}} for the
-	// k3d development registry. The API refuses to start without one in that case.
+	// k3d development registry. It is a credential, so the chart sets it from a Secret. The
+	// API refuses to start without one in that case.
 	BuildRegistryConfig string
 	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
 	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
