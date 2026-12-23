@@ -140,7 +140,7 @@ var _ = Describe("Knowledge Base on the app host", Label("live", "dogfood", "rag
 		Expect(err).ToNot(HaveOccurred())
 		marker = "kb" + hex.EncodeToString(raw)
 		// A made-up code name the model cannot know without reading the document.
-		codeName = "Quillfeather" + strings.ToUpper(hex.EncodeToString(raw[:2]))
+		codeName = documentOnlyWord + strings.ToUpper(hex.EncodeToString(raw[:2]))
 		wikiPageName = "release-notes-" + marker + ".md"
 	})
 
@@ -195,7 +195,9 @@ var _ = Describe("Knowledge Base on the app host", Label("live", "dogfood", "rag
 		Expect(ids(out)).To(ContainElement(documentID), "the console's document list does not show the document: %s", raw)
 	})
 
-	It("answers a question about the document and cites it", func() {
+	// The platform's part of an answer, checked exactly: the passage holding the code name was
+	// retrieved and the answer cites it (checkRAGAnswer, #1224).
+	It("answers a question about the document and cites the passage that holds the answer", func() {
 		status, out, raw := rag("POST", "/answers", secret, map[string]any{
 			"collection_id": collectionID,
 			"question":      fmt.Sprintf("What is the code name of the validation project %s?", marker),
