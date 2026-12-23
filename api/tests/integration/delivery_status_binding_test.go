@@ -8,9 +8,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -436,78 +438,62 @@ func TestDeliveryRebindKeepsItsPair(t *testing.T) {
 	}
 }
 
-// Migration 000098 rolls back over the rows it introduced (a binding of a pair, a rebind,
-// retired UIDs and records) to what 000093 holds: the bound UID, the acknowledged key and
-// the accepted status stay, a retired UID stays retired, and 000093's functions go on from
-// there. Applied again over those bindings, which name no record, 000098 refuses to run and
-// says why.
-func TestDeliveryStatusBindingMigrationRollsBackWithRows(t *testing.T) {
+// Migration 000098 rolls back only a database where nothing it introduced was recorded:
+// 000093 binds the resource UID alone, so a binding a rebind moved under the same key, or
+// a record, has no form there that 000093's functions would go on from. Over a binding it
+// refuses, says why, and changes nothing; on a database with none it rolls back, and
+// applies again.
+func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T) {
 	f, env := boundEnvironment(t, "rebind-migration")
-	op := uuid.NewString()
-	f.acknowledge(t, ackOf(f.deliver(t, env, op, "b"), "uid-2", 1))
-	f.settle(t, doutTenant, env, op)
-	f.wantStatus(t, f.statusPair(t, env, "uid-2", "rec-2", 1, 2), ports.ErrDeliveryPairNotBound)
-	f.acknowledge(t, ackPair(f.claimRebind(t, "cell-0"), "uid-2", "rec-2", 1))
-	f.report(t, f.statusPair(t, env, "uid-2", "rec-2", 5, 2))
-	f.wantStatus(t, f.statusPair(t, env, "uid-2", "rec-3", 1, 2), ports.ErrDeliveryPairNotBound)
+	f.wantStatus(t, f.statusPair(t, env, "uid-2", testRecord, 31, 1), ports.ErrDeliveryPairNotBound)
+	f.acknowledge(t, ackPair(f.claimRebind(t, "cell-0"), "uid-2", testRecord, 1))
+	ctx := context.Background()
 
 	tx, _ := f.beginAdmin(t)
-	ctx := context.Background()
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); err != nil {
-		t.Fatalf("roll back 000098 with rows: %v", err)
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); !isDeliverySQLState(err, "55000") ||
+		!strings.Contains(err.Error(), "000093 cannot express") {
+		t.Fatalf("roll back 000098 over a binding a rebind moved: %v, want it refused with its reason", err)
 	}
-	var bound string
-	var accepted, acknowledged, rebinds, retired, claimedEnded int
-	if err := tx.QueryRow(ctx, `SELECT s.bound_uid, s.accepted_seq,
-			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.state = 'acknowledged'),
-			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.kind NOT IN ('apply', 'retire')),
-			(SELECT count(*) FROM delivery_retired_uids r WHERE r.environment_uid = $1 AND r.resource_uid = 'uid-1'),
-			(SELECT count(*) FROM delivery_commands c WHERE c.environment_uid = $1 AND c.state IN ('failed', 'superseded') AND c.claim_id IS NOT NULL)
-		FROM delivery_cell_states s WHERE s.environment_uid = $1`, env.UID).
-		Scan(&bound, &accepted, &acknowledged, &rebinds, &retired, &claimedEnded); err != nil {
-		t.Fatal(err)
-	}
-	if bound != "uid-2" || accepted != 5 || acknowledged != 2 || rebinds != 0 || retired != 1 || claimedEnded != 0 {
-		t.Fatalf("after the rollback: bound %s at %d, %d acknowledged, %d rebinds, uid-1 retired %d times, %d ended commands with a claim; "+
-			"want uid-2 at 5, 2, 0, 1, 0", bound, accepted, acknowledged, rebinds, retired, claimedEnded)
-	}
-	// 000093's status function, as the worker role, inside the same transaction.
-	var worker string
-	if err := f.worker.QueryRow(ctx, `SELECT session_user`).Scan(&worker); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('session_authorization', $1, true)`, worker); err != nil {
-		t.Fatalf("act as %s: %v", worker, err)
-	}
-	digest := f.statusPair(t, env, "uid-2", "rec-2", 6, 2).SnapshotDigest
-	report := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, 1, 2, 1, 1, true, $4)`
-	for _, c := range []struct {
-		uid  string
-		seq  int64
-		want string
-	}{{"uid-1", 6, "stale"}, {"uid-2", 5, "stale"}, {"uid-2", 6, "accepted"}} {
-		var outcome string
-		if err := tx.QueryRow(ctx, report, env.UID, c.uid, c.seq, digest).Scan(&outcome); err != nil || outcome != c.want {
-			t.Fatalf("000093 status %d of %s after the rollback: %s, %v, want %s", c.seq, c.uid, outcome, err, c.want)
+	_ = tx.Rollback(ctx)
+
+	empty, _ := f.beginAdmin(t)
+	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
+		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+		if _, err := empty.Exec(ctx, q); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `RESET SESSION AUTHORIZATION`); err != nil {
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.down.sql")); err != nil {
+		t.Fatalf("roll back 000098 with no binding: %v", err)
+	}
+	// A binding 000093 recorded names no record: 000098 refuses to run over it.
+	if _, err := empty.Exec(ctx, `SAVEPOINT before_binding`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); !isDeliverySQLState(err, "55000") ||
+	if _, err := empty.Exec(ctx, `INSERT INTO delivery_cell_states (environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision)
+		VALUES ($1, 'cell-0', $2, 'uid-1', 1, 1)`, env.UID, doutTenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); !isDeliverySQLState(err, "55000") ||
 		!strings.Contains(err.Error(), "holds bindings recorded without one") {
-		t.Fatalf("000098 over bindings it never recorded: %v, want it refused with its reason", err)
+		t.Fatalf("000098 over a binding of 000093: %v, want it refused with its reason", err)
+	}
+	if _, err := empty.Exec(ctx, `ROLLBACK TO SAVEPOINT before_binding`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000098_delivery_status_binding.up.sql")); err != nil {
+		t.Fatalf("000098 again after its rollback: %v", err)
 	}
 }
 
-// A rebind's acknowledgement and a new revision at once. The revision holds the
-// environment's row for update and then supersedes the rebind; the acknowledgement takes
-// that row before the command, so it waits for the revision and finds its command
-// superseded, instead of locking the command first and waiting for the row in the foreign
-// key of the record it retires, which would deadlock. The revision's transaction is held
-// open between its two steps: first a replay of the settled operation, which locks the
-// row and changes nothing, then the new revision.
-func TestDeliveryRebindAcknowledgementWaitsForANewRevision(t *testing.T) {
+// A rebind's acknowledgement and a new revision at once. A new revision locks the
+// environment's row FOR NO KEY UPDATE, which the row lock of the foreign keys an
+// acknowledgement checks (FOR KEY SHARE) does not wait for: the acknowledgement goes
+// through while the revision holds the row, and the revision then finds the rebind
+// acknowledged and supersedes nothing. The revision's transaction is held open between its
+// two steps: a replay of the settled operation, which locks the row and changes nothing,
+// then the new revision.
+func TestDeliveryRebindAcknowledgementGoesThroughANewRevision(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "rebind-ack-revision", "cell-0")
 	op := uuid.NewString()
@@ -526,21 +512,94 @@ func TestDeliveryRebindAcknowledgementWaitsForANewRevision(t *testing.T) {
 		defer close(done)
 		ackErr = f.dispatch.Acknowledge(context.Background(), ackPair(held, "uid-1", "rec-2", 1))
 	}()
-	waitAnyBlockedBehind(t, f.worker, pid, done)
+	if waitDoneOrBlockedBehind(t, f.worker, pid, done) {
+		t.Fatal("the rebind's acknowledgement waits for the revision that holds the environment's row")
+	}
+	if ackErr != nil {
+		t.Fatalf("the rebind's acknowledgement: %v", ackErr)
+	}
 	if _, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, deliveryRequest(doutTenant, env, uuid.NewString(), "b")); err != nil {
-		t.Fatalf("new revision while the rebind's acknowledgement waits: %v", err)
+		t.Fatalf("new revision after the rebind's acknowledgement: %v", err)
 	}
 	if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
 		t.Fatal(err)
 	}
+	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "acknowledged" {
+		t.Fatalf("rebinds = %+v, want the one acknowledged", got)
+	}
+	if cs := f.cellState(t, env); cs.BoundRecordUID != "rec-2" || cs.BindingGeneration != 2 {
+		t.Fatalf("cell state = %+v, want rec-2 at generation 2", cs)
+	}
+	if got := f.claim(t, "cell-0"); len(got) != 1 || got[0].Kind != ports.DeliveryCommandApply || got[0].Revision != 2 {
+		t.Fatalf("claimed %+v, want revision 2's apply", got)
+	}
+}
+
+// The worker may claim a command and acknowledge it in one transaction. A new revision
+// that waits for the claimed command while it holds the environment's row must not make
+// that acknowledgement wait for the row: the acknowledgement commits, and the revision
+// then finds the command acknowledged. Neither ends in a deadlock.
+func TestDeliveryAcknowledgementInTheClaimsTransactionAndANewRevision(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "claim-ack-revision", "cell-0")
+	op := uuid.NewString()
+	f.acknowledge(t, ackOf(f.deliver(t, env, op, "a"), "uid-1", 1))
+	f.settle(t, doutTenant, env, op)
+	op2 := uuid.NewString()
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, op2, "b"))
+	f.settle(t, doutTenant, env, op2)
+
+	ctx := context.Background()
+	q := generated.New()
+	claimTx, claimPID := f.beginWorker(t)
+	claimed, err := q.ClaimDeliveryCommands(ctx, claimTx, generated.ClaimDeliveryCommandsParams{CellID: "cell-0", LeaseSeconds: 60, Batch: 1})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim in the held transaction: %d, %v", len(claimed), err)
+	}
+	done := make(chan struct{})
+	var recordErr error
+	go func() {
+		defer close(done)
+		_, recordErr = f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "c"))
+	}()
+	waitAnyBlockedBehind(t, f.worker, claimPID, done)
+	outcome, err := q.AcknowledgeDeliveryCommand(ctx, claimTx, generated.AcknowledgeDeliveryCommandParams{
+		CellID: "cell-0", ID: claimed[0].ID, ClaimID: claimed[0].ClaimID, ResourceUid: "uid-1", RecordUid: testRecord,
+		Generation: 2, SnapshotDigest: claimed[0].SnapshotDigest,
+	})
+	if err != nil || outcome != "acknowledged" {
+		t.Fatalf("acknowledgement in the claim's transaction while a revision waits: %q, %v", outcome, err)
+	}
+	if err := claimTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	<-done
-	if !errors.Is(ackErr, ports.ErrDeliveryClaimNotCurrent) {
-		t.Fatalf("the rebind's acknowledgement behind the new revision: %v, want ErrDeliveryClaimNotCurrent", ackErr)
+	if recordErr != nil {
+		t.Fatalf("the revision behind the claimed command: %v", recordErr)
 	}
-	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "superseded" {
-		t.Fatalf("rebinds = %+v, want the one superseded", got)
+	if cs := f.cellState(t, env); cs.AckedRevision != 2 || cs.BindingGeneration != 2 {
+		t.Fatalf("cell state = %+v, want revision 2 acknowledged at generation 2", cs)
 	}
-	if cs := f.cellState(t, env); cs.BoundRecordUID != testRecord || cs.BindingGeneration != 1 {
-		t.Fatalf("cell state = %+v, want the first binding untouched", cs)
+}
+
+// waitDoneOrBlockedBehind waits until done closes, reporting false, or until a backend
+// waits for the holder's locks, reporting true.
+func waitDoneOrBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, done <-chan struct{}) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))`, holder).Scan(&blocked); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if blocked {
+			return true
+		}
 	}
 }

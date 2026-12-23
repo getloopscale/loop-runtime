@@ -531,13 +531,17 @@ func TestAgentAcknowledgesOnlyTheEnvironmentsRelease(t *testing.T) {
 // the next attempt of the same command reads both again and acknowledges the new pair.
 func TestAgentReadsBothBackUnderEachAttempt(t *testing.T) {
 	e := newEnv(t, 1)
-	lost := errors.New("the acknowledgement's answer was lost")
-	g := &gateway{answers: []error{lost, lost, lost}}
+	g := &gateway{answers: []error{errLost, errLost, errLost}}
 	a := newAgent(t, g, nil)
 	first := e.command(1, 1, "one")
 	calls := roundOn(t, a, g, first)
-	if len(calls) == 0 || calls[0].route != "acknowledge" {
-		t.Fatalf("first attempt replied %+v, want acknowledgements", calls)
+	if len(calls) != 3 {
+		t.Fatalf("first attempt replied %+v, want its acknowledgement sent three times", calls)
+	}
+	for _, c := range calls {
+		if c.route != "acknowledge" || c.ack != calls[0].ack {
+			t.Fatalf("first attempt replied %+v, want the same acknowledgement each time", calls)
+		}
 	}
 	before := calls[0].ack
 	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
@@ -546,8 +550,9 @@ func TestAgentReadsBothBackUnderEachAttempt(t *testing.T) {
 	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
 		t.Fatal(err)
 	}
-	next := e.command(1, 1, "one")
-	next.ClaimID = "1c000000-0000-4000-8000-0000000000ff"
+	// The same command, claimed again: a new attempt.
+	next := first
+	next.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
 	after := wantAck(t, e, next, roundOn(t, a, g, next))
 	if after.ResourceUID == before.ResourceUID || after.RecordUID == before.RecordUID {
 		t.Fatalf("second attempt acknowledged %+v after %+v, want both UIDs read again", after, before)
@@ -560,10 +565,8 @@ func TestAgentAcknowledgesTheRecordAnotherAgentCreated(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
 	var winner *loopruntimev1.EnvironmentStatusRecord
-	w := &writer{Client: agent, before: func() {
-		if winner != nil || e.statusRecord(t) != nil {
-			return
-		}
+	var lost error
+	w := &recordRace{Client: agent, race: func() {
 		winner = &loopruntimev1.EnvironmentStatusRecord{
 			ObjectMeta: metav1.ObjectMeta{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID},
 			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: e.id.EnvironmentUID, CellID: cellID, Sequence: 1},
@@ -571,11 +574,32 @@ func TestAgentAcknowledgesTheRecordAnotherAgentCreated(t *testing.T) {
 		if err := agent.Create(context.Background(), winner); err != nil {
 			t.Errorf("the other agent's create: %v", err)
 		}
-	}}
+	}, result: &lost}
 	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
 	cmd := e.command(1, 1, "one")
 	ack := wantAck(t, e, cmd, roundOn(t, a, g, cmd))
-	if winner == nil || ack.RecordUID != string(winner.UID) {
-		t.Fatalf("acknowledged record %s, want the other agent's %v", ack.RecordUID, winner)
+	if winner == nil || !apierrors.IsAlreadyExists(lost) {
+		t.Fatalf("the agent's create of the record answered %v with the other agent's %v, want AlreadyExists", lost, winner)
 	}
+	if ack.RecordUID != string(winner.UID) {
+		t.Fatalf("acknowledged record %s, want the other agent's %s", ack.RecordUID, winner.UID)
+	}
+}
+
+// recordRace lets another agent create the status record just before this agent's create
+// of it, after this agent read none, and keeps the answer this agent's create got.
+type recordRace struct {
+	client.Client
+	race   func()
+	result *error
+}
+
+func (w *recordRace) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if _, ok := obj.(*loopruntimev1.EnvironmentStatusRecord); !ok {
+		return w.Client.Create(ctx, obj, opts...)
+	}
+	w.race()
+	err := w.Client.Create(ctx, obj, opts...)
+	*w.result = err
+	return err
 }

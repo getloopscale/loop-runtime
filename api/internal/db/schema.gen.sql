@@ -116,7 +116,6 @@ CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p
 DECLARE
     cmd public.delivery_commands;
     st  public.delivery_cell_states;
-    env_uid UUID;
 BEGIN
     IF num_nulls(p_cell_id, p_id, p_claim_id, p_resource_uid, p_record_uid, p_generation, p_snapshot_digest) > 0 THEN
         RAISE EXCEPTION 'delivery_acknowledge_command takes no NULL argument' USING ERRCODE = 'LD006';
@@ -126,13 +125,6 @@ BEGIN
         RAISE EXCEPTION 'delivery_acknowledge_command: an empty UID or one above 128 bytes, a generation below 1, or a digest that is not hex SHA-256'
             USING ERRCODE = 'LD006';
     END IF;
-    -- A command's environment never changes (delivery_commands_guard).
-    SELECT c.environment_uid INTO env_uid FROM public.delivery_commands c
-    WHERE c.id = p_id AND c.cell_id = p_cell_id;
-    IF NOT FOUND THEN
-        RETURN 'not_current';
-    END IF;
-    PERFORM 1 FROM public.delivery_environments e WHERE e.environment_uid = env_uid FOR KEY SHARE;
     SELECT * INTO cmd FROM public.delivery_commands c
     WHERE c.id = p_id AND c.cell_id = p_cell_id
     FOR UPDATE;
@@ -472,7 +464,7 @@ BEGIN
     END IF;
     SELECT * INTO env FROM public.delivery_environments e
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid AND e.deleted_at IS NULL
-    FOR UPDATE;
+    FOR NO KEY UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
             USING ERRCODE = 'LD001';
