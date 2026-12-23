@@ -58,13 +58,46 @@ const (
 // bodyLimitName is the name of an app's body-limit middleware, in the app's namespace.
 func bodyLimitName(resName string) string { return resName + "-body-limit" }
 
-// appRouteMiddlewares is what every route of an app references.
-func appRouteMiddlewares(ri renderScope, resName string) []traefikRouteMiddleware {
+// RouteHeader is the request header the interceptor picks an app's InterceptorRoute by. The
+// app's route Middleware writes it at the edge, over any value the client sent, after Traefik
+// matched the host; its value is RouteHeaderValue of the route.
+const RouteHeader = "X-LoopScale-Route"
+
+// routeHeaderMiddlewareName names the Middleware that writes an app's route header.
+func routeHeaderMiddlewareName(resName string) string { return resName + "-route" }
+
+// appRouteMiddlewares is what every route of an app references. A route to the interceptor
+// ends with the app's route header Middleware.
+func appRouteMiddlewares(ri renderScope, app AppManifestInput, resName string) []traefikRouteMiddleware {
 	mws := []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
 	if ri.AppRequestBodyLimit != NoRequestBodyLimit {
 		mws = append(mws, traefikRouteMiddleware{Name: bodyLimitName(resName), Namespace: ri.ns})
 	}
+	if isScaleToZero(app.Autoscaling) {
+		mws = append(mws, traefikRouteMiddleware{Name: routeHeaderMiddlewareName(resName), Namespace: ri.ns})
+	}
 	return mws
+}
+
+// buildRouteHeader is the Middleware that writes the app's route header for the interceptor,
+// replacing a value the client sent (Traefik sets each custom request header). Nil for an app
+// that does not scale to zero: no route of it reaches the interceptor.
+func buildRouteHeader(ri renderScope, app AppManifestInput, resName string) *traefikMiddleware {
+	if !isScaleToZero(app.Autoscaling) {
+		return nil
+	}
+	return &traefikMiddleware{
+		APIVersion: "traefik.io/v1alpha1",
+		Kind:       "Middleware",
+		Metadata: k8sMetadata{
+			Name:      routeHeaderMiddlewareName(resName),
+			Namespace: ri.ns,
+			Labels:    commonLabels(ri, app),
+		},
+		Spec: traefikMiddlewareSpec{Headers: &traefikHeaders{CustomRequestHeaders: map[string]string{
+			RouteHeader: RouteHeaderValue(ri.ns, InterceptorRouteName(ri.ProjectID, app.Name)),
+		}}},
+	}
 }
 
 // buildBodyLimit is the app's body cap: Traefik buffers the request and answers 413 to a body
@@ -168,7 +201,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 				{
 					Match:       fmt.Sprintf("Host(`%s`)", hostname),
 					Kind:        "Rule",
-					Middlewares: appRouteMiddlewares(ri, resName),
+					Middlewares: appRouteMiddlewares(ri, app, resName),
 					Services:    []traefikRouteService{serviceTarget},
 				},
 			},
@@ -179,6 +212,9 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 	var docs docSet
 	docs.add(cert)
 	if mw := buildBodyLimit(ri, app, resName); mw != nil {
+		docs.add(mw)
+	}
+	if mw := buildRouteHeader(ri, app, resName); mw != nil {
 		docs.add(mw)
 	}
 	docs.add(ingress)
@@ -253,7 +289,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 					{
 						Match:       fmt.Sprintf("Host(`%s`)", cd.Domain),
 						Kind:        "Rule",
-						Middlewares: appRouteMiddlewares(ri, resName),
+						Middlewares: appRouteMiddlewares(ri, app, resName),
 						Services:    []traefikRouteService{cdServiceTarget},
 					},
 				},

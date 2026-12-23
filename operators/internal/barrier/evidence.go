@@ -156,7 +156,7 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		// A controller sends its writes as it likes: an apply that creates is a patch, and an
 		// update may create where the resource allows it.
 		verbs = map[Verb][]string{VerbCreate: {"create", "patch", "update"}, VerbUpdate: {"update", "patch"}}[a.Verb]
-		annotation = ControllerAuditAnnotation(a.ID)
+		annotation = a.auditAnnotation()
 		if len(events) > 0 {
 			auditID = events[0].AuditID
 		}

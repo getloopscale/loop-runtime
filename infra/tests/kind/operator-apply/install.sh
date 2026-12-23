@@ -4,7 +4,7 @@
 # Creates the kind cluster the operator kind tests run against: the Kubernetes version of the
 # cells, the API server audit log with the policy EKS uses, and the controllers the tests
 # need from a cell (cert-manager, External Secrets, Traefik with two replicas, the Argo Rollouts
-# controller, which runs AnalysisRuns, and KEDA) at the chart versions the cell helmfile installs, with the
+# controller, which runs AnalysisRuns, KEDA and its HTTP add-on) at the chart versions the cell helmfile installs, with the
 # platform's own values. Every chart package is checked against its sha256 before helm reads
 # it, and every controller image against the digest images.lock pins.
 #
@@ -159,6 +159,26 @@ helm install keda "$work/keda.tgz" --namespace keda --create-namespace \
   --set image.metricsApiServer.tag="$(pinned ghcr.io/kedacore/keda-metrics-apiserver)" \
   --set image.webhooks.tag="$(pinned ghcr.io/kedacore/keda-admission-webhooks)" \
   --wait --timeout 5m
+
+# The KEDA HTTP add-on, which serves the apps that scale to zero: its CRDs from the release the
+# cell helmfile installs them with (infra/helm/keda-http-addon-crds), then the chart with the
+# platform's values, so the interceptor tests forward real requests through it. The chart takes
+# one tag for its three images, so they are pulled by the tag the values set, which must be the
+# one images.lock pins; the imageID check below holds each to its pinned digest.
+helm install keda-http-addon-crds "$repo/infra/helm/keda-http-addon-crds" --namespace keda --wait --timeout 2m
+v=$(chart_version kedacore/keda-add-ons-http)
+fetch keda-add-ons-http.tgz "https://kedacore.github.io/charts/keda-add-ons-http-$v.tgz" "$(locked_sha keda-add-ons-http "$v")"
+addon_tag=$(yq -e '.images.tag' "$repo/infra/helm/keda-http-addon/values.yaml")
+for component in interceptor operator scaler; do
+  pin=$(pinned "ghcr.io/kedacore/http-add-on-$component")
+  [ "${pin%%@*}" = "$addon_tag" ] || { echo "images.lock pins http-add-on-$component at ${pin%%@*}, the add-on values at $addon_tag" >&2; exit 1; }
+done
+helm install keda-http-addon "$work/keda-add-ons-http.tgz" --namespace keda \
+  --values "$repo/infra/helm/keda-http-addon/values.yaml" \
+  --set images.tag="$addon_tag" \
+  --set interceptor.pullPolicy=IfNotPresent --set operator.pullPolicy=IfNotPresent --set scaler.pullPolicy=IfNotPresent \
+  --wait --timeout 5m
+bash "$repo/infra/staging/keda-http-addon-crd-check.sh" "$(kubectl config current-context)"
 
 # The cell delivery RBAC, rendered by helm from the chart the cell helmfile installs: the
 # ClusterRoles and Roles of the operator and the agent. The tests bind each run's operator to the

@@ -290,6 +290,24 @@ spec:
     maxRequestBodyBytes: 33554432
 ---
 apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app: shop-api
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/app-name: api
+    runtime.getloopscale.com/app-type: server
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: shop-api-route
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  headers:
+    customRequestHeaders:
+      X-LoopScale-Route: loop-runtime-tenant-a-shop-canary-zero/shop-api
+---
+apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   labels:
@@ -313,6 +331,8 @@ spec:
     - name: rate-limit
       namespace: traefik
     - name: shop-api-body-limit
+      namespace: loop-runtime-tenant-a-shop-canary-zero
+    - name: shop-api-route
       namespace: loop-runtime-tenant-a-shop-canary-zero
     services:
     - name: keda-add-ons-http-interceptor-proxy
@@ -371,6 +391,8 @@ spec:
       namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-canary-zero
+    - name: shop-api-route
+      namespace: loop-runtime-tenant-a-shop-canary-zero
     services:
     - name: keda-add-ons-http-interceptor-proxy
       namespace: keda
@@ -404,12 +426,16 @@ spec:
     name: shop-api
   triggers:
   - metadata:
-      type: Utilization
       value: "80"
+    metricType: Utilization
     type: cpu
+  - metadata:
+      interceptorRoute: shop-api
+      scalerAddress: keda-add-ons-http-external-scaler.keda:9090
+    type: external-push
 ---
-apiVersion: http.keda.sh/v1alpha1
-kind: HTTPScaledObject
+apiVersion: http.keda.sh/v1beta1
+kind: InterceptorRoute
 metadata:
   labels:
     app: shop-api
@@ -419,18 +445,28 @@ metadata:
     runtime.getloopscale.com/environment: canary-zero
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
-  name: shop-api-httpso
+  name: shop-api
   namespace: loop-runtime-tenant-a-shop-canary-zero
 spec:
-  hosts:
-  - tenant-a-shop-api-canary-zero.apps.example.com
-  - api.example.org
-  replicas:
-    max: 3
-    min: 0
-  scaleTargetRef:
-    name: shop-api
+  coldStart:
+    maxPendingRequests: 500
+    overflow: Reject
+  rules:
+  - headers:
+    - name: X-LoopScale-Route
+      value: loop-runtime-tenant-a-shop-canary-zero/shop-api
+  scalingMetric:
+    concurrency:
+      targetValue: 100
+  staticRoutes:
+  - response:
+      headers:
+        X-LoopScale-Scaled-To-Zero: "true"
+      statusCode: 200
+    responseMode: WhenUnavailable
+    rules:
+    - paths:
+      - value: /health
+  target:
     port: 8080
     service: shop-api-stable
-  scaledownPeriod: 300
-  targetPendingRequests: 100

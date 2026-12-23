@@ -132,6 +132,6 @@ spec:
     name: shop-jobs
   triggers:
   - metadata:
-      type: Utilization
       value: "70"
+    metricType: Utilization
     type: cpu

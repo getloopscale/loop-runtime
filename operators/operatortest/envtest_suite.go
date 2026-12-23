@@ -27,6 +27,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/environment"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
 
 // TestT is the minimal subset of testing.TB / Ginkgo's FullGinkgoTInterface
@@ -59,7 +60,6 @@ type EnvtestHandle struct {
 	// observed by application_test.go) reconciles consistently.
 	FakeGit     *FakeGitProvisioner
 	FakeArgoCD  *FakeArgoCDProvisioner
-	FakeMinIO   *FakeMinIOProvisioner
 	BuildClient client.Client
 	RuntimeCli  client.Client
 
@@ -151,8 +151,8 @@ type EnvtestConfig struct {
 // controllers, waits for cache sync, and returns a handle the caller's
 // AfterSuite uses to clean up.
 //
-// CRITICAL: caller MUST defer h.Stop() (or AfterSuite -> h.Stop()) or the
-// envtest binary leaks across test runs.
+// The caller stops the handle with h.Stop() (or AfterSuite -> h.Stop()). If the
+// test binary dies before that runs, envtestguard kills the control plane.
 //
 // Accepts either *testing.T (for go test direct callers) or ginkgo.GinkgoT()
 // (for Ginkgo BeforeSuite blocks). Both satisfy TestT.
@@ -166,7 +166,7 @@ func StartEnvtest(t TestT, cfg EnvtestConfig) *EnvtestHandle {
 		ErrorIfCRDPathMissing: true,
 		BinaryAssetsDirectory: BinaryAssetsDirectory(),
 	}
-	restCfg, err := testEnv.Start()
+	restCfg, err := envtestguard.Start(testEnv)
 	if err != nil {
 		t.Fatalf("envtest start: %v", err)
 	}
@@ -313,7 +313,6 @@ func newEnvtestHandle(ctx context.Context, cancel context.CancelFunc, testEnv *e
 		Cancel:           cancel,
 		FakeGit:          NewFakeGitProvisioner(),
 		FakeArgoCD:       NewFakeArgoCDProvisioner(),
-		FakeMinIO:        NewFakeMinIOProvisioner(),
 		BuildClient:      buildClient,
 		RuntimeCli:       runtimeClient,
 		CellAwareFactory: NewFakeRuntimeClientFactory(runtimeClient),

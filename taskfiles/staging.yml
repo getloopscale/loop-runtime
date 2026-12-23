@@ -37,9 +37,9 @@ vars:
   # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
   # runs (#957).
   EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
-  EMULATOR_VERSION: v0.5.4
-  EMULATOR_SHA256: b3e1922050cc795bb66fa60365b1d880bb3f320a3c3238ee37381cc35b0ec4b5
-  PROVISIONER_SHA256: 4ab1b2e602a3061aad706e9b95a84bc0408d11a7a515b5721bbba5b3490813a8
+  EMULATOR_VERSION: v0.5.5
+  EMULATOR_SHA256: 08588a3a4ee3463c1025750721c74e896dd15991c4bac54fab0ce5714dd47f75
+  PROVISIONER_SHA256: 3eba328d1ff9887b126af3231fc51f45afbd0cc6ae4184add9f81d353be7645e
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
   # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
   # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
@@ -533,6 +533,8 @@ tasks:
       # loop-console's key and address for each data-plane service it fronts. Last, once
       # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
+      # A cell that runs the KEDA HTTP add-on has its CRDs at the tag of its images.
+      - bash infra/staging/keda-http-addon-crd-check.sh cell-0 cell-1
       # Last: every Deployment a release owns has finished its rollout. Most releases sync
       # without waiting, so a pod stuck on its image went unseen while the deploy was
       # green (#431). Every dependency exists by now, so nothing is waited for early.

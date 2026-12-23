@@ -47,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
 
 // The tests run the barrier against a real API server and etcd (envtest, the versions the
@@ -59,6 +60,8 @@ const (
 	platformNamespace = "loop-runtime-system"
 	operatorName      = "loop-runtime-operator"
 	controllerName    = "system:serviceaccount:cert-manager:cert-manager"
+	// systemCreatorName is the root CA publisher (barrier.SystemCreators).
+	systemCreatorName = "system:serviceaccount:kube-system:root-ca-cert-publisher"
 	// noEnvironmentPrefix starts the name of a test namespace that belongs to no environment.
 	noEnvironmentPrefix = "noenv-"
 	// unknownEnvironmentPrefix starts the name of a test namespace whose environment the
@@ -77,7 +80,10 @@ var (
 	// controllerCfg writes as a controller the barrier fences in environments (cert-manager
 	// in a cell).
 	controllerCfg *rest.Config
-	auditPath     string
+	// systemCfg writes as the root CA publisher, one of the SystemCreators, which creates
+	// kube-root-ca.crt in every namespace with no owner.
+	systemCfg *rest.Config
+	auditPath string
 
 	// records routes the barrier webhook to the record store of each environment: a test that
 	// injects a fault in the webhook's own record writes installs its store here.
@@ -124,7 +130,7 @@ func run(m *testing.M) (int, error) {
 		Set("audit-policy-file", policy).
 		Set("audit-log-path", auditPath).
 		Set("audit-log-mode", "blocking")
-	cfg, err := env.Start()
+	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return 0, fmt.Errorf("start envtest: %w", err)
 	}
@@ -144,6 +150,11 @@ func run(m *testing.M) (int, error) {
 		return 0, fmt.Errorf("controller user: %w", err)
 	}
 	controllerCfg = rest.CopyConfig(ctrl.Config())
+	sys, err := env.AddUser(envtest.User{Name: systemCreatorName, Groups: []string{"system:masters"}}, cfg)
+	if err != nil {
+		return 0, fmt.Errorf("system creator user: %w", err)
+	}
+	systemCfg = rest.CopyConfig(sys.Config())
 	barrier.SendAuditIDs(operatorCfg)
 	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
 
@@ -321,6 +332,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
 		Controllers: []string{controllerName},
+		System:      []string{systemCreatorName},
 		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
 		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
@@ -338,7 +350,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", serveHold)
-	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}}.Handler()
+	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countRefusal}.Handler()
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +393,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	controllersURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
 	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
+	// The system creators' registration is production's, narrowed to the test namespaces.
+	systemURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	systemCreates := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &systemURL, CABundle: caPEM}, []string{systemCreatorName})
+	systemCreates.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
 	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	cleanupURL := fmt.Sprintf("https://%s/cleanup", ln.Addr())
 	deletions := admissionregistrationv1.ValidatingWebhook{
@@ -399,6 +415,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			hook("hold.runtime.getloopscale.com", "/hold", 30, admissionregistrationv1.SideEffectClassNone, operatorOnly),
 			controllerCreateHold,
 			deletions,
+			systemCreates,
 		},
 	}
 	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM}, operatorName)...)

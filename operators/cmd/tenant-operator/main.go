@@ -2,7 +2,7 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Group A: Tenant + Environment controllers.
-// Heaviest operator — owns all external provisioners (Gitea, ArgoCD, MinIO)
+// Heaviest operator — owns all external provisioners (Gitea, ArgoCD)
 // and both cross-cluster clients (build + runtime).
 package main
 
@@ -32,7 +32,6 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/environment"
 	"github.com/getloopscale/loop-runtime/operators/internal/gitea"
 	"github.com/getloopscale/loop-runtime/operators/internal/metrics"
-	miniop "github.com/getloopscale/loop-runtime/operators/internal/minio"
 	"github.com/getloopscale/loop-runtime/operators/internal/operatorboot"
 	"github.com/getloopscale/loop-runtime/operators/internal/tenant"
 	"github.com/getloopscale/loop-runtime/operators/internal/tracing"
@@ -203,27 +202,14 @@ func setupControllers(mgr ctrl.Manager, cfg config) error {
 	runtimeFactory := cellrouting.NewCellAwareRuntimeClientFactory(
 		mgr.GetClient(), runtimeClient, constants.NamespacePlatformSystem)
 
-	minIOProvisioner, err := newMinIOProvisioner(cfg.MinIO)
-	if err != nil {
-		return err
-	}
-
-	minIOEndpoint := ""
-	if cfg.MinIO != nil {
-		minIOEndpoint = cfg.MinIO.Endpoint
-	}
 	if err := tenant.SetupTenantController(mgr, gitProvisioner, argoCDProvisioner, buildClient, runtimeFactory, tenant.TenantControllerConfig{
 		GiteaURL:                cfg.GiteaURL,
 		WorkloadClusterURL:      cfg.WorkloadClusterURL,
-		MinIOProvisioner:        minIOProvisioner,
 		RegistryCIDRs:           cfg.RegistryCIDRs,
 		MaxConcurrentReconciles: cfg.TenantMaxConcurrent,
 		Credentials: tenant.BuildCredentials{
-			MinIOEndpoint:         minIOEndpoint,
-			SpacesAccessKeyID:     cfg.SpacesAccessKeyID,
-			SpacesSecretAccessKey: cfg.SpacesSecretKey,
-			DOToken:               cfg.DOToken,
-			RegistryDockerConfig:  cfg.RegistryDockerConfig,
+			DOToken:              cfg.DOToken,
+			RegistryDockerConfig: cfg.RegistryDockerConfig,
 		},
 	}); err != nil {
 		return fmt.Errorf("TenantController: %w", err)
@@ -237,19 +223,4 @@ func setupControllers(mgr ctrl.Manager, cfg config) error {
 		return fmt.Errorf("misplaced Tenant scan: %w", err)
 	}
 	return nil
-}
-
-// newMinIOProvisioner returns nil when MinIO is not configured.
-func newMinIOProvisioner(cfg *minIOConfig) (miniop.CredentialProvisioner, error) {
-	if cfg == nil {
-		return nil, nil
-	}
-	raw, err := miniop.NewAdminProvisioner(miniop.AdminConfig{
-		Endpoint: cfg.Endpoint, AccessKey: cfg.AccessKey, SecretKey: cfg.SecretKey,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("MinIO admin provisioner: %w", err)
-	}
-	ctrl.Log.WithName("setup").Info("minio per-tenant provisioner enabled", "endpoint", cfg.Endpoint)
-	return miniop.NewCircuitBreakerProvisioner(raw, newBreaker("minio"), slog.Default()), nil
 }
