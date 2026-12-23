@@ -4,8 +4,8 @@
 // Package exclusion keeps an environment's namespaces to what the operator created in them.
 //
 // An environment's namespaces carry ExclusiveLabel from their creation. The admission webhook
-// refuses every CREATE in them by anyone but the operator and the control-plane users that
-// populate every namespace, every update by anyone else that makes an object name an owner it
+// refuses every CREATE in them by anyone but the operator, the controllers the barrier fences
+// and the control-plane users that populate every namespace, every update by anyone else that makes an object name an owner it
 // did not name, and any change of the label by anyone else, through the namespace or its
 // subresources. So the deletion of the namespaces removes nothing that belongs to someone
 // else, and no one the barrier does not fence can hang a dependent from a root. The proof that they are empty, which ends the environment, is
@@ -43,6 +43,11 @@ type Admission struct {
 	// System are the usernames of the control plane that create objects in every namespace
 	// (the publisher of kube-root-ca.crt, the service account controller).
 	System []string
+	// Controllers are the controllers the barrier fences in the environments
+	// (barrier.WebhookConfig.Controllers, cert-manager in a cell): the barrier puts their
+	// writes that add a dependent on record and refuses those that name a root no longer
+	// live, so here they write like the operator. A cell gives both webhooks the same list.
+	Controllers []string
 }
 
 // Handler answers AdmissionReview v1 requests. It must be registered as Webhooks describes.
@@ -78,7 +83,9 @@ func (a Admission) Handler() (http.Handler, error) {
 // owner, and UPDATE of those namespaces and of their status and finalize subresources. Both
 // fail closed. The barrier fences the writes of the operator and of the controllers only: an
 // update that added an owner by anyone else would reach no barrier, and could be stored after
-// that owner, a root, was retired.
+// that owner, a root, was retired. So a control plane controller not in System cannot adopt
+// an orphan in an environment either; the operator deletes with foreground propagation and
+// leaves no orphan there to adopt.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionregistrationv1.ValidatingWebhook {
 	labeled := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: ExclusiveLabel, Operator: metav1.LabelSelectorOpExists}}}
 	hook := func(name string, rule admissionregistrationv1.RuleWithOperations) admissionregistrationv1.ValidatingWebhook {
@@ -108,7 +115,8 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig) []admissionreg
 // Decide answers one admission request.
 func (a Admission) Decide(req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
-	if req.UserInfo.Username == a.Operator || slices.Contains(a.System, req.UserInfo.Username) {
+	user := req.UserInfo.Username
+	if user == a.Operator || slices.Contains(a.System, user) || slices.Contains(a.Controllers, user) {
 		return allow
 	}
 	deny := func(format string, args ...any) *admissionv1.AdmissionResponse {
