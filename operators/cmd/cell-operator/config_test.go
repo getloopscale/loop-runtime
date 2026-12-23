@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
@@ -21,6 +22,24 @@ func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
 	}
 	if cfg.platformNamespace != "loop-runtime-system" || cfg.batch != 16 {
 		t.Fatalf("defaults %+v", cfg)
+	}
+}
+
+// Unset, the status interval is the poll interval, whatever that is set to.
+func TestLoadConfigReportsOncePerPollIntervalByDefault(t *testing.T) {
+	base := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell"}
+	for _, tc := range []struct {
+		args []string
+		want time.Duration
+	}{
+		{nil, 5 * time.Second},
+		{[]string{"--poll-interval=12s"}, 12 * time.Second},
+		{[]string{"--poll-interval=2s", "--status-interval=30s"}, 30 * time.Second},
+	} {
+		cfg, err := loadConfig(append(append([]string(nil), base...), tc.args...))
+		if err != nil || cfg.statusInterval != tc.want {
+			t.Fatalf("loadConfig(%q) = status interval %s, %v; want %s", tc.args, cfg.statusInterval, err, tc.want)
+		}
 	}
 }
 
@@ -40,6 +59,8 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		"no namespace":       {map[string]string{"platform-namespace": ""}, "--platform-namespace is required"},
 		"batch of zero":      {map[string]string{"batch": "0"}, "outside 1 to 1000"},
 		"batch too large":    {map[string]string{"batch": "1001"}, "outside 1 to 1000"},
+		"status below poll":  {map[string]string{"status-interval": "1s"}, "below --poll-interval"},
+		"negative status":    {map[string]string{"status-interval": "-5s"}, "below --poll-interval"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var args []string

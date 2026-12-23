@@ -230,14 +230,17 @@ type call struct {
 	fail  cellapi.Failure
 }
 
-// gateway is a double of the API's cell gateway: each claim hands out the next batch, and
-// each reply is answered with the next scripted error, or nil.
+// gateway is a double of the API's cell gateway: each claim hands out the next batch, each
+// reply is answered with the next scripted error, or nil, and so is each status, from the
+// script of its environment.
 type gateway struct {
-	mu       sync.Mutex
-	batches  [][]cellapi.Command
-	claimErr error
-	answers  []error
-	calls    []call
+	mu            sync.Mutex
+	batches       [][]cellapi.Command
+	claimErr      error
+	answers       []error
+	calls         []call
+	statusAnswers map[string][]error
+	statusesSent  []cellapi.Status
 }
 
 func (g *gateway) Claim(context.Context, int32) ([]cellapi.Command, error) {
@@ -276,6 +279,31 @@ func (g *gateway) Defer(_ context.Context, id string, d cellapi.Deferral) error 
 
 func (g *gateway) Fail(_ context.Context, id string, f cellapi.Failure) error {
 	return g.answer(call{route: "fail", id: id, fail: f})
+}
+
+func (g *gateway) ReportStatus(_ context.Context, st cellapi.Status) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.statusesSent = append(g.statusesSent, st)
+	script := g.statusAnswers[st.EnvironmentUID]
+	if len(script) == 0 {
+		return nil
+	}
+	g.statusAnswers[st.EnvironmentUID] = script[1:]
+	return script[0]
+}
+
+// statusesOf is every status the gateway double received for the environment, in order.
+func (g *gateway) statusesOf(e *env) []cellapi.Status {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []cellapi.Status
+	for _, st := range g.statusesSent {
+		if st.EnvironmentUID == e.id.EnvironmentUID {
+			out = append(out, st)
+		}
+	}
+	return out
 }
 
 func (g *gateway) replies() []call {
@@ -317,7 +345,7 @@ func newAgent(t *testing.T, g *gateway, mutate func(*deliveryagent.Config)) *del
 	t.Helper()
 	cfg := deliveryagent.Config{
 		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent, Writer: agent,
-		Batch: 4, PollInterval: time.Second, MaxBackoff: time.Minute, ReplyAttempts: 3,
+		Batch: 4, PollInterval: time.Second, MaxBackoff: time.Minute, ReplyAttempts: 3, StatusInterval: time.Second,
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Log:   logr.Discard(),
 	}

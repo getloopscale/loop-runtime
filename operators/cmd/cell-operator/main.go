@@ -87,13 +87,14 @@ func run(cfg config) error {
 		Gateway:           gateway,
 		// Reads go to the API server, never to an informer: the agent has no list or
 		// watch on releases to feed one, and a read-back must see the write.
-		Reader:        mgr.GetAPIReader(),
-		Writer:        mgr.GetClient(),
-		Batch:         int32(cfg.batch),
-		PollInterval:  cfg.pollInterval,
-		MaxBackoff:    cfg.maxBackoff,
-		ReplyAttempts: cfg.replyAttempts,
-		Log:           ctrl.Log.WithName("delivery-agent"),
+		Reader:         mgr.GetAPIReader(),
+		Writer:         mgr.GetClient(),
+		Batch:          int32(cfg.batch),
+		PollInterval:   cfg.pollInterval,
+		MaxBackoff:     cfg.maxBackoff,
+		ReplyAttempts:  cfg.replyAttempts,
+		StatusInterval: cfg.statusInterval,
+		Log:            ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {
 		return err

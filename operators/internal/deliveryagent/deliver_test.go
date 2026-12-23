@@ -380,7 +380,7 @@ func TestAgentPacesItsClaims(t *testing.T) {
 func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 	ok := deliveryagent.Config{
 		CellID: cellID, PlatformNamespace: "p", Gateway: &gateway{}, Reader: agent, Writer: agent,
-		Batch: 1, PollInterval: time.Second, MaxBackoff: time.Second, ReplyAttempts: 1,
+		Batch: 1, PollInterval: time.Second, MaxBackoff: time.Second, ReplyAttempts: 1, StatusInterval: time.Second,
 	}
 	if _, err := deliveryagent.New(ok); err != nil {
 		t.Fatalf("New = %v", err)
@@ -395,6 +395,7 @@ func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 		"no poll interval": func(c *deliveryagent.Config) { c.PollInterval = 0 },
 		"short backoff":    func(c *deliveryagent.Config) { c.MaxBackoff = time.Millisecond },
 		"no reply":         func(c *deliveryagent.Config) { c.ReplyAttempts = 0 },
+		"short status":     func(c *deliveryagent.Config) { c.StatusInterval = time.Second - time.Millisecond },
 	} {
 		cfg := ok
 		mutate(&cfg)
