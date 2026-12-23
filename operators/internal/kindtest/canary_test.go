@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -416,12 +417,14 @@ func certifiedAt(step int) func(canary.State) bool {
 }
 
 // heldVerification passes the routers' answer to the canary only when the test lets it: once
-// armed, a verification the routers passed waits, so the test can deliver it late, after
-// the object it was taken on is gone.
+// armed, a check of weights the routers passed waits, so the test can deliver it late, after
+// the object it was taken on is gone. Only a check of weights is held: the check of step 0
+// before a publication passes through.
 type heldVerification struct {
 	routers canary.Routers
 	mu      sync.Mutex
 	armed   bool
+	weights map[string]int64
 	passed  chan struct{}
 	release chan struct{}
 }
@@ -431,8 +434,10 @@ func (h *heldVerification) ServesWeights(ctx context.Context, namespace, name, r
 		return err
 	}
 	h.mu.Lock()
-	armed := h.armed
-	h.armed = false
+	armed := h.armed && maps.Equal(weights, h.weights)
+	if armed {
+		h.armed = false
+	}
 	h.mu.Unlock()
 	if armed {
 		close(h.passed)
@@ -538,6 +543,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	// The replica catches up; the next verification of 20 passes the routers and is held.
 	hv.mu.Lock()
 	hv.armed, hv.passed, hv.release = true, make(chan struct{}), make(chan struct{})
+	hv.weights = p.Weights(1, before.Generation+1)
 	hv.mu.Unlock()
 	lag.reopen()
 	late := make(chan error, 1)
