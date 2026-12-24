@@ -176,14 +176,16 @@ func (l *effectLog) all() []releaseapply.Effect {
 func operatorConfig(t *testing.T, in *releaseprop.Injector, log releaseapply.EffectLog) *rest.Config {
 	t.Helper()
 	base := rest.CopyConfig(adminCfg)
-	base.WrapTransport = nil
+	base.WrapTransport, base.Transport = nil, nil
 	base.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:authenticated"}}
 	base.Timeout = 60 * time.Second
 	cfg, err := in.Operator(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaseapply.RecordEffects(cfg, log)
+	if err := releaseapply.RecordEffects(cfg, log); err != nil {
+		t.Fatal(err)
+	}
 	barrier.SendAuditIDs(cfg)
 	return cfg
 }

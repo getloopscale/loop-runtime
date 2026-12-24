@@ -80,21 +80,53 @@ func (in *Injector) Writes() int {
 	return in.writes
 }
 
-// Operator returns a copy of cfg for one operator, whose requests go through the injector,
-// which stops it at the first crash it hands it. cfg must carry no transport wrapper yet: the
-// injector must be the innermost one, under the effect log and the barrier's Audit-IDs, which
-// the caller adds to the copy after it (releaseapply.RecordEffects, then
-// barrier.SendAuditIDs).
+// Operator returns a config for one operator, built from cfg, whose writes meet the
+// injector's faults on the wire and which stops at the first crash the injector hands it.
+//
+// The faults sit at the connection, as the config's own Transport (with cfg's TLS, credentials
+// and impersonation inside it): under every wrapper, the effect log of releaseapply among
+// them, so the log sees a fault as the network's, a lost answer as no answer. The crash gate
+// sits above them all, as the first wrapper: an operator that crashed sends nothing, and its
+// requests never reach the log. cfg must carry no wrapper and no Transport of its own.
 func (in *Injector) Operator(cfg *rest.Config) (*rest.Config, error) {
-	if cfg.WrapTransport != nil {
-		return nil, errors.New("releaseprop: the operator's config already wraps its transport; the injector goes first")
+	if cfg.WrapTransport != nil || cfg.Transport != nil {
+		return nil, errors.New("releaseprop: the operator's config already has a transport of its own; the injector builds it")
 	}
-	out := rest.CopyConfig(cfg)
+	wire, err := rest.TransportFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("releaseprop: the operator's transport: %w", err)
+	}
 	op := &operator{}
+	out := rest.CopyConfig(cfg)
+	// What the wire transport already carries, which client-go refuses beside a Transport.
+	out.TLSClientConfig = rest.TLSClientConfig{}
+	out.BearerToken, out.BearerTokenFile, out.Username, out.Password = "", "", "", ""
+	out.Impersonate = rest.ImpersonationConfig{}
+	out.AuthProvider, out.ExecProvider = nil, nil
+	out.Transport = &wireTransport{in: in, op: op, next: wire}
 	out.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
-		return &operatorTransport{in: in, op: op, next: rt}
+		return &gateTransport{op: op, next: rt}
 	}
 	return out, nil
+}
+
+// gateTransport stops every request of an operator that crashed.
+type gateTransport struct {
+	op   *operator
+	next http.RoundTripper
+}
+
+func (t *gateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.op.mu.Lock()
+	dead := t.op.dead
+	t.op.mu.Unlock()
+	if dead {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, ErrCrashed
+	}
+	return t.next.RoundTrip(req)
 }
 
 // operator is the state every client of one operator shares: once it crashed, none of its
@@ -104,7 +136,8 @@ type operator struct {
 	dead bool
 }
 
-type operatorTransport struct {
+// wireTransport counts the writes and injects the faults, at the connection.
+type wireTransport struct {
 	in   *Injector
 	op   *operator
 	next http.RoundTripper
@@ -142,13 +175,7 @@ func write(req *http.Request) (bool, error) {
 	return false, nil
 }
 
-func (t *operatorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	t.op.mu.Lock()
-	dead := t.op.dead
-	t.op.mu.Unlock()
-	if dead {
-		return nil, ErrCrashed
-	}
+func (t *wireTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	counted, err := write(req)
 	if err != nil {
 		return nil, err
