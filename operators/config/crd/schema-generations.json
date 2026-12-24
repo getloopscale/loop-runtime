@@ -1,0 +1,44 @@
+{
+  "cellenvironments.runtime.getloopscale.com": [
+    "sha256:2a7cf6507356b50c3d7a7f0b59567e02037af56fab01d988704774603c5982a4"
+  ],
+  "clustercredentials.runtime.getloopscale.com": [
+    "sha256:36cb58a7007e1147a74df22e758e2e160423f410c23aa57bdd97ab0892915b4d"
+  ],
+  "databaserestores.runtime.getloopscale.com": [
+    "sha256:6b2835642705ed78a37a4a740de13b4cbf150a9b4b211f42ad084c64a1e72c41"
+  ],
+  "environmentregistrations.runtime.getloopscale.com": [
+    "sha256:fcf6dc67cee84aea14a252b5368862c1a955e22db9f3c3500343cefe0559ef71"
+  ],
+  "environmentreleases.runtime.getloopscale.com": [
+    "sha256:e8f1729a70e2b3360b1f591285cc160e1884456a92285a74eaec676de367f346"
+  ],
+  "environments.runtime.getloopscale.com": [
+    "sha256:5d8691d3c1a44fd6d4c5b741b331baefe1ebe6bb2faf9034b26826c9960e5c7e"
+  ],
+  "environmentstatusrecords.runtime.getloopscale.com": [
+    "sha256:b38a0ea74ae5d4c927397add723b56937e75278af256a652182f2be26cd672de"
+  ],
+  "exposedroutes.runtime.getloopscale.com": [
+    "sha256:92c3f4954c650fbdd28a794f067d28689b082378b3ff61ccc25951fd1772beb5"
+  ],
+  "gitrepositorybindings.runtime.getloopscale.com": [
+    "sha256:b2cf3fc1ab1b161171e8334f1b540de436b4a9e602df6de53828c9cd0fea281d"
+  ],
+  "loopruntimeapplications.runtime.getloopscale.com": [
+    "sha256:0fa6ba9fcaa25f0a4afd31b25b0052eb8077ab5609609617c6f03d58a468c4f2"
+  ],
+  "platformbootstraps.runtime.getloopscale.com": [
+    "sha256:45f3673e145c84065cf449de413ffed6c53aa6ed0a45ad1ba723b2cd3fb052b2"
+  ],
+  "postgresparametergrants.runtime.getloopscale.com": [
+    "sha256:3d375beedea55dcd86701e50bba51c8da9c7f220ee41b623f10e8a874956931e"
+  ],
+  "previewenvironments.runtime.getloopscale.com": [
+    "sha256:49d03811edd039c5ce5c436823aba1a3ceb0bfcc9a4dfd4b81fd3473e8ab091b"
+  ],
+  "tenants.runtime.getloopscale.com": [
+    "sha256:0ab6e1f9cae33f7cfe6ef82dfafd513a44b8b2a854c4bfa60eddc34ec9b4ffb5"
+  ]
+}

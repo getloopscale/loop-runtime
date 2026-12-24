@@ -107,6 +107,7 @@ type AuthorizedReferences struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type EnvironmentRegistration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -186,6 +187,7 @@ type EnvironmentRegistrationList struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Role",type=string,JSONPath=`.spec.role`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type CellEnvironment struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -232,6 +234,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -501,6 +504,7 @@ type EnvironmentReleaseList struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == self.spec.environmentUID",message="a status record is named by its environmentUID"
 // +kubebuilder:printcolumn:name="Environment",type=string,JSONPath=`.spec.environmentUID`
 // +kubebuilder:printcolumn:name="Sequence",type=integer,JSONPath=`.spec.sequence`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type EnvironmentStatusRecord struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -18,6 +18,7 @@ import (
 // +kubebuilder:printcolumn:name="RepoURL",type=string,JSONPath=`.spec.repoURL`
 // +kubebuilder:printcolumn:name="Consumer",type=string,JSONPath=`.spec.consumer.type`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type GitRepositoryBinding struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

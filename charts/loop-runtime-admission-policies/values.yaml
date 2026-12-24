@@ -202,6 +202,10 @@ vaps:
   # policies (vap-cell-delivery.yaml) and the identities they check
   # (rbac-cell-delivery.yaml). On for cells, off on core (values-mgmt.yaml).
   cellDelivery: true
+  # The CRDs of runtime.getloopscale.com only move forward (vap-crd-forward-only.yaml, #1339):
+  # a write that lowers or drops their schema generation is refused. On wherever the
+  # loop-runtime-crds chart installs CRDs, which is every cluster that installs this chart.
+  crdForwardOnly: true
 
   disallowLatestTag: true
   restrictRegistries: true
