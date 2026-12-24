@@ -109,9 +109,9 @@ type DomainStore interface {
 	ListByTenant(ctx context.Context, tenantID string, filter DomainListFilter) ([]CustomDomain, int, error)
 	CountByTenant(ctx context.Context, tenantID string) (int, error)
 	TransitionStatus(ctx context.Context, domain, expectedStatus, newStatus string) error
-	// UpdateVerified marks the domain verified if it is still in expectedStatus, and
-	// returns ErrDomainStatusChanged otherwise.
-	UpdateVerified(ctx context.Context, domain, expectedStatus string, verifiedAt time.Time) error
+	// UpdateVerified marks the registration read verified if it is still that registration
+	// (same ID) in the status read, and returns ErrDomainStatusChanged otherwise.
+	UpdateVerified(ctx context.Context, read CustomDomain, verifiedAt time.Time) error
 }
 
 // --- Teams ---

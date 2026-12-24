@@ -98,10 +98,11 @@ func (h *DomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// TXT matches: verified, from the status read before the lookup. A DELETE during the
-	// lookup moved the row to removing, and it stays there.
+	// TXT matches: verified, for the registration and status read before the lookup. A DELETE
+	// during the lookup moved the row to removing, and it stays there; a registration of the
+	// same name made since then has another ID and token, and stays as it is.
 	now := time.Now().UTC()
-	if err := h.store.UpdateVerified(ctx, d.Domain, d.Status, now); errors.Is(err, ports.ErrDomainStatusChanged) {
+	if err := h.store.UpdateVerified(ctx, *d, now); errors.Is(err, ports.ErrDomainStatusChanged) {
 		httpio.WriteJSON(w, http.StatusConflict, map[string]string{
 			"code":    "CONCURRENT_MODIFICATION",
 			"message": "Domain state changed concurrently. Please retry.",

@@ -27,6 +27,7 @@ type fakeDomainHealthStore struct {
 	tlsExpiring       []ports.CustomDomain
 	verifiedDomains   []string
 	verifiedFrom      []string
+	verifiedIDs       []string
 	updateVerifiedErr error
 	// updateVerifiedErrFor fails UpdateVerified for one domain.
 	updateVerifiedErrFor map[string]error
@@ -69,10 +70,11 @@ func (f *fakeDomainHealthStore) FindStaleProvisioning(_ context.Context, _ time.
 func (f *fakeDomainHealthStore) FindActiveWithTLSExpiry(_ context.Context, _ int) ([]ports.CustomDomain, error) {
 	return f.tlsExpiring, nil
 }
-func (f *fakeDomainHealthStore) UpdateVerified(_ context.Context, domain, expectedStatus string, _ time.Time) error {
-	f.verifiedDomains = append(f.verifiedDomains, domain)
-	f.verifiedFrom = append(f.verifiedFrom, expectedStatus)
-	if err, ok := f.updateVerifiedErrFor[domain]; ok {
+func (f *fakeDomainHealthStore) UpdateVerified(_ context.Context, read ports.CustomDomain, _ time.Time) error {
+	f.verifiedDomains = append(f.verifiedDomains, read.Domain)
+	f.verifiedFrom = append(f.verifiedFrom, read.Status)
+	f.verifiedIDs = append(f.verifiedIDs, read.ID)
+	if err, ok := f.updateVerifiedErrFor[read.Domain]; ok {
 		return err
 	}
 	return f.updateVerifiedErr
@@ -280,6 +282,8 @@ func (f fakeTXT) LookupTXT(_ context.Context, name string) ([]string, error) {
 type levelRecorder struct {
 	mu     sync.Mutex
 	levels []slog.Level
+	// byDomain holds the messages logged with a "domain" attribute, per domain.
+	byDomain map[string][]string
 }
 
 func (r *levelRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -287,6 +291,15 @@ func (r *levelRecorder) Handle(_ context.Context, rec slog.Record) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.levels = append(r.levels, rec.Level)
+	rec.Attrs(func(a slog.Attr) bool {
+		if a.Key == "domain" {
+			if r.byDomain == nil {
+				r.byDomain = map[string][]string{}
+			}
+			r.byDomain[a.Value.String()] = append(r.byDomain[a.Value.String()], rec.Message)
+		}
+		return true
+	})
 	return nil
 }
 func (r *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
@@ -303,6 +316,35 @@ func (r *levelRecorder) errors() int {
 	return n
 }
 
+func (r *levelRecorder) messages(domain string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.byDomain[domain])
+}
+
+const (
+	skippedMessage  = "domain health: auto-verify skipped, status moved on during the lookup"
+	verifiedMessage = "domain health: auto-verified"
+)
+
+// Another store error is not a domain that moved on: it is logged as an error.
+func TestDomainHealthChecker_AutoVerifyLogsAStoreFailureAsAnError(t *testing.T) {
+	store := newFakeDomainHealthStore()
+	store.pendingDomains = []ports.CustomDomain{{Domain: "match.com", Status: "pending_verification", VerificationToken: "t"}}
+	store.updateVerifiedErr = errors.New("connection reset")
+	logs := &levelRecorder{}
+
+	autoVerifyChecker(store, fakeTXT{records: map[string][]string{VerificationTXTName("match.com"): {"t"}}}, logs).
+		autoVerifyPending(context.Background())
+
+	if n := logs.errors(); n != 1 {
+		t.Errorf("logged %d errors for a failed store update, want 1", n)
+	}
+	if slices.Contains(logs.messages("match.com"), skippedMessage) {
+		t.Error("a failed store update was logged as a domain that moved on")
+	}
+}
+
 func autoVerifyChecker(store *fakeDomainHealthStore, txt TXTResolver, logs *levelRecorder) *DomainHealthChecker {
 	return NewDomainHealthChecker(store, slog.New(logs), DomainHealthCheckerConfig{Interval: time.Second}).
 		WithTXTResolver(txt)
@@ -313,8 +355,8 @@ func autoVerifyChecker(store *fakeDomainHealthStore, txt TXTResolver, logs *leve
 func TestDomainHealthChecker_AutoVerifyMarksVerifiedFromTheStatusItRead(t *testing.T) {
 	store := newFakeDomainHealthStore()
 	store.pendingDomains = []ports.CustomDomain{
-		{Domain: "match.com", Status: "pending_verification", VerificationToken: "token-match"},
-		{Domain: "other.com", Status: "pending_verification", VerificationToken: "token-other"},
+		{ID: "dom-match", Domain: "match.com", Status: "pending_verification", VerificationToken: "token-match"},
+		{ID: "dom-other", Domain: "other.com", Status: "pending_verification", VerificationToken: "token-other"},
 	}
 	txt := fakeTXT{records: map[string][]string{
 		VerificationTXTName("match.com"): {"unrelated", "token-match"},
@@ -328,6 +370,9 @@ func TestDomainHealthChecker_AutoVerifyMarksVerifiedFromTheStatusItRead(t *testi
 	}
 	if !slices.Equal(store.verifiedFrom, []string{"pending_verification"}) {
 		t.Errorf("UpdateVerified was told the domains were in %v, want the status read before the lookup", store.verifiedFrom)
+	}
+	if !slices.Equal(store.verifiedIDs, []string{"dom-match"}) {
+		t.Errorf("UpdateVerified was told registrations %v, want the one read before the lookup", store.verifiedIDs)
 	}
 }
 
@@ -355,6 +400,12 @@ func TestDomainHealthChecker_AutoVerifySkipsADomainThatMovedOnDuringTheLookup(t 
 	}
 	if n := logs.errors(); n != 0 {
 		t.Errorf("logged %d errors for a domain that only moved on", n)
+	}
+	if got := logs.messages("removed.com"); !slices.Equal(got, []string{skippedMessage}) {
+		t.Errorf("logged %q for removed.com, want only %q", got, skippedMessage)
+	}
+	if got := logs.messages("kept.com"); !slices.Contains(got, verifiedMessage) || slices.Contains(got, skippedMessage) {
+		t.Errorf("logged %q for kept.com, want it reported verified", got)
 	}
 }
 
