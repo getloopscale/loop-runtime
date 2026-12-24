@@ -9,13 +9,20 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 // ControllerDeliveryAgent is the cell's delivery agent. The cell operator that applies
-// the releases runs from the same binary under another ServiceAccount; until it exists
-// this is the only controller.
+// the releases runs from the same binary under another ServiceAccount.
 const ControllerDeliveryAgent = "delivery-agent"
+
+// ControllerBarrierServer serves the cell's barrier, cleanup admission and namespace exclusion
+// webhooks (barrierserver, #1296).
+const ControllerBarrierServer = "barrier-server"
 
 // The files of the cell's credentials directory: the cell's key pair, as a
 // kubernetes.io/tls Secret holds it, and the bundle of the CA that issues the gateway's
@@ -42,6 +49,38 @@ type config struct {
 	maxClaimBytes     int64
 	healthProbeAddr   string
 	metricsAddr       string
+
+	// The barrier server's settings.
+	operator        string
+	controllers     []string
+	systemCreators  []string
+	exclusionSystem []string
+	webhookAddr     string
+	tlsDir          string
+}
+
+// The barrier server's serving key pair, as a kubernetes.io/tls Secret holds it.
+func (c config) tlsCertFile() string { return filepath.Join(c.tlsDir, certFileName) }
+func (c config) tlsKeyFile() string  { return filepath.Join(c.tlsDir, keyFileName) }
+
+// usersFlag is a comma separated list of usernames.
+type usersFlag struct{ users *[]string }
+
+func (f usersFlag) String() string {
+	if f.users == nil {
+		return ""
+	}
+	return strings.Join(*f.users, ",")
+}
+
+func (f usersFlag) Set(v string) error {
+	*f.users = nil
+	for _, u := range strings.Split(v, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			*f.users = append(*f.users, u)
+		}
+	}
+	return nil
 }
 
 func (c config) certFile() string     { return filepath.Join(c.credentialsDir, certFileName) }
@@ -53,7 +92,7 @@ func loadConfig(args []string) (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("cell-operator", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+".")
+	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+" or "+ControllerBarrierServer+".")
 	fs.StringVar(&cfg.cellID, "cell-id", "", "The cell this process runs in, as its certificate names it.")
 	fs.StringVar(&cfg.gatewayURL, "gateway-url", "", "The https URL of the API's cell gateway, without a path.")
 	fs.StringVar(&cfg.credentialsDir, "credentials-dir", "", "Directory holding the cell's "+certFileName+" and "+keyFileName+" and the gateway CA bundle "+serverCAFileName+".")
@@ -66,14 +105,25 @@ func loadConfig(args []string) (config, error) {
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
 	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
+	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
+	fs.StringVar(&cfg.operator, "operator", "", "Barrier server: the username of the cell operator, whose writes the barrier fences.")
+	fs.Var(usersFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
+	fs.Var(usersFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
+	fs.Var(usersFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
+	fs.StringVar(&cfg.webhookAddr, "webhook-bind-address", ":9443", "Barrier server: the address the webhooks are served on, over TLS.")
+	fs.StringVar(&cfg.tlsDir, "tls-dir", "", "Barrier server: directory holding the serving "+certFileName+" and "+keyFileName+".")
 	if err := fs.Parse(args); err != nil {
 		return config{}, err
 	}
 	if fs.NArg() > 0 {
 		return config{}, fmt.Errorf("%w: unexpected arguments %q", errInvalidSetting, fs.Args())
 	}
-	if cfg.controller != ControllerDeliveryAgent {
-		return config{}, fmt.Errorf("%w: --controller %q: the only controller is %q", errInvalidSetting, cfg.controller, ControllerDeliveryAgent)
+	switch cfg.controller {
+	case ControllerDeliveryAgent:
+	case ControllerBarrierServer:
+		return cfg, cfg.validateBarrierServer()
+	default:
+		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q and %q", errInvalidSetting, cfg.controller, ControllerDeliveryAgent, ControllerBarrierServer)
 	}
 	for name, value := range map[string]string{
 		"--cell-id": cfg.cellID, "--gateway-url": cfg.gatewayURL, "--credentials-dir": cfg.credentialsDir, "--platform-namespace": cfg.platformNamespace,
@@ -87,4 +137,18 @@ func loadConfig(args []string) (config, error) {
 		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1000", errInvalidSetting, cfg.batch)
 	}
 	return cfg, nil
+}
+
+func (c config) validateBarrierServer() error {
+	for name, value := range map[string]string{
+		"--operator": c.operator, "--tls-dir": c.tlsDir, "--platform-namespace": c.platformNamespace, "--webhook-bind-address": c.webhookAddr,
+	} {
+		if value == "" {
+			return fmt.Errorf("%w: %s is required", errInvalidSetting, name)
+		}
+	}
+	if len(c.systemCreators) == 0 {
+		return fmt.Errorf("%w: --system-creators is required", errInvalidSetting)
+	}
+	return nil
 }

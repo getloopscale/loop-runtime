@@ -930,7 +930,7 @@ jobs:
             run: ^TestMutationsAreCaught$
             mutants: 3/4
           - shard: workloads
-            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/ ./internal/typematrix/
           - shard: controllers-units

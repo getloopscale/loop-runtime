@@ -166,6 +166,42 @@ cellDelivery:
         cpu: 500m
         memory: 256Mi
 
+# The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
+# webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
+# operator writes through it: every registration fails closed.
+cellBarrier:
+  enabled: false
+  # Three pods on three nodes; two stay through a node's loss or a voluntary disruption.
+  replicas: 3
+  minAvailable: 2
+  priorityClassName: system-cluster-critical
+  # The control plane users the namespace exclusion lets create in an environment's
+  # namespace: the controllers that create pods, endpoints and the rest on its behalf.
+  exclusionSystem:
+    - system:serviceaccount:kube-system:root-ca-cert-publisher
+    - system:serviceaccount:kube-system:service-account-controller
+    - system:serviceaccount:kube-system:deployment-controller
+    - system:serviceaccount:kube-system:replicaset-controller
+    - system:serviceaccount:kube-system:job-controller
+    - system:serviceaccount:kube-system:endpointslice-controller
+    - system:serviceaccount:kube-system:endpoint-controller
+    - system:serviceaccount:kube-system:endpointslicemirroring-controller
+    - system:serviceaccount:argo-rollouts:argo-rollouts
+    - system:serviceaccount:keda:keda-operator
+  image:
+    registry: ""
+    repository: loopruntime-cell-operator
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
   # D4 / plan d4-vap-delete-guardrail — protect boundary resources (Application,

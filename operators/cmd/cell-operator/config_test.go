@@ -5,8 +5,11 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 func TestLoadConfigReadsTheDeliveryAgentsSettings(t *testing.T) {
@@ -33,7 +36,7 @@ func TestLoadConfigRefusesWhatTheControllerCannotRunWith(t *testing.T) {
 		want string
 	}{
 		"no controller":      {map[string]string{"controller": ""}, "--controller"},
-		"another controller": {map[string]string{"controller": "operator"}, "the only controller"},
+		"another controller": {map[string]string{"controller": "operator"}, "the controllers are"},
 		"no cell":            {map[string]string{"cell-id": ""}, "--cell-id is required"},
 		"no gateway":         {map[string]string{"gateway-url": ""}, "--gateway-url is required"},
 		"no credentials":     {map[string]string{"credentials-dir": ""}, "--credentials-dir is required"},
@@ -71,5 +74,46 @@ func TestLoadConfigHasNoWayToSkipTheElection(t *testing.T) {
 	args := []string{"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell", "--leader-elect=false"}
 	if _, err := loadConfig(args); err == nil {
 		t.Fatal("loadConfig accepted --leader-elect=false")
+	}
+}
+
+func TestLoadConfigReadsTheBarrierServersSettings(t *testing.T) {
+	cfg, err := loadConfig([]string{
+		"--controller=barrier-server", "--operator=system:serviceaccount:loop-runtime-system:op", "--tls-dir=/var/run/tls",
+		"--fenced-controllers=system:serviceaccount:cert-manager:cert-manager, system:serviceaccount:external-secrets:external-secrets",
+		"--exclusion-system=system:serviceaccount:kube-system:replicaset-controller",
+	})
+	if err != nil {
+		t.Fatalf("loadConfig = %v", err)
+	}
+	if cfg.tlsCertFile() != "/var/run/tls/tls.crt" || cfg.tlsKeyFile() != "/var/run/tls/tls.key" || cfg.webhookAddr != ":9443" {
+		t.Fatalf("serving settings %s %s %s", cfg.tlsCertFile(), cfg.tlsKeyFile(), cfg.webhookAddr)
+	}
+	if len(cfg.controllers) != 2 || cfg.controllers[1] != "system:serviceaccount:external-secrets:external-secrets" {
+		t.Fatalf("fenced controllers %q", cfg.controllers)
+	}
+	if !slices.Equal(cfg.systemCreators, barrier.SystemCreators) {
+		t.Fatalf("system creators %q, want barrier.SystemCreators by default", cfg.systemCreators)
+	}
+}
+
+func TestLoadConfigRefusesABarrierServerWithoutWhatItNeeds(t *testing.T) {
+	base := []string{"--controller=barrier-server", "--operator=op", "--tls-dir=/var/run/tls"}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"no operator":        {[]string{"--operator="}, "--operator is required"},
+		"no key pair":        {[]string{"--tls-dir="}, "--tls-dir is required"},
+		"no system creators": {[]string{"--system-creators="}, "--system-creators is required"},
+		"no namespace":       {[]string{"--platform-namespace="}, "--platform-namespace is required"},
+		"no webhook address": {[]string{"--webhook-bind-address="}, "--webhook-bind-address is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadConfig(append(slices.Clone(base), tc.args...))
+			if !errors.Is(err, errInvalidSetting) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("loadConfig = %v, want an invalid setting naming %q", err, tc.want)
+			}
+		})
 	}
 }
