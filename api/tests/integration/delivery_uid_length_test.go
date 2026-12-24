@@ -44,7 +44,7 @@ func TestDeliveryAcknowledgedUIDCanAlwaysBeRetired(t *testing.T) {
 	}
 }
 
-// The tables refuse a UID above 128 bytes (migrations 000095 and 000102) even from the
+// The tables refuse a UID above 128 bytes (migrations 000095 and 000104) even from the
 // schema's owner, under the functions' own refusal, and nothing changes.
 func TestDeliveryTablesRefuseAResourceUIDAbove128Bytes(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
@@ -100,7 +100,7 @@ func TestDeliveryUIDBoundMigratesADatabaseWithALongerUID(t *testing.T) {
 	tx, _ := f.beginAdmin(t)
 	ctx := context.Background()
 	// The database before 000095 knew none of the later delivery migrations either.
-	for _, down := range []string{"000102_delivery_status_version.down.sql", "000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
+	for _, down := range []string{"000104_delivery_status_version.down.sql", "000099_delivery_status_binding.down.sql", "000098_delivery_worker_single_call.down.sql",
 		"000095_delivery_resource_uid_length.down.sql"} {
 		if _, err := tx.Exec(ctx, migrationStatements(t, down)); err != nil {
 			t.Fatalf("roll back %s: %v", down, err)

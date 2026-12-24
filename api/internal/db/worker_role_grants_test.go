@@ -184,7 +184,7 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 		"delivery_cell_states", "delivery_retired_uids"} {
 		if !schema.tableGrants[table]["SELECT"] || schema.tableGrants[table]["INSERT"] || schema.tableGrants[table]["UPDATE"] ||
 			len(schema.columnGrants[table]["UPDATE"]) > 0 {
-			t.Errorf("replay read the grants on %s as %v and columns %v; 000092, 000093, 000099 and 000102 grant SELECT only", table,
+			t.Errorf("replay read the grants on %s as %v and columns %v; 000092, 000093, 000099 and 000104 grant SELECT only", table,
 				schema.tableGrants[table], schema.columnGrants[table])
 		}
 	}

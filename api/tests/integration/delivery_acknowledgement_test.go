@@ -19,7 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// Verified acknowledgements of the delivery outbox (migrations 000093 and 000102, #1094)
+// Verified acknowledgements of the delivery outbox (migrations 000093 and 000104, #1094)
 // against a real PostgreSQL, on the roles production uses. The guards are the ones
 // formal/delivery/AckAttempt.tla (Accept needs the current lease and the expected digest)
 // and StatusVersion.tla (Ack) rely on; the statuses' tests are in
