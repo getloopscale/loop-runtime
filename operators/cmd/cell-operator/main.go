@@ -5,7 +5,8 @@
 // delivery agent: it claims the cell's commands from the API's cell gateway over mutual
 // TLS, as the cell its certificate names, and writes each revision as the environment's
 // EnvironmentRelease under the agent's ServiceAccount. The cell operator that applies the
-// releases is a second controller of this binary, run under its own ServiceAccount.
+// releases is a second controller of this binary, run under its own ServiceAccount. With
+// --controller=barrier-server it serves the cell's barrier webhooks (barrierserver).
 package main
 
 import (
@@ -44,6 +45,9 @@ func main() {
 }
 
 func run(cfg config) error {
+	if cfg.controller == ControllerBarrierServer {
+		return runBarrierServer(ctrl.SetupSignalHandler(), cfg, ctrl.GetConfigOrDie())
+	}
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("register client-go scheme: %w", err)

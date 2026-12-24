@@ -62,6 +62,8 @@ var mutants = []mutant{
 		[]string{"TestApplyRenameIsConditionalOnTheRead"}},
 	{"recovery leaves the entries of resolved attempts", []edit{{"apply.go", "_, open := r.Pending[id]\n\t\t\treturn !open", "_, open := r.Pending[id]\n\t\t\treturn !open && false"}},
 		[]string{"TestRecoveryHandsBackWhatAStoppedProcessLeft"}},
+	{"the system creators' registration is sent the exempt namespaces", []edit{{"webhook.go", "\t\t\tnotExemptCondition(exempt),\n", ""}},
+		[]string{"TestSystemWebhookLeavesOutTheExemptNamespaces"}},
 	{"a copy of the record shares the routes of its writes", []edit{{"record.go", "a.Routes = slices.Clone(a.Routes)", "a.Routes = a.Routes[:len(a.Routes):len(a.Routes)]"}},
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 	{"the barrier does not read the routes of a write", []edit{{"webhook.go", "if cfg.References != nil {", "if false && cfg.References != nil {"}},
