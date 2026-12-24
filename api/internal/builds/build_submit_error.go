@@ -43,6 +43,9 @@ const (
 	// defaulting to a misleading specific reason. Operators see the verbatim
 	// cause composed into the user-facing message.
 	ReasonBuildSubmitUnknown SubmitBuildErrorReason = 5
+	// ReasonBuildSubmitRegistryUnavailable: the tenant registry did not answer
+	// whether the images an earlier build signed are still there (#820).
+	ReasonBuildSubmitRegistryUnavailable SubmitBuildErrorReason = 6
 )
 
 // SubmitBuildStage is the canonical label emitted by the orchestrator at each
@@ -52,27 +55,29 @@ const (
 type SubmitBuildStage string
 
 const (
-	StageCheckActiveBuilds SubmitBuildStage = "check_active_builds"
-	StageResolveScaling    SubmitBuildStage = "resolve_scaling"
-	StageFindSignedImages  SubmitBuildStage = "find_signed_images"
-	StageEnsureProject     SubmitBuildStage = "ensure_project"
-	StageCreateBuild       SubmitBuildStage = "create_build"
-	StageSetAppsSpec       SubmitBuildStage = "set_apps_spec"
-	StageNormalizeApp      SubmitBuildStage = "normalize_app"
-	StageSubmitWorkflow    SubmitBuildStage = "submit_workflow"
+	StageCheckActiveBuilds  SubmitBuildStage = "check_active_builds"
+	StageResolveScaling     SubmitBuildStage = "resolve_scaling"
+	StageFindSignedImages   SubmitBuildStage = "find_signed_images"
+	StageCheckImageRegistry SubmitBuildStage = "check_image_registry"
+	StageEnsureProject      SubmitBuildStage = "ensure_project"
+	StageCreateBuild        SubmitBuildStage = "create_build"
+	StageSetAppsSpec        SubmitBuildStage = "set_apps_spec"
+	StageNormalizeApp       SubmitBuildStage = "normalize_app"
+	StageSubmitWorkflow     SubmitBuildStage = "submit_workflow"
 )
 
 // stageToReason maps canonical stage labels to the typed reason consumed by
 // SubmitBuildError.UserError. Per Sprint 6 ADR D2.
 var stageToReason = map[SubmitBuildStage]SubmitBuildErrorReason{
-	StageCheckActiveBuilds: ReasonBuildSubmitDBWriteFailed,
-	StageResolveScaling:    ReasonBuildSubmitDBWriteFailed,
-	StageFindSignedImages:  ReasonBuildSubmitDBWriteFailed,
-	StageEnsureProject:     ReasonBuildSubmitProjectEnsureFailed,
-	StageCreateBuild:       ReasonBuildSubmitDBWriteFailed,
-	StageSetAppsSpec:       ReasonBuildSubmitDBWriteFailed,
-	StageNormalizeApp:      ReasonBuildSubmitAppNormalizeFailed,
-	StageSubmitWorkflow:    ReasonBuildSubmitWorkflowFailed,
+	StageCheckActiveBuilds:  ReasonBuildSubmitDBWriteFailed,
+	StageResolveScaling:     ReasonBuildSubmitDBWriteFailed,
+	StageFindSignedImages:   ReasonBuildSubmitDBWriteFailed,
+	StageCheckImageRegistry: ReasonBuildSubmitRegistryUnavailable,
+	StageEnsureProject:      ReasonBuildSubmitProjectEnsureFailed,
+	StageCreateBuild:        ReasonBuildSubmitDBWriteFailed,
+	StageSetAppsSpec:        ReasonBuildSubmitDBWriteFailed,
+	StageNormalizeApp:       ReasonBuildSubmitAppNormalizeFailed,
+	StageSubmitWorkflow:     ReasonBuildSubmitWorkflowFailed,
 }
 
 // reasonStrings is the canonical wire-form lookup table. EC-6 absorption:
@@ -84,6 +89,7 @@ var reasonStrings = map[SubmitBuildErrorReason]string{
 	ReasonBuildSubmitDBWriteFailed:       "BuildSubmitDBWriteFailed",
 	ReasonBuildSubmitAppNormalizeFailed:  "BuildSubmitAppNormalizeFailed",
 	ReasonBuildSubmitUnknown:             "BuildSubmitUnknown",
+	ReasonBuildSubmitRegistryUnavailable: "BuildSubmitRegistryUnavailable",
 }
 
 // String implements fmt.Stringer. Out-of-range values return "Unknown"
@@ -104,6 +110,7 @@ var reasonSummaries = map[SubmitBuildErrorReason]string{
 	ReasonBuildSubmitDBWriteFailed:       "Build trigger failed at a database write step",
 	ReasonBuildSubmitAppNormalizeFailed:  "Build trigger failed validating one of the apps",
 	ReasonBuildSubmitUnknown:             "Build trigger failed (cause not classified)",
+	ReasonBuildSubmitRegistryUnavailable: "Build trigger failed asking the image registry for the images to reuse",
 }
 
 // Summary returns the user-facing summary of the reason, or "" for a value

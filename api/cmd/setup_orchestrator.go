@@ -261,7 +261,7 @@ func setupOrchestrator(
 		Secrets:          deploySecrets,
 	})
 
-	var signedImages builds.SignedImageFinder = store.NewAppAttestationStoreSqlc(dbAdapter)
+	var imageRegistry builds.ImageRegistry
 	if cfg.TenantRegistryECR {
 		// The lifecycle policy of the tenant repositories expires old images; a reused
 		// digest the registry no longer holds is built again (#73).
@@ -271,7 +271,7 @@ func setupOrchestrator(
 			logger.Error("the tenant registry check cannot start", "error", err)
 			os.Exit(1)
 		}
-		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
+		imageRegistry = &imagecheck.PresentImages{Registry: registry, RegistryURL: cfg.RegistryURL}
 	}
 	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
 	// to a project or environment being deleted.
@@ -307,7 +307,8 @@ func setupOrchestrator(
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
 		// A second build of a commit and source archive reuses the images an
 		// earlier build of them signed, by digest, instead of building them again.
-		SignedImages: signedImages,
+		SignedImages:  store.NewAppAttestationStoreSqlc(dbAdapter),
+		ImageRegistry: imageRegistry,
 	}))
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{

@@ -71,6 +71,15 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		return nil, loopruntimeerrors.ErrSourceNotFound
 	}
 
+	// The images an earlier build of this commit signed, and that the tenant
+	// registry still holds. Asking the registry is a network call, so it runs
+	// here, before the environment lock; under the lock the database is read
+	// again and only an image found both times is reused (#820).
+	heldImages, err := o.heldSignedImages(ctx, req, expected.Digest)
+	if err != nil {
+		return nil, err
+	}
+
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
 	// reusedImages holds, per app, the signed image an earlier build of this
@@ -131,8 +140,9 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// Step 2.6: find the images earlier builds of this commit and source
 		// archive already built and signed; the build reuses them by digest. An
 		// app with none is built again under a tag of this build
-		// (naming.BuildImageTag), which no earlier image holds.
-		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest)
+		// (naming.BuildImageTag), which no earlier image holds. Database only:
+		// the registry answer comes from before the lock.
+		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest, heldImages)
 		if err != nil {
 			return wrapSubmitBuildError(StageFindSignedImages, err)
 		}
@@ -366,16 +376,51 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	}, nil
 }
 
+// heldSignedImages returns, outside any lock, the signed images earlier builds
+// of the request's commit pushed that the tenant registry still holds, keyed by
+// app name. It returns none when no registry is wired: findSignedImages then
+// takes every recorded image as held.
+func (o *BuildOrchestrator) heldSignedImages(ctx context.Context, req deploycontracts.SubmitBuildRequest, sourceDigest string) (map[string]db.ReusedImage, error) {
+	if o.signedImages == nil || o.imageRegistry == nil || req.CommitSHA == "" {
+		return nil, nil
+	}
+	// Outside the lock no transaction sets the tenant for Row Level Security:
+	// the read relies on the tenant scope of ctx, which resolveSource, also
+	// outside the lock, already needs.
+	recorded, err := o.signedImages.FindSignedImages(ctx, nil, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
+	if err != nil {
+		return nil, wrapSubmitBuildError(StageFindSignedImages, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err))
+	}
+	if len(recorded) == 0 {
+		return nil, nil
+	}
+	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, req.ProjectID, recorded)
+	if err != nil {
+		return nil, wrapSubmitBuildError(StageCheckImageRegistry, fmt.Errorf("check the signed images of commit %s in the tenant registry: %w", req.CommitSHA, err))
+	}
+	return held, nil
+}
+
 // findSignedImages returns the signed images earlier builds of the request's
-// commit already pushed, keyed by app name. It returns none when no finder is
-// wired or the request names no commit.
-func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, sourceDigest string) (map[string]db.ReusedImage, error) {
+// commit pushed, keyed by app name, read on tx. With a registry wired it keeps
+// only the images held reports with the same digest: one recorded after the
+// registry was asked, or recorded again with another digest, is built again.
+// It returns none when no finder is wired or the request names no commit.
+func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, sourceDigest string, held map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
 	if o.signedImages == nil || req.CommitSHA == "" {
 		return nil, nil
 	}
 	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
 	if err != nil {
 		return nil, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err)
+	}
+	if o.imageRegistry == nil {
+		return images, nil
+	}
+	for app, img := range images {
+		if h, ok := held[app]; !ok || h.Digest != img.Digest {
+			delete(images, app)
+		}
 	}
 	return images, nil
 }

@@ -57,14 +57,16 @@ type journeyRig struct {
 	orch      *builds.BuildOrchestrator
 }
 
-func newJourneyRig(t *testing.T, tenant string, signed builds.SignedImageFinder) *journeyRig {
+// newJourneyRig wires the orchestrator on the request pool. With a registry it
+// also reuses signed images, read through the same pool, as main wires it.
+func newJourneyRig(t *testing.T, tenant string, registry builds.ImageRegistry) *journeyRig {
 	t.Helper()
 	adapter := tenantScopedRequestPool(t, 4)
 	r := &journeyRig{
 		tenant: tenant, ctx: dbtx.WithTenantScope(context.Background(), tenant), adapter: adapter,
 		sources: &store.PostgresSourceArchiveStore{DB: adapter}, workflows: &capturedWorkflows{},
 	}
-	r.orch = builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+	deps := builds.BuildOrchestratorDeps{
 		Sources:        r.sources,
 		BuildStore:     store.NewBuildStoreSqlc(adapter),
 		ReleaseStore:   store.NewReleaseStoreSqlc(adapter),
@@ -74,8 +76,12 @@ func newJourneyRig(t *testing.T, tenant string, signed builds.SignedImageFinder)
 		Sync:           &fakeSyncClient{},
 		Locker:         &lock.PoolEnvironmentLocker{Pool: adapter.Pool},
 		GitOps:         &fakeGitOpsPusher{},
-		SignedImages:   signed,
-	})
+	}
+	if registry != nil {
+		deps.SignedImages = store.NewAppAttestationStoreSqlc(adapter)
+		deps.ImageRegistry = registry
+	}
+	r.orch = builds.NewBuildOrchestrator(deps)
 	return r
 }
 
@@ -205,9 +211,7 @@ func TestABuildReusesTheSignedImagesOfItsCommitAndRebuildsThemFromTheSourceOnceL
 	const owner, acct, tenant, other = "source-reuse-uid", "acct-source-reuse", "tn-source-reuse-a", "tn-source-reuse-b"
 	journeyCleanup(t, owner, acct, tenant, other)
 	registry := &registryHolding{holds: true}
-	signed := &imagecheck.PresentImages{
-		Finder: store.NewAppAttestationStoreSqlc(nil), Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants",
-	}
+	signed := &imagecheck.PresentImages{Registry: imagecheck.ECR{API: registry}, RegistryURL: "registry.test/tenants"}
 	r := newJourneyRig(t, tenant, signed)
 	objects := &dirObjects{root: t.TempDir()}
 
