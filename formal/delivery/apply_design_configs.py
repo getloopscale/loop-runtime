@@ -39,8 +39,9 @@ SCEN = {
  'scale':             (["scale", "pause", "traffic", "routers", "opwrite"], 1, 1, 0, 1, True, True),
  # The same scenario with four steps of the scale chain instead of three: with the routers
  # that install the route on their own and the requests that carry their path, it takes
- # 14.7 million states and 33 minutes on 2 CPUs, past the 10 minutes a quick configuration
- # gets in CI, so it runs in the deep profile.
+ # 14.7 million distinct states and 3 h 45 min on 2 workers, far past the 10 minutes a
+ # quick configuration gets in CI, so it runs in the deep profile. At three steps the quick
+ # one takes 1.4 million distinct states and 74 s in CI.
  'scale-deep':        (["scale", "pause", "traffic", "routers", "opwrite"], 1, 1, 0, 1, True, True),
  'canary':            (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
  'canary-deep':       (["promote", "canary", "loss", "analysis", "routers"], 2, 3, 2, 1, True, True),
