@@ -10,8 +10,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -285,7 +286,12 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	ctx := context.Background()
 	namespaceController := c.as("system:serviceaccount:kube-system:namespace-controller")
 	const name = "late-release"
-	c.serveCleanupWrites(t)
+	creates := c.serveCleanupWrites(t)
+	// The cells' policy refuses every CREATE in a namespace whose cleanup label the API
+	// server's namespace cache shows, before any webhook is called, and the cache may still
+	// show the namespace gone before. Without the policy, a refusal can only come from the
+	// cleanup admission's read of the namespace from the API server (#1298, #1322).
+	c.turnOffPolicy(t, cleanupTakesNoObjectsPolicy)
 	// An environment's namespace carries the environment's label from its creation.
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
 	mustCreate(t, c.admin, ns)
@@ -313,28 +319,77 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	// The name was in use a moment ago, and the API server's namespace cache may still show
-	// the namespace gone before, with the environment's label: the policies then read that
-	// one. The cleanup admission is sent every CREATE by a registration that reads no label of
-	// the namespace, and refuses it on the namespace read from the API server (#1298).
 	expectCleanupRefusal(t, "the agent creates a release in a namespace marked for cleanup", c.agent.Create(ctx, release(name, "r2", tenantA, 1, 1)))
 	expectCleanupRefusal(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}))
+	for _, key := range []string{name + "/r2", name + "/late"} {
+		if !creates.sent(key) {
+			t.Errorf("the API server did not send the cleanup admission the CREATE of %s", key)
+		}
+	}
 }
 
-// expectCleanupRefusal wants the write refused because its namespace was created again for
-// cleanup: by the cells' admission policy, or by the barrier's cleanup admission.
+// cleanupRefusal is how the API server reports the cleanup admission's refusal of a write in
+// a namespace created again for cleanup.
+var cleanupRefusal = regexp.MustCompile(`admission webhook "creates\.` + regexp.QuoteMeta(barrier.CleanupWebhookName) + `" denied the request: namespace \S+ was created again for cleanup only`)
+
+// expectCleanupRefusal wants the write refused by the barrier's cleanup admission because its
+// namespace was created again for cleanup, and by nothing else.
 func expectCleanupRefusal(t *testing.T, what string, err error) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "created again for cleanup only") {
-		t.Errorf("%s: %v, want a refusal because the namespace was created again for cleanup only", what, err)
+	if err == nil || !cleanupRefusal.MatchString(err.Error()) {
+		t.Errorf("%s: %s, want the cleanup admission's refusal because the namespace was created again for cleanup only", what, classify(err))
 	}
+}
+
+// turnOffPolicy deletes a policy's binding, and returns once the API server no longer applies
+// it: when a CREATE it would refuse, in a namespace of its own, is no longer refused by it.
+func (c *cell) turnOffPolicy(t *testing.T, policy string) {
+	t.Helper()
+	ctx := context.Background()
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policy}}
+	if err := c.admin.Delete(ctx, binding); err != nil {
+		t.Fatalf("delete the binding of %s: %v", policy, err)
+	}
+	const probe = "policy-off-probe"
+	expectAllowed(t, "the operator creates a namespace for cleanup",
+		c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: probe, Labels: map[string]string{barrier.CleanupLabel: probe}}}))
+	deadline := time.Now().Add(propagationDeadline)
+	for i := 0; ; i++ {
+		err := c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe, Name: fmt.Sprintf("probe-%d", i)}})
+		if v := classify(err); v.policy != policy {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the API server still applied %s %s after its binding was deleted (last answer: %s)", policy, propagationDeadline, classify(err))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// sentCreates is the namespace and name of every CREATE the API server sent the cleanup
+// admission.
+type sentCreates struct {
+	mu   sync.Mutex
+	keys map[string]bool
+}
+
+func (s *sentCreates) add(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.keys[key] = true
+}
+
+func (s *sentCreates) sent(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.keys[key]
 }
 
 // serveCleanupWrites serves the barrier's cleanup admission and registers it as a cell does for
 // the writes in namespaces: every CREATE outside the exempt namespaces, and the UPDATEs in a
 // namespace marked for cleanup. It returns once the API server sends the admission a CREATE in
-// a namespace with the environment's label.
-func (c *cell) serveCleanupWrites(t *testing.T) {
+// a namespace with the environment's label, with the CREATEs sent to the admission.
+func (c *cell) serveCleanupWrites(t *testing.T) *sentCreates {
 	t.Helper()
 	ctx := context.Background()
 	operator := celltest.ServiceAccount(operatorSA)
@@ -344,6 +399,7 @@ func (c *cell) serveCleanupWrites(t *testing.T) {
 	}
 	const probeNamespace = "cleanup-probe"
 	var probed atomic.Bool
+	creates := &sentCreates{keys: map[string]bool{}}
 	srv := webhooktest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -351,8 +407,13 @@ func (c *cell) serveCleanupWrites(t *testing.T) {
 			return
 		}
 		var review admissionv1.AdmissionReview
-		if json.Unmarshal(body, &review) == nil && review.Request != nil && review.Request.Namespace == probeNamespace {
-			probed.Store(true)
+		if json.Unmarshal(body, &review) == nil && review.Request != nil {
+			if review.Request.Namespace == probeNamespace {
+				probed.Store(true)
+			}
+			if review.Request.Operation == admissionv1.Create {
+				creates.add(review.Request.Namespace + "/" + review.Request.Name)
+			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		h.ServeHTTP(w, r)
@@ -378,6 +439,7 @@ func (c *cell) serveCleanupWrites(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	return creates
 }
 
 // leaveUnderName ends a namespace as the namespace controller does when something was stored
