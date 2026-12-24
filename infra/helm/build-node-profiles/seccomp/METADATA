@@ -1,0 +1,28 @@
+name: moby-profiles
+url: https://github.com/moby/profiles
+version: commit 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae (2026-11-10)
+commit: 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae
+license: Apache-2.0
+license_file: LICENSE
+notice: none (the source repository ships no NOTICE file)
+copyright: Copyright The Moby Authors
+
+copied:
+  default.json
+    from seccomp/default.json at the commit, unmodified
+  LICENSE
+    from LICENSE at the commit, unmodified
+
+modifications: buildkit-rootless.json is derived from default.json by
+The LoopRuntime Authors. It is the profile Docker builds from default.json
+for an amd64 container that holds no capability, written in the OCI
+runtime-spec format kubelet loads: the rules whose includes name a
+capability are dropped, the rules for other architectures are dropped, and
+the x86_64 architecture map is kept. Then it allows what rootless BuildKit
+needs from the user namespace it creates: clone, fsconfig, fsmount,
+fsopen, fspick, mount, mount_setattr, move_mount, open_tree, pivot_root,
+sethostname, setns, umount, umount2 and unshare, and keyctl with operation
+1, 5 or 6 (KEYCTL_JOIN_SESSION_KEYRING, KEYCTL_SETPERM, KEYCTL_DESCRIBE).
+Its first key, "//", carries this attribution.
+infra/tests/charts/build_seccomp_profile_test.go derives it again from
+default.json and fails when the two differ.

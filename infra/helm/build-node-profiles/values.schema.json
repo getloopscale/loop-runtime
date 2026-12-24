@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "kubeletSeccompRoot"],
+  "properties": {
+    "image": {
+      "type": "string",
+      "pattern": "@sha256:[0-9a-f]{64}$",
+      "description": "The image that copies the profile, pinned by digest."
+    },
+    "kubeletSeccompRoot": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "The kubelet's seccomp directory on the node."
+    }
+  }
+}

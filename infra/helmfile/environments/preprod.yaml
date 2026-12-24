@@ -34,6 +34,7 @@
 #   LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME                    core's metrics-store-internal Ingress, after the core sync
 #   LOOP_RUNTIME_CELL_ORIGINS                                  <cell>=<origin name>,... for loop-edge
 #   LOOP_RUNTIME_AUTOSCALING                                   {"<cluster>": the eks unit's autoscaling output} for Karpenter
+#   LOOP_RUNTIME_REGISTRY_ENDPOINT_ADDRESSES                   networking/vpc interface_endpoint_addresses of ecr.api and ecr.dkr, comma separated
 #
 # Load balancers and DNS. infra-live writes the DNS records in Cloudflare and finds each load
 # balancer by its tags. Every load balancer the AWS Load Balancer Controller creates carries

@@ -1059,40 +1059,6 @@ func TestWorkflowBuilder_BuildKit_RootlesskitEntrypoint(t *testing.T) {
 	assertStringContains(t, script, "--oci-worker-no-process-sandbox")
 }
 
-func TestWorkflowBuilder_BuildKit_SeccompUnconfined(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
-	wf, err := builder.Build(testSpec())
-	if err != nil {
-		t.Fatalf("Build() error: %v", err)
-	}
-
-	c := findContainer(t, wf, "build-image-api")
-	if c.SecurityContext == nil {
-		t.Fatal("SecurityContext should not be nil")
-	}
-	if c.SecurityContext.SeccompProfile == nil {
-		t.Fatal("SeccompProfile should not be nil — required for rootless BuildKit")
-	}
-	if c.SecurityContext.SeccompProfile.Type != "Unconfined" {
-		t.Errorf("SeccompProfile.Type = %q, want Unconfined", c.SecurityContext.SeccompProfile.Type)
-	}
-}
-
-func TestWorkflowBuilder_BuildKit_AppArmorAnnotation(t *testing.T) {
-	builder := NewWorkflowBuilder(testInfraParams())
-	wf, err := builder.Build(testSpec())
-	if err != nil {
-		t.Fatalf("Build() error: %v", err)
-	}
-
-	c := findContainer(t, wf, "build-image-api")
-	// Single container: AppArmor targets "main" (Argo's container name)
-	key := "container.apparmor.security.beta.kubernetes.io/main"
-	if c.Annotations[key] != "unconfined" {
-		t.Errorf("AppArmor annotation = %q, want unconfined", c.Annotations[key])
-	}
-}
-
 func TestWorkflowBuilder_BuildKit_HomeEnvVar(t *testing.T) {
 	builder := NewWorkflowBuilder(testInfraParams())
 	wf, err := builder.Build(testSpec())

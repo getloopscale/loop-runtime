@@ -60,3 +60,21 @@ minio:
 # for a destination only one environment has (staging's AWS emulator port).
 networkPolicy:
   extraEgress: []
+  # Egress rules appended to build-untrusted-egress, the policy of the pods that run tenant
+  # code, for what they reach that is not on the internet: the tenant registry.
+  untrustedEgress: []
+  # The address ranges tenant code does not reach over HTTP and HTTPS: private networks
+  # (the VPC, its load balancers), the pods and Services, link-local (the instance metadata
+  # service), loopback and shared address space (staging's pod network is 100.64.0.0/16).
+  privateRanges:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 224.0.0.0/3
+  # The Kubernetes API servers, when the `kubernetes` EndpointSlice of the cluster should not
+  # be read at install: {addresses: [<IP>, ...], port: <port>}. Empty reads the cluster.
+  kubernetesAPI: {}

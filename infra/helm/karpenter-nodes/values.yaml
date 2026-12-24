@@ -10,5 +10,5 @@ ami_alias: ""
 tags: {}
 # By name: instance_types, capacity_types (spot, on-demand), cpu_limit (vCPU), memory_limit_gib,
 # consolidation_policy (WhenEmpty, WhenEmptyOrUnderutilized), consolidate_after,
-# disruption_budget_nodes, disk_size (GiB), labels.
+# disruption_budget_nodes, disk_size (GiB), labels, taints ([{key, value, effect}]).
 node_pools: {}

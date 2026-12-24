@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/pkg/buildisolation"
 )
 
 // Node autoscaling (getloopscale/infra-modules#81). A node group of EKS keeps the size it was
@@ -29,7 +31,7 @@ var preprodAutoscalingClusters = []string{"core", "build", "cell-0", "cell-1", "
 var preprodAutoscaling = func() string {
 	pools := map[string]map[string]any{
 		"core":    {"general": autoscalingPool([]string{"on-demand"}, 4, "WhenEmpty")},
-		"build":   {"general": autoscalingPool([]string{"spot", "on-demand"}, 12, "WhenEmpty")},
+		"build":   {"general": buildPool(autoscalingPool([]string{"spot", "on-demand"}, 12, "WhenEmpty"))},
 		"cell-0":  {"general": autoscalingPool([]string{"on-demand"}, 6, "WhenEmptyOrUnderutilized")},
 		"cell-1":  {"general": autoscalingPool([]string{"on-demand"}, 6, "WhenEmptyOrUnderutilized")},
 		"secrets": {"general": autoscalingPool([]string{"on-demand"}, 2, "WhenEmpty")},
@@ -69,6 +71,14 @@ func autoscalingPool(capacity []string, cpu int, consolidation string) map[strin
 		"disk_size":               50,
 		"labels":                  map[string]string{},
 	}
+}
+
+// buildPool is a pool as infra-live writes the build cluster's: its nodes run tenant code alone
+// (#1376).
+func buildPool(pool map[string]any) map[string]any {
+	pool["labels"] = map[string]string{buildisolation.PoolLabelKey: buildisolation.PoolUntrusted}
+	pool["taints"] = []map[string]string{{"key": buildisolation.PoolTaintKey, "value": buildisolation.PoolUntrusted, "effect": "NoSchedule"}}
+	return pool
 }
 
 // What the account's service control policies allow: no GPU or accelerated family, nothing of

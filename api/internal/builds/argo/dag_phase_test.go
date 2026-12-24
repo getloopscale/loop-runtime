@@ -99,6 +99,8 @@ func TestABuildWhoseImageStepFailsIsAFailedWorkflow(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			params := testInfraParams()
 			params.CosignAttestEnabled = attest
+			// Attestation is keyless only: with a key it would put the key on the build pool (#1376).
+			params.CosignKeyless, params.Env = true, "development"
 			wf, err := NewWorkflowBuilder(params).Build(testSpec())
 			if err != nil {
 				t.Fatal(err)

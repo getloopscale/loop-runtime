@@ -10,6 +10,9 @@
 // It fails when any of these stops working:
 //
 //	step 1  a source upload builds, releases and serves on its public URL
+//	step 1a the build ran tenant code on the build pool, without a token, under
+//	        its seccomp profile and cut off from Loki and the metadata service,
+//	        and signed off the pool (#1376)
 //	step 1d a body over the edge's cap gets 413, one under it reaches the app,
 //	        and a streamed response arrives as it is written (#678)
 //	step 2  two secrets of one app both reach it after a redeploy of the
@@ -105,6 +108,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		sourceID string
 		// promotedURL is the public URL of the environment step 2b promotes to.
 		promotedURL string
+		// isolation is what step 1a checks, read from the build cluster at every poll of step 1's
+		// build: Argo deletes each pod five minutes after it completes.
+		isolation BuildIsolationCollector
+		// onBuildPoll, when set, runs at every poll of a build until it ends.
+		onBuildPoll func(buildID string)
 	)
 
 	// must fails the journey with the step's own message. The error of a
@@ -144,6 +152,9 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			build, err := engine.GetBuild(ctx, id)
 			if err != nil {
 				return false, err.Error()
+			}
+			if onBuildPoll != nil {
+				onBuildPoll(id)
 			}
 			switch BuildOutcome(build.Status) {
 			case "succeeded":
@@ -220,13 +231,17 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		manifest, err := ProbeAppManifest(target.Name)
 		must("step 1: read the app's manifest", err)
-		bundle, err := ProbeAppBundle(target.Name)
+		// The build script is the isolation probe of step 1a; it changes nothing in the image.
+		bundle, err := ProbeAppBundleWithBuild(target.Name, BuildIsolationProbeScript)
 		must("step 1: bundle the app", err)
 		sourceID, err = engine.UploadSource(ctx, manifest, bundle)
 		must("step 1: upload the source", err)
 		By("step 1: source " + sourceID + " uploaded")
 
+		buildContext := os.Getenv(BuildContextEnv)
+		onBuildPoll = func(id string) { isolation.Observe(ctx, HostKubectl, buildContext, id) }
 		buildID = deploy("step 1", probeBuild(sourceID))
+		onBuildPoll = nil
 
 		must("", WaitFor(ctx, "step 1: GET "+appURL+"/health answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
@@ -235,6 +250,29 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			}
 			return status == http.StatusOK, fmt.Sprintf("HTTP %d", status)
 		}))
+	})
+
+	// The build of step 1 ran apart from the platform (#1376), read from the build cluster:
+	// every step that ran tenant code on the build pool, as the ServiceAccount without a role,
+	// with no Kubernetes token, under its seccomp profile, and the signing step off the pool. The
+	// probe app's build script ran as tenant code in the build step and found no token, no
+	// metadata service and no Loki, and the internet. Nothing but the builds and the nodes'
+	// agents runs on the pool.
+	It("step 1a: the build ran tenant code on the build pool, without a token and cut off from the platform", func() {
+		Expect(buildID).ToNot(BeEmpty(), "step 1a needs the build of step 1")
+		must("step 1a: read the pods of build "+buildID+" while it ran", isolation.Err)
+		pods := isolation.Pods()
+		for _, p := range pods {
+			By(fmt.Sprintf("step 1a: %s ran on %s (build pool %t) as %s", p.Step, p.Node, p.NodeOnPool, p.ServiceAccount))
+		}
+		Expect(BuildIsolationViolations(pods)).To(BeEmpty(), "build %s", buildID)
+		By("step 1a: the probe found: " + isolation.Probe)
+		Expect(isolation.Probe).To(Equal(BuildIsolationProbeWant), "the build step of build %s ran the probe app's build script", buildID)
+
+		buildContext := os.Getenv(BuildContextEnv)
+		strays, err := PlatformPodsOnBuildPool(ctx, HostKubectl, buildContext)
+		must("step 1a: list the pods on the build pool", err)
+		Expect(strays).To(BeEmpty(), "only builds and the nodes' agents run on the build pool")
 	})
 
 	// The tenant egress policy (getloopscale/loop-runtime#665 and #666), seen from inside the
@@ -402,7 +440,7 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 		manifest, err := ProbeAppManifest(target.Name)
 		must("step 2a: read the app's manifest", err)
-		bundle, err := ProbeAppBundle(target.Name)
+		bundle, err := ProbeAppBundleWithBuild(target.Name, BuildIsolationProbeScript)
 		must("step 2a: bundle the app", err)
 		again, err := engine.UploadSource(ctx, manifest, bundle)
 		must("step 2a: upload the same source again", err)

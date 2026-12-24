@@ -30,6 +30,11 @@
 {{- if or (not $pool.cpu_limit) (le (float64 $pool.cpu_limit) 0.0) (not $pool.memory_limit_gib) (le (float64 $pool.memory_limit_gib) 0.0) }}
 {{- fail (printf "node pool %s needs cpu_limit and memory_limit_gib above zero: without them nothing bounds what it costs" $name) }}
 {{- end }}
+{{- range $pool.taints }}
+{{- if or (not .key) (not (has .effect (list "NoSchedule" "NoExecute" "PreferNoSchedule"))) }}
+{{- fail (printf "node pool %s: a taint needs a key and an effect of NoSchedule, NoExecute or PreferNoSchedule, got %v" $name .) }}
+{{- end }}
+{{- end }}
 {{- if not (has $pool.consolidation_policy (list "WhenEmpty" "WhenEmptyOrUnderutilized")) }}
 {{- fail (printf "node pool %s: consolidation_policy must be WhenEmpty or WhenEmptyOrUnderutilized, not %v" $name $pool.consolidation_policy) }}
 {{- end }}
@@ -86,6 +91,18 @@ spec:
         {{ $key | quote }}: {{ $value | quote }}
         {{- end }}
     spec:
+      {{- with $pool.taints }}
+      # Only the pods that tolerate these land here: the build pool keeps the platform off the
+      # nodes that run tenant code (#1376).
+      taints:
+        {{- range . }}
+        - key: {{ .key | quote }}
+          {{- with .value }}
+          value: {{ . | quote }}
+          {{- end }}
+          effect: {{ .effect }}
+        {{- end }}
+      {{- end }}
       nodeClassRef:
         group: karpenter.k8s.aws
         kind: EC2NodeClass

@@ -9,6 +9,7 @@ metadata:
 spec:
   templates:
     - name: clone-repo
+{{ include "loop-runtime-build-cwts.buildPool" . | indent 6 }}
       inputs:
         parameters:
           - name: tenant-id

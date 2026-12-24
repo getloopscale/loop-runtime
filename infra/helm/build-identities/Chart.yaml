@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+apiVersion: v2
+name: build-identities
+description: |
+  The ServiceAccounts a build pod runs with besides loop-runtime-build-sa (#1376): the one of
+  the steps that run tenant code and the one of the Argo executor. Installed before
+  argo-workflows, whose defaults name the executor's.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

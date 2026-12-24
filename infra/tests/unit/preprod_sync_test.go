@@ -90,7 +90,7 @@ esac
 		"LOOP_RUNTIME_EDGE_KVS_ARN", "LOOP_RUNTIME_CONSOLE_CERTIFICATE_ARN", "LOOP_RUNTIME_ORIGIN_CERTIFICATE_ARN",
 		"LOOP_RUNTIME_CORE_API_INTERNAL_CERTIFICATE_ARN", "LOOP_RUNTIME_CORE_API_INTERNAL_URL", "LOOP_RUNTIME_CELL_ORIGINS",
 		"LOOP_RUNTIME_GITHUB_APP_SLUG", "LOOP_RUNTIME_GITHUB_APP_CLIENT_ID", "LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_KEY",
-		"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY", "OPENBAO_AWS_KMS_KEY_ID", "LOOP_RUNTIME_AUTOSCALING",
+		"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY", "OPENBAO_AWS_KMS_KEY_ID", "LOOP_RUNTIME_AUTOSCALING", "LOOP_RUNTIME_REGISTRY_ENDPOINT_ADDRESSES",
 	} {
 		if !slices.Contains(unset, name) {
 			cmd.Env = append(cmd.Env, name+"=set")
@@ -113,14 +113,14 @@ func TestPreprodSyncsEachClusterAfterTheLoadBalancersItReads(t *testing.T) {
 		t.Fatalf("sync.sh platform: %v\n%s", err, out)
 	}
 	want := []string{
-		"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=",
+		"build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=",
 		"traefik-crds|cell-0",
 		"traefik-crds|cell-1",
 		"core||name!=promtail,name!=loop-edge|metrics= loki=",
 		"build|||metrics=store.example.com loki=",
 		"cell|cell-0||metrics=store.example.com loki=loki.example.com",
 		"cell|cell-1||metrics=store.example.com loki=loki.example.com",
-		"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
+		"build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
 		"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 		"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 	}
@@ -174,14 +174,14 @@ func TestPreprodSyncStagesRunAloneAndHandTheirLoadBalancersOn(t *testing.T) {
 		env   []string
 		want  []string
 	}{
-		{"core", nil, []string{"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=",
+		{"core", nil, []string{"build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=",
 			"traefik-crds|cell-0", "traefik-crds|cell-1", "core||name!=promtail,name!=loop-edge|metrics= loki="}},
 		{"build", nil, []string{"build|||metrics=store.example.com loki="}},
 		{"cell-1", []string{"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=given-store", "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=given-loki"},
 			[]string{"cell|cell-1||metrics=given-store loki=given-loki"}},
 		{"cell-0", nil, []string{"cell|cell-0||metrics=store.example.com loki=loki.example.com"}},
 		{"middlewares", nil, []string{
-			"build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
+			"build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com",
 			"core||name=promtail name=loop-runtime-api name=grafana name=loop-edge|metrics=store.example.com loki=loki.example.com",
 			"secrets||name=openbao-snapshot-agent name=promtail name=prometheus-agent|metrics=store.example.com loki=loki.example.com",
 		}},
@@ -323,8 +323,8 @@ func TestPreprodSyncInstallsTheCloneTemplatesBeforeEverySyncOfTheAPI(t *testing.
 			if err == nil {
 				t.Fatalf("sync.sh %s passed with a template release that failed:\n%s", stage, out)
 			}
-			if len(calls) == 0 || calls[0] != "build||name=loop-runtime-build-cwts|metrics=store.example.com loki=" &&
-				calls[0] != "build||name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com" {
+			if len(calls) == 0 || calls[0] != "build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=" &&
+				calls[0] != "build||name=build-identities name=argo-workflows name=build-node-profiles name=karpenter-nodes name=loop-runtime-build-cwts|metrics=store.example.com loki=loki.example.com" {
 				t.Fatalf("sync.sh %s did not sync the clone templates first: %v", stage, calls)
 			}
 			for _, c := range calls {

@@ -208,15 +208,7 @@ echo "Attestation complete; Rekor entry: ${REKOR_ENTRY_URL:-<none>}"
 				ValueFrom: &model.ValueFrom{Path: outRekorURLPath},
 			},
 		},
-		Env: []forge.EnvBuilder{
-			// HOME + TUF_ROOT writable (same pattern as cosign-sign).
-			forge.Env{Name: "HOME", Value: "/tmp"},
-			forge.Env{Name: "TUF_ROOT", Value: "/tmp/.sigstore/root"},
-			// COSIGN_PASSWORD from secret (shared with cosign-sign).
-			forge.SecretEnv{Name: "COSIGN_PASSWORD", SecretName: secretCosignKey, SecretKey: "cosign.password"},
-			// Docker config for Rekor push auth.
-			forge.Env{Name: "DOCKER_CONFIG", Value: buildkitRegistryMount},
-		},
+		Env:          attestEnv(p.Keyless),
 		VolumeMounts: attestVolumeMounts(p.Keyless),
 		Resources: &forge.ResourceRequirements{
 			Requests: forge.ResourceList{CPU: "100m", Memory: "128Mi"},
@@ -242,9 +234,13 @@ func attestVolumeMounts(keyless bool) []forge.VolumeBuilder {
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 			Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 		}, SecretName: secretRegistryConfig},
-		&forge.SecretVolume{BaseVolume: forge.BaseVolume{
+	}
+	if !keyless {
+		// The key and its password only where the key signs: the keyless attestation runs on
+		// the build pool, beside tenant code (#1376).
+		mounts = append(mounts, &forge.SecretVolume{BaseVolume: forge.BaseVolume{
 			Name: secretCosignKey, MountPath: cosignKeyMountPath, ReadOnly: true,
-		}, SecretName: secretCosignKey},
+		}, SecretName: secretCosignKey})
 	}
 	if keyless {
 		// Reference the pod-level projected SA token volume injected by
@@ -255,4 +251,20 @@ func attestVolumeMounts(keyless bool) []forge.VolumeBuilder {
 		}, SecretName: sigstoreTokenVolumeName}) // SecretName ignored — name refers to projected vol
 	}
 	return mounts
+}
+
+// attestEnv is the attest step's environment. COSIGN_PASSWORD, from the signing key's Secret, only
+// in the keyed mode.
+func attestEnv(keyless bool) []forge.EnvBuilder {
+	env := []forge.EnvBuilder{
+		// HOME + TUF_ROOT writable (same pattern as cosign-sign).
+		forge.Env{Name: "HOME", Value: "/tmp"},
+		forge.Env{Name: "TUF_ROOT", Value: "/tmp/.sigstore/root"},
+		// Docker config for Rekor push auth.
+		forge.Env{Name: "DOCKER_CONFIG", Value: buildkitRegistryMount},
+	}
+	if !keyless {
+		env = append(env, forge.SecretEnv{Name: "COSIGN_PASSWORD", SecretName: secretCosignKey, SecretKey: "cosign.password"})
+	}
+	return env
 }

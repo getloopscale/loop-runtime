@@ -151,15 +151,14 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 			RunAsUser:    forge.Ptr(rootlessUID),
 			RunAsGroup:   forge.Ptr(rootlessUID),
 			RunAsNonRoot: forge.Ptr(true),
-			// Seccomp Unconfined required for rootlesskit to create user namespaces
-			// on managed Kubernetes (DOKS, EKS, GKE).
-			SeccompProfile: &model.SeccompProfile{Type: "Unconfined"},
+			// RuntimeDefault refuses the user namespace rootlesskit creates (clone and unshare
+			// with CLONE_NEWUSER need CAP_SYS_ADMIN there). This profile is RuntimeDefault plus
+			// the namespace and mount calls, and keeps the rest of that group refused (#1376).
+			SeccompProfile: &model.SeccompProfile{Type: "Localhost", LocalhostProfile: BuildKitSeccompProfile},
 		},
-		// AppArmor unconfined on the main container — required for rootless BuildKit
-		// mount operations inside user namespaces on managed Kubernetes with AppArmor.
-		Annotations: map[string]string{
-			"container.apparmor.security.beta.kubernetes.io/main": "unconfined",
-		},
+		// No AppArmor annotation: the step stays in whatever confinement the node applies. The
+		// nodes of today apply none to pods (staging's kind nodes have no securityfs, AL2023 has
+		// no AppArmor); a node whose default profile denies mount fails the build loudly.
 		// L3 v8 observed 4 workflows "Max duration limit exceeded" at c=30.
 		// BuildKit first-attempt cold build under contention can exceed 300s
 		// (image layer pulls + dependency install + build). Bump MaxDuration

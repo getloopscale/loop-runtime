@@ -854,3 +854,17 @@ func TestLoad_ReadsTheCellsThatRunAnEdgeCanary(t *testing.T) {
 		t.Errorf("no setting gives the cells %q", got)
 	}
 }
+
+// The attest step reads the SBOM from the workspace, on the build pool where tenant code runs, so
+// attestation with a signing key is refused at startup instead of at the first build (#1376).
+func TestValidate_RefusesAttestationWithASigningKey(t *testing.T) {
+	cfg := Config{Env: "development", CosignAttestEnabled: true}
+	err := cfg.validateCosignAttest()
+	if err == nil || !contains(err.Error(), "LOOP_RUNTIME_COSIGN_ATTEST_ENABLED") {
+		t.Fatalf("validateCosignAttest() = %v, want the error that names LOOP_RUNTIME_COSIGN_ATTEST_ENABLED", err)
+	}
+	cfg.CosignKeyless = true
+	if err := cfg.validateCosignAttest(); err != nil {
+		t.Fatalf("validateCosignAttest() refused keyless attestation: %v", err)
+	}
+}

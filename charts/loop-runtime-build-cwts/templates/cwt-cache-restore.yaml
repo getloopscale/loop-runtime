@@ -9,6 +9,7 @@ metadata:
 spec:
   templates:
     - name: restore-cache
+{{ include "loop-runtime-build-cwts.buildPool" . | indent 6 }}
       # Cache hops talk to MinIO over the network. A transient error here failed
       # the whole build with no attempt to recover (SD-10.5, audit 2026-09-07).
       # Bounded tighter than clone: a cache miss is recoverable by rebuilding,

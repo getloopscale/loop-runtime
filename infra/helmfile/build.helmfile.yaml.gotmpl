@@ -75,11 +75,19 @@ repositories:
 # ---------------------------------------------------------------------------
 {{- end }}
 releases:
+  # The build pods' ServiceAccounts besides loop-runtime-build-sa (#1376), before the controller
+  # whose defaults name the executor's: a pod whose executor account is missing is never created.
+  - name: build-identities
+    namespace: argo
+    chart: ../helm/build-identities
+
   # Wave 0: Argo Workflows (build engine)
   - name: argo-workflows
     namespace: argo
     chart: argo/argo-workflows
     version: 1.0.5{{ dig "chartDigests" "argo-workflows" "1.0.5" "" $.Values }}
+    needs:
+      - argo/build-identities
     values:
       - ../helm/argo-workflows/values.yaml
 {{- if .Values.profile.awsSecretsManager }}
@@ -88,6 +96,14 @@ releases:
       # builds read-only).
       - ../helm/argo-workflows/values-irsa.yaml.gotmpl
 {{- end }}
+
+  # The seccomp profile of the build's image step, on every node of the build pool (#1376).
+  # A build pod that lands on a node before its copy is written waits in CreateContainerError
+  # until it is.
+  - name: build-node-profiles
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/build-node-profiles
 
   # B71 (end-to-end-deploy-validation-plan iter 9) — ClusterWorkflowTemplates
   # (loop-runtime-clone, loop-runtime-cache-save, loop-runtime-cache-restore) are referenced by every
@@ -118,10 +134,11 @@ releases:
         # sources, which never expire by age.
         cacheBucket: loop-runtime-build-cache
 {{- end }}
-{{- with .Values | get "emulator.endpoint" "" }}
-{{- $emulator := splitList ":" (urlParse .).host }}
-        # Staging only: S3, STS and ECR answer on the emulator's host and port, not 443.
+{{- $emulatorEndpoint := .Values | get "emulator.endpoint" "" }}
+{{- if $emulatorEndpoint }}
+{{- $emulator := splitList ":" (urlParse $emulatorEndpoint).host }}
         networkPolicy:
+          # Staging only: S3, STS and ECR answer on the emulator's host and port, not 443.
           extraEgress:
             - to:
                 - ipBlock:
@@ -129,6 +146,37 @@ releases:
               ports:
                 - protocol: TCP
                   port: {{ index $emulator 1 }}
+          # Tenant code pushes its image to the tenant registry, which is the emulator's ECR on
+          # that same address. The emulator answers every AWS API there, so in staging tenant
+          # code can reach the emulator's other APIs too, without credentials (#1376).
+          untrustedEgress:
+            - to:
+                - ipBlock:
+                    cidr: {{ printf "%s/32" (index $emulator 0) | quote }}
+              ports:
+                - protocol: TCP
+                  port: {{ index $emulator 1 }}
+{{- else if .Values.profile.awsSecretsManager }}
+        networkPolicy:
+          # The tenant registry is ECR, reached through the VPC's interface endpoints ecr.api
+          # and ecr.dkr on private addresses, which the HTTPS rule of tenant code leaves out.
+          # infra-live's networking/vpc hands their addresses (interface_endpoint_addresses).
+          untrustedEgress:
+            - to:
+{{- range (env "LOOP_RUNTIME_REGISTRY_ENDPOINT_ADDRESSES" | required "LOOP_RUNTIME_REGISTRY_ENDPOINT_ADDRESSES is not set: the private addresses of the VPC's ecr.api and ecr.dkr endpoints, comma separated, which tenant code pushes its image through" | splitList ",") }}
+                - ipBlock:
+                    cidr: {{ printf "%s/32" (trim .) | quote }}
+{{- end }}
+              ports:
+                - protocol: TCP
+                  port: 443
+{{- else if .Values.profile.localRegistry }}
+        networkPolicy:
+          # Local k3d: the tenant registry is the k3d registry container on port 5000.
+          untrustedEgress:
+            - ports:
+                - protocol: TCP
+                  port: 5000
 {{- end }}
 {{- if .Values | get "platformImages.registry" "" }}
         # Pinned by the commit CI built it from, from the environment's platform
@@ -249,6 +297,20 @@ releases:
       - monitoring/loki
     values:
       - ../helm/promtail/values.yaml.gotmpl
+      # Promtail ships the build's logs, which the console reads from Loki, so it is the one
+      # monitoring workload on the build pool, beside the node exporter; Loki and the rest of
+      # the platform stay off those nodes (#1376). The first two are the chart's defaults.
+      - tolerations:
+          - key: node-role.kubernetes.io/master
+            operator: Exists
+            effect: NoSchedule
+          - key: node-role.kubernetes.io/control-plane
+            operator: Exists
+            effect: NoSchedule
+          - key: loopscale.dev/build-pool
+            operator: Equal
+            value: untrusted
+            effect: NoSchedule
 {{- if .Values.profile.awsSecretsManager }}
 
   # External Secrets with infra-live's `identity/build-external-secrets` role, and its store.

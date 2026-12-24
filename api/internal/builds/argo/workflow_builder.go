@@ -293,12 +293,13 @@ func (b *WorkflowBuilder) workflowTemplates(spec deploycontracts.WorkflowSpec, g
 func languageTemplates(groups []languageGroup, totalApps int) []forge.Templatable {
 	var templates []forge.Templatable
 	for _, g := range groups {
+		// Every language step runs the tenant's code or writes what the image step runs.
 		templates = append(templates,
-			withSuffix(g.Strategy.ValidateStep(g.Apps), g.Suffix),
-			withSuffix(g.Strategy.InstallStep(g.Apps), g.Suffix),
-			withSuffix(g.Strategy.BuildStep(g.Apps), g.Suffix),
-			withSuffix(g.Strategy.ScanStep(g.Apps), g.Suffix),
-			withSuffix(g.Strategy.DockerfileStep(g.Apps, totalApps), g.Suffix),
+			runsTenantCode(withSuffix(g.Strategy.ValidateStep(g.Apps), g.Suffix)),
+			runsTenantCode(withSuffix(g.Strategy.InstallStep(g.Apps), g.Suffix)),
+			runsTenantCode(withSuffix(g.Strategy.BuildStep(g.Apps), g.Suffix)),
+			runsTenantCode(withSuffix(g.Strategy.ScanStep(g.Apps), g.Suffix)),
+			runsTenantCode(withSuffix(g.Strategy.DockerfileStep(g.Apps, totalApps), g.Suffix)),
 		)
 	}
 	return templates
@@ -313,8 +314,13 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 	if err != nil {
 		return nil, err
 	}
+	sbom := syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
+		appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
+		b.infraParams.objectStore())
+	// The SBOM is written to the workspace for the attestation, so it runs where the workspace is.
+	sbom.Tolerations, sbom.NodeSelector = buildPoolTolerations(), buildPoolNodeSelector()
 	templates := []forge.Templatable{
-		buildkit,
+		runsTenantCode(buildkit),
 		cosignSignTemplateWithParams(CosignSignParams{
 			AppName:          appPlan.AppName,
 			ImageTag:         appPlan.ImageTag,
@@ -325,13 +331,17 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
 		}),
-		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
-			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
-			b.infraParams.objectStore()),
+		sbom,
 	}
 	// T2.1 of plan 2026-05-27-tenant-build-pipeline-gaps-closure.
 	if b.infraParams.CosignAttestEnabled {
-		templates = append(templates, cosignAttestTemplate(CosignAttestParams{
+		// The attestation reads the SBOM from the workspace, on the build pool. With a key that
+		// would put the signing key beside tenant code; keyless, it holds only the tenant's own
+		// short-lived identity token.
+		if !b.infraParams.CosignKeyless {
+			return nil, fmt.Errorf("argo: SBOM attestation needs keyless signing: the attest step runs on the build pool, where the signing key never goes (#1376)")
+		}
+		attest := cosignAttestTemplate(CosignAttestParams{
 			AppName:          appPlan.AppName,
 			ImageTag:         appPlan.ImageTag,
 			SBOMLocalPath:    fmt.Sprintf("%s/sbom-%s.cdx.json", sbomLocalDir, appPlan.AppName),
@@ -341,7 +351,9 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			RekorURL:         b.infraParams.CosignRekorURL,
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
-		}))
+		})
+		attest.Tolerations, attest.NodeSelector = buildPoolTolerations(), buildPoolNodeSelector()
+		templates = append(templates, attest)
 	}
 	return templates, nil
 }
@@ -353,7 +365,12 @@ func (b *WorkflowBuilder) newWorkflowCR(spec deploycontracts.WorkflowSpec, templ
 		Entrypoint:         entrypointName,
 		OnExit:             onExitName,
 		ServiceAccountName: serviceAccountName,
-		Parallelism:        forge.Ptr(workflowParallelism),
+		// No step's main container holds the Kubernetes token of its ServiceAccount. The Argo
+		// executor reports results as a ServiceAccount of its own (workflowDefaults in
+		// infra/helm/argo-workflows/values.yaml); IRSA steps get their web identity token from
+		// the EKS webhook, which does not depend on this field (#1376).
+		AutomountServiceAccountToken: forge.Ptr(false),
+		Parallelism:                  forge.Ptr(workflowParallelism),
 		TTLStrategy: &forge.TTLStrategy{
 			SecondsAfterCompletion: forge.Ptr(ttlAfterCompletion),
 			SecondsAfterSuccess:    forge.Ptr(ttlAfterSuccess),
@@ -523,7 +540,7 @@ func (b *WorkflowBuilder) appDeliveryTasks(spec deploycontracts.WorkflowSpec, gr
 	sbomTask.ContinueOn = &model.ContinueOn{Failed: true}
 	tasks := []*forge.Task{
 		inlineTask(buildTaskName, buildTaskName, []string{dockerfileStepTemplate + suffix}),
-		inlineTask(signTaskName, signTaskName, []string{buildTaskName}),
+		signTask(signTaskName, buildTaskName),
 		sbomTask,
 	}
 
@@ -643,4 +660,13 @@ func audienceFor(tenantID, env string) (string, error) {
 	default:
 		return "", fmt.Errorf("argo: keyless signing audience for environment %q is undefined (want development, staging or production)", env)
 	}
+}
+
+// signTask signs the digest the image step reported: the signing step runs away from the build
+// pool and cannot read the workspace's metadata file (#1376).
+func signTask(signTaskName, buildTaskName string) *forge.Task {
+	task := inlineTask(signTaskName, signTaskName, []string{buildTaskName})
+	digest := fmt.Sprintf("{{tasks.%s.outputs.parameters.digest}}", buildTaskName)
+	task.Arguments = []forge.Parameter{{Name: signDigestInput, Value: &digest}}
+	return task
 }

@@ -52,7 +52,12 @@ var preprodOutputs = []string{
 	"LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_KEY=" + stagingServiceAuthMCPPublicKey,
 	"OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:697741969364:key/test",
 	"LOOP_RUNTIME_AUTOSCALING=" + preprodAutoscaling,
+	"LOOP_RUNTIME_REGISTRY_ENDPOINT_ADDRESSES=" + preprodRegistryEndpointAddresses,
 }
+
+// preprodRegistryEndpointAddresses are the private addresses of the VPC's ecr.api and ecr.dkr
+// endpoints, one per zone each, as infra-live's networking/vpc hands them.
+const preprodRegistryEndpointAddresses = "10.60.10.21,10.60.11.21,10.60.10.22,10.60.11.22"
 
 // preprodOutputsForCell is preprodOutputs synced against another cell's context.
 func preprodOutputsForCell(cell string) []string {
@@ -71,9 +76,15 @@ func preprodOutputsForCell(cell string) []string {
 // covered as well as local ones.
 func preprodAllValues(t *testing.T, helmfile string, extraEnv ...string) map[string]map[string]any {
 	t.Helper()
+	return helmfileAllValues(t, helmfile, "preprod", extraEnv...)
+}
+
+// helmfileAllValues is preprodAllValues for any environment.
+func helmfileAllValues(t *testing.T, helmfile, env string, extraEnv ...string) map[string]map[string]any {
+	t.Helper()
 	dir := t.TempDir()
 	helmfileRun(t, extraEnv,
-		"-f", "infra/helmfile/"+helmfile, "-e", "preprod",
+		"-f", "infra/helmfile/"+helmfile, "-e", env,
 		"--output-file-template", filepath.Join(dir, "{{ .Release.Namespace }}__{{ .Release.Name }}.yaml"), "write-values")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -92,7 +103,7 @@ func preprodAllValues(t *testing.T, helmfile string, extraEnv ...string) map[str
 		all[strings.Replace(strings.TrimSuffix(e.Name(), ".yaml"), "__", "/", 1)] = values
 	}
 	if len(all) == 0 {
-		t.Fatalf("helmfile wrote no values for preprod/%s; the assertions would pass vacuously", helmfile)
+		t.Fatalf("helmfile wrote no values for %s/%s; the assertions would pass vacuously", env, helmfile)
 	}
 	return all
 }

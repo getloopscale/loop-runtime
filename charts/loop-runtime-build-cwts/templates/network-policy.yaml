@@ -24,10 +24,15 @@ spec:
   # Apply only to pods spawned by Argo workflows (have this label automatically).
   # Argo workflow controller adds workflows.argoproj.io/workflow=<wf-name>
   # on every pod it creates. The "Exists" operator selects all such pods.
+  #
+  # Pods that run tenant code are left out: build-untrusted-egress below is theirs. Policies
+  # add up, so a pod this one selected would get every rule here as well (#1376).
   podSelector:
     matchExpressions:
       - key: workflows.argoproj.io/workflow
         operator: Exists
+      - key: loopscale.dev/build-trust
+        operator: DoesNotExist
   policyTypes:
     - Egress
   egress:
@@ -108,5 +113,61 @@ spec:
           port: 2112   # Sigstore metrics
 {{- with .Values.networkPolicy.extraEgress }}
     # Environment-specific destinations (networkPolicy.extraEgress).
+{{ toYaml . | indent 4 }}
+{{- end }}
+
+---
+# The egress of the pods that run tenant code (label loopscale.dev/build-trust=untrusted, which
+# api/internal/builds/argo puts on those steps; #1376). They reach DNS, the internet over HTTP
+# and HTTPS for package managers and base images, the Kubernetes API, and the destinations
+# networkPolicy.untrustedEgress names (the tenant registry). Nothing private otherwise: not
+# Loki, not the metrics store, not the instance metadata service, not another pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: build-untrusted-egress
+  namespace: argo
+  labels:
+    app.kubernetes.io/name: loop-runtime-build
+    app.kubernetes.io/component: network-policy
+    app.kubernetes.io/part-of: loop-runtime
+spec:
+  podSelector:
+    matchLabels:
+      loopscale.dev/build-trust: untrusted
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+{{- range .Values.networkPolicy.privateRanges }}
+              - {{ . | quote }}
+{{- end }}
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+{{- with (include "loop-runtime-build-cwts.kubernetesAPIEgress" . | fromYamlArray) }}
+    # The Argo executor of the pod (its wait container) reports the step's result to the
+    # Kubernetes API with its own token; the step's main container has none.
+{{ toYaml . | indent 4 }}
+{{- end }}
+{{- with .Values.networkPolicy.untrustedEgress }}
+    # Environment-specific destinations (networkPolicy.untrustedEgress).
 {{ toYaml . | indent 4 }}
 {{- end }}
