@@ -54,6 +54,9 @@ jobs:
     name: "heavy-job image: tools, envtest and pins"
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
@@ -85,6 +88,27 @@ jobs:
 
       - name: CVE gate with the image's exceptions
         run: trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml heavy-job:ci
+
+      # The rebuild above carries the Debian fixes of today; what jobs pull is the published
+      # digest, so the weekly run scans that too, with the same exceptions. A failure here means
+      # dispatching this workflow on develop to publish a fresh build.
+      - name: Log in to read the published image
+        if: ${{ github.event_name == 'schedule' }}
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: CVE gate on the published image
+        if: ${{ github.event_name == 'schedule' }}
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image=$(printf 'ghcr.io/%s/loopruntime-heavy-job:develop' "${OWNER}" | tr '[:upper:]' '[:lower:]')
+          docker pull --quiet "${image}"
+          trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml "${image}"
 
       - name: helm, kubectl and envtest come from the image
         run: |
