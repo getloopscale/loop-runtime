@@ -150,24 +150,35 @@ func TestFinalizerConditionsDecideOnWhatTheUpdateDoes(t *testing.T) {
 			t.Errorf("%s: sent %t, want %t", c.w.name, got, c.want)
 		}
 	}
+	// Past the bound, an UPDATE is sent whenever its finalizers change, the handler counts,
+	// and neither list is counted in CEL whatever the length of the other.
 	for _, n := range []int{1500, 60000} {
 		long := manyFinalizers(n)
 		for _, c := range []struct {
-			w      finalizerWrite
-			adding bool
+			w    finalizerWrite
+			want bool
 		}{
 			{deployment(fmt.Sprintf("a status write of %d finalizers that changes none", n), "status", long, long), false},
-			{deployment(fmt.Sprintf("the last of %d finalizers removed", n), "", long, long[:n-1]), false},
+			{deployment(fmt.Sprintf("the last of %d finalizers removed", n), "", long, long[:n-1]), true},
 			{deployment(fmt.Sprintf("one of %d finalizers swapped for another", n), "status", long, append(slices.Clone(long[:n-1]), "example.com/new")), true},
 			{deployment(fmt.Sprintf("a finalizer added to %d", n), "status", long, append(slices.Clone(long), "example.com/new")), true},
+			{deployment(fmt.Sprintf("%d finalizers down to 32", n), "", long, long[:32]), true},
+			{deployment(fmt.Sprintf("32 finalizers up to %d", n), "status", long[:32], long), true},
+			{deployment(fmt.Sprintf("%d finalizers down to %d with a new one", n, n-2), "status", long, append(slices.Clone(long[:n-3]), "example.com/new")), true},
 		} {
 			got, err := sentToFinalizers(t, hook, accessor, "shop-production", c.w)
 			if err != nil {
 				t.Errorf("%s: the API server would refuse it: %v", c.w.name, err)
-			} else if c.adding && !got {
-				t.Errorf("%s: not sent", c.w.name)
+			} else if got != c.want {
+				t.Errorf("%s: sent %t, want %t", c.w.name, got, c.want)
 			}
 		}
+	}
+	// Across the bound: 33 finalizers, 31 kept and a new one.
+	across := manyFinalizers(33)
+	if got, err := sentToFinalizers(t, hook, accessor, "shop-production",
+		deployment("33 finalizers down to 32 with a new one", "status", across, append(slices.Clone(across[:31]), "example.com/new"))); err != nil || !got {
+		t.Errorf("33 finalizers down to 32 with a new one: sent %t, %v", got, err)
 	}
 	for _, ns := range exempt {
 		if got, err := sentToFinalizers(t, hook, accessor, ns, deployment("exempt", "", nil, []string{"a"})); got || err != nil {

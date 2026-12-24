@@ -4,8 +4,12 @@
 package barrier_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -194,5 +198,53 @@ func TestCleanupAdmissionRefusesASubresourceWriteOnlyWhenItAddsAFinalizer(t *tes
 		if got := a.Decide(context.Background(), c.req); got.Allowed != c.allow {
 			t.Errorf("%s: allowed %t, want %t (%v)", c.name, got.Allowed, c.allow, got.Result)
 		}
+	}
+}
+
+// The cleanup admission's server reads a review as large as the API server sends (#1323). A
+// ConfigMap of 800 KB whose values are all '<' takes six times that in the review's JSON, twice
+// (the object and the old object). The finalizers registration sends the removal of the 33rd
+// of its finalizers, outside any namespace marked for cleanup, and the server must admit it,
+// not refuse a review it found too large.
+func TestCleanupAdmissionReadsTheLargestReviewTheAPIServerSends(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-production"}}
+	h, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{}, Namespaces: returning{ns}}.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := map[string]string{}
+	for i := range 8 {
+		data[fmt.Sprintf("v%d", i)] = strings.Repeat("<", 100000)
+	}
+	finalizers := make([]string, 33)
+	for i := range finalizers {
+		finalizers[i] = fmt.Sprintf("example.com/f%02d", i)
+	}
+	raw := func(f []string) []byte {
+		b, err := json.Marshal(corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "large", Finalizers: f}, Data: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	req := &admissionv1.AdmissionRequest{UID: "large", Operation: admissionv1.Update, Namespace: ns.Name, Name: "large",
+		Resource: metav1.GroupVersionResource{Version: "v1", Resource: "configmaps"}}
+	req.OldObject.Raw, req.Object.Raw = raw(finalizers), raw(finalizers[:32])
+	body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) <= 8<<20 {
+		t.Fatalf("the review takes %d bytes, want more than 8 MiB for the case", len(body))
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/cleanup", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a review of %d bytes: HTTP %d, %s", len(body), rec.Code, strings.TrimSpace(rec.Body.String()))
+	}
+	var out admissionv1.AdmissionReview
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Response == nil || !out.Response.Allowed {
+		t.Fatalf("the removal of a finalizer of a large ConfigMap was not admitted: %v, %+v", err, out.Response)
 	}
 }
