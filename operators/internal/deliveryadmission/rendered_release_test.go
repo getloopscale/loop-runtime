@@ -261,6 +261,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
 		refusedHostsAndServices(t, c, variant, want)
+		refusedReferencesAcrossNamespaces(t, c, variant, want)
 		toInterceptor := false
 		for _, r := range routesOf {
 			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
@@ -485,5 +486,71 @@ func admittedRoutes(t *testing.T, what string, prepared *unstructured.Unstructur
 		Resource: resource.Resource, Namespace: prepared.GetNamespace(), Name: prepared.GetName(), Routes: refs}
 	if err := roots.Admissible(barrier.Record{}, a); err != nil {
 		t.Errorf("the barrier refuses the rendered %s: %v", what, err)
+	}
+}
+
+// refusedReferencesAcrossNamespaces writes, with the labels of a rendered IngressRoute, routes
+// and Middlewares that would reach another namespace's Middleware or Service: a route
+// Middleware named with a provider (name@provider, which Traefik resolves past the namespace
+// field), and the services of errors and tap and the Middlewares of chain in another namespace
+// or named with a provider. Each is refused by the writes policy, and the same Middlewares in
+// their own namespace are admitted.
+func refusedReferencesAcrossNamespaces(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured, want *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	const routeRule = "An IngressRoute takes Middlewares of its own namespace or traefik"
+	expectPolicy(t, "operator writes an IngressRoute whose route takes another environment's Middleware by provider name",
+		c.operator.Create(ctx, variant("-m", func(o *unstructured.Unstructured) {
+			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range rs {
+				r := rs[i].(map[string]any)
+				mws, _, _ := unstructured.NestedSlice(r, "middlewares")
+				r["middlewares"] = append([]any{map[string]any{"name": "loop-runtime-other-env-basic-auth@kubernetescrd"}}, mws...)
+			}
+			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		})), writesPolicy, routeRule)
+
+	labels, ns := want.GetLabels(), want.GetNamespace()
+	foreign := map[string]any{"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)}
+	byProvider := map[string]any{"name": "loop-runtime-other-env-shop-api-8080@kubernetescrd", "kind": "TraefikService"}
+	local := map[string]any{"name": "shop-api", "port": int64(8080)}
+	errorsOf := func(svc map[string]any) map[string]any {
+		return map[string]any{"errors": map[string]any{"status": []any{"500-599"}, "service": svc, "query": "/"}}
+	}
+	const middlewareRule = "A Middleware leads only to Services and Middlewares of its own namespace"
+	refused := map[string]map[string]any{
+		"errors to another environment's Service":   errorsOf(foreign),
+		"errors to a service by provider name":      errorsOf(byProvider),
+		"tap request to another environment":        {"tap": map[string]any{"request": map[string]any{"service": foreign}}},
+		"tap request to a service by provider":      {"tap": map[string]any{"request": map[string]any{"service": byProvider}}},
+		"tap response to another environment":       {"tap": map[string]any{"response": map[string]any{"service": foreign}}},
+		"tap response to a service by provider":     {"tap": map[string]any{"response": map[string]any{"service": byProvider}}},
+		"chain of another environment's Middleware": {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "basic-auth", "namespace": "loop-runtime-other-env"}}}},
+		"chain of a Middleware by provider name":    {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "loop-runtime-other-env-basic-auth@kubernetescrd"}}}},
+	}
+	for name, spec := range refused {
+		mw := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"namespace": ns, "name": "across-" + strings.ReplaceAll(strings.ReplaceAll(name, "'", ""), " ", "-")},
+			"spec":     spec,
+		}}
+		mw.SetLabels(labels)
+		expectPolicy(t, "operator writes a Middleware whose "+name, c.operator.Create(ctx, mw), writesPolicy, middlewareRule)
+	}
+	for name, spec := range map[string]map[string]any{
+		"errors to its own Service":      errorsOf(local),
+		"tap request to its own Service": {"tap": map[string]any{"request": map[string]any{"service": local}}},
+		"chain of its own Middleware":    {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "basic-auth"}}}},
+		"chain of a traefik Middleware":  {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "shared", "namespace": "traefik"}}}},
+	} {
+		mw := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"namespace": ns, "name": "local-" + strings.ReplaceAll(name, " ", "-")},
+			"spec":     spec,
+		}}
+		mw.SetLabels(labels)
+		expectAllowed(t, "operator writes a Middleware whose "+name, c.operator.Create(ctx, mw, client.DryRunAll))
 	}
 }
