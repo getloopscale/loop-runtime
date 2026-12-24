@@ -31,7 +31,7 @@ func TestGoJobRunsTheAPIRBACEnvtestOnTheOperatorAdmissionRelease(t *testing.T) {
 		}
 		if strings.Contains(step.Run, "KUBEBUILDER_ASSETS=") {
 			installs = true
-			for _, key := range []string{"ENVTEST_K8S_VERSION", "SETUP_ENVTEST_REF", "ENVTEST_INDEX"} {
+			for _, key := range []string{"ENVTEST_K8S_VERSION", "ENVTEST_ARCHIVE_SHA512"} {
 				if step.Env[key] != admission[key] {
 					t.Errorf("the api shard installs envtest with %s=%q, operator-admission with %q", key, step.Env[key], admission[key])
 				}

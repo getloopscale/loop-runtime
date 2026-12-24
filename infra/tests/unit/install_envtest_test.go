@@ -240,6 +240,40 @@ func TestOperatorAdmissionInstallsEnvtestFromTheCachedPinnedArchive(t *testing.T
 	}
 }
 
+// No step of any workflow reads the remote envtest index: every job that needs envtest takes
+// the pinned archive through install-envtest.sh, with the archive in the Actions cache.
+func TestNoWorkflowReadsTheRemoteEnvtestIndex(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		for name, job := range ciJobs(t, filepath.Base(file)) {
+			cached := false
+			for _, step := range job.Steps {
+				for _, v := range step.Env {
+					if strings.Contains(v, "envtest-releases.yaml") {
+						t.Errorf("%s: job %s, step %q, pins the remote envtest index", filepath.Base(file), name, step.Name)
+					}
+				}
+				if strings.Contains(step.Run, "setup-envtest") || strings.Contains(step.Run, "envtest-releases.yaml") {
+					t.Errorf("%s: job %s, step %q, reads the remote envtest index", filepath.Base(file), name, step.Name)
+				}
+				if strings.HasPrefix(step.Uses, "actions/cache@") {
+					if path, _ := step.With["path"].(string); strings.Contains(path, "envtest-archive/envtest.tar.gz") {
+						cached = true
+					}
+				}
+				if strings.Contains(step.Run, "install-envtest.sh") {
+					if !cached {
+						t.Errorf("%s: job %s, step %q, installs envtest with no cached archive before it", filepath.Base(file), name, step.Name)
+					}
+				}
+			}
+		}
+	}
+}
+
 // The heavy-job image installs the same archive, by the same script and pins.
 func TestHeavyJobImageInstallsTheEnvtestArchiveCIPins(t *testing.T) {
 	dockerfile := readRepoFile(t, "infra", "images", "heavy-job", "Dockerfile")
