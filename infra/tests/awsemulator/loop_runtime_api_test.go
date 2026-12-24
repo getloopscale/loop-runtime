@@ -180,6 +180,9 @@ func installLoopRuntimeAPI(t *testing.T, env environment, apiDSN, workerDSN stri
 	t.Helper()
 	apply(t, "kubectl", "-n", namespace, "create", "secret", "generic", "loop-runtime-api-env",
 		"--from-literal=DATABASE_URL="+apiDSN, "--from-literal=LOOP_RUNTIME_WORKER_DATABASE_URL="+workerDSN)
+	// The API stops at startup without the token Secret it keeps the Argo CD token in, and may
+	// not create it (#1402): the install writes it, empty until a seed mints the token.
+	apply(t, "kubectl", "-n", namespace, "create", "secret", "generic", "loop-runtime-api-tokens")
 	registry, rest, found := strings.Cut(env.image, "/")
 	repository, tag, tagged := strings.Cut(rest, ":")
 	if !found || !tagged {
