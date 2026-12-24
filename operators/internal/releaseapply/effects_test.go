@@ -34,16 +34,17 @@ import (
 // effectsPlatform is the namespace of the barrier's records in these tests.
 const effectsPlatform = "loop-runtime-system"
 
-// webSnapshot is a snapshot of one component root, web, and one ConfigMap hanging from it, in
+// webSnapshot is a snapshot of one component root, web, and one ConfigMap of namespace hanging
+// from it, in
 // the canonical encoding the cell reads.
-func webSnapshot(t *testing.T) []byte {
+func webSnapshot(t *testing.T, namespace string) []byte {
 	t.Helper()
 	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
 		SchemaVersion: celldelivery.SnapshotSchemaVersion,
 		Roots: []celldelivery.SnapshotRoot{{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent,
 			Content: strings.Repeat("a", 64), RefersTo: []string{}}},
 		Objects: []celldelivery.SnapshotObject{{Root: "web", Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "web-config"}, "data": map[string]any{"a": "1"}}}},
+			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "web-config", "namespace": namespace}, "data": map[string]any{"a": "1"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +87,7 @@ func effectsFor(t *testing.T, user string, lose faultFunc) *effectsFixture {
 				TenantUID: "11111111-1111-1111-1111-111111111111", ProjectUID: "22222222-2222-2222-2222-222222222222",
 				EnvironmentUID: randomUID(t),
 			},
-			Epoch: 1, Revision: 1, Snapshot: webSnapshot(t),
+			Epoch: 1, Revision: 1, Snapshot: webSnapshot(t, ns.Name),
 		},
 	}
 	if err := admin.Create(ctx, release); err != nil {
