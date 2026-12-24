@@ -136,6 +136,11 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["cellenvironments"]
     verbs: ["get", "list", "watch"]
+  # The ownership roots of an environment's revisions (operators/internal/roots): created,
+  # handed back to the stable field manager and deleted in the foreground to retire them.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["ownershiproots"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

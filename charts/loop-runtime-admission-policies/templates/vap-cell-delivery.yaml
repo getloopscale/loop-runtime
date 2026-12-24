@@ -170,6 +170,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["certificates"]
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ownershiproots"]
   matchConditions:
     - name: cell-operator-only
       expression: "request.userInfo.username == '{{ $operator }}'"
@@ -427,6 +431,42 @@ spec:
 # record (ConfigMaps barrier-<environment> in loop-runtime-system, created and
 # updated, never deleted), and the release of its hold in a namespace created again
 # for cleanup (#1202; the barrier's cleanup webhook lets only finalizer removals there).
+# An ownership root is the cell operator's alone: everything a unit of a revision runs hangs
+# from it, and its foreground deletion retires the unit. Anyone else creating one could hang
+# objects from a root the operator never recorded; anyone else deleting one would remove a
+# serving unit's objects through the garbage collector. The garbage collector and the
+# namespace controller (kube-system) still write its finalizers and delete it with its
+# namespace. No parameter, so it holds in every namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-ownership-roots
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ownershiproots"]
+  matchConditions:
+    - name: exclude-in-tree-controllers
+      expression: >-
+        !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager'
+  validations:
+    - expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes an ownership root."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-ownership-roots
+spec:
+  policyName: loop-runtime-ownership-roots
+  validationActions: [Deny]
+---
 # No parameter, so it holds in every namespace, the ones without a CellEnvironment
 # included.
 apiVersion: admissionregistration.k8s.io/v1

@@ -9,3 +9,5 @@ crds:
     enabled: false
   environmentstatusrecords:
     enabled: false
+  ownershiproots:
+    enabled: false
