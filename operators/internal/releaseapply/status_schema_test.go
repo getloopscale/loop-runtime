@@ -383,3 +383,51 @@ func TestRecordStatusRefusesANewerSchemaBeforeAnyRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseWithAStatusWrittenBeforeTheSchemaVersionKeepsWorking(t *testing.T) {
+	// A release whose status an operator built before schemaVersion wrote: the status has
+	// an intent and no schemaVersion. The operator's first stamped write and an update of
+	// the spec are both accepted.
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
+	ctx := context.Background()
+	held := read(t, key)
+	intent := releaseapply.IntentOf(held)
+	legacy := map[string]any{
+		"observedGeneration": held.Generation, "observedRevision": intent.Revision, "phase": string(loopruntimev1.ReleaseAccepted),
+		"intent": map[string]any{"epoch": intent.Epoch, "revision": intent.Revision, "generation": intent.Generation, "snapshotDigest": intent.SnapshotDigest},
+	}
+	if err := admin.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(statusApply(key, legacy)),
+		client.FieldOwner(releaseapply.FieldManagerStatus)); err != nil {
+		t.Fatalf("status without schemaVersion on a release with no status: %v", err)
+	}
+	if _, found, _ := unstructured.NestedInt64(stored(t, key).Object, "status", "schemaVersion"); found {
+		t.Fatal("the legacy status carries schemaVersion; want none")
+	}
+
+	// The spec moves to revision 2 over the legacy status.
+	next := read(t, key)
+	next.Spec.Revision, next.Spec.Snapshot = 2, []byte("snapshot-2")
+	if err := admin.Update(ctx, next); err != nil {
+		t.Fatalf("spec update over a status without schemaVersion: %v", err)
+	}
+
+	// The operator records revision 2's intent: its first stamped write.
+	rec := reconciler(t, admin, admin, &recorder{})
+	for range 2 { // the finalizer, then the intent
+		if err := step(t, rec, key); err != nil {
+			t.Fatalf("reconcile over a status without schemaVersion: %v", err)
+		}
+	}
+	after := read(t, key)
+	if after.Status.Intent == nil || after.Status.Intent.Revision != 2 || after.Status.SchemaVersion != 1 {
+		t.Fatalf("intent %+v, schemaVersion %d; want the intent of revision 2 stamped with schema 1", after.Status.Intent, after.Status.SchemaVersion)
+	}
+
+	// And the spec still moves once the status is stamped.
+	next = read(t, key)
+	next.Spec.Revision, next.Spec.Snapshot = 3, []byte("snapshot-3")
+	if err := admin.Update(ctx, next); err != nil {
+		t.Fatalf("spec update over a stamped status: %v", err)
+	}
+}
