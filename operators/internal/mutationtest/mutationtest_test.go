@@ -40,6 +40,23 @@ func TestOnlyTheNamedFailureCatchesAMutant(t *testing.T) {
 	}
 }
 
+// A mutant whose tests run past its timeout is a hung mutant: it counts as killed only when its
+// tests failed for its cause before it hung, and otherwise the problem says it hung, so one
+// mutant stuck waiting neither passes for caught nor holds up the others' verdict.
+func TestAHungMutantCountsAsKilledOnlyIfItsTestFailed(t *testing.T) {
+	m := mutationtest.Mutant{Name: "a guard removed", CaughtBy: []string{"TestGuard"}, Cause: "want refused"}
+	failed := errors.New("exit status 2")
+	hung := "panic: test timed out after 4m0s\n\trunning tests:\n\t\tTestGuard (4m0s)\n"
+	problems := mutationtest.Judge(m, []byte(hung), failed)
+	if len(problems) == 0 || !strings.HasPrefix(problems[0], "mutant hung") {
+		t.Fatalf("a mutant that hung before its test failed: %q", problems)
+	}
+	caught := "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: allowed, want refused\n" + hung
+	if problems := mutationtest.Judge(m, []byte(caught), failed); len(problems) != 0 {
+		t.Fatalf("a mutant whose test failed for its cause before the run hung: %q", problems)
+	}
+}
+
 // The n shards of a table run each of its mutants exactly once, and a malformed shard is an
 // error, never a run of no mutant or of all of them.
 func TestShardsRunEveryMutantOnce(t *testing.T) {

@@ -207,7 +207,9 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 	}
 	d := operator()
 	const maxSteps = 2000
-	deadline := time.Now().Add(4 * time.Minute)
+	// A release of this size settles in seconds (seed 1 of the first CI run: five releases in
+	// 43 s); one that has not in 90 s is waiting on something that will not come.
+	deadline := time.Now().Add(90 * time.Second)
 	var last error
 	for step := 0; ; step++ {
 		if step == maxSteps || time.Now().After(deadline) {

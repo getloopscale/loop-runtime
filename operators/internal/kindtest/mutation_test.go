@@ -7,6 +7,7 @@ package kindtest
 
 import (
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
@@ -118,5 +119,5 @@ var mutants = []mutationtest.Mutant{
 }
 
 func TestMutationsAreCaught(t *testing.T) {
-	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1}, mutants)
+	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute}, mutants)
 }
