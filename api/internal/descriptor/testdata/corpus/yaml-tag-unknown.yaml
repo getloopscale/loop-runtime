@@ -1,0 +1,4 @@
+apps:
+  web:
+    runtime: node
+    start: !custom node server.js

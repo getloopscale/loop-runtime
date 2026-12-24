@@ -37,7 +37,6 @@ const (
 	DefaultPath           = "."
 	DefaultPort           = 8080
 	DefaultHealthcheck    = "/health"
-	DefaultReplicas       = 1
 	DefaultAutoscalingMin = 1
 	DefaultAutoscalingMax = 3
 	DefaultTargetCPU      = 80
@@ -59,7 +58,8 @@ type App struct {
 	Path        string `json:"path"`
 	Port        int    `json:"port"` // 0 for a worker
 	Healthcheck string `json:"healthcheck"`
-	// Replicas is the fixed count; 0 when the app declares autoscaling instead.
+	// Replicas is the fixed count the app declares; 0 when it declares none, and
+	// the platform picks the count, or when it declares autoscaling instead.
 	Replicas    int          `json:"replicas"`
 	Autoscaling *Autoscaling `json:"autoscaling"`
 	// Secrets names the project secrets the app needs; empty when it names none.
@@ -203,8 +203,8 @@ func (r *rawDescriptor) resolve() *Descriptor {
 		if a.Autoscaling != nil {
 			min, max := a.Autoscaling.effective()
 			app.Autoscaling = &Autoscaling{Min: min, Max: max, TargetCPU: intOr(a.Autoscaling.TargetCPU, DefaultTargetCPU)}
-		} else {
-			app.Replicas = intOr(a.Replicas, DefaultReplicas)
+		} else if a.Replicas != nil {
+			app.Replicas = *a.Replicas
 		}
 		d.Apps[name] = app
 	}
@@ -233,6 +233,9 @@ func checkRules(r *rawDescriptor) []Problem {
 		if worker && a.Port != nil {
 			problems = append(problems, Problem{at + ".port", "a worker receives no traffic and takes no port; remove port or set type: server"})
 		}
+		if dup := repeated(a.Secrets); dup != "" {
+			problems = append(problems, Problem{at + ".secrets", "must not repeat an entry, got " + quote(dup) + " twice"})
+		}
 		if a.Replicas != nil && a.Autoscaling != nil {
 			problems = append(problems, Problem{at, "replicas and autoscaling exclude each other; keep replicas for a fixed count or autoscaling for a range"})
 		}
@@ -249,6 +252,18 @@ func checkRules(r *rawDescriptor) []Problem {
 		}
 	}
 	return problems
+}
+
+// repeated is the first entry of list that an earlier one repeats, or "".
+func repeated(list []string) string {
+	seen := make(map[string]bool, len(list))
+	for _, v := range list {
+		if seen[v] {
+			return v
+		}
+		seen[v] = true
+	}
+	return ""
 }
 
 // declared names a value, and says it is the default when the field was left out.

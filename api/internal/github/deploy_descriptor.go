@@ -35,11 +35,15 @@ type InvalidDeployDescriptorError struct {
 }
 
 func (e *InvalidDeployDescriptorError) Error() string {
-	path := e.Path
-	if path == "" {
-		path = DeployDescriptorPath
+	return e.file() + " " + e.Reason
+}
+
+// file is the descriptor the error is about.
+func (e *InvalidDeployDescriptorError) file() string {
+	if e.Path == "" {
+		return DeployDescriptorPath
 	}
-	return path + " " + e.Reason
+	return e.Path
 }
 
 // ParseDeployDescriptorFile applies ParseDeployDescriptor to the content of

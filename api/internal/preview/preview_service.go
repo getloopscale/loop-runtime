@@ -315,9 +315,9 @@ func (s *PreviewService) submitPreviewBuild(ctx context.Context, rec *store.Prev
 // LanguageStrategy). Otherwise the apps of the latest SUCCEEDED build are
 // reused; those lack framework/path/build. With neither, the build is
 // submitted without apps and the lookup outcome is logged.
-func (s *PreviewService) resolvePreviewApps(ctx context.Context, rec *store.PreviewRecord, descriptorApps map[string]descriptor.App) []deploycontracts.AppSpec {
+func (s *PreviewService) resolvePreviewApps(ctx context.Context, rec *store.PreviewRecord, descriptorApps map[string]ports.DescriptorApp) []deploycontracts.AppSpec {
 	if len(descriptorApps) > 0 {
-		apps := deploycontracts.ConvertDescriptorApps(descriptorApps)
+		apps := deploycontracts.ConvertDescriptorApps(descriptorAppsOf(descriptorApps))
 		s.deps.Logger.Info("preview service: apps from the PR commit's deploy descriptor",
 			"preview", rec.ID, "apps", len(apps))
 		return apps
@@ -456,7 +456,24 @@ func (s *PreviewService) previewURL(tenantID, projectID, entryApp string, prNumb
 // name order so the choice is the same on every reconcile: the app that gets an
 // IngressRoute. Workers receive no traffic. Returns "" when there is none;
 // callers fall back to the appless URL form.
-func entryAppFromDescriptor(apps map[string]descriptor.App) string {
+// descriptorAppsOf takes the apps the preview port carries back into the
+// descriptor's own type.
+func descriptorAppsOf(apps map[string]ports.DescriptorApp) map[string]descriptor.App {
+	out := make(map[string]descriptor.App, len(apps))
+	for name, p := range apps {
+		a := descriptor.App{
+			Runtime: p.Runtime, Start: p.Start, Type: p.Type, Path: p.Path, Port: p.Port,
+			Healthcheck: p.Healthcheck, Replicas: p.Replicas, Secrets: p.Secrets,
+		}
+		if p.Autoscaling != nil {
+			a.Autoscaling = &descriptor.Autoscaling{Min: p.Autoscaling.Min, Max: p.Autoscaling.Max, TargetCPU: p.Autoscaling.TargetCPU}
+		}
+		out[name] = a
+	}
+	return out
+}
+
+func entryAppFromDescriptor(apps map[string]ports.DescriptorApp) string {
 	names := make([]string, 0, len(apps))
 	for name := range apps {
 		names = append(names, name)

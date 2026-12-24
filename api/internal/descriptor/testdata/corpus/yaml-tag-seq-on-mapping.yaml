@@ -1,0 +1,4 @@
+apps: !!seq
+  web:
+    runtime: node
+    start: node server.js

@@ -317,6 +317,11 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 	var invalid *InvalidDeployDescriptorError
 	if errors.As(cause, &invalid) {
 		description = invalid.Error()
+		if n := len(invalid.Problems); n > 1 {
+			// The status holds 140 characters: the first problem, and how many
+			// more loopscale validate lists.
+			description = fmt.Sprintf("%s is invalid: %s (and %d more; run loopscale validate)", invalid.file(), invalid.Problems[0], n-1)
+		}
 	}
 	// Detached for the reason markCommitPending gives; it waits, because
 	// HandlePush returns right after and there is nothing else to run.
@@ -369,9 +374,13 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 		log.Warn("prepare-source-bundle: the deploy descriptor is invalid, no preview is built", "error", descriptorErr)
 		d.markCommitUndeployable(log, PushRequest{InstallationID: installationID, CommitSHA: commitSHA}, owner, repo, descriptorErr)
 		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", descriptorErr)
-	case descriptorErr != nil:
-		log.Warn("prepare-source-bundle: repository has no deploy descriptor; the preview falls back to the last build's apps", "error", descriptorErr)
+	case errors.Is(descriptorErr, ErrNoDeployDescriptor):
+		log.Warn("prepare-source-bundle: repository has no deploy descriptor; the preview falls back to the last build's apps")
 		loopRuntimeYaml = nil
+	case descriptorErr != nil:
+		// A descriptor that is there and cannot be read is not an absent one:
+		// the last build's apps may not be what the commit declares.
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", descriptorErr)
 	default:
 		log.Info("prepare-source-bundle: deploy descriptor parsed", "apps", len(loopRuntimeYaml.Apps))
 	}

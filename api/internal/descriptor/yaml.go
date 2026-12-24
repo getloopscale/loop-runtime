@@ -43,25 +43,44 @@ func decodeYAML(content []byte) (any, error) {
 		}
 		return nil, errors.New("holds more than one document")
 	}
-	return nodeValue(&document, 0)
+	w := walker{}
+	return w.nodeValue(&document, 0)
 }
 
-func nodeValue(n *yaml.Node, depth int) (any, error) {
+// maxValues bounds how many values a document may expand to, aliases followed.
+// A descriptor has a few hundred; an alias of an alias of a list repeats a value
+// exponentially, within the size bound.
+const maxValues = 10000
+
+// walker turns a YAML node tree into the value js-yaml would load, counting the
+// values as it goes.
+type walker struct{ values int }
+
+func (w *walker) nodeValue(n *yaml.Node, depth int) (any, error) {
 	if depth > maxDepth {
 		return nil, fmt.Errorf("nests deeper than %d levels", maxDepth)
+	}
+	if n.Kind == yaml.SequenceNode || n.Kind == yaml.MappingNode || n.Kind == yaml.ScalarNode {
+		if w.values++; w.values > maxValues {
+			return nil, fmt.Errorf("expands to more than %d values", maxValues)
+		}
 	}
 	switch n.Kind {
 	case yaml.DocumentNode:
 		if len(n.Content) == 0 {
 			return nil, nil
 		}
-		return nodeValue(n.Content[0], depth)
+		return w.nodeValue(n.Content[0], depth)
 	case yaml.AliasNode:
-		return nodeValue(n.Alias, depth+1)
+		// js-yaml resolves an alias to the node it names, at the alias's depth.
+		return w.nodeValue(n.Alias, depth)
 	case yaml.SequenceNode:
+		if err := collectionTag(n, "!!seq"); err != nil {
+			return nil, err
+		}
 		items := make([]any, 0, len(n.Content))
 		for _, c := range n.Content {
-			v, err := nodeValue(c, depth+1)
+			v, err := w.nodeValue(c, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -69,6 +88,9 @@ func nodeValue(n *yaml.Node, depth int) (any, error) {
 		}
 		return items, nil
 	case yaml.MappingNode:
+		if err := collectionTag(n, "!!map"); err != nil {
+			return nil, err
+		}
 		m := make(map[string]any, len(n.Content)/2)
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			key, err := mappingKey(n.Content[i])
@@ -78,7 +100,7 @@ func nodeValue(n *yaml.Node, depth int) (any, error) {
 			if _, dup := m[key]; dup {
 				return nil, fmt.Errorf("line %d: duplicated mapping key %q", n.Content[i].Line, key)
 			}
-			v, err := nodeValue(n.Content[i+1], depth+1)
+			v, err := w.nodeValue(n.Content[i+1], depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -98,22 +120,58 @@ func mappingKey(n *yaml.Node) (string, error) {
 	if n.Kind == yaml.AliasNode {
 		n = n.Alias
 	}
-	if n.Kind != yaml.ScalarNode {
-		return "", fmt.Errorf("line %d: a mapping key must be a scalar", n.Line)
-	}
-	v, err := scalarValue(n)
-	if err != nil {
-		return "", err
-	}
-	switch v := v.(type) {
-	case nil:
-		return "null", nil
-	case bool:
-		return strconv.FormatBool(v), nil
-	case float64:
-		return jsNumber(v), nil
+	switch n.Kind {
+	case yaml.MappingNode:
+		return "[object Object]", nil
+	case yaml.SequenceNode:
+		// js-yaml joins the entries of a sequence key with commas, a mapping
+		// entry written as [object Object] and a null one as nothing.
+		parts := make([]string, len(n.Content))
+		for i, c := range n.Content {
+			if c.Kind == yaml.AliasNode {
+				c = c.Alias
+			}
+			switch c.Kind {
+			case yaml.SequenceNode:
+				return "", fmt.Errorf("line %d: nested arrays are not supported inside keys", c.Line)
+			case yaml.MappingNode:
+				parts[i] = "[object Object]"
+			case yaml.ScalarNode:
+				v, err := scalarValue(c)
+				if err != nil {
+					return "", err
+				}
+				if v != nil {
+					parts[i] = scalarText(v)
+				}
+			default:
+				return "", fmt.Errorf("line %d: unsupported YAML node", c.Line)
+			}
+		}
+		return strings.Join(parts, ","), nil
+	case yaml.ScalarNode:
+		v, err := scalarValue(n)
+		if err != nil {
+			return "", err
+		}
+		if v == nil {
+			return "null", nil
+		}
+		return scalarText(v), nil
 	default:
-		return v.(string), nil
+		return "", fmt.Errorf("line %d: unsupported YAML node", n.Line)
+	}
+}
+
+// scalarText is a resolved scalar as JavaScript's String writes it.
+func scalarText(v any) string {
+	switch v := v.(type) {
+	case bool:
+		return strconv.FormatBool(v)
+	case float64:
+		return jsNumber(v)
+	default:
+		return v.(string)
 	}
 }
 
@@ -125,18 +183,32 @@ const (
 	tagNull   = "!!null"
 )
 
-func scalarValue(n *yaml.Node) (any, error) {
-	if n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
-		return n.Value, nil
+// collectionTag refuses an explicit tag on a mapping or a sequence other than its
+// own, as js-yaml does under CORE_SCHEMA. The non-specific tag "!" is the node's own.
+func collectionTag(n *yaml.Node, own string) error {
+	if n.Style&yaml.TaggedStyle == 0 || n.Tag == "!" || n.ShortTag() == own {
+		return nil
 	}
+	return fmt.Errorf("line %d: unknown tag %s", n.Line, n.Tag)
+}
+
+// scalarValue resolves a scalar as js-yaml does under CORE_SCHEMA. An explicit tag
+// wins over the quotes: `!!int "8080"` is the integer 8080, `!!str 123` the string
+// "123", and the non-specific tag "!" keeps the text.
+func scalarValue(n *yaml.Node) (any, error) {
+	quoted := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0
 	if n.Style&yaml.TaggedStyle != 0 {
+		if n.Tag == "!" {
+			return n.Value, nil
+		}
 		var v any
 		var ok bool
 		switch n.ShortTag() {
 		case tagString:
 			return n.Value, nil
 		case tagNull:
-			ok = isYAMLNull(n.Value)
+			// js-yaml takes the empty text as null only when nothing is written.
+			ok = isYAMLNull(n.Value) && (n.Value != "" || !quoted)
 		case tagBool:
 			v, ok = yamlBool(n.Value)
 		case tagInt:
@@ -150,6 +222,9 @@ func scalarValue(n *yaml.Node) (any, error) {
 			return nil, fmt.Errorf("line %d: %q is not a valid %s", n.Line, n.Value, n.ShortTag())
 		}
 		return v, nil
+	}
+	if quoted {
+		return n.Value, nil
 	}
 	if isYAMLNull(n.Value) {
 		return nil, nil

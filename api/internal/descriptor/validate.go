@@ -58,8 +58,11 @@ type violation struct {
 	keyword      string
 	schemaObject map[string]any
 	propertyName string
-	missing      []string
-	unknown      []string
+	// isName says the violation is about propertyName, a name of a mapping, and
+	// not about a value; the name may be empty.
+	isName  bool
+	missing []string
+	unknown []string
 }
 
 func validate(instance any) ([]Problem, error) {
@@ -89,7 +92,7 @@ func validate(instance any) ([]Problem, error) {
 	}
 	problems := make([]Problem, 0, len(violations))
 	for _, v := range violations {
-		if v.keyword != "type" && v.propertyName == "" && wrongType[strings.Join(v.at, "\x00")] {
+		if v.keyword != "type" && !v.isName && wrongType[strings.Join(v.at, "\x00")] {
 			continue
 		}
 		problems = append(problems, render(instance, v)...)
@@ -118,6 +121,10 @@ func collect(ve *jsonschema.ValidationError, doc map[string]any, names *nameCont
 		return nil
 	}
 	keywordPath := ve.ErrorKind.KeywordPath()
+	if _, ok := ve.ErrorKind.(*kind.Not); ok {
+		// The library names no keyword for a failed not.
+		keywordPath = []string{"not"}
+	}
 	if len(keywordPath) == 0 {
 		return fmt.Errorf("%w: an error with no keyword at %v: %v", errNotDescriptor, ve.InstanceLocation, ve.ErrorKind)
 	}
@@ -128,6 +135,7 @@ func collect(ve *jsonschema.ValidationError, doc map[string]any, names *nameCont
 	v := violation{at: ve.InstanceLocation, keyword: keywordPath[0], schemaObject: object}
 	if names != nil {
 		v.propertyName = names.name
+		v.isName = true
 		v.at = append(append([]string{}, names.owner...), names.name)
 	}
 	switch k := ve.ErrorKind.(type) {
@@ -164,7 +172,7 @@ func schemaObjectAt(doc map[string]any, url string) (map[string]any, error) {
 func render(instance any, v violation) []Problem {
 	at := fieldPathIn(instance, v.at)
 	value := valueAt(instance, v.at)
-	if v.propertyName != "" {
+	if v.isName {
 		value = v.propertyName
 	}
 	s := v.schemaObject
@@ -219,14 +227,15 @@ func render(instance any, v violation) []Problem {
 		}
 	case "maxItems":
 		message = fmt.Sprintf("must have at most %d entries, got %d", intOf(s["maxItems"]), len(value.([]any)))
-	case "uniqueItems":
-		message = "must not repeat an entry"
+	case "not":
+		hint, _ := s["x-not-hint"].(string)
+		message = hint + ", got " + describe(value)
 	case "maxProperties":
 		message = fmt.Sprintf("must have at most %d entries, got %d", intOf(s["maxProperties"]), len(value.(map[string]any)))
 	default:
 		message = "is refused by the schema keyword " + v.keyword
 	}
-	if v.propertyName != "" {
+	if v.isName {
 		message = "invalid name, " + message
 		if i := strings.LastIndex(message, ", got "); i >= 0 && v.keyword == "pattern" {
 			message = message[:i]

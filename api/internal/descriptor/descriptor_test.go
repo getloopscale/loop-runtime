@@ -76,7 +76,7 @@ func TestTheSchemaUsesOnlyKeywordsWithAMessage(t *testing.T) {
 		"properties": true, "x-pattern-hint": true,
 		"type": true, "enum": true, "required": true, "additionalProperties": true, "propertyNames": true,
 		"minimum": true, "maximum": true, "minLength": true, "maxLength": true, "pattern": true,
-		"minProperties": true, "maxProperties": true, "items": true, "maxItems": true, "uniqueItems": true,
+		"minProperties": true, "maxProperties": true, "items": true, "maxItems": true, "not": true, "x-not-hint": true,
 	}
 	var walk func(node map[string]any, at string)
 	walk = func(node map[string]any, at string) {
