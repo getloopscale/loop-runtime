@@ -121,10 +121,9 @@ type auditedWrite struct {
 	ResponseStatus struct {
 		Code int `json:"code"`
 	} `json:"responseStatus"`
-	// RequestObject is the DeleteOptions of a delete, from its body or its query.
-	RequestObject struct {
-		DryRun []string `json:"dryRun"`
-	} `json:"requestObject"`
+	// RequestObject is what the request sent, an array for a JSON patch; for a delete with a
+	// body, its DeleteOptions.
+	RequestObject json.RawMessage `json:"requestObject"`
 }
 
 // auditedWrites are the mutating requests of user that stored or could store something: dry
@@ -151,7 +150,19 @@ func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 		}
 		switch ev.Verb {
 		case "delete", "deletecollection":
-			if len(ev.RequestObject.DryRun) > 0 {
+			// The API server logs the DeleteOptions of a delete with a body; without one, they
+			// come from the query.
+			var opts struct {
+				DryRun []string `json:"dryRun"`
+			}
+			if len(ev.RequestObject) > 0 {
+				if err := json.Unmarshal(ev.RequestObject, &opts); err != nil {
+					t.Fatalf("the options of delete %s: %v", ev.AuditID, err)
+				}
+			} else if strings.Contains(ev.RequestURI, "dryRun=") {
+				continue
+			}
+			if len(opts.DryRun) > 0 {
 				continue
 			}
 		case "create", "update", "patch":
@@ -476,6 +487,11 @@ func TestEffectReadsWhatTheWriteSends(t *testing.T) {
 			"create n/p u1@7 root= stored"},
 		{"a delete of a root without a body", http.MethodDelete, "/apis/runtime.getloopscale.com/v1/namespaces/n/ownershiproots/r1", "", "", 200,
 			"delete n/r1 @ root=r1 stored"},
+		{"a delete with preconditions in its query", http.MethodDelete, "/api/v1/namespaces/n/configmaps/a?uid=u1&resourceVersion=7", "", "", 200,
+			"delete n/a u1@7 root= stored"},
+		{"a delete whose options name a dry run in the wrong case", http.MethodDelete, "/api/v1/namespaces/n/configmaps/a", "application/json",
+			`{"apiVersion":"v1","kind":"DeleteOptions","DryRun":["All"]}`, 200,
+			"delete n/a @ root= stored"},
 		{"a delete with preconditions and no kind", http.MethodDelete, "/api/v1/namespaces/n/configmaps/a", "application/json",
 			`{"preconditions":{"uid":"u1","resourceVersion":"7"}}`, 200,
 			"delete n/a u1@7 root= stored"},
@@ -611,3 +627,29 @@ func TestEachRequestSentAgainIsAnEffect(t *testing.T) {
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// closeCounter is a body that counts its closes.
+type closeCounter struct {
+	io.Reader
+	closes atomic.Int32
+}
+
+func (c *closeCounter) Close() error { c.closes.Add(1); return nil }
+
+// TestARefusedWriteClosesItsBody: a transport closes the body of a request it does not send.
+func TestARefusedWriteClosesItsBody(t *testing.T) {
+	srv := fakeServer(t, http.StatusOK)
+	hc, _ := effectClient(t, &rest.Config{Host: srv.URL})
+	body := &closeCounter{Reader: strings.NewReader(`{}`)}
+	req, err := http.NewRequest(http.MethodPatch, srv.URL+"/api/v1/namespaces/n/configmaps/a", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/merge-patch+json")
+	if _, err := hc.Do(req); !errors.Is(err, releaseapply.ErrUnrecordable) {
+		t.Fatalf("a write whose body cannot be read again: %v, want ErrUnrecordable", err)
+	}
+	if n := body.closes.Load(); n == 0 {
+		t.Errorf("the body of the refused write was closed %d times, want it closed", n)
+	}
+}

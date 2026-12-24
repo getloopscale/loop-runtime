@@ -285,6 +285,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "effectlog.go", From: "\t\te.AuditID = req.Header.Get(\"Audit-ID\")\n", To: "\n"}},
 		CaughtBy: []string{"TestAnAttemptWithoutAnswerIsIndeterminateUnderItsID"},
 		Cause:    "under its ID"},
+	{Name: "a delete without a body ignores its query", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tif deleting && sent.options == nil && e.Subresource != \"eviction\" {", To: "\tif false && deleting && sent.options == nil && e.Subresource != \"eviction\" {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "preconditions_in_its_query"},
+	{Name: "delete options are read in any case", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\treturn sigsjson.UnmarshalCaseSensitivePreserveInts(raw, s.options)", To: "\t_ = sigsjson.UnmarshalCaseSensitivePreserveInts\n\treturn json.Unmarshal(raw, s.options)"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "in_the_wrong_case"},
+	{Name: "a refused write leaves its body open", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif req.Body != nil {\n\t\t\t_ = req.Body.Close()\n\t\t}\n", To: "\n"}},
+		CaughtBy: []string{"TestARefusedWriteClosesItsBody"},
+		Cause:    "want it closed"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
