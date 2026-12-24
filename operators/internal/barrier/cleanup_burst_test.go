@@ -52,7 +52,7 @@ const burstNamespaces, burstPods, burstWorkers = 10, 500, 50
 func burstBaseline() []string {
 	out := make([]string, burstNamespaces)
 	for i := range out {
-		out[i] = fmt.Sprintf("burst-baseline-%d", i)
+		out[i] = fmt.Sprintf("%sburst-baseline-%d", fixturePrefix(), i)
 	}
 	return out
 }
@@ -103,7 +103,7 @@ func BenchmarkCleanupCreateBurst(b *testing.B) {
 	ctx := context.Background()
 	sent := make([]string, burstNamespaces)
 	for i := range sent {
-		sent[i] = fmt.Sprintf("burst-sent-%d", i)
+		sent[i] = fmt.Sprintf("%sburst-sent-%d", fixturePrefix(), i)
 	}
 	for _, ns := range append(slices.Clone(sent), burstBaseline()...) {
 		if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil && !apierrors.IsAlreadyExists(err) {

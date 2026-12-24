@@ -390,7 +390,7 @@ func TestNotFoundThroughAnotherVersionIsNotAbsence(t *testing.T) {
 	w.Audit = nil
 	widget := func(version string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
-		u.SetAPIVersion(widgetGroup + "/" + version)
+		u.SetAPIVersion(widgetGroup() + "/" + version)
 		u.SetKind("Widget")
 		u.SetNamespace(env)
 		u.SetName("widget")
@@ -432,13 +432,13 @@ func TestListingReadsTheResourceOfTheAttempt(t *testing.T) {
 	w := writer(t, env)
 	w.Audit = nil
 	other := &unstructured.Unstructured{}
-	other.SetAPIVersion(widgetGroup + "/v1")
+	other.SetAPIVersion(widgetGroup() + "/v1")
 	other.SetKind("WidgetList")
 	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: env, Name: "listed"}, other); !apierrors.IsNotFound(err) {
 		t.Fatalf("read of a WidgetList: %v", err)
 	}
 	obj := &unstructured.Unstructured{}
-	obj.SetAPIVersion(widgetGroup + "/v1")
+	obj.SetAPIVersion(widgetGroup() + "/v1")
 	obj.SetKind("Widget")
 	obj.SetNamespace(env)
 	obj.SetName("listed")
@@ -456,7 +456,7 @@ func setServed(t *testing.T, version string, served bool) {
 	t.Helper()
 	ctx := context.Background()
 	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := admin.Get(ctx, client.ObjectKey{Name: "widgets." + widgetGroup}, crd); err != nil {
+	if err := admin.Get(ctx, client.ObjectKey{Name: "widgets." + widgetGroup()}, crd); err != nil {
 		t.Fatal(err)
 	}
 	for i := range crd.Spec.Versions {

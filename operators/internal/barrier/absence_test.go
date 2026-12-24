@@ -139,7 +139,7 @@ func TestAttemptOutsideTheEnvironmentIsRefused(t *testing.T) {
 // The platform namespace holds the records and is left out of the barrier's registration: it
 // is never a namespace of an environment, so no environment write can skip the barrier there.
 func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
-	env := "platform-env"
+	env := fixturePrefix() + "platform-env"
 	// The barrier's server may run elsewhere: the records' namespace is refused on its own,
 	// not because it is on the exempt list.
 	s := &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces("barrier-server")}
@@ -154,7 +154,7 @@ func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	s := adminStore()
 	s.Exempt = barrier.ExemptNamespaces(platformNamespace, "cell-infra")
 	for _, ns := range []string{"cell-infra", "kube-system"} {
-		if err := s.Open(context.Background(), "exempt-"+ns, 1, "exempt-"+ns, ns); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		if err := s.Open(context.Background(), fixturePrefix()+"exempt-"+ns, 1, fixturePrefix()+"exempt-"+ns, ns); !errors.Is(err, barrier.ErrOutsideEnvironment) {
 			t.Errorf("an environment was opened with the exempt namespace %s: %v", ns, err)
 		}
 	}
@@ -164,7 +164,7 @@ func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 // cleanup admission is not sent CREATEs in, so it opens no record.
 func TestStoreOpensNoRecordWithoutTheExemptNamespaces(t *testing.T) {
 	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
-	if err := s.Open(context.Background(), "no-exempt-list", 1, "no-exempt-list"); err == nil {
+	if err := s.Open(context.Background(), fixturePrefix()+"no-exempt-list", 1, fixturePrefix()+"no-exempt-list"); err == nil {
 		t.Error("a store without the exempt namespaces opened a record")
 	}
 }
@@ -308,13 +308,13 @@ func TestClosedBarrierAdmitsOnlyTheRelease(t *testing.T) {
 // by the old release: its hold keeps its finalizer and the environment is not deleted.
 func TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName(t *testing.T) {
 	ctx := context.Background()
-	env := fmt.Sprintf("recreated-%d", namespaceSeq.Add(1))
+	env := fixtureName("recreated")
 	first, second := env+"-a", env+"-b"
 	// The harness maps a namespace to the environment of its own name, so the administrator
 	// makes the holds, as the operator would before its first write.
 	create := func(name string) {
 		t.Helper()
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: env}}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: fixtureID, barrier.EnvironmentLabel: env}}}
 		if err := admin.Create(ctx, ns); err != nil {
 			t.Fatal(err)
 		}
@@ -416,11 +416,11 @@ func TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 // with the namespace created again held or not held yet when its hold is read.
 func releaseOverNamespaceCreatedAgain(t *testing.T, heldAgain bool) {
 	ctx := context.Background()
-	name := fmt.Sprintf("completed-again-%d", namespaceSeq.Add(1))
+	name := fixtureName("completed-again")
 	withHold := true
 	create := func() {
 		t.Helper()
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: fixtureID, barrier.EnvironmentLabel: name}}}
 		if err := admin.Create(ctx, ns); err != nil {
 			t.Fatal(err)
 		}
@@ -1035,7 +1035,7 @@ func TestCleanupReleaseKeepsTheHoldOfANamespaceCreatedAgain(t *testing.T) {
 		finalize(t, ns)
 		// Not for cleanup: nothing can be created in a namespace marked for cleanup, its hold
 		// included. Here the name went to another owner.
-		again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{testLabel: "true"}}}
+		again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{testLabel: fixtureID}}}
 		if err := admin.Create(ctx, again); err != nil {
 			t.Fatal(err)
 		}

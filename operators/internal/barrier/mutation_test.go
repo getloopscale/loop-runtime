@@ -4,6 +4,17 @@
 package barrier_test
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
@@ -287,6 +298,14 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
+// mutantRound numbers the runs of TestMutationsAreCaught in one process (-count): each run's
+// mutants take fixture IDs of their own.
+var mutantRound atomic.Int64
+
+// The mutants share this process's API server: each runs its own, mutated, webhooks, narrowed
+// to its own fixtures (fixtureID), which saves an API server and an etcd per mutant (#1311).
+// Once they are done, the audit log must show that no two processes wrote in the same
+// namespace or the same object, and a write of every mutant that ran.
 func TestMutationsAreCaught(t *testing.T) {
 	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
@@ -296,5 +315,113 @@ func TestMutationsAreCaught(t *testing.T) {
 		}
 		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
 	}
-	mutationtest.Run(t, ms, "pending as expected")
+	if shared.Admin == "" {
+		t.Fatal("the mutants run on the control plane this process started, and it started none")
+	}
+	round := mutantRound.Add(1)
+	id := func(i int) string {
+		if round == 1 {
+			return fmt.Sprintf("m%d", i)
+		}
+		return fmt.Sprintf("m%dr%d", i, round)
+	}
+	var ranMu sync.Mutex
+	var ran []string
+	cfg := mutationtest.Config{Quiet: []string{"pending as expected"}, Env: func(i int) []string {
+		spec := shared
+		spec.FixtureID = id(i)
+		b, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{sharedEnv + "=" + string(b)}
+	}, After: func(i int) error {
+		ranMu.Lock()
+		ran = append(ran, id(i))
+		ranMu.Unlock()
+		return removeFixture(context.Background(), id(i))
+	}}
+	t.Run("mutants", func(t *testing.T) { mutationtest.RunWith(t, cfg, ms) })
+	f, err := os.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	found, writers, err := fixtureCollisions(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range found {
+		t.Errorf("two processes on the shared API server wrote the same object: %s", c)
+	}
+	// The check reads the fixtures by their User-Agent: a mutant whose writes it does not see
+	// would pass it with nothing checked.
+	for _, m := range append([]string{"t0"}, ran...) {
+		if !slices.Contains(writers, m) {
+			t.Errorf("the audit log holds no write of fixture %s", m)
+		}
+	}
+}
+
+// fixtureCollisions reads an audit log and returns what requests of more than one fixture (by
+// their User-Agent, fixtureAgent) wrote with success, with the fixtures, and every fixture that
+// wrote. A namespace is one fixture's, so two fixtures that write in one namespace collide
+// whatever the objects, a collection deleted at once included; in the platform namespace,
+// where every fixture keeps its records, and for cluster-scoped objects, the objects are
+// compared, and a collection deleted there collides by itself. Requests of no fixture, reads
+// and refused writes are left out. The API server keeps the whole run in one file
+// (startControlPlane).
+func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error) {
+	writers := map[string]map[string]bool{}
+	seen := map[string]bool{}
+	var bulk []string
+	sc := bufio.NewScanner(log)
+	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
+	for sc.Scan() {
+		var ev struct {
+			Stage, Verb, UserAgent string
+			ObjectRef              *struct{ APIGroup, Resource, Subresource, Namespace, Name string }
+			ResponseStatus         *struct{ Code int }
+		}
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return nil, nil, fmt.Errorf("audit line: %w", err)
+		}
+		id, ok := strings.CutPrefix(ev.UserAgent, fixtureAgent(""))
+		if !ok || ev.Stage != "ResponseComplete" || ev.ObjectRef == nil ||
+			ev.ResponseStatus == nil || ev.ResponseStatus.Code < 200 || ev.ResponseStatus.Code > 299 ||
+			!slices.Contains([]string{"create", "update", "patch", "delete", "deletecollection"}, ev.Verb) {
+			continue
+		}
+		seen[id] = true
+		r := ev.ObjectRef
+		var key string
+		switch {
+		case r.Namespace != "" && r.Namespace != platformNamespace:
+			key = "namespace " + r.Namespace
+		case ev.Verb == "deletecollection":
+			// Every fixture's objects of the resource there: one fixture is enough.
+			bulk = append(bulk, fmt.Sprintf("every %s/%s in %q by [%s]", r.APIGroup, r.Resource, r.Namespace, id))
+			continue
+		case r.Name == "":
+			// A CREATE by generateName: the object takes a new name of its own.
+			continue
+		default:
+			key = fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
+		}
+		if writers[key] == nil {
+			writers[key] = map[string]bool{}
+		}
+		writers[key][id] = true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, err
+	}
+	out := bulk
+	for key, ids := range writers {
+		if len(ids) > 1 {
+			out = append(out, fmt.Sprintf("%s by %v", key, slices.Sorted(maps.Keys(ids))))
+		}
+	}
+	slices.Sort(out)
+	return out, slices.Sorted(maps.Keys(seen)), nil
 }
