@@ -270,15 +270,54 @@ func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release fun
 	t.Helper()
 	h := &hold{reached: make(chan struct{}), release: make(chan struct{})}
 	holds.Store(name, h)
+	decided := make(chan struct{})
+	cleanupDecisions.Store(name, decided)
 	var once sync.Once
 	release = func() { once.Do(func() { close(h.release) }) }
+	// The API server calls the validating webhooks in parallel: the cleanup admission reads
+	// the namespace, and a test that ends the namespace once the write is held must wait for
+	// that read too, or the read finds no namespace and refuses the write.
+	both := make(chan struct{})
+	go func() {
+		for _, c := range []chan struct{}{h.reached, decided} {
+			select {
+			case <-c:
+			case <-h.release:
+				return
+			}
+		}
+		close(both)
+	}()
 	t.Cleanup(func() {
 		release()
 		if v := holdExpired.Load(); v != nil && v.(string) == name {
 			t.Errorf("the hold of %s expired before the test released it", name)
 		}
 	})
-	return h.reached, release
+	return both, release
+}
+
+// cleanupDecisions holds, by object name, a channel closed once the cleanup admission has
+// answered the first CREATE of that name (holdCreate).
+var cleanupDecisions sync.Map
+
+func recordCleanupDecisions(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+		review := &admissionv1.AdmissionReview{}
+		if json.Unmarshal(body, review) == nil && review.Request != nil && review.Request.Operation == admissionv1.Create &&
+			review.Request.Resource.Resource != "namespaces" {
+			if v, ok := cleanupDecisions.LoadAndDelete(review.Request.Name); ok {
+				close(v.(chan struct{}))
+			}
+		}
+	})
 }
 
 func serveHold(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +393,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	mux.Handle("/cleanup", holdCleanupAnswer(cleanup))
+	mux.Handle("/cleanup", recordCleanupDecisions(holdCleanupAnswer(cleanup)))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()

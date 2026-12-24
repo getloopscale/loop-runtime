@@ -145,6 +145,18 @@ func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	}
 }
 
+// No environment owns a namespace the cleanup admission is not sent CREATEs in: there, a write
+// in the namespace created again for cleanup would not be refused.
+func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
+	s := adminStore()
+	s.Exempt = barrier.ExemptNamespaces(platformNamespace, "cell-infra")
+	for _, ns := range []string{"cell-infra", "kube-system"} {
+		if err := s.Open(context.Background(), "exempt-"+ns, 1, "exempt-"+ns, ns); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+			t.Errorf("an environment was opened with the exempt namespace %s: %v", ns, err)
+		}
+	}
+}
+
 // holdReleased reports whether the hold of ns lost its finalizer: deleted by the namespace
 // controller before, it is gone once released.
 func holdReleased(t *testing.T, ns string) bool {

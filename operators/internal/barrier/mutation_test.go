@@ -102,6 +102,8 @@ var mutants = []mutant{
 	{"the barrier server's own namespace is not exempt", []edit{{"cleanup.go",
 		"out := append(append(slices.Clone(ClusterNamespaces), server), extra...)", "out := append(slices.Clone(ClusterNamespaces), extra...)"}},
 		[]string{"TestTheBarrierServersNamespaceIsExempt"}},
+	{"an environment may own an exempt namespace", []edit{{"record.go", "if slices.Contains(s.Exempt, ns) {", "if slices.Contains(s.Exempt, ns) && false {"}},
+		[]string{"TestAnExemptNamespaceIsNeverAnEnvironmentNamespace"}},
 	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a\n\t\tres :=", "a.Owners = nil\n\t\tr.Pending[a.ID] = a\n\t\tres :="}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
 	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && (controller || system):", "case !ok && false:"}},
