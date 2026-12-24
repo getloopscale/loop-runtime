@@ -27,7 +27,7 @@ import (
 // not sent, and neither is a CREATE in a namespace on the exempt list, marked or not.
 func TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces(t *testing.T) {
 	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("cleanup-creates-%d", namespaceSeq.Add(1)),
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("cleanup-creates"),
 		Labels: map[string]string{barrier.CleanupLabel: "creates-env"}}}
 	if err := admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
@@ -49,12 +49,12 @@ func TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	custom := &unstructured.Unstructured{}
-	custom.SetAPIVersion(widgetGroup + "/v1")
+	custom.SetAPIVersion(widgetGroup() + "/v1")
 	custom.SetKind("TestEvent")
 	custom.SetNamespace(ns.Name)
 	custom.SetName("late")
 	if err := admin.Create(ctx, custom); err == nil || !strings.Contains(err.Error(), "created again for cleanup only") {
-		t.Errorf("the admin created a %s events resource in a namespace created again for cleanup: %v", widgetGroup, err)
+		t.Errorf("the admin created a %s events resource in a namespace created again for cleanup: %v", widgetGroup(), err)
 	}
 
 	now := time.Now()
@@ -73,11 +73,11 @@ func TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces(t *testing.T) {
 		t.Errorf("an Event of events.k8s.io was refused in a namespace created again for cleanup: %v", err)
 	}
 
-	exempt := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cleanupExempt, Labels: map[string]string{barrier.CleanupLabel: "exempt-env"}}}
+	exempt := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cleanupExempt(), Labels: map[string]string{barrier.CleanupLabel: "exempt-env"}}}
 	if err := admin.Create(ctx, exempt); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
-	if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cleanupExempt, Name: fmt.Sprintf("exempt-%d", namespaceSeq.Add(1))}}); err != nil {
+	if err := admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cleanupExempt(), Name: fmt.Sprintf("exempt-%d", namespaceSeq.Add(1))}}); err != nil {
 		t.Errorf("a CREATE in a namespace on the exempt list was sent to the cleanup admission: %v", err)
 	}
 }

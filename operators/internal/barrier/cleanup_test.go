@@ -5,7 +5,6 @@ package barrier_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -25,7 +24,7 @@ func TestOperatorCreatesOnlyANamespaceMarkedForCleanup(t *testing.T) {
 	// to the state named.
 	record := func(t *testing.T, closed, marked, released bool) (env, name string) {
 		t.Helper()
-		env = fmt.Sprintf("cleanup-%d", namespaceSeq.Add(1))
+		env = fixtureName("cleanup")
 		name = env + "-a"
 		if err := adminStore().Open(ctx, env, 1, name); err != nil {
 			t.Fatal(err)

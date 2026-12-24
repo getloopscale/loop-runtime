@@ -158,7 +158,9 @@ func heldRouter(t *testing.T, kube kubernetes.Interface, endpoint string) *corev
 		t.Fatalf("the cell's Traefik Deployment: %v", err)
 	}
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: routerNamespace, Name: "traefik-held-" + runID, Labels: d.Spec.Template.Labels},
+		// A generated name: two tests that each hold a replica never collide on one still
+		// terminating.
+		ObjectMeta: metav1.ObjectMeta{Namespace: routerNamespace, GenerateName: "traefik-held-" + runID + "-", Labels: d.Spec.Template.Labels},
 		Spec:       *d.Spec.Template.Spec.DeepCopy(),
 	}
 	c := &pod.Spec.Containers[0]

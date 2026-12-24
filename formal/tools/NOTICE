@@ -1,0 +1,66 @@
+tla2tools.jar: the TLA+ tools (TLC), kept in this repository so the model
+checks in formal/ run the same bytes every time, without a download.
+
+Source:    https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+           as served until 2026-12-24 01:04 UTC. That release is not immutable:
+           tlaplus replaces its assets with each build, and the URL now serves
+           another jar.
+Build:     tlaplus master, commit 7c00e6c4f31e587b17fdd8a9a619ddd150d2bd6e,
+           built 2026-12-16T02:21:33Z (META-INF/MANIFEST.MF in the jar).
+Size:      4515105 bytes
+SHA-256:   b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+           (TLA_SHA256 in formal/delivery/check.sh and formal/sources/check.sh,
+           checked on every run)
+
+To change it, replace the jar, this file and both hashes in one pull request
+and run the deep profiles of both check.sh scripts again. Moving to an
+immutable or reproducible source is tracked in #1331.
+
+Source of the TLA+ tools at this build:
+https://github.com/tlaplus/tlaplus/tree/7c00e6c4f31e587b17fdd8a9a619ddd150d2bd6e
+
+The jar is the upstream file, unmodified. Besides the TLA+ tools it bundles
+these libraries, each under its own license:
+
+  Apache Commons Math    Apache-2.0      https://commons.apache.org/proper/commons-math/
+                         license and notice in the jar: CommonsMath-LICENSE.txt,
+                         CommonsMath-NOTICE.txt
+  JLine 3                BSD-3-Clause    https://github.com/jline/jline3
+                         license in the jar: jline-LICENSE.txt
+  Eclipse LSP4J          EPL-2.0 OR BSD-3-Clause
+                         https://github.com/eclipse-lsp4j/lsp4j
+  Jakarta Mail and       EPL-2.0 (META-INF/LICENSE.md in the jar)
+  Jakarta Activation     https://github.com/jakartaee/mail-api
+  (javax.mail,           https://github.com/jakartaee/jaf-api
+  com.sun.mail,
+  javax.activation)
+  Gson                   Apache-2.0      https://github.com/google/gson
+  prettier4j             Apache-2.0      https://github.com/opencastsoftware/prettier4j
+
+The source code of the EPL-2.0 components is available at the addresses
+above. The text of the Apache License 2.0 is CommonsMath-LICENSE.txt in the
+jar, and the text of the EPL-2.0 is META-INF/LICENSE.md.
+
+The license of the TLA+ tools, from License.txt in the jar:
+
+Copyright (c) 2019 Microsoft Research. All rights reserved.
+
+The MIT License (MIT)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

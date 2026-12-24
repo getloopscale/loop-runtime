@@ -102,7 +102,7 @@ func noEnvironment(t *testing.T, prefix string) string {
 	t.Helper()
 	// It carries the environment label, so the controllers' writes reach the barrier, which
 	// finds no environment (or cannot tell one) for it.
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: "none"}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: fixturePrefix() + prefix, Labels: map[string]string{testLabel: fixtureID, barrier.EnvironmentLabel: "none"}}}
 	if err := admin.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
 	}
@@ -195,17 +195,17 @@ func TestControllerWebhookSelectsOnlyWritesThatAddADependent(t *testing.T) {
 	w := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &dead}, []string{controllerName})
 	// Only this test's namespaces, on top of the selection under test: the barrier of the
 	// other tests is up.
-	w.NamespaceSelector.MatchLabels = map[string]string{deadLabel: "true"}
+	w.NamespaceSelector.MatchLabels = map[string]string{deadLabel: fixtureID}
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "barrier-down-"},
+		ObjectMeta: metav1.ObjectMeta{GenerateName: fixturePrefix() + "barrier-down-"},
 		Webhooks:   []admissionregistrationv1.ValidatingWebhook{w},
 	}
 	if err := admin.Create(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Delete(context.Background(), cfg) })
-	inside := labelled(t, map[string]string{deadLabel: "true", barrier.EnvironmentLabel: "down"})
-	outside := labelled(t, map[string]string{deadLabel: "true"})
+	inside := labelled(t, map[string]string{deadLabel: fixtureID, barrier.EnvironmentLabel: "down"})
+	outside := labelled(t, map[string]string{deadLabel: fixtureID})
 	owner := metav1.OwnerReference{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "tls-r1", UID: "certificate-uid"}
 	c := controllerClient(t)
 
@@ -250,7 +250,7 @@ func TestControllerWebhookSelectsOnlyWritesThatAddADependent(t *testing.T) {
 // labelled creates a namespace with labels and none of the barrier's test label.
 func labelled(t *testing.T, labels map[string]string) string {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "labelled-", Labels: labels}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: fixturePrefix() + "labelled-", Labels: labels}}
 	if err := admin.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
 	}
