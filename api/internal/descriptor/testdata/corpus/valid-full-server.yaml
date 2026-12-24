@@ -1,0 +1,11 @@
+version: 1
+project: my-app
+apps:
+  web:
+    runtime: node
+    start: npm start
+    type: server
+    path: apps/web
+    port: 3000
+    healthcheck: /ready
+    replicas: 2

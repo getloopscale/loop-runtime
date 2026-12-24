@@ -14,6 +14,8 @@ package dogfood
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -68,6 +70,37 @@ var _ = Describe("J-09 Project Connect", Label("live", "dogfood", "j09"), func()
 				}
 				return code == http.StatusOK, fmt.Sprintf("HTTP %d", code)
 			})).To(Succeed())
+		})
+	})
+
+	// #1375: the descriptor is read under one schema. A quoted port used to become 0
+	// and the app was served on 3000 without a word; now the API names the field and
+	// links nothing.
+	Context("Scenario C — a branch whose descriptor the platform would read differently is refused", func() {
+		It("POST /connect on a branch with port: \"3000\" answers 400 naming the field and keeps the link", func() {
+			branch := fmt.Sprintf("j09-invalid-descriptor-%d", time.Now().UnixNano())
+			_, err := PushFixtureBranch(ctx, s.fixture, SampleBranch, branch, map[string]string{
+				"loopscale.yaml": "project: sample\napps:\n  app:\n    path: .\n    port: \"3000\"\n    runtime: node\n    start: node server.js\n",
+			})
+			Expect(err).ToNot(HaveOccurred(), "push a branch to the fixture with the deploy key")
+			DeferCleanup(func(ctx context.Context) {
+				Expect(DeleteFixtureBranch(ctx, s.fixture, branch)).To(Succeed())
+			})
+
+			before, err := s.engine.Connection(ctx, SampleProject)
+			Expect(err).ToNot(HaveOccurred())
+			err = s.engine.Connect(ctx, SampleProject, s.fixture, before.InstallationID, branch)
+			var refusal *EngineRefusal
+			Expect(errors.As(err, &refusal)).To(BeTrue(), "connecting a branch with an invalid descriptor is refused: %v", err)
+			Expect(refusal.Status).To(Equal(http.StatusBadRequest))
+			var answer struct{ Code, Message string }
+			Expect(json.Unmarshal([]byte(refusal.Body), &answer)).To(Succeed())
+			Expect(answer.Code).To(Equal("INVALID_DEPLOY_DESCRIPTOR"))
+			Expect(answer.Message).To(ContainSubstring(`apps.app.port: expected integer, got string "3000"`))
+
+			after, err := s.engine.Connection(ctx, SampleProject)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(after.Branch).To(Equal(SampleBranch), "the refused connect left the link on %s", SampleBranch)
 		})
 	})
 })

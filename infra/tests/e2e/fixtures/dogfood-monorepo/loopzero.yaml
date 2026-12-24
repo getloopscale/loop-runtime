@@ -2,8 +2,9 @@ project: dogfood-saas
 
 apps:
   api:
+    runtime: node
+    start: node dist/main.js
     type: server
-    framework: nestjs
     path: apps/api
     port: 3000
     secrets:
@@ -11,20 +12,22 @@ apps:
       - JWT_SECRET
 
   gateway:
+    runtime: node
+    start: node dist/index.js
     type: server
-    framework: express
     path: apps/gateway
     port: 4000
 
   worker:
+    runtime: node
+    start: node dist/index.js
     type: worker
-    framework: node
     path: apps/worker
     secrets:
       - DATABASE_URL
       - REDIS_URL
 
   web:
-    type: frontend
-    framework: nextjs
+    runtime: node
+    start: next start
     path: apps/web

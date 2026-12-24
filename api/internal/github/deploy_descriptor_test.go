@@ -91,18 +91,19 @@ func TestHandlePush_EmptyDescriptorSubmitsNoBuild(t *testing.T) {
 	}
 }
 
-func TestPrepareSourceBundle_DescriptorWithoutAppsReturnsNoDescriptor(t *testing.T) {
+func TestPrepareSourceBundle_DescriptorWithoutAppsIsRefusedAndNothingStaged(t *testing.T) {
 	sources := newMemorySources()
 	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, SourceArchives: sources})
 
 	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
-	y := prepared.Descriptor
 
-	if err != nil || y != nil {
-		t.Fatalf("PrepareSourceBundle = (%+v, %v), want (nil, nil)", y, err)
+	var invalid *InvalidDeployDescriptorError
+	if !errors.As(err, &invalid) || prepared.Descriptor != nil {
+		t.Fatalf("PrepareSourceBundle = (%+v, %v), want the descriptor refused", prepared.Descriptor, err)
 	}
-	// The archive must still be staged.
-	sources.recorded(t, "sha4")
+	if len(sources.records) != 0 {
+		t.Error("the archive of a commit whose descriptor is refused was staged")
+	}
 }
 
 // Every app is built by the canonical Dockerfile, which needs a runtime on the

@@ -1,0 +1,52 @@
+apps:
+  app0:
+    runtime: node
+    start: node server.js
+  app1:
+    runtime: node
+    start: node server.js
+  app2:
+    runtime: node
+    start: node server.js
+  app3:
+    runtime: node
+    start: node server.js
+  app4:
+    runtime: node
+    start: node server.js
+  app5:
+    runtime: node
+    start: node server.js
+  app6:
+    runtime: node
+    start: node server.js
+  app7:
+    runtime: node
+    start: node server.js
+  app8:
+    runtime: node
+    start: node server.js
+  app9:
+    runtime: node
+    start: node server.js
+  app10:
+    runtime: node
+    start: node server.js
+  app11:
+    runtime: node
+    start: node server.js
+  app12:
+    runtime: node
+    start: node server.js
+  app13:
+    runtime: node
+    start: node server.js
+  app14:
+    runtime: node
+    start: node server.js
+  app15:
+    runtime: node
+    start: node server.js
+  app16:
+    runtime: node
+    start: node server.js

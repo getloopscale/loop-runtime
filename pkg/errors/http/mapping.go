@@ -81,6 +81,7 @@ func defaultStatusByCode() map[string]int {
 		"PROJECT_NOT_FOUND":          http.StatusNotFound,   // 404
 		"SOURCE_NOT_FOUND":           http.StatusNotFound,   // 404
 		"SOURCE_ARCHIVE_REJECTED":    http.StatusBadRequest, // 400
+		"INVALID_DEPLOY_DESCRIPTOR":  http.StatusBadRequest, // 400
 		"PROJECT_DELETION_NOT_FOUND": http.StatusNotFound,   // 404
 		"BUILD_NOT_FOUND":            http.StatusNotFound,   // 404
 		"RELEASE_NOT_FOUND":          http.StatusNotFound,   // 404

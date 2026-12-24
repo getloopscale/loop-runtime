@@ -477,6 +477,13 @@ var (
 	}
 )
 
+// NewInvalidDeployDescriptor creates an INVALID_DEPLOY_DESCRIPTOR error: the
+// project's loopscale.yaml or loopzero.yaml is one a deploy refuses. message names
+// the file and every problem, as the descriptor package words them.
+func NewInvalidDeployDescriptor(message string) *LoopRuntimeError {
+	return &LoopRuntimeError{Code: "INVALID_DEPLOY_DESCRIPTOR", Message: message}
+}
+
 // NewProjectsExceedPlan creates a PROJECTS_EXCEED_PLAN error with the plan name,
 // the per-Account project cap, the account's current project count, and the
 // account id. M4 — mirrors NewReplicasExceedPlan; the message carries the upgrade

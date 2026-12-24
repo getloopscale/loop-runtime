@@ -6,6 +6,7 @@ package preview
 import (
 	"context"
 	"errors"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"testing"
 	"time"
 
@@ -444,65 +445,25 @@ func TestPreviewURL_CanonicalWildcardConvention(t *testing.T) {
 	}
 }
 
-func TestEntryAppFromLoopRuntimeYaml(t *testing.T) {
+func TestEntryAppFromDescriptor(t *testing.T) {
+	server := descriptor.App{Type: "server"}
+	worker := descriptor.App{Type: "worker"}
 	cases := []struct {
 		name string
-		apps map[string]map[string]interface{}
+		apps map[string]descriptor.App
 		want string
 	}{
-		{
-			name: "single server app — picked",
-			apps: map[string]map[string]interface{}{
-				"api": {"type": "server"},
-			},
-			want: "api",
-		},
-		{
-			name: "server + worker — server wins (workers receive no traffic)",
-			apps: map[string]map[string]interface{}{
-				"worker": {"type": "worker"},
-				"api":    {"type": "server"},
-			},
-			want: "api",
-		},
-		{
-			name: "untyped app — treated as server",
-			apps: map[string]map[string]interface{}{
-				"backend": {},
-			},
-			want: "backend",
-		},
-		{
-			name: "sorted iteration — deterministic across reconciles",
-			apps: map[string]map[string]interface{}{
-				"zeta":  {"type": "server"},
-				"alpha": {"type": "server"},
-			},
-			want: "alpha",
-		},
-		{
-			name: "all workers — no entry",
-			apps: map[string]map[string]interface{}{
-				"worker": {"type": "worker"},
-			},
-			want: "",
-		},
-		{
-			name: "empty map — no entry",
-			apps: map[string]map[string]interface{}{},
-			want: "",
-		},
-		{
-			name: "nil map — no entry",
-			apps: nil,
-			want: "",
-		},
+		{name: "single server app is picked", apps: map[string]descriptor.App{"api": server}, want: "api"},
+		{name: "server and worker: the server, workers receive no traffic", apps: map[string]descriptor.App{"worker": worker, "api": server}, want: "api"},
+		{name: "name order, the same across reconciles", apps: map[string]descriptor.App{"zeta": server, "alpha": server}, want: "alpha"},
+		{name: "all workers: no entry", apps: map[string]descriptor.App{"worker": worker}, want: ""},
+		{name: "empty map: no entry", apps: map[string]descriptor.App{}, want: ""},
+		{name: "nil map: no entry", apps: nil, want: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := entryAppFromLoopRuntimeYaml(tc.apps)
-			if got != tc.want {
-				t.Errorf("entryAppFromLoopRuntimeYaml = %q, want %q", got, tc.want)
+			if got := entryAppFromDescriptor(tc.apps); got != tc.want {
+				t.Errorf("entryAppFromDescriptor = %q, want %q", got, tc.want)
 			}
 		})
 	}

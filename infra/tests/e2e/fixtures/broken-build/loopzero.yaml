@@ -3,8 +3,8 @@ project: broken-build
 
 apps:
   api:
+    runtime: node
+    start: node src/index.js
     path: .
-    framework: express
     type: server
-    build: dockerfile
     port: 3001

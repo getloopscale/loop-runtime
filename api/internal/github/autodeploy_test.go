@@ -383,11 +383,11 @@ apps:
 	if submitter.submittedReq.Environment != "production" {
 		t.Errorf("expected environment 'production', got %q", submitter.submittedReq.Environment)
 	}
-	if submitter.submittedReq.LoopRuntimeYaml == nil {
-		t.Fatal("expected LoopRuntimeYaml to be set")
+	if submitter.submittedReq.Descriptor == nil {
+		t.Fatal("expected Descriptor to be set")
 	}
-	if submitter.submittedReq.LoopRuntimeYaml.Project != "my-app" {
-		t.Errorf("expected LoopRuntimeYaml.Project 'my-app', got %q", submitter.submittedReq.LoopRuntimeYaml.Project)
+	if submitter.submittedReq.Descriptor.Project != "my-app" {
+		t.Errorf("expected Descriptor.Project 'my-app', got %q", submitter.submittedReq.Descriptor.Project)
 	}
 }
 

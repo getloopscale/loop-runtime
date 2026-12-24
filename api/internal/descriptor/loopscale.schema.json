@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:getloopscale:schema:loopscale-yaml:v1",
+  "title": "loopscale.yaml",
+  "description": "The deploy descriptor at the root of a project, read by a push or pull request deploy from GitHub and by the loopscale CLI. loopzero.yaml is the same file under another name. Version 1. The loop-runtime repository holds the source of this file (api/internal/descriptor); loop-cli carries a copy that must stay byte for byte the same. Rules between fields (a worker takes no port, replicas and autoscaling exclude each other, autoscaling max is at least min, a worker does not scale to zero) are not expressed here: both sides apply them after this schema, and the shared corpus pins them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apps"],
+  "properties": {
+    "version": {
+      "description": "The descriptor version. Only 1 exists.",
+      "type": "integer",
+      "enum": [1]
+    },
+    "project": {
+      "description": "The project the CLI deploys to. A deploy from GitHub goes to the project the repository is connected to.",
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
+      "x-pattern-hint": "must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    },
+    "apps": {
+      "description": "The apps to deploy, by name.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 16,
+      "propertyNames": {
+        "type": "string",
+        "maxLength": 63,
+        "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
+        "x-pattern-hint": "must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+      },
+      "additionalProperties": { "$ref": "#/$defs/app" }
+    }
+  },
+  "$defs": {
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "start"],
+      "properties": {
+        "runtime": {
+          "description": "What the platform builds the image for.",
+          "type": "string",
+          "enum": ["node", "python"]
+        },
+        "start": {
+          "description": "The command that runs the app.",
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "\\S",
+          "x-pattern-hint": "must be a command, not only spaces"
+        },
+        "type": {
+          "description": "server receives HTTP traffic; worker runs in the background and receives none. Default: server.",
+          "type": "string",
+          "enum": ["server", "worker"]
+        },
+        "path": {
+          "description": "The directory of the app, relative to the repository root. Default: the root.",
+          "type": "string",
+          "maxLength": 255,
+          "pattern": "^(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+)(/(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+))*/?$",
+          "x-pattern-hint": "must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment"
+        },
+        "port": {
+          "description": "The TCP port a server listens on. Default for a server: 8080. A worker takes none.",
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535
+        },
+        "healthcheck": {
+          "description": "The path the platform probes for readiness. Default: /health.",
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^/[\\x21-\\x7e]*$",
+          "x-pattern-hint": "must be an HTTP path that starts with / and has only visible ASCII characters"
+        },
+        "replicas": {
+          "description": "A fixed number of replicas. Default: 1. Excludes autoscaling.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "secrets": {
+          "description": "The names of the project secrets the app needs. loopscale deploy refuses to deploy while one of them is not set.",
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "x-pattern-hint": "must be a secret name of uppercase letters, digits and underscores, not starting with a digit"
+          }
+        },
+        "autoscaling": {
+          "description": "A replica range the platform scales within by load. Excludes replicas.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "min": {
+              "description": "The fewest replicas. 0 scales a server to zero. Default: 1.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "max": {
+              "description": "The most replicas. Default: 3.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            },
+            "targetCPU": {
+              "description": "The CPU use, in percent, the platform scales to keep. Default: 80.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -3,6 +3,8 @@
 
 package ports
 
+import "github.com/getloopscale/loop-runtime/api/internal/descriptor"
+
 // CreatePreviewRequest is the JSON payload accepted by the Create handler.
 // Field names match the CLI's preview shape and the github.PullRequestEvent
 // fields used by the webhook handler.
@@ -19,21 +21,13 @@ type CreatePreviewRequest struct {
 	InstallationID int64  `json:"installation_id,omitempty"`
 	TTLHours       int    `json:"ttl_hours,omitempty"` // 0 = use default (72h)
 
-	// LoopRuntimeYamlApps holds the raw `apps` map parsed from loopzero.yaml at the
-	// PR commit. When set, the preview service uses it to populate
-	// SubmitBuildRequest.Apps with framework/path/build (fields stripped
-	// during BuildAppSpec persistence). Required for the build orchestrator
-	// to resolve LanguageStrategy and emit language-aware step names
-	// (validate-workspace-node, install-deps-node,
-	// dockerfile-lint-user-dockerfile). LIVE catch 2026-06-07 J-23 bug #3.
-	//
-	// Empty map = no loopzero.yaml or parse failure — preview service falls
-	// back to BuildAppsLookup (persisted apps_spec without framework/
-	// path/build, works for trivial apps but fails for language-aware
-	// build steps).
+	// DescriptorApps holds the apps of the deploy descriptor at the PR commit,
+	// parsed by descriptor.Parse. When set, the preview builds them; empty means
+	// the commit has no descriptor, and the preview builds the apps of the
+	// latest successful build.
 	//
 	// Excluded from JSON (only set by trusted webhook callers).
-	LoopRuntimeYamlApps map[string]map[string]interface{} `json:"-"`
+	DescriptorApps map[string]descriptor.App `json:"-"`
 
 	// SourceDigest and SourceSize name the archive the webhook staged for the
 	// commit. When set, the build is refused if the commit resolves to another

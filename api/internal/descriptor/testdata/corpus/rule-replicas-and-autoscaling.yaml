@@ -1,0 +1,8 @@
+project: my-app
+apps:
+  web:
+    runtime: node
+    start: node server.js
+    replicas: 2
+    autoscaling:
+      max: 4

@@ -82,8 +82,9 @@ func createMinimalFixture(dir, projectName string) error {
 		"loopzero.yaml": fmt.Sprintf(`project: %s
 apps:
   api:
-    framework: node
-    build: ""
+    runtime: node
+    start: node index.js
+    port: 3000
 `, projectName),
 		"package.json":      `{"name":"counter-proof","version":"0.0.1","main":"index.js","scripts":{"start":"node index.js"}}`,
 		"package-lock.json": `{"name":"counter-proof","version":"0.0.1","lockfileVersion":3,"requires":true,"packages":{}}`,

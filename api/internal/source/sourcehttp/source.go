@@ -179,7 +179,11 @@ func (h *SourceHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	publisher := bundlePublisher{objects: h.objects, archives: h.archives, bucket: h.sourceBucket, limits: h.treeLimits}
 	sourceID, staged, perr := publisher.publish(ctx, uc.TenantID, form.bundle, form.provenance)
 	if perr != nil {
-		httpio.WriteLoopRuntimeError(w, perr)
+		if len(perr.fields) > 0 {
+			httpio.WriteLoopRuntimeErrorWithFieldErrors(w, perr.err, perr.fields)
+		} else {
+			httpio.WriteLoopRuntimeError(w, perr.err)
+		}
 		return
 	}
 

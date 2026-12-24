@@ -1,0 +1,4 @@
+apps:
+  web:
+    runtime: ruby
+    start: ruby app.rb

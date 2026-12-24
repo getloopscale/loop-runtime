@@ -6,6 +6,7 @@ package preview
 import (
 	"context"
 	"errors"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -103,7 +104,7 @@ func submittedApps(t *testing.T, req ports.CreatePreviewRequest, lookup PreviewB
 
 func TestCreatePreview_BuildUsesAppsFromThePRLoopRuntimeYaml(t *testing.T) {
 	req := newRequest()
-	req.LoopRuntimeYamlApps = map[string]map[string]interface{}{"web": {"type": "server", "port": 3000}}
+	req.DescriptorApps = map[string]descriptor.App{"web": {Type: "server", Runtime: "node", Start: "node server.js", Port: 3000}}
 
 	apps, env := submittedApps(t, req, fakeBuildApps{apps: []deploycontracts.AppSpec{{Name: "stale"}}})
 

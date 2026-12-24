@@ -1,0 +1,7 @@
+apps:
+  jobs:
+    runtime: python
+    start: python jobs.py
+    type: worker
+    autoscaling:
+      min: 0

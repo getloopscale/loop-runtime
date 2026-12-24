@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/github/webhook"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
@@ -42,7 +43,7 @@ type RepoLookup interface {
 // build orchestrator (resolves LanguageStrategy to language-aware
 // step names; LIVE catch 2026-06-07 J-23 bug #3).
 //
-// nil LoopRuntimeYamlMinimal returned = no loopzero.yaml in repo (preview build
+// nil Descriptor returned = no loopzero.yaml in repo (preview build
 // will fail noisily — log + warn upstream).
 // Subset of AutoDeployer; kept narrow for testability.
 type SourceBundlePreparer interface {
@@ -53,7 +54,7 @@ type SourceBundlePreparer interface {
 // from the tree (nil when the commit has none) and the identity of the
 // archive, which the build must find when it resolves the commit.
 type PreparedSource struct {
-	Descriptor *LoopRuntimeYamlMinimal
+	Descriptor *descriptor.Descriptor
 	Archive    sourcearchive.Archive
 }
 
@@ -207,7 +208,7 @@ func (d *PreviewDeployer) handleCreate(
 		log.Info("preview deploy: source bundle uploaded", "commit", short(commit))
 		req.SourceDigest, req.SourceSize = prepared.Archive.Digest, prepared.Archive.Size
 		if loopRuntimeYaml := prepared.Descriptor; loopRuntimeYaml != nil {
-			req.LoopRuntimeYamlApps = loopRuntimeYaml.Apps
+			req.DescriptorApps = loopRuntimeYaml.Apps
 			log.Info("preview deploy: loopzero.yaml apps inherited", "apps", len(loopRuntimeYaml.Apps))
 		}
 	} else {

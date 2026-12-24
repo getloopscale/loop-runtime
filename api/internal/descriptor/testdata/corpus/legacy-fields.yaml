@@ -1,0 +1,12 @@
+name: my-app
+ignore: [docs]
+apps:
+  web:
+    runtime: node
+    start: node server.js
+    framework: express
+    build: dockerfile
+    dockerfile: Dockerfile
+    render: server
+    env:
+      NODE_ENV: production
