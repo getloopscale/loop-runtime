@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,6 +58,52 @@ func (g *electionGateway) StatusVersions(_ context.Context, uids []string) ([]in
 	g.notify = make(chan struct{})
 	return make([]int64, len(uids)), nil
 }
+
+// leaseReads counts the requests a manager makes for the cell's lease.
+type leaseReads struct {
+	mu     sync.Mutex
+	n      int
+	notify chan struct{}
+}
+
+func newLeaseReads() *leaseReads { return &leaseReads{notify: make(chan struct{})} }
+
+func (l *leaseReads) wrap(rt http.RoundTripper) http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/leases/"+LeaseName) {
+			l.mu.Lock()
+			l.n++
+			close(l.notify)
+			l.notify = make(chan struct{})
+			l.mu.Unlock()
+		}
+		return rt.RoundTrip(r)
+	})
+}
+
+// await returns once the manager read the lease n times.
+func (l *leaseReads) await(t *testing.T, n int) {
+	t.Helper()
+	guard := time.NewTimer(time.Minute)
+	defer guard.Stop()
+	for {
+		l.mu.Lock()
+		got, ch := l.n, l.notify
+		l.mu.Unlock()
+		if got >= n {
+			return
+		}
+		select {
+		case <-ch:
+		case <-guard.C:
+			t.Fatalf("the second agent read the lease %d times in a minute, want %d", got, n)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // await returns once the gateway got n requests for versions.
 func (g *electionGateway) await(t *testing.T, n int, what string) {
@@ -122,9 +170,13 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 	// start runs one agent's manager as the binary builds it, lease timings included, as
 	// the agent's ServiceAccount. The first manager gives the lease up when it stops, so
 	// the second need not wait it out.
-	start := func(g *electionGateway) (stop func()) {
+	start := func(g *electionGateway, lease *leaseReads) (stop func()) {
 		opts := managerOptions(cfg, cell.Scheme)
-		mgr, err := ctrl.NewManager(cell.ConfigAs(celltest.ServiceAccount(celltest.AgentSA)), opts)
+		restCfg := cell.ConfigAs(celltest.ServiceAccount(celltest.AgentSA))
+		if lease != nil {
+			restCfg.Wrap(lease.wrap)
+		}
+		mgr, err := ctrl.NewManager(restCfg, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +198,7 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 	firstStopped := false
 	never := func() bool { return true }
 	first := newElectionGateway(never)
-	stopFirst := start(first)
+	stopFirst := start(first, nil)
 	first.await(t, 1, "the first agent")
 
 	second := newElectionGateway(func() bool {
@@ -154,14 +206,18 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 		defer mu.Unlock()
 		return firstStopped
 	})
-	stopSecond := start(second)
+	lease := newLeaseReads()
+	stopSecond := start(second, lease)
 	defer stopSecond()
 	// The second agent contends for the lease while the first one holds it and keeps
-	// reporting. How many attempts the second makes in that window is not counted; a
-	// second agent outside the election would report at once, and
-	// TestManagerElectsOnTheCellsLease holds the option itself.
+	// reporting: the first is stopped only after the second read the lease twice, so it
+	// tried and failed to take it at least once, and asked for no version meanwhile.
+	lease.await(t, 2)
+	if _, early := second.counts(); early != 0 {
+		t.Fatalf("the second agent asked for versions %d times while it contended for the lease", early)
+	}
 	v, _ := first.counts()
-	first.await(t, v+40, "the first agent, elected")
+	first.await(t, v+1, "the first agent, elected")
 	mu.Lock()
 	firstStopped = true
 	mu.Unlock()
