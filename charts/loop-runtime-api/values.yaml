@@ -396,26 +396,15 @@ vault:
 
 rbac:
   create: true
-  # T5.13 of plan 2026-06-02-openbao-adoption v1.3 — closes deep review
-  # finding #1 (cluster-wide secrets/configmaps grant = catastrophic blast
-  # radius). When true (default backward compat for unreleased clusters),
-  # loop-runtime-api retains cluster-wide secrets/configmaps RBAC for existing
-  # deploys. Flip to false only AFTER per-tenant Role rollout via
-  # tenant-controller reconcile (see operators/internal/tenant/tenant_rbac.go).
-  # Phased cutover: Day 0 deploy keeps current behavior; Day N flip to false.
-  legacyClusterWideSecrets: true
+  # The ClusterRole grants no Secret, ConfigMap or platform CR: those the API uses live in
+  # the release namespace and are granted by the Role in
+  # templates/rbac-control-plane-namespace.yaml, which rbac.create renders (#1374).
   # ArgoCD Applications: get/list/watch/patch/delete, cluster-wide. The API reads an
   # Application's labels to attribute a sync notification to its release, and the
   # administrative tenant eviction lists, de-finalizes and deletes a tenant's
   # Applications. Off by default, so an install that never granted it keeps its RBAC;
   # without it both paths answer Forbidden. The Helmfile bootstrap turns it on.
   argocdApplications: false
-  # A Role in the release namespace: secrets get/create/update/delete. The secret-sync
-  # broker writes and deletes one Secret per tenant secret there, and the ArgoCD token
-  # provider persists the token it mints. Namespaced, so a delete reaches one namespace;
-  # it keeps both paths working once legacyClusterWideSecrets is off. Off by default for
-  # the same reason as above; the Helmfile bootstrap turns it on.
-  controlPlaneSecrets: false
 
 startupProbe:
   enabled: true

@@ -67,14 +67,6 @@ rules:
   # that namespace. The grant is the namespaced Role in role-secret-access.yaml.
   # Build and cell clusters are reached through kubeconfigs with their own
   # identity, so no Secret access there is granted by this chart.
-  {{- if .Values.rbac.legacyClusterWideSecrets }}
-  # Cutover escape hatch (values.yaml rbac.legacyClusterWideSecrets): an
-  # operator image that predates the scoped Secret cache lists Secrets in
-  # every namespace. Read only; off by default.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  {{- end }}
 
   # --- PriorityClasses: read only. The cell's tenant-priority-classes release
   # installs them; the tenant reconcile checks the one of each tenant's plan (#682).

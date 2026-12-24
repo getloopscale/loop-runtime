@@ -215,11 +215,10 @@ tmpVolume:
 networkPolicy:
   enabled: false
 
-# The two grants the API's code paths need beyond the published defaults — see
-# rbac.argocdApplications and rbac.controlPlaneSecrets in values.yaml.
+# The grant the API's code paths need beyond the published defaults: see
+# rbac.argocdApplications in values.yaml.
 rbac:
   argocdApplications: true
-  controlPlaneSecrets: true
 
 # api.<domain> on the websecure entry point, with the edge rate and body limits and a
 # cert-manager certificate. The host was never parameterised by environment on this path
