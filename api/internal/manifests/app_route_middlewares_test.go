@@ -34,8 +34,8 @@ func routesOf(t *testing.T, input RenderInput) []traefikIngressRoute {
 // Every public route of an app, its platform host and each custom domain, caps the request
 // body with the app's own body-limit middleware (#678), rendered beside the route with the
 // tenant plan's cap. Nothing else: no middleware that sets headers (the per-request CSP nonce
-// of #59), and no Middleware of another namespace, which the cell's Traefik does not follow
-// (#1324). The rate limit per client (#677) is the cell's websecure entry point's, in front of
+// of #59), and no Middleware of another namespace, which the cells' Traefik is to stop
+// following (#1324). The rate limit per client (#677) is the cell's websecure entry point's, in front of
 // every route, so it is not a route Middleware.
 func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 	input := baseInput()

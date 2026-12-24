@@ -320,25 +320,54 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		})
 		expectAllowed(t, "operator writes a route to a Service of its own namespace named as the KEDA proxy", c.operator.Create(ctx, local, client.DryRunAll))
 		// A route rendered before the interceptor Service leads to the keda Service itself, and
-		// stays admitted until every environment is rendered again (#1324): with its route header
-		// Middleware, and never without it.
+		// stays admitted until every environment is rendered again (#1324): as the API rendered
+		// it, on create and on update of a stored route, and never without its route header.
+		legacy := legacyInterceptorRoutes(t, ns)
 		toKeda := func(o *unstructured.Unstructured) {
 			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
-			for i := range rs {
-				rs[i].(map[string]any)["services"] = []any{map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}}
+			old := legacy()
+			for i := range old {
+				if i < len(rs) {
+					old[i].(map[string]any)["match"] = rs[i].(map[string]any)["match"]
+				}
 			}
-			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+			if err := unstructured.SetNestedSlice(o.Object, old, "spec", "routes"); err != nil {
 				t.Fatal(err)
 			}
 		}
-		expectAllowed(t, "operator writes a route rendered before the interceptor Service, to the keda Service with its route header",
+		expectAllowed(t, "operator writes a route as rendered before the interceptor Service",
 			c.operator.Create(ctx, variant("-legacy", toKeda), client.DryRunAll))
+		stored := want.DeepCopy()
+		if err := c.operator.Get(ctx, client.ObjectKeyFromObject(want), stored); err != nil {
+			t.Fatal(err)
+		}
+		toKeda(stored)
+		expectAllowed(t, "operator updates a stored route to the form rendered before the interceptor Service",
+			c.operator.Update(ctx, stored, client.DryRunAll))
 		expectPolicy(t, "operator writes a route to the keda Service without the route header Middleware",
 			c.operator.Create(ctx, variant("-legacy", func(o *unstructured.Unstructured) {
 				toKeda(o)
 				editMiddlewares(func(m []any) []any { return m[:len(m)-1] })(o)
 			})), writesPolicy, ingressRule)
 		refusedPathsToTheInterceptor(t, c, ns, want.GetLabels())
+	}
+}
+
+// legacyInterceptorRoutes returns a fresh copy, for each call, of the routes of
+// testdata/legacy/interceptor-routes.yaml in namespace ns.
+func legacyInterceptorRoutes(t *testing.T, ns string) func() []any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "legacy", "interceptor-routes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("NAMESPACE"), []byte(ns))
+	return func() []any {
+		var routes []any
+		if err := yaml.Unmarshal(raw, &routes); err != nil {
+			t.Fatal(err)
+		}
+		return routes
 	}
 }
 

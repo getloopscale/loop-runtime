@@ -212,7 +212,8 @@ func TestEveryRouteOfAnAppAtZeroWritesItsRouteHeader(t *testing.T) {
 }
 
 // The route of an app at zero reaches the interceptor through an ExternalName Service of its
-// own namespace, since a cell's Traefik takes no reference across namespaces (#1324). The
+// own namespace, since the cells' Traefik is to stop following references across namespaces
+// (#1324). The
 // render writes that Service once for the environment, only when an app scales to zero.
 func TestTheInterceptorIsReachedThroughAServiceOfTheEnvironment(t *testing.T) {
 	input := baseInput()

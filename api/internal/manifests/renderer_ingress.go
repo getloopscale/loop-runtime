@@ -37,8 +37,8 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 	}
 }
 
-// An app route references only Middlewares of its own namespace: the Traefik of a cell takes no
-// reference across namespaces (infra/helm/traefik/values-cell.yaml, #1324).
+// An app route references only Middlewares of its own namespace, so it keeps working once the
+// cells' Traefik stops following references across namespaces (#1324).
 //
 // The cells' rate limit (infra/helm/traefik/middlewares.yaml: 100 requests a second and a
 // burst of 200 per client, keyed as #393 describes, #677) is not a route Middleware: the cell's
