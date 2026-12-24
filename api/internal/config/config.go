@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/pkg/gitearepo"
 )
 
@@ -432,6 +433,14 @@ type Config struct {
 	// BillingUpgradeURL is the upgrade link a quota refusal points to
 	// (BILLING_UPGRADE_URL).
 	BillingUpgradeURL string
+	// BillingStanding is the policy every reader of an Account's plan and standing uses. Its
+	// grace period is how long an Account whose renewal failed keeps running before it is
+	// suspended, counted from when the subscription became past_due or unpaid
+	// (LOOP_RUNTIME_BILLING_GRACE_PERIOD, #1388). The default, 14 days, covers Stripe's
+	// Smart Retries, which retry a failed payment for up to 2 weeks by default
+	// (https://docs.stripe.com/billing/revenue-recovery/smart-retries). A grace period that
+	// is not positive is a load error, so Validate refuses to start.
+	BillingStanding standing.Policy
 
 	// Roadmap 07 — Backpressure and Admission Control.
 	//
@@ -700,6 +709,7 @@ func Load() Config {
 		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
 		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
 		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
+		BillingStanding:          l.billingStanding("LOOP_RUNTIME_BILLING_GRACE_PERIOD", 14*24*time.Hour),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -1249,6 +1259,15 @@ func (l *envLoader) int(key string, defaultValue int) int {
 
 // duration returns the variable as a Go duration ("30s", "5m", "1h"), or
 // defaultValue when it is unset. A bare number has no unit and is rejected.
+// billingStanding reads the grace period of the billing standing policy.
+func (l *envLoader) billingStanding(key string, defaultValue time.Duration) standing.Policy {
+	policy, err := standing.NewPolicy(l.duration(key, defaultValue))
+	if err != nil {
+		l.errs = append(l.errs, fmt.Errorf("%s: %w", key, err))
+	}
+	return policy
+}
+
 func (l *envLoader) duration(key string, defaultValue time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {

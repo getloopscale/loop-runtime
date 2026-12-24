@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
@@ -27,19 +29,27 @@ import (
 // tenants, so the Account plan of any sibling tenant is another tenant's row.
 // Measured against the migrated schema: a "pro" Account read "" through
 // loop_runtime_api and "pro" through loop_runtime_worker, for both lookups.
+//
+// The plan is the one the Account's standing grants (api/internal/billing/standing): a
+// subscription in Stripe's retries keeps its plan, a canceled one is Starter.
 type PlanLimitsStore struct {
 	DB db.DBTX
+	// Standing is the grace period policy the plan and the standing are evaluated with.
+	Standing standing.Policy
+	// Now is the clock the grace period is measured on; nil is time.Now.
+	Now func() time.Time
 }
 
 // NewPlanLimitsStore builds the adapter over a cross-tenant connection.
-func NewPlanLimitsStore(crossTenant db.DBTX) *PlanLimitsStore {
-	return &PlanLimitsStore{DB: crossTenant}
+func NewPlanLimitsStore(crossTenant db.DBTX, policy standing.Policy) *PlanLimitsStore {
+	return &PlanLimitsStore{DB: crossTenant, Standing: policy}
 }
 
 var (
 	_ enforcement.LimitsStore           = (*PlanLimitsStore)(nil)
 	_ enforcement.AccountLimitOverrides = (*PlanLimitsStore)(nil)
 	_ planlimits.Store                  = (*PlanLimitsStore)(nil)
+	_ standing.Source                   = (*PlanLimitsStore)(nil)
 )
 
 // activeOverrides is the filter of the unexpired overrides of the Account of
@@ -104,30 +114,37 @@ func (s *PlanLimitsStore) GetTenantPlan(ctx context.Context, tenantID string) (s
 }
 
 // GetAccountPlanByTenant resolves the plan of the tenant's Account (M4; one
-// subscription per Account since M2 — UNIQUE(account_id)), joining through
-// tenants.account_id (NOT NULL since M3 000044). Like GetTenantPlan, an
-// Account with no active subscription answers ("", nil): the Starter cap,
-// never an outage.
+// subscription per Account since M2, UNIQUE(account_id)), joining through
+// tenants.account_id (NOT NULL since M3 000044). It is the plan the Account's standing
+// grants. An Account with no subscription answers ("", nil): the Starter cap, never an
+// outage.
 func (s *PlanLimitsStore) GetAccountPlanByTenant(ctx context.Context, tenantID string) (string, error) {
-	return s.plan(ctx, "account plan", tenantID,
-		`SELECT plan FROM subscriptions
-		 WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1)
-		   AND status IN ('active', 'trialing') LIMIT 1`)
+	st, found, err := s.accountStanding(ctx, tenantID)
+	if err != nil || !found {
+		return "", err
+	}
+	return st.Plan, nil
 }
 
-func (s *PlanLimitsStore) plan(ctx context.Context, what, tenantID, query string) (string, error) {
+// AccountStanding answers the standing of the tenant's Account.
+func (s *PlanLimitsStore) AccountStanding(ctx context.Context, tenantID string) (standing.Standing, error) {
+	st, _, err := s.accountStanding(ctx, tenantID)
+	return st, err
+}
+
+func (s *PlanLimitsStore) accountStanding(ctx context.Context, tenantID string) (standing.Standing, bool, error) {
 	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("plan limits store: no database configured")
+		return standing.Standing{}, false, fmt.Errorf("plan limits store: no database configured")
 	}
-	var plan string
-	err := s.DB.QueryRow(ctx, query, tenantID).Scan(&plan)
-	if errors.Is(err, db.ErrNoRows) {
-		return "", nil
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
 	}
+	st, found, err := readAccountStanding(s.DB.QueryRow(ctx, accountSubscriptionQuery, tenantID), s.Standing, now(), tenantID)
 	if err != nil {
-		return "", fmt.Errorf("plan limits store: %s for tenant %s: %w", what, tenantID, err)
+		return standing.Standing{}, false, fmt.Errorf("plan limits store: %w", err)
 	}
-	return plan, nil
+	return st, found, nil
 }
 
 // GetLimits returns the (hard, soft) caps of a plan for a metric: a NULL

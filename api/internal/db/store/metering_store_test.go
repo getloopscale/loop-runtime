@@ -290,7 +290,7 @@ func TestMeteringStore_MeterCompute_SamePeriod_WritesCounterAndUsage(t *testing.
 	const cellID = "cell-ws-mc-same"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '10 seconds'")
 
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	advanced, delta, err := store.MeterCompute(ctx, MeterInput{
 		TenantID:     tenantID,
 		Metric:       "cpu_core_seconds",
@@ -366,7 +366,7 @@ func TestMeteringStore_MeterCompute_Held_NoBill(t *testing.T) {
 	const tenantID = "tn-ws-held"
 	const cellID = "cell-ws-held"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	in := MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
 		ReqMillicore: 500, Gen: meteringGen, LoopName: meteringLoopName, LeaderCell: cellID,
@@ -427,7 +427,7 @@ func TestMeteringStore_MeterCompute_ZeroDelta_NoUsageRow(t *testing.T) {
 	const tenantID = "tn-ws-zero"
 	const cellID = "cell-ws-zero"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterCompute(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -474,7 +474,7 @@ func TestMeteringStore_MeterComputeSplit_WritesTwoUsageRecords(t *testing.T) {
 	const tenantID = "tn-ws-split"
 	const cellID = "cell-ws-split"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "metering_period_start(now()) - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterComputeSplit(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -546,7 +546,7 @@ func TestMeteringStore_MeterComputeSplit_MultiMonthGap_NoMisattribution(t *testi
 	const cellID = "cell-ws-mmgap"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID,
 		"metering_period_start(now() - interval '2 months') - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterComputeSplit(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -599,7 +599,7 @@ func TestMeteringStore_MeterCompute_ExactlyOnce_TwoConcurrentPasses(t *testing.T
 	const tenantID = "tn-ws-once"
 	const cellID = "cell-ws-once"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	in := MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
 		ReqMillicore: 500, Gen: meteringGen, LoopName: meteringLoopName, LeaderCell: cellID,
@@ -666,7 +666,7 @@ func TestMeteringStore_MeterCompute_FencedWriterRejected(t *testing.T) {
 	const tenantID = "tn-ws-fence"
 	const cellID = "cell-ws-fence"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterCompute(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -700,7 +700,7 @@ func TestMeteringStore_MeterCompute_NegativeDeltaClockSkew_NoDecrement(t *testin
 	const tenantID = "tn-ws-skew"
 	const cellID = "cell-ws-skew"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() + interval '1 hour'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterCompute(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -742,7 +742,7 @@ func TestMeteringStore_GetPlanTierForTenant(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM subscriptions WHERE tenant_id=$1`, tenantID) })
 
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	tier, err := store.GetPlanTierForTenant(ctx, tenantID)
 	if err != nil {
 		t.Fatalf("GetPlanTierForTenant: %v", err)
@@ -768,7 +768,7 @@ func TestMeteringStore_GetCellForTenant(t *testing.T) {
 	const tenantID = "tn-ws-cell"
 	const cellID = "cell-ws-cell-xyz"
 	seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now()")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	cell, found, err := store.GetCellForTenant(ctx, tenantID)
 	if err != nil {
@@ -799,7 +799,7 @@ func TestMeteringStore_GetMeteringCursor_ReturnsSeededValue(t *testing.T) {
 	const cellID = "cell-ws-getcursor"
 	seeded := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now() - interval '90 seconds'")
 
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	got, found, err := store.GetMeteringCursor(ctx, tenantID, "cpu_core_seconds", cellID)
 	if err != nil {
 		t.Fatalf("GetMeteringCursor: %v", err)
@@ -817,7 +817,7 @@ func TestMeteringStore_GetMeteringCursor_ReturnsSeededValue(t *testing.T) {
 // absorbed, never leaked to the caller). The worker seeds first (SC-5), then reads.
 func TestMeteringStore_GetMeteringCursor_NotFoundBeforeSeed(t *testing.T) {
 	ctx, pool := meteringPool(t)
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 	got, found, err := store.GetMeteringCursor(ctx, "tn-never-seeded-xyz", "cpu_core_seconds", "cell-none")
 	if err != nil {
 		t.Fatalf("GetMeteringCursor(unseeded): %v", err)
@@ -848,7 +848,7 @@ func restoreMeteringConfig(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 func TestMeteringStore_IsMeteringEnabled_DisabledWhenSeeded(t *testing.T) {
 	ctx, pool := meteringPool(t)
 	restoreMeteringConfig(t, ctx, pool)
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	enabled, found, err := store.IsMeteringEnabled(ctx)
 	if err != nil {
@@ -870,7 +870,7 @@ func TestMeteringStore_IsMeteringEnabled_EnabledWhenFlagTrue(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE metering_config SET enabled = true WHERE id = true`); err != nil {
 		t.Fatalf("flip switch: %v", err)
 	}
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	enabled, found, err := store.IsMeteringEnabled(ctx)
 	if err != nil {
@@ -890,7 +890,7 @@ func TestMeteringStore_IsMeteringEnabled_AbsentRow_EC5_DefaultDisabled(t *testin
 	if _, err := pool.Exec(ctx, `DELETE FROM metering_config WHERE id = true`); err != nil {
 		t.Fatalf("delete config row: %v", err)
 	}
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	enabled, found, err := store.IsMeteringEnabled(ctx)
 	if err != nil {
@@ -911,7 +911,7 @@ func TestMeteringStore_IsMeteringEnabled_AbsentRow_EC5_DefaultDisabled(t *testin
 func TestMeteringStore_IsMeteringEnabled_QueryError_FailsSafeDisabled(t *testing.T) {
 	ctx, pool := meteringPool(t)
 	restoreMeteringConfig(t, ctx, pool)
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel() // force the query to fail
@@ -978,7 +978,7 @@ func TestMeteringStore_NamespacesForTenant_AllProjectEnvNamespaces(t *testing.T)
 		"web": {"staging", "production"},
 		"api": {"staging"},
 	})
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	got, err := store.NamespacesForTenant(ctx, tenantID)
 	if err != nil {
@@ -1016,7 +1016,7 @@ func TestMeteringStore_NamespacesForTenant_ZeroProjects_EmptyNotError(t *testing
 	const tenantID = "tn-ws-ns-empty"
 	const cellID = "cell-ws-ns-empty"
 	seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "now()")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	got, err := store.NamespacesForTenant(ctx, tenantID)
 	if err != nil {
@@ -1074,7 +1074,7 @@ func TestMeteringStore_SeedMeteringCursor_Idempotent(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM metering_cursor WHERE tenant_id=$1`, tenantID); err != nil {
 		t.Fatalf("clear cursor: %v", err)
 	}
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	if err := store.SeedMeteringCursor(ctx, tenantID, "cpu_core_seconds", cellID); err != nil {
 		t.Fatalf("SeedMeteringCursor: %v", err)
@@ -1108,7 +1108,7 @@ func TestMeteringStore_SeedMeteringCursor_Idempotent(t *testing.T) {
 // an actual same-period HOLDS. The correct writer bills on the next tick.
 func TestMeteringStore_DispatchClockDisagreement_HoldsNotMisbills(t *testing.T) {
 	ctx, pool := meteringPool(t)
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	// Direction 1: actual straddle, but the SAME-PERIOD writer is invoked → the
 	// `period_of(now()) = period_of(expected)` predicate fails → HELD.
@@ -1158,7 +1158,7 @@ func TestMeteringStore_MeterComputeSplit_ContinuesNotResets(t *testing.T) {
 	const tenantID = "tn-ws-cont"
 	const cellID = "cell-ws-cont"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "metering_period_start(now()) - interval '10 seconds'")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, _, err := store.MeterComputeSplit(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
@@ -1227,7 +1227,7 @@ func TestMeteringStore_MeterCompute_UnderRealWorkerRLS(t *testing.T) {
 	const cellID = "cell-ws-rls"
 	expected := seedMeteringFixtureCommitted(t, octx, ownerPool, tenantID, cellID, "now() - interval '10 seconds'")
 
-	store := NewMeteringStore(workerPool)
+	store := NewMeteringStore(workerPool, testStanding)
 	adv, delta, err := store.MeterCompute(wctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,
 		ReqMillicore: 500, Gen: meteringGen, LoopName: meteringLoopName, LeaderCell: cellID,
@@ -1302,7 +1302,7 @@ func TestMeteringStore_MeterCompute_ClampsLongGap(t *testing.T) {
 	const tenantID = "tn-ws-clamp"
 	const cellID = "cell-ws-clamp"
 	expected := seedMeteringFixtureCommitted(t, ctx, pool, tenantID, cellID, "metering_period_start(now())")
-	store := NewMeteringStore(pool)
+	store := NewMeteringStore(pool, testStanding)
 
 	adv, delta, err := store.MeterCompute(ctx, MeterInput{
 		TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID, Expected: expected,

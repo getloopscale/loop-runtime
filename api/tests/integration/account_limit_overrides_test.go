@@ -73,7 +73,7 @@ func overrideFixture(t *testing.T) (*store.PostgresProjectStore, *enforcement.Pl
 	projects, std := projectCapStore(t)
 	projectCapSeed(t, std, overrideOwner, overrideAcct, overrideTn1, overrideTn2, "starter")
 	t.Cleanup(func() { projectCapCleanup(t, std, overrideOwner) })
-	limits := store.NewPlanLimitsStore(&db.PgxAdapter{Pool: workerPool(t)})
+	limits := store.NewPlanLimitsStore(&db.PgxAdapter{Pool: workerPool(t)}, testStanding)
 	return projects, enforcement.NewPlanLimiter(limits, slog.New(slog.NewTextHandler(io.Discard, nil))), limits, std
 }
 

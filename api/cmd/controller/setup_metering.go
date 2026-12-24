@@ -106,6 +106,7 @@ func startMeteringLoop(shutdownCtx context.Context, bgWg *sync.WaitGroup, cfg co
 		MaxDelta:       meteringMaxDelta,
 		MaxConcurrency: meteringMaxConcurrency,
 		Lease:          lease,
+		Standing:       cfg.BillingStanding,
 	})
 
 	bgWg.Add(1)

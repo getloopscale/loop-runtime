@@ -178,7 +178,7 @@ func main() {
 		// tenants and 1 project each read 1 through the request pool and 2
 		// through loop_runtime_worker. See internal/db/store/project_wrapper.go.
 		wireCrossTenantLookups(dbDeps, bgAdapter)
-		wirePlanEnforcement(dbDeps, bgAdapter, logger)
+		wirePlanEnforcement(dbDeps, bgAdapter, cfg.BillingStanding, logger)
 		projectCap := newProjectCapEnforcement(dbDeps.PlanLimiter, bgAdapter)
 		wireProjectCap(dbDeps.PostgresProjects, projectCap)
 		workflows, err = setupWorkflows(cfg, httpTransport, logger)
@@ -192,7 +192,7 @@ func main() {
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
 			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
 			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
-		buildQuota := newPushBuildQuota(dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
+		buildQuota := newPushBuildQuota(planStanding(dbDeps), dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
 			orchDeps.ReleaseScaler.Capacity = cellCapacity
 		}

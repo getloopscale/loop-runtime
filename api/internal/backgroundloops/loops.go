@@ -199,7 +199,7 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	loop.WithDeployEventStore(store.NewDeployEventStoreSqlc())
 	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
 	// background pool: plan lookups carry no tenant scope.
-	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool))
+	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding))
 	if cfg.TenantRegistryECR && d.ImageSizeCap == nil {
 		// A build loop without the cap would release images of any size.
 		panic("backgroundloops: the tenant registry is ECR and Deps.ImageSizeCap is nil: build it with NewImageSizeCap")
@@ -285,7 +285,7 @@ func newDomainProvisioner(cfg config.Config, d Deps, logger *slog.Logger) *domai
 			ProgressiveDelivery:   cfg.ProgressiveDelivery,
 			LeanResources:         cfg.LeanResources,
 			// The plan the deploy rendered with, from the same store (#682).
-			Plans: store.NewPlanLimitsStore(d.WorkerPool),
+			Plans: store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding),
 		})
 	// The provisioner renders the running release again to add or remove a
 	// host, and must write the saved scale, not the build's. On the background
@@ -345,7 +345,7 @@ func NewImageSizeCap(ctx context.Context, cfg config.Config, workerPool *db.PgxA
 	return &imagecheck.SizeCap{
 		Registry: registry,
 		// On the background pool: plan lookups carry no tenant scope.
-		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool), logger),
+		Limits:      enforcement.NewPlanLimiter(store.NewPlanLimitsStore(workerPool, cfg.BillingStanding), logger),
 		RegistryURL: cfg.RegistryURL,
 		UpgradeURL:  cfg.BillingUpgradeURL,
 	}, nil

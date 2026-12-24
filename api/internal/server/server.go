@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/auth/authhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
@@ -258,6 +259,10 @@ type RouteGuards struct {
 	// pulls, build minutes) against per-plan caps. Nil passes through and
 	// records the decision as `disabled`.
 	CostEnforcer *policy.CostEnforcer
+	// Standing answers the billing standing of a tenant's Account; the routes that build,
+	// deploy or change what runs refuse a suspended Account with it. Set together with
+	// PlanLimiter; nil passes through.
+	Standing standing.Source
 	// UpgradeURL is where a plan-limit refusal points the user.
 	UpgradeURL string
 	// PGPoolGate refuses mutations while the database pool is saturated

@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/billinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	mwaudit "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
@@ -42,6 +43,10 @@ type routeChains struct {
 	// deployPath refuses a deploy, rollback or promotion while a dependency of the deploy
 	// path is down (#1016).
 	deployPath middleware
+
+	// standing refuses a build, a deploy or a change to what runs while the Account is
+	// suspended for an unpaid renewal (#1388).
+	standing middleware
 
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
@@ -113,6 +118,7 @@ func newRouteChains(cfg Config) routeChains {
 	// M4 (account-level tenancy, Phase 2): there is no per-tenant projects
 	// gate here — the project cap is enforced per Account at the single
 	// creation path (PostgresProjectStore, advisory-lock count+insert).
+	c.standing = billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
 	c.buildQuota = planGate("builds_per_month", usage.BuildsThisMonth)
 	// plan_limits.environments applies to each project and leaves out production and the
 	// previews, so the gate counts the project the request names (#257).
@@ -215,7 +221,7 @@ func registerProjectRoutes(r chi.Router, cfg Config, ch routeChains) {
 	}
 	r.Get("/api/v1/projects", h.List)
 	r.Get("/api/v1/projects/{name}", h.Get)
-	r.With(ch.limited(audited("project.created", "project"))...).Post("/api/v1/projects", h.Create)
+	r.With(ch.limited(audited("project.created", "project"), ch.standing)...).Post("/api/v1/projects", h.Create)
 	r.With(ch.limited(audited("project.deleted", "project"))...).Delete("/api/v1/projects/{name}", h.Delete)
 	r.With(ch.limited(audited("environment.deleted", "environment"))...).Delete("/api/v1/projects/{name}/environments/{env}", h.DeleteEnvironment)
 	r.Get("/api/v1/project-deletions/{id}", h.GetDeletion)
@@ -290,9 +296,9 @@ func registerBuildRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/builds/{id}", cfg.BuildHandler.Get)
-	// Wave 1 T1.9: rate limit → idempotency → builds/month cap → build-minutes
-	// cap → handler. Either cap can answer 402 with its own upgrade copy.
-	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
+	// Wave 1 T1.9: rate limit → idempotency → standing → builds/month cap →
+	// build-minutes cap → handler. Each can answer 402 with its own copy.
+	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.standing, ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
 	r.With(ch.limited(audited("build.cancelled", "build"))...).Post("/api/v1/builds/{id}/cancel", cfg.BuildHandler.Cancel)
 }
 
@@ -362,18 +368,18 @@ func registerProjectReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Scale, cfg.ScaleHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), which requires `dbAdapter`") {
-		r.With(ch.limited(audited("project.scaled", "project"))...).Post("/api/v1/projects/{name}/scale", cfg.ScaleHandler.Scale)
+		r.With(ch.limited(audited("project.scaled", "project"), ch.standing)...).Post("/api/v1/projects/{name}/scale", cfg.ScaleHandler.Scale)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Rollback, cfg.RollbackHandler != nil,
 		"no database — comes from `orchDeps`. Without it there is no way to revert a release") {
-		r.With(ch.limited(audited("rollback.executed", "release"))...).Post("/api/v1/projects/{name}/rollback", ch.deployPath(http.HandlerFunc(cfg.RollbackHandler.Create)).ServeHTTP)
+		r.With(ch.limited(audited("rollback.executed", "release"), ch.standing)...).Post("/api/v1/projects/{name}/rollback", ch.deployPath(http.HandlerFunc(cfg.RollbackHandler.Create)).ServeHTTP)
 		// Each rollback as an operation of its own: who, from and to which
 		// release, and how it ended.
 		r.Get("/api/v1/projects/{name}/rollbacks", cfg.RollbackHandler.List)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Promote, cfg.PromoteHandler != nil,
 		"no database — comes from `orchDeps`") {
-		r.With(ch.limited(audited("release.promoted", "release"))...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
+		r.With(ch.limited(audited("release.promoted", "release"), ch.standing)...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
 	}
 }
 
@@ -409,6 +415,7 @@ func registerBillingRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/billing", cfg.BillingHandler.Get)
+	r.Get("/api/v1/billing/standing", cfg.BillingHandler.Standing)
 	// `owner`, as loop-console requires for the same capability: any member
 	// opening the billing portal is horizontal escalation to invoices,
 	// payment method and history.
@@ -423,7 +430,7 @@ func registerEnvironmentRoutes(r chi.Router, cfg Config, ch routeChains) {
 	}
 	r.Get("/api/v1/environments", cfg.EnvironmentHandler.List)
 	r.Get("/api/v1/environments/{name}", cfg.EnvironmentHandler.Get)
-	r.With(ch.limited(audited("environment.created", "environment"), ch.environmentQuota)...).Post("/api/v1/environments", cfg.EnvironmentHandler.Create)
+	r.With(ch.limited(audited("environment.created", "environment"), ch.standing, ch.environmentQuota)...).Post("/api/v1/environments", cfg.EnvironmentHandler.Create)
 	r.With(ch.limited(audited("environment.deleted", "environment"))...).Delete("/api/v1/environments/{name}", cfg.EnvironmentHandler.Delete)
 }
 
@@ -441,7 +448,7 @@ func registerDomainRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/domains", cfg.DomainHandler.List)
 	r.Get("/api/v1/domains/{domain}", cfg.DomainHandler.Get)
 	r.Get("/api/v1/domains/{domain}/dns-records", cfg.DomainHandler.ListDNSRecords)
-	r.With(gatedBy("admin", ch.idempotentWith(audited("domain.added", "domain")))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
+	r.With(gatedBy("admin", ch.idempotentWith(audited("domain.added", "domain"), ch.standing))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
 	// J11D7 LOCKED ADR: /verify uses the per-(tenant, domain) limiter in front
 	// of the tenant-wide one; without it, the tenant limiter alone (ADR D3).
 	verify := ch.limited(audited("domain.verified", "domain"))
@@ -481,7 +488,7 @@ func registerPreviewRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/projects/{project}/previews", cfg.PreviewHandler.List)
 	r.Get("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Get)
 	r.With(ch.limited(audited("preview.deleted", "preview"))...).Delete("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Delete)
-	r.With(ch.idempotentWith(audited("preview.created", "preview"))...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
+	r.With(ch.idempotentWith(audited("preview.created", "preview"), ch.standing)...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
 }
 
 func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {

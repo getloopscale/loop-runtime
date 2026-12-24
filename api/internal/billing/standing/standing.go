@@ -14,6 +14,7 @@
 package standing
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
@@ -81,6 +82,16 @@ type Standing struct {
 	State       State
 	Plan        string
 	GraceEndsAt time.Time
+}
+
+// RefusesChanges reports whether the Account is refused builds, deploys and every change to
+// what runs. A suspended Account keeps its data and may still delete what it has.
+func (s Standing) RefusesChanges() bool { return s.State == Suspended }
+
+// Source answers the standing of a tenant's Account. store.PlanLimitsStore implements it,
+// over the cross-tenant pool.
+type Source interface {
+	AccountStanding(ctx context.Context, tenantID string) (Standing, error)
 }
 
 // Policy is the grace period a delinquent Account has before its suspension.

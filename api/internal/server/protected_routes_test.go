@@ -174,7 +174,7 @@ var protectedFamilies = []protectedFamily{
 	{surfaces.TenantDeletion, func(c *Config) { c.TenantDeletionStore = nil }, []string{
 		"DELETE /api/v1/tenants/{id}", "POST /api/v1/tenants/{id}/restore"}},
 	{surfaces.Billing, func(c *Config) { c.BillingHandler = nil }, []string{
-		"GET /api/v1/billing", "POST /api/v1/billing/portal"}},
+		"GET /api/v1/billing", "GET /api/v1/billing/standing", "POST /api/v1/billing/portal"}},
 	{surfaces.Environments, func(c *Config) { c.EnvironmentHandler = nil }, []string{
 		"GET /api/v1/environments", "GET /api/v1/environments/{name}", "POST /api/v1/environments",
 		"DELETE /api/v1/environments/{name}"}},
