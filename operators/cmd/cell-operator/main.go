@@ -76,7 +76,7 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
-	if err := addDelivery(mgr, cfg, gateway); err != nil {
+	if _, err := addDelivery(mgr, cfg, gateway); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -133,8 +133,8 @@ type cellGateway interface {
 }
 
 // addDelivery adds the delivery agent and the status reporter to mgr, both under its
-// election.
-func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) error {
+// election, and returns the reporter.
+func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryagent.Reporter, error) {
 	agent, err := deliveryagent.New(deliveryagent.Config{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
@@ -150,14 +150,14 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) error {
 		Log:           ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := mgr.Add(agent); err != nil {
-		return fmt.Errorf("add the delivery agent: %w", err)
+		return nil, fmt.Errorf("add the delivery agent: %w", err)
 	}
 	reader, err := statusReader(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reporter, err := deliveryagent.NewReporter(deliveryagent.ReporterConfig{
 		CellID:            cfg.cellID,
@@ -169,10 +169,10 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) error {
 		Log:               ctrl.Log.WithName("status-reporter"),
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := mgr.Add(reporter); err != nil {
-		return fmt.Errorf("add the status reporter: %w", err)
+		return nil, fmt.Errorf("add the status reporter: %w", err)
 	}
-	return nil
+	return reporter, nil
 }

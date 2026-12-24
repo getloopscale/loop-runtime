@@ -119,18 +119,16 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 		batch: 1, pollInterval: 50 * time.Millisecond, maxBackoff: time.Second, statusInterval: 50 * time.Millisecond,
 		replyAttempts: 1, requestTimeout: 10 * time.Second, healthProbeAddr: "0", metricsAddr: "0",
 	}
-	// start runs one agent's manager as the binary builds it, as the agent's
-	// ServiceAccount. Only the lease's timings are shortened, so the test does not wait
-	// the production lease out.
+	// start runs one agent's manager as the binary builds it, lease timings included, as
+	// the agent's ServiceAccount. The first manager gives the lease up when it stops, so
+	// the second need not wait it out.
 	start := func(g *electionGateway) (stop func()) {
 		opts := managerOptions(cfg, cell.Scheme)
-		lease, renew, retry := 4*time.Second, 2*time.Second, 200*time.Millisecond
-		opts.LeaseDuration, opts.RenewDeadline, opts.RetryPeriod = &lease, &renew, &retry
 		mgr, err := ctrl.NewManager(cell.ConfigAs(celltest.ServiceAccount(celltest.AgentSA)), opts)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := addDelivery(mgr, cfg, g); err != nil {
+		if _, err := addDelivery(mgr, cfg, g); err != nil {
 			t.Fatal(err)
 		}
 		mctx, cancel := context.WithCancel(ctx)
@@ -158,8 +156,10 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 	})
 	stopSecond := start(second)
 	defer stopSecond()
-	// The second agent contends for the lease while the first one renews it and keeps
-	// reporting: forty more reports span ten of the second one's attempts at least.
+	// The second agent contends for the lease while the first one holds it and keeps
+	// reporting. How many attempts the second makes in that window is not counted; a
+	// second agent outside the election would report at once, and
+	// TestManagerElectsOnTheCellsLease holds the option itself.
 	v, _ := first.counts()
 	first.await(t, v+40, "the first agent, elected")
 	mu.Lock()
