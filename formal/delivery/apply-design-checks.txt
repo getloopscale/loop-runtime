@@ -68,6 +68,7 @@ quick apply-design-mutant-createpaused invariant:ScaleTransitionSafe
 quick apply-design-mutant-freshidentity invariant:RetirementIsMonotonic
 quick apply-design-mutant-protectclosure invariant:NoLiveChildDeleted
 quick apply-design-mutant-protectedcheck invariant:NoLiveChildDeleted
+quick apply-design-mutant-protectedcheck-activecontent invariant:ActiveContentKept
 quick apply-design-mutant-decisionversion invariant:RetirementIsMonotonic
 quick apply-design-mutant-preserveboth invariant:NoLiveChildDeleted
 quick apply-design-mutant-requery invariant:NoLiveChildDeleted
