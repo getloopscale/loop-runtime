@@ -14,5 +14,8 @@
 # `merge=union` can duplicate a line when two lanes write identical text. That
 # is visible in review and far cheaper than a fleet stalled on a conflict at
 # 3am with nobody awake to resolve it.
+#
+# CHANGELOG.md is not merged this way: a branch edits its own entry in later
+# commits, and the union kept every version of it on a rebase, without a
+# conflict (#1452). A conflict there shows both versions to whoever rebases.
 .claude/records/cycle-events.jsonl merge=union
-CHANGELOG.md merge=union
