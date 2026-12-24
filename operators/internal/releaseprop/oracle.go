@@ -24,6 +24,10 @@ type Object struct {
 	Generation      int64
 	Owners          []metav1.OwnerReference
 	Deleting        bool
+	// Labels, Annotations and Finalizers are compared for the objects of a StatusWritten
+	// resource, whose resourceVersion moves with their status.
+	Labels, Annotations map[string]string
+	Finalizers          []string
 }
 
 // Ref names an object by resource, namespace and name.
@@ -84,8 +88,12 @@ type Expectation struct {
 	// Foreign are the objects that are not the environment's, as listed before the sequence.
 	Foreign []Object
 	// StatusWritten are the resources whose resourceVersion their controllers move without
-	// any write of the operator: their objects are compared by UID and generation.
+	// any write of the operator: their objects are compared by UID, generation, owners,
+	// labels, annotations and finalizers.
 	StatusWritten map[schema.GroupResource]bool
+	// ControllerMetadata says whether a label, annotation (by key) or finalizer of a
+	// StatusWritten object is one its controller sets on its own, and so may change.
+	ControllerMetadata func(gr schema.GroupResource, key string) bool
 	// Exempt says why an object of the environment's namespaces has no owner by design (the
 	// namespace's own CA bundle, its default ServiceAccount, the operator's hold), or "".
 	Exempt func(Object) string
@@ -113,37 +121,56 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 		foreign[f.UID] = f
 		foreignRef[f.Ref()] = f
 	}
-	served := map[types.UID]bool{}
-	var serves func(o Object, seen map[types.UID]bool) bool
-	serves = func(o Object, seen map[types.UID]bool) bool {
-		if exp.Active[o.UID] {
-			return true
-		}
-		if v, ok := served[o.UID]; ok {
-			return v
-		}
-		if seen[o.UID] {
-			return false
-		}
-		seen[o.UID] = true
+	// The edges from each owner to its dependents, by UID within one namespace. The endpoints
+	// controller keeps one Endpoints per Service, of its name, with no owner reference: it
+	// hangs from its Service.
+	dependents := map[types.UID][]types.UID{}
+	for _, o := range objects {
 		owners := o.Owners
-		// The endpoints controller keeps one Endpoints per Service, of its name, with no owner
-		// reference: it hangs from its Service.
 		if len(owners) == 0 && o.GVR.GroupResource() == endpoints {
 			if svc, ok := byRef[Ref{GR: services, Namespace: o.Namespace, Name: o.Name}]; ok {
 				owners = []metav1.OwnerReference{{UID: svc.UID}}
 			}
 		}
-		ok := false
 		for _, ref := range owners {
-			if owner, found := byUID[ref.UID]; found && owner.Namespace == o.Namespace && serves(owner, seen) {
-				ok = true
-				break
+			// A root of the environment is an owner even once it is gone from the listing: an
+			// object naming it hangs from the environment.
+			if owner, ok := byUID[ref.UID]; ok && owner.Namespace == o.Namespace || exp.Roots[ref.UID] || exp.Active[ref.UID] {
+				dependents[ref.UID] = append(dependents[ref.UID], o.UID)
 			}
 		}
-		served[o.UID] = ok
-		return ok
 	}
+	// reach is every object a chain of owners leads from one of the roots to, the roots
+	// included: computed outward from the roots, so neither the order of the listing nor a
+	// cycle of owners changes it.
+	reach := func(roots map[types.UID]bool) map[types.UID]bool {
+		seen := map[types.UID]bool{}
+		var queue []types.UID
+		for uid := range roots {
+			seen[uid] = true
+			queue = append(queue, uid)
+		}
+		for len(queue) > 0 {
+			uid := queue[0]
+			queue = queue[1:]
+			for _, d := range dependents[uid] {
+				if !seen[d] {
+					seen[d] = true
+					queue = append(queue, d)
+				}
+			}
+		}
+		return seen
+	}
+	served := reach(exp.Active)
+	everyRoot := map[types.UID]bool{}
+	for uid := range exp.Roots {
+		everyRoot[uid] = true
+	}
+	for uid := range exp.Active {
+		everyRoot[uid] = true
+	}
+	underARoot := reach(everyRoot)
 	for _, o := range objects {
 		if !slices.Contains(exp.Namespaces, o.Namespace) {
 			continue
@@ -156,7 +183,7 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 		}
 		// An object being deleted under a root that serves is not an orphan: a workload scaled
 		// down deletes its pods.
-		if !serves(o, map[types.UID]bool{}) {
+		if !served[o.UID] {
 			out = append(out, Violation{Kind: Orphan, Object: o.String(), Detail: fmt.Sprintf("owners %s lead to no root of the release that serves", owners(o))})
 		}
 	}
@@ -165,7 +192,7 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 		switch {
 		case !ok:
 			out = append(out, Violation{Kind: Missing, Object: ref.String(), Detail: "the release that serves runs it, and it is not there"})
-		case o.Deleting || !serves(o, map[types.UID]bool{}):
+		case o.Deleting || !served[o.UID]:
 			out = append(out, Violation{Kind: Missing, Object: o.String(), Detail: "is not under a root of the release that serves"})
 		}
 	}
@@ -179,17 +206,18 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 			out = append(out, Violation{Kind: ForeignDeleted, Object: f.String(), Detail: detail})
 			continue
 		}
-		if exp.StatusWritten[f.GVR.GroupResource()] {
+		if gr := f.GVR.GroupResource(); exp.StatusWritten[gr] {
 			if o.Generation != f.Generation || o.Deleting {
 				out = append(out, Violation{Kind: ForeignChanged, Object: f.String(), Detail: fmt.Sprintf("generation %d became %d (deleting %t)", f.Generation, o.Generation, o.Deleting)})
+			}
+			if d := metadataChange(gr, f, o, exp.ControllerMetadata); d != "" {
+				out = append(out, Violation{Kind: ForeignChanged, Object: f.String(), Detail: d})
 			}
 		} else if o.ResourceVersion != f.ResourceVersion {
 			out = append(out, Violation{Kind: ForeignChanged, Object: f.String(), Detail: fmt.Sprintf("resourceVersion %s became %s", f.ResourceVersion, o.ResourceVersion)})
 		}
-		for _, ref := range o.Owners {
-			if exp.Roots[ref.UID] || exp.Active[ref.UID] {
-				out = append(out, Violation{Kind: Adopted, Object: f.String(), Detail: fmt.Sprintf("names root %s/%s", ref.Name, ref.UID)})
-			}
+		if underARoot[o.UID] {
+			out = append(out, Violation{Kind: Adopted, Object: f.String(), Detail: fmt.Sprintf("a chain of owners %s leads to a root of the environment", owners(o))})
 		}
 	}
 	// Every write the operator sent counts, whatever its outcome: a refused write to an object
@@ -236,4 +264,49 @@ func effectString(e releaseapply.Effect) string {
 	return fmt.Sprintf("%s %s %s/%s%s (precondition %s@%s, root %q, release %s r%d, attempt %s, audit %s): %s %d",
 		e.Verb, e.Resource, e.Namespace, e.Name, sub, e.PreconditionUID, e.PreconditionResourceVersion, e.Root,
 		e.ReleaseUID, e.Revision, e.Attempt, e.AuditID, e.Outcome, e.Code)
+}
+
+// metadataChange describes how the metadata the operator could write moved between the
+// listing before the sequence and now, leaving out what the object's controller sets on its
+// own; "" when nothing did.
+func metadataChange(gr schema.GroupResource, before, now Object, controller func(schema.GroupResource, string) bool) string {
+	own := func(key string) bool { return controller != nil && controller(gr, key) }
+	var changes []string
+	if !slices.EqualFunc(before.Owners, now.Owners, func(a, b metav1.OwnerReference) bool { return a.UID == b.UID }) {
+		changes = append(changes, fmt.Sprintf("owners %s became %s", owners(before), owners(now)))
+	}
+	for name, pair := range map[string][2]map[string]string{"label": {before.Labels, now.Labels}, "annotation": {before.Annotations, now.Annotations}} {
+		keys := map[string]bool{}
+		for k := range pair[0] {
+			keys[k] = true
+		}
+		for k := range pair[1] {
+			keys[k] = true
+		}
+		for k := range keys {
+			a, inA := pair[0][k]
+			b, inB := pair[1][k]
+			if !own(k) && (inA != inB || a != b) {
+				changes = append(changes, fmt.Sprintf("%s %s %q became %q", name, k, a, b))
+			}
+		}
+	}
+	strip := func(fs []string) []string {
+		var out []string
+		for _, f := range fs {
+			if !own(f) {
+				out = append(out, f)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	if a, b := strip(before.Finalizers), strip(now.Finalizers); !slices.Equal(a, b) {
+		changes = append(changes, fmt.Sprintf("finalizers %v became %v", a, b))
+	}
+	sort.Strings(changes)
+	if len(changes) == 0 {
+		return ""
+	}
+	return fmt.Sprint(changes)
 }

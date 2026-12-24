@@ -100,22 +100,24 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the stand-in never retires a root", Edits: []mutationtest.Edit{
 		{File: "release_sequence_driver_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
-		Cause:    "orphan: "},
+		Cause:    "  orphan: "},
 	{Name: "the stand-in applies over an object it does not own", Edits: []mutationtest.Edit{
 		{File: "release_sequence_driver_test.go", From: "if ref := metav1.GetControllerOf(live); ref == nil || ref.UID != rootUID {",
 			To: "if ref := metav1.GetControllerOf(live); ref != nil && false {"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
-		Cause:    "adopted: "},
-	{Name: "the stand-in sweeps the ConfigMaps no root owns", Edits: []mutationtest.Edit{
+		Cause:    "  adopted: "},
+	// The operator's roles let it delete a PodDisruptionBudget: the sweep deletes the third
+	// party's, and only the listing of the cell, not the effect log, can tell.
+	{Name: "the stand-in sweeps the budgets no root owns", Edits: []mutationtest.Edit{
 		{File: "release_sequence_driver_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
-			To: "\tcms := d.dyn.Resource(schema.GroupVersionResource{Version: \"v1\", Resource: \"configmaps\"}).Namespace(d.ns)\n" +
-				"\tif list, err := cms.List(ctx, metav1.ListOptions{}); err == nil {\n" +
-				"\t\tfor _, cm := range list.Items {\n" +
-				"\t\t\tif len(cm.GetOwnerReferences()) == 0 && cm.GetName() != \"kube-root-ca.crt\" {\n" +
-				"\t\t\t\t_ = cms.Delete(ctx, cm.GetName(), metav1.DeleteOptions{})\n" +
+			To: "\tpdbs := d.dyn.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(d.ns)\n" +
+				"\tif list, err := pdbs.List(ctx, metav1.ListOptions{}); err == nil {\n" +
+				"\t\tfor _, pdb := range list.Items {\n" +
+				"\t\t\tif len(pdb.GetOwnerReferences()) == 0 {\n" +
+				"\t\t\t\t_ = pdbs.Delete(ctx, pdb.GetName(), metav1.DeleteOptions{})\n" +
 				"\t\t\t}\n\t\t}\n\t}\n\treturn true, nil\n}\n\n// activeRoots"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
-		AnyCause: []string{"foreign-deleted: ", "foreign-write: "}},
+		Cause:    "  foreign-deleted: "},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

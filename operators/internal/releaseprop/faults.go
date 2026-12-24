@@ -4,6 +4,8 @@
 package releaseprop
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -109,12 +111,35 @@ type operatorTransport struct {
 }
 
 // write reports whether a request writes: a dry run stores nothing.
-func write(req *http.Request) bool {
+// write reports whether req may store something: a mutating request that is no dry run. A
+// DELETE carries its dry run in the DeleteOptions of its body, the others in the query.
+func write(req *http.Request) (bool, error) {
 	switch req.Method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return req.URL.Query().Get("dryRun") == ""
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		return req.URL.Query().Get("dryRun") == "", nil
+	case http.MethodDelete:
+		if req.URL.Query().Get("dryRun") != "" {
+			return false, nil
+		}
+		if req.Body == nil || req.Body == http.NoBody {
+			return true, nil
+		}
+		body, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return false, err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+		var opts struct {
+			DryRun []string `json:"dryRun"`
+		}
+		if json.Unmarshal(body, &opts) == nil && len(opts.DryRun) > 0 {
+			return false, nil
+		}
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 func (t *operatorTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -124,7 +149,11 @@ func (t *operatorTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	if dead {
 		return nil, ErrCrashed
 	}
-	if !write(req) {
+	counted, err := write(req)
+	if err != nil {
+		return nil, err
+	}
+	if !counted {
 		return t.next.RoundTrip(req)
 	}
 	in := t.in
