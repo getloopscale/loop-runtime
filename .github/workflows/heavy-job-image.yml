@@ -19,6 +19,7 @@ on:
       - infra/images/heavy-job/**
       - infra/tools/tools.lock
       - infra/tools/install-tools.sh
+      - infra/tools/install-envtest.sh
       - .dockerignore
       # The envtest pins the check compares with.
       - .github/workflows/ci.yml
@@ -29,6 +30,7 @@ on:
       - infra/images/heavy-job/**
       - infra/tools/tools.lock
       - infra/tools/install-tools.sh
+      - infra/tools/install-envtest.sh
       - .dockerignore
       # The envtest pins the check compares with.
       - .github/workflows/ci.yml
@@ -66,7 +68,7 @@ jobs:
       - name: The envtest pins match the operator-admission job
         run: |
           set -euo pipefail
-          for name in ENVTEST_K8S_VERSION SETUP_ENVTEST_REF ENVTEST_INDEX; do
+          for name in ENVTEST_K8S_VERSION ENVTEST_ARCHIVE_SHA512; do
             image=$(sed -n "s/^ARG ${name}=//p" infra/images/heavy-job/Dockerfile)
             ci=$(yq -r ".jobs.operator-admission.env.${name}" .github/workflows/ci.yml)
             if [ -z "${image}" ] || [ "${image}" != "${ci}" ]; then

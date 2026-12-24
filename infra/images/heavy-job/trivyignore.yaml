@@ -7,8 +7,9 @@
 # Why these may wait: the image only runs test jobs on the heavy-run queue's hosts (the ops VPS
 # and its EC2 runner). It serves no traffic and holds no secret. The binaries below are test
 # tools: envtest's etcd, kube-apiserver and kubectl, which a test starts on loopback, and helm,
-# kubectl and setup-envtest, run against local files. They come pinned and checksummed from
-# upstream (infra/tools/tools.lock, the envtest release index) and are not rebuilt here.
+# kubectl, run against local files. They come pinned and checksummed from upstream
+# (infra/tools/tools.lock, the envtest archive's SHA-512 in ci.yml and the Dockerfile) and are
+# not rebuilt here.
 #
 # The way out is a version with the fix, not a later date: raise envtest, helm and kubectl when
 # upstream ships one. Renewing an entry takes a review of the CVE against this use.
@@ -262,16 +263,14 @@ vulnerabilities:
       - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
       - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
       - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-      - "usr/local/bin/setup-envtest"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.41.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.41.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.41.0; setup-envtest: golang.org/x/text v0.33.0, fixed in 0.41.0)"
+    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.41.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.41.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.41.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-56852
     paths:
       - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
       - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
       - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-      - "usr/local/bin/setup-envtest"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.39.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.39.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.39.0; setup-envtest: golang.org/x/text v0.33.0, fixed in 0.39.0)"
+    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.39.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.39.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.39.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-56853
     paths:
