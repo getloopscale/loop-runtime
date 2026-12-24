@@ -23,6 +23,10 @@ import (
 // ErrDomainExists is returned when a domain is already registered (unique constraint violation).
 var ErrDomainExists = errors.New("domain already exists")
 
+// ErrDomainStatusChanged is returned when a write conditioned on the status a caller read
+// finds the domain in another status: a concurrent request moved it first.
+var ErrDomainStatusChanged = errors.New("the domain's status changed concurrently")
+
 // ErrEnvironmentExists is returned by EnvironmentManager.AddEnvironment when
 // the (project, environment) tuple is already present. Callers that only want
 // the environment to exist (the first-deploy ensurer) treat it as success; the
@@ -105,7 +109,9 @@ type DomainStore interface {
 	ListByTenant(ctx context.Context, tenantID string, filter DomainListFilter) ([]CustomDomain, int, error)
 	CountByTenant(ctx context.Context, tenantID string) (int, error)
 	TransitionStatus(ctx context.Context, domain, expectedStatus, newStatus string) error
-	UpdateVerified(ctx context.Context, domain string, verifiedAt time.Time) error
+	// UpdateVerified marks the domain verified if it is still in expectedStatus, and
+	// returns ErrDomainStatusChanged otherwise.
+	UpdateVerified(ctx context.Context, domain, expectedStatus string, verifiedAt time.Time) error
 }
 
 // --- Teams ---

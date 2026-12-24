@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,8 @@ type fakeDomainStore struct {
 	transErr     error
 	updateVerErr error
 	getErr       error
+	// verifiedFrom is the status UpdateVerified was told the domain is in.
+	verifiedFrom string
 }
 
 func (f *fakeDomainStore) Create(_ context.Context, _ *CustomDomain) error {
@@ -55,7 +59,8 @@ func (f *fakeDomainStore) TransitionStatus(_ context.Context, _, _, _ string) er
 	return f.transErr
 }
 
-func (f *fakeDomainStore) UpdateVerified(_ context.Context, _ string, _ time.Time) error {
+func (f *fakeDomainStore) UpdateVerified(_ context.Context, _, expectedStatus string, _ time.Time) error {
+	f.verifiedFrom = expectedStatus
 	return f.updateVerErr
 }
 
@@ -285,6 +290,35 @@ func TestDomains_Verify_TXTMatch(t *testing.T) {
 	}
 	if resp.Status != "verified" {
 		t.Fatalf("want status verified, got %s", resp.Status)
+	}
+}
+
+// The TXT lookup can take seconds, and a DELETE can move the domain to removing meanwhile.
+// The handler marks it verified only from the status it read, and answers 409 when the row
+// moved on, instead of telling the caller provisioning is in progress for a deleted domain.
+func TestDomains_Verify_ADomainRemovedDuringTheLookupIsNotVerified(t *testing.T) {
+	store := &fakeDomainStore{
+		domain: &CustomDomain{
+			Domain:            "example.com",
+			Status:            "pending_verification",
+			VerificationToken: "REDACTED_SECRET_055",
+		},
+		updateVerErr: fmt.Errorf("domain store: verify example.com: %w", ports.ErrDomainStatusChanged),
+	}
+	h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	req = routestest.WithChiParam(req, "domain", "example.com")
+	w := httptest.NewRecorder()
+
+	h.Verify(w, req)
+
+	if store.verifiedFrom != "pending_verification" {
+		t.Errorf("UpdateVerified was told the domain is in %q, want the status the handler read", store.verifiedFrom)
+	}
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "CONCURRENT_MODIFICATION") {
+		t.Fatalf("want 409 CONCURRENT_MODIFICATION, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 

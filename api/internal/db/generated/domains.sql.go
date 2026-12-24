@@ -1176,17 +1176,20 @@ func (q *Queries) UpdateCustomDomainTLS(ctx context.Context, db DBTX, arg Update
 const updateCustomDomainVerified = `-- name: UpdateCustomDomainVerified :execrows
 UPDATE custom_domains
 SET status = 'verified', verified_at = $1, updated_at = NOW()
-WHERE domain = $2
+WHERE domain = $2 AND status = $3
 `
 
 type UpdateCustomDomainVerifiedParams struct {
 	VerifiedAt pgtype.Timestamptz `json:"verified_at"`
 	Domain     string             `json:"domain"`
+	Status     string             `json:"status"`
 }
 
 // tenantpredicate:exempt
+// A compare-and-set on the status the caller read: a DELETE that moved the row to removing
+// during the TXT lookup keeps it there (#1364).
 func (q *Queries) UpdateCustomDomainVerified(ctx context.Context, db DBTX, arg UpdateCustomDomainVerifiedParams) (int64, error) {
-	result, err := db.Exec(ctx, updateCustomDomainVerified, arg.VerifiedAt, arg.Domain)
+	result, err := db.Exec(ctx, updateCustomDomainVerified, arg.VerifiedAt, arg.Domain, arg.Status)
 	if err != nil {
 		return 0, err
 	}
