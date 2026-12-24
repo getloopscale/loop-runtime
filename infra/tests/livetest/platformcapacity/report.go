@@ -159,6 +159,7 @@ func mostRequested(clusters []ClusterSample) string {
 // sidecar apart, and the requests per cell with the sidecar's projection named.
 func renderFootprints(line func(string, ...any), steps []StepResult) {
 	var rows, cells []string
+	var peak time.Duration
 	for _, s := range steps {
 		f := s.Footprint
 		if f == nil {
@@ -177,6 +178,7 @@ func renderFootprints(line func(string, ...any), steps []StepResult) {
 		}{{"app", f.App}, {SidecarContainer, f.Sidecar}} {
 			rows = append(rows, fmt.Sprintf("| %d | %d | %s | %d | %s | %s | %s | %s |", s.Apps, f.Pods, role.name, role.c.Containers,
 				coreSpread(role.c.CPUAvgCores), coreSpread(role.c.CPUPeakCores), mib(role.c.MemoryMaxBytes), proof))
+			peak = f.CPUPeakWindow
 		}
 		for _, c := range f.Cells {
 			cells = append(cells, fmt.Sprintf("| %d | %s | %d | %d | %d | %.3f | %.1f | %.3f | %.1f |", s.Apps, c.Cell, c.Pods, c.PodsWithSidecar,
@@ -187,9 +189,9 @@ func renderFootprints(line func(string, ...any), steps []StepResult) {
 		return
 	}
 	line("")
-	line("### App pods over each step's load, per container (p50 / p95 / max)")
+	line("### App pods over each step's load, per container (p50 / p95 / max, and how many containers each was measured on)")
 	line("")
-	line("| apps | pods | container | containers | CPU mean (cores) | CPU peak 1m (cores) | memory max (MiB) | counts as proof |")
+	line("| apps | pods | container | containers | CPU mean (cores) | CPU peak, highest %s rate (cores) | memory max (MiB) | counts as proof |", peak)
 	line("| --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, r := range rows {
 		line("%s", r)
@@ -208,12 +210,12 @@ func coreSpread(d Distribution) string {
 	if d.Count == 0 {
 		return "n/a"
 	}
-	return fmt.Sprintf("%.4f / %.4f / %.4f", d.P50, d.P95, d.Max)
+	return fmt.Sprintf("%.4f / %.4f / %.4f (%d)", d.P50, d.P95, d.Max, d.Count)
 }
 
 func mib(d Distribution) string {
 	if d.Count == 0 {
 		return "n/a"
 	}
-	return fmt.Sprintf("%.1f / %.1f / %.1f", d.P50/(1<<20), d.P95/(1<<20), d.Max/(1<<20))
+	return fmt.Sprintf("%.1f / %.1f / %.1f (%d)", d.P50/(1<<20), d.P95/(1<<20), d.Max/(1<<20), d.Count)
 }

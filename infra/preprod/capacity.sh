@@ -106,9 +106,10 @@ export LOOP_RUNTIME_CAPACITY_RUN_ID
 # The results name the commit they measured.
 export LOOP_RUNTIME_CAPACITY_COMMIT="$sha"
 # Steps per cell (LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL, "proof" for 50 to 160) multiply by the
-# cells among the clusters.
-cells=0
-for context in $CLUSTER_CONTEXTS; do [[ "$context" != cell-* ]] || cells=$((cells + 1)); done
+# distinct cells among the clusters: a context named twice is one cell.
+declare -A cell_contexts=()
+for context in $CLUSTER_CONTEXTS; do [[ "$context" != cell-* ]] || cell_contexts[$context]=1; done
+cells=${#cell_contexts[@]}
 export LOOP_RUNTIME_CAPACITY_CELLS="${LOOP_RUNTIME_CAPACITY_CELLS:-$cells}"
 
 # The deploy path a failed deploy goes through, as "<context> <namespace> <pod name prefix>":

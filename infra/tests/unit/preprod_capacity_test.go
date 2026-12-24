@@ -33,7 +33,18 @@ func preprodCapacity(t *testing.T, args []string, env ...string) (calls, suiteEn
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		write(path, string(raw), 0o755)
+		body := string(raw)
+		// CLUSTER_CONTEXTS=<list> among env stands for a preprod with those contexts.
+		for _, e := range env {
+			if contexts, ok := strings.CutPrefix(e, "CLUSTER_CONTEXTS="); ok && strings.HasSuffix(path, "preprod.sh") {
+				line := `CLUSTER_CONTEXTS="core build cell-0 cell-1 secrets"`
+				if !strings.Contains(body, line) {
+					t.Fatalf("%s no longer sets %s", path, line)
+				}
+				body = strings.Replace(body, line, `CLUSTER_CONTEXTS="`+contexts+`"`, 1)
+			}
+		}
+		write(path, body, 0o755)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "infra/tests/livetest/platformcapacity"), 0o755); err != nil {
 		t.Fatal(err)
@@ -129,6 +140,17 @@ func TestPreprodCapacity_RunsTheSuiteAgainstPreprodWithWhatItNeeds(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(evidence, "capacity.log")); err != nil {
 		t.Errorf("the suite's log is not in the evidence: %v", err)
+	}
+}
+
+// Steps per cell multiply by the distinct cells: a context named twice is one cell.
+func TestPreprodCapacity_CountsEachCellOnce(t *testing.T) {
+	_, suiteEnv, out, _, err := preprodCapacity(t, []string{capacitySHA}, "CLUSTER_CONTEXTS=core cell-0 cell-0 cell-1 cell-1")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(suiteEnv, "LOOP_RUNTIME_CAPACITY_CELLS=2\n") {
+		t.Errorf("two distinct cells, named twice each, are not 2 cells:\n%s", suiteEnv)
 	}
 }
 

@@ -95,13 +95,20 @@ func TestSummaryShowsTheTenantsAndAppPodsOfEachCellPerStep(t *testing.T) {
 }
 
 func TestRenderSummary_NamesTheCommitAndTheProjectedSidecar(t *testing.T) {
-	f := Footprint([]ContainerUsage{measured("cell-0", "p1", "app", "t1", 0.1, 64<<20, 0.01, 0.02, 40<<20)}, []Tenant{{TenantID: "t1"}})
+	containers := []ContainerUsage{
+		measured("cell-0", "p1", "app", "t1", 0.1, 64<<20, 0.01, 0.02, 40<<20),
+		measured("cell-0", "p2", "app", "t1", 0.1, 64<<20, 0.50, 0.60, 50<<20),
+	}
+	containers[1].MemoryMaxBytes = nil
+	f := Footprint(podsOf(containers), expect(1, RunningApp{"t1", "app-p1"}, RunningApp{"t1", "app-p2"}))
 	out := RenderSummary(Report{Commit: "0123456789abcdef0123456789abcdef01234567", Steps: []StepResult{{Apps: 2, Footprint: &f}}})
 	for _, want := range []string{
 		"Commit: `0123456789abcdef0123456789abcdef01234567`",
-		"| 2 | 1 | app | 1 | 0.0100 / 0.0100 / 0.0100 | 0.0200 / 0.0200 / 0.0200 | 40.0 / 40.0 / 40.0 | no: 1 of 1 pods have no inflight-proxy",
-		"| 2 | 1 | inflight-proxy | 0 | n/a | n/a | n/a |",
-		"| 2 | cell-0 | 1 | 0 | 1 | 0.110 | 96.0 | 0.010 | 32.0 |",
+		"| CPU peak, highest 4m0s rate (cores) |",
+		"| 2 | 2 | app | 2 | 0.0100 / 0.5000 / 0.5000 (2) | 0.0200 / 0.6000 / 0.6000 (2) | 40.0 / 40.0 / 40.0 (1) | no: 2 of 2 pods have no inflight-proxy",
+		"1 of 2 app containers have no memory max",
+		"| 2 | 2 | inflight-proxy | 0 | n/a | n/a | n/a |",
+		"| 2 | cell-0 | 2 | 0 | 2 | 0.220 | 192.0 | 0.020 | 64.0 |",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the summary lacks %q:\n%s", want, out)

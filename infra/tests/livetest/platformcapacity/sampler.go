@@ -247,9 +247,18 @@ type storeSample struct {
 	Value  float64
 }
 
-// vector runs an instant query and returns its samples with their labels.
+// vector runs an instant query at the store's time and returns its samples with their labels.
 func (m *MetricsStore) vector(ctx context.Context, query string) ([]storeSample, error) {
+	return m.vectorAt(ctx, query, time.Time{})
+}
+
+// vectorAt runs an instant query evaluated at a given time, or at the store's time when it is
+// zero.
+func (m *MetricsStore) vectorAt(ctx context.Context, query string, at time.Time) ([]storeSample, error) {
 	target := strings.TrimRight(m.URL, "/") + "/api/v1/query?query=" + url.QueryEscape(query)
+	if !at.IsZero() {
+		target += "&time=" + strconv.FormatInt(at.Unix(), 10)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, err
