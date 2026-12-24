@@ -5,10 +5,11 @@ package releaseapply
 
 // The schema table helpers, for the tests of package releaseapply_test.
 var (
-	ParseFieldSince = parseFieldSince
-	RequiredSchema  = requiredSchema
-	KnownSchema     = knownSchema
-	FieldSince      = fieldSince
+	ParseFieldSince  = parseFieldSince
+	RequiredSchema   = requiredSchema
+	KnownSchema      = knownSchema
+	FieldSince       = fieldSince
+	RecordStatusWith = recordStatus
 
 	ErrUnknownStatusField = errUnknownStatusField
 )

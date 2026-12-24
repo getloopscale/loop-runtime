@@ -177,6 +177,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml", From: "rule: '!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) ||", To: "rule: 'true ||"}},
 		CaughtBy: []string{"TestOperatorWithoutTheSchemaFenceIsRefusedByTheAPIServer"},
 		Cause:    "want the CRD to refuse it"},
+	{Name: "a status with a field no published release knows is written", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required > writable && false {\n"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "want ErrUnreleasedStatusSchema before any"},
+	{Name: "a status of the writable schema is refused", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required >= writable {\n"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "want the status applied"},
+	{Name: "the operator writes the newest schema it knows", Edits: []mutationtest.Edit{
+		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
+		CaughtBy: []string{"TestWritableStatusSchemaIsKnownToAPublishedRelease"},
+		Cause:    "outside 1..1"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

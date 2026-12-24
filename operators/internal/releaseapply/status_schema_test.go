@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -429,5 +430,37 @@ func TestReleaseWithAStatusWrittenBeforeTheSchemaVersionKeepsWorking(t *testing.
 	next.Spec.Revision, next.Spec.Snapshot = 3, []byte("snapshot-3")
 	if err := admin.Update(ctx, next); err != nil {
 		t.Fatalf("spec update over a stamped status: %v", err)
+	}
+}
+
+func TestRecordStatusRefusesAFieldNoPublishedReleaseKnows(t *testing.T) {
+	// A table where the diagnosis's pod is a field of schema 2: the field of the release
+	// that introduces it. A status that holds it requires schema 2, and the operator
+	// writes it only once schema 2 is writable.
+	since := maps.Clone(releaseapply.FieldSince)
+	since["components[].diagnosis.pod"] = 2
+	release := &loopruntimev1.EnvironmentRelease{}
+	release.Name, release.Namespace = "environment", "app"
+	withField := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{
+		{Name: "web", Diagnosis: &loopruntimev1.PodDiagnosis{Pod: "web-0"}}}}
+	withoutField := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{{Name: "web"}}}
+	for _, tc := range []struct {
+		name     string
+		status   loopruntimev1.EnvironmentReleaseStatus
+		writable int64
+		refused  bool
+	}{
+		{"a field of schema 2 with schema 1 writable", withField, 1, true},
+		{"a field of schema 2 with schema 2 writable", withField, 2, false},
+		{"fields of schema 1 with schema 1 writable", withoutField, 1, false},
+	} {
+		c := &writeCounter{}
+		err := releaseapply.RecordStatusWith(context.Background(), c, release, tc.status, since, tc.writable)
+		if tc.refused && (!errors.Is(err, releaseapply.ErrUnreleasedStatusSchema) || c.writes != 0) {
+			t.Errorf("%s: %v after %d status writes; want ErrUnreleasedStatusSchema before any", tc.name, err, c.writes)
+		}
+		if !tc.refused && c.writes != 1 {
+			t.Errorf("%s: %v after %d status writes; want the status applied", tc.name, err, c.writes)
+		}
 	}
 }
