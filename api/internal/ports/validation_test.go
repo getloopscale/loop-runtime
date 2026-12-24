@@ -62,7 +62,7 @@ func TestValidator_MaxLength(t *testing.T) {
 	}
 	long += "com"
 	if len(long) <= 253 {
-		t.Skip("test string too short")
+		t.Fatalf("the test domain has %d characters, want more than 253", len(long))
 	}
 	if err := v.Validate(long); err == nil {
 		t.Errorf("expected domain over 253 chars to fail")

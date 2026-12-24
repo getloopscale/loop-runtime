@@ -194,7 +194,7 @@ func TestSigstoreMetrics_DashboardRefsAreDeclared(t *testing.T) {
 	declared := extractDeclarations(t, filepath.Join(root, "api/internal/metrics/sigstore_metrics.go"))
 	dashboard, ok := extractFromFile(filepath.Join(root, "infra/helm/monitoring/dashboards/sigstore-pipeline.json"))
 	if !ok {
-		t.Skip("dashboard file missing — covered by AllDeclaredAreVisualized")
+		t.Fatal("infra/helm/monitoring/dashboards/sigstore-pipeline.json is missing")
 	}
 
 	var ghost []string
