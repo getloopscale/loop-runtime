@@ -151,6 +151,14 @@ class DiffTest(unittest.TestCase):
         self.assertEqual((left, removed), ([], []))
         self.assertEqual(tolerated, ["iam:role arn:role/slr (a service-linked role)", "kms:key arn:key/run (pending deletion)"])
 
+    def test_the_tagged_arn_of_what_is_on_its_way_out_is_not_counted(self):
+        after = snap({"kms:key": ["arn:key/run"], "tagged:us-east-1": ["arn:key/run"]},
+                     draining={"kms:key arn:key/run": "pending deletion"})
+        before = snap({"tagged:us-east-1": []})
+        left, removed, tolerated = inventory.diff(before, after)
+        self.assertEqual((left, removed), ([], []))
+        self.assertEqual(tolerated, ["kms:key arn:key/run (pending deletion)", "tagged:us-east-1 arn:key/run (pending deletion)"])
+
     def test_draining_in_the_first_snapshot_does_not_excuse_the_second(self):
         before = snap({}, draining={"kms:key arn:key/run": "pending deletion"})
         left, _, _ = inventory.diff(before, snap({"kms:key": ["arn:key/run"]}))

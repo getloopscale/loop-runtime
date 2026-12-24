@@ -17,7 +17,7 @@ cannot prove that nothing was left.
 or lacks one the first held (a pre-existing resource the destroy removed). A resource on its
 way out (a KMS key pending deletion, a secret scheduled for deletion) is named but does not
 fail, and neither is a role AWS made for one of its services (path /aws-service-role/), which
-the first use of a service creates and no destroy removes.
+the first use of a service creates and no destroy removes, nor a key AWS manages for one.
 
 It needs boto3 and credentials that may read the account. It never reads a secret's value.
 """
@@ -212,13 +212,18 @@ def diff(before, after):
     missing = sorted(set(before["resources"]) ^ set(after["resources"]))
     if missing:
         raise ValueError(f"the snapshots do not list the same kinds of resource: {', '.join(missing)}")
+    draining = after.get("draining", {})
+    # The Tagging API lists a resource by its ARN as well, so an ARN that is on its way out
+    # under its own kind is on its way out there too.
+    draining_arns = {key.split(" ", 1)[1]: why for key, why in draining.items()}
     left, removed, tolerated = [], [], []
     for kind in sorted(before["resources"]):
         was, now = set(before["resources"][kind]), set(after["resources"][kind])
         for ident in sorted(now - was):
             key = f"{kind} {ident}"
-            if key in after.get("draining", {}):
-                tolerated.append(f"{key} ({after['draining'][key]})")
+            why = draining.get(key) or (draining_arns.get(ident) if kind.startswith("tagged:") else None)
+            if why:
+                tolerated.append(f"{key} ({why})")
             else:
                 left.append(key)
         removed += [f"{kind} {ident}" for ident in sorted(was - now)]
