@@ -40,7 +40,7 @@ func TestDeliveryErrorMarksWhatTheDatabaseRefusesForGood(t *testing.T) {
 	}
 }
 
-// An environment that left Serving after a database restore (LD020, migration 000103)
+// An environment that left Serving after a database restore (LD020, migration 000104)
 // reaches the caller as ErrDeliveryEnvironmentRecovering, not as a malformed request:
 // the same call succeeds once the recovery ends.
 func TestDeliveryErrorNamesARecoveringEnvironment(t *testing.T) {
