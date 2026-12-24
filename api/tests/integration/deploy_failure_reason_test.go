@@ -20,7 +20,7 @@ import (
 // deploy.delivery_failed alone, had none.
 func TestTheDeployErrorIsTheLatestDeployFailureOfTheBuild(t *testing.T) {
 	ctx := context.Background()
-	adapter := &db.PgxAdapter{Pool: workerPool(t)}
+	adapter := &db.PgxAdapter{Pool: seedPool(t)}
 	events := store.NewPostgresEventStore(adapter, adapter)
 	prefix := fmt.Sprintf("build-deploy-error-%x", time.Now().UnixNano())
 	t.Cleanup(func() {
