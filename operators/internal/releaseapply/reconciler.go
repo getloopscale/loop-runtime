@@ -81,9 +81,9 @@ const ReasonNewerStatusSchema = "NewerStatusSchema"
 // The write is a server-side apply conditional on the UID and resourceVersion of release,
 // so a status that a newer operator wrote after the read is refused too. It refuses, with
 // ErrNewerStatusSchema and no write, a release read with a newer status schema, and, with
-// ErrUnreleasedStatusSchema and no write, a status that holds a field newer than both
-// EnvironmentReleaseStatusWritableSchemaVersion and the schema of the status it read. Every status write of the operator goes
-// through it.
+// ErrUnreleasedStatusSchema and no write, a status that sets a field newer than
+// EnvironmentReleaseStatusWritableSchemaVersion that the release read does not hold.
+// Every status write of the operator goes through it.
 func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
 	return recordStatus(ctx, c, release, status, fieldSince, loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion)
 }
@@ -106,12 +106,18 @@ func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
-	// A status read with a newer schema than writable holds fields a newer operator wrote,
-	// and this one knows them (checkStatusSchema): writing them back keeps operating after a
-	// rollback. Only a field above both is one this build introduces.
-	if allowed := max(writable, release.Status.SchemaVersion); required > allowed {
-		return fmt.Errorf("status of release %s/%s requires status schema %d and this operator writes up to schema %d: %w",
-			release.Namespace, release.Name, required, allowed, ErrUnreleasedStatusSchema)
+	if required > writable {
+		// A field newer than writable that the status read holds is one a newer operator
+		// wrote, and this one knows it (checkStatusSchema): writing it back keeps operating
+		// after a rollback. A field the status read does not hold is one this build writes.
+		read, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&release.Status)
+		if err != nil {
+			return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+		}
+		if path, schema := unwrittenField(since, st, read, writable); path != "" {
+			return fmt.Errorf("status of release %s/%s sets %s, a field of status schema %d, and this operator writes up to schema %d: %w",
+				release.Namespace, release.Name, path, schema, writable, ErrUnreleasedStatusSchema)
+		}
 	}
 	st["schemaVersion"] = required
 	apply := &unstructured.Unstructured{Object: map[string]any{

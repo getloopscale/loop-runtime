@@ -180,19 +180,27 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a status with a field no published release knows is written", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required > writable && false {\n"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "want ErrUnreleasedStatusSchema before any"},
+		Cause:    "want ErrUnreleasedStatusSchema for components[].diagnosis.pod before any"},
 	{Name: "a status of the writable schema is refused", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required >= writable {\n"}},
+		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] >= writable && !held[p] {"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "want the status applied"},
+		Cause:    "a field of schema 2 with schema 2 writable"},
+	{Name: "a field the status read holds is refused", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] > writable {"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "a field of schema 2 the status read holds"},
+	{Name: "a status the read holds a field of lets every field through", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] > writable && len(held) == 0 {"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "want ErrUnreleasedStatusSchema for components[].diagnosis.container"},
+	{Name: "a schema version with a leading zero is read", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: " || strconv.FormatInt(v, 10) != key {", To: " {"}},
+		CaughtBy: []string{"TestParseFieldSinceRefusesANonCanonicalVersion"},
+		Cause:    "want a failure"},
 	{Name: "the operator writes the newest schema it knows", Edits: []mutationtest.Edit{
 		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
 		CaughtBy: []string{"TestStatusSchemaFollowsThePublishedReleases"},
 		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 2, outside 1.."},
-	{Name: "a status read at a schema above the writable one is refused", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "allowed := max(writable, release.Status.SchemaVersion)", To: "allowed := writable"}},
-		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "a status read at schema 1 with schema 0 writable"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

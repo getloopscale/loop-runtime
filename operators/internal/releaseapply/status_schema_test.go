@@ -434,42 +434,41 @@ func TestReleaseWithAStatusWrittenBeforeTheSchemaVersionKeepsWorking(t *testing.
 }
 
 func TestRecordStatusRefusesAFieldNoPublishedReleaseKnows(t *testing.T) {
-	// A table where the diagnosis's pod is a field of schema 2: the field of the release
-	// that introduces it. A status that holds it requires schema 2, and the operator
-	// writes it only once schema 2 is writable.
+	// A table where the diagnosis's pod and container are fields of schema 2: the fields
+	// of the release that introduces them. The operator writes such a field only once
+	// schema 2 is writable, or when the status it read already holds it, written by a
+	// newer operator before a rollback.
 	since := maps.Clone(releaseapply.FieldSince)
 	since["components[].diagnosis.pod"] = 2
-	release := &loopruntimev1.EnvironmentRelease{}
-	release.Name, release.Namespace = "environment", "app"
-	withField := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{
-		{Name: "web", Diagnosis: &loopruntimev1.PodDiagnosis{Pod: "web-0"}}}}
+	since["components[].diagnosis.container"] = 2
+	diagnosed := func(d loopruntimev1.PodDiagnosis) loopruntimev1.EnvironmentReleaseStatus {
+		return loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{{Name: "web", Diagnosis: &d}}}
+	}
+	withPod := diagnosed(loopruntimev1.PodDiagnosis{Pod: "web-0"})
+	withPodAndContainer := diagnosed(loopruntimev1.PodDiagnosis{Pod: "web-0", Container: "app"})
 	withoutField := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{{Name: "web"}}}
 	for _, tc := range []struct {
 		name     string
+		read     loopruntimev1.EnvironmentReleaseStatus
 		status   loopruntimev1.EnvironmentReleaseStatus
-		since    map[string]int64
-		read     int64
 		writable int64
-		refused  bool
+		refused  string
 	}{
-		{"a field of schema 2 with schema 1 writable", withField, since, 0, 1, true},
-		{"a field of schema 2 with schema 2 writable", withField, since, 0, 2, false},
-		{"fields of schema 1 with schema 1 writable", withoutField, since, 0, 1, false},
-		// The release one back, after a rollback: the status it read already requires a
-		// schema above what it writes, from fields of the newer operator, and it writes them
-		// back. A writable schema of 0 stands for one below the status read.
-		{"a status read at schema 1 with schema 0 writable", withField, releaseapply.FieldSince, 1, 0, false},
-		{"a status read with no schema with schema 0 writable", withField, releaseapply.FieldSince, 0, 0, true},
+		{"a field of schema 2 with schema 1 writable", withoutField, withPod, 1, "components[].diagnosis.pod"},
+		{"a field of schema 2 with schema 2 writable", withoutField, withPod, 2, ""},
+		{"fields of schema 1 with schema 1 writable", withoutField, withoutField, 1, ""},
+		{"a field of schema 2 the status read holds, with schema 1 writable", withPod, withPod, 1, ""},
+		{"a field of schema 2 next to one the status read holds", withPod, withPodAndContainer, 1, "components[].diagnosis.container"},
 	} {
-		release := release.DeepCopy()
-		release.Status.SchemaVersion = tc.read
+		release := &loopruntimev1.EnvironmentRelease{Status: *tc.read.DeepCopy()}
+		release.Name, release.Namespace = "environment", "app"
 		c := &writeCounter{}
-		err := releaseapply.RecordStatusWith(context.Background(), c, release, tc.status, tc.since, tc.writable)
-		if tc.refused && (!errors.Is(err, releaseapply.ErrUnreleasedStatusSchema) || c.writes != 0) {
-			t.Errorf("%s: %v after %d status writes; want ErrUnreleasedStatusSchema before any", tc.name, err, c.writes)
+		err := releaseapply.RecordStatusWith(context.Background(), c, release, tc.status, since, tc.writable)
+		if tc.refused != "" && (!errors.Is(err, releaseapply.ErrUnreleasedStatusSchema) || !strings.Contains(err.Error(), tc.refused) || c.writes != 0) {
+			t.Errorf("%s: %v after %d status writes; want ErrUnreleasedStatusSchema for %s before any", tc.name, err, c.writes, tc.refused)
 		}
 		// The counting client answers every apply with an error of its own.
-		if !tc.refused && (c.writes != 1 || err == nil || !strings.Contains(err.Error(), "status apply attempted")) {
+		if tc.refused == "" && (c.writes != 1 || err == nil || !strings.Contains(err.Error(), "status apply attempted")) {
 			t.Errorf("%s: %v after %d status writes; want the status applied", tc.name, err, c.writes)
 		}
 	}
