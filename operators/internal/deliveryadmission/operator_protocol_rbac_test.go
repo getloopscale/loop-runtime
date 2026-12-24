@@ -288,9 +288,11 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	const name = "late-release"
 	creates := c.serveCleanupWrites(t)
 	// The cells' policy refuses every CREATE in a namespace whose cleanup label the API
-	// server's namespace cache shows, before any webhook is called, and the cache may still
-	// show the namespace gone before. Without the policy, a refusal can only come from the
-	// cleanup admission's read of the namespace from the API server (#1298, #1322).
+	// server's namespace cache shows, before any webhook is called. Without it, a refusal
+	// here can only come from the cleanup admission, which this test serves with a client
+	// that reads the namespace from the API server (#1298, #1322). The test does not make the
+	// cache stale: that the registration is chosen whatever the cache shows is
+	// TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows, in the barrier package.
 	c.turnOffPolicy(t, cleanupTakesNoObjectsPolicy)
 	// An environment's namespace carries the environment's label from its creation.
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
@@ -342,7 +344,8 @@ func expectCleanupRefusal(t *testing.T, what string, err error) {
 }
 
 // turnOffPolicy deletes a policy's binding, and returns once the API server no longer applies
-// it: when a CREATE it would refuse, in a namespace of its own, is no longer refused by it.
+// it: when a CREATE it would refuse, in a namespace of its own, is admitted or refused by the
+// cleanup admission.
 func (c *cell) turnOffPolicy(t *testing.T, policy string) {
 	t.Helper()
 	ctx := context.Background()
@@ -356,7 +359,9 @@ func (c *cell) turnOffPolicy(t *testing.T, policy string) {
 	deadline := time.Now().Add(propagationDeadline)
 	for i := 0; ; i++ {
 		err := c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe, Name: fmt.Sprintf("probe-%d", i)}})
-		if v := classify(err); v.policy != policy {
+		// Only an answer the policy did not give tells it is off: an error of the API server
+		// or of the transport tells nothing.
+		if err == nil || cleanupRefusal.MatchString(err.Error()) {
 			return
 		}
 		if time.Now().After(deadline) {

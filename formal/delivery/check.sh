@@ -269,7 +269,7 @@ check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
 # A hold stored after its namespace is gone (#1202): the operator creates the namespace again,
 # labeled for cleanup only, and the namespace controller collects what was left under its name.
 check absence-late-hold AbsenceProof pass 10
-check absence-late-reaches-cleanup AbsenceProof invariant:LateNeverChecked 10
+check absence-late-refused-by-the-read AbsenceProof invariant:LateNeverRefused 10
 check absence-system-cached AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-system-unfenced AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-cleanup-cached AbsenceProof invariant:NoObjectAfterAbsent 10
