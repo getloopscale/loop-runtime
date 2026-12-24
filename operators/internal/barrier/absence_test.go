@@ -157,6 +157,15 @@ func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	}
 }
 
+// A store given no exempt namespaces cannot tell an environment's namespace from one the
+// cleanup admission is not sent CREATEs in, so it opens no record.
+func TestStoreOpensNoRecordWithoutTheExemptNamespaces(t *testing.T) {
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
+	if err := s.Open(context.Background(), "no-exempt-list", 1, "no-exempt-list"); err == nil {
+		t.Error("a store without the exempt namespaces opened a record")
+	}
+}
+
 // holdReleased reports whether the hold of ns lost its finalizer: deleted by the namespace
 // controller before, it is gone once released.
 func holdReleased(t *testing.T, ns string) bool {

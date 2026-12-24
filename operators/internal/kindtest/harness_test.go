@@ -342,8 +342,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	handler, err := barrier.Handler(barrier.WebhookConfig{
 		Writer:      operatorName,
 		Controllers: fencedControllers,
-		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Admissible: roots.Admissible},
-		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace},
+		Record:      &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace), Admissible: roots.Admissible},
+		Evidence:    &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)},
 		Environment: environmentOf,
 		References:  routes.References,
 	})
@@ -630,7 +630,7 @@ func unheldNamespace(ctx context.Context, prefix, env string) (string, error) {
 }
 
 func writes() *barrier.Store {
-	return &barrier.Store{Client: operatorAPI, Namespace: platformNamespace}
+	return &barrier.Store{Client: operatorAPI, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
 }
 
 func operatorClient(t *testing.T) client.Client {

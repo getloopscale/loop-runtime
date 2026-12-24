@@ -176,7 +176,7 @@ func TestOperatorKeepsTheWriteRecordInThePlatformNamespace(t *testing.T) {
 	c.waitForPolicies(t)
 	ctx := context.Background()
 	ns := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
-	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace}
+	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
 	expectAllowed(t, "the operator opens the record of an environment", record.Open(ctx, "shop-production-a", 1, ns.Name))
 	expectAllowed(t, "the operator closes the record of an environment", record.Close(ctx, "shop-production-a"))
 	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "operator-notes"}}
@@ -338,7 +338,7 @@ func (c *cell) serveCleanupWrites(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	operator := celltest.ServiceAccount(operatorSA)
-	h, err := barrier.CleanupAdmission{Operator: operator, Record: &barrier.Store{Client: c.admin, Namespace: platformNamespace}, Namespaces: c.admin}.Handler()
+	h, err := barrier.CleanupAdmission{Operator: operator, Record: &barrier.Store{Client: c.admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}, Namespaces: c.admin}.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}

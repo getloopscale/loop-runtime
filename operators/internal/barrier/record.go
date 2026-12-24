@@ -236,7 +236,7 @@ type Store struct {
 	Admissible func(r Record, a Attempt) error
 	// Exempt are the namespaces the cleanup admission is not sent CREATEs in, the list given
 	// to CleanupWebhooks (ExemptNamespaces): no environment owns one, or a CREATE there in a
-	// namespace created again for cleanup would go undecided.
+	// namespace created again for cleanup would go undecided. Open refuses to run without it.
 	Exempt []string
 }
 
@@ -250,6 +250,9 @@ func (s *Store) Open(ctx context.Context, environment string, generation int64, 
 	// an environment there would write past the barrier.
 	if slices.Contains(namespaces, s.Namespace) {
 		return fmt.Errorf("%w: %q holds the records and is not a namespace of %s", ErrOutsideEnvironment, s.Namespace, environment)
+	}
+	if len(s.Exempt) == 0 {
+		return fmt.Errorf("barrier: the store opens no record without the exempt namespaces (ExemptNamespaces)")
 	}
 	for _, ns := range namespaces {
 		if slices.Contains(s.Exempt, ns) {
