@@ -21,8 +21,8 @@ const ownershipRootsPolicy = "loop-runtime-ownership-roots"
 func ownershipRoot(ns, name string, id loopruntimev1.EnvironmentIdentity) *loopruntimev1.OwnershipRoot {
 	return &loopruntimev1.OwnershipRoot{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{
-			"runtime.getloopscale.com/tenant-uid":      id.TenantUID,
-			"runtime.getloopscale.com/project-uid":     id.ProjectUID,
+			"runtime.getloopscale.com/tenant-id":       id.TenantID,
+			"runtime.getloopscale.com/project-id":      id.ProjectID,
 			"runtime.getloopscale.com/environment-uid": id.EnvironmentUID,
 		}},
 		Spec: loopruntimev1.OwnershipRootSpec{

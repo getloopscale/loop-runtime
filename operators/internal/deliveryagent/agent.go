@@ -347,7 +347,7 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 			"metadata":   map[string]any{"name": ReleaseName, "namespace": t.namespace, "resourceVersion": current.ResourceVersion},
 			"spec": map[string]any{
 				"identity": map[string]any{
-					"tenantUID": t.identity.TenantUID, "projectUID": t.identity.ProjectUID, "environmentUID": t.identity.EnvironmentUID,
+					"tenantID": t.identity.TenantID, "projectID": t.identity.ProjectID, "environmentUID": t.identity.EnvironmentUID,
 				},
 				"epoch":    cmd.PlacementEpoch,
 				"revision": cmd.Revision,

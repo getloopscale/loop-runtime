@@ -13,7 +13,7 @@ import (
 var target = Target{
 	Namespace: "loop-runtime-tenant-a-shop-production",
 	Identity: loopruntimev1.EnvironmentIdentity{
-		TenantUID: "0a000000-0000-4000-8000-000000000001", ProjectUID: "0b000000-0000-4000-8000-000000000001",
+		TenantID: "tn-dout-a", ProjectID: "proj-shop-a",
 		EnvironmentUID: "0c000000-0000-4000-8000-000000000001",
 	},
 }
@@ -40,8 +40,8 @@ func TestPrepareLabelsTheObjectWithTheEnvironmentUIDs(t *testing.T) {
 	}
 	want := map[string]string{
 		"runtime.getloopscale.com/tenant": "tenant-a",
-		TenantUIDLabel:                    target.Identity.TenantUID,
-		ProjectUIDLabel:                   target.Identity.ProjectUID,
+		TenantIDLabel:                     target.Identity.TenantID,
+		ProjectIDLabel:                    target.Identity.ProjectID,
 		EnvironmentUIDLabel:               target.Identity.EnvironmentUID,
 	}
 	got := obj.GetLabels()

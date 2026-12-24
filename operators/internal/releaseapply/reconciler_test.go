@@ -145,7 +145,7 @@ func newRelease(t *testing.T, epoch, revision int64, snapshot string) *looprunti
 		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: ns.Name},
 		Spec: loopruntimev1.EnvironmentReleaseSpec{
 			Identity: loopruntimev1.EnvironmentIdentity{
-				TenantUID: "11111111-1111-1111-1111-111111111111", ProjectUID: "22222222-2222-2222-2222-222222222222",
+				TenantID: "tn-apply", ProjectID: "proj-apply",
 				EnvironmentUID: "33333333-3333-3333-3333-333333333333",
 			},
 			Epoch: epoch, Revision: revision, Snapshot: []byte(snapshot),

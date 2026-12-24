@@ -16,7 +16,7 @@ func registrationFixture() *EnvironmentRegistration {
 	return &EnvironmentRegistration{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop-production", Namespace: "loop-runtime-system"},
 		Spec: EnvironmentRegistrationSpec{
-			Identity: EnvironmentIdentity{TenantUID: "0a000000-0000-4000-8000-000000000001", ProjectUID: "0b000000-0000-4000-8000-000000000001", EnvironmentUID: "0c000000-0000-4000-8000-000000000001"},
+			Identity: EnvironmentIdentity{TenantID: "tn-dout-a", ProjectID: "proj-shop-a", EnvironmentUID: "0c000000-0000-4000-8000-000000000001"},
 			CellID:   "cell-0",
 			Epoch:    3,
 			Namespaces: []AuthorizedNamespace{

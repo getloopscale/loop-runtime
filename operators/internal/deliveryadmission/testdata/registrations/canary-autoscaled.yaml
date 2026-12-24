@@ -9,8 +9,8 @@ metadata:
   namespace: loop-runtime-system
 spec:
   identity:
-    tenantUID: 0a000000-0000-4000-8000-000000000001
-    projectUID: 0b000000-0000-4000-8000-000000000001
+    tenantID: tn-dout-a
+    projectID: proj-shop-a
     environmentUID: 0c000000-0000-4000-8000-000000000005
   cellID: cell-0
   epoch: 1

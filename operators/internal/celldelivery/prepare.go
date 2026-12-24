@@ -20,8 +20,8 @@ import (
 // The labels the cell's admission policy reads to tie an object to the
 // environment its namespace is registered for.
 const (
-	TenantUIDLabel      = "runtime.getloopscale.com/tenant-uid"
-	ProjectUIDLabel     = "runtime.getloopscale.com/project-uid"
+	TenantIDLabel       = "runtime.getloopscale.com/tenant-id"
+	ProjectIDLabel      = "runtime.getloopscale.com/project-id"
 	EnvironmentUIDLabel = "runtime.getloopscale.com/environment-uid"
 )
 
@@ -70,8 +70,8 @@ func Prepare(doc []byte, target Target) (*unstructured.Unstructured, error) {
 		labels = map[string]string{}
 	}
 	for key, value := range map[string]string{
-		TenantUIDLabel:      target.Identity.TenantUID,
-		ProjectUIDLabel:     target.Identity.ProjectUID,
+		TenantIDLabel:       target.Identity.TenantID,
+		ProjectIDLabel:      target.Identity.ProjectID,
 		EnvironmentUIDLabel: target.Identity.EnvironmentUID,
 	} {
 		if have, ok := labels[key]; ok && have != value {

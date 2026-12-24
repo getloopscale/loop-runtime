@@ -41,7 +41,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "snapshot.go", From: `if root.UID == "" || root.Name == "" {`, To: `if root.Name == "" {`}},
 			CaughtBy: []string{"TestObjectHangsFromItsRoot"}, Cause: "want ErrNoRoot"},
 		{Name: "a manifest with the environment's labels is read", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "for _, key := range []string{TenantUIDLabel, ProjectUIDLabel, EnvironmentUIDLabel} {", To: "for _, key := range []string{} {"}},
+			{File: "snapshot.go", From: "for _, key := range []string{TenantIDLabel, ProjectIDLabel, EnvironmentUIDLabel} {", To: "for _, key := range []string{} {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "object_with_the_environment_label"},
 		{Name: "a number in another form is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if n, ok := nonCanonicalNumber(o.Manifest); ok {", To: "if n, ok := nonCanonicalNumber(o.Manifest); ok && false {"}},
