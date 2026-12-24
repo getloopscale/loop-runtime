@@ -834,6 +834,9 @@ func (c Config) Validate() error {
 	if err := c.validateTLSPosture(); err != nil {
 		return err
 	}
+	if err := c.validateCosignAttest(); err != nil {
+		return err
+	}
 	if err := c.validateArgoCallbackSecret(); err != nil {
 		return err
 	}
@@ -1018,6 +1021,15 @@ func (c Config) validateSecretEncryptionKey() error {
 			return fmt.Errorf("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY is required in production — secrets must be encrypted at rest")
 		}
 		slog.Warn("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY not set — secrets stored in plaintext (only acceptable for local development)")
+	}
+	return nil
+}
+
+// validateCosignAttest refuses SBOM attestation with a signing key: the attest step reads the
+// SBOM from the workspace, on the build pool beside tenant code, where the key never goes (#1376).
+func (c Config) validateCosignAttest() error {
+	if c.CosignAttestEnabled && !c.CosignKeyless {
+		return fmt.Errorf("LOOP_RUNTIME_COSIGN_ATTEST_ENABLED=true requires LOOP_RUNTIME_COSIGN_KEYLESS=true: the attest step runs on the build pool beside tenant code, where the signing key never goes")
 	}
 	return nil
 }

@@ -97,6 +97,15 @@ options:
       - arg: "--kube-apiserver-arg=anonymous-auth=true"
         nodeFilters:
           - server:*
+      # The agent is the build pool, as on every environment: the steps that run tenant code
+      # tolerate this taint and select this label, and the platform stays on the server
+      # (#1376; pkg/buildisolation).
+      - arg: "--node-label=loopscale.dev/build-pool=untrusted"
+        nodeFilters:
+          - agent:*
+      - arg: "--node-taint=loopscale.dev/build-pool=untrusted:NoSchedule"
+        nodeFilters:
+          - agent:*
   kubeconfig:
     updateDefaultKubeconfig: true
     switchCurrentContext: false

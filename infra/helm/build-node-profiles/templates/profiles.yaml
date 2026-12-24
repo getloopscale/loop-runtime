@@ -1,0 +1,118 @@
+{{- /*
+The profiles under seccomp/ go to <kubeletSeccompRoot>/loopscale/ on every node of the build pool
+(the nodes labelled loopscale.dev/build-pool=untrusted, which carry the taint of the same key).
+A pod names one as localhostProfile loopscale/<file>; kubelet refuses to start the container
+while the file is missing, and starts it once the file is there. The names are
+pkg/buildisolation's.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: build-seccomp-profiles
+  labels:
+    app.kubernetes.io/name: build-node-profiles
+    app.kubernetes.io/part-of: loop-runtime
+data:
+  buildkit-rootless.json: |-
+{{ .Files.Get "seccomp/buildkit-rootless.json" | indent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: build-node-profiles
+  labels:
+    app.kubernetes.io/name: build-node-profiles
+    app.kubernetes.io/part-of: loop-runtime
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: build-node-profiles
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: build-node-profiles
+      annotations:
+        # A new profile rolls the pods, which write it again.
+        checksum/profiles: {{ .Files.Get "seccomp/buildkit-rootless.json" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      priorityClassName: system-node-critical
+      nodeSelector:
+        loopscale.dev/build-pool: untrusted
+      tolerations:
+        - key: loopscale.dev/build-pool
+          operator: Equal
+          value: untrusted
+          effect: NoSchedule
+      securityContext:
+        # The directory is root's (kubelet creates it 0755); root without capabilities writes
+        # there as its owner.
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: write
+          image: {{ .Values.image | quote }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              # Written beside the target and renamed, so kubelet never reads half a file.
+              for f in /profiles/*.json; do
+                name="${f##*/}"
+                cp "$f" "/host/.${name}.tmp"
+                mv -f "/host/.${name}.tmp" "/host/${name}"
+                echo "wrote ${name}"
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: profiles
+              mountPath: /profiles
+              readOnly: true
+            - name: host
+              mountPath: /host
+      containers:
+        # Keeps the pod running, so a node the pool adds gets the profile and the DaemonSet
+        # shows the nodes that have it.
+        - name: wait
+          image: {{ .Values.image | quote }}
+          command: ["sh", "-c", "trap 'exit 0' TERM; while true; do sleep 3600 & wait $!; done"]
+          securityContext:
+            runAsUser: 65534
+            runAsGroup: 65534
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 1m
+              memory: 8Mi
+            limits:
+              cpu: 10m
+              memory: 16Mi
+      volumes:
+        - name: profiles
+          configMap:
+            name: build-seccomp-profiles
+        - name: host
+          hostPath:
+            path: {{ printf "%s/loopscale" (trimSuffix "/" .Values.kubeletSeccompRoot) | quote }}
+            type: DirectoryOrCreate

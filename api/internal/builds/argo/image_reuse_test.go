@@ -37,6 +37,8 @@ func hasTemplate(wf *forge.Workflow, name string) bool {
 func TestWorkflowBuilder_ReusedImageAppGetsNoImageSteps(t *testing.T) {
 	params := testInfraParams()
 	params.CosignAttestEnabled = true
+	// Attestation is keyless only: with a key it would put the key on the build pool (#1376).
+	params.CosignKeyless, params.Env = true, "development"
 	spec := testSpec()
 	spec.Apps = []deploycontracts.AppSpec{
 		{Name: "api", Type: "server", Port: 3000, Path: "apps/api", Runtime: "node"},

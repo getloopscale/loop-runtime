@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# The image that copies the profile and then waits: any image with a POSIX shell, cp, mv and
+# sleep, pinned by digest.
+image: busybox@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+# The kubelet's seccomp directory on the node (--seccomp-default root, the default of kubelet).
+kubeletSeccompRoot: /var/lib/kubelet/seccomp

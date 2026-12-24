@@ -17,6 +17,8 @@ func TestWorkflowUsesTheConfiguredSignerAndScannerImages(t *testing.T) {
 	infra.CosignImage = "reg.local/loop-runtime-cosign-signer:test"
 	infra.SyftImage = "reg.local/loop-runtime-syft-scanner:test"
 	infra.CosignAttestEnabled = true
+	// Attestation is keyless only: with a key it would put the key on the build pool (#1376).
+	infra.CosignKeyless, infra.Env = true, "development"
 
 	// Act
 	wf, err := NewWorkflowBuilder(infra).Build(testSpec())

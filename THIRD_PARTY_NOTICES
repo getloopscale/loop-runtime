@@ -68,6 +68,14 @@ operators/internal/deliveryadmission/testdata/crds/keda-http-add-on
   License:   Apache License, Version 2.0
   Use:       test data, one CRD under a two-line header; no image carries it
 
+infra/helm/build-node-profiles/seccomp
+  Project:   moby/profiles, https://github.com/moby/profiles
+  Version:   commit 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae
+  Copyright: Copyright The Moby Authors
+  License:   Apache License, Version 2.0
+  Use:       seccomp/default.json, unmodified, and buildkit-rootless.json, the image step's seccomp
+             profile derived from it (METADATA lists the changes)
+
 --------------------------------------------------------------------------------
 
 Apache License, Version 2.0 (applies to every entry above)

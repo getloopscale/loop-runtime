@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+apiVersion: v2
+name: build-node-profiles
+description: |
+  The seccomp profile of the build's image step, written on every node of the build pool under
+  the kubelet's seccomp directory, where a pod's Localhost profile is read from (#1376).
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

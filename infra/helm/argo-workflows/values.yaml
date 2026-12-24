@@ -79,6 +79,13 @@ minio:
 # before pods are garbage collected. 4h is sufficient for all build durations.
 workflowDefaults:
   spec:
+    # The Argo executor (init and wait containers) of every pod reports results as
+    # loop-runtime-build-executor, whose token only those containers mount. Build workflows
+    # set automountServiceAccountToken false, which Argo refuses without this, so no step's
+    # main container holds a Kubernetes token (#1376; charts/loop-runtime-build-cwts
+    # build-identities.yaml).
+    executor:
+      serviceAccountName: loop-runtime-build-executor
     podGC:
       strategy: OnWorkflowCompletion
       deleteDelayDuration: 4h

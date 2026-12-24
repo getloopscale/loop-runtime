@@ -26,6 +26,8 @@ func TestEveryBuildPipelineTaskHasAPhase(t *testing.T) {
 	}
 	infra := testInfraParams()
 	infra.CosignAttestEnabled = true
+	// Attestation is keyless only: with a key it would put the key on the build pool (#1376).
+	infra.CosignKeyless, infra.Env = true, "development"
 	for name, apps := range specs {
 		t.Run(name, func(t *testing.T) {
 			spec := testSpec()

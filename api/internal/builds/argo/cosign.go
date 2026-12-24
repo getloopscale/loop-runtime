@@ -54,9 +54,10 @@ type CosignSignParams struct {
 //     cosign reads it via SIGSTORE_ID_TOKEN env var; Fulcio issues cert;
 //     Rekor records entry. No long-lived key material in the cluster.
 //
-// The signing step reads the image digest from the BuildKit metadata file
-// (written to /workspace/metadata-{appName}.json) and signs by digest,
-// ensuring the signature is pinned to the exact image content.
+// The signing step signs by the digest the image step reported (its `digest`
+// output, passed as the signDigestInput parameter), so the signature is pinned to
+// the exact image content. It runs away from the build pool and does not mount the
+// workspace, so the signing key never reaches a node that runs tenant code (#1376).
 //
 // Image choice: Uses pre-built loop-runtime-cosign-signer image with cosign baked in.
 // SEC-006: No runtime binary downloads — cosign is checksum-verified at image build time.
@@ -88,7 +89,6 @@ func cosignSignTemplateWithParams(p CosignSignParams) *forge.Script {
 // Renamed-extracted from `cosignSignTemplate` to make the mode-split explicit.
 func cosignSignTemplateKeyBased(p CosignSignParams) *forge.Script {
 	appName, imageTag, insecureRegistry := p.AppName, p.ImageTag, p.InsecureRegistry
-	metadataFile := metadataFileFor(appName)
 
 	// cosign v3 distinguishes: --allow-insecure-registry (self-signed TLS) from
 	// --allow-http-registry (plain HTTP). Local k3d registry serves plain HTTP.
@@ -118,13 +118,7 @@ func cosignSignTemplateKeyBased(p CosignSignParams) *forge.Script {
 	// 3. Writes the pinned reference + digest to the workflow output paths
 	// The COSIGN_PASSWORD env var is injected from the secret.
 	script := fmt.Sprintf(`set -e
-# Extract digest from BuildKit metadata using sed.
-# BuildKit writes: {"containerimage.digest":"sha256:abc123..."}
-DIGEST=$(%s)
-if [ -z "$DIGEST" ]; then
-  echo "ERROR: no digest found in metadata file" >&2
-  exit 1
-fi
+%s
 echo "Signing image: %s@${DIGEST}"
 
 # Sign with cosign (key-based — cluster does not have OIDC provider for keyless)
@@ -143,7 +137,7 @@ printf '%%s' "%s@${DIGEST}" > %s
 printf '%%s' "${DIGEST}"   > %s
 
 echo "Image signed successfully"
-`, digestFromMetadata(metadataFile), imageTag, insecureFlag, cosignKeyMountPath, appName, imageTag,
+`, signDigestCheck, imageTag, insecureFlag, cosignKeyMountPath, appName, imageTag,
 		imageTag, outSignaturePath, outDigestPath)
 
 	return &forge.Script{
@@ -152,6 +146,8 @@ echo "Image signed successfully"
 		Image:         orImage(p.SignerImage, imageCosignSigner),
 		Command:       []string{"sh"},
 		Source:        script,
+		Inputs:        []forge.Parameter{{Name: signDigestInput}},
+		Affinity:      offBuildPoolAffinity(),
 		Outputs: []forge.Parameter{
 			{
 				Name:      "signature",
@@ -172,9 +168,9 @@ echo "Image signed successfully"
 			forge.SecretEnv{Name: "COSIGN_PASSWORD", SecretName: secretCosignKey, SecretKey: "cosign.password"},
 			// Docker config for registry auth — cosign needs this to push signatures.
 			forge.Env{Name: "DOCKER_CONFIG", Value: buildkitRegistryMount},
+			signDigestEnv(),
 		},
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},
@@ -218,8 +214,6 @@ echo "Image signed successfully"
 // The CODE is delivered (Plan P4.1 closure); runtime activation tracks
 // Sprint 9 readiness review.
 func cosignSignTemplateKeyless(p CosignSignParams) *forge.Script {
-	metadataFile := metadataFileFor(p.AppName)
-
 	insecureFlag := ""
 	if p.InsecureRegistry {
 		insecureFlag = " --allow-http-registry --allow-insecure-registry"
@@ -249,12 +243,7 @@ func cosignSignTemplateKeyless(p CosignSignParams) *forge.Script {
 	}
 
 	script := fmt.Sprintf(`set -e
-# Extract image digest from BuildKit metadata.
-DIGEST=$(%s)
-if [ -z "$DIGEST" ]; then
-  echo "ERROR: no digest found in metadata file" >&2
-  exit 1
-fi
+%s
 echo "Keyless-signing image: %s@${DIGEST} (Fulcio: %s, Rekor: %s)"
 
 # Read OIDC identity token for Fulcio. Build cluster SA must be configured to
@@ -310,7 +299,7 @@ printf '%%s' "${DIGEST}"   > %s
 
 echo "Image signed successfully (keyless)"
 `,
-		digestFromMetadata(metadataFile),
+		signDigestCheck,
 		p.ImageTag, fulcioURL, rekorURL,
 		oidcTokenPath, oidcTokenPath, oidcTokenPath,
 		fulcioURL, rekorURL, // SIGSTORE_FULCIO_URL + SIGSTORE_REKOR_URL env vars
@@ -327,6 +316,8 @@ echo "Image signed successfully (keyless)"
 		Image:         orImage(p.SignerImage, imageCosignSigner),
 		Command:       []string{"sh"},
 		Source:        script,
+		Inputs:        []forge.Parameter{{Name: signDigestInput}},
+		Affinity:      offBuildPoolAffinity(),
 		Outputs: []forge.Parameter{
 			{Name: "signature", ValueFrom: &model.ValueFrom{Path: outSignaturePath}},
 			{Name: "digest", ValueFrom: &model.ValueFrom{Path: outDigestPath}},
@@ -338,6 +329,7 @@ echo "Image signed successfully (keyless)"
 			// COSIGN_EXPERIMENTAL=1 enables keyless flow. Newer cosign versions (v2.2+)
 			// have keyless on by default but we keep the env var for compatibility.
 			forge.Env{Name: "COSIGN_EXPERIMENTAL", Value: "1"},
+			signDigestEnv(),
 		},
 		VolumeMounts: signKeylessVolumeMounts(),
 		Resources: &forge.ResourceRequirements{
@@ -353,17 +345,14 @@ echo "Image signed successfully (keyless)"
 }
 
 // signKeylessVolumeMounts returns the volume mounts for the cosign keyless
-// sign step. Mirrors attestVolumeMounts(keyless=true):
-//   - PVC /workspace shared with build-image/syft/attest (NOT EmptyDir — that
-//     would be pod-local and invisible to downstream DAG steps reading the
-//     signature/digest output files).
+// sign step. It does not mount the workspace: the digest arrives as a parameter,
+// and the step runs away from the build pool where the workspace lives (#1376).
 //   - secretRegistryConfig for image push auth.
 //   - sigstore-token mount referencing the pod-level ProjectedVolume injected
 //     by workflow_builder.buildVolumes() when InfraParams.CosignKeyless=true.
 //     The SA token reaches the cosign container at /var/run/secrets/sigstore/token.
 func signKeylessVolumeMounts() []forge.VolumeBuilder {
 	return []forge.VolumeBuilder{
-		&forge.PVCVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 		&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 			Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 		}, SecretName: secretRegistryConfig},
@@ -380,3 +369,24 @@ func signKeylessVolumeMounts() []forge.VolumeBuilder {
 func transparencyLogRetry() *forge.RetryStrategy {
 	return forge.NewRetryOnFailure(3, "15s", "2", "300s")
 }
+
+// signDigestInput is the signing step's parameter that carries the digest the image step
+// reported. The step reads it from the environment, never from its script text, so the value is
+// not parsed by the shell, and checks its form before signing.
+const signDigestInput = "image-digest"
+
+func signDigestEnv() forge.Env {
+	return forge.Env{Name: "IMAGE_DIGEST", Value: "{{inputs.parameters." + signDigestInput + "}}"}
+}
+
+// signDigestCheck sets DIGEST from IMAGE_DIGEST and refuses anything but sha256:<64 hex>.
+const signDigestCheck = `DIGEST="${IMAGE_DIGEST:-}"
+case "$DIGEST" in
+  sha256:*) ;;
+  *) echo "ERROR: the image step reported no sha256 digest, got '$DIGEST'" >&2; exit 1 ;;
+esac
+HEX="${DIGEST#sha256:}"
+if [ "${#HEX}" -ne 64 ] || [ -n "$(printf '%s' "$HEX" | tr -d '0-9a-f')" ]; then
+  echo "ERROR: the image digest '$DIGEST' is not sha256 followed by 64 hexadecimal digits" >&2
+  exit 1
+fi`

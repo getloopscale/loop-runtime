@@ -1,0 +1,73 @@
+# The identities a build pod runs with besides loop-runtime-build-sa (#1376). The names are
+# pkg/buildisolation's; namespace argo for the reason serviceaccount.yaml gives.
+#
+# loop-runtime-build-untrusted runs the steps that run tenant code. It has no IAM role, no RBAC
+# and no token: the workflow sets automountServiceAccountToken false, and the IRSA webhook only
+# acts on a ServiceAccount with a role annotation.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loop-runtime-build-untrusted
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: loop-runtime-platform
+    app.kubernetes.io/component: build
+automountServiceAccountToken: false
+---
+# loop-runtime-build-executor runs the Argo executor containers (init and wait) of every build
+# pod, which report each step's result. The controller mounts its token into those containers
+# only, never into a step's main container (workflowDefaults.spec.executor in
+# infra/helm/argo-workflows/values.yaml). Argo reads that token from the Secret
+# <ServiceAccount>.service-account-token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loop-runtime-build-executor
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: loop-runtime-platform
+    app.kubernetes.io/component: build
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: loop-runtime-build-executor.service-account-token
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: loop-runtime-platform
+    app.kubernetes.io/component: build
+  annotations:
+    kubernetes.io/service-account.name: loop-runtime-build-executor
+type: kubernetes.io/service-account-token
+---
+# What the Argo executor needs and nothing more: write the WorkflowTaskResult of its own step.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-build-executor
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: loop-runtime-platform
+    app.kubernetes.io/component: build
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-build-executor
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: loop-runtime-platform
+    app.kubernetes.io/component: build
+subjects:
+  - kind: ServiceAccount
+    name: loop-runtime-build-executor
+    namespace: argo
+roleRef:
+  kind: Role
+  name: loop-runtime-build-executor
+  apiGroup: rbac.authorization.k8s.io
