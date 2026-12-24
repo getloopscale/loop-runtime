@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -41,14 +42,18 @@ type PlacementSampler interface {
 func isCell(cluster string) bool { return strings.HasPrefix(cluster, "cell-") }
 
 // cellContexts counts the distinct cells among the kubectl contexts of a run.
-func cellContexts(contexts []string) int {
-	cells := map[string]bool{}
+func cellContexts(contexts []string) int { return len(cellNames(contexts)) }
+
+// cellNames is the distinct cells among the kubectl contexts of a run, sorted.
+func cellNames(contexts []string) []string {
+	var cells []string
 	for _, c := range contexts {
-		if isCell(c) {
-			cells[c] = true
+		if isCell(c) && !slices.Contains(cells, c) {
+			cells = append(cells, c)
 		}
 	}
-	return len(cells)
+	slices.Sort(cells)
+	return cells
 }
 
 func cpuFree(c ClusterSample) float64 {

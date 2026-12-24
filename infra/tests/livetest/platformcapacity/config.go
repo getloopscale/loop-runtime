@@ -91,6 +91,9 @@ type Config struct {
 	// StepsPerCell, when set, are the steps as apps per cell, and Steps is each times Cells.
 	StepsPerCell []int `json:"steps_per_cell,omitempty"`
 	Cells        int   `json:"cells,omitempty"`
+	// CellNames are the cells of the run, from its kubectl contexts: a step's footprint must
+	// cover each of them and no other.
+	CellNames []string `json:"cell_names,omitempty"`
 	// Commit is the full SHA of the installed commit (LOOP_RUNTIME_CAPACITY_COMMIT).
 	Commit string `json:"commit"`
 	// AppsPerTenant is how many apps, one project each, a tenant holds before the ramp

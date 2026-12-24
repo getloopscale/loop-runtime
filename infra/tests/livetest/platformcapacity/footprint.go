@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -32,7 +33,8 @@ const (
 	CPUPeakRateWindow      = 4 * CadvisorScrapeInterval
 )
 
-// LoadWindow is the span of a step's load: every footprint query is evaluated at End.
+// LoadWindow is the span of a step's load, from its first request to the return of its last:
+// every footprint query is evaluated at End, over Duration.
 type LoadWindow struct {
 	End      time.Time     `json:"end"`
 	Duration time.Duration `json:"duration"`
@@ -55,9 +57,11 @@ type ContainerUsage struct {
 	CPUAvgCores    *float64 `json:"cpu_avg_cores,omitempty"`
 	CPUPeakCores   *float64 `json:"cpu_peak_cores,omitempty"`
 	MemoryMaxBytes *float64 `json:"memory_max_bytes,omitempty"`
+	// Samples is how many working-set samples cAdvisor took of the container inside the load.
+	Samples *float64 `json:"samples,omitempty"`
 }
 
-// AppPod is one active pod of a tenant app at the end of the load.
+// AppPod is a pod of a tenant app that was active at some point of the load.
 type AppPod struct {
 	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
@@ -66,7 +70,8 @@ type AppPod struct {
 	Project   string `json:"project,omitempty"`
 }
 
-// AppPods is every active pod of a tenant app at the end of the load, and their containers.
+// AppPods is every pod of a tenant app active during the load, and the containers they had at
+// its end.
 type AppPods struct {
 	Pods       []AppPod
 	Containers []ContainerUsage
@@ -85,10 +90,10 @@ type RunningApp struct {
 }
 
 // FootprintExpectation is what a step's footprint must cover to be a proof: every running app
-// and every cell, over a load long enough to measure.
+// and every cell of the run, by name, over a load long enough to measure.
 type FootprintExpectation struct {
 	Apps   []RunningApp
-	Cells  int
+	Cells  []string
 	Window LoadWindow
 }
 
@@ -183,8 +188,11 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 	f := StepFootprint{Window: want.Window, CPUPeakWindow: CPUPeakRateWindow, Pods: len(keys)}
 	var app, sidecar usageSet
 	byCell := map[string]*CellFootprint{}
-	projected, noApp, noCPURequest, noMemoryRequest := 0, 0, 0, 0
-	measuredProjects := map[string]map[string]bool{}
+	projected, noApp, noCPURequest, noMemoryRequest, fewSamples := 0, 0, 0, 0, 0
+	measuredApps := map[RunningApp]bool{}
+	// A scrape every CadvisorScrapeInterval leaves this many samples inside the load, give or
+	// take the one at each edge.
+	wantSamples := math.Floor(want.Window.Duration.Seconds()/CadvisorScrapeInterval.Seconds()) - 1
 	for _, k := range keys {
 		cell := byCell[k.cluster]
 		if cell == nil {
@@ -204,6 +212,9 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 			} else {
 				cell.MemoryRequestedBytes += *c.MemoryRequestBytes
 			}
+			if c.Samples == nil || *c.Samples < wantSamples {
+				fewSamples++
+			}
 			if c.Container == SidecarContainer {
 				hasSidecar = true
 				sidecar.add(c)
@@ -214,10 +225,7 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 		}
 		if hasApp {
 			p := pods[k]
-			if measuredProjects[p.TenantID] == nil {
-				measuredProjects[p.TenantID] = map[string]bool{}
-			}
-			measuredProjects[p.TenantID][p.Project] = true
+			measuredApps[RunningApp{TenantID: p.TenantID, Project: p.Project}] = true
 		} else {
 			noApp++
 		}
@@ -248,27 +256,47 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 	} else if want.Window.Duration < CPUPeakRateWindow+CadvisorScrapeInterval {
 		why("the load of %s is too short for a CPU peak: its %s rate window and one scrape after it need %s", want.Window.Duration, CPUPeakRateWindow, CPUPeakRateWindow+CadvisorScrapeInterval)
 	}
-	// An app counts as measured once its tenant has as many projects with an app container as
-	// it has running apps: the pods' project label need not be the project's name.
-	runningPerTenant := map[string]int{}
-	for _, a := range want.Apps {
-		runningPerTenant[a.TenantID]++
-	}
 	unmeasuredApps := 0
-	for tenant, n := range runningPerTenant {
-		unmeasuredApps += max(n-len(measuredProjects[tenant]), 0)
+	for _, a := range want.Apps {
+		if !measuredApps[a] {
+			unmeasuredApps++
+		}
 	}
 	if unmeasuredApps > 0 {
 		why("%d of %d running apps have no pod measured with its app container", unmeasuredApps, len(want.Apps))
 	}
-	if want.Cells > 0 && len(byCell) < want.Cells {
-		why("%d of %d cells hold none of the run's pods", want.Cells-len(byCell), want.Cells)
+	expected := map[string]bool{}
+	for _, c := range want.Cells {
+		expected[c] = true
+	}
+	var empty, foreign []string
+	for _, c := range want.Cells {
+		if byCell[c] == nil {
+			empty = append(empty, c)
+		}
+	}
+	for _, c := range sortedKeys(byCell) {
+		if !expected[c] {
+			foreign = append(foreign, c)
+		}
+	}
+	if len(want.Cells) == 0 {
+		why("the run names no cell to cover")
+	}
+	if len(empty) > 0 {
+		why("%d of %d cells hold none of the run's pods: %s", len(empty), len(want.Cells), strings.Join(empty, ", "))
+	}
+	if len(foreign) > 0 {
+		why("pods of the run are on %s, which is not a cell of the run", strings.Join(foreign, ", "))
 	}
 	if noApp > 0 {
 		why("%d of %d pods have no app container", noApp, f.Pods)
 	}
 	if projected > 0 && f.Pods > 0 {
 		why("%d of %d pods have no %s container: its request is projected and its usage unmeasured", projected, f.Pods, SidecarContainer)
+	}
+	if fewSamples > 0 {
+		why("%d containers have fewer than %.0f working-set samples inside the load", fewSamples, wantSamples)
 	}
 	if noCPURequest > 0 {
 		why("%d containers have no CPU request series", noCPURequest)
@@ -336,31 +364,36 @@ func appPodSeries(by string) string {
 	return fmt.Sprintf(`(loop_runtime_pod:kube_pod_labels:max * on (%[1]s, namespace, pod) group_left () max by (%[1]s, namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running"} == 1))`, by)
 }
 
-// AppContainers implements FootprintSampler from the metrics store, every query evaluated at
-// the end of the load: the pods from the recording rule, each container's requests from
-// kube-state-metrics, and its usage from cAdvisor (the kubernetes-nodes-cadvisor scrape job).
-// A container is one series however many exporters or cAdvisor ids report it: requests and the
-// working set take the highest, and CPU adds the rate of each id once.
+// AppContainers implements FootprintSampler from the metrics store, over the load: the pods
+// the recording rule lists at any point of it, each container's requests from
+// kube-state-metrics at its end, and its usage from cAdvisor (the kubernetes-nodes-cadvisor
+// scrape job) inside it. The sidecar is a native one, a restartable init container, which
+// kube-state-metrics reports under its kube_pod_init_container_ series. A container is one
+// series however many exporters or cAdvisor ids report it: requests and the working set take
+// the highest, and CPU adds the rate of each id and processor once.
 func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPods, error) {
 	if s.Metrics == nil {
 		return AppPods{}, errors.New("no metrics store: the containers' usage comes from cAdvisor there")
 	}
 	by := s.Metrics.ClusterLabel
-	seconds := func(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
-	span, step := seconds(w.Duration), seconds(CadvisorScrapeInterval)
-	// The peak's rates end inside the load and look back CPUPeakRateWindow: their ends span
-	// what the load leaves after the first window.
-	peakSpan := seconds(max(w.Duration-CPUPeakRateWindow, CadvisorScrapeInterval))
+	span := promSeconds(w.Duration)
+	start := w.End.Add(-w.Duration)
 	pods := appPodSeries(by)
 	keep := fmt.Sprintf(`* on (%[1]s, namespace, pod) group_left (tenant_id, project) %[2]s`, by, pods)
 	group := fmt.Sprintf(`%s, namespace, pod, container`, by)
 	cpu := func(window string) string {
-		return fmt.Sprintf(`sum by (%[1]s) (max by (%[1]s, id) (rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[%[2]s])))`, group, window)
+		return fmt.Sprintf(`sum by (%[1]s) (max by (%[1]s, id, cpu) (rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[%[2]s])))`, group, window)
 	}
+	ksm := func(family, selector string) string {
+		return fmt.Sprintf(`(max by (%[1]s) (kube_pod_container_%[2]s%[3]s) or max by (%[1]s) (kube_pod_init_container_%[2]s%[4]s))`,
+			group, family, selector, sidecarSelector(selector))
+	}
+	working := `container_memory_working_set_bytes{container!="",container!="POD"}`
 	at := func(query string) ([]storeSample, error) { return s.Metrics.vectorAt(ctx, query, w.End) }
 
 	var out AppPods
-	samples, err := at(fmt.Sprintf(`max by (%s, namespace, pod, tenant_id, project) (%s)`, by, pods))
+	// Every pod active at a scrape of the load, so a pod replaced during it still counts.
+	samples, err := s.Metrics.rangeMax(ctx, fmt.Sprintf(`max by (%s, namespace, pod, tenant_id, project) (%s)`, by, pods), start, w.End, CadvisorScrapeInterval)
 	if err != nil {
 		return AppPods{}, err
 	}
@@ -370,24 +403,48 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 		}
 		out.Pods = append(out.Pods, AppPod{Cluster: sm.Metric[by], Namespace: sm.Metric["namespace"], Pod: sm.Metric["pod"], TenantID: sm.Metric["tenant_id"], Project: sm.Metric["project"]})
 	}
+	slices.SortFunc(out.Pods, func(a, b AppPod) int {
+		return strings.Compare(a.Cluster+"/"+a.Namespace+"/"+a.Pod, b.Cluster+"/"+b.Namespace+"/"+b.Pod)
+	})
 
 	queries := []struct {
-		query string
-		set   func(*ContainerUsage, float64)
+		read func() ([]storeSample, error)
+		set  func(*ContainerUsage, float64)
 	}{
 		// Every container of the pods, with requests or without.
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max by (%[1]s) (kube_pod_container_info) %[2]s)`, group, keep), func(*ContainerUsage, float64) {}},
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max by (%[1]s) (kube_pod_container_resource_requests{resource="cpu"}) %[2]s)`, group, keep), func(c *ContainerUsage, v float64) { c.CPURequestCores = &v }},
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max by (%[1]s) (kube_pod_container_resource_requests{resource="memory"}) %[2]s)`, group, keep), func(c *ContainerUsage, v float64) { c.MemoryRequestBytes = &v }},
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(span), keep), func(c *ContainerUsage, v float64) { c.CPUAvgCores = &v }},
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max_over_time(%[2]s[%[3]s:%[4]s]) %[5]s)`, group, cpu(seconds(CPUPeakRateWindow)), peakSpan, step, keep), func(c *ContainerUsage, v float64) { c.CPUPeakCores = &v }},
-		{fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max_over_time(max by (%[1]s) (container_memory_working_set_bytes{container!="",container!="POD"})[%[2]s:%[3]s]) %[4]s)`, group, span, step, keep), func(c *ContainerUsage, v float64) { c.MemoryMaxBytes = &v }},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, ksm("info", ""), keep))
+		}, func(*ContainerUsage, float64) {}},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, ksm("resource_requests", `{resource="cpu"}`), keep))
+		}, func(c *ContainerUsage, v float64) { c.CPURequestCores = &v }},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, ksm("resource_requests", `{resource="memory"}`), keep))
+		}, func(c *ContainerUsage, v float64) { c.MemoryRequestBytes = &v }},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(span), keep))
+		}, func(c *ContainerUsage, v float64) { c.CPUAvgCores = &v }},
+		// The peak: a rate every scrape from the first whose window lies inside the load.
+		{func() ([]storeSample, error) {
+			from := start.Add(CPUPeakRateWindow)
+			if from.After(w.End) {
+				return nil, nil
+			}
+			return s.Metrics.rangeMax(ctx, fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(promSeconds(CPUPeakRateWindow)), keep), from, w.End, CadvisorScrapeInterval)
+		}, func(c *ContainerUsage, v float64) { c.CPUPeakCores = &v }},
+		// Raw samples inside the load: no lookback reaches before it.
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (max by (%[1]s) (max_over_time(%[2]s[%[3]s])) %[4]s)`, group, working, span, keep))
+		}, func(c *ContainerUsage, v float64) { c.MemoryMaxBytes = &v }},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (sum by (%[1]s) (max by (%[1]s, id) (count_over_time(%[2]s[%[3]s]))) %[4]s)`, group, working, span, keep))
+		}, func(c *ContainerUsage, v float64) { c.Samples = &v }},
 	}
 	type key struct{ cluster, namespace, pod, container string }
 	found := map[key]*ContainerUsage{}
 	var order []key
 	for i, q := range queries {
-		samples, err := at(q.query)
+		samples, err := q.read()
 		if err != nil {
 			return AppPods{}, err
 		}
@@ -398,8 +455,8 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 			}
 			c := found[k]
 			if c == nil {
-				// Only kube_pod_container_info makes a container: a series of another query
-				// without it is a pod that is gone.
+				// Only the info series makes a container: a series of another query without
+				// it is a pod that is gone.
 				if i > 0 {
 					continue
 				}
@@ -414,4 +471,19 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 		out.Containers = append(out.Containers, *found[k])
 	}
 	return out, nil
+}
+
+// sidecarSelector limits an init container series to the sidecar: an ordinary init container
+// has stopped before the load and uses nothing.
+func sidecarSelector(selector string) string {
+	match := fmt.Sprintf(`container=%q`, SidecarContainer)
+	if selector == "" {
+		return "{" + match + "}"
+	}
+	return strings.TrimSuffix(selector, "}") + "," + match + "}"
+}
+
+// promSeconds is a PromQL duration of whole seconds, rounded up, and never zero.
+func promSeconds(d time.Duration) string {
+	return fmt.Sprintf("%ds", max(int64(math.Ceil(d.Seconds())), 1))
 }

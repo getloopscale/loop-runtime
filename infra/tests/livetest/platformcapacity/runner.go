@@ -459,8 +459,10 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 
 	rps := min(r.cfg.Load.RPSPerApp*float64(len(urls)), r.cfg.Load.MaxTotalRPS)
 	r.deps.Log("step of %d apps: %d serve; %.0f requests a second for %s", target, len(urls), rps, r.cfg.Load.Duration)
+	loadStarted := r.deps.Clock()
 	step.Edge = r.deps.Load.Drive(ctx, urls, rps, r.cfg.Load.Duration)
-	load := LoadWindow{End: r.deps.Clock(), Duration: r.cfg.Load.Duration}
+	loadEnded := r.deps.Clock()
+	load := LoadWindow{End: loadEnded, Duration: loadEnded.Sub(loadStarted)}
 	if ctx.Err() != nil {
 		step.Aborted = r.abortReason(ctx, ctx.Err())
 		return r.finishStep(step, began), wave
@@ -525,7 +527,7 @@ func (r *run) footprint(ctx context.Context, step *StepResult, load LoadWindow, 
 		step.Footprint = &StepFootprint{Window: load, Error: err.Error(), NotProof: []string{"the containers could not be read"}}
 		return
 	}
-	f := Footprint(pods, FootprintExpectation{Apps: running, Cells: r.cfg.Cells, Window: load})
+	f := Footprint(pods, FootprintExpectation{Apps: running, Cells: r.cfg.CellNames, Window: load})
 	step.Footprint = &f
 }
 
