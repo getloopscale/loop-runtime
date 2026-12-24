@@ -30,6 +30,12 @@ type Object struct {
 	Finalizers          []string
 }
 
+// Served is an object the release that serves runs, and the UID of the root it must hang from.
+type Served struct {
+	Ref
+	Root types.UID
+}
+
 // Ref names an object by resource, namespace and name.
 type Ref struct {
 	GR              schema.GroupResource
@@ -83,17 +89,18 @@ type Expectation struct {
 	// Roots are the UIDs of every ownership root the environment ever had: an object that is
 	// not the environment's must name none.
 	Roots map[types.UID]bool
-	// Served are the objects the release that serves runs, each under an active root.
-	Served []Ref
+	// Served are the objects the release that serves runs, each under the active root of its
+	// own component.
+	Served []Served
 	// Foreign are the objects that are not the environment's, as listed before the sequence.
 	Foreign []Object
 	// StatusWritten are the resources whose resourceVersion their controllers move without
 	// any write of the operator: their objects are compared by UID, generation, owners,
 	// labels, annotations and finalizers.
 	StatusWritten map[schema.GroupResource]bool
-	// ControllerMetadata says whether a label, annotation (by key) or finalizer of a
+	// ControllerMetadata says whether a label, an annotation (by key) or a finalizer of a
 	// StatusWritten object is one its controller sets on its own, and so may change.
-	ControllerMetadata func(gr schema.GroupResource, key string) bool
+	ControllerMetadata func(gr schema.GroupResource, field MetadataField, key string) bool
 	// Exempt says why an object of the environment's namespaces has no owner by design (the
 	// namespace's own CA bundle, its default ServiceAccount, the operator's hold), or "".
 	Exempt func(Object) string
@@ -187,13 +194,24 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 			out = append(out, Violation{Kind: Orphan, Object: o.String(), Detail: fmt.Sprintf("owners %s lead to no root of the release that serves", owners(o))})
 		}
 	}
-	for _, ref := range exp.Served {
-		o, ok := byRef[ref]
+	// Every active root is listed under its recorded UID: a root that another object took the
+	// name of serves nothing, even if objects still name the old UID.
+	for uid := range exp.Active {
+		if _, ok := byUID[uid]; !ok {
+			out = append(out, Violation{Kind: Missing, Object: string(uid), Detail: "an active root of the release that serves is not listed under its UID"})
+		}
+	}
+	under := map[types.UID]map[types.UID]bool{}
+	for _, want := range exp.Served {
+		o, ok := byRef[want.Ref]
+		if under[want.Root] == nil {
+			under[want.Root] = reach(map[types.UID]bool{want.Root: true})
+		}
 		switch {
 		case !ok:
-			out = append(out, Violation{Kind: Missing, Object: ref.String(), Detail: "the release that serves runs it, and it is not there"})
-		case o.Deleting || !served[o.UID]:
-			out = append(out, Violation{Kind: Missing, Object: o.String(), Detail: "is not under a root of the release that serves"})
+			out = append(out, Violation{Kind: Missing, Object: want.Ref.String(), Detail: "the release that serves runs it, and it is not there"})
+		case o.Deleting || !under[want.Root][o.UID]:
+			out = append(out, Violation{Kind: Missing, Object: o.String(), Detail: fmt.Sprintf("is not under root %s, which its component's release runs it under", want.Root)})
 		}
 	}
 	for _, f := range exp.Foreign {
@@ -228,6 +246,16 @@ func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []V
 		if f, ok := foreignRef[ref]; ok && e.Verb != releaseapply.VerbCreate {
 			out = append(out, Violation{Kind: ForeignWrite, Object: f.String(), Detail: effectString(e)})
 			continue
+		}
+		// A write of a whole collection names no object: it reaches every foreign object of
+		// its resource in its namespace.
+		if e.Name == "" && e.Verb != releaseapply.VerbCreate {
+			if i := slices.IndexFunc(exp.Foreign, func(f Object) bool {
+				return f.GVR.GroupResource() == ref.GR && f.Namespace == e.Namespace
+			}); i >= 0 {
+				out = append(out, Violation{Kind: ForeignWrite, Object: exp.Foreign[i].String(), Detail: effectString(e)})
+				continue
+			}
 		}
 		if exp.Writable != nil && !exp.Writable(e) {
 			out = append(out, Violation{Kind: ForeignWrite, Object: ref.String(), Detail: effectString(e)})
@@ -269,13 +297,13 @@ func effectString(e releaseapply.Effect) string {
 // metadataChange describes how the metadata the operator could write moved between the
 // listing before the sequence and now, leaving out what the object's controller sets on its
 // own; "" when nothing did.
-func metadataChange(gr schema.GroupResource, before, now Object, controller func(schema.GroupResource, string) bool) string {
-	own := func(key string) bool { return controller != nil && controller(gr, key) }
+func metadataChange(gr schema.GroupResource, before, now Object, controller func(schema.GroupResource, MetadataField, string) bool) string {
+	own := func(field MetadataField, key string) bool { return controller != nil && controller(gr, field, key) }
 	var changes []string
-	if !slices.EqualFunc(before.Owners, now.Owners, func(a, b metav1.OwnerReference) bool { return a.UID == b.UID }) {
+	if !slices.EqualFunc(before.Owners, now.Owners, sameOwnerReference) {
 		changes = append(changes, fmt.Sprintf("owners %s became %s", owners(before), owners(now)))
 	}
-	for name, pair := range map[string][2]map[string]string{"label": {before.Labels, now.Labels}, "annotation": {before.Annotations, now.Annotations}} {
+	for name, pair := range map[MetadataField][2]map[string]string{FieldLabel: {before.Labels, now.Labels}, FieldAnnotation: {before.Annotations, now.Annotations}} {
 		keys := map[string]bool{}
 		for k := range pair[0] {
 			keys[k] = true
@@ -286,7 +314,7 @@ func metadataChange(gr schema.GroupResource, before, now Object, controller func
 		for k := range keys {
 			a, inA := pair[0][k]
 			b, inB := pair[1][k]
-			if !own(k) && (inA != inB || a != b) {
+			if !own(name, k) && (inA != inB || a != b) {
 				changes = append(changes, fmt.Sprintf("%s %s %q became %q", name, k, a, b))
 			}
 		}
@@ -294,7 +322,7 @@ func metadataChange(gr schema.GroupResource, before, now Object, controller func
 	strip := func(fs []string) []string {
 		var out []string
 		for _, f := range fs {
-			if !own(f) {
+			if !own(FieldFinalizer, f) {
 				out = append(out, f)
 			}
 		}
@@ -309,4 +337,21 @@ func metadataChange(gr schema.GroupResource, before, now Object, controller func
 		return ""
 	}
 	return fmt.Sprint(changes)
+}
+
+// MetadataField is the part of an object's metadata a key belongs to.
+type MetadataField string
+
+const (
+	FieldLabel      MetadataField = "label"
+	FieldAnnotation MetadataField = "annotation"
+	FieldFinalizer  MetadataField = "finalizer"
+)
+
+// sameOwnerReference compares every field of two owner references: a reference kept by UID
+// with its controller flag or its blocking of the owner's deletion dropped is a write.
+func sameOwnerReference(a, b metav1.OwnerReference) bool {
+	flag := func(p *bool) bool { return p != nil && *p }
+	return a.UID == b.UID && a.Name == b.Name && a.Kind == b.Kind && a.APIVersion == b.APIVersion &&
+		flag(a.Controller) == flag(b.Controller) && flag(a.BlockOwnerDeletion) == flag(b.BlockOwnerDeletion)
 }
