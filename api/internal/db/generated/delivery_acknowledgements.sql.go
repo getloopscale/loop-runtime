@@ -47,6 +47,31 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 	return outcome, err
 }
 
+const confirmDeliveryRetirement = `-- name: ConfirmDeliveryRetirement :one
+SELECT delivery_confirm_retirement($1::text, $2::uuid, $3::uuid, $4::bigint)::text AS outcome
+`
+
+type ConfirmDeliveryRetirementParams struct {
+	CellID      string      `json:"cell_id"`
+	ID          pgtype.UUID `json:"id"`
+	ClaimID     pgtype.UUID `json:"claim_id"`
+	DeletedUpTo int64       `json:"deleted_up_to"`
+}
+
+// Worker pool: the cell's confirmation that it carried out a retire command (000103).
+// tenantpredicate:exempt
+func (q *Queries) ConfirmDeliveryRetirement(ctx context.Context, db DBTX, arg ConfirmDeliveryRetirementParams) (string, error) {
+	row := db.QueryRow(ctx, confirmDeliveryRetirement,
+		arg.CellID,
+		arg.ID,
+		arg.ClaimID,
+		arg.DeletedUpTo,
+	)
+	var outcome string
+	err := row.Scan(&outcome)
+	return outcome, err
+}
+
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
 SELECT environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision, accepted_seq, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, bound_at, updated_at, bound_record_uid, binding_generation, status_record_uid FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2

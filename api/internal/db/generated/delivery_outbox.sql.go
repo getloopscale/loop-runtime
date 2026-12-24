@@ -110,7 +110,7 @@ func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDe
 }
 
 const deliveryCommandsOfEnvironment = `-- name: DeliveryCommandsOfEnvironment :many
-SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation, target_resource_uid, target_record_uid, acked_record_uid, acked_snapshot_digest FROM delivery_commands
+SELECT id, tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest, state, claim_id, claim_expires_at, attempts, next_attempt_at, last_error, created_at, updated_at, completed_at, acked_resource_uid, acked_generation, target_resource_uid, target_record_uid, acked_record_uid, acked_snapshot_digest, confirmed_deleted_up_to FROM delivery_commands
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY placement_epoch, revision, cell_id, kind
 `
@@ -154,6 +154,7 @@ func (q *Queries) DeliveryCommandsOfEnvironment(ctx context.Context, db DBTX, ar
 			&i.TargetRecordUid,
 			&i.AckedRecordUid,
 			&i.AckedSnapshotDigest,
+			&i.ConfirmedDeletedUpTo,
 		); err != nil {
 			return nil, err
 		}
@@ -250,7 +251,7 @@ func (q *Queries) RecordDeliveryRevision(ctx context.Context, db DBTX, arg Recor
 
 const registerDeliveryEnvironment = `-- name: RegisterDeliveryEnvironment :one
 
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, deleting_revision FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
 `
 
 type RegisterDeliveryEnvironmentParams struct {
@@ -284,6 +285,7 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 		&i.InflightOperationKind,
 		&i.CreatedAt,
 		&i.DeletedAt,
+		&i.DeletingRevision,
 	)
 	return i, err
 }

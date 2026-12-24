@@ -191,3 +191,49 @@ func derefString(p *string) string {
 	}
 	return *p
 }
+
+// ConfirmRetirement records that the cell carried out a retire command (migration 000103,
+// delivery_confirm_retirement; formal/delivery/DeliveryProtocol.tla ConfirmDeleted). It
+// runs only on the worker pool, as one statement the database commits:
+//
+//   - The claim must be the current, unexpired claim of a pending retire command of the
+//     cell (ErrDeliveryClaimNotCurrent; an expired claim is dropped). The same tomb sent
+//     again under the same claim succeeds without changing anything.
+//   - The tomb must reach the command's epoch (ErrDeliveryNotCleaned): a cell confirms only
+//     a retirement its cleanup covers, and the command stays pending until it does.
+//   - The confirmation of the last pending retirement of a deletion deletes the environment
+//     and takes its deletion out of flight, in the same statement. It reports deleted as
+//     true then.
+func (o *PostgresDeliveryOutbox) ConfirmRetirement(ctx context.Context, in ports.DeliveryRetirement) (deleted bool, err error) {
+	id, claimID, err := parseClaim(in.Claim)
+	if err != nil {
+		return false, err
+	}
+	if in.DeletedUpTo < 1 {
+		return false, fmt.Errorf("delivery outbox: confirm retirement: tomb epoch %d is below 1: %w", in.DeletedUpTo, ports.ErrDeliveryInvalidRequest)
+	}
+	pool, err := o.ownPool("confirm retirement")
+	if err != nil {
+		return false, err
+	}
+	what := fmt.Sprintf("confirm retire command %s of cell %s under claim %s", in.Claim.CommandID, in.Claim.CellID, in.Claim.ClaimID)
+	outcome, err := generated.New().ConfirmDeliveryRetirement(ctx, pool, generated.ConfirmDeliveryRetirementParams{
+		CellID: in.Claim.CellID, ID: id, ClaimID: claimID, DeletedUpTo: in.DeletedUpTo,
+	})
+	if err != nil {
+		return false, deliveryError(what, err)
+	}
+	switch outcome {
+	case "confirmed", "replayed":
+		return false, nil
+	case "deleted":
+		return true, nil
+	case "not_current":
+		return false, fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryClaimNotCurrent)
+	case "not_retire":
+		return false, fmt.Errorf("delivery outbox: %s: an apply or a rebind is confirmed by an acknowledgement: %w", what, ports.ErrDeliveryOperationNotSupported)
+	case "not_cleaned":
+		return false, fmt.Errorf("delivery outbox: %s: tomb at epoch %d: %w", what, in.DeletedUpTo, ports.ErrDeliveryNotCleaned)
+	}
+	return false, fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, outcome)
+}

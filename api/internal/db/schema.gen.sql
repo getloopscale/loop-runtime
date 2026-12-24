@@ -312,6 +312,70 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_confirm_retirement(text, uuid, uuid, bigint); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_confirm_retirement(p_cell_id text, p_id uuid, p_claim_id uuid, p_deleted_up_to bigint) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env_uid UUID;
+    env     public.delivery_environments;
+    cmd     public.delivery_commands;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_confirm_retirement');
+    IF num_nulls(p_cell_id, p_id, p_claim_id, p_deleted_up_to) > 0 THEN
+        RAISE EXCEPTION 'delivery_confirm_retirement takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_deleted_up_to < 1 THEN
+        RAISE EXCEPTION 'delivery_confirm_retirement: a tomb below epoch 1' USING ERRCODE = 'LD006';
+    END IF;
+    -- The environment's row first, then the command (the lock order above). The command's
+    -- environment never changes (delivery_commands_guard), so reading it unlocked is safe.
+    SELECT c.environment_uid INTO env_uid FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id;
+    IF NOT FOUND THEN
+        RETURN 'not_current';
+    END IF;
+    SELECT * INTO STRICT env FROM public.delivery_environments e
+    WHERE e.environment_uid = env_uid
+    FOR NO KEY UPDATE;
+    SELECT * INTO STRICT cmd FROM public.delivery_commands c
+    WHERE c.id = p_id
+    FOR UPDATE;
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
+        IF cmd.confirmed_deleted_up_to = p_deleted_up_to THEN
+            RETURN 'replayed';
+        END IF;
+        RETURN 'not_current';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN 'not_current';
+    END IF;
+    IF cmd.kind <> 'retire' THEN
+        RETURN 'not_retire';
+    END IF;
+    IF p_deleted_up_to < cmd.placement_epoch THEN
+        RETURN 'not_cleaned';
+    END IF;
+    UPDATE public.delivery_commands c
+    SET state = 'acknowledged', confirmed_deleted_up_to = p_deleted_up_to,
+        completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    IF env.deleting_revision IS DISTINCT FROM cmd.revision
+       OR EXISTS (SELECT 1 FROM public.delivery_commands c
+                  WHERE c.environment_uid = env.environment_uid AND c.revision = env.deleting_revision
+                    AND c.kind = 'retire' AND c.state <> 'acknowledged') THEN
+        RETURN 'confirmed';
+    END IF;
+    UPDATE public.delivery_environments e
+    SET deleted_at = clock_timestamp(), inflight_operation_id = NULL, inflight_operation_kind = NULL
+    WHERE e.environment_uid = env.environment_uid;
+    RETURN 'deleted';
+END
+$$;
+
 -- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_commands (
@@ -339,7 +403,8 @@ CREATE TABLE public.delivery_commands (
     target_record_uid text,
     acked_record_uid text,
     acked_snapshot_digest text,
-    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_record_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL)))),
+    confirmed_deleted_up_to bigint,
+    CONSTRAINT delivery_commands_acked CHECK (((((state = 'acknowledged'::text) AND (kind <> 'retire'::text)) = ((acked_resource_uid IS NOT NULL) AND (acked_record_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL))) AND (((state = 'acknowledged'::text) AND (kind = 'retire'::text)) = (confirmed_deleted_up_to IS NOT NULL)))),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_acked_record_uid_length CHECK ((octet_length(acked_record_uid) <= 128)),
     CONSTRAINT delivery_commands_acked_snapshot_digest_check CHECK ((acked_snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
@@ -348,6 +413,7 @@ CREATE TABLE public.delivery_commands (
     CONSTRAINT delivery_commands_claim_id_check CHECK ((claim_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_commands_claim_pair CHECK (((claim_id IS NULL) = (claim_expires_at IS NULL))),
     CONSTRAINT delivery_commands_completed CHECK (((state = 'pending'::text) = (completed_at IS NULL))),
+    CONSTRAINT delivery_commands_confirmed_covers CHECK (((confirmed_deleted_up_to IS NULL) OR (confirmed_deleted_up_to >= placement_epoch))),
     CONSTRAINT delivery_commands_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_commands_kind_check CHECK ((kind = ANY (ARRAY['apply'::text, 'retire'::text, 'rebind'::text]))),
     CONSTRAINT delivery_commands_placement_epoch_check CHECK ((placement_epoch >= 1)),
@@ -415,6 +481,24 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_environments_deletion_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_environments_deletion_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF OLD.deleting_revision IS NOT NULL AND NEW.deleting_revision IS DISTINCT FROM OLD.deleting_revision THEN
+        RAISE EXCEPTION 'delivery environment % is being deleted since revision % and keeps it',
+            OLD.environment_uid, OLD.deleting_revision USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.deleted_at IS NOT NULL AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN
+        RAISE EXCEPTION 'delivery environment % was deleted and stays deleted', OLD.environment_uid
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: delivery_environments_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_environments_guard() RETURNS trigger
@@ -473,11 +557,12 @@ BEGIN
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest, p_snapshot) > 0 THEN
         RAISE EXCEPTION 'delivery_record_revision takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    -- What the outbox carries today: each kind delivers the whole revision to the
-    -- environment's cell. A compensation must restore what was ACTIVE before the operation
-    -- it cancels (the model's CommitCancel), which the outbox cannot know yet.
+    -- What the outbox carries: each kind but delete delivers the whole revision to the
+    -- environment's cell, and a delete retires the environment from every cell that may
+    -- hold it. A compensation must restore what was ACTIVE before the operation it
+    -- cancels (the model's CommitCancel), which the outbox cannot know yet.
     IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote', 'scale',
-        'domain', 'pause', 'resume', 'remove_app', 'run_definition') THEN
+        'domain', 'pause', 'resume', 'remove_app', 'run_definition', 'delete') THEN
         RAISE EXCEPTION 'delivery outbox does not carry operation kind %', p_operation_kind
             USING ERRCODE = 'LD005';
     END IF;
@@ -502,6 +587,13 @@ BEGIN
         RETURN;
     END IF;
 
+    -- A deletion is final: nothing is recorded after it (DeliveryProtocol: every
+    -- operation needs ~desired.deleting). A replay of the deletion itself was answered
+    -- above.
+    IF env.deleting_revision IS NOT NULL THEN
+        RAISE EXCEPTION 'delivery environment % is being deleted since revision %', p_environment_uid,
+            env.deleting_revision USING ERRCODE = 'LD008';
+    END IF;
     IF env.inflight_operation_id IS NOT NULL THEN
         RAISE EXCEPTION 'environment % runs operation %', p_environment_uid, env.inflight_operation_id
             USING ERRCODE = 'LD003';
@@ -518,19 +610,43 @@ BEGIN
         p_operation_id, p_operation_kind, p_request_digest, p_snapshot, encode(sha256(p_snapshot), 'hex'))
     RETURNING * INTO rev;
 
-    -- The cell must never be handed the older command again; the guard trigger drops its
-    -- claim. A pending command with a key at or above the new one stays, and the new
-    -- command then collides with it on the one-pending index.
-    UPDATE public.delivery_commands c
-    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
-    WHERE c.environment_uid = env.environment_uid AND c.cell_id = env.cell_id
-      AND c.state = 'pending'
-      AND (c.placement_epoch, c.revision) < (env.placement_epoch, env.last_revision);
+    IF p_operation_kind = 'delete' THEN
+        -- Every pending command of the environment, in any cell, is older than the
+        -- deletion and is never handed out again: an apply, a rebind, and the retirement
+        -- a move left pending, which the deletion's retirement of the same cell replaces
+        -- (DeliveryProtocol Delete; OnePendingPerCell). The deletion's retirement covers
+        -- every epoch up to its own.
+        UPDATE public.delivery_commands c
+        SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE c.environment_uid = env.environment_uid AND c.state = 'pending';
+        -- One retirement per cell that may hold the environment: the current cell and
+        -- every cell any command was ever recorded for. A cell that holds nothing records
+        -- the tomb and confirms.
+        UPDATE public.delivery_environments e SET deleting_revision = env.last_revision
+        WHERE e.environment_uid = env.environment_uid;
+        INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+            revision_cell_id, kind, snapshot_digest, next_attempt_at)
+        SELECT env.tenant_id, env.environment_uid, cells.cell_id, env.placement_epoch, env.last_revision,
+            env.cell_id, 'retire', rev.snapshot_digest, clock_timestamp()
+        FROM (SELECT env.cell_id AS cell_id
+              UNION
+              SELECT c.cell_id FROM public.delivery_commands c
+              WHERE c.environment_uid = env.environment_uid) cells;
+    ELSE
+        -- The cell must never be handed the older command again; the guard trigger drops its
+        -- claim. A pending command with a key at or above the new one stays, and the new
+        -- command then collides with it on the one-pending index.
+        UPDATE public.delivery_commands c
+        SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE c.environment_uid = env.environment_uid AND c.cell_id = env.cell_id
+          AND c.state = 'pending'
+          AND (c.placement_epoch, c.revision) < (env.placement_epoch, env.last_revision);
 
-    INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
-        revision_cell_id, kind, snapshot_digest, next_attempt_at)
-    VALUES (env.tenant_id, env.environment_uid, env.cell_id, env.placement_epoch, env.last_revision,
-        env.cell_id, 'apply', rev.snapshot_digest, clock_timestamp());
+        INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+            revision_cell_id, kind, snapshot_digest, next_attempt_at)
+        VALUES (env.tenant_id, env.environment_uid, env.cell_id, env.placement_epoch, env.last_revision,
+            env.cell_id, 'apply', rev.snapshot_digest, clock_timestamp());
+    END IF;
 
     RETURN QUERY SELECT false, rev.environment_uid, rev.revision, rev.placement_epoch, rev.cell_id,
         rev.operation_id, rev.operation_kind, rev.request_digest, rev.snapshot_digest;
@@ -551,6 +667,9 @@ CREATE TABLE public.delivery_environments (
     inflight_operation_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
+    deleting_revision bigint,
+    CONSTRAINT delivery_environments_deleted_after_deleting CHECK (((deleted_at IS NULL) OR (deleting_revision IS NOT NULL))),
+    CONSTRAINT delivery_environments_deleting_revision_check CHECK ((deleting_revision >= 1)),
     CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
@@ -605,7 +724,9 @@ BEGIN
     SELECT * INTO env FROM public.delivery_environments e
     WHERE e.environment_uid = p_environment_uid
     FOR SHARE;
-    IF NOT FOUND THEN
+    -- An environment being deleted takes no status: none can be accepted, and none
+    -- may issue a rebind, whose agent would create a record in a cell being cleaned.
+    IF NOT FOUND OR env.deleting_revision IS NOT NULL THEN
         RETURN 'stale';
     END IF;
     -- FOR KEY SHARE waits for an acknowledgement of the command (FOR UPDATE) and lets the
@@ -685,6 +806,14 @@ BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    -- A deletion leaves flight only with the confirmation of its last retirement
+    -- (delivery_confirm_retirement): nothing else may end it.
+    IF EXISTS (SELECT 1 FROM public.delivery_environments e
+               WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+                 AND e.deleting_revision IS NOT NULL) THEN
+        RAISE EXCEPTION 'delivery environment % is being deleted; its cells end the deletion', p_environment_uid
+            USING ERRCODE = 'LD008';
     END IF;
     UPDATE public.delivery_environments e
     SET inflight_operation_id = NULL, inflight_operation_kind = NULL
@@ -3046,6 +3175,10 @@ CREATE TRIGGER custom_domains_notify_work AFTER INSERT OR UPDATE OF status ON pu
 -- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
+
+-- Name: delivery_environments delivery_environments_deletion_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_environments_deletion_guard BEFORE UPDATE ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_deletion_guard();
 
 -- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
 

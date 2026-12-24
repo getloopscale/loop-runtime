@@ -6,6 +6,9 @@ package integration
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -478,8 +481,8 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 	}
 }
 
-// Migration 000099 goes up, down and up again, and the down leaves every delivery function
-// as 000098 installs it: the same signatures and the same bodies, compared as text with
+// Migration 000099 goes up, down and up again, and the down, after the downs of every later
+// migration, leaves every delivery function as 000098 installs it: the same signatures and the same bodies, compared as text with
 // comments and spacing set aside. The acknowledgement and the status it restores start
 // with 000098's delivery_worker_call_alone, as every worker call does. The database is
 // emptied first, inside a transaction the test rolls back, since the down refuses one
@@ -498,7 +501,14 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
 		exec(q, q)
 	}
-	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
+	for _, q := range []string{`DELETE FROM delivery_revisions WHERE environment_uid IN
+		(SELECT environment_uid FROM delivery_environments WHERE deleting_revision IS NOT NULL)`,
+		`DELETE FROM delivery_environments WHERE deleting_revision IS NOT NULL`} {
+		exec(q, q)
+	}
+	for _, down := range migrationsDownTo(t, 99) {
+		exec("roll back "+down, migrationStatements(t, down))
+	}
 	restored := deliveryFunctions(t, tx)
 	exec("roll back 000098", migrationStatements(t, "000098_delivery_worker_single_call.down.sql"))
 	exec("000098 again", migrationStatements(t, "000098_delivery_worker_single_call.up.sql"))
@@ -706,4 +716,27 @@ func (f deliveryOutboxFixture) recordInBackground(t *testing.T, tenant string, i
 		}
 	}()
 	return pid, done, &err
+}
+
+// migrationsDownTo names the down files from the newest migration to the given one, the
+// order in which a rollback to the migration before it runs them.
+func migrationsDownTo(t *testing.T, oldest int) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "db", "migrations", "*.down.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var downs []string
+	for _, f := range files {
+		name := filepath.Base(f)
+		n, err := strconv.Atoi(name[:6])
+		if err != nil {
+			t.Fatalf("migration %s has no number: %v", name, err)
+		}
+		if n >= oldest {
+			downs = append(downs, name)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(downs)))
+	return downs
 }

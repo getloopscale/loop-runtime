@@ -189,30 +189,31 @@ type DeliveryCellState struct {
 }
 
 type DeliveryCommand struct {
-	ID                  pgtype.UUID        `json:"id"`
-	TenantID            string             `json:"tenant_id"`
-	EnvironmentUid      pgtype.UUID        `json:"environment_uid"`
-	CellID              string             `json:"cell_id"`
-	PlacementEpoch      int64              `json:"placement_epoch"`
-	Revision            int64              `json:"revision"`
-	RevisionCellID      string             `json:"revision_cell_id"`
-	Kind                string             `json:"kind"`
-	SnapshotDigest      string             `json:"snapshot_digest"`
-	State               string             `json:"state"`
-	ClaimID             pgtype.UUID        `json:"claim_id"`
-	ClaimExpiresAt      pgtype.Timestamptz `json:"claim_expires_at"`
-	Attempts            int32              `json:"attempts"`
-	NextAttemptAt       pgtype.Timestamptz `json:"next_attempt_at"`
-	LastError           string             `json:"last_error"`
-	CreatedAt           pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
-	AckedResourceUid    *string            `json:"acked_resource_uid"`
-	AckedGeneration     *int64             `json:"acked_generation"`
-	TargetResourceUid   *string            `json:"target_resource_uid"`
-	TargetRecordUid     *string            `json:"target_record_uid"`
-	AckedRecordUid      *string            `json:"acked_record_uid"`
-	AckedSnapshotDigest *string            `json:"acked_snapshot_digest"`
+	ID                   pgtype.UUID        `json:"id"`
+	TenantID             string             `json:"tenant_id"`
+	EnvironmentUid       pgtype.UUID        `json:"environment_uid"`
+	CellID               string             `json:"cell_id"`
+	PlacementEpoch       int64              `json:"placement_epoch"`
+	Revision             int64              `json:"revision"`
+	RevisionCellID       string             `json:"revision_cell_id"`
+	Kind                 string             `json:"kind"`
+	SnapshotDigest       string             `json:"snapshot_digest"`
+	State                string             `json:"state"`
+	ClaimID              pgtype.UUID        `json:"claim_id"`
+	ClaimExpiresAt       pgtype.Timestamptz `json:"claim_expires_at"`
+	Attempts             int32              `json:"attempts"`
+	NextAttemptAt        pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError            string             `json:"last_error"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt          pgtype.Timestamptz `json:"completed_at"`
+	AckedResourceUid     *string            `json:"acked_resource_uid"`
+	AckedGeneration      *int64             `json:"acked_generation"`
+	TargetResourceUid    *string            `json:"target_resource_uid"`
+	TargetRecordUid      *string            `json:"target_record_uid"`
+	AckedRecordUid       *string            `json:"acked_record_uid"`
+	AckedSnapshotDigest  *string            `json:"acked_snapshot_digest"`
+	ConfirmedDeletedUpTo *int64             `json:"confirmed_deleted_up_to"`
 }
 
 type DeliveryEnvironment struct {
@@ -227,6 +228,7 @@ type DeliveryEnvironment struct {
 	InflightOperationKind *string            `json:"inflight_operation_kind"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	DeletingRevision      *int64             `json:"deleting_revision"`
 }
 
 type DeliveryRetiredRecord struct {

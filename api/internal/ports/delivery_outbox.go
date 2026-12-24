@@ -73,9 +73,17 @@ var (
 	// one in flight.
 	ErrDeliveryOperationNotInFlight = errors.New("the operation is not the one in flight")
 	// ErrDeliveryOperationNotSupported is returned for an operation kind the outbox does not
-	// carry yet: deletion and moves need their own commands, and a compensation needs the
-	// content that was ACTIVE before the operation it cancels.
+	// carry yet: a move needs its own commands, and a compensation needs the content that
+	// was ACTIVE before the operation it cancels. It is also returned for a reply of the
+	// wrong kind: an acknowledgement of a retire command, a confirmation of an apply.
 	ErrDeliveryOperationNotSupported = errors.New("the outbox does not carry this operation kind yet")
+	// ErrDeliveryEnvironmentDeleting is returned for a revision of an environment whose
+	// deletion was recorded: a deletion is final.
+	ErrDeliveryEnvironmentDeleting = errors.New("the delivery environment is being deleted")
+	// ErrDeliveryNotCleaned is returned for a confirmation whose tomb is below the retire
+	// command's epoch: the cell has not deleted what the command covers. The command stays
+	// pending.
+	ErrDeliveryNotCleaned = errors.New("the cell's tomb does not cover the retirement")
 	// ErrDeliveryClaimNotCurrent is returned when a claim is not the current, unexpired
 	// claim of a pending command of the cell: it expired, another claim replaced it, a
 	// newer revision superseded the command, or the command belongs to another cell.
@@ -196,6 +204,14 @@ type DeliveryAck struct {
 	// RecordUID is the UID of the environment's EnvironmentStatusRecord, read back after
 	// the claim too. The acknowledgement binds the pair.
 	RecordUID string
+}
+
+// DeliveryRetirement is the cell's confirmation that it carried out a retire command: the
+// epoch its EnvironmentRegistration records as deleted up to, read after the cleanup of
+// section 6.4 ended (the namespaces gone and their absence proved).
+type DeliveryRetirement struct {
+	Claim       DeliveryClaim
+	DeletedUpTo int64
 }
 
 // DeliveryStatus is one observation of an environment's EnvironmentRelease in a cell.

@@ -58,7 +58,7 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 	ports.DeliveryOperationPromote: true, ports.DeliveryOperationScale: true,
 	ports.DeliveryOperationDomain: true, ports.DeliveryOperationPause: true,
 	ports.DeliveryOperationResume: true, ports.DeliveryOperationRemoveApp: true,
-	ports.DeliveryOperationRunDefinition: true,
+	ports.DeliveryOperationRunDefinition: true, ports.DeliveryOperationDelete: true,
 }
 
 // The errors the migration's functions raise, by SQLSTATE. LD005 (a kind the outbox does
@@ -71,6 +71,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD003": ports.ErrDeliveryOperationInFlight,
 	"LD004": ports.ErrDeliveryOperationNotInFlight,
 	"LD007": ports.ErrDeliveryWorkerCallNotAlone,
+	"LD008": ports.ErrDeliveryEnvironmentDeleting,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a

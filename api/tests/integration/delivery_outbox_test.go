@@ -1150,7 +1150,7 @@ func TestDeliveryServingRolesWriteOnlyThroughTheFunctions(t *testing.T) {
 func TestDeliveryFunctionsRefuseWhatTheOutboxRefuses(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "direct-call", "cell-0")
-	for _, kind := range []string{"compensation", "move", "delete", "restart"} {
+	for _, kind := range []string{"compensation", "move", "restart"} {
 		// Each kind in a transaction of its own that rolls back, so no kind decides another.
 		tx, _ := f.begin(t, doutTenant)
 		_, err := tx.Tx.Exec(asTenant(doutTenant), `SELECT * FROM delivery_record_revision($1, $2, gen_random_uuid(), $3, $4, 'x'::bytea)`,
@@ -1610,7 +1610,7 @@ func TestDeliveryAtMostOneLiveEnvironmentPerName(t *testing.T) {
 	if err := insert(); err == nil || !strings.Contains(err.Error(), "uq_delivery_environments_live") {
 		t.Fatalf("a second live environment with the same name: %v", err)
 	}
-	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleted_at = now()
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleting_revision = 1, deleted_at = now()
 		WHERE tenant_id = $1 AND project_id = 'p-live'`, doutTenant); err != nil {
 		t.Fatal(err)
 	}
@@ -1650,14 +1650,15 @@ func TestDeliveryOwnerSeesOnlyItsTenant(t *testing.T) {
 	}
 }
 
-// Each kind the outbox carries records a revision whose claim reports that kind; deletion
-// and moves, which need retirement commands, are refused and record nothing.
+// Each kind the outbox carries records a revision whose claim reports that kind; a move,
+// which needs commands of its own, and a compensation are refused and record nothing. A
+// deletion is in delivery_retirement_test.go.
 func TestDeliveryOperationKinds(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "kinds", "cell-0")
 	// A compensation must restore what was ACTIVE before the operation it cancels; until
 	// activation is recorded the outbox refuses it rather than deliver what the caller sent.
-	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationMove, ports.DeliveryOperationDelete, ports.DeliveryOperationCompensation} {
+	for _, kind := range []ports.DeliveryOperationKind{ports.DeliveryOperationMove, ports.DeliveryOperationCompensation} {
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), string(kind))
 		in.OperationKind = kind
 		if _, err := f.tryRecord(t, doutTenant, in); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
@@ -1829,7 +1830,7 @@ func TestDeliveryWorkerRoleRecordsAndSettles(t *testing.T) {
 func TestDeliveryDeletedEnvironmentTakesNoRevision(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "deleted", "cell-0")
-	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleted_at = now() WHERE environment_uid = $1`, env.UID); err != nil {
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET deleting_revision = 1, deleted_at = now() WHERE environment_uid = $1`, env.UID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a")); !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {

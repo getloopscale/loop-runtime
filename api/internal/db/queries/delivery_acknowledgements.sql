@@ -20,3 +20,8 @@ SELECT delivery_report_status(@cell_id::text, @environment_uid::uuid, @resource_
 SELECT * FROM delivery_cell_states
 WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid
 ORDER BY cell_id;
+
+-- name: ConfirmDeliveryRetirement :one
+-- Worker pool: the cell's confirmation that it carried out a retire command (000103).
+-- tenantpredicate:exempt
+SELECT delivery_confirm_retirement(@cell_id::text, @id::uuid, @claim_id::uuid, @deleted_up_to::bigint)::text AS outcome;
