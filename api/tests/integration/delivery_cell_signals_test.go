@@ -301,11 +301,15 @@ func TestDeliveryServingRolesOnlyReadTheClaimTimes(t *testing.T) {
 }
 
 // deliveryFunctionDefinitions returns each delivery function's whole definition, with its
-// grants, by signature.
+// grants, by signature. The owner is named "owner" and grantors are left out: the test runs
+// the migrations again as another role than the chain's.
 func deliveryFunctionDefinitions(t *testing.T, tx pgx.Tx) map[string]string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `SELECT p.oid::regprocedure::text,
-		pg_get_functiondef(p.oid) || E'\ngrants: ' || coalesce((SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(p.proacl) a), 'default')
+		pg_get_functiondef(p.oid) || E'\ngrants: ' || coalesce((
+			SELECT string_agg(CASE WHEN x.grantee = p.proowner THEN 'owner' WHEN x.grantee = 0 THEN 'PUBLIC' ELSE x.grantee::regrole::text END
+				|| ' ' || x.privilege_type, ',' ORDER BY 1)
+			FROM aclexplode(p.proacl) x), 'default')
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 		WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname LIKE 'delivery\_%'`)
 	if err != nil {
