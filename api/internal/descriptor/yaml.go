@@ -43,8 +43,99 @@ func decodeYAML(content []byte) (any, error) {
 		}
 		return nil, errors.New("holds more than one document")
 	}
+	if err := refuseNonSpecificTags(&document, newSourceIndex(content)); err != nil {
+		return nil, err
+	}
 	w := walker{}
 	return w.nodeValue(&document, 0)
+}
+
+// refuseNonSpecificTags refuses the non-specific tag "!" anywhere in the
+// document. yaml.v3 drops it and resolves `! 123` as the integer 123, while
+// js-yaml keeps the text "123", so the two sides would read different values;
+// neither reading is worth a rule of its own in a descriptor (#1375). yaml.v3
+// keeps no trace of the tag on the node, so it is found in the source, at the
+// position where the node and its properties begin.
+func refuseNonSpecificTags(n *yaml.Node, src sourceIndex) error {
+	if n.Kind != yaml.DocumentNode && n.Kind != yaml.AliasNode {
+		if n.Tag == "!" || (n.Style&yaml.TaggedStyle == 0 && src.nonSpecificTagAt(n.Line, n.Column)) {
+			return fmt.Errorf("line %d: the non-specific tag ! is not supported", n.Line)
+		}
+	}
+	for _, c := range n.Content {
+		if err := refuseNonSpecificTags(c, src); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sourceIndex locates a yaml.v3 position (1-based line and column, counted in
+// characters) in the source text.
+type sourceIndex struct {
+	text  []rune
+	lines []int // rune offset where each line starts
+}
+
+func newSourceIndex(content []byte) sourceIndex {
+	text := []rune(string(content))
+	if len(text) > 0 && text[0] == '\ufeff' {
+		text = text[1:]
+	}
+	lines := []int{0}
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\r':
+			if i+1 < len(text) && text[i+1] == '\n' {
+				i++
+			}
+			lines = append(lines, i+1)
+		case '\n', '\u0085', '\u2028', '\u2029':
+			lines = append(lines, i+1)
+		}
+	}
+	return sourceIndex{text: text, lines: lines}
+}
+
+// nonSpecificTagAt reports whether the node written at line and column carries
+// the tag "!": its properties are an optional anchor and then "!" on its own.
+// A plain scalar cannot begin with "!" or "&", and a quoted one begins with its
+// quote, so only node properties match.
+func (s sourceIndex) nonSpecificTagAt(line, column int) bool {
+	if line < 1 || line > len(s.lines) || column < 1 {
+		return false
+	}
+	i := s.lines[line-1] + column - 1
+	if i >= len(s.text) {
+		return false
+	}
+	if s.text[i] == '&' {
+		for i < len(s.text) && !isYAMLSeparator(s.text[i]) {
+			i++
+		}
+		for i < len(s.text) {
+			if s.text[i] == '#' {
+				for i < len(s.text) && s.text[i] != '\n' && s.text[i] != '\r' {
+					i++
+				}
+				continue
+			}
+			if !isYAMLSeparator(s.text[i]) {
+				break
+			}
+			i++
+		}
+	}
+	return i < len(s.text) && s.text[i] == '!' && (i+1 == len(s.text) || isYAMLSeparator(s.text[i+1]))
+}
+
+// isYAMLSeparator is a character that ends a tag or an anchor name.
+func isYAMLSeparator(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '\u0085', '\u2028', '\u2029', ',', '[', ']', '{', '}':
+		return true
+	}
+	return false
 }
 
 // maxValues bounds how many values a document may expand to, aliases followed.
@@ -184,9 +275,10 @@ const (
 )
 
 // collectionTag refuses an explicit tag on a mapping or a sequence other than its
-// own, as js-yaml does under CORE_SCHEMA. The non-specific tag "!" is the node's own.
+// own, as js-yaml does under CORE_SCHEMA. The non-specific tag "!" was refused
+// before (refuseNonSpecificTags).
 func collectionTag(n *yaml.Node, own string) error {
-	if n.Style&yaml.TaggedStyle == 0 || n.Tag == "!" || n.ShortTag() == own {
+	if n.Style&yaml.TaggedStyle == 0 || n.ShortTag() == own {
 		return nil
 	}
 	return fmt.Errorf("line %d: unknown tag %s", n.Line, n.Tag)
@@ -194,13 +286,10 @@ func collectionTag(n *yaml.Node, own string) error {
 
 // scalarValue resolves a scalar as js-yaml does under CORE_SCHEMA. An explicit tag
 // wins over the quotes: `!!int "8080"` is the integer 8080, `!!str 123` the string
-// "123", and the non-specific tag "!" keeps the text.
+// "123". The non-specific tag "!" was refused before (refuseNonSpecificTags).
 func scalarValue(n *yaml.Node) (any, error) {
 	quoted := n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0
 	if n.Style&yaml.TaggedStyle != 0 {
-		if n.Tag == "!" {
-			return n.Value, nil
-		}
 		var v any
 		var ok bool
 		switch n.ShortTag() {
