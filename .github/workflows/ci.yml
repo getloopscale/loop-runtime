@@ -149,6 +149,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # issues: read lets the infra shard check that every proof the failure matrix still owes
+    # cites an open issue (infra/tests/unit/failure_matrix_test.go).
+    permissions:
+      contents: read
+      issues: read
     env:
       # The private module only: public ones come through the proxy and the checksum
       # database (infra/tests/unit/go_private_modules_test.go).
@@ -382,6 +387,8 @@ jobs:
       - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
