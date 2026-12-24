@@ -125,3 +125,39 @@ func TestAdmissionPoliciesChart_DeliveryAgentNeedsCellGatewayAndImage(t *testing
 		}
 	}
 }
+
+// The agent serves its readiness, which fails on the leader once the gateway stops
+// answering, and its round metrics on a port the cell's Prometheus scrapes by the pod's
+// annotations (#1395).
+func TestAdmissionPoliciesChart_DeliveryAgentExportsItsProgress(t *testing.T) {
+	chart := publishedChart(t, "loop-runtime-admission-policies")
+	rendered := renderChart(t, chart, "admission-policies", cellDeliveryAgentValues())
+	deploy := renderedObject(t, rendered, "Deployment", "loop-runtime-delivery-agent")
+	if deploy == nil {
+		t.Fatal("no loop-runtime-delivery-agent Deployment")
+	}
+	annotations := dig(deploy, "spec", "template", "metadata", "annotations")
+	if dig(annotations, "prometheus.io/scrape") != "true" || dig(annotations, "prometheus.io/port") != "8080" {
+		t.Errorf("pod annotations = %v, want a scrape of port 8080", annotations)
+	}
+	containers := asSlice(dig(deploy, "spec", "template", "spec", "containers"))
+	if len(containers) != 1 {
+		t.Fatalf("%d containers, want 1", len(containers))
+	}
+	var args []string
+	for _, a := range asSlice(dig(containers[0], "args")) {
+		args = append(args, a.(string))
+	}
+	if !slices.Contains(args, "--metrics-bind-address=:8080") {
+		t.Errorf("args %v do not serve the metrics on :8080", args)
+	}
+	serves := slices.ContainsFunc(asSlice(dig(containers[0], "ports")), func(p any) bool {
+		return dig(p, "name") == "metrics" && fmt.Sprint(dig(p, "containerPort")) == "8080"
+	})
+	if !serves {
+		t.Errorf("ports %v have no metrics port 8080", dig(containers[0], "ports"))
+	}
+	if path := dig(containers[0], "readinessProbe", "httpGet", "path"); path != "/readyz" {
+		t.Errorf("readiness probe path = %v, want /readyz", path)
+	}
+}

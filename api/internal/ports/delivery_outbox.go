@@ -231,3 +231,24 @@ type DeliveryCellState struct {
 	// Status is the last accepted status, nil before the first one and after a rebinding.
 	Status *DeliveryStatus
 }
+
+// DeliveryCellSignal is what the outbox shows of one registered cell's delivery, read on
+// the database's clock at ObservedAt.
+type DeliveryCellSignal struct {
+	CellID string
+	// Status is the cell's status in the cells table.
+	Status string
+	// Pending counts the cell's pending commands, claimed or not.
+	Pending int64
+	// OldestPendingAt is when the oldest of the cell's pending commands was recorded,
+	// claimed, deferred or due. Zero when none is pending.
+	OldestPendingAt time.Time
+	// OldestDueAt is when the longest waiting of the cell's due commands became due: a
+	// deferred command is due at the end of its deferral, a claimed one when its claim
+	// expires. Zero when none is due.
+	OldestDueAt time.Time
+	// LastClaimAt is when the cell's agent last claimed, whether or not the claim took a
+	// command. Zero when it never claimed.
+	LastClaimAt time.Time
+	ObservedAt  time.Time
+}

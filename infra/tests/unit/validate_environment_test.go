@@ -260,7 +260,9 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	// cell-delivery-silent stops a cell's delivery agent, and no environment runs one while
+	// cellDelivery.agent.enabled is false: the change that enables the agent lists it (#1395).
+	nowhere := []string{"cell-delivery-silent", "dp-lens", "dp-memory", "dp-rag", "j26"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {

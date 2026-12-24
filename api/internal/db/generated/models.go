@@ -165,6 +165,11 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryCellClaim struct {
+	CellID      string             `json:"cell_id"`
+	LastClaimAt pgtype.Timestamptz `json:"last_claim_at"`
+}
+
 type DeliveryCellState struct {
 	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
 	CellID                   string             `json:"cell_id"`

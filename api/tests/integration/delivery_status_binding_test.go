@@ -498,6 +498,9 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
 		exec(q, q)
 	}
+	// 000102 changed the claim function after 000099, so it is rolled back first, as the
+	// chain would roll back.
+	exec("roll back 000102", migrationStatements(t, "000102_delivery_cell_claims.down.sql"))
 	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
 	restored := deliveryFunctions(t, tx)
 	exec("roll back 000098", migrationStatements(t, "000098_delivery_worker_single_call.down.sql"))
@@ -526,6 +529,7 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		}
 	}
 	exec("000099 again after its rollback", migrationStatements(t, "000099_delivery_status_binding.up.sql"))
+	exec("000102 again", migrationStatements(t, "000102_delivery_cell_claims.up.sql"))
 }
 
 // deliveryFunctions returns each delivery function of the schema by its signature, with

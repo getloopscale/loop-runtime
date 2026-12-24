@@ -48,3 +48,21 @@ SELECT delivery_defer_command(@cell_id::text, @id::uuid, @claim_id::uuid, sqlc.a
 -- name: FailDeliveryCommand :one
 -- False when the claim is not the current claim of a pending command of the cell.
 SELECT delivery_fail_command(@cell_id::text, @id::uuid, @claim_id::uuid, @last_error::text)::boolean AS acted;
+
+-- tenantpredicate:exempt
+-- name: DeliveryCellSignals :many
+-- Worker pool, across tenants: per registered cell, its pending commands, when the oldest
+-- of them was recorded, the time the oldest of those due became due, and when its agent
+-- last claimed, read on the database's clock. A claimed command is due again only when its
+-- claim expires.
+SELECT c.cell_id::text AS cell_id, c.status::text AS status,
+    count(d.id)::bigint AS pending,
+    min(d.created_at)::timestamptz AS oldest_pending_at,
+    min(d.next_attempt_at) FILTER (WHERE d.next_attempt_at <= clock_timestamp())::timestamptz AS oldest_due_at,
+    k.last_claim_at::timestamptz AS last_claim_at,
+    clock_timestamp()::timestamptz AS observed_at
+FROM cells c
+LEFT JOIN delivery_commands d ON d.cell_id = c.cell_id AND d.state = 'pending'
+LEFT JOIN delivery_cell_claims k ON k.cell_id = c.cell_id
+GROUP BY c.cell_id, c.status, k.last_claim_at
+ORDER BY c.cell_id;

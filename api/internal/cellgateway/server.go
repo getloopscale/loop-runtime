@@ -13,8 +13,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -40,6 +42,9 @@ type CellRegistry interface {
 // new placement, but the environments already in it still need rollbacks and deletions.
 // A status not listed here, including one added to the cells table later, is refused.
 var servedStatuses = map[string]bool{"active": true, "draining": true, "maintenance": true}
+
+// Serves reports whether the gateway serves a cell in this status.
+func Serves(status string) bool { return servedStatuses[status] }
 
 // Config is what the gateway's handler needs.
 type Config struct {
@@ -105,8 +110,52 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc(cellapi.RouteDefer, cfg.deferCommand)
 	mux.HandleFunc(cellapi.RouteFail, cfg.fail)
 	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
-	return cfg.authenticate(mux), nil
+	return countAnswers(mux, cfg.authenticate(mux)), nil
 }
+
+// countAnswers counts each answer of next by the route mux matches, the status sent and
+// the cell authenticate verified, so the refusals of authenticate count under the route
+// they were for.
+func countAnswers(mux *http.ServeMux, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route := "unmatched"
+		if _, pattern := mux.Handler(r); pattern != "" {
+			route = pattern
+		}
+		cell := &verifiedCell{name: "unverified"}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), verifiedCellKey{}, cell)))
+		metrics.CellGatewayRequests.WithLabelValues(route, strconv.Itoa(sw.status), cell.name).Inc()
+	})
+}
+
+type verifiedCellKey struct{}
+
+// verifiedCell is where authenticate leaves the cell a verified certificate names, for
+// countAnswers to count the answer under.
+type verifiedCell struct{ name string }
+
+// statusWriter keeps the status of the answer: the first WriteHeader, or 200 when the body
+// is written without one.
+type statusWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if !w.wroteHeader {
+		w.status, w.wroteHeader = status, true
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (cfg Config) withDefaults() Config {
 	if cfg.Now == nil {
@@ -154,6 +203,9 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 		if err != nil {
 			cfg.writeError(w, http.StatusUnauthorized, cellapi.CodeUnauthenticated, err.Error())
 			return
+		}
+		if cell, ok := r.Context().Value(verifiedCellKey{}).(*verifiedCell); ok {
+			cell.name = id.CellID
 		}
 		status, err := cfg.Registry.CellStatus(r.Context(), id.CellID)
 		switch {
