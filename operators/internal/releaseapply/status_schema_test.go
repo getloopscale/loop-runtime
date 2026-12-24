@@ -447,19 +447,29 @@ func TestRecordStatusRefusesAFieldNoPublishedReleaseKnows(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		status   loopruntimev1.EnvironmentReleaseStatus
+		since    map[string]int64
+		read     int64
 		writable int64
 		refused  bool
 	}{
-		{"a field of schema 2 with schema 1 writable", withField, 1, true},
-		{"a field of schema 2 with schema 2 writable", withField, 2, false},
-		{"fields of schema 1 with schema 1 writable", withoutField, 1, false},
+		{"a field of schema 2 with schema 1 writable", withField, since, 0, 1, true},
+		{"a field of schema 2 with schema 2 writable", withField, since, 0, 2, false},
+		{"fields of schema 1 with schema 1 writable", withoutField, since, 0, 1, false},
+		// The release one back, after a rollback: the status it read already requires a
+		// schema above what it writes, from fields of the newer operator, and it writes them
+		// back. A writable schema of 0 stands for one below the status read.
+		{"a status read at schema 1 with schema 0 writable", withField, releaseapply.FieldSince, 1, 0, false},
+		{"a status read with no schema with schema 0 writable", withField, releaseapply.FieldSince, 0, 0, true},
 	} {
+		release := release.DeepCopy()
+		release.Status.SchemaVersion = tc.read
 		c := &writeCounter{}
-		err := releaseapply.RecordStatusWith(context.Background(), c, release, tc.status, since, tc.writable)
+		err := releaseapply.RecordStatusWith(context.Background(), c, release, tc.status, tc.since, tc.writable)
 		if tc.refused && (!errors.Is(err, releaseapply.ErrUnreleasedStatusSchema) || c.writes != 0) {
 			t.Errorf("%s: %v after %d status writes; want ErrUnreleasedStatusSchema before any", tc.name, err, c.writes)
 		}
-		if !tc.refused && c.writes != 1 {
+		// The counting client answers every apply with an error of its own.
+		if !tc.refused && (c.writes != 1 || err == nil || !strings.Contains(err.Error(), "status apply attempted")) {
 			t.Errorf("%s: %v after %d status writes; want the status applied", tc.name, err, c.writes)
 		}
 	}

@@ -187,8 +187,12 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "want the status applied"},
 	{Name: "the operator writes the newest schema it knows", Edits: []mutationtest.Edit{
 		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
-		CaughtBy: []string{"TestWritableStatusSchemaIsKnownToAPublishedRelease"},
-		Cause:    "outside 1..1"},
+		CaughtBy: []string{"TestStatusSchemaFollowsThePublishedReleases"},
+		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 2, outside 1.."},
+	{Name: "a status read at a schema above the writable one is refused", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "allowed := max(writable, release.Status.SchemaVersion)", To: "allowed := writable"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "a status read at schema 1 with schema 0 writable"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

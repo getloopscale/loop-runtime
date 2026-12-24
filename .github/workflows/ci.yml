@@ -774,6 +774,9 @@ jobs:
         with:
           persist-credentials: false
           path: loop-runtime
+          # releaseapply holds its status schema table to the one at each release tag
+          # (TestStatusSchemaFollowsThePublishedReleases); one commit of each tag is enough.
+          fetch-tags: true
 
       - id: go
         uses: ./loop-runtime/.github/actions/setup-go-cached
