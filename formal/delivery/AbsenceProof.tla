@@ -91,12 +91,14 @@ VARIABLES
     recVer,       \* the record's version, as far as the CREATEs of the namespace again write it
     proof,        \* a proof pass read the namespaces and found the environment absent
     proofVer,     \* the record's version when that pass first read it
-    stale         \* admission still sees the namespace as it was before it was created again
+    stale,        \* admission still sees the namespace as it was before it was created again
+    staleLabel,   \* the label of that namespace, the one gone before: "env" or "cleanup"
+    lateRefused   \* the cleanup admission refused the late writer's CREATE at least once (a witness)
 
 writers == <<fAdmitted, fPending, uAdmitted, uPending>>
 content == <<fObjects, uObjects, fOrphans, uOrphans>>
 operator == <<seenTerm, drained, listedEmpty, released, fAtRelease, absent>>
-nsv == <<label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+nsv == <<label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 vars == <<phase, closed, writers, content, binding, sawEmpty, operator, nsv>>
 
 Init ==
@@ -106,12 +108,18 @@ Init ==
     /\ binding = (IF LateHold THEN "pending" ELSE "held") /\ sawEmpty = FALSE
     /\ label = "env" /\ recreated = FALSE /\ sys = "none" /\ sys1 = "none" /\ late = "none" /\ nsAdmitted = 0 /\ nsPending = 0
     /\ releasedHere = FALSE /\ recVer = 0 /\ proof = FALSE /\ proofVer = 0 /\ stale = FALSE
+    /\ staleLabel = "env" /\ lateRefused = FALSE
     /\ seenTerm = FALSE /\ drained = FALSE /\ listedEmpty = FALSE /\ released = FALSE
     /\ fAtRelease = 0 /\ absent = FALSE
 
 \* An unfenced object that names its root by UID is collected once the root is gone,
 \* and the root is gone with the namespace.
 Left(n) == IF UnfencedOwned THEN 0 ELSE n
+
+\* What a registration or a policy reads from the cache: the namespace gone before, with the
+\* label of the namespace gone just before, while the cache is stale (#1322: a write in admission
+\* across two recreations does not see the first incarnation again).
+CachedLabel == IF stale THEN staleLabel ELSE label
 
 (* Writers. A write is admitted only while the namespace is active (the       *)
 (* namespace lifecycle admission); a fenced one also needs the record open.    *)
@@ -136,7 +144,7 @@ FailFenced ==
 AdmitUnfenced ==
     \* The workload controllers' writes are refused in a namespace marked for cleanup as the
     \* cache sees it: a stale cache lets them in, and their owner by UID gets them collected.
-    /\ phase = "active" /\ (label = "env" \/ stale) /\ uAdmitted < MaxUnfenced
+    /\ phase = "active" /\ CachedLabel = "env" /\ uAdmitted < MaxUnfenced
     /\ uAdmitted' = uAdmitted + 1 /\ uPending' = uPending + 1
     /\ UNCHANGED <<phase, closed, fAdmitted, fPending, content, binding, sawEmpty, operator>>
 
@@ -207,7 +215,7 @@ MarkRelease ==
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, seenTerm, drained, listedEmpty, absent>>
 
 \* The release names the namespace's UID.
-MarkReleaseHere == MarkRelease /\ releasedHere' = TRUE /\ UNCHANGED <<label, recreated, sys, sys1, late, nsAdmitted, nsPending, recVer, proof, proofVer, stale>>
+MarkReleaseHere == MarkRelease /\ releasedHere' = TRUE /\ UNCHANGED <<label, recreated, sys, sys1, late, nsAdmitted, nsPending, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 RemoveFinalizer ==
     \* An update in a gone namespace is refused: only a terminating one's hold is released.
@@ -231,7 +239,7 @@ TakeProof ==
        \/ phase = "gone" /\ ~CheckHold
     /\ proof' = TRUE /\ proofVer' = recVer
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator,
-                   label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, stale>>
+                   label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, stale, staleLabel, lateRefused>>
 
 \* The record read again: drained, and, with CheckProofStable, at the version first read.
 DeclareAbsent ==
@@ -247,7 +255,7 @@ DropProof ==
     /\ (~(CheckRecreateOnRecord => nsPending = 0) \/ (CheckProofStable /\ recVer # proofVer))
     /\ proof' = FALSE
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator,
-                   label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proofVer, stale>>
+                   label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proofVer, stale, staleLabel, lateRefused>>
 
 \* The hold's own CREATE, admitted while the namespace existed, is stored: in the namespace,
 \* or, once the namespace is gone, as an orphan that keeps its finalizer for good (#1202).
@@ -269,7 +277,7 @@ AdmitRecreate ==
                                 /\ (CheckSystemFenced => sys1 # "pending"))
     /\ nsAdmitted' = nsAdmitted + 1 /\ nsPending' = nsPending + 1
     /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, releasedHere, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, releasedHere, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* An admitted CREATE is stored at any later time. Stored while the name is free, what was left
 \* under it, the orphaned hold included, is in the namespace again, and the namespace
@@ -288,8 +296,11 @@ StoreRecreate ==
               /\ releasedHere' = FALSE
               \* The API server's cache may not have seen the namespace created again yet.
               /\ stale' \in {FALSE, StaleAdmission}
-              /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, nsAdmitted>>
-         ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, stale>>
+              \* What the cache can still show is the namespace gone just before, with its label:
+              \* after a second recreation, the one created again for cleanup.
+              /\ staleLabel' = label
+              /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, nsAdmitted, lateRefused>>
+         ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, stale, staleLabel, lateRefused>>
     \* Its end is resolved on the record.
     /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
     /\ UNCHANGED <<proof, proofVer>>
@@ -300,7 +311,7 @@ FailRecreate ==
     /\ nsPending > 0 /\ nsPending' = nsPending - 1
     /\ ~(nsAdmitted = MaxRecreate /\ nsPending = 1)
     /\ recVer' = IF CheckRecreateOnRecord THEN recVer + 1 ELSE recVer
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* ... and deletes it, while the environment is not deleted: no pass runs for a deleted one.
 DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
@@ -338,9 +349,6 @@ DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
 \* "pending", and is stored at any later time.
 Admitting == {"checking", "second"}
 
-\* What a registration or a policy reads from the cache: the namespace gone before, with the
-\* environment's label, while the cache is stale.
-CachedLabel == IF stale THEN "env" ELSE label
 
 \* The cleanup admission's decision on a write it is sent.
 CleanupRefuses ==
@@ -365,16 +373,16 @@ CleanupStep(x) ==
 AdmitSystem ==
     /\ recreated /\ phase = "active" /\ sys = "none"
     /\ ~(label = "env" /\ CheckSystemFencedAgain /\ closed) /\ sys' = "checking"
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 CheckSystem ==
     /\ sys \in {"checking", "second"} /\ sys' = CleanupStep(sys)
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
 StoreSystem ==
     /\ sys = "pending" /\ sys' = IF phase = "gone" THEN "orphan" ELSE "stored"
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* In the first incarnation, a system write fenced by the barrier needs the record open and is
 \* pending on it until it ends, so the drain waits for it (SeeDrained); unfenced, it is on no
@@ -382,11 +390,11 @@ StoreSystem ==
 AdmitSystem1 ==
     /\ ~recreated /\ phase = "active" /\ label = "env" /\ sys1 = "none" /\ sys1' = "pending"
     /\ CheckSystemFenced => ~closed
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 StoreSystem1 ==
     /\ sys1 = "pending" /\ sys1' = IF phase = "gone" THEN "orphan" ELSE "stored"
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* The namespace controller deletes the system objects with the rest of the content, and
 \* finalizing leaves behind the ones still there.
@@ -394,30 +402,31 @@ Collected(x) == IF x = "stored" THEN "done" ELSE x
 Left1(x) == IF x = "stored" THEN "orphan" ELSE x
 DeleteContentNs ==
     /\ DeleteContent /\ sys' = Collected(sys) /\ sys1' = Collected(sys1) /\ late' = Collected(late)
-    /\ UNCHANGED <<label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 FinalizeNs ==
     /\ Finalize /\ sys' = Left1(sys) /\ sys1' = Left1(sys1) /\ late' = Left1(late)
-    /\ UNCHANGED <<label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* Anyone else's CREATE in the namespace created again. Every user the exclusion lets in where
 \* it sees the environment's label is modeled already, as a fenced writer or a system creator;
 \* this one is refused there, and otherwise meets the cleanup admission.
 AdmitLate ==
     /\ recreated /\ phase = "active" /\ late = "none" /\ CachedLabel # "env" /\ late' = "checking"
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 CheckLate ==
     /\ late \in {"checking", "second"} /\ late' = CleanupStep(late)
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ lateRefused' = (lateRefused \/ late' = "none")
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel>>
 
 StoreLate ==
     /\ late = "pending" /\ late' = IF phase = "gone" THEN "orphan" ELSE "stored"
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* The cache catches up with the namespace as it is.
 CatchUp ==
     /\ stale /\ stale' = FALSE
-    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer>>
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, staleLabel, lateRefused>>
 
 Kept(A) == A /\ UNCHANGED nsv
 
@@ -448,6 +457,7 @@ TypeOK ==
     /\ sys \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
     /\ sys1 \in {"none", "pending", "stored", "done", "orphan"}
     /\ late \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
+    /\ staleLabel \in {"env", "cleanup"} /\ lateRefused \in BOOLEAN
     /\ fPending <= fAdmitted /\ fAdmitted <= MaxFenced
     /\ uPending <= uAdmitted /\ uAdmitted <= MaxUnfenced
     /\ nsPending <= nsAdmitted /\ nsAdmitted <= MaxRecreate
@@ -456,10 +466,11 @@ TypeOK ==
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
 NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan" /\ sys1 # "orphan" /\ late # "orphan" /\ binding # "orphan")
 
-\* Not a property of the protocol: a check that the model lets a write of a user neither fenced
-\* nor a system creator reach the cleanup admission in the namespace created again, so the
-\* configurations that hold do not hold because none ever does (#1322).
-LateNeverChecked == late \notin {"checking", "second"}
+\* Not a property of the protocol: a check that the cleanup admission, on its read of the
+\* namespace, refuses a write of a user neither fenced nor a system creator in the namespace
+\* created again, so the configurations that hold do not hold because none ever gets there
+\* (#1322).
+LateNeverRefused == ~lateRefused
 
 \* Nothing creates the namespace again once the environment is deleted: no pass would delete
 \* it (#1236).
