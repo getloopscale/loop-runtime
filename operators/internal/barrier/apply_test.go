@@ -323,8 +323,8 @@ func TestApplyIsConditionalOnTheRename(t *testing.T) {
 		}
 	}}
 	_, err := w.Apply(ctx, desired(env, "cm", map[string]any{"a": "2"}), stableManager)
-	if !errors.Is(err, barrier.ErrApplyConflict) {
-		t.Fatalf("apply after a write between the rename and the apply: %v, want ErrApplyConflict", err)
+	if !errors.Is(err, barrier.ErrApplyConflict) || errors.Is(err, barrier.ErrFieldOwned) {
+		t.Fatalf("apply after a write between the rename and the apply: %v, want ErrApplyConflict and no ErrFieldOwned", err)
 	}
 	live := liveConfigMap(t, env, "cm")
 	if data, _, _ := unstructured.NestedStringMap(live.Object, "data"); data["a"] != "1" || data["y"] != "between" {
