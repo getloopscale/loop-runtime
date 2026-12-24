@@ -508,7 +508,8 @@ func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []release
 		for _, x := range v {
 			lines = append(lines, "  "+x.String())
 		}
-		t.Fatalf("%s\nafter release %d:\n%s", what, i+1, strings.Join(lines, "\n"))
+		// The first line names the first violation: it is what a mutant's red log shows.
+		t.Fatalf("after release %d, %s\n%s\nevery violation:\n%s", i+1, strings.TrimSpace(lines[0]), what, strings.Join(lines, "\n"))
 	}
 	want := map[string]string{}
 	for _, c := range expected {
