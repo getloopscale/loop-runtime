@@ -18,5 +18,7 @@
 -- is admin-scoped: it tracks the (delivery_id, event_type,
 -- received_at) tuple per GitHub PRIMARY KEY delivery_id, used to
 -- dedupe replay events at the API webhook handler).
+-- Only completed and superseded deliveries age out (#879): a pending one is still to be
+-- processed, and a dead one stays until someone looks at it.
 DELETE FROM github_webhook_deliveries
-WHERE received_at < $1;
+WHERE state IN ('completed', 'superseded') AND completed_at < $1;

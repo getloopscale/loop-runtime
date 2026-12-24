@@ -83,3 +83,35 @@ var (
 		Help: "Total QUEUED builds cancelled due to newer push.",
 	}, []string{"tenant"})
 )
+
+// The durable inbox of GitHub webhook deliveries (#879). Every API pod reports
+// the same table in the gauges, so a query takes max() across pods.
+var (
+	// GitHubWebhookInboxOutcomes counts how each attempt at a delivery ended:
+	// completed, retried, dead (given up), released (the server stopped),
+	// lease_lost (another worker took it over) or unrecorded (the outcome could
+	// not be written; the delivery runs again after its lease).
+	GitHubWebhookInboxOutcomes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "loop_runtime_github_webhook_inbox_outcomes_total",
+		Help: "Attempts at GitHub webhook deliveries, by how they ended.",
+	}, []string{"outcome"})
+
+	// GitHubWebhookInboxPending is how many accepted deliveries are not done.
+	GitHubWebhookInboxPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "loop_runtime_github_webhook_inbox_pending",
+		Help: "GitHub webhook deliveries accepted and not processed yet.",
+	})
+
+	// GitHubWebhookInboxDead is how many deliveries were given up on and wait
+	// for someone to look at them.
+	GitHubWebhookInboxDead = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "loop_runtime_github_webhook_inbox_dead",
+		Help: "GitHub webhook deliveries that failed every attempt; kept with their payload until removed by hand.",
+	})
+
+	// GitHubWebhookInboxOldestPending is the age of the oldest pending delivery.
+	GitHubWebhookInboxOldestPending = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "loop_runtime_github_webhook_inbox_oldest_pending_seconds",
+		Help: "Seconds since the oldest pending GitHub webhook delivery was accepted; 0 when none is pending.",
+	})
+)

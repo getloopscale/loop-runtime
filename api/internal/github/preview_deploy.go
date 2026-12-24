@@ -5,6 +5,7 @@ package github
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -202,6 +203,13 @@ func (d *PreviewDeployer) handleCreate(
 			event.Repository.FullName, commit, event.Installation.ID, repo.TenantID,
 		)
 		if prepErr != nil {
+			var refused *sourceRefusedError
+			if errors.As(prepErr, &refused) {
+				// No attempt packs this commit differently: no preview, and the
+				// delivery is done rather than retried and buried (#879).
+				log.Warn("preview deploy: the source of the commit is refused; no preview is built", "error", prepErr)
+				return nil
+			}
 			log.Error("preview deploy: source bundle prep failed", "error", prepErr)
 			return fmt.Errorf("preview deploy bundle: %w", prepErr)
 		}

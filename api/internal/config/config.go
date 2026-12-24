@@ -76,6 +76,14 @@ type Config struct {
 	// install points it at its appliance.
 	GitHubWebBaseURL string
 
+	// GitHubWebhookWorkers is how many GitHub webhook deliveries one API pod
+	// processes at once (GITHUB_WEBHOOK_WORKERS, default 2, #879). Each holds
+	// up to one database connection while it runs, so it stays below
+	// DB_MAX_CONNS. A push packs its source on the worker: 4.2 s of CPU for
+	// 20 MB, 14.2 s for 100 MB, so two fit the API's 500m limit. More workers
+	// need more CPU with them.
+	GitHubWebhookWorkers int
+
 	// CosignImage and SyftImage override the build's signer and SBOM scanner
 	// images (LOOP_RUNTIME_COSIGN_IMAGE / LOOP_RUNTIME_SYFT_IMAGE); empty = built-in images.
 	CosignImage string
@@ -514,6 +522,7 @@ func Load() Config {
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
 		GitHubAPIBaseURL:           envOr("GITHUB_API_BASE_URL", "https://api.github.com"),
 		GitHubWebBaseURL:           envOr("GITHUB_WEB_BASE_URL", "https://github.com"),
+		GitHubWebhookWorkers:       l.int("GITHUB_WEBHOOK_WORKERS", 2),
 		CosignImage:                os.Getenv("LOOP_RUNTIME_COSIGN_IMAGE"),
 		BuildWorkspaceStorageClass: os.Getenv("LOOP_RUNTIME_BUILD_WORKSPACE_STORAGE_CLASS"),
 		SyftImage:                  os.Getenv("LOOP_RUNTIME_SYFT_IMAGE"),
@@ -736,6 +745,9 @@ func Load() Config {
 	if cfg.ArgoCallbackSecret == "" && cfg.Env == "development" {
 		cfg.ArgoCallbackSecret = devDefaultArgoCallbackSecret
 	}
+	if cfg.GitHubWebhookWorkers < 1 || cfg.GitHubWebhookWorkers > maxGitHubWebhookWorkers {
+		l.errs = append(l.errs, fmt.Errorf("GITHUB_WEBHOOK_WORKERS=%d: between 1 and %d workers process GitHub webhook deliveries", cfg.GitHubWebhookWorkers, maxGitHubWebhookWorkers))
+	}
 	cfg.loadErrors = l.errs
 	cfg.loaded = true
 	return cfg
@@ -791,6 +803,21 @@ func isValidEnv(s string) bool {
 // Order matters: earlier checks establish invariants (e.g. c.Env is
 // valid) that later checks assume. Mirrors the pre-refactor order
 // verbatim so behavior is byte-identical for the existing test suite.
+// maxGitHubWebhookWorkers bounds GITHUB_WEBHOOK_WORKERS: past it, a pod's
+// workers would take more connections than any pool here gives the API.
+const maxGitHubWebhookWorkers = 64
+
+// ValidateGitHubWebhookWorkers refuses more webhook workers than the database
+// pool can serve: each holds a connection while it runs. Only the process that
+// runs them calls it (the API, with webhooks on); the controller loads the same
+// configuration and runs none (#879).
+func (c Config) ValidateGitHubWebhookWorkers() error {
+	if c.DBMaxConns > 0 && c.GitHubWebhookWorkers >= int(c.DBMaxConns) {
+		return fmt.Errorf("GITHUB_WEBHOOK_WORKERS (%d) must be below DB_MAX_CONNS (%d): each worker holds a database connection while it runs", c.GitHubWebhookWorkers, c.DBMaxConns)
+	}
+	return nil
+}
+
 func (c Config) Validate() error {
 	if len(c.loadErrors) > 0 {
 		return fmt.Errorf("config: unparseable environment variables: %w", errors.Join(c.loadErrors...))

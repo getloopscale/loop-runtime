@@ -2,8 +2,9 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package webhook handles incoming GitHub App webhook events.
-// Validates HMAC-SHA256 signatures, parses event types, and dispatches
-// to typed handlers for push, pull_request, and installation events.
+// Validates HMAC-SHA256 signatures, records each delivery in a durable inbox
+// (ports.WebhookInbox), and a fixed pool of workers dispatches what the inbox
+// holds to typed handlers for push, pull_request, and installation events.
 package webhook
 
 import (
@@ -12,11 +13,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -24,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
 const (
@@ -33,9 +37,11 @@ const (
 	deliveryHeader  = "X-GitHub-Delivery"
 )
 
-// dispatchTimeout bounds one event's processing. The handler has already
-// answered GitHub, so nothing else would stop a stuck dispatch.
-const dispatchTimeout = 5 * time.Minute
+// dispatchTimeout bounds one attempt at a delivery. The handler has already
+// answered GitHub, so nothing else would stop a stuck dispatch. A push may wait
+// 20 minutes for an environment that is deploying (github.AutoDeployConfig
+// BusyWait), and its deploy runs inside the dispatch, so the bound covers it.
+const dispatchTimeout = 25 * time.Minute
 
 // PushHandler is called when a push event is received.
 type PushHandler func(ctx context.Context, event PushEvent) error
@@ -51,19 +57,29 @@ type Handler struct {
 	secret         []byte
 	logger         *slog.Logger
 	lifetime       context.Context
+	inbox          ports.WebhookInbox
+	cfg            Config
+	wake           chan struct{}
+	started        sync.Once
+	running        sync.WaitGroup
 	onPush         PushHandler
 	onPullRequest  PullRequestHandler
 	onInstallation InstallationHandler
 }
 
-// NewHandler creates a webhook handler with the given HMAC secret. lifetime
-// is the server's: every dispatch derives its context from it, so shutdown
-// cancels in-flight processing.
-func NewHandler(lifetime context.Context, secret string, logger *slog.Logger) *Handler {
+// NewHandler creates a webhook handler with the given HMAC secret, recording
+// deliveries in inbox. lifetime is the server's: the workers stop with it and
+// every dispatch derives its context from it, so shutdown cancels in-flight
+// processing and gives the delivery back to the inbox. Start runs the workers.
+func NewHandler(lifetime context.Context, secret string, logger *slog.Logger, inbox ports.WebhookInbox, cfg Config) *Handler {
+	cfg = cfg.withDefaults()
 	return &Handler{
 		secret:   []byte(secret),
 		logger:   logger,
 		lifetime: lifetime,
+		inbox:    inbox,
+		cfg:      cfg,
+		wake:     make(chan struct{}, cfg.Workers),
 	}
 }
 
@@ -86,8 +102,10 @@ func (h *Handler) OnInstallation(fn InstallationHandler) *Handler {
 }
 
 // ServeHTTP handles POST /api/v1/webhooks/github.
-// Validates HMAC-SHA256, parses event type, dispatches to handler.
-// Always returns 200 to GitHub (async processing — errors are logged, not returned).
+// Validates HMAC-SHA256 and records the delivery in the inbox before it
+// answers: 200 once the delivery is recorded (or was already, for a copy GitHub
+// sent again), 503 when the inbox cannot record it, so the delivery shows as
+// failed in GitHub and can be redelivered. Processing happens in the workers.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -140,6 +158,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The delivery id is what the inbox deduplicates on; GitHub sends it on
+	// every delivery.
+	if deliveryID == "" {
+		log.Warn("webhook: missing delivery id header")
+		metrics.GitHubWebhookDeliveriesTotal.WithLabelValues(eventType, "missing_delivery_id").Inc()
+		http.Error(w, "Missing "+deliveryHeader, http.StatusBadRequest)
+		return
+	}
+
 	_, span := otel.Tracer("loop-runtime-api").Start(r.Context(), "loop-runtime.api.webhook.github.receive",
 		trace.WithAttributes(
 			attribute.String("loop-runtime.webhook.event_type", eventType),
@@ -149,10 +176,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	log.Info("webhook: event received", "size", len(body))
 
-	// Dispatch event (async — return 200 immediately)
-	// Errors are logged, not returned to GitHub.
+	accepted, err := h.inbox.Accept(r.Context(), deliveryID, eventType, deliverySubject(eventType, body), body)
+	if err != nil {
+		log.Error("webhook: the inbox could not record the delivery", "error", err)
+		metrics.GitHubWebhookDeliveriesTotal.WithLabelValues(eventType, "inbox_error").Inc()
+		http.Error(w, "Service unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !accepted {
+		log.Info("webhook: delivery already recorded, not processed again")
+		metrics.GitHubWebhookDeliveriesTotal.WithLabelValues(eventType, "duplicate").Inc()
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"ok":true,"duplicate":true}`)
+		return
+	}
 	metrics.GitHubWebhookDeliveriesTotal.WithLabelValues(eventType, "accepted").Inc()
-	go h.dispatch(eventType, body, log)
+	h.signal()
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprintf(w, `{"ok":true}`)
@@ -177,52 +216,47 @@ func (h *Handler) validateSignature(body []byte, signature string) bool {
 	return hmac.Equal(sigBytes, expected)
 }
 
-// dispatch routes the event to the appropriate handler.
-func (h *Handler) dispatch(eventType string, body []byte, log *slog.Logger) {
-	ctx, cancel := context.WithTimeout(h.lifetime, dispatchTimeout)
-	defer cancel()
+// errUndecodable is a delivery whose payload is not the event it claims to be:
+// no later attempt reads it differently.
+var errUndecodable = errors.New("the payload does not decode")
 
+// dispatch routes the event to its handler under ctx and returns what the
+// handler returned. An event nobody handles is done.
+func (h *Handler) dispatch(ctx context.Context, eventType string, body []byte) error {
 	switch eventType {
 	case "push":
 		if h.onPush == nil {
-			return
+			return nil
 		}
 		var event PushEvent
 		if err := json.Unmarshal(body, &event); err != nil {
-			log.Error("webhook: parse push event failed", "error", err)
-			return
+			return fmt.Errorf("parse push event: %w: %w", errUndecodable, err)
 		}
 		if err := h.onPush(ctx, event); err != nil {
-			log.Error("webhook: push handler failed", "error", err, "repo", event.Repository.FullName)
+			return fmt.Errorf("push handler for %s: %w", event.Repository.FullName, err)
 		}
-
 	case "pull_request":
 		if h.onPullRequest == nil {
-			return
+			return nil
 		}
 		var event PullRequestEvent
 		if err := json.Unmarshal(body, &event); err != nil {
-			log.Error("webhook: parse pull_request event failed", "error", err)
-			return
+			return fmt.Errorf("parse pull_request event: %w: %w", errUndecodable, err)
 		}
 		if err := h.onPullRequest(ctx, event); err != nil {
-			log.Error("webhook: pull_request handler failed", "error", err, "repo", event.Repository.FullName)
+			return fmt.Errorf("pull_request handler for %s: %w", event.Repository.FullName, err)
 		}
-
 	case "installation":
 		if h.onInstallation == nil {
-			return
+			return nil
 		}
 		var event InstallationEvent
 		if err := json.Unmarshal(body, &event); err != nil {
-			log.Error("webhook: parse installation event failed", "error", err)
-			return
+			return fmt.Errorf("parse installation event: %w: %w", errUndecodable, err)
 		}
 		if err := h.onInstallation(ctx, event); err != nil {
-			log.Error("webhook: installation handler failed", "error", err)
+			return fmt.Errorf("installation handler: %w", err)
 		}
-
-	default:
-		log.Debug("webhook: unhandled event type", "type", eventType)
 	}
+	return nil
 }
