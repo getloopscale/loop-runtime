@@ -71,8 +71,10 @@ func TestStagingRefusesATarballPastTheTreeLimits(t *testing.T) {
 		TenantID: "tenant-1", ProjectName: "my-app",
 	})
 
-	if !errors.Is(err, archive.ErrFileCountLimit) {
-		t.Fatalf("err = %v, want archive.ErrFileCountLimit", err)
+	// Refused for good: the commit says why (TestHandlePush_ASourcePastTheBounds...)
+	// and the push is done, not retried.
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
 	}
 	if uploader.uploadedKey != "" || len(sources.records) != 0 {
 		t.Fatal("a tarball past the tree limits was staged")

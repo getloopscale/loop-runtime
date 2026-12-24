@@ -605,7 +605,7 @@ func TestStagingValidateJourneyGroupsSplitTheJourneys(t *testing.T) {
 func TestStagingValidateKeepsJourneysThatShareAProjectInOneGroup(t *testing.T) {
 	groups, _ := journeyGroupFilters(t)
 	together := [][]string{
-		{"j06", "j08", "j09", "j17", "j19", "j20", "j21", "j23", "j25"},
+		{"j06", "j08", "j09", "j17", "j19", "j20", "j21", "j23", "j25", "webhook-inbox"},
 		{"app-lifecycle", "j10", "j11", "j14"},
 		{"db-entry", "db-restore"},
 	}

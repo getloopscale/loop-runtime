@@ -33,6 +33,32 @@ spec:
             description: "loop-runtime-api could not reach its rate limit store for 10 minutes. Each replica counts in its own memory, so a client can get up to the number of replicas times its budget."
             runbook: "Check the platform Valkey (data/valkey) and the API logs for 'rate limits: the shared store failed'. Verify the loop-runtime-api-store Secret and, on staging, the loop-runtime-api-store-emulator-ca ConfigMap."
 
+        # #879: GitHub webhook deliveries are recorded in github_webhook_deliveries and
+        # processed by a fixed pool of workers per API pod. A dead delivery failed every
+        # attempt: a push that never deployed, a pull request without its preview, an
+        # installation never recorded. It stays, with its payload, until someone looks.
+        # Every pod reports the same table, hence max().
+        - alert: LoopRuntimeGitHubWebhookDeliveryDead
+          expr: max(loop_runtime_github_webhook_inbox_dead) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A GitHub webhook delivery failed every attempt"
+            description: "{{ $value }} GitHub webhook deliveries are dead in github_webhook_deliveries: their push, pull request or installation was never processed."
+            runbook: "SELECT delivery_id, event_type, attempts, last_error FROM github_webhook_deliveries WHERE state = 'dead'. Fix the cause in last_error, then set state = 'pending', attempts = 0, next_attempt_at = now() to run it again, or DELETE the row to drop it. The delivery id also finds it in the App's Advanced tab on GitHub."
+
+        # Deliveries waiting longer than a burst explains: the workers are stuck or gone.
+        - alert: LoopRuntimeGitHubWebhookInboxBacklog
+          expr: max(loop_runtime_github_webhook_inbox_oldest_pending_seconds) > 1800
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "GitHub webhook deliveries wait more than 30 minutes"
+            description: "The oldest pending GitHub webhook delivery was accepted {{ $value | humanizeDuration }} ago."
+            runbook: "Check the API logs for 'webhook: claim a delivery failed' and 'webhook: delivery failed', and the pods' loop_runtime_github_webhook_inbox_outcomes_total. A push can hold a worker 20 minutes while its environment deploys. Each pod runs GITHUB_WEBHOOK_WORKERS (default 2, sized for the 500m CPU limit: a 20 MB push takes 4.2 s of CPU to pack, a 100 MB one 14.2 s). For more throughput raise the workers and the API's CPU limit together, and keep the workers below DB_MAX_CONNS."
+
         - alert: LoopRuntimeBuildQueueBacklog
           expr: loop_runtime_build_queue_depth > 10
           for: 5m
