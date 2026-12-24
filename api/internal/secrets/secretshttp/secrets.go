@@ -681,7 +681,7 @@ func (h *SecretHandler) syncBulkWrite(ctx context.Context, tenantID, project str
 	if err := h.k8sSync.CreateSecret(ctx, ports.SecretRef{
 		TenantID: tenantID, Project: project, Environment: wr.env,
 		Name: name,
-	}, wr.state.entry.Value); err != nil {
+	}); err != nil {
 		aggs.syncStatusPerEnv[wr.env] = "failed"
 		aggs.syncFailures++
 		slog.Warn("k8sSync.CreateSecret failed for bulk entry env",
@@ -952,7 +952,7 @@ func (h *SecretHandler) Set(w http.ResponseWriter, r *http.Request) {
 			TenantID: uc.TenantID, Project: project, Environment: req.Environment,
 			App:  req.App,
 			Name: req.Name,
-		}, req.Value); syncErr != nil {
+		}); syncErr != nil {
 			// Log but don't fail — PG is source of truth, K8s sync is eventual
 			slog.Error("failed to sync secret to K8s", "name", req.Name, "error", syncErr)
 		}

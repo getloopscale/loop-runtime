@@ -60,7 +60,6 @@ func setupK8s(cfg config.Config, logger *slog.Logger) (*K8sDeps, error) {
 // F-01: returns the interface as nil (not a typed nil) when unavailable.
 func setupSecretK8sSync(cfg config.Config, tenantCells secretsync.TenantCellLookup, logger *slog.Logger) secretshttp.SecretK8sSync {
 	mgr, err := secretsync.NewSecretK8sManager(
-		cfg.MgmtKubeconfig, cfg.MgmtKubeContext,
 		cfg.RuntimeKubeconfig, cfg.RuntimeKubeContext,
 		domain.DefaultCellID, tenantCells,
 	)

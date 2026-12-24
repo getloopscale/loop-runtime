@@ -19,11 +19,13 @@ type SecretStore interface {
 	Delete(ctx context.Context, tenantID, projectID, env, app, name string) (deleted bool, err error)
 }
 
-// SecretK8sSync abstracts K8s Secret + ExternalSecret CR creation (DIP).
+// SecretK8sSync abstracts the ExternalSecret CR writes that deliver a secret (DIP).
+// No value crosses it: External Secrets resolves the value through the broker
+// webhook from the store (#1402).
 // ref.Project is the canonical M2 namespace segment (per
 // pkg/naming.Namespace); the runtime ExternalSecret CR lives at
 // loop-runtime-{tenant}-{project}-{env}.
 type SecretK8sSync interface {
-	CreateSecret(ctx context.Context, ref ports.SecretRef, value string) error
+	CreateSecret(ctx context.Context, ref ports.SecretRef) error
 	DeleteSecret(ctx context.Context, ref ports.SecretRef) error
 }
