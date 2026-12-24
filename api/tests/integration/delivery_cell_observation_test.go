@@ -7,6 +7,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -87,10 +88,11 @@ func (f observationFixture) observe(t *testing.T, cell, session string, seq int6
 	}
 }
 
-// carry reports the environment's full status in report seq of session.
+// carry reports the environment's full status, at the revision the cell acknowledged, in
+// report seq of session.
 func (f observationFixture) carry(t *testing.T, env ports.DeliveryEnvironment, uid, session string, seq int64) {
 	t.Helper()
-	st := f.status(t, env, uid, f.version(t, env), 1, false)
+	st := f.status(t, env, uid, f.version(t, env), f.cellState(t, env).AckedRevision, false)
 	st.SessionID, st.ReportSeq = session, seq
 	if _, err := f.agent.ReportStatus(context.Background(), st); err != nil {
 		t.Fatalf("status of %s in report %d of session %s: %v", env.UID, seq, session, err)
@@ -319,5 +321,110 @@ func TestTheCellsReportsMoveForwardWithinASession(t *testing.T) {
 	}
 	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.Session != 2 || o.ReportSeq != 2 {
 		t.Fatalf("observation of cell-0 = %+v, %v; want session 2 at report 2", o, err)
+	}
+}
+
+// CellDeadlines -without-observed, on the status's side: a status that arrives after its
+// report went older than the observation timeout counts nothing, though its report is
+// still the session's latest. The time before it is not charged later either: the next
+// report opens a new session.
+func TestADeadlineIgnoresAStatusThatArrivesAfterTheCellWentSilent(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-late", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 2)
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	f.carry(t, env, "uid-1", s, 2)
+	f.wantConsumed(t, env, 0, 1)
+	f.observe(t, "cell-0", s, 3)
+	f.carry(t, env, "uid-1", s, 3)
+	f.wantConsumed(t, env, 0, 3)
+}
+
+// The deadline is the operation's: once the next operation is in flight, the time counted
+// for the one before is not its, and it counts from the next report on.
+func TestADeadlineStartsAgainForTheNextOperation(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.environment(t, doutTenant, "obs-next", "cell-0")
+	first := uuid.NewString()
+	f.acknowledge(t, ackOf(f.deliver(t, env, first, "first"), "uid-1", 1))
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 2)
+	f.carry(t, env, "uid-1", s, 2)
+	f.wantConsumed(t, env, 10*time.Second, 2)
+
+	f.settle(t, doutTenant, env, first)
+	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "second"), "uid-1", 2))
+	if p := f.progress(t, env); p.Consumed != 0 {
+		t.Fatalf("progress of the next operation = %+v before any report of it, want nothing consumed", p)
+	}
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 3)
+	f.carry(t, env, "uid-1", s, 3)
+	f.wantConsumed(t, env, 0, 3)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 4)
+	f.carry(t, env, "uid-1", s, 4)
+	f.wantConsumed(t, env, 10*time.Second, 4)
+}
+
+// The database's clock may step back between two reports: the deadline then counts no
+// time for them, and never runs backward.
+func TestADeadlineNeverRunsBackwardWhenTheClockSteps(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-step", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	// The clock steps back 10 seconds: what it recorded is 10 seconds ahead of it.
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_cell_states
+		SET progress_counted_at = progress_counted_at + interval '10 seconds' WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	f.observe(t, "cell-0", s, 2)
+	f.carry(t, env, "uid-1", s, 2)
+	f.wantConsumed(t, env, 0, 2)
+}
+
+// CellDeadlines -without-seq, late: a status of an earlier report that arrives after a
+// later report opened counts nothing, though nothing was counted since: it did not see
+// the time up to the later report.
+func TestADeadlineIgnoresALateStatusOfAnEarlierReport(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-late-seq", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 2)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 3)
+	f.carry(t, env, "uid-1", s, 2)
+	f.wantConsumed(t, env, 0, 1)
+}
+
+// A late report that the environment could not be observed, of a session already
+// replaced, is refused as stale and leaves the environment decidable in the new session.
+func TestALateUnavailableStatusOfAnEndedSessionChangesNothing(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-late-unavailable", "cell-0", "uid-1")
+	old, current := uuid.NewString(), uuid.NewString()
+	f.observe(t, "cell-0", old, 1)
+	f.carry(t, env, "uid-1", old, 1)
+	f.observe(t, "cell-0", current, 1)
+	f.carry(t, env, "uid-1", current, 1)
+	late := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: env.UID, SessionID: old, ReportSeq: 1,
+		UnavailableReason: ports.DeliveryObservationReadFailed}
+	if _, err := f.agent.ReportStatus(context.Background(), late); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("late unavailable status of the ended session: %v, want ErrDeliveryStatusStale", err)
+	}
+	if p := f.progress(t, env); !p.Decidable {
+		t.Fatalf("progress = %+v: a late report of the ended session made the environment undecidable", p)
 	}
 }
