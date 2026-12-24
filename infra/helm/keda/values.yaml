@@ -24,6 +24,46 @@ metricsServer:
 webhooks:
   enabled: true
 
+# KEDA's admission webhook reads the target of a ScaledObject with a CPU or memory trigger
+# from its informer cache, and denies the CREATE with "Deployment ... not found" when the
+# cache has not seen a Deployment created a moment before, as an Argo CD sync applies an app's
+# Deployment and then its ScaledObject (#1349). With this flag it asks the API server on a
+# cache miss. Its other direct read is the HPA a ScaledObject would own: a new ScaledObject has
+# none yet, so its CREATE and the UPDATEs KEDA makes before the HPA exists (finalizer, label)
+# each cost one GET of the API server, through client-go limiters of 20 a second and bursts
+# of 30 (one for each kind the webhook reads).
+# Past a 10 second wait the webhook call times out, and failurePolicy Ignore admits the
+# ScaledObject unchecked.
+extraArgs:
+  webhooks:
+    cache-miss-to-direct-client: "true"
+
+# The keda chart grants its webhook list and watch on HPAs, not get, so the direct read of a
+# new ScaledObject's HPA was forbidden and every ScaledObject was denied (kedacore/keda#8386).
+# The Deployment and StatefulSet reads already have get. Once the chart grants get on HPAs,
+# this goes away.
+extraObjects:
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: keda-webhook-direct-read
+    rules:
+      - apiGroups: ["autoscaling"]
+        resources: ["horizontalpodautoscalers"]
+        verbs: ["get"]
+  - apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRoleBinding
+    metadata:
+      name: keda-webhook-direct-read
+    roleRef:
+      apiGroup: rbac.authorization.k8s.io
+      kind: ClusterRole
+      name: keda-webhook-direct-read
+    subjects:
+      - kind: ServiceAccount
+        name: keda-webhook
+        namespace: "{{ .Release.Namespace }}"
+
 resources:
   operator:
     requests:
