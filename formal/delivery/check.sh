@@ -370,6 +370,8 @@ else
   check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
+  check cell-deadlines-two-cells-deep CellDeadlines pass 240
+  check cell-deadlines-liveness-deep CellDeadlines pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
