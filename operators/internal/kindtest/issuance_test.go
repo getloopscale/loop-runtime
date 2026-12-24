@@ -56,7 +56,7 @@ func certificate(ns, name, secretName string) *unstructured.Unstructured {
 func issuingEnvironment(t *testing.T, prefix string) (*barrier.Writer, string) {
 	t.Helper()
 	ctx := context.Background()
-	env := prefix + "-" + runID
+	env := environmentName(prefix)
 	ns, err := namespace(ctx, prefix, env)
 	if err != nil {
 		t.Fatal(err)

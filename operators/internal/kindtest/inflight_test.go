@@ -104,7 +104,7 @@ func serve(t *testing.T, prefix string) *served {
 			s.routers = append(s.routers, p)
 		}
 	}
-	s.env = prefix + "-" + runID
+	s.env = environmentName(prefix)
 	if s.ns, err = namespace(ctx, prefix, s.env); err != nil {
 		t.Fatal(err)
 	}
