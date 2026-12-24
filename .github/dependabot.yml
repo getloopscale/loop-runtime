@@ -1,0 +1,119 @@
+# Version updates for every dependency manifest the repository keeps, so updates arrive as
+# small weekly pull requests instead of piling up as security alerts on main.
+#
+# Pull requests target develop, where all work lands; main only receives releases.
+# Minor and patch updates of each directory come grouped in one pull request; a major
+# update gets its own.
+#
+# Directories left out on purpose:
+#   - infra/tests/e2e/fixtures/broken-build, malicious-dockerfile and the livetest
+#     broken-build fixture: their Dockerfiles are broken on purpose.
+#   - the lockfiles that declare no package: the root one and those of the hello-server
+#     and env-probe fixtures.
+# infra/tests/unit/dependabot_coverage_test.go fails when a manifest is missing here.
+version: 2
+
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /api
+      - /cmd/loop-runtime-ops
+      - /infra/scripts
+      - /infra/tests
+      - /operators
+      - /operators/api
+      - /pkg
+      - /tools/gen-service-auth-ed25519
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      go-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: npm
+    directories:
+      - /infra/pulumi
+      - /infra/pulumi-drill
+      - /infra/pulumi-infra
+      - /infra/pulumi-platform
+      - /infra/pulumi-shared
+      - /infra/staging/screens
+      - /infra/tests/performance/k6
+      - /infra/tests/e2e/fixtures/dogfood-monorepo
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      npm-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: docker
+    directories:
+      - /api
+      - /operators
+      - /infra/images/*
+      - /infra/tests/e2e/fixtures/multi-server/api
+      - /infra/tests/e2e/fixtures/multi-server/worker
+      - /infra/tests/e2e/fixtures/rollout-bad-health
+      - /infra/tests/e2e/fixtures/rollout-canary-app
+      - /infra/tests/e2e/fixtures/secret-app
+      - /infra/tests/e2e/fixtures/solo-server
+      - /infra/tests/e2e/fixtures/versioned-app
+      - /infra/tests/livetest/dogfood/fixtures/multi-server/api
+      - /infra/tests/livetest/dogfood/fixtures/multi-server/worker
+      - /infra/tests/livetest/dogfood/fixtures/secret-app
+      - /infra/tests/livetest/dogfood/fixtures/solo-server
+      - /infra/tests/livetest/dogfood/fixtures/versioned-app
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      docker-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      github-actions:
+        patterns:
+          - "*"
