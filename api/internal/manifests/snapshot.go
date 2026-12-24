@@ -85,10 +85,18 @@ var snapshotUnitOfKind = map[string]string{
 // digest, the workloadDigest. Everything else of the Deployment is in: its metadata, its
 // selector, strategy and deadlines, and its whole pod template (image by digest, command,
 // env and envFrom, resources, volumes, probes, security context, priority, the build stamp).
-// The replicas are the scale's, which a revision of scale alone changes in place. The other
-// objects of the workload (its PodDisruptionBudget and ScaledObject) are not in the digest:
-// they are applied to the instance that runs, whatever their values.
-var workloadDigestExcludes = [][]string{{"spec", "replicas"}}
+// Left out:
+//   - spec.replicas, the scale's, which a revision of scale alone changes in place;
+//   - the release-id annotation, which names the release row and not what the pods run: a
+//     build's first render has none, and a later render of the same build for scale or a
+//     domain names its release.
+//
+// The other objects of the workload (its PodDisruptionBudget and ScaledObject) are not in
+// the digest: they are applied to the instance that runs, whatever their values.
+var workloadDigestExcludes = [][]string{
+	{"spec", "replicas"},
+	{"metadata", "annotations", "runtime.getloopscale.com/release-id"},
+}
 
 var snapshotRootName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
@@ -123,6 +131,9 @@ type componentIdentity struct {
 func RenderSnapshot(input RenderInput) ([]byte, error) {
 	if input.ProgressiveDelivery {
 		return nil, fmt.Errorf("%w: progressive delivery renders an Argo Rollout", ErrSnapshotUnsupported)
+	}
+	if len(input.Apps) == 0 {
+		return nil, fmt.Errorf("%w: a render without apps has no units", ErrSnapshotInvalid)
 	}
 	perApp, shared, err := renderAppDocs(input)
 	if err != nil {
@@ -315,7 +326,9 @@ func workloadDigest(objects []map[string]any) (string, error) {
 		for _, key := range path[:len(path)-1] {
 			parent, _ = parent[key].(map[string]any)
 		}
-		delete(parent, path[len(path)-1])
+		if parent != nil {
+			delete(parent, path[len(path)-1])
+		}
 	}
 	return digestJSON(pruned)
 }
