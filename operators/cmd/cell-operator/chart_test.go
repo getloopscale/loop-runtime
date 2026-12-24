@@ -6,17 +6,26 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
@@ -82,6 +91,8 @@ func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
 	var rendered []admissionregistrationv1.ValidatingWebhookConfiguration
 	var services []corev1.Service
 	certificates := map[string]map[string]any{}
+	issuers := map[string]map[string]any{}
+	var policies []networkingv1.NetworkPolicy
 	for _, u := range objs {
 		switch u.GetKind() {
 		case "Deployment":
@@ -99,6 +110,15 @@ func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
 		case "Certificate":
 			spec, _ := u.Object["spec"].(map[string]any)
 			certificates[u.GetNamespace()+"/"+u.GetName()] = spec
+		case "Issuer":
+			spec, _ := u.Object["spec"].(map[string]any)
+			issuers[u.GetNamespace()+"/"+u.GetName()] = spec
+		case "NetworkPolicy":
+			np := networkingv1.NetworkPolicy{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &np); err != nil {
+				t.Fatal(err)
+			}
+			policies = append(policies, np)
 		case "ValidatingWebhookConfiguration":
 			vwc := admissionregistrationv1.ValidatingWebhookConfiguration{}
 			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &vwc); err != nil {
@@ -115,7 +135,10 @@ func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
 		if err := os.WriteFile(registrationsFile, want, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("wrote %s", registrationsFile)
+		// The chart rendered above read the file before it was written: the run without the
+		// variable compares the two.
+		t.Logf("wrote %s: run the test again without %s", registrationsFile, updateGolden)
+		return
 	}
 	got, err := os.ReadFile(registrationsFile) //nolint:gosec // G304: a file of this repository
 	if err != nil {
@@ -145,6 +168,21 @@ func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
 			reachesTheServer(t, h, r.Annotations["cert-manager.io/inject-ca-from"], dep, services, certificates, cfg)
 		}
 	}
+	issuedByTheChart(t, certificates, issuers)
+	drainsOnStop(t, dep)
+	// The cell's own policies deny all ingress in the platform namespace.
+	for _, u := range celltest.HelmTemplate(t, "network-policies", filepath.Join(celltest.RepoRoot(), "infra", "helm", "network-policies"),
+		"--set", "defaultDenyIngress=true") {
+		if u.GetKind() != "NetworkPolicy" {
+			continue
+		}
+		np := networkingv1.NetworkPolicy{}
+		if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &np); err != nil {
+			t.Fatal(err)
+		}
+		policies = append(policies, np)
+	}
+	admitsTheAPIServer(t, dep, policies)
 	names := []string{}
 	for _, r := range rendered {
 		names = append(names, r.Name)
@@ -196,9 +234,15 @@ func reachesTheServer(t *testing.T, h admissionregistrationv1.ValidatingWebhook,
 			t.Fatalf("the Service selects %s=%s, which the server's pods do not carry", k, v)
 		}
 	}
-	_, listen, err := net.SplitHostPort(cfg.webhookAddr)
+	host, listen, err := net.SplitHostPort(cfg.webhookAddr)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if host != "" && host != "0.0.0.0" && host != "::" {
+		t.Fatalf("the server listens on %s only, which the Service does not reach", host)
+	}
+	if len(svc.Spec.Selector) == 0 {
+		t.Fatal("the Service selects no pod")
 	}
 	pod := dep.Spec.Template.Spec
 	reached := false
@@ -229,11 +273,147 @@ func reachesTheServer(t *testing.T, h admissionregistrationv1.ValidatingWebhook,
 		if v.Secret == nil || v.Secret.SecretName != secret {
 			continue
 		}
+		for _, item := range v.Secret.Items {
+			if (item.Key == "tls.crt" && item.Path != certFileName) || (item.Key == "tls.key" && item.Path != keyFileName) {
+				t.Fatalf("the Secret's %s is mounted as %s, which the server does not read", item.Key, item.Path)
+			}
+		}
 		for _, m := range pod.Containers[0].VolumeMounts {
 			mounted = mounted || (m.Name == v.Name && m.MountPath == cfg.tlsDir)
 		}
 	}
 	if !mounted {
 		t.Fatalf("the server does not read the key pair of %s (Secret %q) from %s", injectFrom, secret, cfg.tlsDir)
+	}
+}
+
+// issuedByTheChart: every Certificate's issuer is an Issuer of the chart, and a CA issuer's
+// key pair is a CA Certificate of the chart.
+func issuedByTheChart(t *testing.T, certificates, issuers map[string]map[string]any) {
+	t.Helper()
+	for name, spec := range certificates {
+		ns := strings.SplitN(name, "/", 2)[0]
+		ref, _ := spec["issuerRef"].(map[string]any)
+		issuer, ok := issuers[ns+"/"+fmt.Sprint(ref["name"])]
+		if !ok || fmt.Sprint(ref["kind"]) != "Issuer" {
+			t.Fatalf("the Certificate %s is issued by %v, no Issuer of the chart", name, ref)
+		}
+		ca, _ := issuer["ca"].(map[string]any)
+		if ca == nil {
+			continue
+		}
+		found := false
+		for other, otherSpec := range certificates {
+			if strings.HasPrefix(other, ns+"/") && otherSpec["secretName"] == ca["secretName"] && otherSpec["isCA"] == true {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the Issuer of %s signs with %v, the key pair of no CA Certificate of the chart", name, ca["secretName"])
+		}
+	}
+}
+
+// drainsOnStop: a terminating pod keeps serving while its endpoint leaves the Service, and
+// its grace period covers that wait and the drain of the requests in flight.
+func drainsOnStop(t *testing.T, dep *appsv1.Deployment) {
+	t.Helper()
+	pod := dep.Spec.Template.Spec
+	life := pod.Containers[0].Lifecycle
+	if life == nil || life.PreStop == nil || life.PreStop.Sleep == nil || life.PreStop.Sleep.Seconds < 5 {
+		t.Fatalf("the server's pod stops serving as soon as it terminates: preStop %+v", life)
+	}
+	if pod.TerminationGracePeriodSeconds == nil || *pod.TerminationGracePeriodSeconds < life.PreStop.Sleep.Seconds+int64(barrierDrain/time.Second) {
+		t.Fatalf("the grace period %v does not cover the preStop sleep of %ds and the drain of %s", pod.TerminationGracePeriodSeconds, life.PreStop.Sleep.Seconds, barrierDrain)
+	}
+}
+
+// admitsTheAPIServer: a NetworkPolicy lets any source reach the server's webhook port. The API
+// server calls it from outside the cluster's pods, so no pod or namespace selector names it,
+// and the platform namespace denies ingress by default.
+func admitsTheAPIServer(t *testing.T, dep *appsv1.Deployment, policies []networkingv1.NetworkPolicy) {
+	t.Helper()
+	podLabels := labels.Set(dep.Spec.Template.Labels)
+	isolated, admitted := false, false
+	for _, np := range policies {
+		if np.Namespace != dep.Namespace {
+			continue
+		}
+		sel, err := metav1.LabelSelectorAsSelector(&np.Spec.PodSelector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !sel.Matches(podLabels) || (len(np.Spec.PolicyTypes) > 0 && !slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeIngress)) {
+			continue
+		}
+		isolated = true
+		for _, rule := range np.Spec.Ingress {
+			if len(rule.From) > 0 {
+				continue
+			}
+			for _, p := range rule.Ports {
+				admitted = admitted || p.Port == nil || (p.Port.Type == intstr.String && p.Port.StrVal == "webhook")
+			}
+			admitted = admitted || len(rule.Ports) == 0
+		}
+	}
+	if !isolated {
+		t.Fatal("no NetworkPolicy selects the server's pods: the test does not see the cell's default deny")
+	}
+	if !admitted {
+		t.Fatal("no NetworkPolicy lets the API server reach the server's webhook port")
+	}
+}
+
+// The exclusion lets the cell's delivery writers create in an environment's namespace
+// (#1296): the delivery agent its EnvironmentReleases, the tenant controller its
+// CellEnvironments. The chart names them to the server.
+func TestChartLetsTheDeliveryWritersCreate(t *testing.T) {
+	objs := celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
+		"--namespace", "cosign-system", "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml")
+	var args []string
+	for _, u := range objs {
+		if u.GetKind() == "Deployment" {
+			dep := &appsv1.Deployment{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep); err != nil {
+				t.Fatal(err)
+			}
+			args = dep.Spec.Template.Spec.Containers[0].Args
+		}
+	}
+	cfg, err := loadConfig(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := barrierserver.Handler(barrierserver.Config{Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
+		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS}, liveClient(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		user     string
+		resource string
+		want     bool
+	}{
+		{"system:serviceaccount:loop-runtime-system:loop-runtime-delivery-agent", "environmentreleases", true},
+		{"system:serviceaccount:loop-runtime-system:loop-runtime-tenant-operator", "cellenvironments", true},
+		{"system:serviceaccount:shop:app", "environmentreleases", false},
+	} {
+		req := &admissionv1.AdmissionRequest{UID: "write", Operation: admissionv1.Create, Namespace: "shop-production", Name: "x",
+			Resource: metav1.GroupVersionResource{Group: "runtime.getloopscale.com", Version: "v1", Resource: c.resource},
+			UserInfo: authenticationv1.UserInfo{Username: c.user}}
+		body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, barrierserver.ExclusionPath, bytes.NewReader(body)))
+		var out admissionv1.AdmissionReview
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Response == nil {
+			t.Fatalf("HTTP %d, %s", rec.Code, rec.Body.String())
+		}
+		if out.Response.Allowed != c.want {
+			t.Errorf("the exclusion answers %t to %s creating %s, want %t", out.Response.Allowed, c.user, c.resource, c.want)
+		}
 	}
 }

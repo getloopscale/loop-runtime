@@ -36,6 +36,8 @@ type write struct {
 	// nsLabels are the labels of the namespace, as the API server's cache shows them.
 	nsLabels map[string]string
 	obj      runtime.Object
+	// old is the object before an UPDATE; nil is obj.
+	old runtime.Object
 }
 
 func (w write) String() string {
@@ -50,7 +52,10 @@ func sentTo(t *testing.T, regs []admissionregistrationv1.ValidatingWebhookConfig
 	compiler := cel.NewConditionCompiler(celenvironment.MustBaseEnvSet(celenvironment.DefaultCompatibilityVersion()))
 	var old runtime.Object
 	if w.op == admission.Update {
-		old = w.obj
+		old = w.old
+		if old == nil {
+			old = w.obj
+		}
 	}
 	attr := admission.NewAttributesRecord(w.obj, old, w.kind, w.namespace, "x", w.resource, w.sub, w.op, nil, false, &user.DefaultInfo{Name: w.user})
 	objLabels := labels.Set{}
@@ -113,7 +118,7 @@ func TestRegistrationsLetTheBarrierComeBackWhileItIsDown(t *testing.T) {
 		Controllers:       []string{"system:serviceaccount:cert-manager:cert-manager", "system:serviceaccount:external-secrets:external-secrets"},
 		SystemCreators:    barrier.SystemCreators,
 		Namespace:         "loop-runtime-system",
-		StartupNamespaces: []string{"cert-manager"},
+		StartupNamespaces: []string{"cert-manager", "cosign-system"},
 	}
 	regs, err := barrierserver.Registrations(cfg, func(path string) admissionregistrationv1.WebhookClientConfig {
 		return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: cfg.Namespace, Name: "loop-runtime-barrier", Path: &path}}
@@ -140,21 +145,42 @@ func TestRegistrationsLetTheBarrierComeBackWhileItIsDown(t *testing.T) {
 	empty := func(kind string) *metav1.PartialObjectMetadata {
 		return &metav1.PartialObjectMetadata{TypeMeta: metav1.TypeMeta{Kind: kind}, ObjectMeta: metav1.ObjectMeta{Name: "x"}}
 	}
+	certificates := schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificates"}
+	certificateKind := schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
+	requests := schema.GroupVersionResource{Group: "cert-manager.io", Version: "v1", Resource: "certificaterequests"}
+	requestKind := schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "CertificateRequest"}
+	owned := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}, ObjectMeta: metav1.ObjectMeta{Name: "loop-runtime-barrier-tls",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "cert-manager.io/v1", Kind: "Certificate", Name: "loop-runtime-barrier", UID: "certificate"}}}}
+	finalized := pod.DeepCopy()
+	finalized.Finalizers = append(finalized.Finalizers, "example.com/g")
+	helmRevision := &corev1.Secret{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{Name: "sh.helm.release.v1.admission-policies.v3", Labels: map[string]string{"owner": "helm"}}}
 	var startup []write
+	// Helm keeps the revisions of the release that installs the barrier in cosign-system: a
+	// repair of the barrier creates one there before it changes the Deployment.
+	startup = append(startup,
+		write{user: "kubernetes-admin", op: admission.Create, resource: secrets, kind: secretKind, namespace: "cosign-system", obj: helmRevision},
+		write{user: "kubernetes-admin", op: admission.Update, resource: secrets, kind: secretKind, namespace: "cosign-system", obj: helmRevision})
 	for _, ns := range []string{"loop-runtime-system", "cert-manager"} {
 		startup = append(startup,
-			write{"system:serviceaccount:kube-system:replicaset-controller", admission.Create, pods, "", podKind, ns, nil, pod},
-			write{"system:node:node-1", admission.Update, pods, "status", podKind, ns, nil, pod},
-			write{"system:kube-scheduler", admission.Create, pods, "binding", schema.GroupVersionKind{Version: "v1", Kind: "Binding"}, ns, nil, empty("Binding")},
-			write{"system:serviceaccount:kube-system:endpointslice-controller", admission.Create, slices, "", sliceKind, ns, nil, empty("EndpointSlice")},
-			write{"system:serviceaccount:cert-manager:cert-manager", admission.Create, secrets, "", secretKind, ns, nil, secret},
-			write{"system:serviceaccount:cert-manager:cert-manager", admission.Update, secrets, "", secretKind, ns, nil, secret},
-			write{"system:serviceaccount:cert-manager:cert-manager", admission.Update, leases, "", leaseKind, ns, nil, empty("Lease")},
+			write{"system:serviceaccount:kube-system:replicaset-controller", admission.Create, pods, "", podKind, ns, nil, pod, nil},
+			write{"system:node:node-1", admission.Update, pods, "status", podKind, ns, nil, pod, nil},
+			write{"system:kube-scheduler", admission.Create, pods, "binding", schema.GroupVersionKind{Version: "v1", Kind: "Binding"}, ns, nil, empty("Binding"), nil},
+			write{"system:serviceaccount:kube-system:endpointslice-controller", admission.Create, slices, "", sliceKind, ns, nil, empty("EndpointSlice"), nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Create, secrets, "", secretKind, ns, nil, secret, nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Update, secrets, "", secretKind, ns, nil, secret, nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Update, leases, "", leaseKind, ns, nil, empty("Lease"), nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Create, leases, "", leaseKind, ns, nil, empty("Lease"), nil},
+			write{"kubernetes-admin", admission.Create, certificates, "", certificateKind, ns, nil, empty("Certificate"), nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Create, requests, "", requestKind, ns, nil, empty("CertificateRequest"), nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Create, secrets, "", secretKind, ns, nil, owned, nil},
+			write{"system:serviceaccount:cert-manager:cert-manager", admission.Update, secrets, "", secretKind, ns, nil, owned, secret},
+			write{"system:serviceaccount:kube-system:replicaset-controller", admission.Update, pods, "", podKind, ns, nil, finalized, pod},
 		)
 		for _, creator := range barrier.SystemCreators {
 			startup = append(startup,
-				write{creator, admission.Create, sas, "", saKind, ns, nil, sa},
-				write{creator, admission.Create, cms, "", cmKind, ns, nil, cm})
+				write{creator, admission.Create, sas, "", saKind, ns, nil, sa, nil},
+				write{creator, admission.Create, cms, "", cmKind, ns, nil, cm, nil})
 		}
 	}
 	for _, w := range startup {
@@ -166,8 +192,8 @@ func TestRegistrationsLetTheBarrierComeBackWhileItIsDown(t *testing.T) {
 	// above refuses no write for want of matching anything.
 	env := map[string]string{barrier.EnvironmentLabel: "shop", barrier.CleanupLabel: "shop"}
 	for _, w := range []write{
-		{"system:serviceaccount:kube-system:replicaset-controller", admission.Create, pods, "", podKind, "shop-production", env, pod},
-		{barrier.SystemCreators[0], admission.Create, sas, "", saKind, "shop-production", env, sa},
+		{"system:serviceaccount:kube-system:replicaset-controller", admission.Create, pods, "", podKind, "shop-production", env, pod, nil},
+		{barrier.SystemCreators[0], admission.Create, sas, "", saKind, "shop-production", env, sa, nil},
 	} {
 		if sentTo(t, regs, w) == "" {
 			t.Errorf("%s is sent to no registration", w)

@@ -27,5 +27,11 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the exclusion does not take the system creators", Edits: []mutationtest.Edit{{File: "server.go",
 			From: "System: cfg.exclusionSystem(), Controllers", To: "System: cfg.ExclusionSystem, Controllers"}},
 			CaughtBy: []string{"TestExclusionAdmitsEverySystemCreator"}},
+		{Name: "the fence and the cleanup admission swap their paths", Edits: []mutationtest.Edit{{File: "server.go",
+			From: "mux.Handle(\"POST \"+BarrierPath, fence)\n\tmux.Handle(\"POST \"+CleanupPath, cleanup)", To: "mux.Handle(\"POST \"+BarrierPath, cleanup)\n\tmux.Handle(\"POST \"+CleanupPath, fence)"}},
+			CaughtBy: []string{"TestEachPathReachesItsHandler"}},
+		{Name: "the exclusion and the scale guard swap their paths", Edits: []mutationtest.Edit{{File: "server.go",
+			From: "mux.Handle(\"POST \"+ExclusionPath, exclusive)\n\tmux.Handle(\"POST \"+ScaleGuardPath, guard)", To: "mux.Handle(\"POST \"+ExclusionPath, guard)\n\tmux.Handle(\"POST \"+ScaleGuardPath, exclusive)"}},
+			CaughtBy: []string{"TestEachPathReachesItsHandler"}},
 	})
 }

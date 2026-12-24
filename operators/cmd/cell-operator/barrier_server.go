@@ -20,6 +20,10 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/barrierserver"
 )
 
+// barrierDrain bounds the wait for the requests in flight once the server is told to stop.
+// The pod's grace period covers it after the preStop sleep (templates/cell-barrier.yaml).
+const barrierDrain = 15 * time.Second
+
 // runBarrierServer serves the barrier's webhooks over TLS until ctx ends. The key pair is read
 // from cfg.tlsDir and read again when its files change, so a renewal by cert-manager needs no
 // restart. The pod is ready once the key pair is loaded and the webhook port listens.
@@ -74,7 +78,7 @@ func runBarrierServer(ctx context.Context, cfg config, restCfg *rest.Config) err
 	}
 	// The API server sends no new request to a pod that is not ready; those in flight finish.
 	ready.Store(false)
-	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	shutdown, cancel := context.WithTimeout(context.Background(), barrierDrain)
 	defer cancel()
 	for _, s := range servers {
 		if err := s.Shutdown(shutdown); err != nil && stop == nil {
