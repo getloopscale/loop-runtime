@@ -35,14 +35,14 @@ func hungAPIServer(t *testing.T) *rest.Config {
 	return &rest.Config{Host: srv.URL}
 }
 
-// The status reporter's reads are bounded by their transport, the discovery of the
-// resource's mapping included, which runs before the read and outside its context.
-func TestStatusReaderBoundsEveryRequest(t *testing.T) {
+// The delivery's requests are bounded by their transport, the discovery of the resource's
+// mapping included, which runs before the request and outside its context.
+func TestBoundedClientBoundsEveryRequest(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := loopruntimev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	reader, err := statusReader(hungAPIServer(t), scheme, 200*time.Millisecond)
+	reader, err := boundedClient(hungAPIServer(t), scheme, 200*time.Millisecond)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestAddDeliveryGivesTheReporterTheBoundedReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reporter, err := addDelivery(mgr, cfg, newElectionGateway(func() bool { return true }))
+	_, reporter, err := addDelivery(mgr, cfg, newElectionGateway(func() bool { return true }))
 	if err != nil {
 		t.Fatalf("addDelivery = %v", err)
 	}
