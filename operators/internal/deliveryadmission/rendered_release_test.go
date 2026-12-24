@@ -533,7 +533,7 @@ func refusedReferencesAcrossNamespaces(t *testing.T, c *cell, variant func(strin
 	for name, spec := range refused {
 		mw := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
-			"metadata": map[string]any{"namespace": ns, "name": "across-" + strings.ReplaceAll(strings.ReplaceAll(name, "'", ""), " ", "-")},
+			"metadata": map[string]any{"namespace": ns, "name": "across-" + strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(name, "'", ""), " ", "-"))},
 			"spec":     spec,
 		}}
 		mw.SetLabels(labels)
@@ -547,7 +547,7 @@ func refusedReferencesAcrossNamespaces(t *testing.T, c *cell, variant func(strin
 	} {
 		mw := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
-			"metadata": map[string]any{"namespace": ns, "name": "local-" + strings.ReplaceAll(name, " ", "-")},
+			"metadata": map[string]any{"namespace": ns, "name": "local-" + strings.ToLower(strings.ReplaceAll(name, " ", "-"))},
 			"spec":     spec,
 		}}
 		mw.SetLabels(labels)

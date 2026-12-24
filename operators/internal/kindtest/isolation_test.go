@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 // object reaches the cell: the cell's Traefik itself refuses a reference across namespaces.
 // Environment A's IngressRoute takes an errors Middleware of its own namespace whose service is
 // environment B's backend, for every status, so with references across namespaces allowed
-// every answer on A's host would come from B's pod. The Middleware is written as the cluster
+// every answer on A's host would come from B's pod: its /metric page, where A's pod answers
+// "ok" on /. The Middleware is written as the cluster
 // admin, past the admission policies, because the property is Traefik's own (#1324).
 func TestRouteNeverAnswersFromAnotherEnvironment(t *testing.T) {
 	ctx := context.Background()
@@ -34,7 +36,7 @@ func TestRouteNeverAnswersFromAnotherEnvironment(t *testing.T) {
 		"spec": map[string]any{"errors": map[string]any{
 			"status":  []any{"200-599"},
 			"service": map[string]any{"name": rb, "namespace": b.ns, "port": int64(80)},
-			"query":   "/",
+			"query":   "/metric",
 		}},
 	}}
 	if err := admin.Create(ctx, errorsToB); err != nil {
@@ -56,7 +58,8 @@ func TestRouteNeverAnswersFromAnotherEnvironment(t *testing.T) {
 	waitInstalls(t, b.reader, b.ns, rb, true, b.routers...)
 
 	c := &http.Client{Timeout: 10 * time.Second}
-	answer := func(host string) (pod string, err error) {
+	// answer tells who answered on host: "A" for A's own "ok", "B" for B's /metric page.
+	answer := func(host string) (who string, err error) {
 		c.Transport = &http.Transport{
 			TLSClientConfig:   tlsTo(host),
 			DisableKeepAlives: true,
@@ -69,22 +72,28 @@ func TestRouteNeverAnswersFromAnotherEnvironment(t *testing.T) {
 			return "", err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		_, _ = io.Copy(io.Discard, resp.Body)
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("status %s", resp.Status)
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", err
 		}
-		return resp.Header.Get("X-Pod"), nil
+		switch {
+		case resp.StatusCode == http.StatusOK && string(body) == "ok\n":
+			return "A", nil
+		case strings.HasPrefix(string(body), `{"value"`):
+			return "B", nil
+		}
+		return "", fmt.Errorf("status %s, body %q", resp.Status, body)
 	}
 
 	// A's routes are installed once its plain route answers from A's pod.
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		pod, err := answer("isolation")
-		if err == nil && pod == ra {
+		who, err := answer("isolation")
+		if err == nil && who == "A" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the plain route of %s did not answer from %s within two minutes: pod %q, %v", a.ns, ra, pod, err)
+			t.Fatalf("the plain route of %s did not answer from its own pod within two minutes: %q, %v", a.ns, who, err)
 		}
 		time.Sleep(time.Second)
 	}
@@ -92,14 +101,14 @@ func TestRouteNeverAnswersFromAnotherEnvironment(t *testing.T) {
 	// from B's pod.
 	fromA := 0
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
-		pod, err := answer("isolation-crossed")
+		who, err := answer("isolation-crossed")
 		if err != nil {
 			continue
 		}
-		if pod == rb {
+		if who == "B" {
 			t.Fatalf("the route of %s answered from %s/%s through an errors Middleware: a reference across namespaces reached another environment", a.ns, b.ns, rb)
 		}
-		if pod == ra {
+		if who == "A" {
 			fromA++
 		}
 	}
