@@ -35,6 +35,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -311,20 +312,50 @@ func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinit
 	if err := admin.Create(ctx, crd); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("%s CRD: %w", names.Plural, err)
 	}
-	deadline := time.Now().Add(time.Minute)
+	return awaitCRD(func(c *apiextensionsv1.CustomResourceDefinition) error {
+		return admin.Get(ctx, client.ObjectKeyFromObject(c), c)
+	}, admin.RESTMapper(), crd, time.Minute, 200*time.Millisecond)
+}
+
+// awaitCRD returns once the definition, read by get, is Established and each of its served
+// versions maps, through mapper, to its own plural. Established comes before the API server's
+// discovery serves the resource, and until it does a client's mapper finds no kind and the
+// client refuses a write without sending it (#1344). The mapper reads the group version from
+// the API server again on every miss. A kind can also map to another resource for a while:
+// client-go's discovery mapper takes Kind+"List" for the list of every resource, so WidgetList
+// maps to widgets until the widgetlists resource is discovered.
+func awaitCRD(get func(*apiextensionsv1.CustomResourceDefinition) error, mapper meta.RESTMapper, crd *apiextensionsv1.CustomResourceDefinition, timeout, interval time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for {
-		if err := admin.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
+		if err := get(crd); err != nil {
 			return err
 		}
+		ready := false
 		for _, c := range crd.Status.Conditions {
 			if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
-				return nil
+				ready = true
 			}
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("the %s CRD was not established within a minute", names.Plural)
+		var unmapped error
+		for _, v := range crd.Spec.Versions {
+			if !ready || !v.Served {
+				continue
+			}
+			m, err := mapper.RESTMapping(schema.GroupKind{Group: crd.Spec.Group, Kind: crd.Spec.Names.Kind}, v.Name)
+			switch {
+			case err != nil:
+				unmapped = err
+			case m.Resource.Resource != crd.Spec.Names.Plural:
+				unmapped = fmt.Errorf("%s/%s %s maps to resource %s", crd.Spec.Group, v.Name, crd.Spec.Names.Kind, m.Resource.Resource)
+			}
 		}
-		time.Sleep(200 * time.Millisecond)
+		if ready && unmapped == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the %s CRD was not established and mapped within %s (established %t, mapping: %v)", crd.Spec.Names.Plural, timeout, ready, unmapped)
+		}
+		time.Sleep(interval)
 	}
 }
 
