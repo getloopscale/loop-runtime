@@ -496,9 +496,6 @@ func (e *sequenceEnv) judge(t *testing.T, what string, i int, confirmed int64, e
 	t.Helper()
 	r := e.rootsOf(t)
 	active, all := activeRoots(r)
-	if r.Confirmed != confirmed {
-		t.Fatalf("%s\nafter release %d the confirmed revision is %d, want %d", what, i+1, r.Confirmed, confirmed)
-	}
 	var served []releaseprop.Served
 	for _, c := range expected {
 		name := r.Snapshots[r.Confirmed][c.Name]
@@ -523,6 +520,10 @@ func (e *sequenceEnv) judge(t *testing.T, what string, i int, confirmed int64, e
 		}
 		// The first line names the first violation: it is what a mutant's red log shows.
 		t.Fatalf("after release %d, %s\n%s\nevery violation:\n%s", i+1, strings.TrimSpace(lines[0]), what, strings.Join(lines, "\n"))
+	}
+	// After the oracle, so a release that adopts what it must refuse fails as an adoption.
+	if r.Confirmed != confirmed {
+		t.Fatalf("%s\nafter release %d the confirmed revision is %d, want %d", what, i+1, r.Confirmed, confirmed)
 	}
 	want := map[string]string{}
 	for _, c := range expected {
