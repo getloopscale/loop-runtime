@@ -735,3 +735,37 @@ func TestHandBackConflictWhoseResolutionFailsIsAnError(t *testing.T) {
 		})
 	}
 }
+
+// errNotOurs is what the check of TestApplyRefusesWhatItsCheckRefuses answers.
+var errNotOurs = errors.New("the object is not ours")
+
+// An apply whose check refuses the object as it reads it sends nothing: no rename, no apply,
+// no attempt, and the object keeps what it held. The check sees the object of the read the
+// writes would be conditional on.
+func TestApplyRefusesWhatItsCheckRefuses(t *testing.T) {
+	env := environment(t, "apply-check")
+	ctx := context.Background()
+	foreign := desired(env, "cm", map[string]any{"a": "foreign"})
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	var seen string
+	check := barrier.Expect(func(live *unstructured.Unstructured) error {
+		seen = live.GetResourceVersion()
+		return errNotOurs
+	})
+	id, err := writer(t, env).Apply(ctx, desired(env, "cm", map[string]any{"a": "ours"}), stableManager, check)
+	if !errors.Is(err, errNotOurs) || id != "" {
+		t.Fatalf("apply over an object the check refuses: attempt %q, %v; want no attempt and the check's error", id, err)
+	}
+	live := liveConfigMap(t, env, "cm")
+	if data, _, _ := unstructured.NestedStringMap(live.Object, "data"); data["a"] != "foreign" || live.GetResourceVersion() != foreign.GetResourceVersion() {
+		t.Fatalf("data %v at %s, want the foreign object untouched at %s", data, live.GetResourceVersion(), foreign.GetResourceVersion())
+	}
+	if seen != foreign.GetResourceVersion() {
+		t.Errorf("the check saw resourceVersion %q, want the read's %s", seen, foreign.GetResourceVersion())
+	}
+	if r := record(t, env); len(r.Pending) != 0 || len(r.Resources) != 0 {
+		t.Fatalf("record %+v, want no attempt admitted", r)
+	}
+}

@@ -62,13 +62,24 @@ const handBackRounds = 3
 // the entry the attempt holds went back. A hand back that does not finish after a stored
 // apply is ErrHandBackIncomplete. It returns the ID of the attempt that carried the apply,
 // or "" when nothing was sent.
-func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stable string) (string, error) {
+func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stable string, opts ...ApplyOption) (string, error) {
+	var o applyOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if err := w.HandBack(ctx, obj, stable); err != nil {
 		return "", err
 	}
 	live, found, err := w.read(ctx, obj)
 	if err != nil {
 		return "", err
+	}
+	if found && o.expect != nil {
+		// On the read every write of the apply is conditional on: an object that changed
+		// after the check refuses the rename or the apply.
+		if err := o.expect(live); err != nil {
+			return "", fmt.Errorf("apply of %s: %w", obj.GetName(), err)
+		}
 	}
 	if found {
 		// The record is read after the object: an entry on the object was stored by an
@@ -140,6 +151,22 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	// An answer lost leaves the attempt open and its entry where it is, for recovery.
 	herr := w.HandBack(ctx, obj, stable)
 	return id, errors.Join(applyError(obj, aerr), serr, herr)
+}
+
+// ApplyOption changes what Apply does.
+type ApplyOption func(*applyOptions)
+
+type applyOptions struct {
+	expect func(live *unstructured.Unstructured) error
+}
+
+// Expect makes Apply refuse an existing object check refuses, with check's error and before
+// it sends anything. check sees the object as Apply read it, and the rename and the apply are
+// conditional on that read, so the object a write lands on is the one check accepted. An
+// object created after the read makes the create conflict (ErrApplyConflict), and the next
+// Apply checks it.
+func Expect(check func(live *unstructured.Unstructured) error) ApplyOption {
+	return func(o *applyOptions) { o.expect = check }
 }
 
 // changes reports whether applying obj under the stable manager would store anything on the
