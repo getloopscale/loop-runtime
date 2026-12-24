@@ -100,7 +100,7 @@ func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	if err := (&roots.Store{Writes: writes()}).Open(ctx, e.env, e.ns); err != nil {
 		t.Fatal(err)
 	}
-	e.params = releaseprop.Params{Namespace: e.ns, Image: backendImage(t)}
+	e.params = releaseprop.Params{Namespace: e.ns, Image: backendImage(t), Start: time.Now()}
 	return e
 }
 
@@ -625,9 +625,6 @@ func TestOkFailFailOkEndsOnTheFourthRelease(t *testing.T) {
 
 // runSequenceOn is runSequence on an environment already open, whose fixtures take prefix.
 func runSequenceOn(t *testing.T, e *sequenceEnv, prefix string, seq releaseprop.Sequence) {
-	if err := releaseprop.CheckOutsideTheCronWindow(time.Now()); err != nil {
-		t.Fatal(err)
-	}
 	f := seedForeign(t, prefix, e, seq)
 	what := seq.String()
 	expected := releaseprop.Expected(seq)
