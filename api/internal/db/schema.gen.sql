@@ -107,6 +107,20 @@ BEGIN
 END;
 $$;
 
+-- Name: custom_domains_notify_work(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.custom_domains_notify_work() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.status IN ('verified', 'removing')
+       AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM NEW.status) THEN
+        PERFORM pg_notify('loop_runtime_domain_work', NEW.domain);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
 -- Name: delivery_acknowledge_command(text, uuid, uuid, text, text, bigint, text); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_acknowledge_command(p_cell_id text, p_id uuid, p_claim_id uuid, p_resource_uid text, p_record_uid text, p_generation bigint, p_snapshot_digest text) RETURNS text
@@ -2979,6 +2993,10 @@ CREATE UNIQUE INDEX uq_team_invites_pending ON public.team_invites USING btree (
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EACH ROW EXECUTE FUNCTION public.account_members_add_owner();
+
+-- Name: custom_domains custom_domains_notify_work; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER custom_domains_notify_work AFTER INSERT OR UPDATE OF status ON public.custom_domains FOR EACH ROW EXECUTE FUNCTION public.custom_domains_notify_work();
 
 -- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
 
