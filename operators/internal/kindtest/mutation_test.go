@@ -78,7 +78,10 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestLateAutoscalerWriteCannotLeaveThePause"},
 		// KEDA 2.21.2 deletes the HPA of a paused ScaledObject: when it does so before the HPA
 		// controller retries, the certification's own probe of the guard catches the mutant.
-		AnyCause: []string{"the guard admitted the HPA's retry", "the guard does not answer for deployment"}},
+		// A write the mutant admits can also be stored after the test's checks of the retry: in
+		// one run a write took the paused workload to 3 replicas, and the certification found it
+		// off 0.
+		AnyCause: []string{"the guard admitted the HPA's retry", "the guard does not answer for deployment", "the paused workload left 0"}},
 	{Name: "a root created during the pause starts with its ScaledObject running", Edits: []mutationtest.Edit{
 		{File: "../scalebounds/pause.go", From: "\tannotations[PausedReplicasAnnotation] = \"0\"\n\tso.SetAnnotations(annotations)\n\treturn nil\n}", To: "\tso.SetAnnotations(annotations)\n\treturn nil\n}"},
 		{File: "../scalebounds/pause.go", From: "paused && (err != nil || !ok || count != 0) {", To: "paused && (err != nil || !ok || count != 0) && false {"}},

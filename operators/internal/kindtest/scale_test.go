@@ -271,14 +271,28 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	if n := replicasOf(t, s.ns, "web"); n != 0 {
 		t.Fatalf("the paused workload has %d replicas", n)
 	}
-	eventually(t, "the pause is certified", time.Minute, func() bool {
+	// A pause that never certifies says which condition stayed false, and what wrote the
+	// Deployment: the replicas alone do not tell a late write from a slow controller.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(500 * time.Millisecond) {
 		err := s.chain().CertifyPause(ctx, s.ns, "web")
+		if err == nil {
+			break
+		}
 		var notYet *scalebounds.NotCertifiedError
-		if err != nil && !errors.As(err, &notYet) {
+		if !errors.As(err, &notYet) {
 			t.Fatalf("certify: %v", err)
 		}
-		return err == nil
-	})
+		// The workload stays at 0 for as long as the pause holds, not only until the HPA's
+		// retry is answered: a write stored after that check leaves the certification waiting
+		// on replicas that are not 0, and the failure says so, with the writer.
+		if n := replicasOf(t, s.ns, "web"); n != 0 {
+			t.Fatalf("the paused workload left 0 for %d replicas before the pause was certified; %s", n, deploymentWriters(t, s.ns, "web"))
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pause is certified: not within 1m0s: %v; the Deployment has %d replicas; %s",
+				err, replicasOf(t, s.ns, "web"), deploymentWriters(t, s.ns, "web"))
+		}
+	}
 	// The generation is no witness here: the certifying write sets an annotation, and the API
 	// server raises a Deployment's generation on an annotation change too
 	// (pkg/registry/apps/deployment/strategy.go, PrepareForUpdate). Each stored version is.
