@@ -47,7 +47,12 @@ type BuildPod struct {
 	MainSeccomp                      map[string]string
 	MainMountsToken                  bool
 	MountsWorkspace                  bool
+	// Phase is the pod's phase when it was read: Pending, Running, Succeeded or Failed.
+	Phase string
 }
+
+// requiredBuildSteps are the steps of a node app's build whose pods the check must have seen.
+var requiredBuildSteps = []string{"install-deps", "build-apps", "build-image-", "sign-"}
 
 // tenantCodeStep matches the steps that run tenant code, by the template name Argo records.
 var tenantCodeStep = regexp.MustCompile(`^(validate-workspace|install-deps|build-apps|security-scan|generate-dockerfile|build-image-)`)
@@ -63,6 +68,9 @@ type podList struct {
 				Kind string `json:"kind"`
 			} `json:"ownerReferences"`
 		} `json:"metadata"`
+		Status struct {
+			Phase string `json:"phase"`
+		} `json:"status"`
 		Spec struct {
 			NodeName                     string `json:"nodeName"`
 			ServiceAccountName           string `json:"serviceAccountName"`
@@ -112,7 +120,7 @@ func BuildPodsOf(ctx context.Context, kubectl Kubectl, buildContext, buildID str
 		pod := BuildPod{
 			Name: item.Metadata.Name, Node: item.Spec.NodeName, ServiceAccount: item.Spec.ServiceAccountName,
 			NodeOnPool: pool[item.Spec.NodeName], Labels: item.Metadata.Labels, Annotations: item.Metadata.Annotations,
-			AutomountToken: item.Spec.AutomountServiceAccountToken,
+			AutomountToken: item.Spec.AutomountServiceAccountToken, Phase: item.Status.Phase,
 		}
 		// Argo records the step's template; the node name ends in the task name.
 		pod.Step = item.Metadata.Annotations["workflows.argoproj.io/node-name"]
@@ -226,6 +234,15 @@ func BuildIsolationViolations(pods []BuildPod) []string {
 	if tenant == 0 || signed == 0 {
 		v = append(v, fmt.Sprintf("the build has %d pods that ran tenant code and %d signing pods, want at least one of each", tenant, signed))
 	}
+	for _, step := range requiredBuildSteps {
+		seen := false
+		for _, p := range pods {
+			seen = seen || strings.HasPrefix(p.Step, step)
+		}
+		if !seen {
+			v = append(v, fmt.Sprintf("no pod of step %s was seen, so its isolation was not checked", step))
+		}
+	}
 	sort.Strings(v)
 	return v
 }
@@ -275,4 +292,55 @@ func BuildIsolationProbeLine(log string) string {
 		}
 	}
 	return ""
+}
+
+// BuildIsolationCollector gathers a build's pods while the build runs: Argo deletes each pod five
+// minutes after it completes, so a slow build has lost its first pods by the time it succeeds.
+type BuildIsolationCollector struct {
+	pods  map[string]BuildPod
+	Probe string
+	Err   error
+}
+
+// Observe reads the build's pods once and keeps every pod it has seen, at its latest state. It
+// reads the probe's line from the build step's log once that pod has succeeded. An error is kept
+// for the check, and the reads go on: a pod that is not there yet is not an error.
+func (c *BuildIsolationCollector) Observe(ctx context.Context, kubectl Kubectl, buildContext, buildID string) {
+	if c.pods == nil {
+		c.pods = map[string]BuildPod{}
+	}
+	pods, err := BuildPodsOf(ctx, kubectl, buildContext, buildID)
+	if err != nil {
+		if strings.Contains(err.Error(), "has no pod left") || strings.Contains(err.Error(), "want one") {
+			return // the Workflow or its first pod is not there yet
+		}
+		c.Err = err
+		return
+	}
+	c.Err = nil
+	for _, p := range pods {
+		c.pods[p.Name] = p
+		if c.Probe == "" && strings.HasPrefix(p.Step, "build-apps") && p.Phase == "Succeeded" {
+			log, err := kubectl(ctx, "--context", buildContext, "-n", "argo", "logs", p.Name, "-c", "main")
+			if err != nil {
+				c.Err = fmt.Errorf("read the log of %s: %w", p.Name, err)
+				return
+			}
+			c.Probe = BuildIsolationProbeLine(log)
+		}
+	}
+}
+
+// Pods returns every pod the collector has seen, by name.
+func (c *BuildIsolationCollector) Pods() []BuildPod {
+	names := make([]string, 0, len(c.pods))
+	for name := range c.pods {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]BuildPod, 0, len(names))
+	for _, name := range names {
+		out = append(out, c.pods[name])
+	}
+	return out
 }

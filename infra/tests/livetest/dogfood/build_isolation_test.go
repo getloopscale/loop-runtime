@@ -5,6 +5,7 @@ package dogfood
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -104,5 +105,45 @@ func TestBuildIsolationProbeLine_FindsTheProbesLine(t *testing.T) {
 	}
 	if got := BuildIsolationProbeLine("> node -e \"...console.log('" + BuildIsolationProbeMarker + " k8s-token='+has(...)\n"); got != "" {
 		t.Fatalf("the script's own text counted as its output: %q", got)
+	}
+}
+
+// A build's pods as two polls see them: install-deps is gone by the second, and build-apps has
+// succeeded in it.
+func TestBuildIsolationCollector_KeepsPodsArgoHasDeleted(t *testing.T) {
+	poll := 0
+	pod := func(name, node, phase string) string {
+		return `{"metadata":{"name":"` + name + `","annotations":{"workflows.argoproj.io/node-name":"wf.` + name + `"}},"status":{"phase":"` + phase + `"},"spec":{"nodeName":"` + node + `"}}`
+	}
+	kubectl := func(_ context.Context, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "get workflows"):
+			return "wf-1", nil
+		case strings.Contains(joined, "get nodes"):
+			return `{"items":[{"metadata":{"name":"pool-1"},"spec":{"taints":[{"key":"` + buildisolation.PoolTaintKey + `","value":"untrusted","effect":"NoSchedule"}]}}]}`, nil
+		case strings.Contains(joined, "get pods"):
+			poll++
+			if poll == 1 {
+				return `{"items":[` + pod("install-deps", "pool-1", "Succeeded") + `,` + pod("build-apps", "pool-1", "Running") + `]}`, nil
+			}
+			return `{"items":[` + pod("build-apps", "pool-1", "Succeeded") + `]}`, nil
+		case strings.Contains(joined, "logs build-apps"):
+			return "> node -e x\n" + BuildIsolationProbeWant, nil
+		}
+		return "", errors.New("unexpected kubectl " + joined)
+	}
+	var c BuildIsolationCollector
+	c.Observe(context.Background(), kubectl, "build", "b")
+	if c.Probe != "" {
+		t.Fatalf("the probe was read from a build step still running: %q", c.Probe)
+	}
+	c.Observe(context.Background(), kubectl, "build", "b")
+	var steps []string
+	for _, p := range c.Pods() {
+		steps = append(steps, p.Step+"="+p.Phase)
+	}
+	if c.Err != nil || strings.Join(steps, " ") != "build-apps=Succeeded install-deps=Succeeded" || c.Probe != BuildIsolationProbeWant {
+		t.Fatalf("collector: err %v, pods %v, probe %q", c.Err, steps, c.Probe)
 	}
 }

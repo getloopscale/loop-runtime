@@ -5,7 +5,9 @@ package charts
 
 import (
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -147,6 +149,9 @@ func TestTenantCodeEgressReachesNothingPrivate(t *testing.T) {
 			if !slices.Contains(asSlice(dig(untrusted, "spec", "policyTypes")), any("Egress")) {
 				t.Error("build-untrusted-egress does not restrict egress")
 			}
+			if !reachesDNS(asSlice(dig(untrusted, "spec", "egress"))) {
+				t.Error("tenant code reaches no DNS server: every name lookup of a build fails")
+			}
 			var registry []string
 			for _, rule := range asSlice(dig(untrusted, "spec", "egress")) {
 				for _, peer := range asSlice(dig(rule, "to")) {
@@ -200,7 +205,7 @@ func TestTheBuildExecutorReportsAsItsOwnServiceAccount(t *testing.T) {
 		t.Errorf("a top-level workflowDefaults reaches no ConfigMap of the chart: %v", got)
 	}
 
-	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", "staging", "loop-runtime-build-cwts", "charts/loop-runtime-build-cwts", stagingOutputs...)
+	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", "staging", "build-identities", "infra/helm/build-identities", stagingOutputs...)
 	for _, sa := range []string{buildisolation.ExecutorServiceAccount, buildisolation.UntrustedServiceAccount} {
 		obj := renderedObject(t, rendered, "ServiceAccount", sa)
 		if obj == nil {
@@ -259,5 +264,85 @@ func TestTheBuildPoolNodesGetTheImageStepProfile(t *testing.T) {
 	cm := renderedObject(t, rendered, "ConfigMap", "build-seccomp-profiles")
 	if body, _ := dig(cm, "data", file).(string); !strings.Contains(body, `"defaultAction": "SCMP_ACT_ERRNO"`) {
 		t.Errorf("ConfigMap build-seccomp-profiles carries no profile %s", file)
+	}
+}
+
+// On preprod the build pool is the build cluster's Karpenter pool: the NodePool writes the pool's
+// label and taint on every node it starts, the ones the build steps select and tolerate.
+func TestThePreprodBuildPoolNodesCarryTheBuildPoolTaint(t *testing.T) {
+	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", "preprod", "karpenter-nodes", "infra/helm/karpenter-nodes", preprodOutputs...)
+	pools := renderedObjectsOfKind(t, rendered, "NodePool")
+	if len(pools) == 0 {
+		t.Fatal("the build cluster renders no NodePool")
+	}
+	for _, pool := range pools {
+		name := dig(pool, "metadata", "name")
+		if got := dig(pool, "spec", "template", "metadata", "labels", buildisolation.PoolLabelKey); got != buildisolation.PoolUntrusted {
+			t.Errorf("NodePool %v labels its nodes %s=%v, want %s", name, buildisolation.PoolLabelKey, got, buildisolation.PoolUntrusted)
+		}
+		tainted := false
+		for _, taint := range asSlice(dig(pool, "spec", "template", "spec", "taints")) {
+			if dig(taint, "key") == buildisolation.PoolTaintKey && dig(taint, "value") == buildisolation.PoolUntrusted && dig(taint, "effect") == "NoSchedule" {
+				tainted = true
+			}
+		}
+		if !tainted {
+			t.Errorf("NodePool %v does not taint its nodes %s=%s:NoSchedule, so the platform lands beside tenant code: %v", name, buildisolation.PoolTaintKey, buildisolation.PoolUntrusted, dig(pool, "spec", "template", "spec", "taints"))
+		}
+	}
+}
+
+// reachesDNS reports whether a rule lets a pod reach the cluster's DNS on port 53, UDP and TCP.
+func reachesDNS(rules []any) bool {
+	for _, rule := range rules {
+		toDNS := false
+		for _, peer := range asSlice(dig(rule, "to")) {
+			if dig(peer, "podSelector", "matchLabels", "k8s-app") == "kube-dns" {
+				toDNS = true
+			}
+		}
+		protocols := map[any]bool{}
+		for _, port := range asSlice(dig(rule, "ports")) {
+			if fmt.Sprint(dig(port, "port")) == "53" {
+				protocols[dig(port, "protocol")] = true
+			}
+		}
+		if toDNS && protocols["UDP"] && protocols["TCP"] {
+			return true
+		}
+	}
+	return false
+}
+
+// The Argo wait container of a tenant step reports its result to the Kubernetes API with the
+// executor's token. Policies match the address after the Service is translated, so the rule
+// names the API servers. helm template reads no cluster, so the addresses are given here.
+func TestTenantCodeReachesTheKubernetesAPIServersItIsGiven(t *testing.T) {
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte("networkPolicy:\n  kubernetesAPI:\n    addresses: [10.40.255.224, 10.40.255.225]\n    port: 6443\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rendered := renderChart(t, filepath.Join(repoRoot(t), "charts/loop-runtime-build-cwts"), "loop-runtime-build-cwts", nil, values)
+	for _, name := range []string{"build-untrusted-egress"} {
+		policy := renderedObject(t, rendered, "NetworkPolicy", name)
+		if policy == nil {
+			t.Fatalf("no NetworkPolicy %s", name)
+		}
+		found := false
+		for _, rule := range asSlice(dig(policy, "spec", "egress")) {
+			var peers []string
+			for _, peer := range asSlice(dig(rule, "to")) {
+				if cidr, ok := dig(peer, "ipBlock", "cidr").(string); ok {
+					peers = append(peers, cidr)
+				}
+			}
+			ports := asSlice(dig(rule, "ports"))
+			if slices.Equal(peers, []string{"10.40.255.224/32", "10.40.255.225/32"}) && len(ports) == 1 && fmt.Sprint(dig(ports[0], "port")) == "6443" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s has no rule to the API servers 10.40.255.224 and .225 on 6443 alone, so the executor cannot report: %v", name, dig(policy, "spec", "egress"))
+		}
 	}
 }

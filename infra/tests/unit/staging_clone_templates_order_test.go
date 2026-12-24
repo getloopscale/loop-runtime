@@ -52,7 +52,7 @@ func TestStagingInstallsTheCloneTemplatesBeforeItMovesTheAPI(t *testing.T) {
 		t.Fatalf("order: runner check %d, release check %d, template sync %d, installed check %d, first core sync %d",
 			runner, present, templates, installed, core)
 	}
-	for _, release := range []string{"argo-workflows", "build-node-profiles"} {
+	for _, release := range []string{"build-identities", "argo-workflows", "build-node-profiles"} {
 		if !strings.Contains(commands[templates], "--selector name="+release+" ") {
 			t.Errorf("the sync before the API leaves out %s, which the workflows the new API submits need (#1376): %q", release, commands[templates])
 		}

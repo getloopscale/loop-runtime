@@ -75,11 +75,19 @@ repositories:
 # ---------------------------------------------------------------------------
 {{- end }}
 releases:
+  # The build pods' ServiceAccounts besides loop-runtime-build-sa (#1376), before the controller
+  # whose defaults name the executor's: a pod whose executor account is missing is never created.
+  - name: build-identities
+    namespace: argo
+    chart: ../helm/build-identities
+
   # Wave 0: Argo Workflows (build engine)
   - name: argo-workflows
     namespace: argo
     chart: argo/argo-workflows
     version: 1.0.5{{ dig "chartDigests" "argo-workflows" "1.0.5" "" $.Values }}
+    needs:
+      - argo/build-identities
     values:
       - ../helm/argo-workflows/values.yaml
 {{- if .Values.profile.awsSecretsManager }}

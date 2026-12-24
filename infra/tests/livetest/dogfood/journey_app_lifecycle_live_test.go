@@ -108,11 +108,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		sourceID string
 		// promotedURL is the public URL of the environment step 2b promotes to.
 		promotedURL string
-		// isolation is what step 1a checks, read from the build cluster the moment step 1's
-		// build succeeds: Argo deletes a finished build's pods five minutes later.
-		isolation buildIsolationEvidence
-		// onBuildSucceeded, when set, runs as soon as a build succeeds, before its release.
-		onBuildSucceeded func(buildID string)
+		// isolation is what step 1a checks, read from the build cluster at every poll of step 1's
+		// build: Argo deletes each pod five minutes after it completes.
+		isolation BuildIsolationCollector
+		// onBuildPoll, when set, runs at every poll of a build until it ends.
+		onBuildPoll func(buildID string)
 	)
 
 	// must fails the journey with the step's own message. The error of a
@@ -153,11 +153,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			if err != nil {
 				return false, err.Error()
 			}
+			if onBuildPoll != nil {
+				onBuildPoll(id)
+			}
 			switch BuildOutcome(build.Status) {
 			case "succeeded":
-				if onBuildSucceeded != nil {
-					onBuildSucceeded(id)
-				}
 				return true, ""
 			case "failed":
 				Fail(fmt.Sprintf("%s: build %s ended %s: %s", step, id, build.Status, build.Error))
@@ -238,11 +238,10 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		must("step 1: upload the source", err)
 		By("step 1: source " + sourceID + " uploaded")
 
-		onBuildSucceeded = func(id string) {
-			isolation = readBuildIsolation(ctx, os.Getenv(BuildContextEnv), id)
-			onBuildSucceeded = nil
-		}
+		buildContext := os.Getenv(BuildContextEnv)
+		onBuildPoll = func(id string) { isolation.Observe(ctx, HostKubectl, buildContext, id) }
 		buildID = deploy("step 1", probeBuild(sourceID))
+		onBuildPoll = nil
 
 		must("", WaitFor(ctx, "step 1: GET "+appURL+"/health answers 200", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			status, err := CallApp(ctx, env.HTTPClient, appURL, "/health")
@@ -261,13 +260,14 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 	// agents runs on the pool.
 	It("step 1a: the build ran tenant code on the build pool, without a token and cut off from the platform", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 1a needs the build of step 1")
-		must("step 1a: read the pods of build "+buildID+" when it succeeded", isolation.err)
-		for _, p := range isolation.pods {
+		must("step 1a: read the pods of build "+buildID+" while it ran", isolation.Err)
+		pods := isolation.Pods()
+		for _, p := range pods {
 			By(fmt.Sprintf("step 1a: %s ran on %s (build pool %t) as %s", p.Step, p.Node, p.NodeOnPool, p.ServiceAccount))
 		}
-		Expect(BuildIsolationViolations(isolation.pods)).To(BeEmpty(), "build %s", buildID)
-		By("step 1a: the probe found: " + isolation.probe)
-		Expect(isolation.probe).To(Equal(BuildIsolationProbeWant), "the build step of build %s ran the probe app's build script", buildID)
+		Expect(BuildIsolationViolations(pods)).To(BeEmpty(), "build %s", buildID)
+		By("step 1a: the probe found: " + isolation.Probe)
+		Expect(isolation.Probe).To(Equal(BuildIsolationProbeWant), "the build step of build %s ran the probe app's build script", buildID)
 
 		buildContext := os.Getenv(BuildContextEnv)
 		strays, err := PlatformPodsOnBuildPool(ctx, HostKubectl, buildContext)
@@ -947,31 +947,3 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}))
 	})
 })
-
-// buildIsolationEvidence is what a build's pods showed while they still existed.
-type buildIsolationEvidence struct {
-	pods  []BuildPod
-	probe string
-	err   error
-}
-
-// readBuildIsolation reads a build's pods and the probe line of its build step.
-func readBuildIsolation(ctx context.Context, buildContext, buildID string) buildIsolationEvidence {
-	pods, err := BuildPodsOf(ctx, HostKubectl, buildContext, buildID)
-	if err != nil {
-		return buildIsolationEvidence{err: err}
-	}
-	evidence := buildIsolationEvidence{pods: pods}
-	for _, p := range pods {
-		if !strings.HasPrefix(p.Step, "build-apps") {
-			continue
-		}
-		log, err := HostKubectl(ctx, "--context", buildContext, "-n", "argo", "logs", p.Name, "-c", "main")
-		if err != nil {
-			evidence.err = fmt.Errorf("read the log of %s: %w", p.Name, err)
-			return evidence
-		}
-		evidence.probe = BuildIsolationProbeLine(log)
-	}
-	return evidence
-}
