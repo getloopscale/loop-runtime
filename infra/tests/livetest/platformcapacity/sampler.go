@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -298,6 +299,62 @@ func (m *MetricsStore) vectorAt(ctx context.Context, query string, at time.Time)
 			continue
 		}
 		out = append(out, storeSample{Metric: r.Metric, Value: v})
+	}
+	return out, nil
+}
+
+// rangeMax runs a range query from start to end, one evaluation every step from start, and
+// returns each series with its highest value. Unlike a subquery, its evaluations line up with
+// start, not with the epoch.
+func (m *MetricsStore) rangeMax(ctx context.Context, query string, start, end time.Time, step time.Duration) ([]storeSample, error) {
+	v := url.Values{}
+	v.Set("query", query)
+	v.Set("start", strconv.FormatInt(start.Unix(), 10))
+	v.Set("end", strconv.FormatInt(end.Unix(), 10))
+	v.Set("step", strconv.Itoa(int(step.Seconds())))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(m.URL, "/")+"/api/v1/query_range?"+v.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := m.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("query %s: %w", query, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("query %s: HTTP %d: %.300s", query, resp.StatusCode, raw)
+	}
+	var answer struct {
+		Status string `json:"status"`
+		Data   struct {
+			Result []struct {
+				Metric map[string]string `json:"metric"`
+				Values [][]any           `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Status != "success" {
+		return nil, errors.Join(fmt.Errorf("query %s: the answer is not a successful matrix", query), err)
+	}
+	var out []storeSample
+	for _, r := range answer.Data.Result {
+		highest, found := math.Inf(-1), false
+		for _, point := range r.Values {
+			if len(point) != 2 {
+				continue
+			}
+			s, _ := point[1].(string)
+			if f, err := strconv.ParseFloat(s, 64); err == nil {
+				highest, found = math.Max(highest, f), true
+			}
+		}
+		if found {
+			out = append(out, storeSample{Metric: r.Metric, Value: highest})
+		}
 	}
 	return out, nil
 }

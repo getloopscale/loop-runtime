@@ -380,10 +380,10 @@ func TestRun_TheLedgerNamesWhatWasCreatedAndNoToken(t *testing.T) {
 func TestRun_KeepsEachStepsFootprintAndTheCommit(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Commit = "0123456789abcdef0123456789abcdef01234567"
-	h.cfg.Cells = 1
+	h.cfg.CellNames = []string{"cell-0"}
 	sampler := &footprintSampler{fakeSampler: h.sampler, deployer: h.deployer}
-	var loadEnds []time.Time
-	load := &endRecordingLoad{LoadDriver: h.load, now: h.clock.Now, ends: &loadEnds}
+	var loadStarts, loadEnds []time.Time
+	load := &endRecordingLoad{LoadDriver: h.load, now: h.clock.Now, starts: &loadStarts, ends: &loadEnds, clock: h.clock}
 	report := Run(context.Background(), h.cfg, Deps{Tenants: h.tenants, Deployer: h.deployer, Sampler: sampler, Load: load, Clock: h.clock.Now, LedgerPath: h.ledger, Log: func(string, ...any) {}})
 	if report.Commit != h.cfg.Commit {
 		t.Errorf("the report names commit %q", report.Commit)
@@ -401,21 +401,25 @@ func TestRun_KeepsEachStepsFootprintAndTheCommit(t *testing.T) {
 		t.Fatalf("%d footprints for %d loads", len(sampler.windows), len(loadEnds))
 	}
 	for i, w := range sampler.windows {
-		if w.Duration != h.cfg.Load.Duration || !w.End.Equal(loadEnds[i]) {
-			t.Errorf("the footprint was read over %s up to %s, want the load's %s up to its end %s", w.Duration, w.End, h.cfg.Load.Duration, loadEnds[i])
+		if span := loadEnds[i].Sub(loadStarts[i]); w.Duration != span || !w.End.Equal(loadEnds[i]) {
+			t.Errorf("the footprint was read over %s up to %s, want the load's %s up to its end %s", w.Duration, w.End, span, loadEnds[i])
 		}
 	}
 }
 
-// endRecordingLoad keeps the time each load ended.
+// endRecordingLoad keeps the time each load started and ended. It ends 9 seconds after its
+// duration, as a load does when its last answers are slow.
 type endRecordingLoad struct {
 	LoadDriver
-	now  func() time.Time
-	ends *[]time.Time
+	now          func() time.Time
+	starts, ends *[]time.Time
+	clock        *fakeClock
 }
 
 func (l *endRecordingLoad) Drive(ctx context.Context, urls []string, rps float64, d time.Duration) LoadResult {
+	*l.starts = append(*l.starts, l.now())
 	r := l.LoadDriver.Drive(ctx, urls, rps, d)
+	l.clock.Advance(9 * time.Second)
 	*l.ends = append(*l.ends, l.now())
 	return r
 }

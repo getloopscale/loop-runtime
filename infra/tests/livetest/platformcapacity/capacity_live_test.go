@@ -58,6 +58,7 @@ func TestPlatformCapacityLive(t *testing.T) {
 	if cfg.Commit == "" {
 		t.Fatal("set LOOP_RUNTIME_CAPACITY_COMMIT to the full SHA of the installed commit: the results name it")
 	}
+	cfg.CellNames = cellNames(clusters)
 	if cells := cellContexts(clusters); cfg.StepsPerCell != nil && cfg.Cells != cells {
 		t.Fatalf("LOOP_RUNTIME_CAPACITY_CELLS is %d, and LOOP_RUNTIME_CAPACITY_CLUSTERS names %d cells", cfg.Cells, cells)
 	}

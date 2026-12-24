@@ -100,7 +100,7 @@ func TestRenderSummary_NamesTheCommitAndTheProjectedSidecar(t *testing.T) {
 		measured("cell-0", "p2", "app", "t1", 0.1, 64<<20, 0.50, 0.60, 50<<20),
 	}
 	containers[1].MemoryMaxBytes = nil
-	f := Footprint(podsOf(containers), expect(1, RunningApp{"t1", "app-p1"}, RunningApp{"t1", "app-p2"}))
+	f := Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"}, RunningApp{"t1", "app-p2"}))
 	out := RenderSummary(Report{Commit: "0123456789abcdef0123456789abcdef01234567", Steps: []StepResult{{Apps: 2, Footprint: &f}}})
 	for _, want := range []string{
 		"Commit: `0123456789abcdef0123456789abcdef01234567`",
