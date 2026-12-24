@@ -65,7 +65,8 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 		"INTEGRATION_CHANGED": "true", "GO": "success", "RACE": "skipped", "TENANT": "success", "PUBLIC": "success",
 		"K6_SCRIPTS": "success", "FORMAL": "skipped", "FORMAL_CHANGED": "false",
 		"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_ADMISSION": "passed", "OPERATOR_ADMISSION_BARRIER_0": "passed",
-		"OPERATOR_ADMISSION_BARRIER_1": "passed", "OPERATOR_ADMISSION_BARRIER_2": "passed", "OPERATOR_ADMISSION_WORKLOADS": "passed"}
+		"OPERATOR_ADMISSION_BARRIER_1": "passed", "OPERATOR_ADMISSION_BARRIER_2": "passed", "OPERATOR_ADMISSION_WORKLOADS": "passed",
+		"OPERATOR_ADMISSION_WORKLOADS_APPLY": "passed"}
 	// The clone runner image job is skipped on a pull request that does not change the
 	// image and runs on every push.
 	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
