@@ -101,6 +101,15 @@ var notNeeded = map[string]string{
 	"velero-system/velero -> loop-runtime-system/minio":                                                           veleroLocation,
 }
 
+// notCalling are the kinds whose text names a Service without calling it: a CRD's schema and
+// documentation, and an admission policy, whose CEL expressions the API server evaluates in
+// its own process (a rule that compares a Service's external name to an address calls nothing).
+var notCalling = map[string]bool{
+	"CustomResourceDefinition":  true,
+	"ValidatingAdmissionPolicy": true,
+	"MutatingAdmissionPolicy":   true,
+}
+
 // skippedKeys hold text that names a Service without calling it: a CRD's documentation and
 // a certificate's names.
 var skippedKeys = map[string]bool{"description": true, "dnsNames": true}
@@ -142,7 +151,7 @@ func (s *releaseScan) call(service, where string, isService bool) {
 func (s *releaseScan) walk(node any, path string) {
 	switch v := node.(type) {
 	case map[string]any:
-		if v["kind"] == "CustomResourceDefinition" {
+		if kind, _ := v["kind"].(string); notCalling[kind] {
 			return
 		}
 		if v["kind"] == "Service" {
@@ -401,6 +410,12 @@ extraManifests:
 crd:
   kind: CustomResourceDefinition
   spec: {default: http://ignored.monitoring:80}
+policy:
+  apiVersion: admissionregistration.k8s.io/v1
+  kind: ValidatingAdmissionPolicy
+  spec:
+    validations:
+      - expression: "object.spec.externalName == 'compared.monitoring.svc.cluster.local'"
 certificate:
   dnsNames: [openbao.monitoring.svc]
   description: see tempo.monitoring
