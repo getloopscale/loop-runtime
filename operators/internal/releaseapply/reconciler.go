@@ -110,12 +110,9 @@ func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 		// A field newer than writable that the status read holds is one a newer operator
 		// wrote, and this one knows it (checkStatusSchema): writing it back keeps operating
 		// after a rollback. A field the status read does not hold is one this build writes.
-		// Another writer's condition is no field of the operator, so it holds none for it.
-		held := release.Status.DeepCopy()
-		held.Conditions = slices.DeleteFunc(held.Conditions, func(c metav1.Condition) bool {
-			return !slices.Contains(OperatorConditions, c.Type)
-		})
-		read, err := runtime.DefaultUnstructuredConverter.ToUnstructured(held)
+		// The operator's conditions and another writer's have types of their own, so a
+		// condition of another writer holds no field of the operator's.
+		read, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&release.Status)
 		if err != nil {
 			return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 		}

@@ -164,8 +164,7 @@ func elementKey(element any, index int) string {
 }
 
 // unwrittenField is a field of status newer than writable that read, the status as the
-// operator read it with only the operator's conditions, does not hold on the same list
-// element: a field this build would be the first to write. The fields a newer operator
+// operator read it, does not hold on the same list element: a field this build would be the first to write. The fields a newer operator
 // wrote are in read, and the operator one release back writes them back. It returns ""
 // when there is none.
 func unwrittenField(since map[string]int64, status, read map[string]any, writable int64) (string, int64) {
