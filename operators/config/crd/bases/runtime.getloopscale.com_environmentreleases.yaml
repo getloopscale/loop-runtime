@@ -323,8 +323,19 @@ spec:
                 - Abandoned
                 - Deleting
                 type: string
+              schemaVersion:
+                description: |-
+                  SchemaVersion is the EnvironmentReleaseStatusSchemaVersion of the operator that wrote
+                  the status last.
+                format: int64
+                minimum: 1
+                type: integer
             type: object
             x-kubernetes-validations:
+            - message: 'status.schemaVersion never goes back or away: an operator
+                older than the one that wrote the status may not write it'
+              rule: '!has(oldSelf.schemaVersion) || (has(self.schemaVersion) && self.schemaVersion
+                >= oldSelf.schemaVersion)'
             - message: observedRevision cannot pass the revision of the intent
               rule: '!has(self.intent) || !has(self.observedRevision) || self.observedRevision
                 <= self.intent.revision'
