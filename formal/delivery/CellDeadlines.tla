@@ -8,6 +8,11 @@
  The rules:
    - no terminal decision about an environment while its cell's observation is
      unknown, and its deadline does not run then;
+   - the deadline is the operation's: a report counts only for the operation whose
+     revision the cell confirmed, and a decision needs a report counted for the
+     operation in flight;
+   - a report that says the cell cannot observe the environment ends the interval as
+     an interruption does: the next report that carries it is a new reference;
    - a slice of time counts only on a report newer than the last one counted (the
      cell's report_seq), and only for an environment that report carries in full;
    - an interruption ends the interval: the first report after it is a new reference,
@@ -16,7 +21,9 @@
 
  Time is a tick counter; the deadline is a number of ticks. Reports go over the
  observation session, so a cell sends only while its session is up. A report carries
- the environment's full status or leaves it out. The network may deliver a report
+ the environment's full status, leaves it out, or says it could not observe it.
+ avail stands for the API holding a message of the cell's latest report younger than
+ the observation timeout; how the code renews it is not the model's. The network may deliver a report
  twice, or after the session that sent it ended. The liveness checks leave the second
  delivery out: it changes nothing a decision waits for, and it multiplies the states.
 
@@ -36,6 +43,13 @@
  the other does) needs two cells: cell-deadlines-liveness, 2 cells, Budget 1,
  MaxTicks 1, MaxSessions 2, MaxReports 1, without a second delivery. Each result is
  "checked for these bounds, no violation", nothing more.
+
+ The next operation (MaxOps 2) and the report that says the environment could not be
+ observed (Unavailable) are checked by cell-deadlines-operations, 1 cell, Budget 1,
+ MaxTicks 3, MaxSessions 1, MaxReports 3, MaxOps 2, with a second delivery. The other
+ configurations keep MaxOps 1 and Unavailable off: with one operation the rules of the
+ operation hold trivially, and the unavailable report changes the counting only
+ through the reference, which cell-deadlines-operations checks.
 *)
 EXTENDS Naturals, FiniteSets, TLC
 
@@ -52,12 +66,19 @@ CONSTANTS
     NoRetroCredit,   \* the first report after an interruption is a new reference
     CheckObserved,   \* no terminal decision while the cell's observation is unknown
     CheckEnvObserved,\* a decision needs the environment itself observed in the session
-    PerCell          \* a decision waits only for its own cell
+    PerCell,         \* a decision waits only for its own cell
+    MaxOps,          \* operations of each environment, one after the other
+    Unavailable,     \* a cell may report that it cannot observe its environment
+    CheckOp,         \* a report counts only for the operation the cell confirmed
+    CheckOpDecidable,\* a decision needs a report counted for the operation in flight
+    ResetOnUnavailable \* a counted unavailable report ends the interval
 
 VARIABLES
     now,
     avail,       \* [Cells -> BOOLEAN]: the API holds a current observation
-    acked,       \* [Cells -> BOOLEAN]: the cell confirmed the environment's apply (ACK)
+    op,          \* [Cells -> 1..MaxOps]: the operation in flight, or the last one
+    ackedOp,     \* [Cells -> 0..MaxOps]: the operation whose revision the cell confirmed (ACK)
+    progOp,      \* [Cells -> 0..MaxOps]: the operation the counted time belongs to
     sess,        \* [Cells -> 1..MaxSessions]
     seq,         \* [Cells -> Nat]: the cell's last report_seq
     burst,       \* [Cells -> Nat]: reports sent in the current session
@@ -71,14 +92,24 @@ VARIABLES
     counted,     \* ghost: [Cells -> Nat], reports counted for the environment
     carriedSeqs, \* ghost: [Cells -> SUBSET Nat], report_seqs counted that carry it
     blind,       \* ghost: a terminal decision taken while its cell was unknown
-    unseen       \* ghost: a deadline consumed while its cell was unknown
+    unseen,      \* ghost: a deadline consumed while its cell was unknown
+    dark,        \* ghost: [Cells -> BOOLEAN], the last counted report said unobservable
+    darkCredit   \* ghost: time credited across a counted unavailable report
 
-vars == <<now, avail, acked, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed, outcome,
-          observed, counted, carriedSeqs, blind, unseen>>
+vars == <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
+          consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+
+\* acked: the cell confirmed the revision of the operation in flight. Until then the
+\* operation's deadline does not run and observed time is not its.
+Acked(c) == ackedOp[c] = op[c]
+\* The time the API counts for the operation in flight: what it counted for another one
+\* is not this one's.
+ConsumedNow(c) == IF progOp[c] = op[c] THEN consumed[c] ELSE 0
 
 Init ==
     /\ now = 0
-    /\ avail = [c \in Cells |-> FALSE] /\ acked = [c \in Cells |-> FALSE]
+    /\ avail = [c \in Cells |-> FALSE]
+    /\ op = [c \in Cells |-> 1] /\ ackedOp = [c \in Cells |-> 0] /\ progOp = [c \in Cells |-> 0]
     /\ sess = [c \in Cells |-> 1]
     /\ seq = [c \in Cells |-> 0] /\ burst = [c \in Cells |-> 0] /\ msgs = {}
     /\ lastSeq = [c \in Cells |-> 0] /\ lastAt = [c \in Cells |-> 0]
@@ -86,101 +117,134 @@ Init ==
     /\ outcome = [c \in Cells |-> "open"]
     /\ observed = [c \in Cells |-> 0] /\ counted = [c \in Cells |-> 0]
     /\ carriedSeqs = [c \in Cells |-> {}] /\ blind = FALSE /\ unseen = FALSE
+    /\ dark = [c \in Cells |-> FALSE] /\ darkCredit = FALSE
 
 Tick ==
     /\ now < MaxTicks
     /\ now' = now + 1
-    /\ observed' = [c \in Cells |-> IF avail[c] THEN observed[c] + 1 ELSE observed[c]]
-    /\ UNCHANGED <<avail, acked, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed, outcome,
-                   counted, carriedSeqs, blind, unseen>>
+    /\ observed' = [c \in Cells |-> IF avail[c] /\ Acked(c) THEN observed[c] + 1 ELSE observed[c]]
+    /\ UNCHANGED <<avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
+                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
 
 \* The cell's observation comes up, and drops; the next one is a new session.
 Connect(c) ==
     /\ ~avail[c] /\ avail' = [avail EXCEPT ![c] = TRUE]
-    /\ UNCHANGED <<now, acked, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed, outcome,
-                   observed, counted, carriedSeqs, blind, unseen>>
+    /\ UNCHANGED <<now, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
+                   consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
 
 Lose(c) ==
     /\ avail[c] /\ sess[c] < MaxSessions
     /\ avail' = [avail EXCEPT ![c] = FALSE] /\ sess' = [sess EXCEPT ![c] = sess[c] + 1]
     /\ burst' = [burst EXCEPT ![c] = 0]
-    /\ UNCHANGED <<now, acked, seq, msgs, lastSeq, lastAt, lastSess, consumed, outcome, observed,
-                   counted, carriedSeqs, blind, unseen>>
+    /\ UNCHANGED <<now, op, ackedOp, progOp, seq, msgs, lastSeq, lastAt, lastSess, consumed,
+                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
 
-\* The cell confirms the environment's apply. Until then the API holds no status of it,
-\* its progress deadline does not run, and it holds back nothing else: the cell's
-\* observation does not wait for an environment the cell has not confirmed. Nothing
-\* makes the confirmation come.
+\* The cell confirms the revision of the operation in flight. Until then the API holds
+\* no status of it, its progress deadline does not run, and it holds back nothing else:
+\* the cell's observation does not wait for an environment the cell has not confirmed.
+\* Nothing makes the confirmation come. The time observed for the operation starts here.
 Ack(c) ==
-    /\ ~acked[c] /\ acked' = [acked EXCEPT ![c] = TRUE]
-    /\ UNCHANGED <<now, avail, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed,
-                   outcome, observed, counted, carriedSeqs, blind, unseen>>
+    /\ ~Acked(c) /\ ackedOp' = [ackedOp EXCEPT ![c] = op[c]]
+    /\ observed' = [observed EXCEPT ![c] = 0]
+    /\ UNCHANGED <<now, avail, op, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
+                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
 
-\* The cell sends a report over its session, with its environment's full status or
-\* without it. The last report of a session's bound carries the environment, so that
-\* the bound does not stand for a cell that never reports it (H1).
-Send(c, carries) ==
+\* The operation ended, and the next one is recorded. The cell still holds the revision
+\* of the one before, and reports it, until it confirms the next one.
+NextOp(c) ==
+    /\ outcome[c] # "open" /\ op[c] < MaxOps
+    /\ op' = [op EXCEPT ![c] = op[c] + 1] /\ outcome' = [outcome EXCEPT ![c] = "open"]
+    /\ counted' = [counted EXCEPT ![c] = 0] /\ carriedSeqs' = [carriedSeqs EXCEPT ![c] = {}]
+    /\ observed' = [observed EXCEPT ![c] = 0]
+    /\ UNCHANGED <<now, avail, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
+                   consumed, blind, unseen, dark, darkCredit>>
+
+\* The cell sends a report over its session: its environment's full status ("full"),
+\* nothing of it ("none"), or that it cannot observe it ("unavailable"). A report of the
+\* environment names the operation whose revision the cell confirmed. The last report of
+\* a session's bound carries the environment, so that the bound does not stand for a cell
+\* that never reports it (H1).
+Kinds == IF Unavailable THEN {"full", "none", "unavailable"} ELSE {"full", "none"}
+Send(c, kind) ==
     /\ avail[c] /\ burst[c] < MaxReports
-    /\ ~carries => burst[c] < MaxReports - 1
-    /\ carries => acked[c]
+    /\ kind # "full" => burst[c] < MaxReports - 1
+    /\ kind # "none" => ackedOp[c] # 0
     /\ seq' = [seq EXCEPT ![c] = seq[c] + 1] /\ burst' = [burst EXCEPT ![c] = burst[c] + 1]
     /\ msgs' = msgs \cup {[cell |-> c, seq |-> seq[c] + 1, sess |-> sess[c],
-                           carries |-> carries, at |-> now]}
-    /\ UNCHANGED <<now, avail, acked, sess, lastSeq, lastAt, lastSess, consumed, outcome, observed,
-                   counted, carriedSeqs, blind, unseen>>
+                           kind |-> kind, at |-> now, op |-> ackedOp[c]]}
+    /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, lastSeq, lastAt, lastSess, consumed,
+                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
 
 \* The API takes a report; with keep, the network delivers it again later.
-Counts(m) ==
-    /\ CheckCarried => m.carries
+Current(m) ==
     /\ CheckSeq => m.seq > lastSeq[m.cell]
     /\ CheckSession => m.sess = sess[m.cell] /\ avail[m.cell]
+Counts(m) ==
+    /\ CheckCarried => m.kind = "full"
+    /\ m.kind # "unavailable"
+    /\ CheckOp => m.op = op[m.cell]
+    /\ Current(m)
+\* A report that the cell cannot observe the environment, of the current session.
+Blinds(m) == m.kind = "unavailable" /\ m.sess = sess[m.cell] /\ avail[m.cell] /\ m.seq > lastSeq[m.cell]
 Deliver(m, keep) ==
     /\ m \in msgs
     /\ msgs' = IF keep THEN msgs ELSE msgs \ {m}
     /\ LET c == m.cell
-           credit == IF lastSess[c] = m.sess \/ ~NoRetroCredit THEN m.at - lastAt[c] ELSE 0
-       IN IF Counts(m) /\ outcome[c] = "open"
-          THEN /\ consumed' = [consumed EXCEPT ![c] = consumed[c] + credit]
-               /\ unseen' = (unseen \/ (credit > 0 /\ ~avail[c]))
-               /\ lastSeq' = [lastSeq EXCEPT ![c] = m.seq]
-               /\ lastAt' = [lastAt EXCEPT ![c] = m.at]
-               /\ lastSess' = [lastSess EXCEPT ![c] = m.sess]
-               /\ counted' = [counted EXCEPT ![c] = counted[c] + 1]
-               /\ carriedSeqs' = [carriedSeqs EXCEPT ![c] =
-                    IF m.carries THEN carriedSeqs[c] \cup {m.seq} ELSE carriedSeqs[c]]
-          ELSE UNCHANGED <<consumed, unseen, lastSeq, lastAt, lastSess, counted, carriedSeqs>>
-    /\ UNCHANGED <<now, avail, acked, sess, seq, burst, outcome, observed, blind>>
+           fresh == progOp[c] # op[c]
+           credit == IF fresh THEN 0
+                     ELSE IF lastSess[c] = m.sess \/ ~NoRetroCredit THEN m.at - lastAt[c] ELSE 0
+       IN \/ /\ Counts(m) /\ outcome[c] = "open"
+             /\ consumed' = [consumed EXCEPT ![c] = (IF fresh THEN 0 ELSE consumed[c]) + credit]
+             /\ progOp' = [progOp EXCEPT ![c] = op[c]]
+             /\ unseen' = (unseen \/ (credit > 0 /\ ~avail[c]))
+             /\ darkCredit' = (darkCredit \/ (credit > 0 /\ dark[c]))
+             /\ dark' = [dark EXCEPT ![c] = FALSE]
+             /\ lastSeq' = [lastSeq EXCEPT ![c] = m.seq]
+             /\ lastAt' = [lastAt EXCEPT ![c] = m.at]
+             /\ lastSess' = [lastSess EXCEPT ![c] = m.sess]
+             /\ counted' = [counted EXCEPT ![c] = counted[c] + 1]
+             /\ carriedSeqs' = [carriedSeqs EXCEPT ![c] =
+                  IF m.kind = "full" THEN carriedSeqs[c] \cup {m.seq} ELSE carriedSeqs[c]]
+          \/ /\ Blinds(m) /\ outcome[c] = "open"
+             /\ dark' = [dark EXCEPT ![c] = TRUE]
+             /\ lastSess' = IF ResetOnUnavailable THEN [lastSess EXCEPT ![c] = 0] ELSE lastSess
+             /\ UNCHANGED <<consumed, progOp, unseen, darkCredit, lastSeq, lastAt, counted, carriedSeqs>>
+          \/ /\ ~(Counts(m) /\ outcome[c] = "open") /\ ~(Blinds(m) /\ outcome[c] = "open")
+             /\ UNCHANGED <<consumed, progOp, unseen, darkCredit, dark, lastSeq, lastAt, lastSess,
+                            counted, carriedSeqs>>
+    /\ UNCHANGED <<now, avail, op, ackedOp, sess, seq, burst, outcome, observed, blind>>
 
 \* A decision about an environment needs its cell observed and, in that session, a counted
 \* report that carried the environment: an environment confirmed but not yet reported
 \* in the session is not decided, and it holds back no other environment.
-EnvObserved(c) == acked[c] /\ lastSess[c] = sess[c]
+EnvObserved(c) == Acked(c) /\ lastSess[c] = sess[c] /\ progOp[c] = op[c] /\ ~dark[c]
 Decidable(c) ==
     /\ IF PerCell THEN avail[c] ELSE \A d \in Cells : avail[d]
-    /\ CheckEnvObserved => EnvObserved(c)
+    /\ CheckEnvObserved => Acked(c) /\ lastSess[c] = sess[c]
+    /\ CheckOpDecidable => progOp[c] = op[c]
 
 \* The deadline runs out: the operation fails.
 Fail(c) ==
-    /\ outcome[c] = "open" /\ consumed[c] >= Budget
+    /\ outcome[c] = "open" /\ ConsumedNow(c) >= Budget
     /\ CheckObserved => Decidable(c)
     /\ outcome' = [outcome EXCEPT ![c] = "failed"]
     /\ blind' = (blind \/ ~avail[c] \/ ~EnvObserved(c))
-    /\ UNCHANGED <<now, avail, acked, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed,
-                   observed, counted, carriedSeqs, unseen>>
+    /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
+                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit>>
 
 \* A report of the current session showed the components Ready: the operation settles.
 Settle(c) ==
-    /\ outcome[c] = "open" /\ EnvObserved(c)
+    /\ outcome[c] = "open" /\ lastSess[c] > 0
     /\ CheckObserved => Decidable(c)
     /\ outcome' = [outcome EXCEPT ![c] = "settled"]
     /\ blind' = (blind \/ ~avail[c] \/ ~EnvObserved(c))
-    /\ UNCHANGED <<now, avail, acked, sess, seq, burst, msgs, lastSeq, lastAt, lastSess, consumed,
-                   observed, counted, carriedSeqs, unseen>>
+    /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
+                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit>>
 
 Next ==
     \/ Tick
-    \/ \E c \in Cells : \/ Connect(c) \/ Lose(c) \/ Ack(c) \/ Fail(c) \/ Settle(c)
-                        \/ Send(c, TRUE) \/ Send(c, FALSE)
+    \/ \E c \in Cells : \/ Connect(c) \/ Lose(c) \/ Ack(c) \/ NextOp(c) \/ Fail(c) \/ Settle(c)
+                        \/ \E k \in Kinds : Send(c, k)
     \/ \E m \in msgs, keep \in (IF Redeliver THEN BOOLEAN ELSE {FALSE}) : Deliver(m, keep)
 
 SafetySpec == Init /\ [][Next]_vars
@@ -189,15 +253,17 @@ SafetySpec == Init /\ [][Next]_vars
 \* it, and the environment of a cell that stays up settles (H1). Nothing makes a cell
 \* come up: a cell may stay down for ever.
 Report == [cell : Cells, seq : 1..(MaxReports * MaxSessions), sess : 1..MaxSessions,
-           carries : BOOLEAN, at : 0..MaxTicks]
+           kind : Kinds, at : 0..MaxTicks, op : 0..MaxOps]
 Fairness ==
-    /\ \A c \in Cells : WF_vars(Send(c, TRUE)) /\ WF_vars(Settle(c))
+    /\ \A c \in Cells : WF_vars(Send(c, "full")) /\ WF_vars(Settle(c))
     /\ \A m \in Report : WF_vars(Deliver(m, FALSE))
 LiveSpec == SafetySpec /\ Fairness
 
 ----------------------------------------------------------------------------------
-\* A deadline consumes only observed time.
-ConsumedOnlyObservedTime == \A c \in Cells : consumed[c] <= observed[c]
+\* A deadline consumes only time observed for its operation, since the cell confirmed it.
+ConsumedOnlyObservedTime == \A c \in Cells : ConsumedNow(c) <= observed[c]
+\* No time is credited across a report that said the environment could not be observed.
+NoCreditAcrossUnavailable == ~darkCredit
 \* Each counted report is a distinct report that carries the environment.
 CountedOnlyCarryingReports == \A c \in Cells : counted[c] <= Cardinality(carriedSeqs[c])
 \* No terminal decision about an environment whose cell is unknown, or that its cell
@@ -208,7 +274,7 @@ NoConsumptionWhileUnknown == ~unseen
 
 \* A cell that stays up gets its confirmed environment decided, whatever the other cells
 \* do, and whether or not their environments were confirmed.
-Independent == \A c \in Cells : <>[](avail[c] /\ acked[c]) => <>(outcome[c] # "open")
+Independent == \A c \in Cells : <>[](avail[c] /\ Acked(c)) => <>(outcome[c] # "open")
 
 \* The cells are interchangeable: a safety check on two cells explores one of each pair
 \* of states that differ only by the cells' names. Not used by the liveness checks.
@@ -216,7 +282,9 @@ CellSymmetry == Permutations(Cells)
 
 TypeOK ==
     /\ now \in 0..MaxTicks
-    /\ avail \in [Cells -> BOOLEAN] /\ acked \in [Cells -> BOOLEAN] /\ sess \in [Cells -> 1..MaxSessions]
+    /\ avail \in [Cells -> BOOLEAN] /\ sess \in [Cells -> 1..MaxSessions]
+    /\ op \in [Cells -> 1..MaxOps] /\ ackedOp \in [Cells -> 0..MaxOps] /\ progOp \in [Cells -> 0..MaxOps]
+    /\ dark \in [Cells -> BOOLEAN] /\ darkCredit \in BOOLEAN
     /\ burst \in [Cells -> 0..MaxReports]
     /\ outcome \in [Cells -> {"open", "failed", "settled"}]
     /\ blind \in BOOLEAN /\ unseen \in BOOLEAN
