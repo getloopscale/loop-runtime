@@ -143,44 +143,6 @@ test_b16_cluster_image_policy() {
   fi
 }
 
-# B18 — runtime node pool maxNodes >= 8 (config check).
-# Walks up from script location to find the project root so the test works
-# from any cwd (CI, k3d integration tests, etc.).
-test_b18_runtime_max_nodes() {
-  local pulumi_yaml=""
-  # 1. Try cwd first (default invocation from project root)
-  if [[ -f "infra/pulumi/Pulumi.dev.yaml" ]]; then
-    pulumi_yaml="infra/pulumi/Pulumi.dev.yaml"
-  else
-    # 2. Walk up from this script's location
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local candidate
-    for candidate in \
-      "${script_dir}/../../pulumi/Pulumi.dev.yaml" \
-      "${script_dir}/../../../infra/pulumi/Pulumi.dev.yaml"; do
-      if [[ -f "$candidate" ]]; then
-        pulumi_yaml="$candidate"
-        break
-      fi
-    done
-  fi
-
-  if [[ -z "$pulumi_yaml" ]]; then
-    fail "B18" "Pulumi.dev.yaml not found from cwd $(pwd) or script location"
-    return
-  fi
-
-  local cfg_val
-  cfg_val=$(grep -E "runtimeMaxNodes:" "$pulumi_yaml" 2>/dev/null | grep -oE "[0-9]+" | head -1 | tr -d '\n')
-  cfg_val="${cfg_val:-0}"
-  if [[ "$cfg_val" -ge 8 ]]; then
-    ok "B18 — runtimeMaxNodes=$cfg_val (>= 8)"
-  else
-    fail "B18" "runtimeMaxNodes=$cfg_val"
-  fi
-}
-
 # Already protected by code/tests:
 test_b8_b10_workspace_build() { ok "B8-B10 — monorepo workspace tests (covered by api/internal/argo/workspace_build_test.go)"; }
 test_b12_registry_merge() { ok "B12 — registry merge convergence proof (7 unit tests in operators/internal/controller/registry_auth_merge_test.go)"; }
@@ -200,7 +162,6 @@ test_b16_cluster_image_policy
 # B17 (repo-server cache) — runtime check, see health-check.sh wire role
 log "  B17 — repo-server cache restart (runtime check via health-check.sh wire)"
 PASS=$((PASS+1))
-test_b18_runtime_max_nodes
 
 log ""
 log "Regression suite (profile=$PROFILE): $PASS PASS, $FAIL FAIL, $SKIP SKIP (target: 0 FAIL)"

@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/cost"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/gitearestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/openbaorestore"
 	"github.com/getloopscale/loop-runtime/cmd/loop-runtime-ops/internal/drill/postgresrestore"
@@ -31,9 +30,6 @@ USAGE:
   loop-runtime-ops drill <subcommand> [flags]
 
 SUBCOMMANDS:
-  cost --start <ISO> --end <ISO>    Compute drill run cost + render markdown report
-                                    (replaces the arithmetic half of dr/cost-report.sh;
-                                    the --auto Pulumi-state read stays in bash)
   postgres-restore [--cluster <name>] [--namespace <ns>] [--context <ctx>] [--timeout <d>]
                                     Prove the platform's PostgreSQL recovers from its
                                     backups: write a marker, wait for its WAL to be
@@ -79,8 +75,6 @@ func runDrill(args []string) int {
 	case "--help", "-h", "help":
 		fmt.Print(drillHelpText)
 		return 0
-	case "cost":
-		return runDrillCost(args[1:])
 	case "postgres-restore":
 		return runDrillPostgresRestore(args[1:])
 	case "tenant-database-restore":
@@ -93,38 +87,6 @@ func runDrill(args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown drill subcommand: %s\n\n%s", args[0], drillHelpText)
 		return 1
 	}
-}
-
-// runDrillCost is the pure-logic cost report (replaces dr/cost-report.sh:106-159).
-func runDrillCost(args []string) int {
-	fs := flag.NewFlagSet("drill cost", flag.ContinueOnError)
-	start := fs.String("start", "", "provision-start ISO timestamp (required)")
-	end := fs.String("end", "", "teardown-end ISO timestamp (required)")
-	output := fs.String("output", "", "write markdown to this file (default: stdout)")
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-	if *start == "" || *end == "" {
-		fmt.Fprintln(os.Stderr, "drill cost: --start AND --end required")
-		return 1
-	}
-	rates := cost.DefaultRates()
-	rep, err := cost.Compute(*start, *end, rates)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "drill cost: %v\n", err)
-		return 1
-	}
-	md := rep.Markdown(rates)
-	if *output != "" {
-		if err := os.WriteFile(*output, []byte(md+"\n"), 0o644); err != nil { // #nosec G306 -- report artifact
-			fmt.Fprintf(os.Stderr, "drill cost: write %s: %v\n", *output, err)
-			return 5
-		}
-		fmt.Fprintf(os.Stderr, "[drill cost] report written: %s ($%.2f total)\n", *output, rep.CostTotal)
-		return 0
-	}
-	fmt.Print(md)
-	return 0
 }
 
 // runDrillPostgresRestore recovers a temporary cluster from the backups of a running one

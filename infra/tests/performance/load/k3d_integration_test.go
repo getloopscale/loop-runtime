@@ -339,7 +339,7 @@ func TestK3d_RegressionSuiteRunsAgainstClusterPartial(t *testing.T) {
 	// Must contain at least the framework PASS lines for the items
 	// covered by code (B6, B8-B10, B12-B15) — these always pass since
 	// they document existing test coverage.
-	for _, marker := range []string{"PASS  B6", "PASS  B8-B10", "PASS  B12", "PASS  B13-B15", "PASS  B18"} {
+	for _, marker := range []string{"PASS  B6", "PASS  B8-B10", "PASS  B12", "PASS  B13-B15"} {
 		if !strings.Contains(output, marker) {
 			t.Errorf("expected %q in regression output:\n%s", marker, output)
 		}

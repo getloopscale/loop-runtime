@@ -707,7 +707,7 @@ tasks:
       - task: validate:internal-charts
       - task: validate:helmfile-templates
       - bash infra/helmfile/scripts/test_helpers/run-all.sh
-      - go test ./infra/tests/config/ -run "TestRegression|TestB18|TestB16|TestL3CoverageMatrix" -count=1
+      - go test ./infra/tests/config/ -run "TestRegression|TestB16|TestL3CoverageMatrix" -count=1
       - helmfile -f infra/helmfile/core.helmfile.yaml.gotmpl -e dev list >/dev/null
       - helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e dev list >/dev/null
       - LOOP_RUNTIME_CELL_CONTEXT=${LOOP_RUNTIME_CELL_CONTEXT:-k3d-loop-runtime-cell-0} helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e dev list >/dev/null
@@ -740,7 +740,6 @@ tasks:
         - task validate:helmfile-scripts (3 shell tests with mock-kubectl)
         - task validate:layered-bootstrap (aggregate offline)
         - go test ./infra/tests/config/
-        - cd infra/pulumi && npx vitest run (Pulumi 75 tests)
     cmds:
       - task: lint
       - task: validate:manifests
@@ -748,8 +747,7 @@ tasks:
       - task: validate:helm-charts
       - task: validate:helmfile-scripts
       - task: validate:layered-bootstrap
-      - go test ./infra/tests/config/ -run "TestRegression|TestB18|TestB16|TestL3CoverageMatrix" -count=1
-      - cd infra/pulumi && npx vitest run 2>&1 | tail -3
+      - go test ./infra/tests/config/ -run "TestRegression|TestB16|TestL3CoverageMatrix" -count=1
       - echo "✓ All CHG-2026-04-28-LAYERED-BOOTSTRAP validations PASS"
 
   migrate:tenants:
@@ -795,15 +793,6 @@ tasks:
       high→critical normalization).
     cmds:
       - python3 infra/helm/monitoring/validate_rules.py
-
-  validate:k8s-versions:
-    desc: |
-      Validates that K8s versions in Pulumi.{stack}.yaml are still supported by
-      DigitalOcean. DOKS rotates patch versions ~quarterly — catches stale slugs
-      before bootstrap fails with 422 invalid version slug. Sprint 8 v3.2 / Pillar 2.
-    cmds:
-      - |
-        python3 infra/scripts/validate/k8s_versions.py
 
   chaos:install:
     desc: |
@@ -854,14 +843,11 @@ tasks:
 
   validate:bootstrap:
     desc: |
-      Composite Sprint 8 validation — runs all three Sprint 8 v3.2 checks
-      (helm-charts, k8s-versions, manifests) plus pulumi vitest suite.
+      Composite Sprint 8 validation: runs the helm-charts and manifests checks.
       Use as PR gate. Sprint 8 v3.2 / Pillar 2.
     cmds:
       - task: validate:helm-charts
-      - task: validate:k8s-versions
       - task: validate:manifests
-      - cd infra/pulumi && npx vitest run src/__tests__/adopt-or-create.test.ts src/__tests__/sprint8-fixes.test.ts
 
   # ---------------------------------------------------------------------------
   # Cleanroom dogfood: the canonical path is now the /cleanroom + /dogfood
@@ -936,17 +922,6 @@ tasks:
       LOOP_RUNTIME_TEST_ENV: "k3d"
     cmds:
       - ginkgo -v --label-filter="journey || smoke" --timeout=60m ./infra/tests/e2e/
-
-  e2e:drill:
-    desc: Run E2E tests against drill DOKS (LOOP_RUNTIME_TEST_ENV=drill, requires DRILL_KUBECONFIG_DIR)
-    env:
-      LOOP_RUNTIME_E2E: "1"
-      LOOP_RUNTIME_TEST_ENV: "drill"
-    preconditions:
-      - sh: '[ -n "$DRILL_KUBECONFIG_DIR" ]'
-        msg: "DRILL_KUBECONFIG_DIR must point at drill kubeconfig dir (e.g., /tmp/drill-kc)"
-    cmds:
-      - ginkgo -v --label-filter="journey || smoke" --timeout=4h --keep-going ./infra/tests/e2e/
 
   e2e:prod:
     desc: "Plan v1.2 D5 stub — prod e2e not yet supported (panics by design per ADR)"

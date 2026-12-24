@@ -33,7 +33,6 @@ var (
 		"test", "helm", "infra", "dev", "db", "k3d", "security", "observability",
 	}
 	namespacedSubfiles = map[string]string{
-		"drill.yml":   "drill:",
 		"quality.yml": "quality:",
 	}
 	taskNameLineRE = regexp.MustCompile(`^  ([a-z][a-z0-9:_-]*):[[:space:]]*(#.*)?$`)

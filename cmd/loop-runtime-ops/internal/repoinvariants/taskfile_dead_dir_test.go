@@ -35,7 +35,6 @@ var taskfilesToScan = []string{
 	"Taskfile.yml",
 	"taskfiles/db.yml",
 	"taskfiles/dev.yml",
-	"taskfiles/drill.yml",
 	"taskfiles/helm.yml",
 	"taskfiles/infra.yml",
 	"taskfiles/k3d.yml",
