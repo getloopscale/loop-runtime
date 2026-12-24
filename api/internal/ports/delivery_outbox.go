@@ -203,7 +203,49 @@ type DeliveryStatus struct {
 	ObservedGeneration int64
 	Ready              bool
 	SnapshotDigest     string
+	// SessionID and ReportSeq name the report of the cell's observation session the status
+	// belongs to (CellReport). A status counts toward the environment's progress deadline
+	// only in the session's latest report, once.
+	SessionID string
+	ReportSeq int64
+	// Components is the health of each component of the release, as the cell's operator
+	// reports it for the release's intent. Activation reads it; a status without it never
+	// certifies a revision with required components.
+	Components []DeliveryComponent
+	// UnavailableReason, when set, says the agent could not observe the environment in this
+	// report, and why; the release's fields are then empty. Such a status carries nothing
+	// of the environment: it counts toward no deadline and the environment is not
+	// decidable until a later report carries it.
+	UnavailableReason DeliveryObservationReason
 }
+
+// DeliveryComponent is the health of one component of a release.
+type DeliveryComponent struct {
+	Name       string
+	Role       string
+	Epoch      int64
+	Revision   int64
+	Generation int64
+	State      string
+	Reason     string
+}
+
+// DeliveryObservationReason is why the agent could not observe an environment.
+type DeliveryObservationReason string
+
+const (
+	// DeliveryObservationDuplicateRegistration: the cell holds more than one registration
+	// of the environment.
+	DeliveryObservationDuplicateRegistration DeliveryObservationReason = "DUPLICATE_REGISTRATION"
+	// DeliveryObservationAppNamespaceAmbiguous: the registration names no App namespace, or
+	// more than one.
+	DeliveryObservationAppNamespaceAmbiguous DeliveryObservationReason = "APP_NAMESPACE_AMBIGUOUS"
+	// DeliveryObservationReleaseMissing: the App namespace holds no release of the
+	// environment (none, or another environment's).
+	DeliveryObservationReleaseMissing DeliveryObservationReason = "RELEASE_MISSING"
+	// DeliveryObservationReadFailed: the agent could not read the release.
+	DeliveryObservationReadFailed DeliveryObservationReason = "READ_FAILED"
+)
 
 // DeliveryCellState is what a cell acknowledged of an environment and last reported.
 type DeliveryCellState struct {

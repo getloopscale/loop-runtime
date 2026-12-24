@@ -67,14 +67,18 @@ func (f deliveryOutboxFixture) cellStates(t *testing.T, env ports.DeliveryEnviro
 // function gave.
 func reportInTx(t *testing.T, tx pgx.Tx, st ports.DeliveryStatus) (string, error) {
 	t.Helper()
-	var envUID pgtype.UUID
+	var envUID, session pgtype.UUID
 	if err := envUID.Scan(st.EnvironmentUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Scan(st.SessionID); err != nil {
 		t.Fatal(err)
 	}
 	return generated.New().ReportDeliveryStatus(context.Background(), tx, generated.ReportDeliveryStatusParams{
 		CellID: st.CellID, EnvironmentUid: envUID, Version: st.Version, ResourceUid: st.ResourceUID,
 		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
 		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
+		SessionID: session, ReportSeq: st.ReportSeq, Components: []byte("[]"), ObservationTimeoutSeconds: 30,
 	})
 }
 

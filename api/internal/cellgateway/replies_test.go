@@ -22,6 +22,7 @@ const (
 	replyCommand = "6f0c4a52-3d4e-4b8f-9a51-0d6f2c1e9a10"
 	replyClaim   = "0b6a2f8e-5c1d-4e7a-8f3b-2a9c6d4e1f20"
 	replyDigest  = "ab0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+	replySession = "5d2e8f1a-3b4c-4d6e-9f0a-1b2c3d4e5f60"
 )
 
 // replyBodies are one valid request of each reply route.
@@ -29,7 +30,8 @@ var replyBodies = map[string]string{
 	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `"}`,
 	"/v1/cell/commands/" + replyCommand + "/defer":       `{"claim_id":"` + replyClaim + `","retry_after_seconds":30,"reason":"cell busy"}`,
 	"/v1/cell/commands/" + replyCommand + "/fail":        `{"claim_id":"` + replyClaim + `","reason":"bad manifest"}`,
-	"/v1/cell/statuses": `{"environment_uid":"` + replyCommand + `","version":7,"resource_uid":"uid-2","placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `"}`,
+	"/v1/cell/statuses":    `{"environment_uid":"` + replyCommand + `","session_id":"` + replySession + `","report_seq":2,"version":7,"resource_uid":"uid-2","placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `","components":[{"name":"web","role":"server-direct","epoch":1,"revision":4,"generation":3,"state":"Ready","reason":"Available"}]}`,
+	"/v1/cell/observation": `{"session_id":"` + replySession + `","report_seq":2}`,
 }
 
 func decodeAnswer(t *testing.T, raw []byte) map[string]string {
@@ -57,7 +59,10 @@ func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 		"/v1/cell/statuses": {"accepted", ports.DeliveryStatus{
 			CellID: "cell-1", EnvironmentUID: replyCommand, Version: 7, ResourceUID: "uid-2", PlacementEpoch: 1,
 			Revision: 4, Generation: 3, ObservedGeneration: 3, Ready: true, SnapshotDigest: replyDigest,
+			SessionID: replySession, ReportSeq: 2,
+			Components: []ports.DeliveryComponent{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 4, Generation: 3, State: "Ready", Reason: "Available"}},
 		}},
+		"/v1/cell/observation": {"taken", ports.CellReport{CellID: "cell-1", SessionID: replySession, ReportSeq: 2}},
 	}
 	for path, body := range replyBodies {
 		before := len(g.outbox.recorded())

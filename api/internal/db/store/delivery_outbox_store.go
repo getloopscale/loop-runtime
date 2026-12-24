@@ -39,6 +39,9 @@ import (
 // confirms a delivery.
 type PostgresDeliveryOutbox struct {
 	DB db.DBTX
+	// Deadlines are the observation timeout and the progress budget; zero values take
+	// the defaults (DefaultObservationTimeout, DefaultProgressBudget).
+	Deadlines DeliveryDeadlineSettings
 }
 
 var (

@@ -18,6 +18,9 @@ const (
 	RouteReportStatus = "POST /v1/cell/statuses"
 	// RouteStatusVersions returns the status versions of some of the cell's environments.
 	RouteStatusVersions = "POST /v1/cell/statuses/versions"
+	// RouteObserve opens one report of the cell's observation session; the report's
+	// statuses follow it.
+	RouteObserve = "POST /v1/cell/observation"
 )
 
 // The paths of the routes. A command ID is a UUID the gateway handed out.
@@ -25,6 +28,7 @@ const (
 	claimPath    = "/v1/cell/commands/claim"
 	statusPath   = "/v1/cell/statuses"
 	versionsPath = "/v1/cell/statuses/versions"
+	observePath  = "/v1/cell/observation"
 )
 
 func commandPath(id, action string) string { return "/v1/cell/commands/" + id + "/" + action }
@@ -83,6 +87,12 @@ const (
 	OutcomeAccepted     = "accepted"
 	// OutcomeUnchanged: the status is the one the outbox holds; nothing changed.
 	OutcomeUnchanged = "unchanged"
+	// OutcomeOpened and OutcomeTaken answer an Observation that opened the cell's next
+	// observation session or was its next report; OutcomeStale one older than the
+	// session's latest, or of a session already replaced.
+	OutcomeOpened = "opened"
+	OutcomeTaken  = "taken"
+	OutcomeStale  = "stale"
 )
 
 // ClaimRequest asks for up to Batch due commands of the cell.
@@ -146,9 +156,44 @@ type StatusVersionsResponse struct {
 	Versions []int64 `json:"versions"`
 }
 
-// Status is one observation of an environment's EnvironmentRelease in the cell.
+// Observation opens one report of the cell's observation session (formal/delivery/
+// CellDeadlines.tla Connect). SessionID is new for every process of the agent and every
+// leadership term; ReportSeq grows from 1 within the session. The answer's outcome is
+// OutcomeOpened, OutcomeTaken, OutcomeUnchanged or OutcomeStale.
+type Observation struct {
+	SessionID string `json:"session_id"`
+	ReportSeq int64  `json:"report_seq"`
+}
+
+// Component is the health of one component of a release, as the release's status holds
+// it.
+type Component struct {
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Epoch      int64  `json:"epoch"`
+	Revision   int64  `json:"revision"`
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	Reason     string `json:"reason"`
+}
+
+// The reasons an agent could not observe an environment (Status.UnavailableReason).
+const (
+	UnavailableDuplicateRegistration = "DUPLICATE_REGISTRATION"
+	UnavailableAppNamespaceAmbiguous = "APP_NAMESPACE_AMBIGUOUS"
+	UnavailableReleaseMissing        = "RELEASE_MISSING"
+	UnavailableReadFailed            = "READ_FAILED"
+)
+
+// Status is one observation of an environment's EnvironmentRelease in the cell, in one
+// report of the cell's observation session. With UnavailableReason set, the agent could
+// not observe the environment and the release's fields are empty.
 type Status struct {
 	EnvironmentUID string `json:"environment_uid"`
+	SessionID      string `json:"session_id"`
+	ReportSeq      int64  `json:"report_seq"`
+	// UnavailableReason is one of the Unavailable constants, or empty.
+	UnavailableReason string `json:"unavailable_reason,omitempty"`
 	// Version is the status version the agent got before it read the release.
 	Version            int64  `json:"version"`
 	ResourceUID        string `json:"resource_uid"`
@@ -158,7 +203,13 @@ type Status struct {
 	ObservedGeneration int64  `json:"observed_generation"`
 	Ready              bool   `json:"ready"`
 	SnapshotDigest     string `json:"snapshot_digest"`
+	// Components is the health of each component for the release's intent, at most
+	// MaxComponents.
+	Components []Component `json:"components"`
 }
+
+// MaxComponents bounds the components of one Status, as the release's status does.
+const MaxComponents = 64
 
 // OutcomeResponse is the answer to a reply the outbox took.
 type OutcomeResponse struct {

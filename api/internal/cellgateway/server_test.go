@@ -92,6 +92,13 @@ type versionsCall struct {
 }
 
 // StatusVersions answers version i+1 for the i-th environment.
+func (o *recordingOutbox) ObserveCell(_ context.Context, r ports.CellReport) (ports.CellReportOutcome, error) {
+	if err := o.record(r); err != nil {
+		return "", err
+	}
+	return ports.CellReportTaken, nil
+}
+
 func (o *recordingOutbox) StatusVersions(_ context.Context, cellID string, uids []string) ([]int64, error) {
 	if err := o.record(versionsCall{cellID, uids}); err != nil {
 		return nil, err

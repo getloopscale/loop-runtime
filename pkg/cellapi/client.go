@@ -125,6 +125,11 @@ func (c *Client) ReportStatus(ctx context.Context, s Status) (changed bool, err 
 	return outcome == OutcomeAccepted, err
 }
 
+// Observe opens one report of the cell's observation session and returns its outcome.
+func (c *Client) Observe(ctx context.Context, o Observation) (string, error) {
+	return c.replyOneOf(ctx, observePath, o, OutcomeOpened, OutcomeTaken, OutcomeUnchanged, OutcomeStale)
+}
+
 // StatusVersions returns the status version of each environment, in the order given.
 func (c *Client) StatusVersions(ctx context.Context, environmentUIDs []string) ([]int64, error) {
 	if len(environmentUIDs) > MaxVersionsBatch {

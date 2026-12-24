@@ -119,16 +119,39 @@ func (cfg Config) reportStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := IdentityFrom(r.Context())
+	if len(req.Components) > cellapi.MaxComponents {
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest,
+			fmt.Sprintf("%d components, above %d", len(req.Components), cellapi.MaxComponents))
+		return
+	}
+	components := make([]ports.DeliveryComponent, len(req.Components))
+	for i, c := range req.Components {
+		components[i] = ports.DeliveryComponent(c)
+	}
 	changed, err := cfg.Outbox.ReportStatus(r.Context(), ports.DeliveryStatus{
 		CellID: id.CellID, EnvironmentUID: req.EnvironmentUID, Version: req.Version, ResourceUID: req.ResourceUID,
 		PlacementEpoch: req.PlacementEpoch, Revision: req.Revision, Generation: req.Generation,
 		ObservedGeneration: req.ObservedGeneration, Ready: req.Ready, SnapshotDigest: req.SnapshotDigest,
+		SessionID: req.SessionID, ReportSeq: req.ReportSeq, Components: components,
+		UnavailableReason: ports.DeliveryObservationReason(req.UnavailableReason),
 	})
 	outcome := cellapi.OutcomeAccepted
 	if !changed {
 		outcome = cellapi.OutcomeUnchanged
 	}
 	cfg.answer(w, r, "report a status", err, outcome)
+}
+
+// observe is CellDeadlines' Connect and the instant a report is taken: it opens one report
+// of the observation session of the certificate's cell. The report's statuses follow it.
+func (cfg Config) observe(w http.ResponseWriter, r *http.Request) {
+	var req cellapi.Observation
+	if !cfg.decode(w, r, "observation", &req) {
+		return
+	}
+	id, _ := IdentityFrom(r.Context())
+	outcome, err := cfg.Outbox.ObserveCell(r.Context(), ports.CellReport{CellID: id.CellID, SessionID: req.SessionID, ReportSeq: req.ReportSeq})
+	cfg.answer(w, r, "observe the cell", err, string(outcome))
 }
 
 // statusVersions is StatusVersion's GetVersion for up to cellapi.MaxVersionsBatch of the

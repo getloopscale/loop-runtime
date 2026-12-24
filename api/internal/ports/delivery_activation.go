@@ -106,27 +106,61 @@ type DeliveryOperationTerminal struct {
 // its revision, DEGRADED, and the record of the activation stays.
 const EventDeployDegraded = "deploy.degraded"
 
-// CellObservationState is whether the API sees a cell.
+// CellObservationState is whether the API sees a cell (formal/delivery/CellDeadlines.tla,
+// avail).
 type CellObservationState string
 
 const (
-	// CellObservationUnknown: no complete, current observation yet (every cell starts so,
-	// and returns to it when its observation drops). No terminal decision about its
-	// environments, and its deadlines do not run.
+	// CellObservationUnknown: no current observation session, or none with a report
+	// within the observation timeout by the database's clock (every cell starts so, and
+	// returns to it when its reports stop). No terminal decision about its environments,
+	// and their deadlines do not run.
 	CellObservationUnknown CellObservationState = "unknown"
-	// CellObservationAvailable: the API holds a complete, current observation of the cell.
+	// CellObservationAvailable: the cell's current session reported within the
+	// observation timeout. An environment of the cell is decided only once that session
+	// also carried its full status (DeliveryDeadline.Decidable).
 	CellObservationAvailable CellObservationState = "available"
 )
 
-// CellObservation is the API's view of one cell. ReportSeq grows with every report the
-// cell sends; a deadline counts a slice of time only on a report newer than the last one
-// it counted, and only for an environment that report carries in full.
+// CellObservation is the API's view of one cell. Session counts the cell's observation
+// sessions (a new session ID from the agent opens the next one); ReportSeq is the
+// session's latest report, and ReportedAt when the database took it. A deadline counts a
+// slice of time only on a report newer than the last one it counted, only for an
+// environment that report carries in full, and only within one session.
 type CellObservation struct {
-	CellID    string
-	State     CellObservationState
-	ReportSeq int64
-	Since     time.Time
+	CellID     string
+	State      CellObservationState
+	Session    int64
+	ReportSeq  int64
+	ReportedAt time.Time
 }
+
+// CellReport opens one report of a cell's observation session: the agent sends it at the
+// start of each pass of its reporter, before the pass's statuses (CellDeadlines.tla
+// Connect, and the instant a report is taken). SessionID names the agent's session, new
+// for every process and every leadership term; ReportSeq grows within it.
+type CellReport struct {
+	CellID    string
+	SessionID string
+	ReportSeq int64
+}
+
+// CellReportOutcome is what the outbox did with a CellReport.
+type CellReportOutcome string
+
+const (
+	// CellReportOpened: the report opened the cell's next observation session, because its
+	// session ID is new or the cell's previous report is older than the observation
+	// timeout. Nothing counted before it gives credit after it.
+	CellReportOpened CellReportOutcome = "opened"
+	// CellReportTaken: the session's next report.
+	CellReportTaken CellReportOutcome = "taken"
+	// CellReportUnchanged: the session's latest report again; nothing changed.
+	CellReportUnchanged CellReportOutcome = "unchanged"
+	// CellReportStale: a report older than the session's latest, or of a session already
+	// replaced; nothing changed.
+	CellReportStale CellReportOutcome = "stale"
+)
 
 // CellObservations reads the observation of a cell.
 type CellObservations interface {
@@ -134,17 +168,22 @@ type CellObservations interface {
 }
 
 // DeliveryDeadline is one deadline of an environment's operation. Consumed counts only
-// time under an available observation.
+// time under an available observation. Decidable holds while the cell is observed and its
+// current session carried the environment's full status; Expired is Decidable with
+// Consumed at or above Budget, so a deadline never expires about an environment the API
+// does not see.
 type DeliveryDeadline struct {
 	Budget               time.Duration
 	Consumed             time.Duration
 	LastCountedReportSeq int64
+	Decidable            bool
 	Expired              bool
 }
 
 // DeliveryDeadlines are the three deadlines of an environment's operation in flight:
-// delivery (the command acknowledged), progress (the components advancing) and
-// observation (a status received).
+// delivery (the command acknowledged; not counted yet, #1481), progress (the components
+// advancing, from the acknowledgement on) and observation (the cell's reports: Consumed is
+// the time since its latest report, and it expires when the cell's observation drops).
 type DeliveryDeadlines struct {
 	EnvironmentUID string
 	OperationID    string
