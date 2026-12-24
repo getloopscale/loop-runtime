@@ -452,7 +452,9 @@ spec:
 # objects from a root the operator never recorded; anyone else deleting one would remove a
 # serving unit's objects through the garbage collector. The garbage collector and the
 # namespace controller (kube-system) still write its finalizers and delete it with its
-# namespace. No parameter, so it holds in every namespace.
+# namespace, and nothing in kube-system ever creates one: a root that exists was created by
+# the cell operator, which may adopt one whose spec is its revision's. No parameter, so it
+# holds in every namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -466,10 +468,11 @@ spec:
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["ownershiproots"]
   matchConditions:
-    - name: exclude-in-tree-controllers
+    - name: exclude-in-tree-controllers-but-on-create
       expression: >-
-        !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
-        && request.userInfo.username != 'system:kube-controller-manager'
+        request.operation == 'CREATE' ||
+        (!request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager')
   validations:
     - expression: "request.userInfo.username == '{{ $operator }}'"
       message: "Only the cell operator writes an ownership root."

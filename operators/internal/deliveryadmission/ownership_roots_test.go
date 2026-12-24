@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -95,4 +96,37 @@ func TestOwnershipRootsAreTheCellOperatorsAlone(t *testing.T) {
 			t.Errorf("%s may update the finalizers of a root: %v, want %v", user, review.Status.Allowed, want)
 		}
 	}
+}
+
+// A service account of kube-system is let through the ownership roots policy only to change
+// or delete a root: the garbage collector writes a root's finalizers and the namespace
+// controller deletes it with its namespace. It never creates one, even with every right RBAC
+// can grant, so a root that exists was created by the cell operator, and the release effects
+// may adopt one whose spec is the revision's (releaseapply.Applier).
+func TestKubeSystemNeverCreatesAnOwnershipRoot(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ctx := context.Background()
+	const addon = "system:serviceaccount:kube-system:cluster-admin-addon"
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-system-addon-cluster-admin"},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "cluster-admin-addon", Namespace: "kube-system"}},
+	}
+	if err := c.admin.Create(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.admin.Delete(context.Background(), binding) })
+	ns := c.namespace(t, "shop-roots-ks", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	kubeSystem := c.as(addon)
+	expectPolicy(t, "a kube-system service account with cluster-admin creates a root",
+		kubeSystem.Create(ctx, ownershipRoot(ns.Name, "kube-system-made", tenantA)),
+		ownershipRootsPolicy, "Only the cell operator writes an ownership root")
+	expectAllowed(t, "operator creates a root", c.operator.Create(ctx, ownershipRoot(ns.Name, "r1", tenantA)))
+	r := &loopruntimev1.OwnershipRoot{}
+	if err := c.admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "r1"}, r); err != nil {
+		t.Fatal(err)
+	}
+	r.Finalizers = append(r.Finalizers, "foregroundDeletion")
+	expectAllowed(t, "a kube-system service account writes a root's finalizers", kubeSystem.Update(ctx, r))
 }
