@@ -709,9 +709,10 @@ jobs:
   # The packages run in shards on runners of their own: each package starts its own API
   # servers and runs its mutants, and nine of them on one runner of four CPUs took the barrier
   # package past the 600s a test binary has by default. The barrier package's mutants, 386s
-  # of its 410s on a green run that shared a runner, are split in three
+  # of its 410s on a green run that shared a runner, are split in four
   # (MUTATIONTEST_SHARD, operators/internal/mutationtest): its shard 0 also runs every
-  # other test of the package, shards 1 and 2 only TestMutationsAreCaught (#1311). The
+  # other test of the package, shards 1 to 3 only TestMutationsAreCaught (#1311). In three,
+  # the shard with the slowest mutants took 279s. The
   # workloads packages run in two shards: scalebounds and releaseapply took 286s and 287s
   # each on one runner of four CPUs.
   # operators/internal/mutationtest/ci_shards_test.go fails when a test of the package, or a
@@ -731,6 +732,7 @@ jobs:
       barrier-0: ${{ steps.passed.outputs.barrier-0 }}
       barrier-1: ${{ steps.passed.outputs.barrier-1 }}
       barrier-2: ${{ steps.passed.outputs.barrier-2 }}
+      barrier-3: ${{ steps.passed.outputs.barrier-3 }}
       workloads: ${{ steps.passed.outputs.workloads }}
       workloads-apply: ${{ steps.passed.outputs.workloads-apply }}
     strategy:
@@ -741,15 +743,19 @@ jobs:
             packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/... ./internal/mutationtest/
           - shard: barrier-0
             packages: ./internal/barrier/
-            mutants: 0/3
+            mutants: 0/4
           - shard: barrier-1
             packages: ./internal/barrier/
             run: ^TestMutationsAreCaught$
-            mutants: 1/3
+            mutants: 1/4
           - shard: barrier-2
             packages: ./internal/barrier/
             run: ^TestMutationsAreCaught$
-            mutants: 2/3
+            mutants: 2/4
+          - shard: barrier-3
+            packages: ./internal/barrier/
+            run: ^TestMutationsAreCaught$
+            mutants: 3/4
           - shard: workloads
             packages: ./internal/scalebounds/ ./internal/deliveryagent/
           - shard: workloads-apply
@@ -1017,6 +1023,7 @@ jobs:
           OPERATOR_ADMISSION_BARRIER_0: ${{ needs.operator-admission.outputs.barrier-0 }}
           OPERATOR_ADMISSION_BARRIER_1: ${{ needs.operator-admission.outputs.barrier-1 }}
           OPERATOR_ADMISSION_BARRIER_2: ${{ needs.operator-admission.outputs.barrier-2 }}
+          OPERATOR_ADMISSION_BARRIER_3: ${{ needs.operator-admission.outputs.barrier-3 }}
           OPERATOR_ADMISSION_WORKLOADS: ${{ needs.operator-admission.outputs.workloads }}
           OPERATOR_ADMISSION_WORKLOADS_APPLY: ${{ needs.operator-admission.outputs.workloads-apply }}
           OPERATOR_KIND: ${{ needs.operator-kind.result }}
@@ -1070,6 +1077,7 @@ jobs:
           [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
           # The operator guards in kind: required where a pull request changes what they
