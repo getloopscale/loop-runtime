@@ -98,6 +98,11 @@ var _ = Describe("API RBAC", Label("live", "dogfood", "api-rbac"), Ordered, func
 			{verb: "list", resource: "tenants", group: "runtime.getloopscale.com"},
 			{verb: "get", resource: "platformbootstraps", group: "runtime.getloopscale.com", namespace: "loop-runtime-system"},
 			{verb: "get", resource: "clustercredentials", group: "runtime.getloopscale.com", namespace: "loop-runtime-system"},
+			// #1402: no Secret of the namespace but the two named ones, and no create.
+			{verb: "create", resource: "secrets", namespace: "loop-runtime-system"},
+			{verb: "get", resource: "secrets", namespace: "loop-runtime-system", name: "secret-tn-a-web-api-key"},
+			{verb: "update", resource: "secrets", namespace: "loop-runtime-system", name: "secret-tn-a-web-api-key"},
+			{verb: "delete", resource: "secrets", namespace: "loop-runtime-system", name: "secret-tn-a-web-api-key"},
 		}
 		var granted []string
 		for _, a := range denied {
@@ -107,7 +112,7 @@ var _ = Describe("API RBAC", Label("live", "dogfood", "api-rbac"), Ordered, func
 				granted = append(granted, a.String())
 			}
 		}
-		Expect(granted).To(BeEmpty(), "the API ServiceAccount still holds grants #1374 removed")
+		Expect(granted).To(BeEmpty(), "the API ServiceAccount still holds grants #1374 and #1402 removed")
 
 		kept := []apiAccess{
 			{verb: "get", resource: "secrets", namespace: "loop-runtime-system", name: "argocd-refresh-credentials"},
