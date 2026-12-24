@@ -13,6 +13,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
@@ -296,9 +298,14 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
+// mutantRound numbers the runs of TestMutationsAreCaught in one process (-count): each run's
+// mutants take fixture IDs of their own.
+var mutantRound atomic.Int64
+
 // The mutants share this process's API server: each runs its own, mutated, webhooks, narrowed
 // to its own fixtures (fixtureID), which saves an API server and an etcd per mutant (#1311).
-// Once they are done, the audit log must show that no two processes wrote the same object.
+// Once they are done, the audit log must show that no two processes wrote in the same
+// namespace or the same object, and a write of every mutant that ran.
 func TestMutationsAreCaught(t *testing.T) {
 	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
@@ -311,15 +318,29 @@ func TestMutationsAreCaught(t *testing.T) {
 	if shared.Admin == "" {
 		t.Fatal("the mutants run on the control plane this process started, and it started none")
 	}
+	round := mutantRound.Add(1)
+	id := func(i int) string {
+		if round == 1 {
+			return fmt.Sprintf("m%d", i)
+		}
+		return fmt.Sprintf("m%dr%d", i, round)
+	}
+	var ranMu sync.Mutex
+	var ran []string
 	cfg := mutationtest.Config{Quiet: []string{"pending as expected"}, Env: func(i int) []string {
 		spec := shared
-		spec.FixtureID = fmt.Sprintf("m%d", i)
+		spec.FixtureID = id(i)
 		b, err := json.Marshal(spec)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return []string{sharedEnv + "=" + string(b)}
-	}, After: func(i int) error { return removeFixture(context.Background(), fmt.Sprintf("m%d", i)) }}
+	}, After: func(i int) error {
+		ranMu.Lock()
+		ran = append(ran, id(i))
+		ranMu.Unlock()
+		return removeFixture(context.Background(), id(i))
+	}}
 	t.Run("mutants", func(t *testing.T) { mutationtest.RunWith(t, cfg, ms) })
 	f, err := os.Open(auditPath)
 	if err != nil {
@@ -330,24 +351,25 @@ func TestMutationsAreCaught(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The check reads the fixtures by their User-Agent: a log with no mutant's write in it
-	// would pass it with nothing checked.
-	if !slices.Contains(writers, "t0") || !slices.ContainsFunc(writers, func(id string) bool { return strings.HasPrefix(id, "m") }) {
-		t.Errorf("the audit log holds writes of the fixtures %v: the check sees neither this process nor a mutant", writers)
-	}
 	for _, c := range found {
 		t.Errorf("two processes on the shared API server wrote the same object: %s", c)
 	}
+	// The check reads the fixtures by their User-Agent: a mutant whose writes it does not see
+	// would pass it with nothing checked.
+	for _, m := range append([]string{"t0"}, ran...) {
+		if !slices.Contains(writers, m) {
+			t.Errorf("the audit log holds no write of fixture %s", m)
+		}
+	}
 }
 
-// sharedObjects may be written by every process on the shared API server: the definitions
-// each installs, identical.
-var sharedObjects = []string{"apiextensions.k8s.io/customresourcedefinitions"}
-
-// fixtureCollisions reads an audit log and returns, for each object that requests of more than
-// one fixture (by their User-Agent, fixtureAgent) wrote with success, the object and the
-// fixtures, and every fixture that wrote. Requests of no fixture, reads and refused writes are
-// left out.
+// fixtureCollisions reads an audit log and returns what requests of more than one fixture (by
+// their User-Agent, fixtureAgent) wrote with success, with the fixtures, and every fixture that
+// wrote. A namespace is one fixture's, so two fixtures that write in one namespace collide
+// whatever the objects, a collection deleted at once included; in the platform namespace,
+// where every fixture keeps its records, and for cluster-scoped objects, the objects are
+// compared. Requests of no fixture, reads and refused writes are left out. The API server
+// keeps its whole audit log in one file (no --audit-log-maxsize).
 func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error) {
 	writers := map[string]map[string]bool{}
 	seen := map[string]bool{}
@@ -363,17 +385,22 @@ func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error)
 			return nil, nil, fmt.Errorf("audit line: %w", err)
 		}
 		id, ok := strings.CutPrefix(ev.UserAgent, fixtureAgent(""))
-		if !ok || ev.Stage != "ResponseComplete" || ev.ObjectRef == nil || ev.ObjectRef.Name == "" ||
+		if !ok || ev.Stage != "ResponseComplete" || ev.ObjectRef == nil ||
 			ev.ResponseStatus == nil || ev.ResponseStatus.Code < 200 || ev.ResponseStatus.Code > 299 ||
-			!slices.Contains([]string{"create", "update", "patch", "delete"}, ev.Verb) {
+			!slices.Contains([]string{"create", "update", "patch", "delete", "deletecollection"}, ev.Verb) {
 			continue
 		}
 		seen[id] = true
 		r := ev.ObjectRef
-		if slices.Contains(sharedObjects, r.APIGroup+"/"+r.Resource) {
-			continue
+		var key string
+		switch {
+		case r.Namespace != "" && r.Namespace != platformNamespace:
+			key = "namespace " + r.Namespace
+		case r.Name == "":
+			key = fmt.Sprintf("every %s/%s in %q", r.APIGroup, r.Resource, r.Namespace)
+		default:
+			key = fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
 		}
-		key := fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
 		if writers[key] == nil {
 			writers[key] = map[string]bool{}
 		}

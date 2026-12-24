@@ -139,6 +139,9 @@ func run(m *testing.M) (int, error) {
 		}
 		defer func() { _ = env.Stop() }()
 	}
+	if err := installWidgets(ctx); err != nil {
+		return 0, err
+	}
 	stop, err := startWebhooks(ctx)
 	if err != nil {
 		return 0, err
@@ -226,10 +229,6 @@ func startControlPlane(ctx context.Context, dir string) (*envtest.Environment, e
 		_ = env.Stop()
 		return nil, err
 	}
-	if err := installWidgets(ctx); err != nil {
-		_ = env.Stop()
-		return nil, err
-	}
 	return env, nil
 }
 
@@ -250,6 +249,9 @@ func useControlPlane(spec sharedControlPlane) error {
 			return nil, fmt.Errorf("kubeconfig %s: %w", path, err)
 		}
 		cfg.UserAgent = fixtureAgent(fixtureID)
+		// As envtest sets it: a kubeconfig carries no rate, and client-go's default of 5
+		// requests a second would throttle the tests.
+		cfg.QPS, cfg.Burst = 1000, 2000
 		return cfg, nil
 	}
 	var err error
@@ -276,8 +278,9 @@ func useControlPlane(spec sharedControlPlane) error {
 
 // widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2, and
 // widgetlists, a resource of its own whose kind, WidgetList, is the name a client would make
-// up for a list of widgets. The widgets' list kind is WidgetCollection.
-const widgetGroup = "barrier.test"
+// up for a list of widgets. The widgets' list kind is WidgetCollection. Each process on the
+// shared API server has a group of its own: some tests change which versions are served.
+func widgetGroup() string { return fixtureID + ".barrier.test" }
 
 func widgetVersion(name string, storage bool) apiextensionsv1.CustomResourceDefinitionVersion {
 	return apiextensionsv1.CustomResourceDefinitionVersion{Name: name, Served: true, Storage: storage,
@@ -296,9 +299,9 @@ func installWidgets(ctx context.Context) error {
 
 func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinitionNames, versions ...apiextensionsv1.CustomResourceDefinitionVersion) error {
 	crd := &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: names.Plural + "." + widgetGroup},
+		ObjectMeta: metav1.ObjectMeta{Name: names.Plural + "." + widgetGroup()},
 		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped, Names: names, Versions: versions,
+			Group: widgetGroup(), Scope: apiextensionsv1.NamespaceScoped, Names: names, Versions: versions,
 		},
 	}
 	// The processes that share one API server install the same definitions.
@@ -517,7 +520,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	rules := []admissionregistrationv1.RuleWithOperations{
 		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"},
 			Resources: []string{"configmaps"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
-		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{widgetGroup}, APIVersions: []string{"*"},
+		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{widgetGroup()}, APIVersions: []string{"*"},
 			Resources: []string{"widgets"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
 		// The hold of each environment's namespace, made and released by the operator.
 		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{rbacv1.GroupName}, APIVersions: []string{"v1"},
@@ -619,8 +622,17 @@ var namespaceSeq atomic.Int64
 
 // removeFixture removes what the process with fixture ID id left on the shared API server,
 // however it ended: its webhook configurations, which name a server that is gone and fail
-// closed, and its namespaces, deleted and finalized (envtest runs no namespace controller).
+// closed, its custom resource definitions, and its namespaces, deleted and finalized (envtest
+// runs no namespace controller).
 func removeFixture(ctx context.Context, id string) error {
+	// Its own User-Agent: the clean up of a fixture is no write of the fixture that runs it
+	// (fixtureCollisions).
+	cfg := rest.CopyConfig(adminCfg)
+	cfg.UserAgent = "barrier-fixture-cleanup"
+	admin, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
 	prefix := id + "-"
 	hooks := &admissionregistrationv1.ValidatingWebhookConfigurationList{}
 	if err := admin.List(ctx, hooks); err != nil {
@@ -630,6 +642,17 @@ func removeFixture(ctx context.Context, id string) error {
 		if h := &hooks.Items[i]; strings.HasPrefix(h.Name, prefix) {
 			if err := admin.Delete(ctx, h); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("delete webhook configuration %s: %w", h.Name, err)
+			}
+		}
+	}
+	crds := &apiextensionsv1.CustomResourceDefinitionList{}
+	if err := admin.List(ctx, crds); err != nil {
+		return err
+	}
+	for i := range crds.Items {
+		if c := &crds.Items[i]; c.Spec.Group == id+".barrier.test" {
+			if err := admin.Delete(ctx, c); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("delete CRD %s: %w", c.Name, err)
 			}
 		}
 	}
@@ -880,7 +903,7 @@ func deleteEnvironment(t *testing.T, env string) {
 		t.Fatal(err)
 	}
 	for _, resource := range []string{"widgets", "widgetlists"} {
-		gvr := schema.GroupVersionResource{Group: widgetGroup, Version: "v1", Resource: resource}
+		gvr := schema.GroupVersionResource{Group: widgetGroup(), Version: "v1", Resource: resource}
 		if err := dyn.Resource(gvr).Namespace(env).DeleteCollection(ctx, metav1.DeleteOptions{}, metav1.ListOptions{}); err != nil {
 			t.Fatal(err)
 		}

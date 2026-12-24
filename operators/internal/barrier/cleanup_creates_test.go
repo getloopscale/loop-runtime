@@ -49,12 +49,12 @@ func TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	custom := &unstructured.Unstructured{}
-	custom.SetAPIVersion(widgetGroup + "/v1")
+	custom.SetAPIVersion(widgetGroup() + "/v1")
 	custom.SetKind("TestEvent")
 	custom.SetNamespace(ns.Name)
 	custom.SetName("late")
 	if err := admin.Create(ctx, custom); err == nil || !strings.Contains(err.Error(), "created again for cleanup only") {
-		t.Errorf("the admin created a %s events resource in a namespace created again for cleanup: %v", widgetGroup, err)
+		t.Errorf("the admin created a %s events resource in a namespace created again for cleanup: %v", widgetGroup(), err)
 	}
 
 	now := time.Now()
