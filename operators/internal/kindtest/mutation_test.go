@@ -121,5 +121,7 @@ var mutants = []mutationtest.Mutant{
 }
 
 func TestMutationsAreCaught(t *testing.T) {
-	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute}, mutants)
+	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute,
+		// The settle times the sequences log are no failure: the red log shows the oracle's verdict.
+		Quiet: []string{"releaseprop: release "}}, mutants)
 }
