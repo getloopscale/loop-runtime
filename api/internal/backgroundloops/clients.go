@@ -25,6 +25,7 @@ package backgroundloops
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -84,7 +85,11 @@ func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Lo
 		Insecure:   cfg.ArgocdInsecure,
 		HTTPClient: httpClient,
 	}
-	if provider := newArgoCDTokenProvider(cfg, logger); provider != nil {
+	provider, err := newArgoCDTokenProvider(cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("deployment sync client: %w", err)
+	}
+	if provider != nil {
 		syncCfg.TokenProvider = provider
 	} else {
 		syncCfg.Token = cfg.ArgocdToken
@@ -116,31 +121,42 @@ func circuitBreaker(cfg config.Config) orchestrationbreaker.CircuitBreakerConfig
 // newArgoCDTokenProvider returns a started KubeMintingTokenProvider, or nil
 // (static token) when the mgmt cluster or its credentials are unreachable.
 // Both failures are logged: a stale static token keeps working until ArgoCD
-// rejects it.
-func newArgoCDTokenProvider(cfg config.Config, logger *slog.Logger) argocd.TokenProvider {
+// rejects it. A missing token Secret is an error: see argoCDTokenProviderOn.
+func newArgoCDTokenProvider(cfg config.Config, logger *slog.Logger) (argocd.TokenProvider, error) {
 	restCfg, err := k8s.RestConfig(cfg.MgmtKubeconfig, cfg.MgmtKubeContext)
 	if err != nil {
 		logger.Warn("argocd token provider: no mgmt cluster config, using static token", "error", err)
-		return nil
+		return nil, nil
 	}
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		logger.Warn("argocd token provider: cannot build mgmt kube client, using static token", "error", err)
-		return nil
+		return nil, nil
 	}
+	return argoCDTokenProviderOn(cfg, clientset, logger)
+}
+
+// argoCDTokenProviderOn starts the KubeMintingTokenProvider on clientset. Without the
+// token Secret the install is broken: the API may not create it (#1402), and running on
+// the static ARGOCD_TOKEN would put a long-lived credential in its place, so it is an
+// error that names the Secret and stops startup.
+func argoCDTokenProviderOn(cfg config.Config, clientset kubernetes.Interface, logger *slog.Logger) (argocd.TokenProvider, error) {
 	provider, err := argocd.NewKubeMintingTokenProvider(argocd.KubeMintingConfig{
 		ArgoCDBaseURL: cfg.ArgocdURL,
 		Insecure:      cfg.ArgocdInsecure,
 		KubeClient:    clientset,
 		Logger:        logger,
 	})
+	if errors.Is(err, argocd.ErrTokenSecretMissing) {
+		return nil, fmt.Errorf("argocd token provider: %w; the install writes it (loop-runtime-ops seed argocd-token, or an empty Secret before the API starts)", err)
+	}
 	if err != nil {
 		logger.Warn("argocd token provider: NewKubeMintingTokenProvider failed, using static token", "error", err)
-		return nil
+		return nil, nil
 	}
 	provider.Start(context.Background())
 	logger.Info("argocd token provider: KubeMintingTokenProvider active (self-healing)", "argocd_url", cfg.ArgocdURL)
-	return provider
+	return provider, nil
 }
 
 // workflowSubmitterConfig is the build cluster submitter's share of the configuration.

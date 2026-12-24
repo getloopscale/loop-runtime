@@ -448,6 +448,10 @@ if kubectl get namespace argocd >/dev/null 2>&1 && \
         --from-literal=argocd-token="$ARGOCD_TOKEN" \
         --from-literal=gitea-token="$GITEA_TOKEN"
       log "F-12: loop-runtime-api-tokens applied (argocd-token JWT + gitea-token)"
+    elif ! kubectl get secret loop-runtime-api-tokens -n loop-runtime-system >/dev/null 2>&1; then
+      # loop-runtime-api stops at startup without it and may not create it (#1402); the next
+      # run, with Argo CD up, writes the token.
+      apply_secret loop-runtime-api-tokens loop-runtime-system
     fi
 
     # Plan 2026-06-04-dev-public-docr-fix-forward T3.1 — propagate

@@ -3,6 +3,9 @@
 #   helm install loop-runtime-api oci://ghcr.io/getloopscale/charts/loop-runtime-api \
 #     -f values.example.yaml --set secrets.existingSecret=loop-runtime-api-secrets
 # Secrets are NOT here — they go in the Secret named by secrets.existingSecret (see SECRETS.md).
+# Create loop-runtime-api-tokens in loop-runtime-system first, empty if no Argo CD token is
+# minted yet (kubectl -n loop-runtime-system create secret generic loop-runtime-api-tokens):
+# the API keeps its Argo CD token there, may not create it, and stops at startup without it.
 # Validated by values.schema.json at install (additionalProperties:false) — typo'd key fails fast.
 
 secrets:

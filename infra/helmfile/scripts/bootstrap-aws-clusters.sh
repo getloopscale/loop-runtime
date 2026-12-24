@@ -8,7 +8,8 @@
 # Secrets Manager delivers through External Secrets instead.
 #
 #   pre-core    before the core helmfile sync: the namespaces the core ExternalSecrets
-#               write into, and the Gitea admin credentials the gitea chart reads. With
+#               write into, the Gitea admin credentials the gitea chart reads, and an empty
+#               loop-runtime-api-tokens for loop-runtime-api to start with. With
 #               ARGOCD_SECRET_FROM_STORE=true, also argocd/argocd-secret for External
 #               Secrets to merge into.
 #   post-core   after it: the scoped ServiceAccount kubeconfigs the core cluster reaches
@@ -83,6 +84,14 @@ pre_core() {
     ${token:+--from-literal=token="$token"} \
     --dry-run=client -o yaml | core apply -f - >/dev/null
   log "secret $NS/gitea-admin present"
+
+  # loop-runtime-api stops at startup without this Secret and may not create it (#1402); the
+  # argocd-token seed of post-core, which needs Argo CD up, writes the token into it later.
+  # An existing one holds that token and stays as it is.
+  if ! core -n "$NS" get secret loop-runtime-api-tokens >/dev/null 2>&1; then
+    core -n "$NS" create secret generic loop-runtime-api-tokens >/dev/null
+    log "secret $NS/loop-runtime-api-tokens created empty for the argocd-token seed"
+  fi
 
   if argocd_secret_from_store; then prepare_argocd_secret; fi
 }
