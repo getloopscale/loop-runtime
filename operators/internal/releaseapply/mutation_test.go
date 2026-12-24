@@ -306,7 +306,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestRootOfAnotherReleaseIsNotAdopted"},
 		Cause:    "the record adopted a root of another release"},
 	{Name: "an object of another owner is written", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\treturn fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()", To: "\treturn nil\n\t_ = fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()"}},
+		{File: "effects.go", From: "\treturn fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()", To: "\tif true {\n\t\treturn nil\n\t}\n\treturn fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()"}},
 		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
 	{Name: "an object is applied with no check of its owner", Edits: []mutationtest.Edit{
