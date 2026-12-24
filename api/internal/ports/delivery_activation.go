@@ -15,9 +15,13 @@ import (
 // from the environment's status and from the operation's terminal event.
 //
 // One SQL function takes the decision, so activation and cancellation are two outcomes of
-// one conditional step and never both win. In the same transaction it records the
-// operation's terminal through delivery_finish_operation (phase 6a), with the
-// DeliveryOperationTerminal below: deploy.activated is not a second terminal.
+// one conditional step and never both win. It locks the environment's row
+// (delivery_environments, FOR NO KEY UPDATE) before any other row, in the order
+// delivery_finish_operation and delivery_record_revision use. In the same transaction it
+// records the operation's terminal through delivery_finish_operation (phase 6a), with the
+// DeliveryOperationTerminal below. That terminal is the only event of the operation's end
+// (deploy.succeeded, rollback.succeeded or deploy.cancelled); the decision emits no event
+// of its own for it.
 
 // DeliveryDecisionOutcome is what the decision answered.
 type DeliveryDecisionOutcome string
@@ -83,21 +87,24 @@ type DeliveryActivator interface {
 }
 
 // DeliveryOperationTerminal is what the decision hands to delivery_finish_operation, in
-// its own transaction: the operation, its outcome and the revision it leaves the
-// environment on.
+// its own transaction, one field per argument of that function. An activation is the
+// transition "succeeded" with no reason code; a cancellation is "cancelled" with
+// "cancelled_by_user". ExpectedRevision is the revision the decision certified: the
+// function refuses the call when the operation is of another one.
 type DeliveryOperationTerminal struct {
-	EnvironmentUID string
-	OperationID    string
-	Outcome        DeliveryDecisionOutcome
-	Revision       int64
+	TenantID         string
+	EnvironmentUID   string
+	OperationID      string
+	ExpectedRevision int64
+	Transition       string
+	ReasonCode       string
+	Reason           string
 }
 
-// Event types of the decision, emitted in the decision's transaction, with the request ID
-// as their idempotency key.
-const (
-	EventDeployActivated = "deploy.activated"
-	EventDeployDegraded  = "deploy.degraded"
-)
+// EventDeployDegraded is emitted when a status after the activation reports a required
+// component that is not Ready. It is not the end of an operation: the environment stays on
+// its revision, DEGRADED, and the record of the activation stays.
+const EventDeployDegraded = "deploy.degraded"
 
 // CellObservationState is whether the API sees a cell.
 type CellObservationState string
