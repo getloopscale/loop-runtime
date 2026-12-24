@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -88,16 +89,16 @@ type BuildCanceller interface {
 
 // WebhookBuildRequest contains everything needed to submit a build from a webhook push.
 type WebhookBuildRequest struct {
-	TenantID        string
-	ProjectName     string
-	Environment     string
-	CommitSHA       string
-	InstallationID  int64
-	RepoFullName    string
-	Branch          string
-	CommitMessage   string
-	SenderLogin     string
-	LoopRuntimeYaml *LoopRuntimeYamlMinimal
+	TenantID       string
+	ProjectName    string
+	Environment    string
+	CommitSHA      string
+	InstallationID int64
+	RepoFullName   string
+	Branch         string
+	CommitMessage  string
+	SenderLogin    string
+	Descriptor     *descriptor.Descriptor
 	// SourceDigest and SourceSize name the archive this push packed; the build
 	// is refused when the commit resolves to another one.
 	SourceDigest string
@@ -170,7 +171,7 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	}
 	defer src.Close()
 
-	loopRuntimeYaml, err := deployDescriptorIn(src.Tree)
+	loopRuntimeYaml, err := DeployDescriptorIn(src.Tree)
 	if err != nil {
 		// Not deployable by the same rule Connect applies: nothing to build.
 		log.Warn("auto-deploy: repository is not deployable, skipping", "error", err)
@@ -205,24 +206,24 @@ func (d *AutoDeployer) cancelSupersededBuilds(ctx context.Context, log *slog.Log
 	}
 }
 
-func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *LoopRuntimeYamlMinimal, packed sourcearchive.Archive) error {
+func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *descriptor.Descriptor, packed sourcearchive.Archive) error {
 	if d.cfg.BuildSubmitter == nil {
 		log.Info("auto-deploy: build submitter not configured (webhook-only mode)")
 		return nil
 	}
 	build := WebhookBuildRequest{
-		TenantID:        req.TenantID,
-		ProjectName:     req.ProjectName,
-		Environment:     autoDeployEnvironment,
-		CommitSHA:       req.CommitSHA,
-		InstallationID:  req.InstallationID,
-		RepoFullName:    req.RepoFullName,
-		Branch:          req.Branch,
-		CommitMessage:   req.CommitMessage,
-		SenderLogin:     req.SenderLogin,
-		LoopRuntimeYaml: loopRuntimeYaml,
-		SourceDigest:    packed.Digest,
-		SourceSize:      packed.Size,
+		TenantID:       req.TenantID,
+		ProjectName:    req.ProjectName,
+		Environment:    autoDeployEnvironment,
+		CommitSHA:      req.CommitSHA,
+		InstallationID: req.InstallationID,
+		RepoFullName:   req.RepoFullName,
+		Branch:         req.Branch,
+		CommitMessage:  req.CommitMessage,
+		SenderLogin:    req.SenderLogin,
+		Descriptor:     loopRuntimeYaml,
+		SourceDigest:   packed.Digest,
+		SourceSize:     packed.Size,
 	}
 	retryEvery, wait := d.cfg.BusyRetryEvery, d.cfg.BusyWait
 	if retryEvery <= 0 {
@@ -340,11 +341,11 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 // PreviewDeployer before triggering CreatePreview). Without this, the build of
 // the preview has no archive to resolve its commit to and is refused.
 //
-// It also returns the deploy descriptor (ParseDeployDescriptor) — preview
-// deploy uses it to populate apps with framework/path/build so
-// LanguageStrategy resolves the right build steps. A repository with no
-// deployable descriptor returns nil and still uploads: the preview then
-// inherits the apps of the latest successful build.
+// It also returns the deploy descriptor (ParseDeployDescriptor), whose apps
+// the preview builds. A repository with no descriptor returns nil and still
+// uploads: the preview then inherits the apps of the latest successful build.
+// A descriptor that ParseDeployDescriptor refuses fails the commit's status
+// with the refusal and returns the error, so no preview is built.
 func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (PreparedSource, error) {
 	log := d.cfg.Logger.With("repo", repoFullName, "sha", commitSHA, "tenant", tenantID)
 
@@ -359,11 +360,19 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 	}
 	defer src.Close()
 
-	loopRuntimeYaml, descriptorErr := deployDescriptorIn(src.Tree)
-	if descriptorErr != nil {
-		log.Warn("prepare-source-bundle: repository is not deployable; the preview falls back to the last build's apps", "error", descriptorErr)
+	loopRuntimeYaml, descriptorErr := DeployDescriptorIn(src.Tree)
+	var invalid *InvalidDeployDescriptorError
+	switch {
+	case errors.As(descriptorErr, &invalid):
+		// A descriptor the push would refuse is refused here too, by name: the
+		// apps of the last build are not what the pull request declares (#1375).
+		log.Warn("prepare-source-bundle: the deploy descriptor is invalid, no preview is built", "error", descriptorErr)
+		d.markCommitUndeployable(log, PushRequest{InstallationID: installationID, CommitSHA: commitSHA}, owner, repo, descriptorErr)
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", descriptorErr)
+	case descriptorErr != nil:
+		log.Warn("prepare-source-bundle: repository has no deploy descriptor; the preview falls back to the last build's apps", "error", descriptorErr)
 		loopRuntimeYaml = nil
-	} else {
+	default:
 		log.Info("prepare-source-bundle: deploy descriptor parsed", "apps", len(loopRuntimeYaml.Apps))
 	}
 
@@ -448,21 +457,13 @@ func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packe
 	return nil
 }
 
-// --- loopzero.yaml extraction ---
-
-type LoopRuntimeYamlMinimal struct {
-	Project string                            `yaml:"project"`
-	Apps    map[string]map[string]interface{} `yaml:"apps"`
-}
-
-// maxDescriptorBytes bounds the deploy descriptor. A real one is a few
-// hundred bytes; one past this bound is not read.
-const maxDescriptorBytes = 1 << 20
+// --- deploy descriptor extraction ---
 
 // deployDescriptorIn reads the deploy descriptor at the root of a validated
-// tree and applies ParseDeployDescriptor to it. A repository may carry more
+// tree and applies ParseDeployDescriptor to it; ErrNoDeployDescriptor when the
+// tree holds none. A repository may carry more
 // than one of the names; the first in DeployDescriptorPaths wins.
-func deployDescriptorIn(tree string) (*LoopRuntimeYamlMinimal, error) {
+func DeployDescriptorIn(tree string) (*descriptor.Descriptor, error) {
 	for _, name := range DeployDescriptorPaths {
 		path := filepath.Join(tree, name)
 		info, err := os.Lstat(path)
@@ -475,8 +476,8 @@ func deployDescriptorIn(tree string) (*LoopRuntimeYamlMinimal, error) {
 		if !info.Mode().IsRegular() {
 			return nil, &InvalidDeployDescriptorError{Path: name, Reason: "must be a regular file."}
 		}
-		if info.Size() > maxDescriptorBytes {
-			return nil, &InvalidDeployDescriptorError{Path: name, Reason: fmt.Sprintf("is %d bytes, past the %d bytes a descriptor may have.", info.Size(), maxDescriptorBytes)}
+		if info.Size() > descriptor.MaxBytes {
+			return nil, &InvalidDeployDescriptorError{Path: name, Reason: fmt.Sprintf("is %d bytes, past the %d bytes a descriptor may have.", info.Size(), descriptor.MaxBytes)}
 		}
 		data, err := os.ReadFile(path) //nolint:gosec // G304: path is a fixed name inside the validated tree
 		if err != nil {
@@ -484,5 +485,8 @@ func deployDescriptorIn(tree string) (*LoopRuntimeYamlMinimal, error) {
 		}
 		return ParseDeployDescriptorFile(name, data)
 	}
-	return nil, fmt.Errorf("%s not found in tarball", DeployDescriptorPath)
+	return nil, ErrNoDeployDescriptor
 }
+
+// ErrNoDeployDescriptor is a source tree with no descriptor at its root.
+var ErrNoDeployDescriptor = fmt.Errorf("%s not found in tarball", DeployDescriptorPath)

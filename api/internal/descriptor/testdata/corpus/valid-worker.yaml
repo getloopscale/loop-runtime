@@ -1,0 +1,7 @@
+project: my-app
+apps:
+  jobs:
+    runtime: python
+    start: python worker.py
+    type: worker
+    replicas: 1

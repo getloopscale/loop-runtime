@@ -398,7 +398,7 @@ func (h *RepositoryHandler) validateLoopRuntimeYamlOnRef(ctx context.Context, w 
 	if _, err := github.ParseDeployDescriptorFile(path, content); err != nil {
 		httpio.WriteJSON(w, http.StatusBadRequest, map[string]string{
 			"code":    "INVALID_DEPLOY_DESCRIPTOR",
-			"message": err.Error() + " Docs: https://docs.getloopscale.com/config/loop-runtime-yaml",
+			"message": strings.TrimSuffix(err.Error(), ".") + ". Docs: https://docs.getloopscale.com/config/loop-runtime-yaml",
 		})
 		return false
 	}

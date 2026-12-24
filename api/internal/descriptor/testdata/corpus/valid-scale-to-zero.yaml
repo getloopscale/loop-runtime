@@ -1,0 +1,9 @@
+project: my-app
+apps:
+  web:
+    runtime: node
+    start: node server.js
+    autoscaling:
+      min: 0
+      max: 5
+      targetCPU: 70

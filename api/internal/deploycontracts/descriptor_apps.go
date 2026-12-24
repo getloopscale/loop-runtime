@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package deploycontracts
+
+import (
+	"sort"
+
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
+)
+
+// ConvertDescriptorApps maps the apps of a deploy descriptor into the []AppSpec
+// BuildOrchestrator submits, sorted by name.
+//
+// It is the one conversion for both GitHub paths, the push deploy and the pull
+// request preview: when it lived in each of them, the preview lost `start` and
+// failed while the push deployed the same file. The descriptor has passed its
+// schema (descriptor.Parse), so every field is typed and its defaults applied;
+// nothing here reads a raw map or falls back to a zero value (#1375).
+func ConvertDescriptorApps(apps map[string]descriptor.App) []AppSpec {
+	names := make([]string, 0, len(apps))
+	for name := range apps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]AppSpec, 0, len(apps))
+	for _, name := range names {
+		app := apps[name]
+		spec := AppSpec{
+			Name:       name,
+			Type:       app.Type,
+			Runtime:    app.Runtime,
+			Path:       app.Path,
+			Port:       app.Port,
+			Start:      app.Start,
+			HealthPath: app.Healthcheck,
+			Replicas:   app.Replicas,
+			Secrets:    app.Secrets,
+		}
+		if app.Autoscaling != nil {
+			spec.Autoscaling = &AppAutoscalingSpec{
+				MinReplicas: app.Autoscaling.Min,
+				MaxReplicas: app.Autoscaling.Max,
+				TargetCPU:   app.Autoscaling.TargetCPU,
+			}
+		}
+		out = append(out, spec)
+	}
+	return out
+}

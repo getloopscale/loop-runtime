@@ -108,20 +108,7 @@ func PushFixtureCommit(ctx context.Context, f Fixture, branch, marker string) (s
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	author, _, _ := strings.Cut(f.AuthorEmail, "@")
-	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes", f.KeyFile)
-	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+ssh,
-			"GIT_AUTHOR_NAME="+author, "GIT_AUTHOR_EMAIL="+f.AuthorEmail,
-			"GIT_COMMITTER_NAME="+author, "GIT_COMMITTER_EMAIL="+f.AuthorEmail)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("git %s: %w: %s", args[0], err, truncate(string(out), 400))
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
+	git := fixtureGit(ctx, f, dir)
 	if _, err := git("clone", "--quiet", "--depth=1", "--branch", branch, f.Remote+"/"+f.Repo+".git", "."); err != nil {
 		return "", err
 	}
@@ -138,6 +125,74 @@ func PushFixtureCommit(ctx context.Context, f Fixture, branch, marker string) (s
 		return "", err
 	}
 	return git("rev-parse", "HEAD")
+}
+
+// PushFixtureBranch creates branch on the fixture from base, with files written over
+// base's tree in one commit, and returns the commit. A branch of that name is replaced.
+// DeleteFixtureBranch removes it.
+func PushFixtureBranch(ctx context.Context, f Fixture, base, branch string, files map[string]string) (string, error) {
+	dir, err := os.MkdirTemp("", "fixture-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	git := fixtureGit(ctx, f, dir)
+	if _, err := git("clone", "--quiet", "--depth=1", "--branch", base, f.Remote+"/"+f.Repo+".git", "."); err != nil {
+		return "", err
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		if _, err := git("add", name); err != nil {
+			return "", err
+		}
+	}
+	if _, err := git("commit", "--quiet", "-m", "Validation branch "+branch); err != nil {
+		return "", err
+	}
+	if _, err := git("push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+branch); err != nil {
+		return "", err
+	}
+	return git("rev-parse", "HEAD")
+}
+
+// DeleteFixtureBranch removes branch from the fixture. A branch already gone is not
+// an error.
+func DeleteFixtureBranch(ctx context.Context, f Fixture, branch string) error {
+	dir, err := os.MkdirTemp("", "fixture-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	git := fixtureGit(ctx, f, dir)
+	if _, err := git("init", "--quiet"); err != nil {
+		return err
+	}
+	out, err := git("ls-remote", "--heads", f.Remote+"/"+f.Repo+".git", branch)
+	if err != nil || out == "" {
+		return err
+	}
+	_, err = git("push", "--quiet", f.Remote+"/"+f.Repo+".git", ":refs/heads/"+branch)
+	return err
+}
+
+// fixtureGit runs git in dir as the fixture's author, over SSH with its deploy key.
+func fixtureGit(ctx context.Context, f Fixture, dir string) func(args ...string) (string, error) {
+	author, _, _ := strings.Cut(f.AuthorEmail, "@")
+	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes", f.KeyFile)
+	return func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+ssh,
+			"GIT_AUTHOR_NAME="+author, "GIT_AUTHOR_EMAIL="+f.AuthorEmail,
+			"GIT_COMMITTER_NAME="+author, "GIT_COMMITTER_EMAIL="+f.AuthorEmail)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", args[0], err, truncate(string(out), 400))
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
 }
 
 // Connection is a project's repository link (GET /api/v1/projects/{name}/connect).

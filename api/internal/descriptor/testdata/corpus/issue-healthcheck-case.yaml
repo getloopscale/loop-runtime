@@ -1,0 +1,6 @@
+project: my-app
+apps:
+  web:
+    runtime: node
+    start: node server.js
+    healthCheck: /ready

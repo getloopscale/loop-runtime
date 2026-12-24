@@ -1,0 +1,6 @@
+apps:
+  jobs:
+    runtime: python
+    start: python jobs.py
+    type: worker
+    port: 8080

@@ -15,6 +15,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -42,7 +43,7 @@ type PreviewBuildSubmitter interface {
 // LIVE catch 2026-06-07: without this, preview build submissions hit
 // `WorkflowSpec.Plan must be non-nil with at least one app` because the
 // PR webhook handler doesn't parse loopzero.yaml from the PR branch source
-// (only push webhooks do, via WebhookBuildRequest.LoopRuntimeYaml).
+// (only push webhooks do, via WebhookBuildRequest.Descriptor).
 type PreviewBuildAppsLookup interface {
 	LatestSucceededApps(ctx context.Context, tenantID, projectID string) ([]deploycontracts.AppSpec, error)
 }
@@ -200,7 +201,7 @@ func (s *PreviewService) newPreviewRecord(req ports.CreatePreviewRequest) *store
 	// it surfaces a structurally valid public hostname but won't match an
 	// IngressRoute (proxy 404). Best-effort; the dashboard repolls if the
 	// app set updates after CR creation.
-	entryApp := entryAppFromLoopRuntimeYaml(req.LoopRuntimeYamlApps)
+	entryApp := entryAppFromDescriptor(req.DescriptorApps)
 	if url := s.previewURL(req.TenantID(), req.ProjectID, entryApp, req.PRNumber); url != "" {
 		rec.URL = &url
 	}
@@ -289,7 +290,7 @@ func (s *PreviewService) submitPreviewBuild(ctx context.Context, rec *store.Prev
 		Environment:  previewEnvName(rec.PRNumber),
 		CommitSHA:    rec.CommitSHA,
 		CreatedBy:    "preview-service",
-		Apps:         s.resolvePreviewApps(ctx, rec, req.LoopRuntimeYamlApps),
+		Apps:         s.resolvePreviewApps(ctx, rec, req.DescriptorApps),
 		SourceDigest: req.SourceDigest,
 		SourceSize:   req.SourceSize,
 	})
@@ -314,10 +315,10 @@ func (s *PreviewService) submitPreviewBuild(ctx context.Context, rec *store.Prev
 // LanguageStrategy). Otherwise the apps of the latest SUCCEEDED build are
 // reused; those lack framework/path/build. With neither, the build is
 // submitted without apps and the lookup outcome is logged.
-func (s *PreviewService) resolvePreviewApps(ctx context.Context, rec *store.PreviewRecord, loopRuntimeYamlApps map[string]map[string]interface{}) []deploycontracts.AppSpec {
-	if len(loopRuntimeYamlApps) > 0 {
-		apps := appsFromLoopRuntimeYaml(loopRuntimeYamlApps)
-		s.deps.Logger.Info("preview service: apps inherited from PR loopzero.yaml",
+func (s *PreviewService) resolvePreviewApps(ctx context.Context, rec *store.PreviewRecord, descriptorApps map[string]descriptor.App) []deploycontracts.AppSpec {
+	if len(descriptorApps) > 0 {
+		apps := deploycontracts.ConvertDescriptorApps(descriptorApps)
+		s.deps.Logger.Info("preview service: apps from the PR commit's deploy descriptor",
 			"preview", rec.ID, "apps", len(apps))
 		return apps
 	}
@@ -451,28 +452,18 @@ func (s *PreviewService) previewURL(tenantID, projectID, entryApp string, prNumb
 	return naming.PreviewURL(tenantID, projectID, entryApp, publicDomain, prNumber)
 }
 
-// entryAppFromLoopRuntimeYaml picks the first server-class app from loopzero.yaml's
-// apps map — defined as the app that gets an IngressRoute (server or
-// frontend type, or unspecified type which defaults to server). Worker
-// apps are skipped because they receive no traffic. Returns "" when no
-// suitable app is found; callers fall back to the appless URL form.
-//
-// Ordering: iterates apps map in sorted key order so the choice is
-// deterministic across reconciles. Returns the first match.
-func entryAppFromLoopRuntimeYaml(apps map[string]map[string]interface{}) string {
-	if len(apps) == 0 {
-		return ""
+// entryAppFromDescriptor picks the first server of the descriptor's apps, in
+// name order so the choice is the same on every reconcile: the app that gets an
+// IngressRoute. Workers receive no traffic. Returns "" when there is none;
+// callers fall back to the appless URL form.
+func entryAppFromDescriptor(apps map[string]descriptor.App) string {
+	names := make([]string, 0, len(apps))
+	for name := range apps {
+		names = append(names, name)
 	}
-	keys := make([]string, 0, len(apps))
-	for k := range apps {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, name := range keys {
-		spec := apps[name]
-		appType, _ := spec["type"].(string)
-		switch appType {
-		case "", "server":
+	sort.Strings(names)
+	for _, name := range names {
+		if apps[name].Type == descriptor.DefaultType {
 			return name
 		}
 	}
@@ -494,14 +485,3 @@ func isPreviewNotFound(err error) bool {
 // Compile-time assertion: PreviewService satisfies the route handler's
 // PreviewService interface.
 var _ PreviewCreator = (*PreviewService)(nil)
-
-// appsFromLoopRuntimeYaml — deprecated thin wrapper around the canonical
-// ConvertLoopRuntimeYamlApps. Kept for in-package call sites that still use
-// the short name; the implementation now delegates to the single source
-// of truth so push-flow and PR-flow can never drift again (sponsor
-// LIVE-caught 2026-06-18: this function had silently fallen out of sync
-// with autodeploy_adapters.go — losing the `start` field — breaking
-// preview builds with "no declared start command").
-func appsFromLoopRuntimeYaml(rawApps map[string]map[string]interface{}) []deploycontracts.AppSpec {
-	return deploycontracts.ConvertLoopRuntimeYamlApps(rawApps)
-}

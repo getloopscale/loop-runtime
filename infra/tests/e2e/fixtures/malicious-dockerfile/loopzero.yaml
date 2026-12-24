@@ -16,8 +16,8 @@ project: malicious-dockerfile
 
 apps:
   api:
+    runtime: node
+    start: node index.js
     path: .
-    framework: custom
     type: server
-    build: dockerfile
     port: 3000

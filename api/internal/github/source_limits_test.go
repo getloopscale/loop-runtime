@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
@@ -18,7 +19,7 @@ import (
 // size is bounded like the tarball is: a descriptor larger than any real one
 // is not parsed, and the commit is not deployable.
 func TestAPushWithAnOversizedDescriptorIsNotBuilt(t *testing.T) {
-	huge := minimalLoopRuntimeYaml + "# " + strings.Repeat("x", maxDescriptorBytes) + "\n"
+	huge := minimalLoopRuntimeYaml + "# " + strings.Repeat("x", descriptor.MaxBytes) + "\n"
 	submitter := &fakeBuildSubmitter{}
 	d := newTestDeployer(t, huge, AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter})
 
@@ -36,13 +37,13 @@ func TestAPushWithAnOversizedDescriptorIsNotBuilt(t *testing.T) {
 // extractLoopRuntimeYaml reads the descriptor of a GitHub tarball the way a
 // push does: the tarball is packed through the safe extractor first, and the
 // descriptor is read from the validated tree.
-func extractLoopRuntimeYaml(r io.Reader) (*LoopRuntimeYamlMinimal, error) {
+func extractLoopRuntimeYaml(r io.Reader) (*descriptor.Descriptor, error) {
 	packed, err := sourcearchive.Pack(r, 1, archive.Limits{})
 	if err != nil {
 		return nil, err
 	}
 	defer packed.Close()
-	return deployDescriptorIn(packed.Tree)
+	return DeployDescriptorIn(packed.Tree)
 }
 
 // A tarball past the download bound is not saved whole, packed or staged.

@@ -42,7 +42,7 @@ var _ = Describe("Journey 08: GitHub Autodeploy", Ordered, Label("journey"), fun
 		Expect(err).NotTo(HaveOccurred())
 
 		loopRuntimeYAML := fmt.Sprintf(
-			"project: %s\napps:\n  - name: api\n    type: server\n    build:\n      dockerfile: Dockerfile\n",
+			"project: %s\napps:\n  api:\n    type: server\n    runtime: node\n    start: node src/index.js\n",
 			project,
 		)
 		Expect(os.WriteFile(workDir+"/loopzero.yaml", []byte(loopRuntimeYAML), 0644)).To(Succeed())

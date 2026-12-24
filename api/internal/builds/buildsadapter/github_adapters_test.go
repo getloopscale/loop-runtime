@@ -5,6 +5,7 @@ package buildsadapter
 
 import (
 	"context"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"io"
 	"log/slog"
 	"testing"
@@ -22,7 +23,7 @@ func TestBuildSubmitterAdapter_RefusesACommitSHAShorterThanTheCorrelationPrefix(
 	for _, sha := range []string{"", "abc1234"} {
 		err := a.SubmitBuildFromWebhook(context.Background(), github.WebhookBuildRequest{
 			TenantID: "tn-1", ProjectName: "web", Environment: "production",
-			CommitSHA: sha, RepoFullName: "acme/web", LoopRuntimeYaml: &github.LoopRuntimeYamlMinimal{},
+			CommitSHA: sha, RepoFullName: "acme/web", Descriptor: &descriptor.Descriptor{},
 		})
 		if err == nil {
 			t.Errorf("commit SHA %q must be refused", sha)
@@ -50,7 +51,7 @@ func TestBuildSubmitterAdapter_SubmitsScopedToTheLinkedTenant(t *testing.T) {
 
 	err := a.SubmitBuildFromWebhook(context.Background(), github.WebhookBuildRequest{
 		TenantID: "tn-linked", ProjectName: "web", Environment: "production",
-		CommitSHA: "0123456789abcdef", RepoFullName: "acme/web", LoopRuntimeYaml: &github.LoopRuntimeYamlMinimal{},
+		CommitSHA: "0123456789abcdef", RepoFullName: "acme/web", Descriptor: &descriptor.Descriptor{},
 	})
 
 	if err != nil {
@@ -78,7 +79,7 @@ func TestBuildSubmitterAdapter_PassesTheIdentityOfThePackedArchive(t *testing.T)
 
 	err := a.SubmitBuildFromWebhook(context.Background(), github.WebhookBuildRequest{
 		TenantID: "tn-linked", ProjectName: "web", Environment: "production",
-		CommitSHA: "0123456789abcdef", RepoFullName: "acme/web", LoopRuntimeYaml: &github.LoopRuntimeYamlMinimal{},
+		CommitSHA: "0123456789abcdef", RepoFullName: "acme/web", Descriptor: &descriptor.Descriptor{},
 		SourceDigest: "aaaa", SourceSize: 7,
 	})
 

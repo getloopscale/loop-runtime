@@ -6,6 +6,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,6 +20,24 @@ import (
 // pushTo runs HandlePush against a repository with the given files and
 // returns the commit statuses GitHub received.
 func pushTo(t *testing.T, files map[string]string) []CommitStatus {
+	t.Helper()
+	deployer, submitter, statuses := statusRecordingDeployer(t, files)
+	err := deployer.HandlePush(context.Background(), PushRequest{
+		RepoFullName: "owner/repo", Branch: "main", CommitSHA: "sha123", InstallationID: 1,
+		TenantID: "tenant-1", ProjectName: "project-1", CommitMessage: "msg", SenderLogin: "user",
+	})
+	if err != nil {
+		t.Fatalf("HandlePush: %v", err)
+	}
+	if submitter.submittedReq != nil {
+		t.Fatal("a build was submitted for a repository that cannot be deployed")
+	}
+	return statuses()
+}
+
+// statusRecordingDeployer is an AutoDeployer whose GitHub serves a repository
+// with the given files and records the commit statuses it receives.
+func statusRecordingDeployer(t *testing.T, files map[string]string) (*AutoDeployer, *fakeBuildSubmitter, func() []CommitStatus) {
 	t.Helper()
 	tarball := makeTarGz(t, files).Bytes()
 	var mu sync.Mutex
@@ -52,21 +71,35 @@ func pushTo(t *testing.T, files map[string]string) []CommitStatus {
 	appClient := newTestAppClient(t, server)
 	appClient.httpClient = redirectingClient(server.URL)
 	submitter := &fakeBuildSubmitter{}
-	deployer := NewAutoDeployer(AutoDeployConfig{AppClient: appClient, BuildSubmitter: submitter, Logger: slog.Default()})
+	deployer := NewAutoDeployer(AutoDeployConfig{AppClient: appClient, BuildSubmitter: submitter, Logger: slog.Default(),
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources()})
+	return deployer, submitter, func() []CommitStatus {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]CommitStatus(nil), statuses...)
+	}
+}
 
-	err := deployer.HandlePush(context.Background(), PushRequest{
-		RepoFullName: "owner/repo", Branch: "main", CommitSHA: "sha123", InstallationID: 1,
-		TenantID: "tenant-1", ProjectName: "project-1", CommitMessage: "msg", SenderLogin: "user",
+// A pull request whose descriptor the push would refuse builds no preview from
+// the apps of the last build: the commit fails with the same refusal (#1375).
+func TestPrepareSourceBundleRefusesAnInvalidDescriptorOnTheCommit(t *testing.T) {
+	deployer, _, statuses := statusRecordingDeployer(t, map[string]string{
+		"owner-repo-abc123/loopscale.yaml": "apps:\n  web:\n    runtime: node\n    start: node server.js\n    port: \"8080\"\n",
 	})
-	if err != nil {
-		t.Fatalf("HandlePush: %v", err)
+
+	prepared, err := deployer.PrepareSourceBundle(context.Background(), "owner/repo", "sha123", 1, "tenant-1")
+
+	var invalid *InvalidDeployDescriptorError
+	if !errors.As(err, &invalid) || prepared.Descriptor != nil {
+		t.Fatalf("PrepareSourceBundle = (%+v, %v), want the descriptor refused", prepared.Descriptor, err)
 	}
-	if submitter.submittedReq != nil {
-		t.Fatal("a build was submitted for a repository that cannot be deployed")
+	got := statuses()
+	if len(got) != 1 || got[0].State != "failure" || got[0].Context != "loopscale/deploy" {
+		t.Fatalf("commit statuses = %+v, want one failure on loopscale/deploy", got)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	return append([]CommitStatus(nil), statuses...)
+	if want := `loopscale.yaml is invalid: apps.web.port: expected integer, got string "8080"`; got[0].Description != want {
+		t.Errorf("description = %q, want %q", got[0].Description, want)
+	}
 }
 
 func TestHandlePush_AnInvalidDescriptorMarksTheCommitFailedWithTheReason(t *testing.T) {
@@ -82,7 +115,7 @@ func TestHandlePush_AnInvalidDescriptorMarksTheCommitFailedWithTheReason(t *test
 	if got.State != "failure" || got.Context != "loopscale/deploy" {
 		t.Errorf("status = %+v, want failure on loopscale/deploy", got)
 	}
-	if !strings.HasPrefix(got.Description, `loopzero.yaml app "web" needs `+"`start`") {
+	if !strings.HasPrefix(got.Description, "loopzero.yaml is invalid: apps.web.start: missing required field") {
 		t.Errorf("description = %q, want the descriptor's own reason", got.Description)
 	}
 	if len(got.Description) > commitStatusDescriptionLimit {

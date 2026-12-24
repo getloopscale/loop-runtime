@@ -44,7 +44,7 @@ var _ = Describe("Journey 09: Preview", Ordered, Label("journey"), func() {
 		workDir, err = os.MkdirTemp("", "loop-runtime-e2e-preview-")
 		Expect(err).NotTo(HaveOccurred())
 
-		loopRuntimeYAML := fmt.Sprintf("version: 1\nproject: %s\napps:\n  api:\n    path: .\n    type: server\n    build: dockerfile\n", project)
+		loopRuntimeYAML := fmt.Sprintf("version: 1\nproject: %s\napps:\n  api:\n    path: .\n    type: server\n    runtime: node\n    start: node src/index.js\n", project)
 		err = os.WriteFile(workDir+"/loopzero.yaml", []byte(loopRuntimeYAML), 0644)
 		Expect(err).NotTo(HaveOccurred())
 	})

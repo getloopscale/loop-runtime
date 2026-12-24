@@ -1,0 +1,2 @@
+apps:
+  web: node server.js

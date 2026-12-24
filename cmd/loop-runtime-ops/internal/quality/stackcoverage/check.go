@@ -12,7 +12,6 @@
 package stackcoverage
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,21 +55,10 @@ func parseRuntimeRegistry(langSrc string) (map[string]string, error) {
 	return out, nil
 }
 
-// frameworkToLang maps a loopzero.yaml framework value to its language key.
-var frameworkToLang = map[string]string{
-	"node": "node", "nextjs": "node", "vite": "node", "remix": "node",
-	"nestjs": "node", "express": "node",
-	"go": "go", "gin": "go",
-	"python": "python", "fastapi": "python", "django": "python",
-	"ruby": "ruby", "sinatra": "ruby", "rails": "ruby",
-	"java": "java", "spring": "java", "spring-boot": "java",
-	"php": "php", "laravel": "php", "slim": "php",
-	"rust": "rust", "axum": "rust", "actix": "rust", "rocket": "rust",
-	"custom":          "custom",
-	"user-dockerfile": "user-dockerfile",
-}
-
-var frameworkLineRe = regexp.MustCompile(`(?m)^\s*framework:\s*(.+)$`)
+// runtimeLineRe reads an app's `runtime:` out of a fixture's loopzero.yaml. The
+// descriptor schema (api/internal/descriptor) names the runtime directly, with
+// the keys of runtimeRegistry.
+var runtimeLineRe = regexp.MustCompile(`(?m)^\s*runtime:\s*(.+)$`)
 
 // Config drives the gate.
 type Config struct {
@@ -165,40 +153,11 @@ func scanFixtures(dir string) (map[string]bool, error) {
 		if err != nil {
 			continue // no loopzero.yaml in this fixture dir
 		}
-		content := string(data)
-		if fw := extractFramework(content); fw != "" {
-			if lang, ok := frameworkToLang[fw]; ok {
-				covered[lang] = true
+		for _, m := range runtimeLineRe.FindAllStringSubmatch(string(data), -1) {
+			if runtime := strings.TrimSpace(strings.Trim(strings.TrimSpace(m[1]), `"'`)); runtime != "" {
+				covered[runtime] = true
 			}
-		}
-		// user-dockerfile is dispatched by `build: dockerfile`, not framework.
-		if hasDockerfileBuild(content) {
-			covered["user-dockerfile"] = true
 		}
 	}
 	return covered, nil
-}
-
-// extractFramework returns the first framework: value, quote-stripped.
-func extractFramework(content string) string {
-	m := frameworkLineRe.FindStringSubmatch(content)
-	if m == nil {
-		return ""
-	}
-	v := strings.TrimSpace(m[1])
-	v = strings.Trim(v, `"'`)
-	return strings.TrimSpace(v)
-}
-
-// hasDockerfileBuild reports whether any line is `build: dockerfile`.
-func hasDockerfileBuild(content string) bool {
-	sc := bufio.NewScanner(strings.NewReader(content))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "build:") &&
-			strings.Contains(line, "dockerfile") {
-			return true
-		}
-	}
-	return false
 }
