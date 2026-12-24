@@ -84,11 +84,12 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 	if _, err := deployments.UpdateStatus(ctx, d, metav1.UpdateOptions{}); !refusedForCleanup(err) {
 		t.Errorf("a status UPDATE added a finalizer to an object in a namespace created again for cleanup: %v", err)
 	}
-	// A finalizer swapped for another, or held twice, adds one to remove.
+	// A finalizer swapped for another, or held twice, adds one to remove. Through the status,
+	// only the finalizers registration is sent them.
 	d = current()
 	d.Finalizers = []string{"barrier.test/swapped"}
-	if _, err := deployments.Update(ctx, d, metav1.UpdateOptions{}); !refusedForCleanup(err) {
-		t.Errorf("an UPDATE swapped a finalizer of an object in a namespace created again for cleanup: %v", err)
+	if _, err := deployments.UpdateStatus(ctx, d, metav1.UpdateOptions{}); !refusedForCleanup(err) {
+		t.Errorf("a status UPDATE swapped a finalizer of an object in a namespace created again for cleanup: %v", err)
 	}
 	d = current()
 	d.Finalizers = append(d.Finalizers, d.Finalizers...)
