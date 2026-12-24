@@ -311,18 +311,35 @@ func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinit
 	if err := admin.Create(ctx, crd); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("%s CRD: %w", names.Plural, err)
 	}
+	// Established comes before the API server's discovery serves the resource, and until it
+	// does the admin client's mapper finds no kind and refuses a write without sending it
+	// (#1344). So the definition is installed once each of its served versions maps; the
+	// mapper reads the group version from the API server again on every miss.
 	deadline := time.Now().Add(time.Minute)
 	for {
 		if err := admin.Get(ctx, client.ObjectKeyFromObject(crd), crd); err != nil {
 			return err
 		}
+		ready := false
 		for _, c := range crd.Status.Conditions {
 			if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
-				return nil
+				ready = true
 			}
 		}
+		var unmapped error
+		for _, v := range crd.Spec.Versions {
+			if !ready || !v.Served {
+				continue
+			}
+			if _, err := admin.RESTMapper().RESTMapping(schema.GroupKind{Group: crd.Spec.Group, Kind: crd.Spec.Names.Kind}, v.Name); err != nil {
+				unmapped = err
+			}
+		}
+		if ready && unmapped == nil {
+			return nil
+		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the %s CRD was not established within a minute", names.Plural)
+			return fmt.Errorf("the %s CRD was not established and mapped within a minute (established %t, mapping: %v)", names.Plural, ready, unmapped)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

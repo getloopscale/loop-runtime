@@ -45,7 +45,7 @@ func TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces(t *testing.T) {
 
 	err := installCRD(ctx, apiextensionsv1.CustomResourceDefinitionNames{Plural: "events", Singular: "event", Kind: "TestEvent", ListKind: "TestEventList"},
 		widgetVersion("v1", true))
-	if err != nil && !apierrors.IsAlreadyExists(err) {
+	if err != nil {
 		t.Fatal(err)
 	}
 	custom := &unstructured.Unstructured{}
