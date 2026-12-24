@@ -9,13 +9,17 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apiserver/pkg/endpoints/request"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -166,7 +170,7 @@ func (t effectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		req = req.Clone(req.Context())
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
-		read(&e, body)
+		read(&e, req.Header.Get("Content-Type"), body)
 	}
 	if r, ok := req.Context().Value(releaseKey{}).(releaseRef); ok {
 		e.ReleaseUID, e.Revision = r.uid, r.revision
@@ -188,11 +192,23 @@ func (t effectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// read takes from the body of a write its name, its preconditions and its root. A body that
-// is not one JSON object (a JSON patch) names none of them.
-func read(e *Effect, body []byte) {
+// read takes from the body of a write its name, its preconditions and its root. The typed
+// clients send the built-in kinds as protobuf, everything else as JSON. A body that is
+// neither one object nor DeleteOptions (a JSON patch) names none of them.
+func read(e *Effect, contentType string, body []byte) {
 	var sent sentObject
-	if json.Unmarshal(body, &sent) != nil {
+	if strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {
+		obj, _, err := clientgoscheme.Codecs.UniversalDeserializer().Decode(body, nil, nil)
+		if err != nil {
+			return
+		}
+		if opts, ok := obj.(*metav1.DeleteOptions); ok {
+			sent.Preconditions = opts.Preconditions
+		} else if m, err := meta.Accessor(obj); err == nil {
+			sent.Metadata.Name, sent.Metadata.UID, sent.Metadata.ResourceVersion = m.GetName(), m.GetUID(), m.GetResourceVersion()
+			sent.Metadata.OwnerReferences = m.GetOwnerReferences()
+		}
+	} else if json.Unmarshal(body, &sent) != nil {
 		return
 	}
 	if e.Name == "" {
