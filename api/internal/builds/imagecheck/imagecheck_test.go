@@ -44,16 +44,6 @@ func (f *fakeECR) BatchGetImage(context.Context, *ecr.BatchGetImageInput, ...fun
 	return nil, errors.New("the existence check must not read manifests")
 }
 
-type fixedFinder map[string]db.ReusedImage
-
-func (f fixedFinder) FindSignedImages(context.Context, db.DBTX, string, string, string, string) (map[string]db.ReusedImage, error) {
-	out := make(map[string]db.ReusedImage, len(f))
-	for k, v := range f {
-		out[k] = v
-	}
-	return out, nil
-}
-
 // A second build of a commit reuses the images an earlier build signed. The lifecycle
 // policy of the tenant repositories expires old images, so an image the registry no longer
 // holds is left out and its app is built again (#73).
@@ -61,17 +51,20 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 	registry := &fakeECR{images: map[string]map[string]bool{
 		"loop-runtime-tenants/tn-1/shop-api": {"sha256:kept": true},
 	}}
-	finder := &PresentImages{
-		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}, "web": {Digest: "sha256:expired"}},
+	present := &PresentImages{
 		Registry:    ECR{API: registry},
 		RegistryURL: "123456789012.dkr.ecr.us-east-1.amazonaws.com/loop-runtime-tenants",
 	}
-	got, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123", "d1")
+	recorded := map[string]db.ReusedImage{"api": {Digest: "sha256:kept"}, "web": {Digest: "sha256:expired"}}
+	got, err := present.HeldImages(context.Background(), "tn-1", "shop", recorded)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := got["api"]; !ok || len(got) != 1 {
 		t.Fatalf("reused images = %v, want only api", got)
+	}
+	if len(recorded) != 2 {
+		t.Fatalf("the recorded images were changed: %v", recorded)
 	}
 	want := map[string]bool{
 		"loop-runtime-tenants/tn-1/shop-api@sha256:kept":    true,
@@ -87,12 +80,11 @@ func TestPresentImagesLeavesOutAnImageTheRegistryExpired(t *testing.T) {
 // A registry that cannot answer fails the build loudly: reusing a digest that may be gone
 // would fail later.
 func TestPresentImagesFailsWhenTheRegistryDoesNotAnswer(t *testing.T) {
-	finder := &PresentImages{
-		Finder:      fixedFinder{"api": {Digest: "sha256:kept"}},
+	present := &PresentImages{
 		Registry:    ECR{API: &fakeECR{err: errors.New("AccessDenied")}},
 		RegistryURL: "172.29.0.1:9597/loop-runtime-tenants",
 	}
-	if _, err := finder.FindSignedImages(context.Background(), nil, "tn-1", "shop", "abc123", "d1"); err == nil {
+	if _, err := present.HeldImages(context.Background(), "tn-1", "shop", map[string]db.ReusedImage{"api": {Digest: "sha256:kept"}}); err == nil {
 		t.Fatal("an unanswered registry check passed")
 	}
 }

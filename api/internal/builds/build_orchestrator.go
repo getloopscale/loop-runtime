@@ -55,9 +55,17 @@ type PlanCapChecker interface {
 
 // SignedImageFinder returns, per app name, the signed image an earlier build
 // of the same tenant, project and commit already pushed. Apps without one are
-// absent from the map. tx is the environment-lock transaction of the submit.
+// absent from the map. tx is the environment-lock transaction of the submit, or
+// nil for a read outside the lock.
 type SignedImageFinder interface {
 	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
+}
+
+// ImageRegistry returns the images of images, keyed by app name, that the
+// tenant registry still holds. It is a network call: SubmitBuild makes it before
+// it takes the environment lock (#820).
+type ImageRegistry interface {
+	HeldImages(ctx context.Context, tenantID, projectID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error)
 }
 
 // ProjectDeletions says whether a project, or one of its environments, is being deleted.
@@ -124,6 +132,10 @@ type BuildOrchestratorDeps struct {
 	// digest instead of building them again. Nil disables reuse: every app is
 	// built, each under a tag of its own build.
 	SignedImages SignedImageFinder
+	// ImageRegistry leaves out of the reuse every signed image the tenant
+	// registry no longer holds, whose app is then built again. Nil takes every
+	// recorded image as held.
+	ImageRegistry ImageRegistry
 	// Sources resolves the source reference of a submission (the commit of a
 	// push or preview, the id of an upload) to the archive the build downloads.
 	// Required: a submission whose reference has no archive is refused.
@@ -172,6 +184,7 @@ type BuildOrchestrator struct {
 	// when the build workflow reports FAILED. Nil-safe (emit skipped).
 	deployEventStore store.DeployEventStore
 	signedImages     SignedImageFinder // nil = every app is built
+	imageRegistry    ImageRegistry     // nil = every recorded image is held
 	sources          sourcearchive.Registry
 }
 
@@ -211,6 +224,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		signedImages:        deps.SignedImages,
+		imageRegistry:       deps.ImageRegistry,
 		sources:             deps.Sources,
 	}
 }
