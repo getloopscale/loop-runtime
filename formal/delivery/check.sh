@@ -73,6 +73,7 @@ group_of() {
       esac ;;
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     ActivationDecision) echo activation-decision ;;
+    CellDeadlines) echo cell-deadlines ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
@@ -196,6 +197,19 @@ check activation-decision-without-components ActivationDecision invariant:Activa
 check activation-decision-without-in-flight ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-atomic-terminal ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-asking-again ActivationDecision property:Settles 5
+
+# The deadlines of operations under the cells' observation (#1094, part (d)). What each
+# configuration checks, and why safety is checked on one cell and on two, is in the
+# model's header.
+check cell-deadlines CellDeadlines pass 10
+check cell-deadlines-two-cells CellDeadlines pass 20
+check cell-deadlines-liveness CellDeadlines pass 10
+check cell-deadlines-without-carried CellDeadlines invariant:CountedOnlyCarryingReports 5
+check cell-deadlines-without-seq CellDeadlines invariant:CountedOnlyCarryingReports 5
+check cell-deadlines-without-session CellDeadlines invariant:NoConsumptionWhileUnknown 5
+check cell-deadlines-without-new-reference CellDeadlines invariant:ConsumedOnlyObservedTime 5
+check cell-deadlines-without-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
+check cell-deadlines-without-per-cell CellDeadlines property:Independent 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
