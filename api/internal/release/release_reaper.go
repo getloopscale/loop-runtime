@@ -222,20 +222,25 @@ func (r *ReleaseReaper) reap(ctx context.Context) int {
 		// Emit SSE event so the CLI gets notified immediately
 		if r.eventStore != nil {
 			var sseEventType string
+			code := events.FailureReleaseTimeout
 			switch s.Event {
 			case statemachine.RPEventGitPushTimeout:
-				sseEventType = "deploy.git_push_failed"
+				sseEventType, code = "deploy.git_push_failed", events.FailureDeliveryTimeout
 			case statemachine.RPEventSyncTimeout:
-				sseEventType = "deploy.sync_failed"
+				sseEventType, code = "deploy.sync_failed", events.FailureSyncTimeout
 			default:
 				sseEventType = "deploy.failed"
 			}
 
+			// reason is the key every client reads; error stays for the console, which
+			// read it before reason was written.
 			eventData := events.SafeJSONMarshal(map[string]string{
-				"deploy_id":  deriveDeployID(s.ID),
-				"release_id": s.ID,
-				"status":     "failed",
-				"error":      reason,
+				"deploy_id":   deriveDeployID(s.ID),
+				"release_id":  s.ID,
+				"status":      "failed",
+				"reason":      reason,
+				"reason_code": string(code),
+				"error":       reason,
 			})
 			if _, err := r.eventStore.Append(ctx, s.BuildID, sseEventType, eventData); err != nil {
 				r.logger.Error("release reaper: failed to emit SSE event",

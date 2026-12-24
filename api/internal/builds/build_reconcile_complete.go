@@ -14,6 +14,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
@@ -44,7 +45,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	if err != nil {
 		r.logger.Error("reconcile loop: failed to get build apps",
 			"build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, "Failed to read build apps from database")
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read build apps from database")
 		return
 	}
 
@@ -70,7 +71,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// The size cap of the plan, before any release: an image over it is
 	// deleted and the build fails, so the app keeps its current release (#681).
 	if refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
-		r.failBuild(ctx, build, refusal)
+		r.failBuild(ctx, build, events.FailureImageSize, refusal)
 		return
 	}
 
@@ -100,7 +101,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	})
 	if err != nil {
 		r.logger.Error("reconcile loop: manifest building failed", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, manifestFailureReason(err))
+		r.failBuild(ctx, build, events.FailureManifest, manifestFailureReason(err))
 		return
 	}
 
@@ -111,7 +112,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	plan, err := r.resolvePlan(ctx, build.TenantID)
 	if err != nil {
 		r.logger.Error("reconcile loop: tenant plan lookup failed", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, "Failed to read the tenant's plan")
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read the tenant's plan")
 		return
 	}
 	renderInput := manifests.RenderInput{
@@ -137,7 +138,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed", "build_id", build.ID, "error", renderErr)
-		r.failBuild(ctx, build, "Failed to render manifests — platform configuration error")
+		r.failBuild(ctx, build, events.FailureManifest, "Failed to render manifests — platform configuration error")
 		return
 	}
 
@@ -145,7 +146,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// GitOps; otherwise its pods wait for a node and the deploy times out five
 	// minutes later (#1027).
 	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
-		r.failBuild(ctx, build, refusal)
+		r.failBuild(ctx, build, events.FailureCellCapacity, refusal)
 		return
 	}
 
@@ -171,7 +172,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 			r.logger.Error("reconcile loop: build completion failed after max attempts, failing build",
 				"build_id", build.ID, "attempts", attempts, "error", err)
 			r.completionAttempts.Delete(build.ID)
-			r.failBuild(ctx, build, fmt.Sprintf("Build completion processing failed after %d attempts: %v", attempts, err))
+			r.failBuild(ctx, build, events.FailurePlatform, fmt.Sprintf("Build completion processing failed after %d attempts: %v", attempts, err))
 			return
 		}
 

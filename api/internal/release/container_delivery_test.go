@@ -139,16 +139,18 @@ type fakeEventStoreContainer struct {
 	events []struct {
 		BuildID   string
 		EventType string
+		Data      json.RawMessage
 	}
 	nextID int64
 }
 
-func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, _ json.RawMessage) (int64, error) {
+func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, data json.RawMessage) (int64, error) {
 	f.nextID++
 	f.events = append(f.events, struct {
 		BuildID   string
 		EventType string
-	}{buildID, eventType})
+		Data      json.RawMessage
+	}{buildID, eventType, data})
 	return f.nextID, nil
 }
 

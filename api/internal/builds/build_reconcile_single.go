@@ -12,6 +12,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
@@ -58,7 +59,7 @@ func (r *BuildReconcileLoop) reconcileBuild(ctx context.Context, build *db.Build
 				"build_id", build.ID, "age", age.String())
 			return
 		}
-		r.failBuild(ctx, build, "Build had no workflow ID (API crashed before submission)")
+		r.failBuild(ctx, build, events.FailureBuildLost, "Build had no workflow ID (API crashed before submission)")
 		return
 	}
 
@@ -72,7 +73,7 @@ func (r *BuildReconcileLoop) reconcileBuild(ctx context.Context, build *db.Build
 
 	if status == nil {
 		// Workflow not found — cleaned up by TTL or never existed
-		r.failBuild(ctx, build, "Build not found (expired or never started). Redeploy to retry.")
+		r.failBuild(ctx, build, events.FailureBuildLost, "Build not found (expired or never started). Redeploy to retry.")
 		return
 	}
 
@@ -92,7 +93,7 @@ func (r *BuildReconcileLoop) reconcileBuild(ctx context.Context, build *db.Build
 			return
 		}
 		observeFailedSignStep(status)
-		r.failBuild(ctx, build, workflowFailureReason(status))
+		r.failBuild(ctx, build, events.FailureBuild, workflowFailureReason(status))
 	case "Running", "Pending":
 		// Workflow is still active — nothing to do
 	default:

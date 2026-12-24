@@ -12,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
@@ -53,7 +54,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		r.logger.Error("reconcile loop: activation exceeded max attempts, failing build",
 			"build_id", build.ID, "attempts", attempts, "max", maxActivationAttempts)
 		r.activationAttempts.Delete(build.ID)
-		r.failBuild(ctx, build, fmt.Sprintf("Release activation failed after %d attempts", maxActivationAttempts))
+		r.failBuild(ctx, build, events.FailureActivation, fmt.Sprintf("Release activation failed after %d attempts", maxActivationAttempts))
 		return
 	}
 
@@ -95,7 +96,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 			r.logger.Warn("reconcile loop: release in failed state, failing build",
 				"build_id", build.ID, "release_id", existingRelease.ID,
 				"release_status", existingRelease.Status)
-			r.failBuild(ctx, build, release.FormatBuildFailureReason(existingRelease))
+			r.failBuild(ctx, build, events.FailureActivation, release.FormatBuildFailureReason(existingRelease))
 			return
 		default:
 			// Release in transient state (READY, PENDING) — wait for it to resolve
@@ -116,7 +117,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	if len(apps) == 0 {
 		r.logger.Error("reconcile loop: RELEASING build has no stored apps, failing",
 			"build_id", build.ID)
-		r.failBuild(ctx, build, "Release activation failed: no apps spec stored")
+		r.failBuild(ctx, build, events.FailurePlatform, "Release activation failed: no apps spec stored")
 		return
 	}
 
@@ -161,7 +162,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	})
 	if err != nil {
 		r.logger.Error("reconcile loop: manifest building failed on retry", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, manifestFailureReason(err))
+		r.failBuild(ctx, build, events.FailureManifest, manifestFailureReason(err))
 		return
 	}
 
@@ -169,7 +170,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	plan, err := r.resolvePlan(ctx, build.TenantID)
 	if err != nil {
 		r.logger.Error("reconcile loop: tenant plan lookup failed on retry", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, "Failed to read the tenant's plan on retry")
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read the tenant's plan on retry")
 		return
 	}
 	renderInput := manifests.RenderInput{
@@ -194,13 +195,13 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)
-		r.failBuild(ctx, build, "Failed to render manifests on retry — platform configuration error")
+		r.failBuild(ctx, build, events.FailureManifest, "Failed to render manifests on retry — platform configuration error")
 		return
 	}
 	// Admitted again: what the first attempt reserved is the environment's
 	// demand now, so a retry of the same release adds nothing (#1027).
 	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
-		r.failBuild(ctx, build, refusal)
+		r.failBuild(ctx, build, events.FailureCellCapacity, refusal)
 		return
 	}
 
@@ -217,13 +218,13 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 }
 
 // failBuild transitions a build to FAILED inside the environment lock.
-func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, reason string) {
+func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, code events.FailureReason, reason string) {
 	metrics.BuildsTotal.WithLabelValues(build.TenantID, build.Environment, "failed").Inc()
 	metrics.BuildDuration.WithLabelValues(build.TenantID, build.Environment, "failed").Observe(time.Since(build.CreatedAt).Seconds())
 	metrics.BuildQueueDepth.Dec()
 
 	if _, err := r.finalizer().fail(ctx, build, buildFailure{
-		reason: reason, route: routeToFailed, stageDeployFailed: true,
+		reason: reason, code: code, route: routeToFailed, stageDeployFailed: true,
 	}); err != nil {
 		r.logger.Error("reconcile loop: failed to transition build",
 			"build_id", build.ID, "error", err)

@@ -455,9 +455,11 @@ func (c *ContainerDeliveryActivator) phaseCRecordResult(ctx context.Context, bui
 			}
 
 			failedData := events.SafeJSONMarshal(map[string]interface{}{
-				"deploy_id": deriveDeployID(release.ID),
-				"status":    "delivery_failed",
-				"error":     pushErr.Error(),
+				"deploy_id":   deriveDeployID(release.ID),
+				"status":      "delivery_failed",
+				"reason":      "The release's manifests could not be delivered to the cell. Retry the deploy; if it fails again, contact support with the build ID.",
+				"reason_code": events.FailureDelivery,
+				"error":       pushErr.Error(),
 			})
 			if _, err := c.eventStore.Append(ctx, build.ID, "deploy.delivery_failed", failedData); err != nil {
 				return fmt.Errorf("activate release: emit deploy.delivery_failed: %w", err)
@@ -524,11 +526,13 @@ func (c *ContainerDeliveryActivator) phaseEFinalize(ctx context.Context, build d
 				return fmt.Errorf("activate release: transition to SYNC_FAILED: %w", err)
 			}
 
-			// MEET-2026-04-04-029 P6: Use product language, not internal terms.
+			// The only caller is a sync the cell refused: the service never started,
+			// so the app's logs hold nothing about it.
 			failedData := events.SafeJSONMarshal(map[string]interface{}{
-				"deploy_id": deriveDeployID(release.ID),
-				"status":    "failed",
-				"reason":    "Deploy verification failed. The service did not become healthy after sync. Run `loopscale logs` to check application errors.",
+				"deploy_id":   deriveDeployID(release.ID),
+				"status":      "failed",
+				"reason":      "The release could not be started in the cell. Retry the deploy; if it fails again, contact support with the build ID.",
+				"reason_code": events.FailureDelivery,
 			})
 			if _, err := c.eventStore.Append(ctx, build.ID, "deploy.sync_failed", failedData); err != nil {
 				return fmt.Errorf("activate release: emit deploy.sync_failed: %w", err)

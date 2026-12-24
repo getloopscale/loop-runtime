@@ -395,7 +395,10 @@ func (r *ReleaseConvergenceLoop) cancelOvertaken(ctx context.Context, release, n
 		"release_id", release.ID, "build_id", release.BuildID, "newer_release_id", newer.ID, "newer_build_id", newer.BuildID)
 	// deploy.sync_failed is the terminal event the CLI and the console already
 	// end a deploy on; the reason says this one did not fail on its own.
-	data := events.SafeJSONMarshal(map[string]interface{}{"status": "failed", "reason": reason, "superseded_by": newer.BuildID})
+	data := events.SafeJSONMarshal(map[string]interface{}{
+		"deploy_id": deriveDeployID(release.ID), "status": "failed", "reason": reason,
+		"reason_code": events.FailureSuperseded, "superseded_by": newer.BuildID,
+	})
 	if _, err := r.eventStore.Append(ctx, release.BuildID, "deploy.sync_failed", data); err != nil {
 		r.logger.Error("failed to emit deploy.sync_failed event", "release_id", release.ID, "error", err)
 	}
@@ -414,8 +417,8 @@ func (r *ReleaseConvergenceLoop) handleSyncTimeout(ctx context.Context, release 
 		"release_id", release.ID, "build_id", release.BuildID,
 		"elapsed", elapsed, "timeout", r.cfg.SyncTimeout)
 	deploycontracts.TerminateStuckSync(ctx, r.sync_, argoAppName, r.logger.With("release_id", release.ID, "reason", "sync_timeout"))
-	reason, outcome := r.syncTimeoutReason(ctx, release, argoAppName)
-	r.failRelease(ctx, release, reason, outcome)
+	reason, outcome, code := r.syncTimeoutReason(ctx, release, argoAppName)
+	r.failRelease(ctx, release, reason, outcome, code)
 }
 
 // deployedAppNames lists the Kubernetes workload names ArgoCD health is filtered
@@ -572,8 +575,9 @@ func (r *ReleaseConvergenceLoop) activateRelease(ctx context.Context, release *d
 }
 
 // failRelease ends a release as SYNC_FAILED. outcome is the metrics.DeploysTotal status:
-// metrics.DeployFailed or metrics.DeployAppUnhealthy.
-func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason, outcome string) {
+// metrics.DeployFailed or metrics.DeployAppUnhealthy. code is the reason_code both
+// terminal events carry.
+func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason, outcome string, code events.FailureReason) {
 	err := r.locker.WithLock(ctx, release.TenantID, release.ProjectID, release.Environment, func(tx db.DBTX) error {
 		_, err := r.releaseStore.UpdateStatus(ctx, tx, release.ID, string(statemachine.RPEventSyncFailed))
 		return err
@@ -594,8 +598,10 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 
 	// Emit SSE event
 	failedData := events.SafeJSONMarshal(map[string]interface{}{
-		"status": "failed",
-		"reason": reason,
+		"deploy_id":   deriveDeployID(release.ID),
+		"status":      "failed",
+		"reason":      reason,
+		"reason_code": code,
 	})
 	if _, err := r.eventStore.Append(ctx, release.BuildID, "deploy.sync_failed", failedData); err != nil {
 		r.logger.Error("failed to emit deploy.sync_failed event", "release_id", release.ID, "error", err)
@@ -610,10 +616,13 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 	// canary-specific event surfaces reason + weight + step for Pro/Team
 	// canary visibility.
 	if isRolloutBackedRelease(release) {
+		// The loop does not observe the canary's step or weight, so the event leaves
+		// both out rather than report 0.
 		abortReason := classifyAbortReason(reason)
 		abortedEv := RolloutAbortedEvent{
-			Reason:  abortReason,
-			Message: reason,
+			Reason:     abortReason,
+			ReasonCode: canaryAbortCode(abortReason),
+			Message:    reason,
 		}
 		if emitErr := EmitRolloutAborted(ctx, r.logger, r.eventStore, release.BuildID, abortedEv); emitErr != nil {
 			// Logged inside EmitRolloutAborted; intentionally not failing
