@@ -53,12 +53,11 @@ type MeteringStore struct {
 	// standing is the grace period policy the plan tier is read with, the one the renders
 	// and the gates read it with (PlanLimitsStore).
 	standing standing.Policy
-	now      func() time.Time
 }
 
 // NewMeteringStore wraps the worker's dedicated pool.
 func NewMeteringStore(pool *pgxpool.Pool, policy standing.Policy) *MeteringStore {
-	return &MeteringStore{pool: pool, standing: policy, now: time.Now}
+	return &MeteringStore{pool: pool, standing: policy}
 }
 
 func (in MeterInput) sameParams() generated.MeterComputeParams {
@@ -290,7 +289,11 @@ func (s *MeteringStore) IsMeteringEnabled(ctx context.Context) (enabled bool, fo
 // a missing plan is not fatal). The read needs the worker role: subscriptions is under Row
 // Level Security.
 func (s *MeteringStore) GetPlanTierForTenant(ctx context.Context, tenantID string) (string, error) {
-	st, _, err := readAccountStanding(s.pool.QueryRow(ctx, accountSubscriptionQuery, tenantID), s.standing, s.now(), tenantID)
+	return s.planTier(s.pool.QueryRow(ctx, accountSubscriptionQuery, tenantID), tenantID)
+}
+
+func (s *MeteringStore) planTier(row scanner, tenantID string) (string, error) {
+	st, _, err := readAccountStanding(row, s.standing, tenantID)
 	if err != nil {
 		return "", fmt.Errorf("metering store: %w", err)
 	}

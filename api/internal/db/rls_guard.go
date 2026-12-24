@@ -228,6 +228,10 @@ var backgroundSweptTables = []struct {
 	// row (FOR KEY SHARE), which needs the UPDATE privilege and a policy that
 	// shows the row; a tenant the worker cannot see reads as a deleted one.
 	{"tenants", []string{"SELECT", "UPDATE"}},
+	// The plan and standing readers (store.PlanLimitsStore, store.MeteringStore) run on
+	// this pool: a subscription it cannot see reads as an Account without one, in good
+	// standing on the free plan, so a suspended Account would deploy (#1388).
+	{"subscriptions", []string{"SELECT"}},
 }
 
 // assertCommandReach refuses a pool that cannot run command on every row of

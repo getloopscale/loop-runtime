@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -36,8 +35,6 @@ type PlanLimitsStore struct {
 	DB db.DBTX
 	// Standing is the grace period policy the plan and the standing are evaluated with.
 	Standing standing.Policy
-	// Now is the clock the grace period is measured on; nil is time.Now.
-	Now func() time.Time
 }
 
 // NewPlanLimitsStore builds the adapter over a cross-tenant connection.
@@ -136,11 +133,7 @@ func (s *PlanLimitsStore) accountStanding(ctx context.Context, tenantID string) 
 	if s == nil || s.DB == nil {
 		return standing.Standing{}, false, fmt.Errorf("plan limits store: no database configured")
 	}
-	now := time.Now
-	if s.Now != nil {
-		now = s.Now
-	}
-	st, found, err := readAccountStanding(s.DB.QueryRow(ctx, accountSubscriptionQuery, tenantID), s.Standing, now(), tenantID)
+	st, found, err := readAccountStanding(s.DB.QueryRow(ctx, accountSubscriptionQuery, tenantID), s.Standing, tenantID)
 	if err != nil {
 		return standing.Standing{}, false, fmt.Errorf("plan limits store: %w", err)
 	}

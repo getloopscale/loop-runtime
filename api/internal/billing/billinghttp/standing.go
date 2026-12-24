@@ -54,13 +54,19 @@ func (h *BillingHandler) Standing(w http.ResponseWriter, r *http.Request) {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrPlatformDegraded.Wrap("the billing standing could not be read; retry or contact support"))
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(standingResponse(st)); err != nil {
+		h.logger.ErrorContext(r.Context(), "write billing standing", "tenant_id", uc.TenantID, "error", err)
+	}
+}
+
+// standingResponse is the body of GET /api/v1/billing/standing. Its deadline is written as
+// encoding/json writes a time.Time (RFC 3339 with the fraction), as the 402 writes it.
+func standingResponse(st standing.Standing) StandingResponse {
 	resp := StandingResponse{State: string(st.State), Plan: st.Plan}
 	if !st.GraceEndsAt.IsZero() {
 		end := st.GraceEndsAt.UTC()
 		resp.GraceEndsAt = &end
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
-		h.logger.ErrorContext(r.Context(), "write billing standing", "tenant_id", uc.TenantID, "error", err)
-	}
+	return resp
 }

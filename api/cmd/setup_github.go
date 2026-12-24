@@ -308,7 +308,7 @@ func (q pushBuildQuota) CheckBuildQuota(ctx context.Context, tenantID string) (g
 		return github.BuildQuotaResult{}, err
 	}
 	if st.RefusesChanges() {
-		return github.BuildQuotaResult{Message: billinghttp.AccountSuspendedMessage(st, q.upgradeURL), UpgradeURL: q.upgradeURL}, nil
+		return github.BuildQuotaResult{Code: billinghttp.AccountSuspendedCode, Message: billinghttp.AccountSuspendedSummary, UpgradeURL: q.upgradeURL}, nil
 	}
 	result, err := q.limiter.CheckUsage(ctx, tenantID, "builds_per_month", q.builds)
 	if err != nil {
@@ -317,7 +317,7 @@ func (q pushBuildQuota) CheckBuildQuota(ctx context.Context, tenantID string) (g
 	if result.Allowed {
 		return github.BuildQuotaResult{Allowed: true}, nil
 	}
-	return github.BuildQuotaResult{Message: policy.PlanLimitMessage(result), UpgradeURL: q.upgradeURL}, nil
+	return github.BuildQuotaResult{Code: "PLAN_LIMIT_EXCEEDED", Message: policy.PlanLimitMessage(result), UpgradeURL: q.upgradeURL}, nil
 }
 
 // commitStatusDomain is the domain the commit status's app link is composed on:

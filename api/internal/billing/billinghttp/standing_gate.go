@@ -72,7 +72,7 @@ func WriteAccountSuspended(w http.ResponseWriter, st standing.Standing, upgradeU
 		"message":        AccountSuspendedMessage(st, upgradeURL),
 		"plan":           st.Plan,
 		"state":          string(st.State),
-		"grace_ended_at": st.GraceEndsAt.UTC().Format(time.RFC3339),
+		"grace_ended_at": st.GraceEndsAt.UTC().Format(time.RFC3339Nano),
 		"upgrade_url":    upgradeURL,
 	})
 }
@@ -84,6 +84,11 @@ func AccountSuspendedMessage(st standing.Standing, upgradeURL string) string {
 		"Builds, deploys and changes to running apps are refused until the payment goes through. %s",
 		domain.PlanTier(st.Plan).DisplayName(), st.GraceEndsAt.UTC().Format("2006-01-02"), paymentAdvice(upgradeURL))
 }
+
+// AccountSuspendedSummary is the refusal where the room is short, the commit status of a
+// refused push (GitHub keeps 140 characters): what is refused and what to do. The status
+// links to the billing page.
+const AccountSuspendedSummary = "Account suspended: its plan renewal is unpaid. Update the payment method to build and deploy again."
 
 // paymentAdvice names the billing address when a person can open it from anywhere, as
 // policy.UpgradeAdvice does.
