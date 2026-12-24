@@ -583,6 +583,33 @@ func probePolicy(ctx context.Context) error {
 	}
 }
 
+// repeatedNames counts the names made under each kind and prefix in this process.
+var repeatedNames = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+// repeatedName is prefix-<run ID> the first time this process names a kind of object with
+// prefix, and prefix-<n>-<run ID> the n-th time, so a test run again by go test -count makes
+// objects of its own (#1408). Namespaces and environments count apart, so a test's n-th
+// environment and n-th namespace share their name. The name still ends with the run ID, which
+// tells this run's objects apart.
+func repeatedName(kind, prefix string) string {
+	repeatedNames.Lock()
+	defer repeatedNames.Unlock()
+	repeatedNames.n[kind+"/"+prefix]++
+	if n := repeatedNames.n[kind+"/"+prefix]; n > 1 {
+		return fmt.Sprintf("%s-%d-%s", prefix, n, runID)
+	}
+	return prefix + "-" + runID
+}
+
+// namespaceName names a namespace with repeatedName.
+func namespaceName(prefix string) string { return repeatedName("namespace", prefix) }
+
+// environmentName names an environment with repeatedName.
+func environmentName(prefix string) string { return repeatedName("environment", prefix) }
+
 // environmentOf maps a namespace to its environment, the value of its environment label.
 func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	n := &corev1.Namespace{}
@@ -594,7 +621,7 @@ func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	return env, ok && strings.HasSuffix(env, "-"+runID), nil
 }
 
-// namespace creates the namespace prefix-<run ID>, of environment env unless env is empty. A
+// namespace creates the namespace namespaceName(prefix), of environment env unless env is empty. A
 // namespace of an environment is held, as the operator holds it before its first write
 // (barrier.Writer.Hold): the hold is what lets the operator list the namespace. Here the
 // administrator makes it, since the environment's record is not open yet;
@@ -615,10 +642,10 @@ func namespace(ctx context.Context, prefix, env string) (string, error) {
 	return name, nil
 }
 
-// unheldNamespace creates the namespace prefix-<run ID>, of environment env unless env is
+// unheldNamespace creates the namespace namespaceName(prefix), of environment env unless env is
 // empty, without a hold.
 func unheldNamespace(ctx context.Context, prefix, env string) (string, error) {
-	name := prefix + "-" + runID
+	name := namespaceName(prefix)
 	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{runLabel: runID}}}
 	if env != "" {
 		n.Labels[barrier.EnvironmentLabel] = env

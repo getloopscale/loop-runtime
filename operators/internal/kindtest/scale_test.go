@@ -43,7 +43,7 @@ type scaled struct {
 func scaledEnvironment(t *testing.T, prefix string) *scaled {
 	t.Helper()
 	ctx := context.Background()
-	s := &scaled{env: prefix + "-" + runID}
+	s := &scaled{env: environmentName(prefix)}
 	var err error
 	if s.ns, err = namespace(ctx, prefix, s.env); err != nil {
 		t.Fatal(err)
