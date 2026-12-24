@@ -102,6 +102,9 @@ func TestFormalScriptsDoNotDownload(t *testing.T) {
 	}
 }
 
+// TestFormalTLCJarMatchesEveryPinnedHash holds each script that runs TLC to
+// one TLA_SHA256 equal to the hash of formal/tools/tla2tools.jar, and to a
+// sha256sum --check of the jar before it runs.
 func TestFormalTLCJarMatchesEveryPinnedHash(t *testing.T) {
 	root, scripts := formalScripts(t)
 	body, err := os.ReadFile(filepath.Join(root, "formal", "tools", "tla2tools.jar"))
@@ -111,22 +114,48 @@ func TestFormalTLCJarMatchesEveryPinnedHash(t *testing.T) {
 	sum := sha256.Sum256(body)
 	actual := hex.EncodeToString(sum[:])
 
-	pinned := 0
+	runners := 0
 	for _, script := range scripts {
 		rel, _ := filepath.Rel(root, script)
-		for _, line := range codeLines(t, script) {
-			m := pinnedHashPattern.FindStringSubmatch(line)
-			if m == nil {
-				continue
-			}
-			pinned++
-			if m[1] != actual {
-				t.Errorf("%s pins TLA_SHA256=%s, but formal/tools/tla2tools.jar has %s;\n"+
-					"    the jar, formal/tools/NOTICE and every TLA_SHA256 change together.", rel, m[1], actual)
+		lines := codeLines(t, script)
+		if !anyContains(lines, "tla2tools.jar") {
+			continue
+		}
+		runners++
+		var pins []string
+		for _, line := range lines {
+			if strings.Contains(line, "TLA_SHA256=") {
+				m := pinnedHashPattern.FindStringSubmatch(line)
+				if m == nil {
+					t.Errorf("%s assigns TLA_SHA256 in a form this test cannot read: %q; write TLA_SHA256=<64 hex digits>", rel, line)
+					continue
+				}
+				pins = append(pins, m[1])
 			}
 		}
+		if len(pins) != 1 {
+			t.Errorf("%s runs TLC with %d TLA_SHA256 pins, want exactly one", rel, len(pins))
+		}
+		for _, pin := range pins {
+			if pin != actual {
+				t.Errorf("%s pins TLA_SHA256=%s, but formal/tools/tla2tools.jar has %s;\n"+
+					"    the jar, formal/tools/NOTICE and every TLA_SHA256 change together.", rel, pin, actual)
+			}
+		}
+		if !anyContains(lines, "sha256sum --check") {
+			t.Errorf("%s runs TLC without a sha256sum --check of the jar", rel)
+		}
 	}
-	if pinned < 2 {
-		t.Errorf("found %d TLA_SHA256 pins under formal/, want one in each check.sh", pinned)
+	if runners < 2 {
+		t.Errorf("found %d scripts under formal/ that run tla2tools.jar, want both check.sh scripts", runners)
 	}
+}
+
+func anyContains(lines []string, s string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, s) {
+			return true
+		}
+	}
+	return false
 }
