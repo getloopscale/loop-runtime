@@ -29,6 +29,12 @@ func TestGoJobRunsTheAPIRBACEnvtestOnTheOperatorAdmissionRelease(t *testing.T) {
 		if step.If != "matrix.shard == 'api'" {
 			continue
 		}
+		if strings.HasPrefix(step.Uses, "actions/cache@") {
+			key, _ := step.With["key"].(string)
+			if !strings.Contains(key, "-"+admission["ENVTEST_K8S_VERSION"]+"-") || !strings.HasSuffix(key, "-"+admission["ENVTEST_ARCHIVE_SHA512"]) {
+				t.Errorf("the api shard caches the envtest archive under %q, not under operator-admission's version and SHA-512", key)
+			}
+		}
 		if strings.Contains(step.Run, "KUBEBUILDER_ASSETS=") {
 			installs = true
 			for _, key := range []string{"ENVTEST_K8S_VERSION", "ENVTEST_ARCHIVE_SHA512"} {
