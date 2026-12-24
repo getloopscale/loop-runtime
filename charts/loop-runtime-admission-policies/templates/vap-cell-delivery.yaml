@@ -261,13 +261,14 @@ spec:
     - expression: >-
         request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
         (has(object.spec.routes) && object.spec.routes.all(r,
-          (!has(r.middlewares) || r.middlewares.all(m, !has(m.namespace) || m.namespace in [request.namespace, 'traefik'])) &&
+          (!has(r.middlewares) || r.middlewares.all(m, !m.name.contains('@') &&
+            (!has(m.namespace) || m.namespace in ['', request.namespace, 'traefik']))) &&
           (!has(r.services) || !r.services.exists(svc, svc.name == 'keda-add-ons-http-interceptor-proxy' &&
             has(svc.namespace) && svc.namespace == 'keda') || (
             has(r.middlewares) && size(r.middlewares) > 0 &&
             r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
             (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
-              r.middlewares[size(r.middlewares) - 1].namespace == request.namespace)))))
+              r.middlewares[size(r.middlewares) - 1].namespace in ['', request.namespace])))))
       message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
       reason: Forbidden
     # Only an IngressRoute route reaches the interceptor, where the rule above holds it to the
@@ -337,6 +338,26 @@ spec:
               (!has(object.spec.failover.fallback.namespace) || object.spec.failover.fallback.namespace == '' ||
                 object.spec.failover.fallback.namespace == request.namespace))))))
       message: "A TraefikService leads only to Services of its own namespace."
+      reason: Forbidden
+    # A Middleware reaches other services and Middlewares too: the service of an errors page
+    # and of a tap, and the Middlewares of a chain. Each stays in its own namespace (a chain
+    # also takes the shared Middlewares of traefik), and a name with a provider is refused,
+    # as for the routes (#1324).
+    - expression: >-
+        request.resource.resource != 'middlewares' || request.operation == 'DELETE' || (
+          (!has(object.spec.errors) || !has(object.spec.errors.service) || (
+            !object.spec.errors.service.name.contains('@') &&
+            (!has(object.spec.errors.service.namespace) || object.spec.errors.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.tap) || !has(object.spec.tap.request) || !has(object.spec.tap.request.service) || (
+            !object.spec.tap.request.service.name.contains('@') &&
+            (!has(object.spec.tap.request.service.namespace) || object.spec.tap.request.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.tap) || !has(object.spec.tap.response) || !has(object.spec.tap.response.service) || (
+            !object.spec.tap.response.service.name.contains('@') &&
+            (!has(object.spec.tap.response.service.namespace) || object.spec.tap.response.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.chain) || !has(object.spec.chain.middlewares) ||
+            object.spec.chain.middlewares.all(m, !m.name.contains('@') &&
+              (!has(m.namespace) || m.namespace in ['', request.namespace, 'traefik']))))
+      message: "A Middleware leads only to Services of its own namespace and to Middlewares of its own namespace or traefik, never by provider name."
       reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
