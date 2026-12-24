@@ -72,7 +72,26 @@ tests:
               severity: "warning"
             exp_annotations:
               summary: "Fewer barrier server pods are available than their disruption budget keeps"
-              description: "A node's loss now takes the cell's writes in the environments down. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
+              description: "No node of the barrier can be drained, and one more pod's loss leaves the cell nearer to no barrier at all. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
+  # LoopRuntimeBarrierReplicasLow without the budget's series (kube-state-metrics without
+  # its poddisruptionbudgets collector): one pod is available, under the chart's default.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
+        values: '3x5 1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeBarrierReplicasLow
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              namespace: "loop-runtime-system"
+              deployment: "loop-runtime-barrier"
+              loop_runtime_component: "barrier"
+              severity: "warning"
+            exp_annotations:
+              summary: "Fewer barrier server pods are available than their disruption budget keeps"
+              description: "No node of the barrier can be drained, and one more pod's loss leaves the cell nearer to no barrier at all. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
   # LoopRuntimeBarrierReplicasLow stays silent: the budget's two pods are available, a
   # deployment of that name in another namespace is down, and another cell's budget is
   # higher.

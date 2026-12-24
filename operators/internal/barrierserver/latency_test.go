@@ -56,13 +56,12 @@ func quantiles(ds []time.Duration) string {
 	return fmt.Sprintf("n=%d p50=%v p99=%v max=%v", len(s), at(0.50).Round(time.Microsecond), at(0.99).Round(time.Microsecond), s[len(s)-1].Round(time.Microsecond))
 }
 
-// The registrations answer every review, within its timeout, while many CREATEs arrive at
-// once (#1407). Each handler reads the API server live, so its answer waits on the API server
-// under the same load. Two streams run together:
-//   - the operator writes through the barrier into environments with open records, as
-//     barrier.Writer does: the fence admits each attempt into its environment's record, a
-//     read and an update of that record. The load runs twice: one writer per record, then
-//     five writers sharing each record, whose updates conflict and are read again;
+// loadRig starts an API server, the barrier's server and its registrations, with environments
+// whose records are open, and returns a load to run against them. Each load sends 2000
+// CREATEs from 100 parallel clients in two streams:
+//   - the operator writes through the barrier, as barrier.Writer does: the fence admits each
+//     attempt into its environment's record, a read and an update of that record. envOf
+//     names the record each of the 50 operator clients writes to;
 //   - the platform's admin writes in the same namespaces, which the cleanup admission and
 //     the exclusion review (the exclusion refuses them, as it refuses every writer but the
 //     operator there).
@@ -72,9 +71,8 @@ func quantiles(ds []time.Duration) string {
 // the first error of the webhooks it calls in parallel, so the admin's stream, which the
 // exclusion refuses, could hide a timeout of the cleanup admission; the operator's stream
 // cannot, as every webhook it is sent admits it. The latencies, and each registration's
-// timeout, are logged and not asserted: the margin is read from them, and a bound in time
-// would make the test depend on the machine it runs on.
-func TestTheBarrierAnswersEveryReviewUnderParallelCreates(t *testing.T) {
+// timeout, are logged and not asserted: a bound in time would depend on the machine.
+func loadRig(t testing.TB) func(t testing.TB, envOf func(worker int) int) {
 	const (
 		environments = 50
 		workers      = 50
@@ -200,7 +198,7 @@ func TestTheBarrierAnswersEveryReviewUnderParallelCreates(t *testing.T) {
 	tm.took = map[string][]time.Duration{}
 	tm.mu.Unlock()
 
-	load := func(t *testing.T, envOf func(worker int) int) {
+	return func(t testing.TB, envOf func(worker int) int) {
 		type result struct {
 			who  string
 			took time.Duration
@@ -272,6 +270,22 @@ func TestTheBarrierAnswersEveryReviewUnderParallelCreates(t *testing.T) {
 			}
 		}
 	}
-	t.Run("one writer per record", func(t *testing.T) { load(t, func(w int) int { return w }) })
-	t.Run("five writers per record", func(t *testing.T) { load(t, func(w int) int { return w % (workers / 5) }) })
+}
+
+// The registrations answer every review while many CREATEs arrive at once (#1407), each
+// operator client on a record of its own: the fence's update of a record meets no other.
+func TestTheBarrierAnswersEveryReviewUnderParallelCreates(t *testing.T) {
+	loadRig(t)(t, func(w int) int { return w })
+}
+
+// BenchmarkTheFenceWithFiveWritersPerRecord measures the fence when five operator clients
+// share each record, whose updates then conflict and are read again (#1490). Its latency
+// depends on the machine: it is measured here, with go test -bench, and never asserted.
+func BenchmarkTheFenceWithFiveWritersPerRecord(b *testing.B) {
+	load := loadRig(b)
+	// The API server's start, the records and the warm-up are not the load.
+	b.ResetTimer()
+	for range b.N {
+		load(b, func(w int) int { return w % 10 })
+	}
 }

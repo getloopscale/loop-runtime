@@ -27,17 +27,20 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -238,6 +241,9 @@ type Store struct {
 	// to CleanupWebhooks (ExemptNamespaces): no environment owns one, or a CREATE there in a
 	// namespace created again for cleanup would go undecided. Open refuses to run without it.
 	Exempt []string
+	// Retry spaces the reads of the record after a conflicting write: its Duration is the
+	// first wait, growing by Factor with Jitter up to Cap. The zero value is DefaultRetry.
+	Retry wait.Backoff
 }
 
 // Name is the ConfigMap that holds the record of an environment.
@@ -384,7 +390,8 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 // again, so every decision is taken on the record it replaces. decide returning an error
 // stops without writing.
 func (s *Store) change(ctx context.Context, environment string, decide func(*Record) (bool, error)) error {
-	for {
+	retry := s.retry()
+	for attempt := 1; ; attempt++ {
 		r, err := s.Get(ctx, environment)
 		if err != nil {
 			return err
@@ -395,14 +402,41 @@ func (s *Store) change(ctx context.Context, environment string, decide func(*Rec
 		}
 		err = s.write(ctx, environment, r)
 		if apierrors.IsConflict(err) {
-			if ctx.Err() != nil {
-				return ctx.Err()
+			// Another writer changed the record since the read. Reading again at once makes
+			// writers that share a record a storm of reads and writes of one object (#1490):
+			// wait, longer after each loss, with jitter so they part.
+			if err := sleep(ctx, retry.Step()); err != nil {
+				return fmt.Errorf("write the record of %s: gave up after %d attempts, each in conflict with another writer: %w", environment, attempt, err)
 			}
 			continue
 		}
 		if err != nil {
 			return fmt.Errorf("write the record of %s: %w", environment, err)
 		}
+		return nil
+	}
+}
+
+// DefaultRetry is the wait after a conflicting write of a record when Store.Retry is unset:
+// 5 ms first, doubled after each loss up to 250 ms, each wait drawn from [d, 2d). The
+// writer's context bounds the whole, the webhook's timeout for an admission.
+var DefaultRetry = wait.Backoff{Duration: 5 * time.Millisecond, Factor: 2, Jitter: 1, Cap: 250 * time.Millisecond, Steps: math.MaxInt32}
+
+func (s *Store) retry() wait.Backoff {
+	if s.Retry.Duration > 0 {
+		return s.Retry
+	}
+	return DefaultRetry
+}
+
+// sleep waits d, or returns the context's error if it ends first.
+func sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
 		return nil
 	}
 }

@@ -6,7 +6,8 @@
 # rules of this chart rendered with its defaults, and every expression reads series that
 # exist only once the barrier server and its registrations do, so a cell without the
 # barrier never fires them. For the same reason no threshold comes from this chart's
-# values: the replica warning compares with the cell's own disruption budget. A Deployment
+# values: the replica warning compares with the cell's own disruption budget, and falls back
+# on the chart's default only where kube-state-metrics exports no budget for the barrier. A Deployment
 # deleted while its registrations stay fires LoopRuntimeBarrierUnreachable.
 # The API server refuses a write when it cannot call a registration that fails closed. Any
 # such refusal means the barrier server is down or unreachable, and the cell's writes in the
@@ -35,16 +36,24 @@ spec:
             description: "Writes the webhook {{`{{ $labels.name }}`}} registers are refused for 2 minutes: the barrier server in {{ $ns }} is down or unreachable. {{ $runbook }}"
         - alert: LoopRuntimeBarrierReplicasLow
           expr: |
-            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"}
-              < on (cluster, namespace)
-            kube_poddisruptionbudget_status_desired_healthy{namespace="{{ $ns }}", poddisruptionbudget="loop-runtime-barrier"}
+            (
+              kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"}
+                < on (cluster, namespace)
+              kube_poddisruptionbudget_status_desired_healthy{namespace="{{ $ns }}", poddisruptionbudget="loop-runtime-barrier"}
+            )
+            or
+            (
+              kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"} < {{ .Values.cellBarrier.minAvailable }}
+                unless on (cluster, namespace)
+              kube_poddisruptionbudget_status_desired_healthy{namespace="{{ $ns }}", poddisruptionbudget="loop-runtime-barrier"}
+            )
           for: 5m
           labels:
             severity: warning
             loop_runtime_component: barrier
           annotations:
             summary: "Fewer barrier server pods are available than their disruption budget keeps"
-            description: "A node's loss now takes the cell's writes in the environments down. {{ $runbook }}"
+            description: "No node of the barrier can be drained, and one more pod's loss leaves the cell nearer to no barrier at all. {{ $runbook }}"
         - alert: LoopRuntimeBarrierDown
           expr: |
             kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"} == 0
