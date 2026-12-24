@@ -373,3 +373,31 @@ func TestAWriteWithoutADefiniteAnswerIsIndeterminate(t *testing.T) {
 		})
 	}
 }
+
+// TestAForeignControllerIsNoRoot: only a controller reference to an OwnershipRoot names the
+// root of a write; another controller, or a root that is not the controller, does not.
+func TestAForeignControllerIsNoRoot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }))
+	defer srv.Close()
+	cfg := &rest.Config{Host: srv.URL}
+	sink := &effectSink{}
+	releaseapply.RecordEffects(cfg, sink)
+	dyn, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion("v1")
+	obj.SetKind("ConfigMap")
+	obj.SetName("a")
+	obj.SetOwnerReferences([]metav1.OwnerReference{
+		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "1", Controller: ptr.To(true)},
+		{APIVersion: loopruntimev1.GroupVersion.String(), Kind: "OwnershipRoot", Name: "root", UID: "2"},
+	})
+	// The fake server answers with no body, which the client cannot decode: only the effect
+	// matters here.
+	_, _ = dyn.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace("n").Create(context.Background(), obj, metav1.CreateOptions{})
+	if effects := sink.all(); len(effects) != 1 || effects[0].Root != "" {
+		t.Errorf("effects %+v, want one with no root", effects)
+	}
+}

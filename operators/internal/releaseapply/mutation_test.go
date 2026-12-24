@@ -201,6 +201,46 @@ var mutants = []mutationtest.Mutant{
 		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
 		CaughtBy: []string{"TestStatusSchemaFollowsThePublishedReleases"},
 		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 2, outside 1.."},
+	{Name: "a patch is no effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tcase http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:", To: "\tcase http.MethodPost, http.MethodPut, http.MethodDelete:"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "and the effect log does not"},
+	{Name: "a dry run is an effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "if _, dry := req.URL.Query()[\"dryRun\"]; dry {", To: "if _, dry := req.URL.Query()[\"dryRun\"]; dry && false {"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "nor a dry run"},
+	{Name: "an effect does not read what it sends", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tread(&e, req.Header.Get(\"Content-Type\"), body)\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "update a: precondition"},
+	{Name: "a protobuf body is not read", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "if strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {", To: "if false {"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "creates of a"},
+	{Name: "an apply is recorded as a patch", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.Verb = VerbApply\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "effects apply b"},
+	{Name: "an effect does not name its attempt", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\te.Attempt, _ = barrier.AttemptIDOf(req.Context())\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "create c: attempt"},
+	{Name: "an effect does not name its release", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.ReleaseUID, e.Revision = r.uid, r.revision\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "creates of a"},
+	{Name: "an effect takes another controller's reference for its root", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "ref.APIVersion == loopruntimev1.GroupVersion.String() && ref.Kind == \"OwnershipRoot\"", To: "ref.APIVersion != \"\""}},
+		CaughtBy: []string{"TestAForeignControllerIsNoRoot"},
+		Cause:    "want no root"},
+	{Name: "a 5xx is a refused effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400:"}},
+		CaughtBy: []string{"TestAWriteWithoutADefiniteAnswerIsIndeterminate"},
+		Cause:    "want one indeterminate"},
+	{Name: "a 408 is a refused effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400 && code < 500:"}},
+		CaughtBy: []string{"TestAWriteWithoutADefiniteAnswerIsIndeterminate"},
+		Cause:    "request_timeout"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
