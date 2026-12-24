@@ -282,7 +282,8 @@ func TestDeliveryStatusOfAnEnvironmentBeingDeletedIsStale(t *testing.T) {
 }
 
 // The confirmation takes the environment's row before the command, the order of every
-// other function that takes both: it waits behind a transaction that holds the row.
+// other function that takes both: it waits behind a transaction that holds the row, and
+// holds no lock on the command while it waits.
 func TestDeliveryConfirmationWaitsForTheEnvironmentsRow(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "del-order", "cell-0")
@@ -301,6 +302,17 @@ func TestDeliveryConfirmationWaitsForTheEnvironmentsRow(t *testing.T) {
 		deleted, confirmErr = f.dispatch.ConfirmRetirement(context.Background(), ports.DeliveryRetirement{Claim: claimOf(c), DeletedUpTo: 1})
 	}()
 	f.waitBlockedCount(t, holderPID, 1)
+	// While it waits it holds nothing of the command: a function that took the command
+	// first would wait for the environment's row holding it, the order that deadlocks
+	// against delivery_record_revision.
+	probe, err := f.admin.Begin(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := probe.Exec(context.Background(), `SELECT 1 FROM delivery_commands WHERE id = $1 FOR UPDATE NOWAIT`, c.ID); err != nil {
+		t.Errorf("the waiting confirmation holds the command: %v", err)
+	}
+	_ = probe.Rollback(context.Background())
 	if err := holder.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
