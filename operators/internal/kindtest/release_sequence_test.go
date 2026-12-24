@@ -211,7 +211,7 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 	var last error
 	for step := 0; ; step++ {
 		if step == maxSteps || time.Now().After(deadline) {
-			t.Fatalf("%s\nrelease %d did not settle after %d steps; the last error: %v", what, r.Revision, step, last)
+			t.Fatalf("%s\nrelease %d did not settle after %d steps; the last error: %v\nthe writes of the release:\n%s", what, r.Revision, step, last, trace(in, log.all()))
 		}
 		settled, err := d.step(ctx, r.Revision, s)
 		if settled {
@@ -221,7 +221,7 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		case errors.Is(err, releaseprop.ErrCrashed):
 			d = operator()
 		case definitive(err):
-			t.Fatalf("%s\nrelease %d, step %d: no later step can get past this: %v", what, r.Revision, step, err)
+			t.Fatalf("%s\nrelease %d, step %d: no later step can get past this: %v\nthe writes of the release:\n%s", what, r.Revision, step, err, trace(in, log.all()))
 		case err != nil:
 			last = err
 			time.Sleep(100 * time.Millisecond)
@@ -239,6 +239,20 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		}
 	}
 	return effects
+}
+
+// trace lists the writes of a release as the injector counted them, then the effects the
+// operator's log recorded of them.
+func trace(in *releaseprop.Injector, effects []releaseapply.Effect) string {
+	var b strings.Builder
+	for _, line := range in.Trace() {
+		fmt.Fprintf(&b, "  %s\n", line)
+	}
+	b.WriteString("the effects:\n")
+	for _, e := range effects {
+		fmt.Fprintf(&b, "  %s %s %s/%s root=%q attempt=%s audit=%s: %s %d\n", e.Verb, e.Resource.GroupResource(), e.Namespace, e.Name, e.Root, e.Attempt, e.AuditID, e.Outcome, e.Code)
+	}
+	return b.String()
 }
 
 // definitive is an error no later step of the operator can change: the API server's roles or
@@ -383,8 +397,10 @@ func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Se
 	}
 	thirdParty := func(ns, name string) {
 		one := intstr.FromInt32(1)
+		// Only a field the component's own budget sets to the same value: an apply over it would
+		// share the field instead of conflicting, and take the object over.
 		pdb := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-			Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &one, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"owner": "a-third-party"}}}}
+			Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &one}}
 		if err := admin.Create(ctx, pdb); err != nil {
 			t.Fatalf("the third party's PodDisruptionBudget %s/%s: %v", ns, name, err)
 		}
