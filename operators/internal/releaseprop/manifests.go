@@ -45,6 +45,16 @@ var InvalidAt = func() int {
 	return slices.IndexFunc(objs, func(o *unstructured.Unstructured) bool { return o.GetKind() == "Deployment" })
 }()
 
+// CollisionAt is the number of objects of a component the API server stores before the
+// operator meets the third party's ConfigMap (ConfigName), in the snapshot's order.
+var CollisionAt = func() int {
+	objs := Objects(Params{Namespace: "ns", Image: "image"}, Component{Name: "c", Template: "a", Scale: ScaleFixedOne})
+	return slices.IndexFunc(objs, func(o *unstructured.Unstructured) bool { return o.GetKind() == "ConfigMap" })
+}()
+
+// ConfigName is the name of a component's ConfigMap.
+func ConfigName(c Component) string { return Base(c) + "-config" }
+
 // Base is the name of a component's objects: the component and its content, so two contents
 // of one component never share an object, and a reused root keeps its objects.
 func Base(c Component) string { return c.Name + "-" + c.Digest()[:8] }
@@ -55,7 +65,7 @@ func meta(p Params, name string) map[string]any {
 
 func configMap(p Params, c Component, base string) map[string]any {
 	return map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(p, base+"-config"),
+		"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(p, ConfigName(c)),
 		"data": map[string]any{"template": c.Template, "scale": string(c.Scale)},
 	}
 }

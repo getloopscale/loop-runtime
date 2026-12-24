@@ -200,6 +200,18 @@ for role in clusterrole/loop-runtime-delivery-operator clusterrole/loop-runtime-
 done
 kubectl apply -f "$work/rbac-cell-delivery.yaml"
 
+# The cell's CRDs, from the chart and the values the cell helmfile installs them with: the
+# release sequence tests write EnvironmentReleases and the operator's OwnershipRoots.
+helm dependency build "$repo/charts/loop-runtime-crds" >/dev/null
+helm template loop-runtime-crds "$repo/charts/loop-runtime-crds" \
+  --values "$repo/charts/loop-runtime-crds/values-cell.yaml" >"$work/loop-runtime-crds.yaml"
+for crd in environmentreleases ownershiproots; do
+  grep -q "name: $crd.runtime.getloopscale.com$" "$work/loop-runtime-crds.yaml" || { echo "the cell's CRDs hold no $crd" >&2; exit 1; }
+done
+kubectl apply --server-side -f "$work/loop-runtime-crds.yaml"
+kubectl wait --for condition=Established --timeout=60s \
+  crd/environmentreleases.runtime.getloopscale.com crd/ownershiproots.runtime.getloopscale.com
+
 # The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
 # version, so the check below sees the digest the node pulled.
 kubectl create namespace kind-images
