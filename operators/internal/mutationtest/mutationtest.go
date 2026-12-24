@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,31 @@ func MutatedFiles() (map[string]string, error) {
 	}
 	return files, nil
 }
+
+// ShardEnv names the environment variable that splits a package's mutants across runs, as
+// "i/n" for the i-th of n runs, i counted from zero: the run keeps the mutants whose index in
+// the table leaves i when divided by n, so the n runs together run every mutant once. Unset,
+// a run keeps every mutant. The CI job of the package declares one run per i
+// (.github/workflows/ci.yml, operator-admission).
+const ShardEnv = "MUTATIONTEST_SHARD"
+
+// Shard parses a value of ShardEnv: index i and count n, with 0 <= i < n. The empty value is
+// the one run of every mutant, 0 of 1.
+func Shard(value string) (index, count int, err error) {
+	if value == "" {
+		return 0, 1, nil
+	}
+	i, n, ok := strings.Cut(value, "/")
+	index, errI := strconv.Atoi(i)
+	count, errN := strconv.Atoi(n)
+	if !ok || errI != nil || errN != nil || count < 1 || index < 0 || index >= count {
+		return 0, 0, fmt.Errorf("%s=%q: want i/n with 0 <= i < n, such as 0/3", ShardEnv, value)
+	}
+	return index, count, nil
+}
+
+// InShard reports whether the mutant at index m of the table runs in shard index of count.
+func InShard(m, index, count int) bool { return m%count == index }
 
 // Mutant is one broken guard.
 type Mutant struct {
@@ -101,8 +127,18 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	if parallel <= 0 {
 		parallel = 4
 	}
+	shard, shards, err := Shard(os.Getenv(ShardEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shards > 1 {
+		t.Logf("shard %d of %d: the mutants at the indexes that leave %d when divided by %d", shard, shards, shard, shards)
+	}
 	sem := make(chan struct{}, parallel)
 	for i, m := range mutants {
+		if !InShard(i, shard, shards) {
+			continue
+		}
 		var env []string
 		if cfg.Env != nil {
 			env = cfg.Env(i)

@@ -39,3 +39,32 @@ func TestOnlyTheNamedFailureCatchesAMutant(t *testing.T) {
 		})
 	}
 }
+
+// The n shards of a table run each of its mutants exactly once, and a malformed shard is an
+// error, never a run of no mutant or of all of them.
+func TestShardsRunEveryMutantOnce(t *testing.T) {
+	for _, count := range []int{1, 2, 3, 7} {
+		for m := range 100 {
+			runs := 0
+			for index := range count {
+				if mutationtest.InShard(m, index, count) {
+					runs++
+				}
+			}
+			if runs != 1 {
+				t.Errorf("mutant %d runs in %d of %d shards, want 1", m, runs, count)
+			}
+		}
+	}
+	for value, want := range map[string][2]int{"": {0, 1}, "0/3": {0, 3}, "2/3": {2, 3}} {
+		index, count, err := mutationtest.Shard(value)
+		if err != nil || index != want[0] || count != want[1] {
+			t.Errorf("Shard(%q) = %d, %d, %v, want %d, %d", value, index, count, err, want[0], want[1])
+		}
+	}
+	for _, value := range []string{"3/3", "-1/3", "1/0", "1", "a/3", "1/b", "1/3/4"} {
+		if _, _, err := mutationtest.Shard(value); err == nil {
+			t.Errorf("Shard(%q) is no error, want one", value)
+		}
+	}
+}
