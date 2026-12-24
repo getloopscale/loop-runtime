@@ -302,9 +302,10 @@ StoreRecreate ==
               /\ stale' \in {FALSE, StaleAdmission}
               \* What the cache can still show is the namespace gone just before, with its label:
               \* after a second recreation, the one created again for cleanup. With
-              \* StaleUnlabeled, it can show it with neither label, as a namespace with only the
-              \* delivery label, or none, would be.
-              /\ staleLabel' \in IF StaleUnlabeled THEN {label, "none"} ELSE {label}
+              \* StaleUnlabeled, it can show the environment's namespace with neither label, as a
+              \* namespace with only the delivery label, or none, would be. One created for
+              \* cleanup carries its label from its CREATE, and the cache never shows it without.
+              /\ staleLabel' \in IF StaleUnlabeled /\ label # "cleanup" THEN {label, "none"} ELSE {label}
               /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, nsAdmitted, lateRefused>>
          ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, stale, staleLabel, lateRefused>>
     \* Its end is resolved on the record.
@@ -423,8 +424,9 @@ AdmitLate ==
 
 CheckLate ==
     /\ late \in {"checking", "second"} /\ late' = CleanupStep(late, CheckLateLive)
-    \* Only a refusal the cache could not have made is the read's.
-    /\ lateRefused' = (lateRefused \/ (late' = "none" /\ CachedLabel # "cleanup"))
+    \* Only a refusal the cache could not have made, of the namespace read with its cleanup
+    \* label, is the read's: a namespace gone is refused without a label to read.
+    /\ lateRefused' = (lateRefused \/ (late' = "none" /\ phase # "gone" /\ label = "cleanup" /\ CachedLabel # "cleanup"))
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel>>
 
 StoreLate ==
