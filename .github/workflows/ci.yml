@@ -739,7 +739,9 @@ jobs:
   # agent writing releases as its ServiceAccount (operators/internal/deliveryagent), and the health
   # of a component by its role, with the template checked by a dry-run apply (operators/internal/health). All run on the
   # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
-  # 1.34.1 is the newest 1.34 envtest release). setup-envtest verifies every binary against the release index.
+  # 1.34.1 is the newest 1.34 envtest release). infra/tools/install-envtest.sh installs them from the
+  # release archive, checked against the SHA-512 pinned below and kept in the Actions cache, so
+  # no run reads the envtest index and a restored run asks GitHub Releases nothing (#1169).
   # operators/internal/envtestguard proves that no envtest process outlives a test binary killed by a
   # timeout or a signal.
   # The packages run in shards on runners of their own: each package starts its own API
@@ -799,12 +801,10 @@ jobs:
     env:
       GOWORK: "off"
       ENVTEST_K8S_VERSION: 1.34.1
-      # controller-runtime v0.24.1, the version operators/go.mod requires.
-      SETUP_ENVTEST_REF: 3be3f1bf2b2fcc6b5c9510d55c6a9972294653d0
-      # The envtest index at the controller-tools commit that published 1.34.1. Its
-      # entries carry the SHA-512 setup-envtest checks the archive against; the
-      # default index is the one at HEAD, which moves.
-      ENVTEST_INDEX: https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/4ce4f2c70fbd01c6a816c2dd62764f777474c56a/envtest-releases.yaml
+      # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz, as the envtest index at the
+      # controller-tools commit that published 1.34.1 (4ce4f2c70fbd01c6a816c2dd62764f777474c56a)
+      # gives it. infra/images/heavy-job/Dockerfile pins the same.
+      ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
@@ -831,13 +831,19 @@ jobs:
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
 
+      # The archive, not the unpacked binaries, is cached: install-envtest.sh checks its SHA-512
+      # on every run, restored or downloaded.
+      - name: envtest archive (cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: envtest-${{ env.ENVTEST_K8S_VERSION }}-linux-amd64-${{ env.ENVTEST_ARCHIVE_SHA512 }}
+
       - name: envtest binaries
         run: |
           set -euo pipefail
-          GOBIN="${RUNNER_TEMP}/bin" go install "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}"
-          assets="$("${RUNNER_TEMP}/bin/setup-envtest" use "${ENVTEST_K8S_VERSION}" --index "${ENVTEST_INDEX}" --bin-dir "${RUNNER_TEMP}/envtest" -p path)"
-          test -x "${assets}/kube-apiserver" && test -x "${assets}/etcd"
-          echo "KUBEBUILDER_ASSETS=${assets}" >>"${GITHUB_ENV}"
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+          echo "KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest" >>"${GITHUB_ENV}"
 
       - name: Admission tests
         working-directory: loop-runtime/operators

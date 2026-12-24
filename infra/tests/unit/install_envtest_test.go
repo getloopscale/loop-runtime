@@ -182,14 +182,20 @@ func TestInstallEnvtestRefusesAnArchiveWithAnotherSha512(t *testing.T) {
 	}
 }
 
+// An archive without one of the binaries installs none of them.
 func TestInstallEnvtestRefusesAnArchiveWithoutABinary(t *testing.T) {
 	archive := envtestArchive(t, "controller-tools/envtest/etcd", "controller-tools/envtest/kubectl")
 	base, _ := envtestReleases(t, archive, 0)
 	dir := t.TempDir()
 
-	out, err := installEnvtest(t, base, sha512Hex(archive), filepath.Join(dir, "envtest.tar.gz"), filepath.Join(dir, "envtest"))
-	if err == nil || !strings.Contains(out, "kube-apiserver") {
+	dest := filepath.Join(dir, "envtest")
+	out, err := installEnvtest(t, base, sha512Hex(archive), filepath.Join(dir, "envtest.tar.gz"), dest)
+	if err == nil || !strings.Contains(out, "has no controller-tools/envtest/kube-apiserver") {
 		t.Fatalf("err %v, want a refusal naming kube-apiserver:\n%s", err, out)
+	}
+	// Nothing is installed: half an envtest would start etcd and then fail on the API server.
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Errorf("%s exists after the refusal", dest)
 	}
 }
 

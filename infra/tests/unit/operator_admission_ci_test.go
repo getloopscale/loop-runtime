@@ -90,16 +90,12 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	if !regexp.MustCompile(`^1\.34\.\d+$`).MatchString(job.Env["ENVTEST_K8S_VERSION"]) {
 		t.Errorf("ENVTEST_K8S_VERSION = %q, want the 1.34 line the cells run", job.Env["ENVTEST_K8S_VERSION"])
 	}
-	if !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(job.Env["SETUP_ENVTEST_REF"]) {
-		t.Errorf("SETUP_ENVTEST_REF = %q, want a commit SHA", job.Env["SETUP_ENVTEST_REF"])
-	}
 	var installs, runs bool
 	for _, step := range job.Steps {
 		if step.Uses != "" && !strings.HasPrefix(step.Uses, "./") && !regexp.MustCompile(`@[0-9a-f]{40}( |$)`).MatchString(step.Uses) {
 			t.Errorf("step %q uses %q, not pinned to a commit SHA", step.Name, step.Uses)
 		}
-		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
-			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
+		installs = installs || strings.Contains(step.Run, "infra/tools/install-envtest.sh \"${ENVTEST_K8S_VERSION}\"") && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
 		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"`}) &&
 			step.Env["PACKAGES"] == "${{ matrix.packages }}" && step.Env["RUN"] == "${{ matrix.run }}" && step.Env["MUTATIONTEST_SHARD"] == "${{ matrix.mutants }}"
 	}
@@ -140,7 +136,7 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 	}
 	if !installs {
-		t.Error("no step installs setup-envtest at SETUP_ENVTEST_REF and exports KUBEBUILDER_ASSETS for ENVTEST_K8S_VERSION")
+		t.Error("no step installs the envtest binaries of ENVTEST_K8S_VERSION and exports KUBEBUILDER_ASSETS")
 	}
 	if !runs {
 		t.Error("no step runs the tests of operators/internal/deliveryadmission, operators/internal/celldelivery, operators/internal/barrier, operators/internal/roots, operators/internal/exclusion and operators/internal/deliveryagent")
@@ -164,41 +160,6 @@ func TestCIGateReadsTheOperatorAdmissionResult(t *testing.T) {
 	}
 	if len(found) != 1 || found[0] != want {
 		t.Errorf("ci-gate steps set OPERATOR_ADMISSION to %q, want exactly one step setting it to %q", found, want)
-	}
-}
-
-// setup-envtest picks its binaries from an index. Its default is the index at
-// controller-tools HEAD, which moves; the job pins it to one commit, whose index
-// also fixes the SHA-512 setup-envtest checks the archive against.
-func TestOperatorAdmissionJobPinsTheEnvtestIndex(t *testing.T) {
-	job := ciJobs(t, "ci.yml")["operator-admission"]
-	var wf struct {
-		Jobs map[string]struct {
-			Env map[string]string `yaml:"env"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &wf); err != nil {
-		t.Fatal(err)
-	}
-	index := wf.Jobs["operator-admission"].Env["ENVTEST_INDEX"]
-	pinned := regexp.MustCompile(`^https://raw\.githubusercontent\.com/kubernetes-sigs/controller-tools/[0-9a-f]{40}/envtest-releases\.yaml$`)
-	if !pinned.MatchString(index) {
-		t.Errorf("ENVTEST_INDEX = %q, want the controller-tools envtest index at a commit SHA", index)
-	}
-	var uses int
-	for _, step := range job.Steps {
-		for _, line := range strings.Split(step.Run, "\n") {
-			if !strings.Contains(line, "setup-envtest\" use ") {
-				continue
-			}
-			uses++
-			if !strings.Contains(line, `--index "${ENVTEST_INDEX}"`) {
-				t.Errorf("setup-envtest runs without the pinned index: %s", strings.TrimSpace(line))
-			}
-		}
-	}
-	if uses == 0 {
-		t.Error("no step runs setup-envtest use")
 	}
 }
 
