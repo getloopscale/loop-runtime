@@ -6,7 +6,6 @@ package argo
 import (
 	"bytes"
 	"os/exec"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,17 +25,13 @@ import (
 //   - neither → empty (NEVER "unknown" — that sentinel was removed in
 //     M07 Ralph iter 5; downstream code gates on empty, not the sentinel)
 //
-// These shell tests rely on /bin/sh + sed (POSIX); the test Skips on
-// Windows where /bin/sh isn't available.
+// These shell tests rely on /bin/sh + sed (POSIX), as the build cluster's pods do.
 
 // extractRekorURL runs the canonical shell extraction pipeline from
 // cosign_attest.go against the supplied attest stdout, with the
 // supplied REKOR_URL env. Returns the resulting REKOR_ENTRY_URL.
 func extractRekorURL(t *testing.T, attestOutput, rekorURL string) string {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("sed pipeline requires POSIX shell")
-	}
 	// Mirror the exact extraction logic from cosign_attest.go
 	// (lines ~181-187). Keep this in sync with the script template.
 	script := `

@@ -43,7 +43,7 @@ func runComponentCount(t *testing.T, sbomPath string) string {
 	t.Helper()
 	// The scanner image has python3 (through aws-cli) and no jq.
 	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed; the scanner image provides it")
+		t.Fatalf("python3 is required to run the scanner image's component count: %v", err)
 	}
 	out, err := exec.Command("sh", "-c", componentCountSnippet(t, sbomPath)).Output()
 	if err != nil {
