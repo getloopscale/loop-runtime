@@ -108,6 +108,7 @@ paths:
       - projects
       summary: Create a project
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create a project
 
@@ -165,6 +166,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "202":
           description: build accepted
           content:
@@ -294,6 +296,7 @@ paths:
       - environments
       summary: Create an environment
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create an environment
 
@@ -334,6 +337,7 @@ paths:
       - domains
       summary: Add a custom domain
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: add a custom domain
 
@@ -661,6 +665,7 @@ paths:
       tags: [domains]
       summary: Trigger domain verification
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200":
           description: verification result
           content:
@@ -698,6 +703,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200": {description: connected}
     delete:
       tags: [projects]
@@ -751,6 +757,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200": {description: promoted}
         "409": {description: conflict}
 
@@ -764,6 +771,7 @@ paths:
         The cells finish the rollout afterwards; the project status shows the target as the
         active release when it completed, and the release rolled back from when it failed.
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "202": {description: "rollback started (status in_progress); rollback_id names its record"}
         "409": {description: no previous release}
 
@@ -795,7 +803,7 @@ paths:
             schema: {type: object, additionalProperties: true}
       responses:
         "200": {description: scaled}
-        "402": {description: plan upgrade required}
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "404": {description: "project not found (PROJECT_NOT_FOUND), or an app the active release of the environment does not declare (APP_NOT_FOUND)"}
         "503":
           description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED); the scale was not saved, the running app is unchanged, and Retry-After says when to try again"
@@ -821,6 +829,7 @@ paths:
       - projects
       summary: Create a preview environment
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create a preview environment
 
@@ -1252,6 +1261,27 @@ components:
       schema: {type: string}
 
   responses:
+    PaymentRequired:
+      description: >-
+        Refused by the account's billing: ACCOUNT_SUSPENDED when its renewal is unpaid past
+        the grace period, PLAN_LIMIT_EXCEEDED when the plan's limit is reached. The message
+        says why and where to pay or upgrade. The refusal is never stored under the
+        Idempotency-Key, so the same request goes through once the account pays or upgrades.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, upgrade_url]
+            properties:
+              code: {type: string, enum: [ACCOUNT_SUSPENDED, PLAN_LIMIT_EXCEEDED]}
+              message: {type: string}
+              upgrade_url: {type: string, description: where the plan is changed or the renewal paid}
+              plan: {type: string}
+              state: {type: string, description: "ACCOUNT_SUSPENDED only: suspended"}
+              grace_ended_at: {type: string, format: date-time, description: "ACCOUNT_SUSPENDED only"}
+              limit: {type: string, description: "PLAN_LIMIT_EXCEEDED only: the metric"}
+              current: {type: integer, description: "PLAN_LIMIT_EXCEEDED only"}
+              max: {type: integer, description: "PLAN_LIMIT_EXCEEDED only"}
     Unauthorized:
       description: missing or invalid credentials
     NotFound:
