@@ -302,30 +302,40 @@ spec:
     # so a route or a TraefikService could lead to another environment's Service. Each leads to
     # its own namespace, and an IngressRoute route also to the interceptor, which the rules
     # above hold to the route header. The barrier checks the same (roots.LiveRoutes); this keeps
-    # the policy whole on its own (#1274).
+    # the policy whole on its own (#1274). An empty namespace is the parent's, as Traefik reads
+    # it, and a name with a provider (name@provider) is refused: Traefik resolves it in that
+    # provider, past the namespace field.
     - expression: >-
         request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
         (has(object.spec.routes) && object.spec.routes.all(r, !has(r.services) || r.services.all(svc,
-          !has(svc.namespace) || svc.namespace == request.namespace ||
+          !svc.name.contains('@') && (
+          !has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace ||
           (svc.namespace == 'keda' && svc.name == 'keda-add-ons-http-interceptor-proxy' &&
-            (!has(svc.kind) || svc.kind == 'Service')))))
+            (!has(svc.kind) || svc.kind == 'Service'))))))
       message: "An IngressRoute route leads to Services of its own namespace or to the KEDA HTTP interceptor."
       reason: Forbidden
     - expression: >-
         request.resource.resource != 'traefikservices' || request.operation == 'DELETE' || (
           (!has(object.spec.weighted) || !has(object.spec.weighted.services) ||
-            object.spec.weighted.services.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)) &&
+            object.spec.weighted.services.all(svc, !svc.name.contains('@') &&
+              (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))) &&
           (!has(object.spec.highestRandomWeight) || !has(object.spec.highestRandomWeight.services) ||
-            object.spec.highestRandomWeight.services.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)) &&
+            object.spec.highestRandomWeight.services.all(svc, !svc.name.contains('@') &&
+              (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))) &&
           (!has(object.spec.mirroring) || (
-            (!has(object.spec.mirroring.namespace) || object.spec.mirroring.namespace == request.namespace) &&
+            !object.spec.mirroring.name.contains('@') &&
+            (!has(object.spec.mirroring.namespace) || object.spec.mirroring.namespace == '' ||
+              object.spec.mirroring.namespace == request.namespace) &&
             (!has(object.spec.mirroring.mirrors) ||
-              object.spec.mirroring.mirrors.all(svc, !has(svc.namespace) || svc.namespace == request.namespace)))) &&
+              object.spec.mirroring.mirrors.all(svc, !svc.name.contains('@') &&
+                (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))))) &&
           (!has(object.spec.failover) || (
-            (!has(object.spec.failover.service) || !has(object.spec.failover.service.namespace) ||
-              object.spec.failover.service.namespace == request.namespace) &&
-            (!has(object.spec.failover.fallback) || !has(object.spec.failover.fallback.namespace) ||
-              object.spec.failover.fallback.namespace == request.namespace))))
+            (!has(object.spec.failover.service) || (!object.spec.failover.service.name.contains('@') &&
+              (!has(object.spec.failover.service.namespace) || object.spec.failover.service.namespace == '' ||
+                object.spec.failover.service.namespace == request.namespace))) &&
+            (!has(object.spec.failover.fallback) || (!object.spec.failover.fallback.name.contains('@') &&
+              (!has(object.spec.failover.fallback.namespace) || object.spec.failover.fallback.namespace == '' ||
+                object.spec.failover.fallback.namespace == request.namespace))))))
       message: "A TraefikService leads only to Services of its own namespace."
       reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
