@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -159,14 +160,14 @@ func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 				if err := json.Unmarshal(ev.RequestObject, &opts); err != nil {
 					t.Fatalf("the options of delete %s: %v", ev.AuditID, err)
 				}
-			} else if strings.Contains(ev.RequestURI, "dryRun=") {
+			} else if dryRunQuery(t, ev.RequestURI) {
 				continue
 			}
 			if len(opts.DryRun) > 0 {
 				continue
 			}
 		case "create", "update", "patch":
-			if strings.Contains(ev.RequestURI, "dryRun=") {
+			if dryRunQuery(t, ev.RequestURI) {
 				continue
 			}
 		default:
@@ -181,6 +182,16 @@ func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 		t.Fatal(err)
 	}
 	return writes
+}
+
+// dryRunQuery reports whether the query of a request URI asks for a dry run.
+func dryRunQuery(t *testing.T, uri string) bool {
+	t.Helper()
+	u, err := url.ParseRequestURI(uri)
+	if err != nil {
+		t.Fatalf("request URI %q: %v", uri, err)
+	}
+	return u.Query().Get("dryRun") != ""
 }
 
 // TestEveryWriteOfTheOperatorIsAnEffect sends every kind of write the cell operator makes
