@@ -279,12 +279,15 @@ func (h *harness) argoCDToken(ctx context.Context, t *testing.T) {
 		Data:       map[string][]byte{"argocd-account-token": []byte("account-token")},
 	})
 	var minted atomic.Int32
+	var issued atomic.Value // the last token ArgoCD minted
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/account/loop-runtime-api/token" {
 			http.NotFound(w, r)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"token": shortLivedJWT(int(minted.Add(1)))})
+		token := shortLivedJWT(int(minted.Add(1)))
+		issued.Store(token)
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": token})
 	}))
 	defer argo.Close()
 
@@ -301,7 +304,7 @@ func (h *harness) argoCDToken(ctx context.Context, t *testing.T) {
 	if n := minted.Load(); n != 2 {
 		t.Fatalf("ArgoCD minted %d tokens, want 2: the second Refresh must mint and update the Secret", n)
 	}
-	if got := string(tokens.Data["argocd-token"]); got != shortLivedJWT(2) {
+	if got := string(tokens.Data["argocd-token"]); got != issued.Load() {
 		t.Errorf("loop-runtime-api-tokens does not hold the second mint")
 	}
 }
