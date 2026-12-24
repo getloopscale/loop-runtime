@@ -153,6 +153,7 @@ MUTANTS = [
  ('GFreshIdentity', 'activation', 'inv', 'RetirementIsMonotonic', 'reuse of a retiring root'),
  ('GProtectClosure', 'activation', 'inv', 'NoLiveChildDeleted', 'protection without the transitive closure'),
  ('GProtectedCheck', 'traffic', 'inv', 'NoLiveChildDeleted', 'retirement of a protected root'),
+ ('GProtectedCheck', 'traffic', 'inv', 'ActiveContentKept', 'retirement of a protected root', 'activecontent'),
  ('GDecisionVersion', 'activation', 'inv', 'RetirementIsMonotonic', 'retirement written on a stale read'),
  ('GPreserveBoth', 'compensation', 'inv', 'NoLiveChildDeleted', 'candidate dropped before the answer'),
  ('GRequery', 'compensation', 'inv', 'NoLiveChildDeleted', 'lost answer taken as a rejection'),

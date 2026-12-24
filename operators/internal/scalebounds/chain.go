@@ -32,11 +32,11 @@ import (
 // The status of a ScaledObject is KEDA's alone, and the guard trusts it (see the threat model
 // of #1071): KEDA reads its scale target and HPA name there.
 
-// hpaPrefix is the prefix of the name KEDA 2.16 gives the HPA of a ScaledObject that does not
+// hpaPrefix is the prefix of the name KEDA 2.21.2 gives the HPA of a ScaledObject that does not
 // name it (controllers/keda/hpa.go, getDefaultHpaName).
 const hpaPrefix = "keda-hpa-"
 
-// maxScaledObjectName is the longest ScaledObject name KEDA 2.16 can reconcile: it copies the
+// maxScaledObjectName is the longest ScaledObject name KEDA 2.21.2 can reconcile: it copies the
 // name into a label value (controllers/keda/scaledobject_controller.go,
 // ensureScaledObjectLabel), which holds 63 characters at most.
 const maxScaledObjectName = 63

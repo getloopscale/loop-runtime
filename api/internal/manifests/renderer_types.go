@@ -326,6 +326,13 @@ type traefikMiddleware struct {
 
 type traefikMiddlewareSpec struct {
 	Buffering *traefikBuffering `json:"buffering,omitempty"`
+	Headers   *traefikHeaders   `json:"headers,omitempty"`
+}
+
+// traefikHeaders is the headers Middleware: customRequestHeaders sets each request header,
+// replacing whatever value the client sent.
+type traefikHeaders struct {
+	CustomRequestHeaders map[string]string `json:"customRequestHeaders,omitempty"`
 }
 
 type traefikBuffering struct {
@@ -368,36 +375,76 @@ type kedaScaleTargetRef struct {
 }
 
 type kedaTrigger struct {
-	Type     string            `json:"type"`
-	Metadata map[string]string `json:"metadata"`
+	Type       string            `json:"type"`
+	MetricType string            `json:"metricType,omitempty"`
+	Metadata   map[string]string `json:"metadata"`
 }
 
-// kedaHTTPScaledObject represents a KEDA HTTP Add-on HTTPScaledObject CRD.
-// Provides cold-start interceptor for scale-to-zero apps that receive HTTP traffic.
-type kedaHTTPScaledObject struct {
-	APIVersion string                   `json:"apiVersion"` // http.keda.sh/v1alpha1
-	Kind       string                   `json:"kind"`       // HTTPScaledObject
+// kedaInterceptorRoute is a keda-add-ons-http 0.16.1 InterceptorRoute
+// (http.keda.sh/v1beta1, operator/apis/http/v1beta1/interceptorroute_types.go): the
+// interceptor routes the hosts of its rules to its target Service, holds requests while the
+// target has no ready endpoint, and counts them for the external-push trigger of the
+// ScaledObject that names it.
+type kedaInterceptorRoute struct {
+	APIVersion string                   `json:"apiVersion"` // http.keda.sh/v1beta1
+	Kind       string                   `json:"kind"`       // InterceptorRoute
 	Metadata   k8sMetadata              `json:"metadata"`
-	Spec       kedaHTTPScaledObjectSpec `json:"spec"`
+	Spec       kedaInterceptorRouteSpec `json:"spec"`
 }
 
-type kedaHTTPScaledObjectSpec struct {
-	Hosts                 []string               `json:"hosts"`
-	TargetPendingRequests int                    `json:"targetPendingRequests,omitempty"`
-	ScaleTargetRef        kedaHTTPScaleTargetRef `json:"scaleTargetRef"`
-	Replicas              *kedaHTTPReplicas      `json:"replicas,omitempty"`
-	ScaledownPeriod       int                    `json:"scaledownPeriod,omitempty"`
+type kedaInterceptorRouteSpec struct {
+	Target        kedaRouteTarget       `json:"target"`
+	ColdStart     *kedaRouteColdStart   `json:"coldStart,omitempty"`
+	Rules         []kedaRoutingRule     `json:"rules"`
+	ScalingMetric kedaRouteScaling      `json:"scalingMetric"`
+	StaticRoutes  []kedaRouteStaticRule `json:"staticRoutes,omitempty"`
 }
 
-type kedaHTTPScaleTargetRef struct {
-	Name    string `json:"name"`
+type kedaRouteTarget struct {
 	Service string `json:"service"`
 	Port    int    `json:"port"`
 }
 
-type kedaHTTPReplicas struct {
-	Min int `json:"min"`
-	Max int `json:"max"`
+type kedaRouteColdStart struct {
+	MaxPendingRequests *int32 `json:"maxPendingRequests,omitempty"`
+	Overflow           string `json:"overflow,omitempty"`
+}
+
+type kedaRoutingRule struct {
+	Hosts   []string          `json:"hosts,omitempty"`
+	Paths   []kedaRoutePath   `json:"paths,omitempty"`
+	Headers []kedaHeaderMatch `json:"headers,omitempty"`
+}
+
+// kedaHeaderMatch matches a request header; a nil Value matches its presence alone.
+type kedaHeaderMatch struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value,omitempty"`
+}
+
+type kedaRoutePath struct {
+	Value string `json:"value"`
+}
+
+type kedaRouteScaling struct {
+	Concurrency *kedaRouteTargetValue `json:"concurrency,omitempty"`
+	RequestRate *kedaRouteTargetValue `json:"requestRate,omitempty"`
+}
+
+type kedaRouteTargetValue struct {
+	TargetValue int32 `json:"targetValue"`
+}
+
+type kedaRouteStaticRule struct {
+	Rules        []kedaRoutingRule   `json:"rules"`
+	Response     kedaRouteStaticBody `json:"response"`
+	ResponseMode string              `json:"responseMode"`
+}
+
+type kedaRouteStaticBody struct {
+	StatusCode int32             `json:"statusCode"`
+	Body       *string           `json:"body,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
 }
 
 // --- Argo Rollouts types (progressive delivery) ---

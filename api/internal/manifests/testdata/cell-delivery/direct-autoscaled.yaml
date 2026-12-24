@@ -307,10 +307,10 @@ spec:
     name: shop-api
   triggers:
   - metadata:
-      type: Utilization
       value: "70"
+    metricType: Utilization
     type: cpu
   - metadata:
-      type: Utilization
       value: "80"
+    metricType: Utilization
     type: memory

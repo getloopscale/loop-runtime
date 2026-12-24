@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The vendored KEDA HTTP add-on CRDs take no values: the files are installed as they came.",
+  "type": "object",
+  "additionalProperties": false
+}

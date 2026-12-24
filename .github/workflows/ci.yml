@@ -700,18 +700,36 @@ jobs:
   # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
   # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
   # that keeps a paused workload at its paused count (operators/internal/scalebounds), and the cell's delivery
-  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent). All run on the
+  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent), and the health
+  # of a component by its role, with the template checked by a dry-run apply (operators/internal/health). All run on the
   # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
   # 1.34.1 is the newest 1.34 envtest release). setup-envtest verifies every binary against the release index.
   # operators/internal/envtestguard proves that no envtest process outlives a test binary killed by a
   # timeout or a signal.
+  # The packages run in two shards on two runners: each package starts its own API servers
+  # and runs its mutants, and nine of them on one runner of four CPUs took the barrier
+  # package past the 600s a test binary has by default.
   # No secret: it runs on a fork too.
   operator-admission:
-    name: Operator admission (envtest)
+    name: Operator admission (envtest, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    # Each shard reports itself in an output of its own, and CI gate requires both: the result
+    # of a matrix job aggregates its shards, and a shard that never ran must not pass for one
+    # that did.
+    outputs:
+      barrier: ${{ steps.passed.outputs.barrier }}
+      workloads: ${{ steps.passed.outputs.workloads }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: barrier
+            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/...
+          - shard: workloads
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/health/ ./internal/releaseapply/
     env:
       GOWORK: "off"
       ENVTEST_K8S_VERSION: 1.34.1
@@ -754,7 +772,18 @@ jobs:
 
       - name: Admission tests
         working-directory: loop-runtime/operators
-        run: go test -count=1 -v ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/envtestguard/...
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<<"${PACKAGES}"
+          go test -count=1 -v "${packages[@]}"
+
+      - id: passed
+        name: Report the shard passed
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: echo "${SHARD}=passed" >>"${GITHUB_OUTPUT}"
 
   # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
   # so a script that calls a function the library no longer exports, or reads a field
@@ -958,6 +987,8 @@ jobs:
           SOURCE_IMAGES: ${{ needs.source-images.result }}
           SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
+          OPERATOR_ADMISSION_BARRIER: ${{ needs.operator-admission.outputs.barrier }}
+          OPERATOR_ADMISSION_WORKLOADS: ${{ needs.operator-admission.outputs.workloads }}
           OPERATOR_KIND: ${{ needs.operator-kind.result }}
           OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
@@ -1005,6 +1036,8 @@ jobs:
           fi
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
+          [ "$OPERATOR_ADMISSION_BARRIER" = passed ] || bad "the barrier shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
           # Only an explicit "false" from the classification lets it skip.

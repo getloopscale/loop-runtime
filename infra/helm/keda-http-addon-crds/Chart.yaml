@@ -1,0 +1,14 @@
+apiVersion: v2
+name: keda-http-addon-crds
+description: >-
+  The http.keda.sh CRDs of the KEDA HTTP add-on, vendored verbatim from config/crd/bases of
+  kedacore/http-add-on at the tag in appVersion and pinned by sha256 in
+  infra/tests/unit/keda_http_addon_crds_test.go. A release of their own because the newest
+  published keda-add-ons-http chart (0.16.0) ships the 0.16.0 CRDs, while the add-on runs the
+  0.16.1 images, whose InterceptorRoute CRD validates sizes and durations and accepts
+  coldStart.maxPendingRequests 0. The add-on release sets crds.install false. Each CRD carries
+  the tag it came from in the annotation loopscale.dev/keda-http-addon-version, which
+  infra/staging/keda-http-addon-crd-check.sh compares with the interceptor image on a cluster.
+type: application
+version: 0.16.1
+appVersion: v0.16.1

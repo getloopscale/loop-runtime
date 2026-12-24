@@ -4,6 +4,17 @@
 package barrier_test
 
 import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
@@ -36,9 +47,79 @@ var mutants = []mutant{
 	{"a controller's writes pass the barrier", []edit{{"webhook.go",
 		"controller := slices.Contains(cfg.Controllers, req.UserInfo.Username)", "controller := false && slices.Contains(cfg.Controllers, req.UserInfo.Username)"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
+	{"a system creator's CREATEs pass the barrier", []edit{{"webhook.go",
+		"system := !controller && req.UserInfo.Username != cfg.Writer && slices.Contains(cfg.System, req.UserInfo.Username)",
+		"system := false && !controller && req.UserInfo.Username != cfg.Writer && slices.Contains(cfg.System, req.UserInfo.Username)"}},
+		[]string{"TestSystemCreatorWritesAreFencedInEnvironments"}},
+	{"a system creator is refused outside the environments", []edit{{"webhook.go", "case !ok && (controller || system):", "case !ok && controller:"}},
+		[]string{"TestSystemCreatorWritesOutsideTheEnvironmentsPass"}},
+	{"the system creators' registration selects every resource", []edit{{"webhook.go",
+		`Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
+		}},
+		MatchConditions:`,
+		`Resources: []string{"*"}, Scope: &namespaced},
+		}},
+		MatchConditions:`}},
+		[]string{"TestSystemCreatorWritesOutsideTheEnvironmentsPass"}},
+	{"the system creators' registration selects only the namespaces labeled now", []edit{{"webhook.go",
+		`Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
+		}},
+		MatchConditions:`,
+		`Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{EnvironmentLabel: "x"}},
+		MatchConditions:`}},
+		[]string{"TestSystemWebhookSelectsEveryNamespace"}},
+	{"a system creator's attempt is looked up under the controllers' annotation", []edit{{"record.go", "\tif a.System {\n\t\treturn SystemAuditAnnotation(a.ID)", "\tif false {\n\t\treturn SystemAuditAnnotation(a.ID)"}},
+		[]string{"TestDuplicateSystemCreateEndsOnTheAuditLog"}},
+	{"the system creators' registration leaves out ServiceAccounts", []edit{{"webhook.go",
+		`Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
+		}},
+		MatchConditions:`,
+		`Resources: []string{"configmaps"}, Scope: &namespaced},
+		}},
+		MatchConditions:`}},
+		[]string{"TestDuplicateSystemCreateEndsOnTheAuditLog"}},
+	{"a system creator may also be a controller", []edit{{"webhook.go", "if u == cfg.Writer || slices.Contains(cfg.Controllers, u) {", "if u == cfg.Writer {"}},
+		[]string{"TestHandlerRefusesAUserThatIsBothControllerAndSystem"}},
+	{"the cleanup admission is sent no CREATE", []edit{{"cleanup.go",
+		"return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates}",
+		"_ = creates\n\treturn []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects}"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows", "TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces", "TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup"}},
+	{"the CREATEs are sent as the cache shows the cleanup label", []edit{{"cleanup.go", "\tshort := int32(3)", "\tcreates.NamespaceSelector = marked\n\tshort := int32(3)"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows"}},
+	{"the CREATEs are sent as the cache shows the environment's label", []edit{{"cleanup.go", "\tshort := int32(3)",
+		"\tcreates.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: EnvironmentLabel, Operator: metav1.LabelSelectorOpExists}}}\n\tshort := int32(3)"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows"}},
+	{"a second registration sends the CREATEs in a namespace the cache shows marked", []edit{{"cleanup.go",
+		"objects := hook(\"objects\", []admissionregistrationv1.OperationType{update},", "objects := hook(\"objects\", []admissionregistrationv1.OperationType{create, update},"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows"}},
+	{"the CREATEs registration fails open", []edit{{"cleanup.go", "\tshort := int32(3)", "\tignore := admissionregistrationv1.Ignore\n\tcreates.FailurePolicy = &ignore\n\tshort := int32(3)"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows"}},
+	{"the CREATEs registration waits long", []edit{{"cleanup.go", "\tshort := int32(3)", "\tshort := int32(10)"}},
+		[]string{"TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows"}},
+	{"a resource named events in any group is left out", []edit{{"cleanup.go",
+		"const notAnEventCEL = \"!(request.resource.resource == 'events' && (request.resource.group == '' || request.resource.group == 'events.k8s.io'))\"",
+		"const notAnEventCEL = \"request.resource.resource != 'events'\""}},
+		[]string{"TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces"}},
+	{"Events are sent", []edit{{"cleanup.go",
+		"const notAnEventCEL = \"!(request.resource.resource == 'events' && (request.resource.group == '' || request.resource.group == 'events.k8s.io'))\"",
+		"const notAnEventCEL = \"true\""}},
+		[]string{"TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces"}},
+	{"the CREATEs in the exempt namespaces are sent", []edit{{"cleanup.go",
+		"Expression: fmt.Sprintf(\"!(request.namespace in [%s])\", strings.Join(names, \", \"))},",
+		"Expression: fmt.Sprintf(\"true || %q != ''\", strings.Join(names, \", \"))},"}},
+		[]string{"TestCleanupCreatesAreRefusedButEventsAndExemptNamespaces", "TestTheBarrierServersNamespaceIsExempt"}},
+	{"the barrier server's own namespace is not exempt", []edit{{"cleanup.go",
+		"out := append(append(slices.Clone(ClusterNamespaces), server), extra...)", "out := append(slices.Clone(ClusterNamespaces), extra...)"}},
+		[]string{"TestTheBarrierServersNamespaceIsExempt"}},
+	{"an environment may own an exempt namespace", []edit{{"record.go", "if slices.Contains(s.Exempt, ns) {", "if slices.Contains(s.Exempt, ns) && false {"}},
+		[]string{"TestAnExemptNamespaceIsNeverAnEnvironmentNamespace"}},
+	{"a store opens records without the exempt namespaces", []edit{{"record.go", "if len(s.Exempt) == 0 {", "if len(s.Exempt) < 0 {"}},
+		[]string{"TestStoreOpensNoRecordWithoutTheExemptNamespaces"}},
 	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a\n\t\tres :=", "a.Owners = nil\n\t\tr.Pending[a.ID] = a\n\t\tres :="}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
-	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && controller:", "case !ok && false:"}},
+	{"a controller is refused outside the environments", []edit{{"webhook.go", "case !ok && (controller || system):", "case !ok && false:"}},
 		[]string{"TestControllerWritesAreFencedInEnvironments"}},
 	{"an environment may hold the platform namespace", []edit{{"record.go",
 		"if slices.Contains(namespaces, s.Namespace) {", "if slices.Contains(namespaces, s.Namespace) && false {"}},
@@ -120,7 +201,7 @@ var mutants = []mutant{
 		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
 	{"a controller's apply is not taken for its CREATE", []edit{{"evidence.go", `VerbCreate: {"create", "patch", "update"}`, `VerbCreate: {"create"}`}},
 		[]string{"TestApplyThatLosesTheRaceForItsNameEndsBothAttempts", "TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
-	{"an update of a controller is not named under its own key", []edit{{"webhook.go", "\tif controller {\n\t\tkey = controllerAuditKey(a.ID)", "\tif controller && a.Verb == VerbCreate {\n\t\tkey = controllerAuditKey(a.ID)"}},
+	{"an update of a controller is not named under its own key", []edit{{"webhook.go", "\tif controller || system {\n\t\tkey = controllerAuditKey(a.ID)", "\tif (controller || system) && a.Verb == VerbCreate {\n\t\tkey = controllerAuditKey(a.ID)"}},
 		[]string{"TestApplyThatLosesTheRaceForItsNameEndsBothAttempts"}},
 	{"any name ends a controller's CREATE", []edit{{"evidence.go", "named := ev.Name == a.Name || unnamed", "named := a.Controller || ev.Name == a.Name || unnamed"}},
 		[]string{"TestControllerAuditEvidenceNeedsTheRequestThatNamesIt"}},
@@ -203,14 +284,6 @@ var mutants = []mutant{
 		[]string{"TestWriteIsRefusedWhenItsNamespaceCannotBeRead"}},
 	{"a refusal in a namespace marked for cleanup is not reported", []edit{{"cleanup.go", "a.Refused(req.UserInfo.Username, req.Namespace)", "_ = req.UserInfo.Username"}},
 		[]string{"TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup"}},
-	{"the system creators' CREATEs are not sent", []edit{{"cleanup.go", "return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, system}", "_ = system\n\treturn []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects}"}},
-		[]string{"TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees"}},
-	{"the system creators' CREATEs are sent as the namespace cache sees it", []edit{{"cleanup.go", "\tshort := int32(3)", "\tsystem.NamespaceSelector = marked\n\tshort := int32(3)"}},
-		[]string{"TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees"}},
-	{"the system creators' registration waits long", []edit{{"cleanup.go", "\tshort := int32(3)", "\tshort := int32(10)"}},
-		[]string{"TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees"}},
-	{"the controller manager's own user is not a system creator", []edit{{"cleanup.go", "\t\"system:kube-controller-manager\",\n", ""}},
-		[]string{"TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees"}},
 	{"the cleanup label can be added to a namespace", []edit{{"cleanup.go", "if _, added := after.Metadata.Labels[CleanupLabel]; added {", "if _, added := after.Metadata.Labels[CleanupLabel]; added && false {"}},
 		[]string{"TestCleanupLabelIsNeverAddedOrRemoved"}},
 	{"the cleanup label can be removed from a namespace", []edit{{"cleanup.go", "if now, ok := after.Metadata.Labels[CleanupLabel]; !ok || now != old {", "if now, ok := after.Metadata.Labels[CleanupLabel]; ok && now != old {"}},
@@ -225,6 +298,14 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
+// mutantRound numbers the runs of TestMutationsAreCaught in one process (-count): each run's
+// mutants take fixture IDs of their own.
+var mutantRound atomic.Int64
+
+// The mutants share this process's API server: each runs its own, mutated, webhooks, narrowed
+// to its own fixtures (fixtureID), which saves an API server and an etcd per mutant (#1311).
+// Once they are done, the audit log must show that no two processes wrote in the same
+// namespace or the same object, and a write of every mutant that ran.
 func TestMutationsAreCaught(t *testing.T) {
 	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
@@ -234,5 +315,113 @@ func TestMutationsAreCaught(t *testing.T) {
 		}
 		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
 	}
-	mutationtest.Run(t, ms, "pending as expected")
+	if shared.Admin == "" {
+		t.Fatal("the mutants run on the control plane this process started, and it started none")
+	}
+	round := mutantRound.Add(1)
+	id := func(i int) string {
+		if round == 1 {
+			return fmt.Sprintf("m%d", i)
+		}
+		return fmt.Sprintf("m%dr%d", i, round)
+	}
+	var ranMu sync.Mutex
+	var ran []string
+	cfg := mutationtest.Config{Quiet: []string{"pending as expected"}, Env: func(i int) []string {
+		spec := shared
+		spec.FixtureID = id(i)
+		b, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{sharedEnv + "=" + string(b)}
+	}, After: func(i int) error {
+		ranMu.Lock()
+		ran = append(ran, id(i))
+		ranMu.Unlock()
+		return removeFixture(context.Background(), id(i))
+	}}
+	t.Run("mutants", func(t *testing.T) { mutationtest.RunWith(t, cfg, ms) })
+	f, err := os.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	found, writers, err := fixtureCollisions(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range found {
+		t.Errorf("two processes on the shared API server wrote the same object: %s", c)
+	}
+	// The check reads the fixtures by their User-Agent: a mutant whose writes it does not see
+	// would pass it with nothing checked.
+	for _, m := range append([]string{"t0"}, ran...) {
+		if !slices.Contains(writers, m) {
+			t.Errorf("the audit log holds no write of fixture %s", m)
+		}
+	}
+}
+
+// fixtureCollisions reads an audit log and returns what requests of more than one fixture (by
+// their User-Agent, fixtureAgent) wrote with success, with the fixtures, and every fixture that
+// wrote. A namespace is one fixture's, so two fixtures that write in one namespace collide
+// whatever the objects, a collection deleted at once included; in the platform namespace,
+// where every fixture keeps its records, and for cluster-scoped objects, the objects are
+// compared, and a collection deleted there collides by itself. Requests of no fixture, reads
+// and refused writes are left out. The API server keeps the whole run in one file
+// (startControlPlane).
+func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error) {
+	writers := map[string]map[string]bool{}
+	seen := map[string]bool{}
+	var bulk []string
+	sc := bufio.NewScanner(log)
+	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
+	for sc.Scan() {
+		var ev struct {
+			Stage, Verb, UserAgent string
+			ObjectRef              *struct{ APIGroup, Resource, Subresource, Namespace, Name string }
+			ResponseStatus         *struct{ Code int }
+		}
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return nil, nil, fmt.Errorf("audit line: %w", err)
+		}
+		id, ok := strings.CutPrefix(ev.UserAgent, fixtureAgent(""))
+		if !ok || ev.Stage != "ResponseComplete" || ev.ObjectRef == nil ||
+			ev.ResponseStatus == nil || ev.ResponseStatus.Code < 200 || ev.ResponseStatus.Code > 299 ||
+			!slices.Contains([]string{"create", "update", "patch", "delete", "deletecollection"}, ev.Verb) {
+			continue
+		}
+		seen[id] = true
+		r := ev.ObjectRef
+		var key string
+		switch {
+		case r.Namespace != "" && r.Namespace != platformNamespace:
+			key = "namespace " + r.Namespace
+		case ev.Verb == "deletecollection":
+			// Every fixture's objects of the resource there: one fixture is enough.
+			bulk = append(bulk, fmt.Sprintf("every %s/%s in %q by [%s]", r.APIGroup, r.Resource, r.Namespace, id))
+			continue
+		case r.Name == "":
+			// A CREATE by generateName: the object takes a new name of its own.
+			continue
+		default:
+			key = fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
+		}
+		if writers[key] == nil {
+			writers[key] = map[string]bool{}
+		}
+		writers[key][id] = true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, err
+	}
+	out := bulk
+	for key, ids := range writers {
+		if len(ids) > 1 {
+			out = append(out, fmt.Sprintf("%s by %v", key, slices.Sorted(maps.Keys(ids))))
+		}
+	}
+	slices.Sort(out)
+	return out, slices.Sorted(maps.Keys(seen)), nil
 }

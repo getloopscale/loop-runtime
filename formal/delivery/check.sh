@@ -30,9 +30,13 @@
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
-# success). TLC is downloaded at a pinned version and checked against its SHA-256.
+# success). TLC is the jar in formal/tools, checked against its SHA-256 (see formal/tools/NOTICE).
 set -euo pipefail
 
+# TLC is formal/tools/tla2tools.jar, a build of tlaplus master at 7c00e6c that the
+# tlaplus v1.8.0 release served until 2026-12-24. That release replaces its assets,
+# so the jar lives here; formal/tools/NOTICE has its origin and license, and how to
+# move to another TLC.
 TLA_VERSION=v1.8.0
 TLA_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 
@@ -65,6 +69,7 @@ group_of() {
     StatusBinding) echo status-binding ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
     AlternationReach) echo apply-design ;;
+    RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -75,12 +80,8 @@ group_of() {
   esac
 }
 
-jar="$work/tla2tools.jar"
+jar="$here/../tools/tla2tools.jar"
 if [ "$listing" != true ]; then
-curl --fail --silent --show-error --location --retry 3 \
-  --connect-timeout 20 --max-time 300 \
-  --output "$jar" \
-  "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
@@ -262,8 +263,12 @@ check absence-unfenced-unowned AbsenceProof invariant:NoObjectAfterAbsent 10
 # labeled for cleanup only, and the namespace controller collects what was left under its name.
 check absence-late-hold AbsenceProof pass 10
 check absence-system-cached AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-system-unfenced AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-cleanup-cached AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-cleanup-two-selectors AbsenceProof invariant:NoObjectAfterAbsent 10
 check absence-late-hold-no-recreate AbsenceProof property:Ends 10
 check absence-recreate-env-label AbsenceProof invariant:NoObjectAfterAbsent 10
+check absence-recreate-env-label-fenced AbsenceProof pass 10
 check absence-recreate-open-record AbsenceProof pass 10
 # Each CREATE of the namespace again goes on record as a pending attempt, so the environment
 # is not marked deleted while one is in flight (#1236).
@@ -280,6 +285,31 @@ check route-without-load-service RouteHysteresis property:RouteSettles 5
 # Negative control of Reachable: the route goes back to the Service on a written
 # minimum, before a replica is ready.
 check route-without-replica-service RouteHysteresis invariant:Reachable 5
+
+# Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
+# witnesses must be violated: each shows the safe model reaches its case. The
+# evolution job gives the step 8 minutes, so each check here has 2 or 3.
+check restore-recovery RestoreRecovery pass 3
+check restore-progress RestoreRecovery pass 3
+check restore-progress-cell-down RestoreRecovery property:RecoveryEnds 2
+check restore-witness-deletion-and-run RestoreRecovery invariant:RestoreBeforeDeletionAndRunUnreached 2
+check restore-witness-gap RestoreRecovery invariant:RecoveryRequiredAfterGapUnreached 2
+check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDeletionUnreached 2
+check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 2
+check restore-without-gap-check RestoreRecovery invariant:ConfirmedIntentsPreserved 2
+check restore-without-cancel-confirmation RestoreRecovery invariant:CancelledNeverFinished 2
+check restore-without-mode RestoreRecovery invariant:NoResurrection 2
+check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
+check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
+
+# Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
+check operator-upgrade OperatorUpgrade pass 2
+check operator-upgrade-witness OperatorUpgrade invariant:CanaryAcrossHandoffsUnreached 2
+check operator-upgrade-without-lossless OperatorUpgrade invariant:AnalysisOnce 2
+check operator-upgrade-without-required OperatorUpgrade invariant:WeightWithinStep 2
+check operator-upgrade-without-persist-first OperatorUpgrade property:CanaryMonotone 2
+check operator-upgrade-without-verbatim OperatorUpgrade invariant:SnapshotServed 2
+check operator-upgrade-without-analysis-weight OperatorUpgrade invariant:AnalyzedAtWeight 2
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
@@ -309,6 +339,8 @@ else
   check status-binding-deep StatusBinding pass 240
   check status-binding-resources-deep StatusBinding pass 240
   check status-binding-liveness-deep StatusBinding pass 240
+  check restore-recovery-deep RestoreRecovery pass 60
+  check restore-recovery-deep-runs RestoreRecovery pass 60
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then

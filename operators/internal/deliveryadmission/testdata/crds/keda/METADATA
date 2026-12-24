@@ -1,7 +1,7 @@
 name: keda
 url: https://github.com/kedacore/keda
-version: v2.16.1
-commit: ce14b239e0300f388b0425aef68154d8070cd66f
+version: v2.21.2
+commit: f7f5f6c6c2863ad99e44db7b27938da60e4ced4b
 license: Apache-2.0
 license_file: LICENSE
 notice: none (the source repository ships no NOTICE file)
@@ -9,7 +9,7 @@ copyright: Copyright The KEDA Authors
 
 copied:
   keda.sh_scaledobjects.yaml
-    from https://raw.githubusercontent.com/kedacore/keda/v2.16.1/config/crd/bases/keda.sh_scaledobjects.yaml
+    from https://raw.githubusercontent.com/kedacore/keda/v2.21.2/config/crd/bases/keda.sh_scaledobjects.yaml
 
 modifications: a two-line header naming the source and the license; the CRD below it is
 unmodified. Test data: the envtest of the cell delivery contract loads it, and no image ships it.

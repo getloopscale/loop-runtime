@@ -3,17 +3,17 @@
 #
 # KEDA HTTP Add-on production overrides (DigitalOcean workload cluster), layered
 # on top of values.yaml for the dev and prod environments by
-# cell.helmfile.yaml.gotmpl. Upstream keda-add-ons-http 0.8.0 shape.
+# cell.helmfile.yaml.gotmpl. Upstream keda-add-ons-http 0.16.0 shape.
 #
 # Requires: KEDA core must be installed first.
 
 # ---------------------------------------------------------------------------
-# Interceptor -- HA (2 replicas minimum)
+# Interceptor -- HA (3 replicas minimum, the chart's default floor)
 # ---------------------------------------------------------------------------
 interceptor:
   replicas:
-    min: 2
-    max: 4
+    min: 3
+    max: 20
   resources:
     requests:
       cpu: "100m"
@@ -46,6 +46,5 @@ scaler:
       cpu: "500m"
       memory: "256Mi"
 
-# No PodDisruptionBudget: keda-add-ons-http 0.8.0 ships no PDB template and no
-# value for one. Only the interceptor floor of 2 replicas above keeps a
-# single-node drain from taking every interceptor down at once.
+# The chart's PodDisruptionBudget for the interceptor (interceptor.pdb, on by default,
+# maxUnavailable 1) keeps a drain from taking more than one interceptor at a time.

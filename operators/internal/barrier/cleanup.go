@@ -37,12 +37,14 @@ const CleanupWebhookName = "cleanup.barrier.runtime.getloopscale.com"
 // name of the webhook that set it.
 const CleanupAuditAnnotation = "namespaces." + CleanupWebhookName + "/" + auditAnnotationKey
 
-// SystemCreators are the users that create objects in every new namespace, with no owner and
-// on no record: the service account controller (the ServiceAccount "default") and the root CA
-// publisher (the ConfigMap "kube-root-ca.crt"), each as its own ServiceAccount when the
+// SystemCreators are the users that create objects in every new namespace, with no owner: the
+// service account controller (the ServiceAccount "default") and the root CA publisher (the
+// ConfigMap "kube-root-ca.crt"), each as its own ServiceAccount when the
 // controller manager runs with --use-service-account-credentials, or as the controller
 // manager itself when it does not. The kind cell measures that no other user creates in a new
-// namespace (kindtest TestOnlyTheSystemCreatorsWriteInANewNamespace).
+// namespace (kindtest TestOnlyTheSystemCreatorsWriteInANewNamespace). The garbage collector
+// never deletes what they create, so the barrier puts their CREATEs in an environment's
+// namespace on record (WebhookConfig.System, SystemWebhook).
 var SystemCreators = []string{
 	"system:serviceaccount:kube-system:service-account-controller",
 	"system:serviceaccount:kube-system:root-ca-cert-publisher",
@@ -56,17 +58,16 @@ var SystemCreators = []string{
 //   - every UPDATE of a namespace: CleanupLabel is never added nor removed nor changed, so a
 //     namespace carries it only from the operator's CREATE, and EnvironmentLabel is never
 //     added to one marked with it;
-//   - every write in a namespace marked with CleanupLabel, by anyone: refused, but an update
-//     that only removes finalizers (the release of the hold, the garbage collector's). A
-//     DELETE is not sent here;
-//   - the CREATEs of SystemCreators in any namespace: refused in one marked with CleanupLabel.
+//   - every CREATE in a namespace marked with CleanupLabel, by anyone, SystemCreators among
+//     them: refused. Events are not sent here;
+//   - every UPDATE in such a namespace: refused, but one that only removes finalizers (the
+//     release of the hold, the garbage collector's). A DELETE is not sent here.
 //
 // The API server picks the namespaces a registration's namespaceSelector matches from its
-// namespace cache, which can still hold the namespace gone before when the operator creates
-// the name again (#1249). So the writes in a namespace are decided on the namespace as
-// Namespaces reads it from the API server, and the CREATEs of the controllers that write in
-// every new namespace are sent here whatever the cache says. The selector only keeps the other
-// writes from being sent here for every namespace.
+// namespace cache, separately for each registration, and that cache can still hold the
+// namespace gone before when the operator creates the name again (#1249, #1298). So the
+// CREATEs are sent here by a registration that reads no label of the namespace, and every
+// write is decided on the namespace as Namespaces reads it from the API server.
 type CleanupAdmission struct {
 	Operator string
 	Record   *Store
@@ -215,15 +216,37 @@ func (a CleanupAdmission) Handler() (http.Handler, error) {
 	}), nil
 }
 
+// ClusterNamespaces are the namespaces of the cluster itself, where no environment lives.
+var ClusterNamespaces = []string{"kube-system", "kube-public", "kube-node-lease"}
+
+// ExemptNamespaces is the one list of the namespaces whose CREATEs the cleanup admission is not
+// sent, sorted and without repeats: ClusterNamespaces, server (the namespace the barrier's
+// webhook server runs in) and extra. The server's own namespace is always in it: a CREATE there
+// sent to the server would need the server up to create the server's pods, and a cell whose
+// barrier is down could never bring it back. No environment may be named in it.
+func ExemptNamespaces(server string, extra ...string) []string {
+	out := append(append(slices.Clone(ClusterNamespaces), server), extra...)
+	out = slices.DeleteFunc(out, func(ns string) bool { return ns == "" })
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // CleanupWebhooks are the registrations of the cleanup admission at client, all failing
-// closed: the operator's CREATE and DELETE of namespaces; every UPDATE of a namespace that is
-// or becomes marked with CleanupLabel and of its status and finalize subresources; every
-// CREATE and UPDATE in such a namespace, as the API server's cache sees it; and the CREATEs of
-// ServiceAccounts and ConfigMaps by SystemCreators in every namespace, whatever the cache sees.
-// The last answers within 3 seconds or fails: the controllers try again, so a webhook down
-// shows as a new namespace's ServiceAccount and CA late. The others wait the API server's
-// default of 10 seconds, and a write both match waits for both.
-func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operator string) []admissionregistrationv1.ValidatingWebhook {
+// closed:
+//   - namespaces: the operator's CREATE and DELETE of namespaces;
+//   - labels: every UPDATE of a namespace that is or becomes marked with CleanupLabel, and of
+//     its status and finalize subresources;
+//   - objects: every UPDATE in a namespace the API server's cache shows marked with
+//     CleanupLabel;
+//   - creates: every CREATE of a namespaced resource but an Event, in every namespace but
+//     exempt (ExemptNamespaces). It has no namespace selector, so its choice reads no label of
+//     the namespace from the cache, and a CREATE in a namespace created again for cleanup is
+//     sent here whichever incarnation the cache shows, or none (#1298). The handler reads the
+//     namespace from the API server. It answers within 3 seconds or fails: while the server is
+//     down, every CREATE outside exempt is refused, which is why its own namespace is exempt.
+//
+// The others wait the API server's default of 10 seconds.
+func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operator string, exempt []string) []admissionregistrationv1.ValidatingWebhook {
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	cluster, namespaced := admissionregistrationv1.ClusterScope, admissionregistrationv1.NamespacedScope
 	marked := &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: CleanupLabel, Operator: metav1.LabelSelectorOpExists}}}
@@ -244,18 +267,25 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	labels := hook("labels", []admissionregistrationv1.OperationType{update},
 		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"namespaces", "namespaces/status", "namespaces/finalize"}, Scope: &cluster})
 	labels.ObjectSelector = marked
-	objects := hook("objects", []admissionregistrationv1.OperationType{create, update},
+	objects := hook("objects", []admissionregistrationv1.OperationType{update},
 		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced})
 	objects.NamespaceSelector = marked
-	system := hook("system", []admissionregistrationv1.OperationType{create},
-		admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced})
-	creators := make([]string, len(SystemCreators))
-	for i, u := range SystemCreators {
-		creators[i] = fmt.Sprintf("%q", u)
+	creates := hook("creates", []admissionregistrationv1.OperationType{create},
+		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced})
+	names := make([]string, len(exempt))
+	for i, ns := range exempt {
+		names[i] = fmt.Sprintf("%q", ns)
 	}
-	system.MatchConditions = []admissionregistrationv1.MatchCondition{{Name: "system-creators",
-		Expression: fmt.Sprintf("request.userInfo.username in [%s]", strings.Join(creators, ", "))}}
+	// Events are left out: they expire with their lease, and every pod's would be sent here.
+	creates.MatchConditions = []admissionregistrationv1.MatchCondition{
+		{Name: "not-exempt", Expression: fmt.Sprintf("!(request.namespace in [%s])", strings.Join(names, ", "))},
+		{Name: "not-an-event", Expression: notAnEventCEL},
+	}
 	short := int32(3)
-	system.TimeoutSeconds = &short
-	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, system}
+	creates.TimeoutSeconds = &short
+	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates}
 }
+
+// notAnEventCEL holds for a request that does not write an Event, of either API. A resource
+// named events in any other group is no Event: it does not expire.
+const notAnEventCEL = "!(request.resource.resource == 'events' && (request.resource.group == '' || request.resource.group == 'events.k8s.io'))"

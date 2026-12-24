@@ -27,7 +27,9 @@ import (
 // controls are in mutation_test.go: each guard of the production code, broken in turn, must
 // make the test that names it fail.
 
-func adminStore() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func adminStore() *barrier.Store {
+	return &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}
+}
 
 func configMap(env, name string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: name}}
@@ -235,7 +237,7 @@ func TestAdmissionAfterCloseIsRefused(t *testing.T) {
 	env := environment(t, "cas")
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	records.Store(env, &barrier.Store{Namespace: platformNamespace, Client: hookedClient{Client: admin, before: func() {
+	records.Store(env, &barrier.Store{Namespace: platformNamespace, Exempt: harnessExempt(), Client: hookedClient{Client: admin, before: func() {
 		once.Do(func() {
 			close(reached)
 			<-release
@@ -283,7 +285,7 @@ func TestResolutionLosesToAConcurrentAdmission(t *testing.T) {
 	wait(t, "the end of the first CREATE", done)
 	var second barrier.Attempt
 	var once sync.Once
-	w.Record = &barrier.Store{Namespace: platformNamespace, Client: hookedClient{Client: operatorClient(t), before: func() {
+	w.Record = &barrier.Store{Namespace: platformNamespace, Exempt: harnessExempt(), Client: hookedClient{Client: operatorClient(t), before: func() {
 		once.Do(func() {
 			// The second attempt is admitted between the resolution's read and its update.
 			second = lateCreate(t, writer(t, env), "second", loseAnswer).Attempt
@@ -388,7 +390,7 @@ func TestNotFoundThroughAnotherVersionIsNotAbsence(t *testing.T) {
 	w.Audit = nil
 	widget := func(version string) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
-		u.SetAPIVersion(widgetGroup + "/" + version)
+		u.SetAPIVersion(widgetGroup() + "/" + version)
 		u.SetKind("Widget")
 		u.SetNamespace(env)
 		u.SetName("widget")
@@ -430,13 +432,13 @@ func TestListingReadsTheResourceOfTheAttempt(t *testing.T) {
 	w := writer(t, env)
 	w.Audit = nil
 	other := &unstructured.Unstructured{}
-	other.SetAPIVersion(widgetGroup + "/v1")
+	other.SetAPIVersion(widgetGroup() + "/v1")
 	other.SetKind("WidgetList")
 	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: env, Name: "listed"}, other); !apierrors.IsNotFound(err) {
 		t.Fatalf("read of a WidgetList: %v", err)
 	}
 	obj := &unstructured.Unstructured{}
-	obj.SetAPIVersion(widgetGroup + "/v1")
+	obj.SetAPIVersion(widgetGroup() + "/v1")
 	obj.SetKind("Widget")
 	obj.SetNamespace(env)
 	obj.SetName("listed")
@@ -454,7 +456,7 @@ func setServed(t *testing.T, version string, served bool) {
 	t.Helper()
 	ctx := context.Background()
 	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := admin.Get(ctx, client.ObjectKey{Name: "widgets." + widgetGroup}, crd); err != nil {
+	if err := admin.Get(ctx, client.ObjectKey{Name: "widgets." + widgetGroup()}, crd); err != nil {
 		t.Fatal(err)
 	}
 	for i := range crd.Spec.Versions {

@@ -5,6 +5,7 @@ package unit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,6 +29,8 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"skipped", map[string]string{"OPERATOR_ADMISSION": "skipped"}, true},
 		{"skipped on a fork", map[string]string{"OPERATOR_ADMISSION": "skipped", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, true},
 		{"no result", map[string]string{"OPERATOR_ADMISSION": ""}, true},
+		{"green with a shard that never ran", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_WORKLOADS": ""}, true},
+		{"green with the barrier shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER": ""}, true},
 		{"a push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PREPROD_PINS": "skipped", "OPERATOR_ADMISSION": "failure"}, true},
 	}
 	for _, c := range cases {
@@ -54,6 +57,13 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 			Env             map[string]string `yaml:"env"`
 			ContinueOnError any               `yaml:"continue-on-error"`
 			Steps           []ciStep          `yaml:"steps"`
+			Outputs         map[string]string `yaml:"outputs"`
+			Strategy        struct {
+				FailFast *bool `yaml:"fail-fast"`
+				Matrix   struct {
+					Include []map[string]string `yaml:"include"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", "ci.yml")), &wf); err != nil {
@@ -88,7 +98,38 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
 			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || regexp.MustCompile(`go test .*\./internal/deliveryadmission/ .*\./internal/celldelivery/ .*\./internal/barrier/ .*\./internal/roots/ .*\./internal/exclusion/ .*\./internal/deliveryagent/`).MatchString(step.Run)
+		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `go test -count=1 -v "${packages[@]}"`}) &&
+			step.Env["PACKAGES"] == "${{ matrix.packages }}"
+	}
+	// The last step reports the shard in an output named after it, which CI gate requires.
+	if last := job.Steps[len(job.Steps)-1]; last.ID != "passed" || last.Env["SHARD"] != "${{ matrix.shard }}" ||
+		!slices.Equal(executedLines(last.Run), []string{`echo "${SHARD}=passed" >>"${GITHUB_OUTPUT}"`}) {
+		t.Errorf("the last step of operator-admission is %+v, want the step passed reporting its shard", last)
+	}
+	// The shards together run every package of the suite, and one red shard fails the job.
+	if job.Strategy.FailFast == nil || *job.Strategy.FailFast {
+		t.Error("operator-admission must set fail-fast: false, so every shard reports")
+	}
+	shards := map[string]bool{}
+	for _, shard := range job.Strategy.Matrix.Include {
+		if strings.ContainsAny(shard["packages"], "\n\r") {
+			t.Errorf("shard %s lists its packages on more than one line, and read -ra reads only the first", shard["shard"])
+		}
+		if job.Outputs[shard["shard"]] != "${{ steps.passed.outputs."+shard["shard"]+" }}" {
+			t.Errorf("shard %s has no output of its own: outputs %v", shard["shard"], job.Outputs)
+		}
+		for _, pkg := range strings.Fields(shard["packages"]) {
+			if shards[pkg] {
+				t.Errorf("package %s runs in two shards", pkg)
+			}
+			shards[pkg] = true
+		}
+	}
+	for _, pkg := range []string{"./internal/deliveryadmission/", "./internal/celldelivery/", "./internal/barrier/", "./internal/roots/",
+		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/releaseapply/", "./internal/envtestguard/..."} {
+		if !shards[pkg] {
+			t.Errorf("no shard of operator-admission runs %s", pkg)
+		}
 	}
 	if !installs {
 		t.Error("no step installs setup-envtest at SETUP_ENVTEST_REF and exports KUBEBUILDER_ASSETS for ENVTEST_K8S_VERSION")
@@ -151,4 +192,16 @@ func TestOperatorAdmissionJobPinsTheEnvtestIndex(t *testing.T) {
 	if uses == 0 {
 		t.Error("no step runs setup-envtest use")
 	}
+}
+
+// executedLines is what a run script executes: its lines, trimmed, without blank lines and
+// comments.
+func executedLines(script string) []string {
+	var lines []string
+	for _, line := range strings.Split(script, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

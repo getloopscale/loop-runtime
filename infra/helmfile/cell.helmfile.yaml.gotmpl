@@ -424,7 +424,7 @@ releases:
   - name: keda
     namespace: keda
     chart: kedacore/keda
-    version: 2.16.1{{ dig "chartDigests" "keda" "2.16.1" "" $.Values }}
+    version: 2.21.2{{ dig "chartDigests" "keda" "2.21.2" "" $.Values }}
     needs:
       - kube-system/platform-priority-class
     values:
@@ -437,11 +437,23 @@ releases:
       - ../helm/keda/values.production.yaml
 {{- end }}
 
+  # The http.keda.sh CRDs of the add-on images (infra/helm/keda-http-addon-crds), a release of
+  # their own because the newest published add-on chart (0.16.0) ships the 0.16.0 CRDs and the
+  # add-on runs the 0.16.1 images. takeOwnership adopts the CRDs an earlier add-on release
+  # installed from its chart.
+  - name: keda-http-addon-crds
+    namespace: keda
+    chart: ../helm/keda-http-addon-crds
+    installed: {{ .Values.profile.kedaHttpAddon }}
+    takeOwnership: true
+    needs:
+      - keda/keda
+
   - name: keda-http-addon
     continueOnError: true
     namespace: keda
     chart: kedacore/keda-add-ons-http
-    version: 0.8.0{{ dig "chartDigests" "keda-add-ons-http" "0.8.0" "" $.Values }}
+    version: 0.16.0{{ dig "chartDigests" "keda-add-ons-http" "0.16.0" "" $.Values }}
     # Bug #31 LIVE fix (2026-05-17 iter 22): keda-http-addon webhook readiness
     # times out at 900s on DOKS small nodes. Drill L2 harness (50 deploys)
     # doesn't exercise scale-to-zero — KEDA itself is enough. Skip the
@@ -449,6 +461,7 @@ releases:
     installed: {{ .Values.profile.kedaHttpAddon }}
     needs:
       - keda/keda
+      - keda/keda-http-addon-crds
     values:
       - ../helm/keda-http-addon/values.yaml
 {{- if .Values.profile.highAvailability }}

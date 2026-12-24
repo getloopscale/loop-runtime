@@ -1,7 +1,7 @@
 name: keda-http-add-on
 url: https://github.com/kedacore/http-add-on
-version: v0.8.0
-commit: 1c9f7348b8d481ae044f2ec58627cba1ce859b8c
+version: v0.16.1
+commit: 305c288aec55621a027e4b47cee1c70b4cb5c1c4
 license: Apache-2.0
 license_file: LICENSE
 notice: none (the source repository ships no NOTICE file)
@@ -9,7 +9,9 @@ copyright: Copyright The KEDA Authors
 
 copied:
   http.keda.sh_httpscaledobjects.yaml
-    from https://raw.githubusercontent.com/kedacore/http-add-on/v0.8.0/config/crd/bases/http.keda.sh_httpscaledobjects.yaml
+    from https://raw.githubusercontent.com/kedacore/http-add-on/v0.16.1/config/crd/bases/http.keda.sh_httpscaledobjects.yaml
+  http.keda.sh_interceptorroutes.yaml
+    from https://raw.githubusercontent.com/kedacore/http-add-on/v0.16.1/config/crd/bases/http.keda.sh_interceptorroutes.yaml
 
 modifications: a two-line header naming the source and the license; the CRD below it is
 unmodified. Test data: the envtest of the cell delivery contract loads it, and no image ships it.

@@ -24,6 +24,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -80,7 +81,7 @@ func startCell(t *testing.T) *cell {
 
 // thirdPartyCRDs are the CRDs of the controllers a cell runs beside the
 // operator, at the versions the cells install: Argo Rollouts v1.7.2, KEDA
-// 2.16.1, the KEDA HTTP add-on 0.8.0 and cert-manager v1.21.4 (vendored in
+// 2.21.2, the KEDA HTTP add-on 0.16.1 and cert-manager v1.21.4 (vendored in
 // testdata/crds, one directory per project with its license), and Traefik's from the
 // traefik-crds chart the cells install.
 var thirdPartyCRDs = []string{
@@ -283,6 +284,7 @@ const (
 	cleanupStaysClosedPolicy    = "loop-runtime-cleanup-namespaces-stay-closed"
 	cleanupTakesNoObjectsPolicy = "loop-runtime-cleanup-namespaces-take-no-objects"
 	holdsPolicy                 = "loop-runtime-cell-operator-holds"
+	noHTTPScaledObjectsPolicy   = "loop-runtime-no-httpscaledobjects"
 )
 
 // noParameter is how the API server says the binding found no CellEnvironment.
@@ -400,6 +402,34 @@ func (c *cell) await(t *testing.T, ns string, id loopruntimev1.EnvironmentIdenti
 // roleMessage is the release policy's refusal in a namespace whose role is not App.
 const roleMessage = "An EnvironmentRelease belongs in an App namespace"
 
+// The KEDA HTTP add-on 0.16.1 turns every HTTPScaledObject into a route of its interceptor, and
+// a route with hosts wins over the platform's header routes. No one creates or changes one: the
+// policy refuses an administrator, and the cell operator holds no grant on them.
+func TestNoOneWritesAnHTTPScaledObject(t *testing.T) {
+	c := startCell(t)
+	c.waitForPolicies(t)
+	ns := c.namespace(t, "shop-production-hso", tenantA, 1, loopruntimev1.NamespaceRoleApp)
+	hso := func(name string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "http.keda.sh/v1alpha1", "kind": "HTTPScaledObject",
+			"metadata": map[string]any{"namespace": ns.Name, "name": name},
+			"spec": map[string]any{
+				"hosts":          []any{"shop.other-tenant.example.com"},
+				"scaleTargetRef": map[string]any{"name": "shop-api", "service": "shop-api", "port": int64(8080)},
+				"replicas":       map[string]any{"min": int64(0), "max": int64(3)},
+				"scalingMetric":  map[string]any{"concurrency": map[string]any{"targetValue": int64(100)}},
+			},
+		}}
+		return o
+	}
+	c.awaitRefusal(t, "the HTTPScaledObject policy", func() error {
+		return c.admin.Create(context.Background(), hso("probe"), client.DryRunAll)
+	}, noHTTPScaledObjectsPolicy, "HTTPScaledObjects are not used")
+	expectPolicy(t, "an administrator creates an HTTPScaledObject", c.admin.Create(context.Background(), hso("admin")), noHTTPScaledObjectsPolicy, "HTTPScaledObjects are not used")
+	// The cell operator has no grant on them at all: authorization refuses it before admission.
+	expectRBAC(t, "the cell operator creates an HTTPScaledObject", c.operator.Create(context.Background(), hso("operator")))
+}
+
 func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	c := startCell(t)
 	c.waitForPolicies(t)
@@ -422,6 +452,18 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	}
 	r.Spec.Revision = 3
 	expectAllowed(t, "agent raises the revision", c.agent.Update(ctx, r))
+	// Labels and annotations share one budget in UTF-8 bytes of keys and values, so the
+	// release with its largest status still fits in one etcd request.
+	// The last character of the padding takes two bytes: a count of characters would admit
+	// the write one byte over.
+	r.Labels = map[string]string{"example.com/team": "shop"}
+	budget := loopruntimev1.MaxReleaseMetadataBytes - len("example.com/padding") - len("example.com/team") - len("shop")
+	r.Annotations = map[string]string{"example.com/padding": strings.Repeat("\x01", budget-2) + "é"}
+	expectAllowed(t, "agent writes labels and annotations at the budget", c.agent.Update(ctx, r))
+	r.Annotations["example.com/padding"] = strings.Repeat("\x01", budget-1) + "é"
+	expectPolicy(t, "agent writes labels and annotations one byte over the budget", c.agent.Update(ctx, r), releasePolicy, "at most 32768 fit")
+	r.Labels, r.Annotations = nil, nil
+	expectAllowed(t, "agent removes the labels and annotations", c.agent.Update(ctx, r))
 	r.Spec.Revision = 2
 	expectPolicy(t, "agent lowers the revision", c.agent.Update(ctx, r), releasePolicy, "must carry a higher revision")
 	r.Spec.Revision, r.Spec.Snapshot = 3, []byte("another snapshot")

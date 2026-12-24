@@ -393,46 +393,6 @@ func hasScaledObject(rendered string) bool {
 	return false
 }
 
-// parseHTTPScaledObject extracts the first KEDA HTTPScaledObject from rendered output.
-func parseHTTPScaledObject(t *testing.T, rendered string) kedaHTTPScaledObject {
-	t.Helper()
-	docs := splitDocs(rendered)
-	for _, doc := range docs {
-		var resource struct {
-			Kind string `json:"kind"`
-		}
-		if err := sigsyaml.Unmarshal([]byte(doc), &resource); err != nil {
-			continue
-		}
-		if resource.Kind == "HTTPScaledObject" {
-			var hso kedaHTTPScaledObject
-			if err := sigsyaml.Unmarshal([]byte(doc), &hso); err != nil {
-				t.Fatalf("failed to parse HTTPScaledObject: %v", err)
-			}
-			return hso
-		}
-	}
-	t.Fatal("no HTTPScaledObject found in rendered output")
-	return kedaHTTPScaledObject{}
-}
-
-// hasHTTPScaledObject checks whether a KEDA HTTPScaledObject exists in rendered output.
-func hasHTTPScaledObject(rendered string) bool {
-	docs := splitDocs(rendered)
-	for _, doc := range docs {
-		var resource struct {
-			Kind string `json:"kind"`
-		}
-		if err := sigsyaml.Unmarshal([]byte(doc), &resource); err != nil {
-			continue
-		}
-		if resource.Kind == "HTTPScaledObject" {
-			return true
-		}
-	}
-	return false
-}
-
 func TestRenderDeployment_ScaleToZero_GeneratesScaledObject(t *testing.T) {
 	input := baseInput()
 	input.Apps = []AppManifestInput{
@@ -473,55 +433,7 @@ func TestRenderDeployment_ScaleToZero_GeneratesScaledObject(t *testing.T) {
 	}
 }
 
-func TestRenderDeployment_ScaleToZero_GeneratesHTTPScaledObject(t *testing.T) {
-	input := baseInput()
-	input.Apps = []AppManifestInput{
-		{
-			Name:     "api",
-			Type:     "server",
-			Port:     8080,
-			ImageRef: "reg:5000/acme/webapp:abc123",
-			Autoscaling: &AutoscalingConfig{
-				MinReplicas: 0,
-				MaxReplicas: 5,
-				TargetCPU:   80,
-			},
-		},
-	}
-
-	result, _ := Render(input)
-
-	if !hasHTTPScaledObject(result) {
-		t.Fatal("expected HTTPScaledObject for server app with MinReplicas == 0")
-	}
-
-	hso := parseHTTPScaledObject(t, result)
-	if hso.APIVersion != "http.keda.sh/v1alpha1" {
-		t.Errorf("HTTPScaledObject apiVersion: got %q, want http.keda.sh/v1alpha1", hso.APIVersion)
-	}
-
-	expectedHost := "acme-webapp-api-production.getloopscale.app.com"
-	if len(hso.Spec.Hosts) == 0 || hso.Spec.Hosts[0] != expectedHost {
-		t.Errorf("HTTPScaledObject hosts: got %v, want [%s]", hso.Spec.Hosts, expectedHost)
-	}
-	if hso.Spec.ScaleTargetRef.Name != "webapp-api" {
-		t.Errorf("HTTPScaledObject scaleTargetRef.name: got %q, want webapp-api (project-scoped)", hso.Spec.ScaleTargetRef.Name)
-	}
-	if hso.Spec.ScaleTargetRef.Port != 8080 {
-		t.Errorf("HTTPScaledObject scaleTargetRef.port: got %d, want 8080", hso.Spec.ScaleTargetRef.Port)
-	}
-	if hso.Spec.Replicas == nil {
-		t.Fatal("HTTPScaledObject replicas should not be nil")
-	}
-	if hso.Spec.Replicas.Min != 0 {
-		t.Errorf("HTTPScaledObject replicas.min: got %d, want 0", hso.Spec.Replicas.Min)
-	}
-	if hso.Spec.Replicas.Max != 5 {
-		t.Errorf("HTTPScaledObject replicas.max: got %d, want 5", hso.Spec.Replicas.Max)
-	}
-}
-
-func TestRenderDeployment_ScaleToZero_WorkerNoHTTPScaledObject(t *testing.T) {
+func TestRenderDeployment_ScaleToZero_WorkerNoInterceptorRoute(t *testing.T) {
 	input := baseInput()
 	input.Apps = []AppManifestInput{
 		{
@@ -541,8 +453,8 @@ func TestRenderDeployment_ScaleToZero_WorkerNoHTTPScaledObject(t *testing.T) {
 	if !hasScaledObject(result) {
 		t.Error("expected ScaledObject for worker with MinReplicas == 0")
 	}
-	if hasHTTPScaledObject(result) {
-		t.Error("HTTPScaledObject should NOT be generated for workers (no HTTP traffic)")
+	if n := len(docsOfKind(t, result, "InterceptorRoute")); n != 0 {
+		t.Error("InterceptorRoute should NOT be generated for workers (no HTTP traffic)")
 	}
 }
 
@@ -588,9 +500,10 @@ func TestRenderDeployment_ScaleToZero_ServerDocCount(t *testing.T) {
 	result, _ := Render(input)
 	docs := splitDocs(result)
 
-	// Deployment + PDB + Service + Certificate + Middleware + IngressRoute + ScaledObject + HTTPScaledObject = 8
-	if len(docs) != 8 {
-		t.Fatalf("expected 8 YAML documents for server with scale-to-zero, got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + body limit Middleware + route header Middleware +
+	// IngressRoute + ScaledObject + InterceptorRoute = 9
+	if len(docs) != 9 {
+		t.Fatalf("expected 9 YAML documents for server with scale-to-zero, got %d", len(docs))
 	}
 }
 
@@ -619,8 +532,8 @@ func TestRenderDeployment_MinOne_IsAScaledObjectWithoutHTTP(t *testing.T) {
 	if so := parseScaledObject(t, result); so.Spec.MinReplicaCount != 1 || so.Spec.CooldownPeriod != 0 {
 		t.Errorf("ScaledObject minimum %d, cooldown %d; want 1 and no cooldown", so.Spec.MinReplicaCount, so.Spec.CooldownPeriod)
 	}
-	if hasHTTPScaledObject(result) {
-		t.Error("HTTPScaledObject should NOT be generated when MinReplicas >= 1")
+	if n := len(docsOfKind(t, result, "InterceptorRoute")); n != 0 {
+		t.Error("InterceptorRoute should NOT be generated when MinReplicas >= 1")
 	}
 }
 
@@ -669,46 +582,6 @@ func TestRenderDeployment_ScaleToZero_CooldownCustom(t *testing.T) {
 
 	if so.Spec.CooldownPeriod != 600 {
 		t.Errorf("ScaledObject custom cooldownPeriod: got %d, want 600", so.Spec.CooldownPeriod)
-	}
-}
-
-func TestRenderDeployment_ScaleToZero_CustomDomains(t *testing.T) {
-	input := baseInput()
-	input.Apps = []AppManifestInput{
-		{
-			Name:     "api",
-			Type:     "server",
-			Port:     8080,
-			ImageRef: "reg:5000/acme/webapp:abc123",
-			Autoscaling: &AutoscalingConfig{
-				MinReplicas: 0,
-				MaxReplicas: 5,
-				TargetCPU:   80,
-			},
-			CustomDomains: []CustomDomainInput{
-				{Domain: "api.mycompany.com", ID: "dom-1", CFManaged: true},
-			},
-		},
-	}
-
-	hso := parseHTTPScaledObject(t, mustRender(t, input))
-
-	expectedHost := "acme-webapp-api-production.getloopscale.app.com"
-	customHost := "api.mycompany.com"
-
-	if len(hso.Spec.Hosts) != 2 {
-		t.Fatalf("HTTPScaledObject hosts: expected 2 (auto + custom), got %d: %v", len(hso.Spec.Hosts), hso.Spec.Hosts)
-	}
-
-	hostsSet := make(map[string]bool)
-	for _, h := range hso.Spec.Hosts {
-		hostsSet[h] = true
-	}
-	if !hostsSet[expectedHost] {
-		t.Errorf("HTTPScaledObject missing auto hostname %q", expectedHost)
-	}
-	if !hostsSet[customHost] {
-		t.Errorf("HTTPScaledObject missing custom domain %q", customHost)
 	}
 }
 
@@ -768,7 +641,7 @@ func TestRenderDeployment_ScaleToZero_MemoryTargetBecomesASecondTrigger(t *testi
 	for _, trigger := range parseScaledObject(t, result).Spec.Triggers {
 		got[trigger.Type] = trigger.Metadata["value"]
 	}
-	if len(got) != 2 || got["cpu"] != "75" || got["memory"] != "60" {
-		t.Errorf("ScaledObject triggers = %v, want cpu 75 and memory 60", got)
+	if len(got) != 3 || got["cpu"] != "75" || got["memory"] != "60" || got["external-push"] != "" {
+		t.Errorf("ScaledObject triggers = %v, want cpu 75, memory 60 and the HTTP trigger", got)
 	}
 }

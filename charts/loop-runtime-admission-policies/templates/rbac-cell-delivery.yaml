@@ -167,7 +167,7 @@ rules:
     resources: ["scaledobjects"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["http.keda.sh"]
-    resources: ["httpscaledobjects"]
+    resources: ["interceptorroutes"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["traefik.io"]
     resources: ["ingressroutes", "middlewares", "traefikservices"]
@@ -186,6 +186,11 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["apps"]
     resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+  # A server's health reads the EndpointSlices of its Service, as kube-proxy does
+  # (health.Reader).
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]
   # The barrier and the retirement find an environment's namespaces by its label and read
   # their phase (barrier.Verifier).
