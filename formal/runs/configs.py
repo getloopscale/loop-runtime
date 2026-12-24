@@ -1,0 +1,212 @@
+"""Writes the TLC configurations of formal/runs and the list of checks check.sh runs.
+
+WorkflowRun.tla is checked in parts that each fit a CI job, one mutant per guard, and a
+liveness profile; RunDeadline.tla and RunCommands.tla each have their protocol and their
+mutants. Every configuration and every line of runs-checks.txt comes from here: change this
+file and run it, never edit a configuration by hand.
+
+Usage: configs.py          writes the configurations and runs-checks.txt next to this file
+       configs.py --check  fails if what is committed differs from what this file writes
+                           (check.sh runs it first, so a configuration edited by hand,
+                           added or deleted fails the formal job)
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILES = {}
+CHECKS = []
+
+
+def emit(name, text):
+    FILES[name] = text
+
+guards = """AdoptOnce StopBlocksRelease StartGate GateChecksJob SuccessNeedsComplete SuccessNeedsBound
+SuccessNeedsPod SuccessNeedsIntact SuccessFirstRecorded CancelBlocksSuccess CancelBlocksJobFail
+CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop CancelNeedsNoJob
+CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
+DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
+CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner""".split()
+invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
+WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
+NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
+ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunCannotAdopt OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
+NoStrandedIntent SealHolds""".split()
+liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
+constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
+def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, off=(),
+        invs=invariants, props=None, constraint=None):
+    lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
+             f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
+             f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}"]
+    lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in guards]
+    if props:
+        lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
+    else:
+        lines += ["SPECIFICATION Spec"]
+        if len(pods) > 1: lines += ["SYMMETRY PodSymmetry"]
+        lines += ["INVARIANTS " + " ".join(invs)]
+    if constraint:
+        lines += ["CONSTRAINT " + constraint]
+        constrained.add(name)
+    lines += ["CHECK_DEADLOCK FALSE"]
+    emit(name + ".cfg", "\n".join(lines) + "\n")
+# The protocol, in parts that each fit CI; runs-deep checks them all at once.
+cfg("runs-outputs", "The protocol, every guard on: two producers of one Job and their outputs, nobody outside.",
+    ["p1", "p2"], outside=False)
+cfg("runs-outside", "The protocol, every guard on: two pods, a create sent twice, outside deletions of the Job and the WorkflowRun; no outputs.",
+    ["p1", "p2"], creates=2, outputs=False)
+cfg("runs-dark", "The protocol, every guard on: one producer with outputs, outside deletions, and its node cut off (or the pod removed by force).",
+    ["p1"], dark=True)
+cfg("runs-retry", "The protocol, every guard on: one pod and a second attempt, its node cut off, nobody outside, no outputs (runs-retry-outputs, deep, adds them).",
+    ["p1"], attempts=2, outputs=False, dark=True, outside=False)
+cfg("runs-retry-outputs", "The protocol, every guard on: one producer with outputs and a second attempt, nobody outside (deep profile only).",
+    ["p1"], attempts=2, outside=False)
+cfg("runs-deep", "The protocol, every guard on: two producers, a create sent twice, outside deletions, a node cut off and a second attempt (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True)
+cfg("runs-live-dark", "Liveness, every guard on: one producer with outputs and its node cut off, nobody outside, under fairness of every platform step.",
+    ["p1"], dark=True, outside=False, props=liveness)
+cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs and outside deletions, no node cut off, under fairness of every platform step.",
+    ["p1"], props=liveness)
+cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
+    ["p1"], dark=True, props=liveness)
+# One mutant per guard: name -> (guards off, expected, kwargs, comment).
+P1, P2 = ["p1"], ["p1", "p2"]
+mutants = [
+ ("without-adopt-once", ["AdoptOnce"], "invariant:OneReleasedJobPerRun", dict(pods=P1, outputs=False), "The WorkflowRun takes a later Job UID."),
+ ("without-stop-blocks-release", ["StopBlocksRelease"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "The operator unsuspends a Job created after the stop."),
+ ("without-start-gate", ["StartGate"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False), "A pod runs the program without the API's admission."),
+ ("without-gate-checks-job", ["GateChecksJob", "AdoptOnce"], "invariant:AdmittedAreBound", dict(pods=P2, outputs=False), "The gate admits a pod of another Job; with AdoptOnce on there is no other released Job, so both layers go."),
+ ("without-success-needs-bound", ["SuccessNeedsBound", "GateChecksJob", "AdoptOnce"], "invariant:WinnerEligible", dict(pods=P2, constraint="MutantFocus"), "Success from a pod of another Job: the last of three layers, removed with the other two (AdmittedAreBound and OneReleasedJobPerRun check those); under MutantFocus, so the counterexample fits CI time."),
+ ("without-success-needs-complete", ["SuccessNeedsComplete"], "invariant:WinnerEligible", dict(pods=P1), "Success without the Job's Complete."),
+ ("without-success-needs-pod", ["SuccessNeedsPod"], "invariant:WinnerEligible", dict(pods=P2), "Success without the producer's succeeded outcome: one producer uploads and fails, another succeeds."),
+ ("without-success-needs-intact", ["SuccessNeedsIntact"], "invariant:WinnerEligible", dict(pods=P1), "Success from content of another digest."),
+ ("without-success-first-recorded", ["SuccessFirstRecorded"], "invariant:FirstRecordedWins", dict(pods=P2), "A later output wins over an earlier one that can also win."),
+ ("without-cancel-blocks-success", ["CancelBlocksSuccess"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets success through."),
+ ("without-cancel-blocks-job-fail", ["CancelBlocksJobFail"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the Job's failure through."),
+ ("without-cancel-blocks-deadline", ["CancelBlocksDeadline"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the deadline's failure through."),
+ ("without-cancel-blocks-grant", ["CancelBlocksGrant"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets an upload intent through."),
+ ("without-grant-needs-admitted", ["GrantNeedsAdmitted"], "property:IntentsResolve", dict(pods=P1, props=["IntentsResolve"]), "An intent for a pod the API never admitted can never be resolved."),
+ ("without-cancel-needs-stop", ["CancelNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop."),
+ ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
+ ("without-cancel-needs-outcomes", ["CancelNeedsOutcomes"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False, dark=True), "Cancelled while an admitted pod's node is cut off."),
+ ("without-cancel-needs-stop-adopts", ["CancelNeedsStop"], "invariant:TerminalRunCannotAdopt", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, while a create is in flight and no Job UID is taken."),
+ ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunCannotAdopt), removed with CancelNeedsStop, the layer under it."),
+ ("without-release-needs-no-job", ["ReleaseNeedsNoJob"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes with a released Job left."),
+ ("without-release-needs-outcomes", ["ReleaseNeedsOutcomes"], "invariant:ReservationCoversPods", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod's node is cut off."),
+ ("without-release-needs-outcomes-authorized", ["ReleaseNeedsOutcomes"], "invariant:AuthorizedIsCovered", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod, its node cut off, has not received the answer that starts its program."),
+ ("without-deadline-no-eligible", ["DeadlineNoEligible"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a recorded eligible output."),
+ ("without-deadline-intents", ["DeadlineIntents"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores an output the store accepted and nobody recorded yet."),
+ ("without-deadline-pods", ["DeadlinePods"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a producer whose success the API did not read yet."),
+ ("without-resolve-outcomes", ["ResolveOutcomes"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution before an admitted pod's outcome."),
+ ("without-resolve-intents", ["ResolveIntents"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution with an output accepted and not recorded."),
+ ("without-resolve-cond", ["ResolveCond"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution while the Job's Complete can still be read."),
+ ("without-seal-waits-deadline", ["SealWaitsDeadline"], "invariant:NoEarlySeal", dict(pods=P1), "The key of a producer that succeeded is sealed before its deadline ran out."),
+ ("without-collect-needs-resolved", ["CollectNeedsResolved"], "invariant:NoStrandedIntent", dict(pods=P1), "The collection takes a key whose intent is open."),
+ ("without-key-stays-occupied", ["KeyStaysOccupied"], "invariant:SealHolds", dict(pods=P1), "A sealed key empties and a late PUT lands."),
+ ("without-retry-after-release", ["RetryAfterRelease"], "invariant:OneAttemptRuns", dict(pods=P1, attempts=2, outputs=False, dark=True), "A second attempt while the first one's node is cut off."),
+ ("without-retry-after-terminal", ["RetryAfterTerminal", "RetryAfterRelease"], "invariant:RetryOnlyAfterTerminal", dict(pods=P1, attempts=2, outputs=False), "A second attempt before the first ended: release needs a terminal, so both layers go."),
+ ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
+]
+for name, off, expected, kw, comment in mutants:
+    kind, target = expected.split(":")
+    if kind == "invariant": kw["invs"] = ["TypeOK", target]
+    cfg(name, comment, off=off, **kw)
+    CHECKS.append(("quick", name, "WorkflowRun", expected, 10))
+
+# RunDeadline.tla.
+def dcfg(name, comment, fresh=True, gap=True, invs="TypeOK CreditIsObserved ExpiresOnCredit"):
+    emit(name + ".cfg", "\n".join([
+        f"\\* {comment}", "CONSTANTS", "  MaxSlot = 6", "  Deadline = 2", "  MaxFlips = 2",
+        f"  FreshCheck = {'TRUE' if fresh else 'FALSE'}", f"  GapResets = {'TRUE' if gap else 'FALSE'}",
+        "SPECIFICATION Spec", "INVARIANTS " + invs, "CHECK_DEADLOCK FALSE", ""]))
+dcfg("runs-deadline", "The deadline clock, every guard on: two outages or recoveries of either service, late and repeated reports, skipped evaluations.")
+dcfg("deadline-without-fresh-check", "A report made before an outage and delivered after it counts.", fresh=False, invs="TypeOK CreditIsObserved")
+dcfg("deadline-without-gap-resets", "The first slot after a gap counts.", gap=False, invs="TypeOK CreditIsObserved")
+
+# RunCommands.tla.
+cguards = ["ReplayRecheck", "DigestChecked", "RetryKeepsPlacement", "AheadReReported", "OutboxUntilAck", "StaleIgnored"]
+def ccfg(name, comment, off=(), spec="LiveSpec", invs=None, props=None):
+    lines = [f"\\* {comment}", "CONSTANTS", "  Requests = {q1, q2}"]
+    lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in cguards]
+    lines += [f"SPECIFICATION {spec}"]
+    if invs: lines += ["INVARIANTS " + invs]
+    if props: lines += ["PROPERTIES " + props]
+    lines += ["CHECK_DEADLOCK FALSE", ""]
+    emit(name + ".cfg", "\n".join(lines))
+ccfg("runs-commands", "Requests, placement and commands, every guard on: two concurrent requests, a link that loses messages.",
+     invs="TypeOK OneRunPerIdentity ReplayMatchesContent RetryInCurrentPlacement FactIsApplied",
+     props="FactNeverRegresses OldReportKeepsFact CommandsApplied StopFactAccepted")
+ccfg("commands-without-replay-recheck", "Two requests that both read no record both insert.", ["ReplayRecheck"], "Spec", invs="TypeOK OneRunPerIdentity")
+ccfg("commands-without-digest-checked", "A replay with another content gets the run back.", ["DigestChecked"], "Spec", invs="TypeOK ReplayMatchesContent")
+ccfg("commands-without-retry-keeps-placement", "A retry goes to the old cell after a move.", ["RetryKeepsPlacement"], "Spec", invs="TypeOK RetryInCurrentPlacement")
+ccfg("commands-without-ahead-rereported", "The API keeps the last ahead report to arrive and the agent reports once: an older report replaces a newer one before the acknowledgements.", ["AheadReReported"], props="StopFactAccepted")
+ccfg("commands-without-outbox-until-ack", "A command leaves the outbox when sent, and a lost one is never sent again.", ["OutboxUntilAck"], props="CommandsApplied")
+ccfg("commands-without-stale-ignored", "A repeated old report overwrites a newer one.", ["StaleIgnored"], "Spec", props="OldReportKeepsFact")
+
+CHECKS += [
+    ("quick", "runs-outputs", "WorkflowRun", "pass", 20),
+    ("quick", "runs-outside", "WorkflowRun", "pass", 20),
+    ("quick", "runs-dark", "WorkflowRun", "pass", 20),
+    ("quick", "runs-retry", "WorkflowRun", "pass", 20),
+    ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
+    ("quick", "runs-live-outside", "WorkflowRun", "pass", 15),
+    ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
+    ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
+    ("quick", "runs-deadline", "RunDeadline", "pass", 10),
+    ("quick", "commands-without-replay-recheck", "RunCommands", "invariant:OneRunPerIdentity", 10),
+    ("quick", "commands-without-digest-checked", "RunCommands", "invariant:ReplayMatchesContent", 10),
+    ("quick", "commands-without-retry-keeps-placement", "RunCommands", "invariant:RetryInCurrentPlacement", 10),
+    ("quick", "commands-without-ahead-rereported", "RunCommands", "property:StopFactAccepted", 10),
+    ("quick", "commands-without-outbox-until-ack", "RunCommands", "property:CommandsApplied", 10),
+    ("quick", "commands-without-stale-ignored", "RunCommands", "property:OldReportKeepsFact", 10),
+    ("quick", "runs-commands", "RunCommands", "pass", 10),
+    ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
+    ("deep", "runs-live", "WorkflowRun", "pass", 600),
+    ("deep", "runs-deep", "WorkflowRun", "pass", 600),
+]
+for scope, config, module, expected, minutes in CHECKS:
+    if expected == "pass" and config in constrained:
+        sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")
+
+
+def group_of(scope, config, module):
+    """The CI job of a quick check: each fits about ten minutes on a GitHub runner."""
+    if scope == "deep":
+        return "-"
+    if module == "RunCommands":
+        return "runs-commands"
+    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry"):
+        return "runs-core"
+    if config.startswith("runs-live-"):
+        return config
+    return "runs-mutants"
+
+
+emit("runs-checks.txt",
+     "# scope group config module expected minutes; written by configs.py, never by hand\n"
+     + "".join(f"{s} {group_of(s, c, m)} {c} {m} {e} {n}\n" for s, c, m, e, n in CHECKS))
+
+
+def committed(directory):
+    names = [n for n in os.listdir(directory) if n.endswith(".cfg") or n == "runs-checks.txt"]
+    return {n: open(os.path.join(directory, n)).read() for n in names}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        have = committed(HERE)
+        wrong = sorted(n for n in set(have) | set(FILES) if have.get(n) != FILES.get(n))
+        for n in wrong:
+            state = "missing" if n not in have else "not written by configs.py" if n not in FILES else "differs"
+            print(f"formal/runs/{n}: {state}; run formal/runs/configs.py and commit what it writes",
+                  file=sys.stderr)
+        sys.exit(1 if wrong else 0)
+    if sys.argv[1:]:
+        sys.exit("usage: configs.py [--check]")
+    for n in committed(HERE):
+        if n not in FILES:
+            os.remove(os.path.join(HERE, n))
+    for n, text in FILES.items():
+        with open(os.path.join(HERE, n), "w") as f:
+            f.write(text)

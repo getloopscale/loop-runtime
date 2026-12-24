@@ -1,8 +1,9 @@
 # TLA+ models checked by TLC: the customer delivery protocol (#1064) and the
 # cell operator's apply protocol (#1071) with formal/delivery/check.sh quick,
-# and the source archive objects (#1072) with
-# formal/sources/check.sh quick. ci.yml calls it for a pull request that changes
-# the models and for every push. Each group of models is its own job, in
+# the source archive objects (#1072) with formal/sources/check.sh quick, and
+# the single execution of workflow runs (#1301) with formal/runs/check.sh
+# quick. ci.yml calls it for a pull request that changes the models and for
+# every push. Each group of models is its own job, in
 # parallel; the job "TLC (quick)" passes only when every group passed and each
 # group the scripts know left the proof that its job ran it to the end. The deep
 # profiles run by hand on a dedicated host (see each check.sh), never in a
@@ -63,6 +64,29 @@ jobs:
             script: formal/sources/check.sh
             minutes: 5
             job-minutes: 8
+          # The single execution of workflow runs, one job per group of
+          # formal/runs/runs-checks.txt. Minutes are about twice the time measured
+          # off CI on 2 to 5 processors (runs-live-outside 443s, the slowest).
+          - group: runs-core
+            script: formal/runs/check.sh
+            minutes: 8
+            job-minutes: 11
+          - group: runs-mutants
+            script: formal/runs/check.sh
+            minutes: 16
+            job-minutes: 19
+          - group: runs-live-dark
+            script: formal/runs/check.sh
+            minutes: 8
+            job-minutes: 11
+          - group: runs-live-outside
+            script: formal/runs/check.sh
+            minutes: 15
+            job-minutes: 18
+          - group: runs-commands
+            script: formal/runs/check.sh
+            minutes: 12
+            job-minutes: 15
           # Measured on run 51251074762 and on the first run of the pull request
           # that moved the models to develop, the slower of the two: apply-protocol
           # 33s, apply-design 10m57s, apply-design-scale 6m03s and
@@ -98,7 +122,7 @@ jobs:
         timeout-minutes: ${{ matrix.minutes }}
         env:
           FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
-          FORMAL_GROUP: ${{ matrix.script == 'formal/delivery/check.sh' && matrix.group || '' }}
+          FORMAL_GROUP: ${{ matrix.script != 'formal/sources/check.sh' && matrix.group || '' }}
           SCRIPT: ${{ matrix.script }}
         run: '"$SCRIPT" quick'
       # Written only after the script passed: the job "TLC (quick)" requires one
