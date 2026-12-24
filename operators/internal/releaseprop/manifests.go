@@ -32,7 +32,7 @@ type producer struct {
 
 // producers are the objects of each component's root.
 var producers = []producer{
-	{name: "config", make: configMap},
+	{name: "budget", make: budget},
 	{name: "service", make: service},
 	{name: "workload", make: deployment},
 	{name: "scaler", make: scaledObject},
@@ -46,14 +46,16 @@ var InvalidAt = func() int {
 }()
 
 // CollisionAt is the number of objects of a component the API server stores before the
-// operator meets the third party's ConfigMap (ConfigName), in the snapshot's order.
+// operator meets the third party's PodDisruptionBudget (BudgetName), in the snapshot's order.
 var CollisionAt = func() int {
 	objs := Objects(Params{Namespace: "ns", Image: "image"}, Component{Name: "c", Template: "a", Scale: ScaleFixedOne})
-	return slices.IndexFunc(objs, func(o *unstructured.Unstructured) bool { return o.GetKind() == "ConfigMap" })
+	return slices.IndexFunc(objs, func(o *unstructured.Unstructured) bool { return o.GetKind() == "PodDisruptionBudget" })
 }()
 
-// ConfigName is the name of a component's ConfigMap.
-func ConfigName(c Component) string { return Base(c) + "-config" }
+// BudgetName is the name of a component's PodDisruptionBudget, the object a third party may
+// hold before the component is applied. Every kind of a component is one the cell operator's
+// production roles let it write in a delivery namespace.
+func BudgetName(c Component) string { return Base(c) + "-budget" }
 
 // Base is the name of a component's objects: the component and its content, so two contents
 // of one component never share an object, and a reused root keeps its objects.
@@ -63,10 +65,13 @@ func meta(p Params, name string) map[string]any {
 	return map[string]any{"namespace": p.Namespace, "name": name}
 }
 
-func configMap(p Params, c Component, base string) map[string]any {
+func budget(p Params, c Component, base string) map[string]any {
 	return map[string]any{
-		"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(p, ConfigName(c)),
-		"data": map[string]any{"template": c.Template, "scale": string(c.Scale)},
+		"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": meta(p, BudgetName(c)),
+		"spec": map[string]any{
+			"maxUnavailable": int64(1),
+			"selector":       map[string]any{"matchLabels": map[string]any{"app": base}},
+		},
 	}
 }
 
