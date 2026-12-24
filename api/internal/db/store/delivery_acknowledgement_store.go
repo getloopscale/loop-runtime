@@ -15,7 +15,7 @@ import (
 )
 
 // Acknowledge records the agent's reply after it took a claimed apply, wrote it and read
-// back the release (migrations 000093 and 000101, delivery_acknowledge_command;
+// back the release (migrations 000093 and 000102, delivery_acknowledge_command;
 // formal/delivery/AckAttempt.tla Accept and StatusVersion.tla Ack). It runs only on the
 // worker pool, as one statement the database commits, so what an outcome writes (a blocked
 // command, a dropped claim) is durable before the agent hears of it:
@@ -80,11 +80,11 @@ func (o *PostgresDeliveryOutbox) Acknowledge(ctx context.Context, ack ports.Deli
 const maxResourceUIDBytes = 128
 
 // MaxStatusVersionsBatch bounds the environments one StatusVersions call names, as
-// migration 000101 does.
+// migration 000102 does.
 const MaxStatusVersionsBatch = 1000
 
 // StatusVersions returns the status version of each of the cell's environments, in the
-// order given (migration 000101, delivery_status_versions; StatusVersion.tla GetVersion),
+// order given (migration 000102, delivery_status_versions; StatusVersion.tla GetVersion),
 // on the worker pool: 0 for an environment the cell never acknowledged.
 func (o *PostgresDeliveryOutbox) StatusVersions(ctx context.Context, cellID string, environmentUIDs []string) ([]int64, error) {
 	if cellID == "" || len(environmentUIDs) > MaxStatusVersionsBatch {
@@ -119,7 +119,7 @@ func (o *PostgresDeliveryOutbox) StatusVersions(ctx context.Context, cellID stri
 }
 
 // ReportStatus judges one status of an environment's EnvironmentRelease in the agent's cell
-// (migration 000101, delivery_report_status; StatusVersion.tla Receive), only on the worker
+// (migration 000102, delivery_report_status; StatusVersion.tla Receive), only on the worker
 // pool, as one statement the database commits. The status is taken only at the version the
 // outbox holds, for the acknowledged key, with the digest the key's apply was
 // acknowledged with: it is held, the version moves, and changed is true. The status held
