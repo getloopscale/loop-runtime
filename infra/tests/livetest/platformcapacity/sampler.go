@@ -295,7 +295,8 @@ func (m *MetricsStore) vectorAt(ctx context.Context, query string, at time.Time)
 		}
 		s, _ := r.Value[1].(string)
 		v, err := strconv.ParseFloat(s, 64)
-		if err != nil {
+		// A NaN or an infinity is no measure: the series counts as unmeasured.
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			continue
 		}
 		out = append(out, storeSample{Metric: r.Metric, Value: v})
@@ -348,7 +349,7 @@ func (m *MetricsStore) rangeMax(ctx context.Context, query string, start, end ti
 				continue
 			}
 			s, _ := point[1].(string)
-			if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
 				highest, found = math.Max(highest, f), true
 			}
 		}

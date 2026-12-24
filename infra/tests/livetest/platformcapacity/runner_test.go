@@ -408,7 +408,7 @@ func TestRun_KeepsEachStepsFootprintAndTheCommit(t *testing.T) {
 }
 
 // endRecordingLoad keeps the time each load started and ended. It ends 9 seconds after its
-// duration, as a load does when its last answers are slow.
+// duration, as a load does when its last answers are slow, and returns 20ms after that.
 type endRecordingLoad struct {
 	LoadDriver
 	now          func() time.Time
@@ -420,6 +420,9 @@ func (l *endRecordingLoad) Drive(ctx context.Context, urls []string, rps float64
 	*l.starts = append(*l.starts, l.now())
 	r := l.LoadDriver.Drive(ctx, urls, rps, d)
 	l.clock.Advance(9 * time.Second)
+	r.Duration = d + 9*time.Second
 	*l.ends = append(*l.ends, l.now())
+	// The summary after the last answer is not load.
+	l.clock.Advance(20 * time.Millisecond)
 	return r
 }
