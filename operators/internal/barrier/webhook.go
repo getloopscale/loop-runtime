@@ -264,9 +264,12 @@ func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []s
 	}
 }
 
-// maxReview bounds the AdmissionReview body read: objects are at most 3 MiB (etcd's request
-// limit), and the review carries the old object too on an update.
-const maxReview = 8 << 20
+// maxReview bounds the AdmissionReview body read. A request to the API server is at most 3 MiB,
+// and the review carries the object and, on an update, the old object, each encoded again by
+// the API server: JSON escapes some single bytes as six (\u003c for <), so each can take six
+// times its size (#1323). A review over this bound is refused, and a webhook failing closed
+// then refuses a write the API server accepts.
+const maxReview = 2*6*(3<<20) + 1<<20
 
 // Handler answers AdmissionReview v1 requests. It must be registered as WebhookName, with
 // failurePolicy Fail, sideEffects NoneOnDryRun, for CREATE and UPDATE of every kind the
@@ -486,17 +489,8 @@ func releasesOnly(req *admissionv1.AdmissionRequest) bool {
 		return false
 	}
 	kept, had := after.GetFinalizers(), before.GetFinalizers()
-	if len(kept) >= len(had) {
+	if len(kept) >= len(had) || !heldAsOften(had, kept) {
 		return false
-	}
-	// Each finalizer kept was there before, as many times as it is kept.
-	left := slices.Clone(had)
-	for _, f := range kept {
-		i := slices.Index(left, f)
-		if i < 0 {
-			return false
-		}
-		left = slices.Delete(left, i, i+1)
 	}
 	for _, o := range []*unstructured.Unstructured{&before, &after} {
 		unstructured.RemoveNestedField(o.Object, "metadata", "finalizers")
@@ -516,17 +510,23 @@ func addsFinalizer(req *admissionv1.AdmissionRequest) bool {
 	if json.Unmarshal(req.OldObject.Raw, &before) != nil || json.Unmarshal(req.Object.Raw, &after) != nil {
 		return true
 	}
-	held := make(map[string]int, len(before.Metadata.Finalizers))
-	for _, f := range before.Metadata.Finalizers {
+	return !heldAsOften(before.Metadata.Finalizers, after.Metadata.Finalizers)
+}
+
+// heldAsOften reports whether every finalizer of after is in before at least as many times, in
+// time linear in the lengths: the finalizers registration sends lists of any length here.
+func heldAsOften(before, after []string) bool {
+	held := make(map[string]int, len(before))
+	for _, f := range before {
 		held[f]++
 	}
-	for _, f := range after.Metadata.Finalizers {
+	for _, f := range after {
 		if held[f] == 0 {
-			return true
+			return false
 		}
 		held[f]--
 	}
-	return false
+	return true
 }
 
 // addsDependent reports whether a write names an owner its object did not name before: a
