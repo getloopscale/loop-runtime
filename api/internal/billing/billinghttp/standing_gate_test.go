@@ -127,7 +127,7 @@ func TestTheRefusalAndTheStandingWriteTheSameDeadline(t *testing.T) {
 	if err := json.Unmarshal(answer, &read); err != nil {
 		t.Fatal(err)
 	}
-	if refusal.GraceEndedAt != read.GraceEndsAt {
+	if refusal.GraceEndedAt != "2026-12-15T10:00:00.987654Z" || refusal.GraceEndedAt != read.GraceEndsAt {
 		t.Fatalf("the 402 says the grace period ended %q and the standing says it ends %q", refusal.GraceEndedAt, read.GraceEndsAt)
 	}
 }

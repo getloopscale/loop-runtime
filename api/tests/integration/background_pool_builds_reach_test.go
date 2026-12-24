@@ -105,6 +105,13 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			},
 			want: "subscriptions",
 		},
+		"no right to read subscriptions": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`REVOKE SELECT ON subscriptions FROM ` + role,
+			},
+			want: "SELECT on subscriptions",
+		},
 		"no right to delete the archives it collects": {
 			setup: []string{
 				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
