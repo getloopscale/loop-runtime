@@ -13,7 +13,10 @@
 -- a claim only ever updates. It takes the row with SKIP LOCKED, as it takes the commands: two
 -- dispatchers of one cell never wait for each other (the outbox's rule since 000092). A
 -- claim that finds the row held leaves the time to the claim holding it, which records the
--- same moment within the length of one claim, and the time never moves back.
+-- same moment within the length of one claim, and the time never moves back. When the claim
+-- holding the row rolls back, the one that skipped it is not recorded, and the cell's time
+-- is one claim late until its next claim, a round of its agent later; a cell's time is
+-- read against a 5 minute bound, many rounds long.
 --
 -- The claim function keeps its signature, owner, grants and body, with the update added at
 -- the end.

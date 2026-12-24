@@ -124,7 +124,7 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		{"cell-metrics", placement.NewCellMetricsCollector(d.CellStore, logger, 60*time.Second).Start},
 		// Every 30 seconds: the stalled delivery alert waits 3 minutes plus 5, so a read
 		// every 30 seconds moves it by at most one read (#1395).
-		{"delivery-signals", deliverysignals.New(&store.PostgresDeliveryOutbox{DB: d.WorkerPool}, logger, 30*time.Second).Start},
+		{"delivery-signals", deliverysignals.New(&store.PostgresDeliveryOutbox{DB: d.WorkerPool}, logger, 30*time.Second, time.Now).Start},
 		{"build-gc", builds.NewBuildGC(&store.PostgresBuildGCStore{DB: d.WorkerPool}, logger, time.Hour, 30*24*time.Hour, 10).Start},
 		// ADR-0047 audit_log retention (1 year); prunes nightly at 02:00.
 		{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start},

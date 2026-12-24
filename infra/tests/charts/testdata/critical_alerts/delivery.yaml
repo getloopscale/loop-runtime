@@ -8,7 +8,7 @@ evaluation_interval: 1m
 tests:
   # LoopRuntimeCellDeliveryStalled: a command of cell-1 due for longer every minute, read by
   # two API processes of which only the leader sets a value; cell-0 has nothing due. Due
-  # past 180 seconds from minute 4, so it fires 5 minutes later.
+  # past 180 seconds from minute 4, so it fires 5 minutes later, at minute 9 and not before.
   - interval: 1m
     input_series:
       - series: 'loop_runtime_delivery_overdue_seconds{cell="cell-1",instance="api-0"}'
@@ -21,7 +21,7 @@ tests:
       - eval_time: 8m
         alertname: LoopRuntimeCellDeliveryStalled
         exp_alerts: []
-      - eval_time: 10m
+      - eval_time: 9m
         alertname: LoopRuntimeCellDeliveryStalled
         exp_alerts:
           - exp_labels:
@@ -29,8 +29,8 @@ tests:
               cell: "cell-1"
             exp_annotations:
               summary: "Delivery to cell cell-1 stalled"
-              description: "A delivery command for cell cell-1 has been due for 10m 0s and no agent claimed it. Deploys, rollbacks and deletions placed on the cell wait until its delivery agent claims again."
-              runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell and that one pod is not ready: the leader's readiness fails once the gateway has not answered it for 5 minutes. Read its log for the claim's error, and the API's loop_runtime_cell_gateway_requests_total for the cell's answers (401 and 403 are its certificate or its status in the cells table)."
+              description: "A delivery command for cell cell-1 has been due for 9m 0s and no agent claimed it. Deploys, rollbacks and deletions placed on the cell wait until its delivery agent claims again."
+              runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell and that one pod is not ready: the leader's readiness fails once the gateway has accepted none of its claims for 5 minutes. Read its log for the claim's error, and the API's loop_runtime_cell_gateway_requests_total for the cell's answers (401 and 403 are its certificate or its status in the cells table)."
   # LoopRuntimeCellDeliveryStalled stays silent: a command due just under the threshold for
   # 20 minutes, as an agent that claims late but claims; one read of 400 seconds between
   # healthy ones; and commands deferred or claimed, which are not due.

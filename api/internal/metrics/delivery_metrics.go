@@ -33,9 +33,9 @@ var (
 		Help: "Seconds since the cell's delivery agent last claimed, whether or not the claim took a command.",
 	}, []string{"cell"})
 
-	// DeliverySignalReadFailures counts the collector's reads that failed. Each failure also
-	// removes the collector's series until a read succeeds, so no value outlives what it
-	// measured.
+	// DeliverySignalReadFailures counts the collector's reads that failed. The collector keeps
+	// its last values through failed reads for deliverysignals.KeepFor and then removes them,
+	// until a read succeeds.
 	DeliverySignalReadFailures = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "loop_runtime_delivery_signal_read_failures_total",
 		Help: "Reads of the cells' delivery signals from the outbox that failed.",

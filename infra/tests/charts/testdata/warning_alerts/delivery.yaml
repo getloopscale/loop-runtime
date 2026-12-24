@@ -1,7 +1,8 @@
 # Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the held
 # namespace of a deleted environment fires after 15 minutes, and only for an environment's
 # namespace; a cell whose agent stopped claiming fires after its last claim is 5 minutes old
-# for 5 minutes, and only for that cell.
+# for 5 minutes, and only for that cell; reads of the delivery signals that keep failing
+# fire after 10 minutes, and one failed read does not.
 rule_files:
   - rules/delivery.yml
 evaluation_interval: 1m
@@ -51,7 +52,8 @@ tests:
         alertname: LoopRuntimeEnvironmentNamespaceHeld
         exp_alerts: []
   # LoopRuntimeCellDeliveryAgentSilent: cell-1's agent stops claiming at minute 0, cell-0's
-  # claims every 5 seconds. Past 300 seconds from minute 6, so it fires 5 minutes later.
+  # claims every 5 seconds. Past 300 seconds from minute 6, so it fires 5 minutes later, at
+  # minute 11 and not before.
   - interval: 1m
     input_series:
       - series: 'loop_runtime_delivery_last_claim_age_seconds{cell="cell-1",instance="api-0"}'
@@ -62,7 +64,7 @@ tests:
       - eval_time: 10m
         alertname: LoopRuntimeCellDeliveryAgentSilent
         exp_alerts: []
-      - eval_time: 12m
+      - eval_time: 11m
         alertname: LoopRuntimeCellDeliveryAgentSilent
         exp_alerts:
           - exp_labels:
@@ -70,7 +72,7 @@ tests:
               cell: "cell-1"
             exp_annotations:
               summary: "The delivery agent of cell cell-1 stopped claiming"
-              description: "The delivery agent of cell cell-1 last claimed 12m 0s ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
+              description: "The delivery agent of cell cell-1 last claimed 11m 0s ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
               runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell, that it holds its lease, and that its log shows claims. A cell taken out of service on purpose is retired in the cells table, which removes the series."
   # Silent: an agent restarted, its last claim 4 minutes old for one read, then claiming again.
   - interval: 1m
@@ -80,4 +82,36 @@ tests:
     alert_rule_test:
       - eval_time: 20m
         alertname: LoopRuntimeCellDeliveryAgentSilent
+        exp_alerts: []
+  # LoopRuntimeDeliverySignalsUnread: every read of the leader fails, two a minute; the
+  # other API process never reads. A failure in the window from minute 1, so it fires 10
+  # minutes later, at minute 11 and not before.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-0"}'
+        values: '0+2x25'
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-1"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "The API cannot read the cells' delivery signals"
+              description: "Reads of the delivery outbox for the cells' signals have kept failing for 10 minutes. LoopRuntimeCellDeliveryStalled and LoopRuntimeCellDeliveryAgentSilent cannot fire while they fail."
+              runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
+  # Silent: one failed read at minute 3, and one more at minute 12, between reads that
+  # succeed.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-0"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2 2'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoopRuntimeDeliverySignalsUnread
         exp_alerts: []

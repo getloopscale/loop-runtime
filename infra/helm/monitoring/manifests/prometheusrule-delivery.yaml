@@ -38,7 +38,7 @@ spec:
           annotations:
             summary: "Delivery to cell {{ $labels.cell }} stalled"
             description: "A delivery command for cell {{ $labels.cell }} has been due for {{ $value | humanizeDuration }} and no agent claimed it. Deploys, rollbacks and deletions placed on the cell wait until its delivery agent claims again."
-            runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell and that one pod is not ready: the leader's readiness fails once the gateway has not answered it for 5 minutes. Read its log for the claim's error, and the API's loop_runtime_cell_gateway_requests_total for the cell's answers (401 and 403 are its certificate or its status in the cells table)."
+            runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell and that one pod is not ready: the leader's readiness fails once the gateway has accepted none of its claims for 5 minutes. Read its log for the claim's error, and the API's loop_runtime_cell_gateway_requests_total for the cell's answers (401 and 403 are its certificate or its status in the cells table)."
         # 300 seconds: sixty times the agent's 5 second pause between idle claims
         # (--poll-interval) and five times the longest pause after failed ones. The series
         # exists only for a cell whose agent claimed at least once, so a cell that never ran
@@ -53,6 +53,20 @@ spec:
             summary: "The delivery agent of cell {{ $labels.cell }} stopped claiming"
             description: "The delivery agent of cell {{ $labels.cell }} last claimed {{ $value | humanizeDuration }} ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
             runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell, that it holds its lease, and that its log shows claims. A cell taken out of service on purpose is retired in the cells table, which removes the series."
+        # The two alerts above read series the collector removes once its reads have failed
+        # for 2 minutes (deliverysignals.KeepFor), so reads that keep failing would silence
+        # them. Any failed read in each 5 minute window, for 10 minutes: a read that fails
+        # once does not warn.
+        - alert: LoopRuntimeDeliverySignalsUnread
+          expr: |
+            sum(increase(loop_runtime_delivery_signal_read_failures_total[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The API cannot read the cells' delivery signals"
+            description: "Reads of the delivery outbox for the cells' signals have kept failing for 10 minutes. LoopRuntimeCellDeliveryStalled and LoopRuntimeCellDeliveryAgentSilent cannot fire while they fail."
+            runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
         # 15 minutes: the drain waits for the evidence of every pending write, which on EKS
         # comes from the control plane's audit log in CloudWatch; the kind cell ends an
         # environment within seconds of its drain (TestAnalysisRunNeverOutlivesDeletion logs

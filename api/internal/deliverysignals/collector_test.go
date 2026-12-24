@@ -56,9 +56,14 @@ func (s *source) readCount() int {
 
 func newCollector(t *testing.T, answers ...answer) *deliverysignals.Collector {
 	t.Helper()
+	return newCollectorAt(t, func() time.Time { return observed }, answers...)
+}
+
+func newCollectorAt(t *testing.T, now func() time.Time, answers ...answer) *deliverysignals.Collector {
+	t.Helper()
 	resetSeries()
 	t.Cleanup(resetSeries)
-	return deliverysignals.New(&source{answers: answers}, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour)
+	return deliverysignals.New(&source{answers: answers}, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour, now)
 }
 
 func resetSeries() {
@@ -170,10 +175,14 @@ func TestACellThatLeavesTheReadLosesItsSeries(t *testing.T) {
 	expectSeries(t, claimAge, map[string]float64{})
 }
 
-// A read that fails leaves no series behind and is counted: a value from before the
-// failure would claim a delivery state nobody measured.
-func TestAFailedReadRemovesEverySeries(t *testing.T) {
-	c := newCollector(t,
+// A failed read keeps the last values while they are recent, so one failed read does not
+// restart the alerts' 5 minutes, and removes them once they are older than KeepFor, so no
+// value stands long for a cell nobody reads. Every failure is counted.
+func TestAFailedReadKeepsTheLastValuesOnlyWhileRecent(t *testing.T) {
+	var mu sync.Mutex
+	now := observed
+	at := func(d time.Duration) { mu.Lock(); now = observed.Add(d); mu.Unlock() }
+	c := newCollectorAt(t, func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
 		answer{signals: []ports.DeliveryCellSignal{
 			{CellID: "cell-0", Status: "active", Pending: 1, OldestDueAt: observed.Add(-time.Minute),
 				LastClaimAt: observed.Add(-time.Second), ObservedAt: observed},
@@ -184,11 +193,20 @@ func TestAFailedReadRemovesEverySeries(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := testutil.ToFloat64(metrics.DeliverySignalReadFailures)
+	at(deliverysignals.KeepFor)
 	if err := c.Collect(context.Background()); err == nil {
 		t.Fatal("the failed read returned no error")
 	}
-	if got := testutil.ToFloat64(metrics.DeliverySignalReadFailures) - before; got != 1 {
-		t.Errorf("read failures rose by %v, want 1", got)
+	expectSeries(t, pending, map[string]float64{"cell-0": 1})
+	expectSeries(t, overdue, map[string]float64{"cell-0": 60})
+	expectSeries(t, claimAge, map[string]float64{"cell-0": 1})
+
+	at(deliverysignals.KeepFor + time.Second)
+	if err := c.Collect(context.Background()); err == nil {
+		t.Fatal("the failed read returned no error")
+	}
+	if got := testutil.ToFloat64(metrics.DeliverySignalReadFailures) - before; got != 2 {
+		t.Errorf("read failures rose by %v, want 2", got)
 	}
 	expectSeries(t, pending, map[string]float64{})
 	expectSeries(t, overdue, map[string]float64{})
@@ -218,7 +236,7 @@ func TestStoppedCollectorLeavesNoSeries(t *testing.T) {
 		{CellID: "cell-0", Status: "active", Pending: 1, OldestDueAt: observed.Add(-time.Minute),
 			LastClaimAt: observed.Add(-time.Second), ObservedAt: observed},
 	}}}}
-	c := deliverysignals.New(src, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour)
+	c := deliverysignals.New(src, slog.New(slog.NewTextHandler(io.Discard, nil)), time.Hour, time.Now)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { c.Start(ctx); close(done) }()

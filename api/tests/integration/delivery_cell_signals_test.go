@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -101,8 +102,9 @@ func TestDeliveryANewCellRecordsItsClaims(t *testing.T) {
 }
 
 // Migration 000102 goes down and up again. The down leaves every delivery function as the
-// chain had it before (000099 changed none of them since 000098) and drops the table, its
-// trigger and the trigger's function.
+// chain had it before, whole: body, SECURITY DEFINER, search_path and grants, compared with
+// the functions 000098 creates and 000099 keeps. It drops the table, its trigger and the
+// trigger's function.
 func TestDeliveryCellClaimsRollbackRestoresTheFunctionsOf000099(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	ctx := context.Background()
@@ -118,7 +120,7 @@ func TestDeliveryCellClaimsRollbackRestoresTheFunctionsOf000099(t *testing.T) {
 		exec(q, q)
 	}
 	exec("roll back 000102", migrationStatements(t, "000102_delivery_cell_claims.down.sql"))
-	restored := deliveryFunctions(t, tx)
+	restored := deliveryFunctionDefinitions(t, tx)
 	var left int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relname = 'delivery_cell_claims'`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("the rollback left %d tables delivery_cell_claims, %v", left, err)
@@ -127,8 +129,10 @@ func TestDeliveryCellClaimsRollbackRestoresTheFunctionsOf000099(t *testing.T) {
 		t.Fatalf("the rollback left %d triggers delivery_cell_claims_register, %v", left, err)
 	}
 	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
+	exec("roll back 000098", migrationStatements(t, "000098_delivery_worker_single_call.down.sql"))
+	exec("000098 again", migrationStatements(t, "000098_delivery_worker_single_call.up.sql"))
 	exec("000099 again", migrationStatements(t, "000099_delivery_status_binding.up.sql"))
-	want := deliveryFunctions(t, tx)
+	want := deliveryFunctionDefinitions(t, tx)
 	for name, body := range want {
 		if got, ok := restored[name]; !ok {
 			t.Errorf("the rollback of 000102 left no %s", name)
@@ -270,6 +274,23 @@ func TestDeliveryServingRolesOnlyReadTheClaimTimes(t *testing.T) {
 			t.Errorf("loop_runtime_worker ran %q: %v, want permission denied", q, err)
 		}
 	}
+	// Every role that may hold privileges by default on new tables, by name.
+	tx, _ := f.beginAdmin(t)
+	for role, want := range map[string]string{
+		"loop_runtime_api":    "SELECT",
+		"loop_runtime_worker": "SELECT",
+		"loop_console":        "",
+	} {
+		var held string
+		if err := tx.QueryRow(context.Background(), `SELECT coalesce(string_agg(p, ',' ORDER BY p), '')
+			FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+			WHERE has_table_privilege($1, 'delivery_cell_claims', p)`, role).Scan(&held); err != nil {
+			t.Fatalf("privileges of %s: %v", role, err)
+		}
+		if held != want {
+			t.Errorf("%s holds %q on delivery_cell_claims, want %q", role, held, want)
+		}
+	}
 	var n int
 	if err := f.request.QueryRow(asTenant(doutTenant), `SELECT count(*) FROM delivery_cell_claims WHERE cell_id = 'cell-0'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("loop_runtime_api reads %d claim times of cell-0, %v; want 1", n, err)
@@ -277,4 +298,30 @@ func TestDeliveryServingRolesOnlyReadTheClaimTimes(t *testing.T) {
 	if err := f.worker.QueryRow(context.Background(), `SELECT count(*) FROM delivery_cell_claims WHERE cell_id = 'cell-0'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("loop_runtime_worker reads %d claim times of cell-0, %v; want 1", n, err)
 	}
+}
+
+// deliveryFunctionDefinitions returns each delivery function's whole definition, with its
+// grants, by signature.
+func deliveryFunctionDefinitions(t *testing.T, tx pgx.Tx) map[string]string {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), `SELECT p.oid::regprocedure::text,
+		pg_get_functiondef(p.oid) || E'\ngrants: ' || coalesce((SELECT string_agg(a::text, ',' ORDER BY a::text) FROM unnest(p.proacl) a), 'default')
+		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname LIKE 'delivery\_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sig, def string
+		if err := rows.Scan(&sig, &def); err != nil {
+			t.Fatal(err)
+		}
+		out[sig] = def
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

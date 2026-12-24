@@ -24,19 +24,28 @@ type Source interface {
 	CellSignals(ctx context.Context) ([]ports.DeliveryCellSignal, error)
 }
 
+// KeepFor is how long after the last read that succeeded its values stand through failed
+// reads. A read that fails now and then leaves the series in place, so it does not restart
+// the 5 minutes the alerts wait; reads that fail for longer remove them, and
+// LoopRuntimeDeliverySignalsUnread warns.
+const KeepFor = 2 * time.Minute
+
 // Collector reads the signals every interval and sets the gauges of internal/metrics for
 // the cells the gateway serves. It is the only writer of those gauges.
 type Collector struct {
 	source   Source
 	logger   *slog.Logger
 	interval time.Duration
+	now      func() time.Time
 	// exported holds the cells that have series, so a cell that leaves the read loses them.
 	exported map[string]bool
+	// readAt is when the last read that succeeded was made, by now.
+	readAt time.Time
 }
 
-// New returns a collector that reads every interval.
-func New(source Source, logger *slog.Logger, interval time.Duration) *Collector {
-	return &Collector{source: source, logger: logger, interval: interval, exported: map[string]bool{}}
+// New returns a collector that reads every interval and tells the age of its values by now.
+func New(source Source, logger *slog.Logger, interval time.Duration, now func() time.Time) *Collector {
+	return &Collector{source: source, logger: logger, interval: interval, now: now, exported: map[string]bool{}}
 }
 
 // Start reads at once and then every interval until ctx ends, and then removes every series
@@ -58,15 +67,19 @@ func (c *Collector) Start(ctx context.Context) {
 	}
 }
 
-// Collect reads once and sets the gauges. A read that fails removes every series and is
-// counted, so no value outlives what it measured.
+// Collect reads once and sets the gauges. A read that fails is counted and keeps the last
+// values until they are older than KeepFor, and then removes every series, so no value
+// stands long for what nobody measures.
 func (c *Collector) Collect(ctx context.Context) error {
 	signals, err := c.source.CellSignals(ctx)
 	if err != nil {
 		metrics.DeliverySignalReadFailures.Inc()
-		c.forget()
+		if c.now().Sub(c.readAt) > KeepFor {
+			c.forget()
+		}
 		return fmt.Errorf("delivery signals: %w", err)
 	}
+	c.readAt = c.now()
 	seen := map[string]bool{}
 	for _, s := range signals {
 		if !cellgateway.Serves(s.Status) {

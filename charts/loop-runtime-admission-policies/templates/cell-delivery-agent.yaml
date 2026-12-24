@@ -87,8 +87,9 @@ spec:
               port: health
             initialDelaySeconds: 10
             periodSeconds: 20
-          # Not ready while it leads and the gateway has not answered it for 5 minutes
-          # (deliveryprogress.DefaultStale); a standby is ready.
+          # Not ready while it leads and the gateway has accepted none of its claims and
+          # decided none of its replies for 5 minutes (deliveryprogress.DefaultStale); a
+          # standby is ready.
           readinessProbe:
             httpGet:
               path: /readyz

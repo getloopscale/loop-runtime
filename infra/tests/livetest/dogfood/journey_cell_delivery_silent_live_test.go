@@ -103,8 +103,8 @@ var _ = Describe("A cell whose delivery agent stops is paged", Label("live", "do
 		Expect(err).ToNot(HaveOccurred())
 		DeferCleanup(func() { Expect(tenant.Close()).To(Succeed()) })
 
-		By(fmt.Sprintf("stopping the delivery agent of %s (%d replicas)", silentCell, replicas))
-		Expect(scaleDeliveryAgent(ctx, silentCell, 0)).To(Succeed())
+		// Registered before the agent stops, so a scale that is applied and then fails to
+		// settle still brings the agent back.
 		restored := false
 		DeferCleanup(func() {
 			if restored {
@@ -115,6 +115,8 @@ var _ = Describe("A cell whose delivery agent stops is paged", Label("live", "do
 			defer stop()
 			Expect(scaleDeliveryAgent(restore, silentCell, replicas)).To(Succeed())
 		})
+		By(fmt.Sprintf("stopping the delivery agent of %s (%d replicas)", silentCell, replicas))
+		Expect(scaleDeliveryAgent(ctx, silentCell, 0)).To(Succeed())
 
 		buildID, err := tenant.deployProbe(ctx)
 		Expect(err).ToNot(HaveOccurred())
@@ -130,6 +132,8 @@ var _ = Describe("A cell whose delivery agent stops is paged", Label("live", "do
 		others, err := query(ctx, fmt.Sprintf(`ALERTS{alertname=%q,alertstate="firing",cell!=%q}`, silentAlert, silentCell))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(others).To(BeZero(), "%s fires for a cell whose agent runs", silentAlert)
+		// The alert must be about this deploy: with no agent, its release is not delivered.
+		Expect(tenant.notActive(ctx, buildID)).To(Succeed())
 
 		By(fmt.Sprintf("starting the delivery agent of %s again", silentCell))
 		Expect(scaleDeliveryAgent(ctx, silentCell, replicas)).To(Succeed())
@@ -141,6 +145,10 @@ var _ = Describe("A cell whose delivery agent stops is paged", Label("live", "do
 			}
 			return n == 0, "alert series: " + strconv.Itoa(n)
 		})).To(Succeed())
+		// Resolved because the agent claims again, not because the series went away.
+		claimed, err := query(ctx, fmt.Sprintf(`loop_runtime_delivery_last_claim_age_seconds{cell=%q} < 60`, silentCell))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(claimed).To(BeNumerically(">", 0), "%s resolved for %s with no recent claim of the cell", silentAlert, silentCell)
 		Expect(tenant.awaitActive(ctx, buildID)).To(Succeed())
 	})
 })
@@ -260,6 +268,18 @@ func (t *pinnedTenant) deployProbe(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("build %s ended %s: %s", buildID, ended.Status, ended.Error)
 	}
 	return buildID, nil
+}
+
+// notActive fails when the build's release is ACTIVE.
+func (t *pinnedTenant) notActive(ctx context.Context, buildID string) error {
+	status, err := t.engine.Status(ctx, t.project, ProbeEnvironment)
+	if err != nil {
+		return err
+	}
+	if release := status.ActiveRelease; release != nil && release.BuildID == buildID && strings.EqualFold(release.Status, "ACTIVE") {
+		return fmt.Errorf("the release of build %s is ACTIVE on %s with its delivery agent stopped: it was not delivered through the outbox", buildID, t.cell)
+	}
+	return nil
 }
 
 // awaitActive waits for the build's release to be ACTIVE on the cell and to serve /health.

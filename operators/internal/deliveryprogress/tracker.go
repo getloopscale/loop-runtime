@@ -2,8 +2,10 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package deliveryprogress tells whether a cell's delivery agent is getting answers from the
-// API's cell gateway (#1395). The agent's readiness fails once the leader has gone the
-// stale bound without one; a standby, which waits for the lease and asks nothing, stays
+// API's cell gateway (#1395): a claim the gateway accepted, or a reply the outbox decided. A
+// claim refused (a bad request, a certificate or a cell status the gateway rejects) is no
+// answer, since the agent cannot deliver through it. The agent's readiness fails once the
+// leader has gone the stale bound without one; a standby, which waits for the lease and asks nothing, stays
 // ready. It is readiness, not liveness: a restart does not repair a gateway that does not
 // answer, and the API side sees the same stall in loop_runtime_delivery_last_claim_age_seconds.
 package deliveryprogress
@@ -101,7 +103,7 @@ func (t *Tracker) Check(*http.Request) error {
 		return nil
 	}
 	if since := t.now().Sub(t.last); since > t.stale {
-		return fmt.Errorf("the cell gateway has not answered the delivery agent for %s, more than %s", since.Truncate(time.Second), t.stale)
+		return fmt.Errorf("the cell gateway has accepted no claim of the delivery agent and decided none of its replies for %s, more than %s", since.Truncate(time.Second), t.stale)
 	}
 	return nil
 }
