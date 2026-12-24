@@ -11,9 +11,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +34,10 @@ var basesDir = filepath.Join(celltest.RepoRoot(), "operators", "config", "crd", 
 // generationsFile records, for each CRD, the digest of its spec at every generation: the
 // i-th entry is the spec of generation i+1. Entries are only appended.
 var generationsFile = filepath.Join(celltest.RepoRoot(), "operators", "config", "crd", "schema-generations.json")
+
+// validGeneration is what the admission policy reads as a generation: a positive integer of at
+// most 18 digits, without a leading zero.
+var validGeneration = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
 
 // sourceCRD is one CRD of the bases directory.
 type sourceCRD struct {
@@ -105,8 +109,7 @@ func sourceCRDs(t *testing.T) []sourceCRD {
 // the group without the annotation, so a type without the marker would not install.
 func TestEveryCRDOfTheGroupDeclaresItsSchemaGeneration(t *testing.T) {
 	for _, crd := range sourceCRDs(t) {
-		n, err := strconv.ParseInt(crd.generation, 10, 64)
-		if err != nil || n < 1 || crd.generation != strconv.FormatInt(n, 10) {
+		if !validGeneration.MatchString(crd.generation) {
 			t.Errorf("%s: annotation %s is %q, want a positive integer: add "+
 				"// +kubebuilder:metadata:annotations=%q above the type and run make manifests",
 				crd.name, GenerationAnnotation, crd.generation, GenerationAnnotation+"=1")
@@ -180,12 +183,4 @@ func TestChartCarriesTheSchemaGenerationOfTheSource(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("neither values-core.yaml nor values-cell.yaml renders %s", strings.Join(missing, ", "))
 	}
-}
-
-// generationOf is the value of the annotation as the policy reads it, for messages.
-func generationOf(annotations map[string]string) string {
-	if v, ok := annotations[GenerationAnnotation]; ok {
-		return v
-	}
-	return fmt.Sprintf("(no %s)", GenerationAnnotation)
 }

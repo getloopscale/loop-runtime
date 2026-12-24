@@ -5,9 +5,12 @@ package crdgeneration_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,15 +30,22 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
 )
 
+// The admission-policies release of a cell, as the cell helmfile names it.
+const (
+	admissionRelease = "admission-policies"
+	policyName       = "loop-runtime-crd-forward-only-" + admissionRelease
+)
+
 // guarded is an API server with the crd-forward-only policy of the admission-policies chart.
 type guarded struct {
 	admin      client.Client
 	kubeconfig string
 }
 
-// startGuarded starts an API server, creates the CRDs written before the policy existed, then
-// installs the policy as its own release would and waits until the API server enforces it.
-func startGuarded(t *testing.T, before ...*apiextensionsv1.CustomResourceDefinition) *guarded {
+// startGuarded starts an API server, runs before (what the cluster held before the policy
+// existed), then installs the policy as its own release would and waits until the API server
+// enforces it.
+func startGuarded(t *testing.T, before func(*guarded)) *guarded {
 	t.Helper()
 	ctrllog.SetLogger(logr.Discard())
 	assets := os.Getenv("KUBEBUILDER_ASSETS")
@@ -77,22 +88,19 @@ func startGuarded(t *testing.T, before ...*apiextensionsv1.CustomResourceDefinit
 	ctx := context.Background()
 	// The probe that lowers a generation needs a CRD at a generation to lower.
 	held := testCRD("heldprobes", generation("2"))
-	for _, crd := range append(before, held) {
-		if err := admin.Create(ctx, crd); err != nil {
-			t.Fatalf("create %s before the policy: %v", crd.Name, err)
-		}
+	if err := admin.Create(ctx, held); err != nil {
+		t.Fatal(err)
 	}
-	// With vaps.crdForwardOnly off the template renders nothing, and helm template --show-only
-	// fails on it: HelmTemplate stops the test there.
-	policy := celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
-		"--show-only", "templates/vap-crd-forward-only.yaml")
-	for _, obj := range policy {
+	if before != nil {
+		before(g)
+	}
+	for _, obj := range renderPolicy(t) {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatalf("install %s %s: %v", obj.GetKind(), obj.GetName(), err)
 		}
 	}
 	// The API server enforces a new policy once its informer has it. Wait for a dry run the
-	// policy refuses, by either of its rules, so that a broken rule is not mistaken for a
+	// policy refuses, by either of two rules, so that a broken rule is not mistaken for a
 	// policy not yet loaded.
 	deadline := time.Now().Add(60 * time.Second)
 	for {
@@ -101,7 +109,7 @@ func startGuarded(t *testing.T, before ...*apiextensionsv1.CustomResourceDefinit
 			c.Annotations[GenerationAnnotation] = "1"
 		}, client.DryRunAll)
 		for _, err := range []error{created, lowered} {
-			if err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy 'loop-runtime-crd-forward-only'") {
+			if err != nil && strings.Contains(err.Error(), "ValidatingAdmissionPolicy '"+policyName+"'") {
 				return g
 			}
 		}
@@ -110,6 +118,22 @@ func startGuarded(t *testing.T, before ...*apiextensionsv1.CustomResourceDefinit
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// renderPolicy renders the admission-policies chart as the cell's release does and keeps the
+// crd-forward-only policy and its binding.
+func renderPolicy(t *testing.T) []*unstructured.Unstructured {
+	t.Helper()
+	var policy []*unstructured.Unstructured
+	for _, obj := range celltest.HelmTemplate(t, admissionRelease, filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies")) {
+		if obj.GetName() == policyName && strings.HasPrefix(obj.GetKind(), "ValidatingAdmissionPolicy") {
+			policy = append(policy, obj)
+		}
+	}
+	if len(policy) != 2 {
+		t.Fatalf("the admission-policies chart renders %d objects named %s, want the policy and its binding (vaps.crdForwardOnly off?)", len(policy), policyName)
+	}
+	return policy
 }
 
 // testCRD is a CRD of runtime.getloopscale.com with the given annotations.
@@ -151,9 +175,36 @@ func (g *guarded) helm(t *testing.T, args ...string) (string, error) {
 	return string(out), err
 }
 
-// chartCopy copies the loop-runtime-crds chart, with its built dependencies, and rewrites the
-// generation annotation of the environmentreleases template: to want, or away when want is "".
-func chartCopy(t *testing.T, want string) string {
+// releaseGeneration matches the generation annotation of a chart template.
+var releaseGeneration = regexp.MustCompile(`(?m)^    ` + regexp.QuoteMeta(GenerationAnnotation) + `: "([1-9][0-9]*)"\n`)
+
+// releaseTemplate is the environmentreleases template of the loop-runtime-crds chart.
+func releaseTemplate(dir string) string {
+	return filepath.Join(dir, "templates", "environmentreleases.yaml")
+}
+
+// chartGeneration is the generation of environmentreleases in the chart of this commit.
+func chartGeneration(t *testing.T) int {
+	t.Helper()
+	b, err := os.ReadFile(releaseTemplate(filepath.Join(celltest.ChartsDir(), "loop-runtime-crds")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := releaseGeneration.FindSubmatch(b)
+	if m == nil {
+		t.Fatalf("the environmentreleases template carries no %s", GenerationAnnotation)
+	}
+	n, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// chartCopy copies the loop-runtime-crds chart, with its built dependencies, and gives the
+// environmentreleases template the generation want (none when want is 0) and, unless column is
+// Epoch, another name for its first printer column: a spec of another release of the chart.
+func chartCopy(t *testing.T, want int, column string) string {
 	t.Helper()
 	src := filepath.Join(celltest.ChartsDir(), "loop-runtime-crds")
 	// HelmTemplate builds the chart's file:// dependency into its charts/ directory.
@@ -162,23 +213,35 @@ func chartCopy(t *testing.T, want string) string {
 	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
 		t.Fatal(err)
 	}
-	tmpl := filepath.Join(dir, "templates", "environmentreleases.yaml")
+	tmpl := releaseTemplate(dir)
 	b, err := os.ReadFile(tmpl) //nolint:gosec // G304: the copy this test made
 	if err != nil {
 		t.Fatal(err)
 	}
-	from := "    " + GenerationAnnotation + ": \"1\"\n"
-	if !strings.Contains(string(b), from) {
-		t.Fatalf("%s does not carry %q: the chart moved past generation 1, update this test", tmpl, strings.TrimSpace(from))
-	}
+	s := string(b)
 	to := ""
-	if want != "" {
-		to = "    " + GenerationAnnotation + ": \"" + want + "\"\n"
+	if want > 0 {
+		to = fmt.Sprintf("    %s: \"%d\"\n", GenerationAnnotation, want)
 	}
-	if err := os.WriteFile(tmpl, []byte(strings.Replace(string(b), from, to, 1)), 0o600); err != nil {
+	s = releaseGeneration.ReplaceAllLiteralString(s, to)
+	const epoch = "    - jsonPath: .spec.epoch\n      name: Epoch\n"
+	if strings.Count(s, epoch) != 1 {
+		t.Fatalf("%s has no printer column Epoch", tmpl)
+	}
+	s = strings.Replace(s, epoch, "    - jsonPath: .spec.epoch\n      name: "+column+"\n", 1)
+	if err := os.WriteFile(tmpl, []byte(s), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func (g *guarded) crd(t *testing.T, name string) *apiextensionsv1.CustomResourceDefinition {
+	t.Helper()
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := g.admin.Get(context.Background(), client.ObjectKey{Name: name}, crd); err != nil {
+		t.Fatal(err)
+	}
+	return crd
 }
 
 // patch writes the change mutate makes to a CRD as a merge patch. A merge patch carries no
@@ -186,90 +249,122 @@ func chartCopy(t *testing.T, want string) string {
 // writes, and an update would race them for nothing this test checks.
 func (g *guarded) patch(t *testing.T, name string, mutate func(*apiextensionsv1.CustomResourceDefinition), opts ...client.PatchOption) error {
 	t.Helper()
-	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := g.admin.Get(context.Background(), client.ObjectKey{Name: name}, crd); err != nil {
-		t.Fatal(err)
-	}
+	crd := g.crd(t, name)
 	base := crd.DeepCopy()
 	mutate(crd)
 	return g.admin.Patch(context.Background(), crd, client.MergeFrom(base), opts...)
 }
 
-func (g *guarded) generationOfCRD(t *testing.T, name string) string {
+// requireRelease fails unless the environmentreleases CRD is at generation want, with the
+// printer column the newer spec names, and established.
+func (g *guarded) requireRelease(t *testing.T, step string, want int) {
 	t.Helper()
-	crd := &apiextensionsv1.CustomResourceDefinition{}
-	if err := g.admin.Get(context.Background(), client.ObjectKey{Name: name}, crd); err != nil {
-		t.Fatal(err)
+	crd := g.crd(t, "environmentreleases.runtime.getloopscale.com")
+	if got := crd.Annotations[GenerationAnnotation]; got != strconv.Itoa(want) {
+		t.Fatalf("%s: environmentreleases is at generation %q, want %d", step, got, want)
 	}
-	return generationOf(crd.Annotations)
+	var columns []string
+	for _, c := range crd.Spec.Versions[0].AdditionalPrinterColumns {
+		columns = append(columns, c.Name)
+	}
+	if columns[0] != "ReleaseEpoch" {
+		t.Fatalf("%s: environmentreleases serves the printer columns %v, want the newer spec's ReleaseEpoch first", step, columns)
+	}
+	established := false
+	for _, c := range crd.Status.Conditions {
+		if c.Type == apiextensionsv1.Established && c.Status == apiextensionsv1.ConditionTrue {
+			established = true
+		}
+	}
+	if !established {
+		t.Fatalf("%s: environmentreleases is not established: %v", step, crd.Status.Conditions)
+	}
 }
 
-// TestRollbackOfTheCRDReleaseIsRefused is the incident the policy exists for: the CRD release
-// upgraded to a newer schema generation, then rolled back. The policy is installed apart from
-// the CRD release, so the rollback cannot take it away.
+// TestRollbackOfTheCRDReleaseIsRefused is the incident the policy exists for, with the history
+// a cluster has: two releases of the CRD chart from before the generations existed, the policy
+// installed by its own release, an upgrade that adopts the CRDs, one to a newer schema, then
+// rollbacks to each earlier revision. Rolling back to revision 1 after the refused rollback to
+// revision 2 patches from a manifest without the annotation, so the live annotation stays and
+// only the spec moves back.
 func TestRollbackOfTheCRDReleaseIsRefused(t *testing.T) {
-	g := startGuarded(t)
-	const release, ns, crd = "loop-runtime-delivery-crds", celltest.PlatformNamespace, "environmentreleases.runtime.getloopscale.com"
-	current := filepath.Join(celltest.ChartsDir(), "loop-runtime-crds")
-	values := filepath.Join(current, "values-cell.yaml")
+	const release, ns = "loop-runtime-delivery-crds", celltest.PlatformNamespace
+	values := filepath.Join(celltest.ChartsDir(), "loop-runtime-crds", "values-cell.yaml")
+	n := chartGeneration(t)
 
-	// Revision 1: the chart of this commit, at generation 1.
-	if out, err := g.helm(t, "install", release, chartCopy(t, "1"), "--namespace", ns, "--create-namespace", "--values", values, "--wait"); err != nil {
-		t.Fatalf("install the CRD release: %v\n%s", err, out)
+	g := startGuarded(t, func(g *guarded) {
+		// Revisions 1 and 2: two charts from before the generations existed.
+		if out, err := g.helm(t, "install", release, chartCopy(t, 0, "FirstEpoch"), "--namespace", ns, "--create-namespace", "--values", values, "--wait"); err != nil {
+			t.Fatalf("install the CRD release: %v\n%s", err, out)
+		}
+		if out, err := g.helm(t, "upgrade", release, chartCopy(t, 0, "Epoch"), "--namespace", ns, "--values", values, "--wait"); err != nil {
+			t.Fatalf("upgrade the CRD release before the policy: %v\n%s", err, out)
+		}
+	})
+	// Revision 3: the chart of this commit adopts the CRDs.
+	if out, err := g.helm(t, "upgrade", release, chartCopy(t, n, "Epoch"), "--namespace", ns, "--values", values, "--wait"); err != nil {
+		t.Fatalf("upgrade the CRD release to the chart of this commit: %v\n%s", err, out)
 	}
-	// Revision 2: the next schema of environmentreleases.
-	if out, err := g.helm(t, "upgrade", release, chartCopy(t, "2"), "--namespace", ns, "--values", values, "--wait"); err != nil {
-		t.Fatalf("upgrade the CRD release to generation 2: %v\n%s", err, out)
+	// Revision 4: the next schema of environmentreleases.
+	if out, err := g.helm(t, "upgrade", release, chartCopy(t, n+1, "ReleaseEpoch"), "--namespace", ns, "--values", values, "--wait"); err != nil {
+		t.Fatalf("upgrade the CRD release to generation %d: %v\n%s", n+1, err, out)
 	}
-	if got := g.generationOfCRD(t, crd); got != "2" {
-		t.Fatalf("after the upgrade %s is at generation %s, want 2", crd, got)
-	}
+	g.requireRelease(t, "after the upgrade", n+1)
 
-	out, err := g.helm(t, "rollback", release, "1", "--namespace", ns, "--wait")
+	out, err := g.helm(t, "rollback", release, "3", "--namespace", ns, "--wait")
 	if err == nil {
-		t.Fatalf("helm rollback to generation 1 succeeded, want the API server to refuse it:\n%s", out)
+		t.Fatalf("helm rollback to generation %d succeeded, want the API server to refuse it:\n%s", n, out)
 	}
-	if !strings.Contains(out, "is at schema generation 2 and this write would take it back to 1") {
-		t.Fatalf("helm rollback failed, but not on the policy:\n%s", out)
+	if want := fmt.Sprintf("is at schema generation %d and this write would take it back to %d", n+1, n); !strings.Contains(out, want) {
+		t.Fatalf("helm rollback to revision 3 failed, but not on the policy:\n%s", out)
 	}
-	if got := g.generationOfCRD(t, crd); got != "2" {
-		t.Fatalf("after the refused rollback %s is at generation %s, want 2", crd, got)
+	g.requireRelease(t, "after the refused rollback to revision 3", n+1)
+
+	for _, revision := range []string{"2", "1"} {
+		out, err := g.helm(t, "rollback", release, revision, "--namespace", ns, "--wait")
+		if err == nil {
+			t.Fatalf("helm rollback to revision %s, from before the generations, succeeded, want it refused:\n%s", revision, out)
+		}
+		if !strings.Contains(out, "ValidatingAdmissionPolicy '"+policyName+"'") {
+			t.Fatalf("helm rollback to revision %s failed, but not on the policy:\n%s", revision, out)
+		}
+		t.Logf("rollback to revision %s refused: %s", revision, out[strings.Index(out, "denied request: ")+len("denied request: "):])
+		g.requireRelease(t, "after the refused rollback to revision "+revision, n+1)
 	}
 
-	// A chart from before the generations existed renders no annotation: refused too.
-	out, err = g.helm(t, "upgrade", release, chartCopy(t, ""), "--namespace", ns, "--values", values, "--wait")
-	if err == nil {
-		t.Fatalf("an upgrade to a chart without the generation succeeded, want it refused:\n%s", out)
+	// An older spec under the live annotation, as that patch or a client-side kubectl apply of
+	// an older file writes it.
+	err = g.patch(t, "environmentreleases.runtime.getloopscale.com", func(c *apiextensionsv1.CustomResourceDefinition) {
+		c.Spec.Versions[0].AdditionalPrinterColumns[0].Name = "Epoch"
+	})
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "would change its spec under schema generation") {
+		t.Fatalf("an older spec under the live generation returned %v, want the policy to refuse it", err)
 	}
-	if !strings.Contains(out, "needs the annotation "+GenerationAnnotation) {
-		t.Fatalf("the upgrade without the generation failed, but not on the policy:\n%s", out)
-	}
-	if got := g.generationOfCRD(t, crd); got != "2" {
-		t.Fatalf("after the refused upgrade %s is at generation %s, want 2", crd, got)
-	}
+	g.requireRelease(t, "after the refused apply", n+1)
 }
 
 // TestCRDOfTheGroupNeedsASchemaGeneration: a CRD created without a generation would leave
 // the ratchet, and the next write of it would have nothing to compare with.
 func TestCRDOfTheGroupNeedsASchemaGeneration(t *testing.T) {
-	g := startGuarded(t)
+	g := startGuarded(t, nil)
 	ctx := context.Background()
 	refused := map[string]map[string]string{
-		"no annotation":  nil,
-		"zero":           generation("0"),
-		"leading zero":   generation("01"),
-		"negative":       generation("-1"),
-		"not a number":   generation("two"),
-		"empty":          generation(""),
-		"other key only": {"runtime.getloopscale.com/schema": "1"},
+		"noannotation": nil,
+		"zero":         generation("0"),
+		"leadingzero":  generation("01"),
+		"negative":     generation("-1"),
+		"notanumber":   generation("two"),
+		"empty":        generation(""),
+		"nineteen":     generation("1000000000000000000"),
+		"otherkey":     {"runtime.getloopscale.com/schema": "1"},
 	}
 	for name, annotations := range refused {
-		err := g.admin.Create(ctx, testCRD("unmarked", annotations))
+		err := g.admin.Create(ctx, testCRD(name+"s", annotations))
 		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "needs the annotation "+GenerationAnnotation) {
 			t.Errorf("%s: create returned %v, want the policy to refuse it", name, err)
 		}
 	}
-	if err := g.admin.Create(ctx, testCRD("marked", generation("1"))); err != nil {
+	if err := g.admin.Create(ctx, testCRD("markeds", generation("1"))); err != nil {
 		t.Errorf("a CRD at generation 1 was refused: %v", err)
 	}
 	if err := g.admin.Create(ctx, crdOfGroup("widgets", "example.com", nil)); err != nil {
@@ -277,10 +372,10 @@ func TestCRDOfTheGroupNeedsASchemaGeneration(t *testing.T) {
 	}
 }
 
-// TestCRDSchemaGenerationNeverGoesDown: lowering or dropping the generation is refused, and
-// keeping or raising it is not.
+// TestCRDSchemaGenerationNeverGoesDown: lowering or dropping the generation is refused, a new
+// spec needs a higher generation, and a write that keeps both is accepted.
 func TestCRDSchemaGenerationNeverGoesDown(t *testing.T) {
-	g := startGuarded(t)
+	g := startGuarded(t, nil)
 	ctx := context.Background()
 	if err := g.admin.Create(ctx, testCRD("ratchets", generation("3"))); err != nil {
 		t.Fatal(err)
@@ -298,14 +393,21 @@ func TestCRDSchemaGenerationNeverGoesDown(t *testing.T) {
 		t.Errorf("dropping the generation returned %v, want the policy to refuse it", err)
 	}
 	err = update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations[GenerationAnnotation] = "x" })
-	if err == nil {
-		t.Error("replacing the generation with a non-number was accepted")
+	if !apierrors.IsInvalid(err) {
+		t.Errorf("replacing the generation with a non-number returned %v, want the policy to refuse it", err)
 	}
-	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Spec.Names.ShortNames = []string{"rt"} }); err != nil {
-		t.Errorf("a write that keeps generation 3 was refused: %v", err)
+	err = update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Spec.Names.ShortNames = []string{"rt"} })
+	if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "would change its spec under schema generation 3") {
+		t.Errorf("a new spec under generation 3 returned %v, want the policy to refuse it", err)
 	}
-	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations[GenerationAnnotation] = "10" }); err != nil {
-		t.Errorf("raising the generation to 10 was refused: %v", err)
+	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Labels = map[string]string{"team": "platform"} }); err != nil {
+		t.Errorf("a write that keeps the generation and the spec was refused: %v", err)
+	}
+	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) {
+		c.Annotations[GenerationAnnotation] = "10"
+		c.Spec.Names.ShortNames = []string{"rt"}
+	}); err != nil {
+		t.Errorf("a new spec at generation 10 was refused: %v", err)
 	}
 	// 10 > 9 as numbers, not as strings.
 	err = update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations[GenerationAnnotation] = "9" })
@@ -314,27 +416,76 @@ func TestCRDSchemaGenerationNeverGoesDown(t *testing.T) {
 	}
 }
 
+// TestStatusWriteKeepsTheGeneration: a write of the status subresource is a way to the CRD's
+// metadata too, and it may not lower or drop the generation either.
+func TestStatusWriteKeepsTheGeneration(t *testing.T) {
+	g := startGuarded(t, nil)
+	ctx := context.Background()
+	const name = "statuses.runtime.getloopscale.com"
+	if err := g.admin.Create(ctx, testCRD("statuses", generation("3"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []struct {
+		what   string
+		mutate func(*apiextensionsv1.CustomResourceDefinition)
+	}{
+		{"lowering", func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations[GenerationAnnotation] = "1" }},
+		{"dropping", func(c *apiextensionsv1.CustomResourceDefinition) { delete(c.Annotations, GenerationAnnotation) }},
+	} {
+		crd := g.crd(t, name)
+		base := crd.DeepCopy()
+		change.mutate(crd)
+		err := g.admin.Status().Patch(ctx, crd, client.MergeFrom(base))
+		if got := g.crd(t, name).Annotations[GenerationAnnotation]; got != "3" {
+			t.Errorf("%s the generation through the status subresource (returned %v) left it at %q, want 3", change.what, err, got)
+		}
+	}
+}
+
 // TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld: a cluster that installed the CRDs before
 // the policy existed keeps working, the first write with a generation adopts the CRD, and
-// from then on the generation stays. A guarded CRD can still be deleted: the apiextensions
-// finalizer's write must not be refused.
+// from then on the generation stays.
 func TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld(t *testing.T) {
-	g := startGuarded(t, testCRD("legacies", nil), testCRD("doomed", nil))
-	ctx := context.Background()
-	update := func(mutate func(*apiextensionsv1.CustomResourceDefinition)) error {
-		return g.patch(t, "legacies.runtime.getloopscale.com", mutate)
+	g := startGuarded(t, func(g *guarded) {
+		for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("malformeds", nil)} {
+			if err := g.admin.Create(context.Background(), crd); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	update := func(name string, mutate func(*apiextensionsv1.CustomResourceDefinition)) error {
+		return g.patch(t, name+".runtime.getloopscale.com", mutate)
 	}
-	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Spec.Names.ShortNames = []string{"lg"} }); err != nil {
+	if err := update("legacies", func(c *apiextensionsv1.CustomResourceDefinition) { c.Spec.Names.ShortNames = []string{"lg"} }); err != nil {
 		t.Errorf("a write of a CRD from before the policy, still without a generation, was refused: %v", err)
 	}
-	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations = generation("1") }); err != nil {
+	if err := update("legacies", func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations = generation("1") }); err != nil {
 		t.Errorf("adopting a CRD from before the policy at generation 1 was refused: %v", err)
 	}
-	if err := update(func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations = nil }); err == nil {
+	if err := update("legacies", func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations = nil }); err == nil {
 		t.Error("dropping the generation of an adopted CRD was accepted")
 	}
+	for _, v := range []string{"01", "x", "0"} {
+		if err := update("malformeds", func(c *apiextensionsv1.CustomResourceDefinition) { c.Annotations = generation(v) }); !apierrors.IsInvalid(err) {
+			t.Errorf("adopting a CRD from before the policy at generation %q returned %v, want the policy to refuse it", v, err)
+		}
+	}
+}
 
-	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("doomed", nil), testCRD("legacies", nil)} {
+// TestGuardedCRDsCanBeDeleted: the apiextensions finalizer removes itself from a CRD being
+// deleted with a status write, which the policy matches. It must pass for a CRD from before
+// the policy and for one at a generation, or every such CRD would stay terminating.
+func TestGuardedCRDsCanBeDeleted(t *testing.T) {
+	g := startGuarded(t, func(g *guarded) {
+		if err := g.admin.Create(context.Background(), testCRD("legacies", nil)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	ctx := context.Background()
+	if err := g.admin.Create(ctx, testCRD("adopteds", generation("4"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("adopteds", nil)} {
 		if err := g.admin.Delete(ctx, crd); err != nil {
 			t.Fatalf("delete %s: %v", crd.Name, err)
 		}
