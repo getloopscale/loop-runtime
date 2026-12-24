@@ -5,10 +5,12 @@ package barrier_test
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,6 +52,12 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 	bare := left.DeepCopy()
 	bare.Name, bare.Finalizers = "bare", nil
 	if _, err := cs.AppsV1().Deployments(name).Create(ctx, bare, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// A core resource with a status: the finalizers registration is sent every group's writes.
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "left"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "registry.invalid/app@sha256:" + strings.Repeat("0", 64)}}}}
+	if _, err := cs.CoreV1().Pods(name).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// The namespace goes as the namespace controller ends it when something was stored after
@@ -110,6 +118,14 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 	if _, err := deployments.UpdateStatus(ctx, b, metav1.UpdateOptions{}); !refusedForCleanup(err) {
 		t.Errorf("a status UPDATE gave an object its first finalizer in a namespace created again for cleanup: %v", err)
 	}
+	p, err := cs.CoreV1().Pods(name).Get(ctx, "left", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Finalizers = []string{"barrier.test/first"}
+	if _, err := cs.CoreV1().Pods(name).UpdateStatus(ctx, p, metav1.UpdateOptions{}); !refusedForCleanup(err) {
+		t.Errorf("a Pod's status UPDATE gave it its first finalizer in a namespace created again for cleanup: %v", err)
+	}
 	if got := current().Finalizers; !slices.Equal(got, []string{"barrier.test/kept"}) {
 		t.Errorf("the Deployment left under the name holds %v, want only the finalizer it had", got)
 	}
@@ -130,4 +146,53 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 // was created again for cleanup.
 func refusedForCleanup(err error) bool {
 	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "created again for cleanup only")
+}
+
+// The handler refuses a write through a subresource in a namespace created again for cleanup
+// only when it adds a finalizer, counting each one (#1323): the finalizers registration sends
+// some that add none, when the lists are too long to count in its conditions, and the status
+// writes of what was left there must pass.
+func TestCleanupAdmissionRefusesASubresourceWriteOnlyWhenItAddsAFinalizer(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-production", Labels: map[string]string{barrier.CleanupLabel: "shop"}}}
+	a := barrier.CleanupAdmission{Operator: operatorName, Namespaces: returning{ns}}
+	long := make([]string, 40)
+	for i := range long {
+		long[i] = "example.com/f" + strings.Repeat("x", i)
+	}
+	update := func(sub string, old, obj []string, generation int64) *admissionv1.AdmissionRequest {
+		t.Helper()
+		raw := func(f []string, g int64) []byte {
+			d := appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: ns.Name, Name: "left", Finalizers: f}, Status: appsv1.DeploymentStatus{ObservedGeneration: g}}
+			b, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return b
+		}
+		r := &admissionv1.AdmissionRequest{UID: "write", Operation: admissionv1.Update, Namespace: ns.Name, Name: "left", SubResource: sub,
+			Resource: metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}}
+		r.OldObject.Raw, r.Object.Raw = raw(old, 1), raw(obj, generation)
+		return r
+	}
+	reversed := slices.Clone(long)
+	slices.Reverse(reversed)
+	for _, c := range []struct {
+		name  string
+		req   *admissionv1.AdmissionRequest
+		allow bool
+	}{
+		{"a status write that changes no finalizer", update("status", long, long, 2), true},
+		{"a status write that removes a finalizer", update("status", long, long[:39], 2), true},
+		{"a status write that reorders the finalizers", update("status", long, reversed, 2), true},
+		{"a status write that adds a finalizer", update("status", long, append(slices.Clone(long), "example.com/new"), 2), false},
+		{"a status write that swaps two finalizers for one other", update("status", []string{"a", "b"}, []string{"c"}, 2), false},
+		{"a status write that holds a finalizer once more", update("status", []string{"a", "b", "c"}, []string{"a", "a"}, 2), false},
+		{"a status write that gives the first finalizer", update("status", nil, []string{"a"}, 2), false},
+		{"an UPDATE of the object that changes more than its finalizers", update("", long, long, 2), false},
+	} {
+		if got := a.Decide(context.Background(), c.req); got.Allowed != c.allow {
+			t.Errorf("%s: allowed %t, want %t (%v)", c.name, got.Allowed, c.allow, got.Result)
+		}
+	}
 }

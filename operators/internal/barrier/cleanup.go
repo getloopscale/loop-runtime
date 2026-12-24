@@ -90,6 +90,11 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 		if req.Operation == admissionv1.Update && releasesOnly(req) {
 			return allow
 		}
+		// A write through a subresource is refused only when it adds a finalizer. The
+		// finalizers registration also sends some that add none, past its exact bound.
+		if req.Operation == admissionv1.Update && req.SubResource != "" && !addsFinalizer(req) {
+			return allow
+		}
 		ns := &corev1.Namespace{}
 		if err := a.Namespaces.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
 			log.FromContext(ctx).Error(err, "refused a write whose namespace could not be read",
@@ -245,8 +250,9 @@ func ExemptNamespaces(server string, extra ...string) []string {
 //   - finalizers: every UPDATE, of an object or of any of its subresources, that adds a
 //     finalizer, in every namespace but exempt. A finalizer added to what was left in a
 //     namespace created again for cleanup would hold the namespace controller, and the cleanup
-//     would never end (#1323). Like creates, it reads no label of the namespace from the cache,
-//     and answers within 3 seconds or fails;
+//     would never end (#1323). Past finalizersExactBound finalizers it is also sent some that
+//     add none, which the handler admits. Like creates, it reads no label of the namespace from
+//     the cache, and answers within 3 seconds or fails;
 //   - creates: every CREATE of a namespaced resource but an Event, in every namespace but
 //     exempt (ExemptNamespaces). It has no namespace selector, so its choice reads no label of
 //     the namespace from the cache, and a CREATE in a namespace created again for cleanup is
@@ -297,13 +303,24 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates, finalizers}
 }
 
+// finalizersExactBound is the longest list of finalizers whose additions addsAFinalizerCEL
+// counts exactly. The count costs about the product of the two lengths, and the API server
+// refuses a request whose match conditions cost more than its CEL budget (#1323). Longer lists
+// are compared whole, at a cost linear in their length.
+const finalizersExactBound = 32
+
 // addsAFinalizerCEL holds for an UPDATE whose object carries some finalizer more times than its
 // old object did: a new one, one swapped for another, or one held once more, whatever the
-// length of the list (finalizers may repeat, and releasesOnly counts them the same way). The
-// object of a subresource without metadata.finalizers, such as a Scale, adds none.
-const addsAFinalizerCEL = "has(object.metadata) && has(object.metadata.finalizers) && " +
-	"object.metadata.finalizers.exists(f, size(object.metadata.finalizers.filter(x, x == f)) > " +
-	"(has(oldObject.metadata) && has(oldObject.metadata.finalizers) ? size(oldObject.metadata.finalizers.filter(x, x == f)) : 0))"
+// length of the list (finalizers may repeat, and releasesOnly counts them the same way). When
+// either list is longer than finalizersExactBound it holds whenever the lists differ, and the
+// handler counts (addsFinalizer). The object of a subresource without metadata.finalizers, such
+// as a Scale, adds none.
+var addsAFinalizerCEL = fmt.Sprintf("has(object.metadata) && has(object.metadata.finalizers) && "+
+	"(!has(oldObject.metadata) || !has(oldObject.metadata.finalizers) || "+
+	"(size(object.metadata.finalizers) > %[1]d || size(oldObject.metadata.finalizers) > %[1]d ? "+
+	"object.metadata.finalizers != oldObject.metadata.finalizers : "+
+	"object.metadata.finalizers.exists(f, size(object.metadata.finalizers.filter(x, x == f)) > "+
+	"size(oldObject.metadata.finalizers.filter(x, x == f)))))", finalizersExactBound)
 
 // notAnEventCEL holds for a request that does not write an Event, of either API. A resource
 // named events in any other group is no Event: it does not expire.

@@ -505,6 +505,30 @@ func releasesOnly(req *admissionv1.AdmissionRequest) bool {
 	return equality.Semantic.DeepEqual(before.Object, after.Object)
 }
 
+// addsFinalizer reports whether an update's object holds some finalizer more times than its
+// old object did. An object that cannot be read is taken to add one.
+func addsFinalizer(req *admissionv1.AdmissionRequest) bool {
+	var before, after struct {
+		Metadata struct {
+			Finalizers []string `json:"finalizers"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal(req.OldObject.Raw, &before) != nil || json.Unmarshal(req.Object.Raw, &after) != nil {
+		return true
+	}
+	held := make(map[string]int, len(before.Metadata.Finalizers))
+	for _, f := range before.Metadata.Finalizers {
+		held[f]++
+	}
+	for _, f := range after.Metadata.Finalizers {
+		if held[f] == 0 {
+			return true
+		}
+		held[f]--
+	}
+	return false
+}
+
 // addsDependent reports whether a write names an owner its object did not name before: a
 // CREATE that names one, or an update that adds one.
 func addsDependent(req *admissionv1.AdmissionRequest, a Attempt) bool {
