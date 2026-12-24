@@ -15,6 +15,7 @@ GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLive
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
+GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
@@ -33,6 +34,9 @@ SCEN = {
  'barrier-deep':      (["b9", "deletion", "leaders", "promote"], 2, 1, 0, 2, True, True),
  'backend':           (["b9", "promote"], 2, 1, 0, 1, True, True),
  'update':            (["update", "deletion", "leaders"], 1, 1, 0, 2, True, True),
+ 'handoff':           (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
+ 'handoff-deep':      (["update", "handoff", "deletion", "leaders"], 1, 1, 0, 2, True, True),
+ 'progress-handoff':  (["update", "handoff", "leaders"], 1, 1, 0, 2, True, True),
  'issuance':          (["issuance", "promote"], 2, 1, 0, 1, True, True),
  'issuance-deletion': (["issuance", "deletion"], 2, 1, 0, 1, True, True),
  'issuance-deep':     (["issuance", "deletion", "b9", "promote"], 2, 1, 0, 2, True, True),
@@ -75,6 +79,13 @@ CAPACITY = {'ScaleCapacity', 'StablePathAvailable', 'NoTrafficCut'}
 
 CHECKS = []
 
+# Refusals and crashes of the requests of a handoff, and writes of another
+# writer between them: one in the quick safety scenario and two in the deep
+# one (handoff-deep, past the 20 minute limit of the quick profile), and one
+# where the progress property is checked (a progress configuration has no
+# view, so each retry would add states without bound).
+OP_FAILURES = {'handoff': 1, 'handoff-deep': 2, 'progress-handoff': 1}
+
 def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasible=None, evidence=None,
         comment='', expect='pass'):
     mech, nrev, nsteps, ml, na, fe, ev = SCEN[scen]
@@ -87,7 +98,7 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
     L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',
-         f'  NRev = {nrev}', f'  NSteps = {nsteps}', f'  MaxLosses = {ml}', f'  NAttempts = {na}', f'  ScaleBudget = {sb}',
+         f'  NRev = {nrev}', f'  NSteps = {nsteps}', f'  MaxLosses = {ml}', f'  MaxOpFailures = {OP_FAILURES.get(scen, 0)}', f'  NAttempts = {na}', f'  ScaleBudget = {sb}',
          '  Mechanisms = {' + ', '.join(f'"{m}"' for m in mech) + '}',
          f'  Feasible = {"TRUE" if fe else "FALSE"}', f'  AssumeEvidence = {"TRUE" if ev else "FALSE"}',
          f'  Witness = {witness}']
@@ -205,6 +216,14 @@ def emit_all():
     cfg('progress-deletion-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
         props=['DeletionCompletes'], comment='Negative control: without evidence of a crashed write the deletion does not end.',
         expect='property:DeletionCompletes')
+    cfg('progress-handoff', 'progress-handoff', spec='FairSpec', props=['HeldReleased'],
+        comment='A patch in three requests, with conflicts, lost answers and a change of leader: every held entry goes back.')
+    cfg('progress-handoff-without-rename-back', 'progress-handoff', spec='FairSpec', off=('GRenameBack',),
+        props=['HeldReleased'], expect='property:HeldReleased',
+        comment='Negative control: without the rename back the attempt keeps the fields.')
+    cfg('progress-handoff-without-recovery', 'progress-handoff', spec='FairSpec', off=('GRecoverHeld',),
+        props=['HeldReleased'], expect='property:HeldReleased',
+        comment='Negative control: an entry the old leader left held is never handed back.')
     cfg('pending-without-evidence', 'progress-deletion', spec='FairSpec', evidence=False,
         props=['LostStaysPending'], comment='Without evidence the deletion stays pending, reserve kept, no ACK.')
 
