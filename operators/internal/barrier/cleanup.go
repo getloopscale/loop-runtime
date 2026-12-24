@@ -237,7 +237,14 @@ func ExemptNamespaces(server string, extra ...string) []string {
 //   - labels: every UPDATE of a namespace that is or becomes marked with CleanupLabel, and of
 //     its status and finalize subresources;
 //   - objects: every UPDATE in a namespace the API server's cache shows marked with
-//     CleanupLabel;
+//     CleanupLabel. Its rule sends no subresource: a write through one creates nothing, and
+//     the status writes of the controllers of what was left under the name must pass for them
+//     to finish with it;
+//   - finalizers: every UPDATE, of an object or of any of its subresources, that adds a
+//     finalizer, in every namespace but exempt. A finalizer added to what was left in a
+//     namespace created again for cleanup would hold the namespace controller, and the cleanup
+//     would never end (#1323). Like creates, it reads no label of the namespace from the cache,
+//     and answers within 3 seconds or fails;
 //   - creates: every CREATE of a namespaced resource but an Event, in every namespace but
 //     exempt (ExemptNamespaces). It has no namespace selector, so its choice reads no label of
 //     the namespace from the cache, and a CREATE in a namespace created again for cleanup is
@@ -276,15 +283,25 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	for i, ns := range exempt {
 		names[i] = fmt.Sprintf("%q", ns)
 	}
+	notExempt := admissionregistrationv1.MatchCondition{Name: "not-exempt", Expression: fmt.Sprintf("!(request.namespace in [%s])", strings.Join(names, ", "))}
 	// Events are left out: they expire with their lease, and every pod's would be sent here.
-	creates.MatchConditions = []admissionregistrationv1.MatchCondition{
-		{Name: "not-exempt", Expression: fmt.Sprintf("!(request.namespace in [%s])", strings.Join(names, ", "))},
-		{Name: "not-an-event", Expression: notAnEventCEL},
-	}
+	creates.MatchConditions = []admissionregistrationv1.MatchCondition{notExempt, {Name: "not-an-event", Expression: notAnEventCEL}}
 	short := int32(3)
 	creates.TimeoutSeconds = &short
-	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates}
+	finalizers := hook("finalizers", []admissionregistrationv1.OperationType{update},
+		admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*/*"}, Scope: &namespaced})
+	finalizers.MatchConditions = []admissionregistrationv1.MatchCondition{notExempt, {Name: "adds-a-finalizer", Expression: addsAFinalizerCEL}}
+	finalizers.TimeoutSeconds = &short
+	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates, finalizers}
 }
+
+// addsAFinalizerCEL holds for an UPDATE whose object carries a finalizer its old object did not,
+// or more of them. The object of a subresource without metadata.finalizers, such as a Scale,
+// adds none.
+const addsAFinalizerCEL = "has(object.metadata) && has(object.metadata.finalizers) && " +
+	"(!has(oldObject.metadata) || !has(oldObject.metadata.finalizers) || " +
+	"size(object.metadata.finalizers) > size(oldObject.metadata.finalizers) || " +
+	"object.metadata.finalizers.exists(f, !(f in oldObject.metadata.finalizers)))"
 
 // notAnEventCEL holds for a request that does not write an Event, of either API. A resource
 // named events in any other group is no Event: it does not expire.
