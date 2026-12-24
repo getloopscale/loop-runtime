@@ -246,6 +246,42 @@ jobs:
           set -euo pipefail
           go test -count=1 ./pkg/... ./api/...
 
+      # The API's RBAC on the core cluster (#1374): charts/loop-runtime-api rendered with the
+      # bootstrap values and applied to an envtest API server, and the API's own Kubernetes
+      # adapters run as its ServiceAccount. Same envtest release and index as
+      # operator-admission; helm from infra/tools/tools.lock.
+      - name: helm (from infra/tools/tools.lock, SHA-256 verified)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/helm.lock"
+          grep -P '^helm\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helm" version --short
+
+      - name: envtest binaries
+        if: matrix.shard == 'api'
+        env:
+          ENVTEST_K8S_VERSION: 1.34.1
+          SETUP_ENVTEST_REF: 3be3f1bf2b2fcc6b5c9510d55c6a9972294653d0
+          ENVTEST_INDEX: https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/4ce4f2c70fbd01c6a816c2dd62764f777474c56a/envtest-releases.yaml
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}"
+          assets="$("${RUNNER_TEMP}/bin/setup-envtest" use "${ENVTEST_K8S_VERSION}" --index "${ENVTEST_INDEX}" --bin-dir "${RUNNER_TEMP}/envtest" -p path)"
+          test -x "${assets}/kube-apiserver" && test -x "${assets}/etcd"
+          echo "KUBEBUILDER_ASSETS=${assets}" >>"${GITHUB_ENV}"
+
+      - name: API RBAC on core (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/k8s/apirbac/
+          go test -tags envtest -count=1 -v ./api/internal/k8s/apirbac/
+
       - name: Test cmd/loop-runtime-ops except the secret scan
         if: matrix.shard == 'ops'
         working-directory: loop-runtime/cmd/loop-runtime-ops
