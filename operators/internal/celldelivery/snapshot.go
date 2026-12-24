@@ -169,6 +169,9 @@ func (s Snapshot) validate() error {
 	if s.Objects == nil {
 		return invalid("objects must be a list")
 	}
+	// An object is one group, kind, namespace and name, whatever version names it: two
+	// entries for it would hang it from two roots.
+	held := map[[4]string]string{}
 	for i, o := range s.Objects {
 		if _, ok := known[o.Root]; !ok {
 			return invalid("object %d names root %q, which the snapshot does not hold", i, o.Root)
@@ -189,6 +192,11 @@ func (s Snapshot) validate() error {
 		if n, ok := nonCanonicalNumber(o.Manifest); ok {
 			return invalid("%s %s holds the number %s: numbers are integers written in their shortest form", u.GetKind(), u.GetName(), n)
 		}
+		id := [4]string{u.GroupVersionKind().Group, u.GetKind(), u.GetNamespace(), u.GetName()}
+		if first, ok := held[id]; ok {
+			return invalid("%s %s is held twice, under roots %s and %s", u.GetKind(), u.GetName(), first, o.Root)
+		}
+		held[id] = o.Root
 		if i > 0 && compareObjects(s.Objects[i-1], o) >= 0 {
 			return invalid("objects are not sorted by root, apiVersion, kind and name, or %s %s repeats", u.GetKind(), u.GetName())
 		}
