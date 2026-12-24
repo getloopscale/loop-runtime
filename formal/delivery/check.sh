@@ -209,6 +209,7 @@ check cell-deadlines-without-seq CellDeadlines invariant:CountedOnlyCarryingRepo
 check cell-deadlines-without-session CellDeadlines invariant:NoConsumptionWhileUnknown 5
 check cell-deadlines-without-new-reference CellDeadlines invariant:ConsumedOnlyObservedTime 5
 check cell-deadlines-without-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
+check cell-deadlines-without-env-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
 check cell-deadlines-without-per-cell CellDeadlines property:Independent 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
