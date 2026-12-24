@@ -19,11 +19,13 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 
@@ -336,6 +338,7 @@ var statusWritten = map[schema.GroupResource]bool{
 	{Group: "discovery.k8s.io", Resource: "endpointslices"}:                    true,
 	{Group: "keda.sh", Resource: "scaledobjects"}:                              true,
 	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}:               true,
+	{Group: "policy", Resource: "poddisruptionbudgets"}:                        true,
 	{Group: loopruntimev1.GroupVersion.Group, Resource: "environmentreleases"}: true,
 }
 
@@ -346,10 +349,10 @@ type foreignFixtures struct {
 }
 
 // seedForeign makes the objects that are not e's: another environment, applied once by the
-// same operator; a third party's ConfigMap, without labels, in e's namespace, and another
+// same operator; a third party's ConfigMap, without labels, in e's namespace, a PodDisruptionBudget
 // under the name of one of e's objects in a namespace of no environment; and, when the
-// sequence says so, a third party's ConfigMap under the name the ConfigMap of seq.Taken would
-// have. It returns them as listed.
+// sequence says so, a third party's PodDisruptionBudget in e's namespace under the name the
+// PodDisruptionBudget of seq.Taken would have. It returns them as listed.
 func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Sequence) foreignFixtures {
 	t.Helper()
 	ctx := context.Background()
@@ -364,16 +367,21 @@ func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Se
 	t.Cleanup(func() {
 		_ = admin.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: plain}})
 	})
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: e.ns, Name: "third-party"}, Data: map[string]string{"owner": "a third party"}}
+	if err := admin.Create(ctx, cm); err != nil {
+		t.Fatalf("the third party's ConfigMap: %v", err)
+	}
 	thirdParty := func(ns, name string) {
-		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Data: map[string]string{"owner": "a third party"}}
-		if err := admin.Create(ctx, cm); err != nil {
-			t.Fatalf("the third party's ConfigMap %s/%s: %v", ns, name, err)
+		one := intstr.FromInt32(1)
+		pdb := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: &one, Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"owner": "a-third-party"}}}}
+		if err := admin.Create(ctx, pdb); err != nil {
+			t.Fatalf("the third party's PodDisruptionBudget %s/%s: %v", ns, name, err)
 		}
 	}
-	thirdParty(e.ns, "third-party")
-	thirdParty(plain, releaseprop.ConfigName(seq.Releases[0].Components[0]))
+	thirdParty(plain, releaseprop.BudgetName(seq.Releases[0].Components[0]))
 	if seq.Taken != nil {
-		thirdParty(e.ns, releaseprop.ConfigName(*seq.Taken))
+		thirdParty(e.ns, releaseprop.BudgetName(*seq.Taken))
 	}
 	// Of the other environment, what its operator wrote (its roots and their objects) and its
 	// records: the objects the cell's controllers derive come and go on their own.
@@ -388,8 +396,9 @@ func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Se
 		switch {
 		case o.Namespace == platformNamespace && o.GVR.Resource == "configmaps" && o.Name == barrier.Name(other.env),
 			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots),
-			o.Namespace == plain && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt",
-			o.Namespace == e.ns && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt":
+			o.Namespace == plain && o.GVR.Resource == "poddisruptionbudgets",
+			o.Namespace == e.ns && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt",
+			o.Namespace == e.ns && o.GVR.Resource == "poddisruptionbudgets":
 			f.objects = append(f.objects, o)
 		}
 	}
@@ -542,7 +551,7 @@ func TestOkFailFailOkEndsOnTheFourthRelease(t *testing.T) {
 			}
 			for _, o := range releaseprop.Objects(e.params, c) {
 				ref := releaseprop.Ref{GR: schemaGR(o), Namespace: e.ns, Name: o.GetName()}
-				if live[ref] && !(c.Digest() == collides.Digest() && o.GetName() == releaseprop.ConfigName(collides)) {
+				if live[ref] && !(c.Digest() == collides.Digest() && o.GetName() == releaseprop.BudgetName(collides)) {
 					t.Errorf("%s of failed revision %d is still there", ref, rel.Revision)
 				}
 			}

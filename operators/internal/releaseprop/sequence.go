@@ -100,7 +100,7 @@ type Release struct {
 	Revision   int64
 	Components []Component
 	Faults     []Fault
-	// Taken is the digest of the component whose ConfigMap a third party already holds in the
+	// Taken is the digest of the component whose PodDisruptionBudget a third party already holds in the
 	// environment's namespace, under the name the component's own would have (Sequence.Taken):
 	// a release with that component fails, and the operator must leave the object alone.
 	Taken string
@@ -130,15 +130,15 @@ func (r Release) String() string {
 type Sequence struct {
 	Seed     uint64
 	Releases []Release
-	// Taken is the component whose ConfigMap a third party holds in the environment's
-	// namespace before the first release, if any (ConfigName names the object).
+	// Taken is the component whose PodDisruptionBudget a third party holds in the environment's
+	// namespace before the first release, if any (BudgetName names the object).
 	Taken *Component
 }
 
 func (s Sequence) String() string {
 	lines := []string{fmt.Sprintf("seed %d (replay with %s=%d)", s.Seed, SeedEnv, s.Seed)}
 	if s.Taken != nil {
-		lines = append(lines, fmt.Sprintf("  a third party holds the ConfigMap of %s", s.Taken))
+		lines = append(lines, fmt.Sprintf("  a third party holds the PodDisruptionBudget of %s", s.Taken))
 	}
 	for _, r := range s.Releases {
 		lines = append(lines, "  "+r.String())
