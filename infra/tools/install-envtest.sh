@@ -12,6 +12,8 @@
 # controller-tools envtest index publishes for it, before anything is unpacked, and an archive
 # with another hash is removed. No envtest index is read. Needs bash, curl, sha512sum and tar.
 #
+# ENVTEST_DOWNLOAD=never makes a missing archive an error instead of a download: the shards of
+# ci.yml restore the archive ci.yml's envtest-cache job saved, and never download it.
 # ENVTEST_RELEASES_URL replaces the release host, for the tests.
 set -euo pipefail
 
@@ -30,6 +32,8 @@ url="${releases}/envtest-v${version}/${name}"
 
 if [[ -f "$archive" ]]; then
   printf 'install-envtest: using %s\n' "$archive" >&2
+elif [[ "${ENVTEST_DOWNLOAD:-}" == never ]]; then
+  die "no archive at $archive, and ENVTEST_DOWNLOAD=never: restore the one the envtest-cache job of ci.yml saved"
 else
   mkdir -p "$(dirname "$archive")"
   part="${archive}.part"

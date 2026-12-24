@@ -144,6 +144,8 @@ jobs:
   # `CI gate` accepts that skip by name, for a fork only.
   go:
     name: go (${{ matrix.shard }})
+    # The api shard runs the API RBAC envtest on the archive envtest-cache saved.
+    needs: [envtest-cache]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -261,18 +263,20 @@ jobs:
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
 
-      - name: envtest archive (cache)
+      - name: envtest archive (from the envtest-cache job)
         if: matrix.shard == 'api'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
-          key: envtest-1.34.1-linux-amd64-c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
+          key: ${{ needs.envtest-cache.outputs.key }}
+          fail-on-cache-miss: true
 
       - name: envtest binaries
         if: matrix.shard == 'api'
         env:
-          ENVTEST_K8S_VERSION: 1.34.1
-          ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
+          ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
+          ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
+          ENVTEST_DOWNLOAD: never
         run: |
           set -euo pipefail
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
@@ -761,8 +765,58 @@ jobs:
   # operators/internal/mutationtest/ci_shards_test.go fails when a test of the package, or a
   # shard of its mutants, is in no shard, or a shard is missing from CI gate.
   # No secret: it runs on a fork too.
+  # The envtest archive, downloaded once per cache key and checked against the SHA-512 the
+  # repository pins (#1169). Every job that runs envtest needs this one and restores the
+  # archive with fail-on-cache-miss: a failed download fails this job alone, with the URL
+  # and the status, and the shards never download. The pins below are the one place the
+  # envtest version and hash live in ci.yml; infra/images/heavy-job/Dockerfile pins the
+  # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
+  envtest-cache:
+    name: envtest archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ENVTEST_K8S_VERSION: 1.34.1
+      # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz, as the envtest index at the
+      # controller-tools commit that published 1.34.1 (4ce4f2c70fbd01c6a816c2dd62764f777474c56a)
+      # gives it.
+      ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
+    outputs:
+      version: ${{ steps.pins.outputs.version }}
+      sha512: ${{ steps.pins.outputs.sha512 }}
+      key: ${{ steps.pins.outputs.key }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - id: pins
+        run: |
+          set -euo pipefail
+          {
+            echo "version=${ENVTEST_K8S_VERSION}"
+            echo "sha512=${ENVTEST_ARCHIVE_SHA512}"
+            echo "key=envtest-${ENVTEST_K8S_VERSION}-linux-amd64-${ENVTEST_ARCHIVE_SHA512}"
+          } >>"${GITHUB_OUTPUT}"
+
+      # Saved at the end of the job when the key missed and the archive checked out.
+      - name: envtest archive (cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ steps.pins.outputs.key }}
+
+      - name: Download and check the archive
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
+    needs: [envtest-cache]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -805,11 +859,8 @@ jobs:
             packages: ./internal/health/ ./internal/releaseapply/ ./internal/typematrix/
     env:
       GOWORK: "off"
-      ENVTEST_K8S_VERSION: 1.34.1
-      # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz, as the envtest index at the
-      # controller-tools commit that published 1.34.1 (4ce4f2c70fbd01c6a816c2dd62764f777474c56a)
-      # gives it. infra/images/heavy-job/Dockerfile pins the same.
-      ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
+      ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
+      ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
@@ -836,15 +887,18 @@ jobs:
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
 
-      # The archive, not the unpacked binaries, is cached: install-envtest.sh checks its SHA-512
-      # on every run, restored or downloaded.
-      - name: envtest archive (cache)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # The archive envtest-cache saved; install-envtest.sh checks its SHA-512 again and
+      # downloads nothing.
+      - name: envtest archive (from the envtest-cache job)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
-          key: envtest-${{ env.ENVTEST_K8S_VERSION }}-linux-amd64-${{ env.ENVTEST_ARCHIVE_SHA512 }}
+          key: ${{ needs.envtest-cache.outputs.key }}
+          fail-on-cache-miss: true
 
       - name: envtest binaries
+        env:
+          ENVTEST_DOWNLOAD: never
         run: |
           set -euo pipefail
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
@@ -1081,7 +1135,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
+    needs: [changes, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1105,6 +1159,7 @@ jobs:
           CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
           SOURCE_IMAGES: ${{ needs.source-images.result }}
           SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
+          ENVTEST_CACHE: ${{ needs.envtest-cache.result }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           OPERATOR_ADMISSION_ADMISSION: ${{ needs.operator-admission.outputs.admission }}
           OPERATOR_ADMISSION_BARRIER_0: ${{ needs.operator-admission.outputs.barrier-0 }}
@@ -1122,6 +1177,9 @@ jobs:
           fail=0
           bad() { echo "::error::$*"; fail=1; }
 
+          # envtest-cache needs no secret either. When it fails, every envtest shard is skipped:
+          # name the cause first.
+          [ "$ENVTEST_CACHE" = success ] || bad "envtest-cache is $ENVTEST_CACHE: the envtest archive could not be downloaded or checked, see its log"
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
