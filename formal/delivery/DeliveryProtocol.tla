@@ -53,7 +53,9 @@ CONSTANTS
     CheckCompensation,    \* a cancellation restores the content that was served
     CheckAckReadBack,     \* a command counts as delivered only from a read-back
     CheckPrepareFirst,    \* a move retires the origin only after the destination serves
-    CheckRouteConfirmed   \* ... and after the edge confirmed the new route
+    CheckRouteConfirmed,  \* ... and after the edge confirmed the new route
+    CheckAllCellsConfirmed, \* the environment is gone only when every cell confirmed
+    CheckConfirmCoversKey \* a deletion report confirms only a deletion it is as new as
 
 \* A revision is a delivery of a content. Deploys create a new content named after
 \* their revision; moves and compensations reuse one; content 0 is empty (the
@@ -298,9 +300,9 @@ SettleEmpty ==
 ConfirmDeleted(c) ==
     /\ delMsg[c] # NoKey
     /\ delMsg' = [delMsg EXCEPT ![c] = NoKey]
-    /\ IF \E p \in pending : p.cell = c /\ ~Newer(p, delMsg[c])
+    /\ IF \E p \in pending : p.cell = c /\ (CheckConfirmCoversKey => ~Newer(p, delMsg[c]))
        THEN LET rest == {p \in pending : p.cell # c}
-                done == desired.deleting /\ rest = {}
+                done == desired.deleting /\ (CheckAllCellsConfirmed => rest = {})
             IN /\ pending' = rest
                /\ desired' = [desired EXCEPT !.gone = done]
                /\ active' = IF done THEN NoActive ELSE active
@@ -625,6 +627,12 @@ DeletionTracked ==
            (Cmd("delete", c, DesiredKey) \in sent /\
             (Holds(c) \/ Newer(DesiredKey, tomb[c]))) =>
              [cell |-> c, epoch |-> desired.epoch, rev |-> desired.rev] \in pending
+
+\* One deletion is pending per cell, the newest one commanded there: a deletion
+\* replaces the retirement a move left pending in the same cell, and its key covers
+\* every epoch up to its own (the outbox's one pending command per environment and
+\* cell).
+OnePendingPerCell == \A p, q \in pending : p.cell = q.cell => p = q
 
 \* A pending deletion leaves the list only on a deletion report at least as new.
 DeletionConfirmedBeforeClear ==
