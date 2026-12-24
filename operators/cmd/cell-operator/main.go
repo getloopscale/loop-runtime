@@ -72,7 +72,7 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
-	if _, err := addDelivery(mgr, cfg, gateway); err != nil {
+	if _, _, err := addDelivery(mgr, cfg, gateway); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -108,16 +108,17 @@ func managerOptions(cfg config, scheme *runtime.Scheme) ctrl.Options {
 // LeaseName is the lease the agents of a cell elect on.
 const LeaseName = "delivery-agent.runtime.getloopscale.com"
 
-// statusReader reads straight from the API server, with every request bounded by
-// timeout: the reads and the discovery of their mapping, which runs outside the read's
-// context. A request that never answers then costs one environment one report, not every
-// report after it while the lease is still renewed (H2 in StatusVersion.tla).
-func statusReader(restCfg *rest.Config, scheme *runtime.Scheme, timeout time.Duration) (client.Reader, error) {
+// boundedClient reads and writes straight to the API server, with every request bounded by
+// timeout: the reads, the writes and the discovery of their mapping, which runs outside
+// the request's context. A request that never answers then costs one command one attempt,
+// or one environment one report, not every one after it while the lease is still renewed
+// (H2 in StatusVersion.tla, and the claim progress of DeliveryProgress.tla).
+func boundedClient(restCfg *rest.Config, scheme *runtime.Scheme, timeout time.Duration) (client.Client, error) {
 	bounded := rest.CopyConfig(restCfg)
 	bounded.Timeout = timeout
 	c, err := client.New(bounded, client.Options{Scheme: scheme})
 	if err != nil {
-		return nil, fmt.Errorf("create the status reporter's reader: %w", err)
+		return nil, fmt.Errorf("create the delivery's API server client: %w", err)
 	}
 	return c, nil
 }
@@ -129,46 +130,46 @@ type cellGateway interface {
 }
 
 // addDelivery adds the delivery agent and the status reporter to mgr, both under its
-// election, and returns the reporter.
-func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryagent.Reporter, error) {
+// election, and returns them.
+func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryagent.Agent, *deliveryagent.Reporter, error) {
+	// Reads go to the API server, never to an informer: the agent has no list or watch on
+	// releases to feed one, and a read-back must see the write.
+	kube, err := boundedClient(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
+	if err != nil {
+		return nil, nil, err
+	}
 	agent, err := deliveryagent.New(deliveryagent.Config{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
 		Gateway:           gateway,
-		// Reads go to the API server, never to an informer: the agent has no list or
-		// watch on releases to feed one, and a read-back must see the write.
-		Reader:        mgr.GetAPIReader(),
-		Writer:        mgr.GetClient(),
-		Batch:         int32(cfg.batch),
-		PollInterval:  cfg.pollInterval,
-		MaxBackoff:    cfg.maxBackoff,
-		ReplyAttempts: cfg.replyAttempts,
-		Log:           ctrl.Log.WithName("delivery-agent"),
+		Reader:            kube,
+		Writer:            kube,
+		Batch:             int32(cfg.batch),
+		PollInterval:      cfg.pollInterval,
+		MaxBackoff:        cfg.maxBackoff,
+		ReplyAttempts:     cfg.replyAttempts,
+		Log:               ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := mgr.Add(agent); err != nil {
-		return nil, fmt.Errorf("add the delivery agent: %w", err)
-	}
-	reader, err := statusReader(mgr.GetConfig(), mgr.GetScheme(), cfg.requestTimeout)
-	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("add the delivery agent: %w", err)
 	}
 	reporter, err := deliveryagent.NewReporter(deliveryagent.ReporterConfig{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
 		Gateway:           gateway,
-		Reader:            reader,
+		Reader:            kube,
 		Interval:          cfg.statusInterval,
 		MaxBackoff:        max(cfg.maxBackoff, cfg.statusInterval),
 		Log:               ctrl.Log.WithName("status-reporter"),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := mgr.Add(reporter); err != nil {
-		return nil, fmt.Errorf("add the status reporter: %w", err)
+		return nil, nil, fmt.Errorf("add the status reporter: %w", err)
 	}
-	return reporter, nil
+	return agent, reporter, nil
 }
