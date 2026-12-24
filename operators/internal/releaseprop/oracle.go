@@ -152,10 +152,10 @@ func Check(objects []Object, exp Expectation, effects []Effect) []Violation {
 		if exp.Exempt != nil && exp.Exempt(o) != "" {
 			continue
 		}
+		// An object being deleted under a root that serves is not an orphan: a workload scaled
+		// down deletes its pods.
 		if !serves(o, map[types.UID]bool{}) {
 			out = append(out, Violation{Kind: Orphan, Object: o.String(), Detail: fmt.Sprintf("owners %s lead to no root of the release that serves", owners(o))})
-		} else if o.Deleting {
-			out = append(out, Violation{Kind: Orphan, Object: o.String(), Detail: "is being deleted under a root of the release that serves"})
 		}
 	}
 	for _, ref := range exp.Served {

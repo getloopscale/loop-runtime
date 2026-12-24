@@ -92,9 +92,9 @@ func TestCheckFindsEachViolation(t *testing.T) {
 			return append(objs, obj(configMapsGVR, "env", "loose", "l")), nil
 		}, Orphan, "loose"},
 		{"a served object being deleted", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
-			objs[3].Deleting = true
+			objs[1].Deleting = true
 			return objs, nil
-		}, Orphan, "web-1-a"},
+		}, Missing, "web"},
 		{"the served workload gone", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
 			return append(objs[:1:1], objs[2:]...), nil
 		}, Missing, "web"},
