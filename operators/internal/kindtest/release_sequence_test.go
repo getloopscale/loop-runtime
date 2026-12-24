@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,10 +25,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/rest"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseprop"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
@@ -147,16 +150,54 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 	}
 }
 
-// deliver applies release r with its faults until the environment settles on it, starting a
-// new operator after each crash, and returns the injector, with every write the operators
-// sent. Every fault of the release must have fired.
-func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) *releaseprop.Injector {
+// effectLog keeps the effects the operators of one release record.
+type effectLog struct {
+	mu      sync.Mutex
+	effects []releaseapply.Effect
+}
+
+func (l *effectLog) Record(e releaseapply.Effect) {
+	l.mu.Lock()
+	l.effects = append(l.effects, e)
+	l.mu.Unlock()
+}
+
+func (l *effectLog) all() []releaseapply.Effect {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.effects)
+}
+
+// operatorConfig is the config of one operator process of a release, stacked as the operator
+// stacks it: the fault injector next to the connection, the effect log over it, the barrier's
+// Audit-IDs on top. It writes as this run's operator, with the production roles only.
+func operatorConfig(t *testing.T, in *releaseprop.Injector, log releaseapply.EffectLog) *rest.Config {
 	t.Helper()
-	ctx := context.Background()
+	base := rest.CopyConfig(adminCfg)
+	base.WrapTransport = nil
+	base.Impersonate = rest.ImpersonationConfig{UserName: operatorName, Groups: []string{"system:authenticated"}}
+	base.Timeout = 60 * time.Second
+	cfg, err := in.Operator(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseapply.RecordEffects(cfg, log)
+	barrier.SendAuditIDs(cfg)
+	return cfg
+}
+
+// deliver applies release r with its faults until the environment settles on it, starting a
+// new operator after each crash, and returns the effects the operators recorded. Every fault
+// of the release must have fired, and every answer the injector took away must be an
+// indeterminate effect of the log.
+func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) []releaseapply.Effect {
+	t.Helper()
 	s := e.write(t, r)
-	in := releaseprop.NewInjector(e.release, r.Revision, r.Faults)
+	ctx := releaseapply.WithRelease(context.Background(), e.release, r.Revision)
+	in := releaseprop.NewInjector(r.Faults)
+	log := &effectLog{}
 	operator := func() *primitiveSequenceDriver {
-		d, err := newPrimitiveSequenceDriver(in.Operator(operatorCfg), e.env, e.ns, e.identity, e.release)
+		d, err := newPrimitiveSequenceDriver(operatorConfig(t, in, log), e.env, e.ns, e.identity, e.release)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,11 +223,18 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	fired := in.Fired()
-	if !slices.Equal(fired, r.Faults) {
+	if fired := in.Fired(); !slices.Equal(fired, r.Faults) {
 		t.Fatalf("%s\nrelease %d fired faults %v of %v: the bound on its writes is wrong (it sent %d)", what, r.Revision, fired, r.Faults, in.Writes())
 	}
-	return in
+	effects := log.all()
+	for _, id := range in.Lost() {
+		if !slices.ContainsFunc(effects, func(ef releaseapply.Effect) bool {
+			return ef.AuditID == id && ef.Outcome == releaseapply.OutcomeIndeterminate
+		}) {
+			t.Fatalf("%s\nrelease %d: the answer to %s was lost, and the effect log holds no indeterminate effect of it", what, r.Revision, id)
+		}
+	}
+	return effects
 }
 
 // rootsOf reads the environment's roots.
@@ -363,7 +411,7 @@ func schemaGR(o *unstructured.Unstructured) schema.GroupResource {
 
 // judge checks the cell once release i of what settled: the release that serves is expected,
 // as both the roots' record and the listing show.
-func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []releaseprop.Component, f foreignFixtures, effects []releaseprop.Effect) {
+func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []releaseprop.Component, f foreignFixtures, effects []releaseapply.Effect) {
 	t.Helper()
 	r := e.rootsOf(t)
 	active, all := activeRoots(r)
@@ -377,8 +425,8 @@ func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []release
 	exp := releaseprop.Expectation{
 		Namespaces: []string{e.ns}, Active: active, Roots: all, Served: served, Foreign: f.objects,
 		StatusWritten: statusWritten, Exempt: exempt,
-		Writable: func(ef releaseprop.Effect) bool {
-			return ef.Namespace == e.ns || ef.Namespace == platformNamespace && ef.GVR.Resource == "configmaps" && ef.Name == barrier.Name(e.env)
+		Writable: func(ef releaseapply.Effect) bool {
+			return ef.Namespace == e.ns || ef.Namespace == platformNamespace && ef.Resource.Resource == "configmaps" && ef.Name == barrier.Name(e.env)
 		},
 	}
 	objs := listCell(t, append([]string{e.ns, platformNamespace}, f.namespaces...)...)
@@ -507,10 +555,9 @@ func runSequenceOn(t *testing.T, e *sequenceEnv, prefix string, seq releaseprop.
 	f := seedForeign(t, prefix, e, seq)
 	what := seq.String()
 	expected := releaseprop.Expected(seq)
-	var effects []releaseprop.Effect
+	var effects []releaseapply.Effect
 	for i, r := range seq.Releases {
-		in := e.deliver(t, what, r)
-		effects = append(effects, in.Effects()...)
+		effects = append(effects, e.deliver(t, what, r)...)
 		e.judge(t, what, i, expected[i], f, effects)
 	}
 }

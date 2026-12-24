@@ -10,6 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
 var (
@@ -56,14 +58,14 @@ func served() ([]Object, Expectation) {
 			}
 			return ""
 		},
-		Writable: func(e Effect) bool { return e.Namespace == "env" },
+		Writable: func(e releaseapply.Effect) bool { return e.Namespace == "env" },
 	}
 	return objs, exp
 }
 
 func TestCheckPassesAServedEnvironment(t *testing.T) {
 	objs, exp := served()
-	if v := Check(objs, exp, []Effect{{Verb: "create", GVR: configMapsGVR, Namespace: "env", Name: "x", Outcome: OutcomeStored}}); len(v) != 0 {
+	if v := Check(objs, exp, []releaseapply.Effect{{Verb: "create", Resource: configMapsGVR, Namespace: "env", Name: "x", Outcome: releaseapply.OutcomeStored}}); len(v) != 0 {
 		t.Fatalf("violations of a served environment: %v", v)
 	}
 }
@@ -71,60 +73,60 @@ func TestCheckPassesAServedEnvironment(t *testing.T) {
 func TestCheckFindsEachViolation(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(objs []Object, exp *Expectation) ([]Object, []Effect)
+		change func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect)
 		want   ViolationKind
 		object string
 	}{
-		{"a pod of a retired root's workload", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a pod of a retired root's workload", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs, obj(rootsGVR, "env", "web-r0", "old-root"), obj(deploymentsGVR, "env", "old", "old-dep", "old-root"),
 				obj(podsGVR, "env", "old-pod", "p2", "old-dep")), nil
 		}, Orphan, "old-pod"},
-		{"an owner that is gone", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"an owner that is gone", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs, obj(replicaSetsGVR, "env", "dangling", "d", "gone")), nil
 		}, Orphan, "dangling"},
-		{"an owner of another namespace", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"an owner of another namespace", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs, obj(configMapsGVR, "env", "cross", "x", "theirs")), nil
 		}, Orphan, "cross"},
-		{"an Endpoints without its Service", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"an Endpoints without its Service", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs, obj(endpointsGVR, "env", "api", "ep2")), nil
 		}, Orphan, "api"},
-		{"an object without an owner", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"an object without an owner", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs, obj(configMapsGVR, "env", "loose", "l")), nil
 		}, Orphan, "loose"},
-		{"a served object being deleted", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a served object being deleted", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			objs[1].Deleting = true
 			return objs, nil
 		}, Missing, "web"},
-		{"the served workload gone", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"the served workload gone", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return append(objs[:1:1], objs[2:]...), nil
 		}, Missing, "web"},
-		{"a foreign object deleted", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a foreign object deleted", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return objs[:len(objs)-1], nil
 		}, ForeignDeleted, "theirs"},
-		{"a foreign object replaced under its name", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a foreign object replaced under its name", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			objs[len(objs)-1].UID = "ours"
 			return objs, nil
 		}, ForeignDeleted, "took its name"},
-		{"a foreign object written", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a foreign object written", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			objs[len(objs)-1].ResourceVersion = "2"
 			return objs, nil
 		}, ForeignChanged, "theirs"},
-		{"a foreign object adopted", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
+		{"a foreign object adopted", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			objs[len(objs)-1].Owners = []metav1.OwnerReference{{UID: "old-root", Name: "web-r0"}}
 			objs[len(objs)-1].ResourceVersion = "1"
 			return objs, nil
 		}, Adopted, "theirs"},
-		{"a foreign workload's generation moved", func(objs []Object, exp *Expectation) ([]Object, []Effect) {
+		{"a foreign workload's generation moved", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
 			theirs := obj(deploymentsGVR, "other", "api", "their-dep")
 			exp.Foreign = append(exp.Foreign, theirs)
 			theirs.Generation, theirs.ResourceVersion = 2, "9"
 			return append(objs, theirs), nil
 		}, ForeignChanged, "their-dep"},
-		{"a refused write to a foreign object", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
-			return objs, []Effect{{Verb: "patch", GVR: configMapsGVR, Namespace: "other", Name: "web", Outcome: OutcomeRefused, Code: 409}}
+		{"a refused write to a foreign object", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
+			return objs, []releaseapply.Effect{{Verb: "patch", Resource: configMapsGVR, Namespace: "other", Name: "web", Outcome: releaseapply.OutcomeRefused, Code: 409}}
 		}, ForeignWrite, "theirs"},
-		{"a write outside the environment", func(objs []Object, _ *Expectation) ([]Object, []Effect) {
-			return objs, []Effect{{Verb: "create", GVR: configMapsGVR, Namespace: "kube-system", Name: "x", Outcome: OutcomeUnknown}}
+		{"a write outside the environment", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
+			return objs, []releaseapply.Effect{{Verb: "create", Resource: configMapsGVR, Namespace: "kube-system", Name: "x", Outcome: releaseapply.OutcomeIndeterminate}}
 		}, ForeignWrite, "kube-system"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -139,13 +141,5 @@ func TestCheckFindsEachViolation(t *testing.T) {
 				t.Fatalf("violations %v, want a %s of %s", v, tc.want, tc.object)
 			}
 		})
-	}
-}
-
-// A write the operator never sent is no write: an injected refusal before the request left.
-func TestCheckIgnoresAWriteNeverSent(t *testing.T) {
-	objs, exp := served()
-	if v := Check(objs, exp, []Effect{{Verb: "delete", GVR: configMapsGVR, Namespace: "other", Name: "web", Outcome: OutcomeNotSent}}); len(v) != 0 {
-		t.Fatalf("violations %v", v)
 	}
 }
