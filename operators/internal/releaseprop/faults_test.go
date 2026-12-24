@@ -4,6 +4,7 @@
 package releaseprop
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
 // server counts the requests that reach it and answers 201.
@@ -45,10 +48,19 @@ func send(t *testing.T, cfg *rest.Config, method, path, query, body string) erro
 	return err
 }
 
+func operatorOf(t *testing.T, in *Injector, cfg *rest.Config) *rest.Config {
+	t.Helper()
+	op, err := in.Operator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op
+}
+
 func TestInjectorCountsWritesOnly(t *testing.T) {
 	cfg, seen := server(t)
-	in := NewInjector("release-uid", 3, nil)
-	op := in.Operator(cfg)
+	in := NewInjector(nil)
+	op := operatorOf(t, in, cfg)
 	for _, r := range []struct{ method, query string }{
 		{http.MethodGet, ""}, {http.MethodPatch, "?dryRun=All"}, {http.MethodPost, ""}, {http.MethodDelete, ""},
 	} {
@@ -75,8 +87,8 @@ func TestInjectorFaults(t *testing.T) {
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			cfg, seen := server(t)
-			in := NewInjector("release-uid", 1, []Fault{{Write: 2, Kind: tc.kind}})
-			op := in.Operator(cfg)
+			in := NewInjector([]Fault{{Write: 2, Kind: tc.kind}})
+			op := operatorOf(t, in, cfg)
 			path := "/apis/apps/v1/namespaces/env/deployments"
 			if err := send(t, op, http.MethodPost, path, "", `{"metadata":{"name":"one"}}`); err != nil {
 				t.Fatal(err)
@@ -94,7 +106,7 @@ func TestInjectorFaults(t *testing.T) {
 				t.Fatalf("after the fault the operator is stopped: %t, want %t (err %v)", dead, tc.dead, err)
 			}
 			// A new operator of the same release is not stopped by the crash of the first.
-			if err := send(t, in.Operator(cfg), http.MethodGet, path+"/two", "", ""); err != nil {
+			if err := send(t, operatorOf(t, in, cfg), http.MethodGet, path+"/two", "", ""); err != nil {
 				t.Fatalf("a new operator: %v", err)
 			}
 			if f := in.Fired(); len(f) != 1 || f[0] != (Fault{Write: 2, Kind: tc.kind}) {
@@ -104,37 +116,48 @@ func TestInjectorFaults(t *testing.T) {
 	}
 }
 
-func TestEffectDescribesTheWrite(t *testing.T) {
+// Under the operator's effect log and the barrier's Audit-IDs, as the operator stacks them, a
+// lost answer is an indeterminate effect whose AuditID is the attempt's, the ID the injector
+// reports for it.
+func TestLostAnswerIsAnIndeterminateEffectOfItsAttempt(t *testing.T) {
+	cfg, seen := server(t)
+	in := NewInjector([]Fault{{Write: 1, Kind: FaultLoseAnswer}})
+	op, err := in.Operator(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var effects []releaseapply.Effect
+	releaseapply.RecordEffects(op, releaseapply.EffectLogFunc(func(e releaseapply.Effect) { effects = append(effects, e) }))
+	barrier.SendAuditIDs(op)
+	rt, err := rest.TransportFor(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := releaseapply.WithRelease(barrier.WithAuditID(context.Background(), "attempt-7"), "release-uid", 3)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.Host+"/api/v1/namespaces/env/configmaps", strings.NewReader(`{"metadata":{"name":"web"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if _, err := rt.RoundTrip(req); !errors.Is(err, ErrAnswerLost) {
+		t.Fatalf("the write answered %v", err)
+	}
+	if seen.Load() != 1 {
+		t.Fatalf("%d requests reached the server, want 1", seen.Load())
+	}
+	if len(effects) != 1 || effects[0].Outcome != releaseapply.OutcomeIndeterminate || effects[0].AuditID != "attempt-7" ||
+		effects[0].Attempt != "attempt-7" || effects[0].Revision != 3 || effects[0].Name != "web" {
+		t.Fatalf("effects %+v", effects)
+	}
+	if lost := in.Lost(); len(lost) != 1 || lost[0] != "attempt-7" {
+		t.Fatalf("lost %v", lost)
+	}
+}
+
+func TestInjectorGoesUnderEveryOtherWrapper(t *testing.T) {
 	cfg, _ := server(t)
-	in := NewInjector("release-uid", 4, []Fault{{Write: 3, Kind: FaultLoseAnswer}})
-	op := in.Operator(cfg)
-	if err := send(t, op, http.MethodPost, "/apis/apps/v1/namespaces/env/deployments", "",
-		`{"metadata":{"name":"web","ownerReferences":[{"apiVersion":"runtime.getloopscale.com/v1","kind":"OwnershipRoot","name":"web-r4","uid":"root-uid"}]}}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := send(t, op, http.MethodPut, "/apis/apps/v1/namespaces/env/deployments/web/scale", "",
-		`{"metadata":{"name":"web","uid":"dep-uid","resourceVersion":"7"}}`); err != nil {
-		t.Fatal(err)
-	}
-	if err := send(t, op, http.MethodDelete, "/apis/runtime.getloopscale.com/v1/namespaces/env/ownershiproots/web-r3", "",
-		`{"preconditions":{"uid":"old-root","resourceVersion":"9"},"propagationPolicy":"Foreground"}`); !errors.Is(err, ErrAnswerLost) {
-		t.Fatalf("the third write answered %v", err)
-	}
-	got := in.Effects()
-	want := []Effect{
-		{Verb: "create", GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, Namespace: "env", Name: "web",
-			OwnerRoot: "root-uid", ReleaseUID: "release-uid", Revision: 4, Attempt: "attempt-1", Outcome: OutcomeStored, Code: 201},
-		{Verb: "update", GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, Subresource: "scale", Namespace: "env", Name: "web",
-			PreconditionUID: "dep-uid", PreconditionRV: "7", ReleaseUID: "release-uid", Revision: 4, Attempt: "attempt-1", Outcome: OutcomeStored, Code: 201},
-		{Verb: "delete", GVR: schema.GroupVersionResource{Group: "runtime.getloopscale.com", Version: "v1", Resource: "ownershiproots"}, Namespace: "env", Name: "web-r3",
-			PreconditionUID: "old-root", PreconditionRV: "9", ReleaseUID: "release-uid", Revision: 4, Attempt: "attempt-1", Outcome: OutcomeUnknown},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("effects %v", got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("effect %d:\n got %s\nwant %s", i, got[i], want[i])
-		}
+	barrier.SendAuditIDs(cfg)
+	if _, err := NewInjector(nil).Operator(cfg); err == nil {
+		t.Fatal("the injector went over a wrapper")
 	}
 }

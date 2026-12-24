@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
 // Object is one object the API server holds, as a complete listing returned it.
@@ -89,7 +91,7 @@ type Expectation struct {
 	Exempt func(Object) string
 	// Writable reports whether the operator may write the object of an effect: the
 	// environment's namespaces and the environment's record.
-	Writable func(Effect) bool
+	Writable func(releaseapply.Effect) bool
 }
 
 var endpoints = schema.GroupResource{Resource: "endpoints"}
@@ -97,7 +99,7 @@ var services = schema.GroupResource{Resource: "services"}
 
 // Check judges a complete listing of the cell and the effects the operator sent, and returns
 // every violation, sorted.
-func Check(objects []Object, exp Expectation, effects []Effect) []Violation {
+func Check(objects []Object, exp Expectation, effects []releaseapply.Effect) []Violation {
 	var out []Violation
 	byUID := map[types.UID]Object{}
 	byRef := map[Ref]Object{}
@@ -190,17 +192,17 @@ func Check(objects []Object, exp Expectation, effects []Effect) []Violation {
 			}
 		}
 	}
+	// Every write the operator sent counts, whatever its outcome: a refused write to an object
+	// that is not the environment's was still an attempt to change it. A CREATE of a name a
+	// foreign object holds is how the operator learns the name is taken.
 	for _, e := range effects {
-		if e.Outcome == OutcomeNotSent {
-			continue
-		}
-		ref := Ref{GR: e.GVR.GroupResource(), Namespace: e.Namespace, Name: e.Name}
-		if f, ok := foreignRef[ref]; ok && e.Verb != "create" {
-			out = append(out, Violation{Kind: ForeignWrite, Object: f.String(), Detail: e.String()})
+		ref := Ref{GR: e.Resource.GroupResource(), Namespace: e.Namespace, Name: e.Name}
+		if f, ok := foreignRef[ref]; ok && e.Verb != releaseapply.VerbCreate {
+			out = append(out, Violation{Kind: ForeignWrite, Object: f.String(), Detail: effectString(e)})
 			continue
 		}
 		if exp.Writable != nil && !exp.Writable(e) {
-			out = append(out, Violation{Kind: ForeignWrite, Object: ref.String(), Detail: e.String()})
+			out = append(out, Violation{Kind: ForeignWrite, Object: ref.String(), Detail: effectString(e)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -224,4 +226,14 @@ func owners(o Object) string {
 		s += fmt.Sprintf("%s/%s/%s", ref.Kind, ref.Name, ref.UID)
 	}
 	return s + "]"
+}
+
+func effectString(e releaseapply.Effect) string {
+	sub := ""
+	if e.Subresource != "" {
+		sub = "/" + e.Subresource
+	}
+	return fmt.Sprintf("%s %s %s/%s%s (precondition %s@%s, root %q, release %s r%d, attempt %s, audit %s): %s %d",
+		e.Verb, e.Resource, e.Namespace, e.Name, sub, e.PreconditionUID, e.PreconditionResourceVersion, e.Root,
+		e.ReleaseUID, e.Revision, e.Attempt, e.AuditID, e.Outcome, e.Code)
 }
