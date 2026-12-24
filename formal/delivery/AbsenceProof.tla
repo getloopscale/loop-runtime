@@ -50,6 +50,8 @@ CONSTANTS
                     \* the namespace gone before when the name is created again (#1249)
     CheckSystemLive, \* the cleanup admission reads the namespace from the API server, not its cache,
                     \* for the CREATEs it is sent in a namespace (#1249, #1298)
+    CheckLateLive,  \* ... for the CREATE of a user neither fenced nor a system creator (#1322)
+    StaleUnlabeled, \* the cache can show the namespace gone before with neither label (#1322)
     CheckSystemFenced, \* the barrier puts those controllers' CREATEs in the environment's namespace on
                     \* record, and refuses them once the record is closed (#1235)
     CheckSystemFencedAgain, \* ... in the namespace created again too, where its live read finds the
@@ -92,8 +94,10 @@ VARIABLES
     proof,        \* a proof pass read the namespaces and found the environment absent
     proofVer,     \* the record's version when that pass first read it
     stale,        \* admission still sees the namespace as it was before it was created again
-    staleLabel,   \* the label of that namespace, the one gone before: "env" or "cleanup"
-    lateRefused   \* the cleanup admission refused the late writer's CREATE at least once (a witness)
+    staleLabel,   \* the label of that namespace, the one gone before, as the cache shows it: "env",
+                  \* "cleanup" or "none"
+    lateRefused   \* the cleanup admission refused the late writer's CREATE at least once on its
+                  \* read of the namespace, while the cache showed no cleanup label (a witness)
 
 writers == <<fAdmitted, fPending, uAdmitted, uPending>>
 content == <<fObjects, uObjects, fOrphans, uOrphans>>
@@ -297,8 +301,10 @@ StoreRecreate ==
               \* The API server's cache may not have seen the namespace created again yet.
               /\ stale' \in {FALSE, StaleAdmission}
               \* What the cache can still show is the namespace gone just before, with its label:
-              \* after a second recreation, the one created again for cleanup.
-              /\ staleLabel' = label
+              \* after a second recreation, the one created again for cleanup. With
+              \* StaleUnlabeled, it can show it with neither label, as a namespace with only the
+              \* delivery label, or none, would be.
+              /\ staleLabel' \in IF StaleUnlabeled THEN {label, "none"} ELSE {label}
               /\ UNCHANGED <<closed, writers, drained, released, fAtRelease, absent, nsAdmitted, lateRefused>>
          ELSE UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, late, nsAdmitted, releasedHere, stale, staleLabel, lateRefused>>
     \* Its end is resolved on the record.
@@ -350,22 +356,23 @@ DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
 Admitting == {"checking", "second"}
 
 
-\* The cleanup admission's decision on a write it is sent.
-CleanupRefuses ==
-    IF CheckSystemLive THEN phase = "gone" \/ label = "cleanup" ELSE CachedLabel = "cleanup"
+\* The cleanup admission's decision on a write it is sent, reading the namespace from the API
+\* server (live) or from the cache.
+CleanupRefuses(live) ==
+    IF live THEN phase = "gone" \/ label = "cleanup" ELSE CachedLabel = "cleanup"
 
 \* The cleanup admission's first registration sends it the write.
 FirstSent ==
     IF CleanupSelection = "name" THEN TRUE ELSE CachedLabel = "cleanup"
 
 \* One step of the cleanup admission for a write in state x, from "checking" or "second".
-CleanupStep(x) ==
+CleanupStep(x, live) ==
     IF x = "checking"
       THEN IF FirstSent
-             THEN IF CleanupRefuses THEN "none" ELSE "pending"
+             THEN IF CleanupRefuses(live) THEN "none" ELSE "pending"
              ELSE IF CleanupSelection = "labels" THEN "second" ELSE "pending"
       ELSE IF CachedLabel = "env"
-             THEN IF CleanupRefuses THEN "none" ELSE "pending"
+             THEN IF CleanupRefuses(live) THEN "none" ELSE "pending"
              ELSE "pending"
 
 \* The exclusion admits a system creator. The barrier reads the namespace live: it fences the
@@ -376,7 +383,7 @@ AdmitSystem ==
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 CheckSystem ==
-    /\ sys \in {"checking", "second"} /\ sys' = CleanupStep(sys)
+    /\ sys \in {"checking", "second"} /\ sys' = CleanupStep(sys, CheckSystemLive)
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 \* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
@@ -415,8 +422,9 @@ AdmitLate ==
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel, lateRefused>>
 
 CheckLate ==
-    /\ late \in {"checking", "second"} /\ late' = CleanupStep(late)
-    /\ lateRefused' = (lateRefused \/ late' = "none")
+    /\ late \in {"checking", "second"} /\ late' = CleanupStep(late, CheckLateLive)
+    \* Only a refusal the cache could not have made is the read's.
+    /\ lateRefused' = (lateRefused \/ (late' = "none" /\ CachedLabel # "cleanup"))
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale, staleLabel>>
 
 StoreLate ==
@@ -457,7 +465,7 @@ TypeOK ==
     /\ sys \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
     /\ sys1 \in {"none", "pending", "stored", "done", "orphan"}
     /\ late \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
-    /\ staleLabel \in {"env", "cleanup"} /\ lateRefused \in BOOLEAN
+    /\ staleLabel \in {"env", "cleanup", "none"} /\ lateRefused \in BOOLEAN
     /\ fPending <= fAdmitted /\ fAdmitted <= MaxFenced
     /\ uPending <= uAdmitted /\ uAdmitted <= MaxUnfenced
     /\ nsPending <= nsAdmitted /\ nsAdmitted <= MaxRecreate

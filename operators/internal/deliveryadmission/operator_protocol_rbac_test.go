@@ -24,6 +24,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -290,9 +291,11 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	// The cells' policy refuses every CREATE in a namespace whose cleanup label the API
 	// server's namespace cache shows, before any webhook is called. Without it, a refusal
 	// here can only come from the cleanup admission, which this test serves with a client
-	// that reads the namespace from the API server (#1298, #1322). The test does not make the
-	// cache stale: that the registration is chosen whatever the cache shows is
-	// TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows, in the barrier package.
+	// that reads the namespace from the API server (#1298, #1322), and each refusal must come
+	// with that client's read of the namespace created again, made while deciding that CREATE.
+	// The test does not make the cache stale: that the registration is chosen whatever the
+	// cache shows is TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows, in the
+	// barrier package.
 	c.turnOffPolicy(t, cleanupTakesNoObjectsPolicy)
 	// An environment's namespace carries the environment's label from its creation.
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
@@ -308,8 +311,11 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	}
 	c.awaitNoParameter(t, name)
 	c.leaveUnderName(t, ns, true)
-	expectAllowed(t, "the operator creates the namespace again for cleanup",
-		c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: name}}}))
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.CleanupLabel: name}}}
+	expectAllowed(t, "the operator creates the namespace again for cleanup", c.operator.Create(ctx, again))
+	if again.UID == "" || again.UID == ns.UID {
+		t.Fatalf("the namespace created again has UID %q, the one gone before %q", again.UID, ns.UID)
+	}
 	deadline := time.Now().Add(propagationDeadline)
 	for {
 		err := namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll)
@@ -326,6 +332,9 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	for _, key := range []string{name + "/r2", name + "/late"} {
 		if !creates.sent(key) {
 			t.Errorf("the API server did not send the cleanup admission the CREATE of %s", key)
+		}
+		if read := creates.readFor(key); !slices.Equal(read, []types.UID{again.UID}) {
+			t.Errorf("deciding the CREATE of %s, the cleanup admission read the namespaces with UIDs %v from the API server, want only the one created again, %s (the one gone before: %s)", key, read, again.UID, ns.UID)
 		}
 	}
 }
@@ -372,16 +381,65 @@ func (c *cell) turnOffPolicy(t *testing.T, policy string) {
 }
 
 // sentCreates is the namespace and name of every CREATE the API server sent the cleanup
-// admission.
+// admission, with the UIDs of the namespaces the admission read from the API server while it
+// decided each. The admission decides one request at a time (serial), so a read is the
+// request's being decided.
 type sentCreates struct {
-	mu   sync.Mutex
-	keys map[string]bool
+	serial   sync.Mutex
+	mu       sync.Mutex
+	keys     map[string]bool
+	reads    map[string][]types.UID
+	deciding string
 }
 
 func (s *sentCreates) add(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.keys[key] = true
+}
+
+// decide runs the admission on one request, recording its reads under key ("" for none).
+func (s *sentCreates) decide(key string, admit func()) {
+	s.serial.Lock()
+	defer s.serial.Unlock()
+	s.mu.Lock()
+	s.deciding = key
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.deciding = ""
+		s.mu.Unlock()
+	}()
+	admit()
+}
+
+func (s *sentCreates) read(uid types.UID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.deciding != "" {
+		s.reads[s.deciding] = append(s.reads[s.deciding], uid)
+	}
+}
+
+func (s *sentCreates) readFor(key string) []types.UID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.reads[key])
+}
+
+// recordingReader reads from the API server through reader, and records the UID of every
+// namespace it returns with the request being decided.
+type recordingReader struct {
+	client.Reader
+	creates *sentCreates
+}
+
+func (r recordingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if ns, ok := obj.(*corev1.Namespace); ok && err == nil {
+		r.creates.read(ns.UID)
+	}
+	return err
 }
 
 func (s *sentCreates) sent(key string) bool {
@@ -398,13 +456,14 @@ func (c *cell) serveCleanupWrites(t *testing.T) *sentCreates {
 	t.Helper()
 	ctx := context.Background()
 	operator := celltest.ServiceAccount(operatorSA)
-	h, err := barrier.CleanupAdmission{Operator: operator, Record: &barrier.Store{Client: c.admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}, Namespaces: c.admin}.Handler()
+	creates := &sentCreates{keys: map[string]bool{}, reads: map[string][]types.UID{}}
+	h, err := barrier.CleanupAdmission{Operator: operator, Record: &barrier.Store{Client: c.admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)},
+		Namespaces: recordingReader{Reader: c.admin, creates: creates}}.Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
 	const probeNamespace = "cleanup-probe"
 	var probed atomic.Bool
-	creates := &sentCreates{keys: map[string]bool{}}
 	srv := webhooktest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -412,16 +471,18 @@ func (c *cell) serveCleanupWrites(t *testing.T) *sentCreates {
 			return
 		}
 		var review admissionv1.AdmissionReview
+		key := ""
 		if json.Unmarshal(body, &review) == nil && review.Request != nil {
 			if review.Request.Namespace == probeNamespace {
 				probed.Store(true)
 			}
 			if review.Request.Operation == admissionv1.Create {
-				creates.add(review.Request.Namespace + "/" + review.Request.Name)
+				key = review.Request.Namespace + "/" + review.Request.Name
+				creates.add(key)
 			}
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		h.ServeHTTP(w, r)
+		creates.decide(key, func() { h.ServeHTTP(w, r) })
 	}))
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-writes"}}
 	for _, hook := range barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &srv.Base, CABundle: srv.CA}, operator, barrier.ExemptNamespaces(platformNamespace)) {
