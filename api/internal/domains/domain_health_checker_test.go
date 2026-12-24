@@ -5,7 +5,12 @@ package domains
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,12 +28,14 @@ type fakeDomainHealthStore struct {
 	verifiedDomains   []string
 	verifiedFrom      []string
 	updateVerifiedErr error
-	cnameChecked      map[string]int // domain → consecutive failures
-	failedDomains     map[string]string
-	statusUpdated     map[string]string
-	transitions       []struct{ Domain, From, To string }
-	deletedDomains    []string
-	tls               map[string]recordedTLS
+	// updateVerifiedErrFor fails UpdateVerified for one domain.
+	updateVerifiedErrFor map[string]error
+	cnameChecked         map[string]int // domain → consecutive failures
+	failedDomains        map[string]string
+	statusUpdated        map[string]string
+	transitions          []struct{ Domain, From, To string }
+	deletedDomains       []string
+	tls                  map[string]recordedTLS
 }
 
 type recordedTLS struct {
@@ -65,6 +72,9 @@ func (f *fakeDomainHealthStore) FindActiveWithTLSExpiry(_ context.Context, _ int
 func (f *fakeDomainHealthStore) UpdateVerified(_ context.Context, domain, expectedStatus string, _ time.Time) error {
 	f.verifiedDomains = append(f.verifiedDomains, domain)
 	f.verifiedFrom = append(f.verifiedFrom, expectedStatus)
+	if err, ok := f.updateVerifiedErrFor[domain]; ok {
+		return err
+	}
 	return f.updateVerifiedErr
 }
 func (f *fakeDomainHealthStore) UpdateCNAMECheck(_ context.Context, domain string, _ time.Time, failures int) error {
@@ -247,5 +257,115 @@ func TestDomainHealthChecker_EmptyCellCoversEveryCell(t *testing.T) {
 	h := NewDomainHealthChecker(newFakeDomainHealthStore(), slog.Default(), DomainHealthCheckerConfig{})
 	if h.cellID != "" {
 		t.Errorf("cell scope = %q, want \"\" (every cell)", h.cellID)
+	}
+}
+
+// fakeTXT answers TXT lookups from a map, and fails a name with err.
+type fakeTXT struct {
+	records map[string][]string
+	err     error
+}
+
+func (f fakeTXT) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if records, ok := f.records[name]; ok {
+		return records, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+// levelRecorder keeps the level of every record logged.
+type levelRecorder struct {
+	mu     sync.Mutex
+	levels []slog.Level
+}
+
+func (r *levelRecorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *levelRecorder) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.levels = append(r.levels, rec.Level)
+	return nil
+}
+func (r *levelRecorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *levelRecorder) WithGroup(string) slog.Handler      { return r }
+func (r *levelRecorder) errors() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, l := range r.levels {
+		if l >= slog.LevelError {
+			n++
+		}
+	}
+	return n
+}
+
+func autoVerifyChecker(store *fakeDomainHealthStore, txt TXTResolver, logs *levelRecorder) *DomainHealthChecker {
+	return NewDomainHealthChecker(store, slog.New(logs), DomainHealthCheckerConfig{Interval: time.Second}).
+		WithTXTResolver(txt)
+}
+
+// The auto-verify marks a pending domain verified only from the status it read before the
+// TXT lookup, so a DELETE during the lookup keeps the row in removing (#1364).
+func TestDomainHealthChecker_AutoVerifyMarksVerifiedFromTheStatusItRead(t *testing.T) {
+	store := newFakeDomainHealthStore()
+	store.pendingDomains = []ports.CustomDomain{
+		{Domain: "match.com", Status: "pending_verification", VerificationToken: "token-match"},
+		{Domain: "other.com", Status: "pending_verification", VerificationToken: "token-other"},
+	}
+	txt := fakeTXT{records: map[string][]string{
+		VerificationTXTName("match.com"): {"unrelated", "token-match"},
+		VerificationTXTName("other.com"): {"a-different-token"},
+	}}
+
+	autoVerifyChecker(store, txt, &levelRecorder{}).autoVerifyPending(context.Background())
+
+	if !slices.Equal(store.verifiedDomains, []string{"match.com"}) {
+		t.Fatalf("verified %v, want only the domain whose TXT record holds its token", store.verifiedDomains)
+	}
+	if !slices.Equal(store.verifiedFrom, []string{"pending_verification"}) {
+		t.Errorf("UpdateVerified was told the domains were in %v, want the status read before the lookup", store.verifiedFrom)
+	}
+}
+
+// A domain that left pending_verification during the lookup is skipped as moved on, not
+// logged as a failed update, and the next domain is still verified.
+func TestDomainHealthChecker_AutoVerifySkipsADomainThatMovedOnDuringTheLookup(t *testing.T) {
+	store := newFakeDomainHealthStore()
+	store.pendingDomains = []ports.CustomDomain{
+		{Domain: "removed.com", Status: "pending_verification", VerificationToken: "t1"},
+		{Domain: "kept.com", Status: "pending_verification", VerificationToken: "t2"},
+	}
+	store.updateVerifiedErrFor = map[string]error{
+		"removed.com": fmt.Errorf("domain store: verify removed.com: %w", ports.ErrDomainStatusChanged),
+	}
+	txt := fakeTXT{records: map[string][]string{
+		VerificationTXTName("removed.com"): {"t1"},
+		VerificationTXTName("kept.com"):    {"t2"},
+	}}
+	logs := &levelRecorder{}
+
+	autoVerifyChecker(store, txt, logs).autoVerifyPending(context.Background())
+
+	if !slices.Equal(store.verifiedDomains, []string{"removed.com", "kept.com"}) {
+		t.Fatalf("tried %v, want both domains", store.verifiedDomains)
+	}
+	if n := logs.errors(); n != 0 {
+		t.Errorf("logged %d errors for a domain that only moved on", n)
+	}
+}
+
+// A lookup that fails verifies nothing.
+func TestDomainHealthChecker_AutoVerifyVerifiesNothingWhenTheLookupFails(t *testing.T) {
+	store := newFakeDomainHealthStore()
+	store.pendingDomains = []ports.CustomDomain{{Domain: "match.com", Status: "pending_verification", VerificationToken: "t"}}
+
+	autoVerifyChecker(store, fakeTXT{err: errors.New("i/o timeout")}, &levelRecorder{}).autoVerifyPending(context.Background())
+
+	if len(store.verifiedDomains) != 0 {
+		t.Fatalf("verified %v although the TXT lookup failed", store.verifiedDomains)
 	}
 }
