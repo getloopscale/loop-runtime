@@ -95,8 +95,12 @@ CONSTANTS
     RetryAfterTerminal,  \* a new attempt starts only after the previous one failed or was cancelled
     RetryAfterRelease,   \* ... and released its reservation
     KeepWinner,          \* the collection keeps the winner a successor reads
-    StopKeepsCond        \* the agent's stop keeps a bound Job whose terminal condition the API
+    StopKeepsCond,       \* the agent's stop keeps a bound Job whose terminal condition the API
                          \* has not read yet
+    LateReports,         \* whether a report of the cell may arrive late, after newer ones
+    GoneNeedsAdopted,    \* a report shows the bound Job gone only if it was made after a Job was
+                         \* adopted (the WorkflowRun persisted a Job UID, or was deleted)
+    EmptyNeedsStop       \* a report shows the run's name empty only if it was made after the stop
 
 Runs == {"a1", "a2"}
 None == "none"
@@ -135,6 +139,7 @@ VARIABLES
     crJob,          \* crJob[r]: the Job UID the WorkflowRun persisted, or 0
     crCond,         \* crCond[r]: the terminal condition of crJob the operator copied to the status
     jobAt,          \* jobAt[r]: the UID of the Job at the run's deterministic name, or 0
+    late,           \* late[r]: a report of the cell still in flight, made earlier (NoPhoto: none)
     created,        \* created[r]: Job UIDs ever created for the run
     createFlight,   \* createFlight[r]: create requests sent and not landed
     unsuspended,    \* unsuspended[r]: Job UIDs a release patch landed on
@@ -155,7 +160,7 @@ VARIABLES
 apiVars == <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
              recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
              provAtResolve>>
-cellVars == <<wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended, relFlight,
+cellVars == <<wrGone, crStop, crJob, crCond, jobAt, late, created, createFlight, unsuspended, relFlight,
               jobCond>>
 podVars == <<pod, podJob, admitResp, dark, darks, seen>>
 storeVars == <<upFlight, object, sealFlight, sealWon>>
@@ -181,11 +186,43 @@ Kill(r, sel(_)) ==
     IN /\ pod' = [pod EXCEPT ![r] = [p \in Pods |-> IF k(p) THEN "failed" ELSE @[p]]]
        /\ seen' = [seen EXCEPT ![r] = [p \in Pods |-> IF k(p) THEN "failed" ELSE @[p]]]
 
+(***************************************************************************)
+(* Reports. The API learns what the cell holds from the agent's reports.   *)
+(* A report shows the state of the cell when it was made, and may arrive   *)
+(* late: after newer reports, and after the state changed (a retry of an   *)
+(* old request). A decision on the absence of something (the bound Job, a  *)
+(* Job at the run's name) may rest on such a report, so the report carries *)
+(* what makes the absence a fact: whether it was made after a Job was      *)
+(* adopted, and after the stop. A decision on a presence or on a fact that *)
+(* never turns back (a Job UID persisted, a terminal condition, the        *)
+(* WorkflowRun deleted, a pod's final phase) reads the cell as it is: a    *)
+(* late report of it only says what was already true then.                 *)
+(***************************************************************************)
+
+\* A report: the UID at the run's name, whether a Job had been adopted, and whether the agent
+\* had stopped the run, when it was made. NoPhoto: no report in flight.
+NoPhoto == [held |-> FALSE, name |-> 0, adopted |-> FALSE, stopped |-> FALSE]
+Now(r) == [held |-> TRUE, name |-> jobAt[r], adopted |-> crJob[r] # 0 \/ wrGone[r], stopped |-> crStop[r]]
+\* The reports the API may act on now: one made now, and the late one in flight.
+Reports(r) == {Now(r)} \cup (IF late[r] = NoPhoto THEN {} ELSE {late[r]})
+
+\* A report shows the bound Job gone.
+ShowsGone(r, o) == o.name # apiJob[r] /\ (GoneNeedsAdopted => o.adopted)
+\* A report shows the run's name empty.
+ShowsEmpty(o) == o.name = 0 /\ (EmptyNeedsStop => o.stopped)
+
 \* Where the bound Job's terminal condition can still be read: the Job itself, or the
 \* WorkflowRun's status. "unavailable" when neither holds it any more.
 CondSource(r) ==
     IF apiJob[r] = 0 THEN "unavailable"
     ELSE IF jobAt[r] = apiJob[r] THEN jobCond[<<apiJob[r], r>>]
+    ELSE IF ~wrGone[r] /\ crJob[r] = apiJob[r] /\ crCond[r] # "none" THEN crCond[r]
+    ELSE "unavailable"
+
+\* Where the API can tell the condition can be read: the Job's absence comes from a report.
+ApiCondSource(r) ==
+    IF apiJob[r] = 0 THEN "unavailable"
+    ELSE IF ~\E o \in Reports(r) : ShowsGone(r, o) THEN CondSource(r)
     ELSE IF ~wrGone[r] /\ crJob[r] = apiJob[r] /\ crCond[r] # "none" THEN crCond[r]
     ELSE "unavailable"
 
@@ -212,7 +249,7 @@ Provable(r) ==
 KeyOfNoUse(r) ==
     \/ expired[r]
     \/ st[r] \in {"Cancelling"} \cup Terminal
-    \/ st[r] = "Unknown" /\ apiCond[r] = "none" /\ CondSource(r) = "unavailable"
+    \/ st[r] = "Unknown" /\ apiCond[r] = "none" /\ ApiCondSource(r) = "unavailable"
 
 Init ==
     /\ st = [r \in Runs |-> IF r = "a1" THEN "Pending" ELSE "Absent"]
@@ -238,6 +275,7 @@ Init ==
     /\ crJob = [r \in Runs |-> 0]
     /\ crCond = [r \in Runs |-> "none"]
     /\ jobAt = [r \in Runs |-> 0]
+    /\ late = [r \in Runs |-> NoPhoto]
     /\ created = [r \in Runs |-> {}]
     /\ createFlight = [r \in Runs |-> 0]
     /\ unsuspended = [r \in Runs |-> {}]
@@ -286,7 +324,7 @@ Resolve(r) ==
     /\ IF ResolveIntents THEN \A p \in Pods : intent[r][p] # "open" ELSE TRUE
     /\ IF ResolveCond
          THEN /\ apiCond[r] = "complete" => ~\E p \in Pods : Eligible(r, p)
-              /\ apiCond[r] = "none" => CondSource(r) = "unavailable"
+              /\ apiCond[r] = "none" => ApiCondSource(r) = "unavailable"
          ELSE TRUE
     /\ st' = [st EXCEPT ![r] = "Failed"]
     /\ reason' = [reason EXCEPT ![r] = "resolved"]
@@ -306,7 +344,7 @@ Resolve(r) ==
 Deliver(r) ==
     /\ st[r] \in {"Cancelling", "Unknown"} \cup Terminal /\ ~crStop[r]
     /\ crStop' = [crStop EXCEPT ![r] = TRUE]
-    /\ UNCHANGED <<apiVars, wrGone, crJob, crCond, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
 
 \* Sends a create of the Job, suspended, at the run's deterministic name. A timeout may make the
@@ -314,7 +352,7 @@ Deliver(r) ==
 CreateSend(r) ==
     /\ st[r] # "Absent" /\ ~wrGone[r] /\ ~crStop[r] /\ jobAt[r] = 0 /\ createFlight[r] < MaxCreates
     /\ createFlight' = [createFlight EXCEPT ![r] = @ + 1]
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, unsuspended, relFlight,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, jobAt, created, unsuspended, relFlight,
                    jobCond, podVars, storeVars>>
 
 \* A create lands: a new Job at the name, or AlreadyExists when the name holds one.
@@ -326,7 +364,7 @@ CreateLand(r) ==
                 /\ jobAt' = [jobAt EXCEPT ![r] = u]
                 /\ created' = [created EXCEPT ![r] = @ \cup {u}]
          ELSE UNCHANGED <<jobAt, created>>
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, unsuspended, relFlight, jobCond, podVars,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, unsuspended, relFlight, jobCond, podVars,
                    storeVars>>
 
 \* Reads the name back, checks that the WorkflowRun owns the Job and persists its UID.
@@ -335,7 +373,7 @@ Adopt(r) ==
     /\ IF AdoptOnce THEN crJob[r] = 0 ELSE crJob[r] # jobAt[r]
     /\ crJob' = [crJob EXCEPT ![r] = jobAt[r]]
     /\ crCond' = [crCond EXCEPT ![r] = "none"]
-    /\ UNCHANGED <<apiVars, wrGone, crStop, jobAt, created, createFlight, unsuspended, relFlight,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, jobAt, created, createFlight, unsuspended, relFlight,
                    jobCond, podVars, storeVars>>
 
 \* Sends the patch that unsuspends the Job the WorkflowRun persisted, with its UID as the
@@ -345,7 +383,7 @@ ReleaseSend(r) ==
     /\ relFlight[r] = 0
     /\ IF StopBlocksRelease THEN ~crStop[r] ELSE TRUE
     /\ relFlight' = [relFlight EXCEPT ![r] = crJob[r]]
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    jobCond, podVars, storeVars>>
 
 \* The patch lands on the Job with that UID, or fails its precondition.
@@ -355,7 +393,7 @@ ReleaseLand(r) ==
     /\ IF jobAt[r] = relFlight[r]
          THEN unsuspended' = [unsuspended EXCEPT ![r] = @ \cup {relFlight[r]}]
          ELSE UNCHANGED unsuspended
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, jobCond,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, jobCond,
                    podVars, storeVars>>
 
 \* The operator copies the terminal condition of the Job it owns into the WorkflowRun's status.
@@ -363,7 +401,7 @@ PersistCond(r) ==
     /\ ~wrGone[r] /\ crJob[r] # 0 /\ jobAt[r] = crJob[r] /\ crCond[r] = "none"
     /\ jobCond[<<crJob[r], r>>] # "none"
     /\ crCond' = [crCond EXCEPT ![r] = jobCond[<<crJob[r], r>>]]
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, jobAt, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
 
 \* The Job at the run's name is the bound one, it holds a terminal condition, and the API has
@@ -381,7 +419,7 @@ StopRun(r) ==
     /\ (jobAt[r] # 0 /\ ~keep) \/ \E p \in Pods : ~dark[r][p] /\ pod[r][p] \in Active
     /\ jobAt' = IF keep THEN jobAt ELSE [jobAt EXCEPT ![r] = 0]
     /\ Kill(r, LAMBDA p : TRUE)
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
                    relFlight, jobCond, podJob, admitResp, dark, darks, storeVars>>
 
 (***************************************************************************)
@@ -448,7 +486,7 @@ JobComplete(r) ==
     /\ \E p \in Pods : seen[r][p] = "succeeded" /\ podJob[r][p] = u
     /\ jobCond' = [jobCond EXCEPT ![<<u, r>>] = "complete"]
     /\ Kill(r, LAMBDA p : podJob[r][p] = u)
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    relFlight, podJob, admitResp, dark, darks, storeVars>>
 
 JobFail(r) ==
@@ -457,7 +495,7 @@ JobFail(r) ==
     /\ ~\E p \in Pods : seen[r][p] = "succeeded" /\ podJob[r][p] = u
     /\ jobCond' = [jobCond EXCEPT ![<<u, r>>] = "failed"]
     /\ Kill(r, LAMBDA p : podJob[r][p] = u)
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    relFlight, podJob, admitResp, dark, darks, storeVars>>
 
 \* Someone outside deletes the Job, terminating its pods or orphaning them.
@@ -467,7 +505,7 @@ ExternalDelete(r) ==
     /\ jobAt' = [jobAt EXCEPT ![r] = 0]
     /\ \/ Kill(r, LAMBDA p : podJob[r][p] = u)
        \/ UNCHANGED <<pod, seen>>
-    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
                    relFlight, jobCond, podJob, admitResp, dark, darks, storeVars>>
 
 \* Someone outside deletes the WorkflowRun past its finalizer, and its status with it. The
@@ -475,7 +513,7 @@ ExternalDelete(r) ==
 ExternalDeleteRun(r) ==
     /\ Outside /\ st[r] # "Absent" /\ ~wrGone[r]
     /\ wrGone' = [wrGone EXCEPT ![r] = TRUE]
-    /\ UNCHANGED <<apiVars, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+    /\ UNCHANGED <<apiVars, late, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
 
 (***************************************************************************)
@@ -625,11 +663,12 @@ Expire(r) ==
                    provAtResolve>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
-\* The Job the API bound is gone and no terminal of it can be read yet, or the WorkflowRun of a
-\* run not yet complete is gone. Nothing is recreated; the agent stops the run (Deliver).
+\* A report shows the Job the API bound gone (GoneNeedsAdopted: one made once a Job was
+\* adopted) and no terminal of it can be read yet, or the WorkflowRun of a run not yet complete
+\* is gone. Nothing is recreated; the agent stops the run (Deliver).
 Lost(r) ==
     /\ apiCond[r] = "none"
-    /\ \/ st[r] = "Running" /\ jobAt[r] # apiJob[r]
+    /\ \/ st[r] = "Running" /\ \E o \in Reports(r) : ShowsGone(r, o)
        \/ st[r] \in {"Pending", "Running"} /\ wrGone[r]
     /\ st' = [st EXCEPT ![r] = "Unknown"]
     /\ UNCHANGED <<reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
@@ -709,11 +748,12 @@ OutputDeadline(r) ==
                    recOrder, winner, reserved, successor, successors, provAtResolve>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
-\* The cell reported the stopped run: no Job at its name, and the outcome of every admitted pod.
+\* The cell reported the stopped run: no Job at its name (EmptyNeedsStop: in a report made after
+\* the stop), and the outcome of every admitted pod.
 CancelConfirm(r) ==
     /\ st[r] = "Cancelling"
     /\ IF CancelNeedsStop THEN crStop[r] ELSE TRUE
-    /\ IF CancelNeedsNoJob THEN jobAt[r] = 0 ELSE TRUE
+    /\ IF CancelNeedsNoJob THEN \E o \in Reports(r) : ShowsEmpty(o) ELSE TRUE
     /\ IF CancelNeedsOutcomes THEN \A p \in Pods : apiPod[r][p] # "admitted" ELSE TRUE
     /\ st' = [st EXCEPT ![r] = "Cancelled"]
     /\ events' = [events EXCEPT ![r] = @ + 1]
@@ -725,7 +765,7 @@ CancelConfirm(r) ==
 ReleaseReservation(r) ==
     /\ reserved[r] /\ st[r] \in Terminal
     /\ IF ReleaseNeedsStop THEN crStop[r] ELSE TRUE
-    /\ IF ReleaseNeedsNoJob THEN jobAt[r] = 0 ELSE TRUE
+    /\ IF ReleaseNeedsNoJob THEN \E o \in Reports(r) : ShowsEmpty(o) ELSE TRUE
     /\ IF ReleaseNeedsOutcomes THEN \A p \in Pods : apiPod[r][p] # "admitted" ELSE TRUE
     /\ reserved' = [reserved EXCEPT ![r] = FALSE]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent,
@@ -741,6 +781,19 @@ CollectOutput(r, p) ==
     /\ object' = [object EXCEPT ![r][p] = "tomb"]
     /\ UNCHANGED <<apiVars, cellVars, podVars, upFlight, sealFlight, sealWon>>
 
+\* The agent makes a report that will arrive late; a late report stops arriving when its
+\* retries end.
+ReportLate(r) ==
+    /\ LateReports /\ st[r] # "Absent" /\ late[r] = NoPhoto
+    /\ late' = [late EXCEPT ![r] = Now(r)]
+    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+                   relFlight, jobCond, podVars, storeVars>>
+ReportLateEnds(r) ==
+    /\ late[r] # NoPhoto
+    /\ late' = [late EXCEPT ![r] = NoPhoto]
+    /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
+                   relFlight, jobCond, podVars, storeVars>>
+
 Next ==
     \/ Retry
     \/ \E r \in Runs :
@@ -750,7 +803,7 @@ Next ==
         \/ JobComplete(r) \/ JobFail(r) \/ ExternalDelete(r) \/ ExternalDeleteRun(r)
         \/ Bind(r) \/ ObserveCond(r) \/ ObserveComplete(r) \/ Expire(r) \/ Lost(r)
         \/ EvidenceLost(r) \/ FailJob(r) \/ OutputDeadline(r) \/ CancelConfirm(r)
-        \/ ReleaseReservation(r)
+        \/ ReleaseReservation(r) \/ ReportLate(r) \/ ReportLateEnds(r)
         \/ \E p \in Pods :
             \/ PodCreate(r, p) \/ StartUngated(r, p) \/ AdmitCommit(r, p) \/ AdmitStart(r, p)
             \/ PodEnd(r, p) \/ GoDark(r, p) \/ Heal(r, p) \/ Fence(r, p) \/ ObservePod(r, p)
@@ -800,6 +853,7 @@ TypeOK ==
     /\ successors \in 0..2
     /\ crJob \in [Runs -> {0} \cup JobUIDs]
     /\ jobAt \in [Runs -> {0} \cup JobUIDs]
+    /\ late \in [Runs -> {NoPhoto} \cup [held : {TRUE}, name : {0} \cup JobUIDs, adopted : BOOLEAN, stopped : BOOLEAN]]
     /\ apiPod \in [Runs -> [Pods -> {None, "admitted", "succeeded", "failed", "lost"}]]
     /\ object \in [Runs -> [Pods -> {None, "ok", "bad", "sealed", "tomb"}]]
 
@@ -909,9 +963,13 @@ LostProducerCannotFailDeadline ==
     \A r \in Runs : reason[r] = "deadline" =>
         ~\E p \in Pods : intent[r][p] # None /\ apiPod[r][p] = "lost"
 
-\* Cancelled is confirmed only with no Job at the run's name, released or suspended. (A create
-\* still in flight may put a suspended Job there later; StopBlocksRelease keeps it suspended.)
-CancelChecksName == [][\A r \in Runs : CancelConfirm(r) => jobAt[r] = 0]_vars
+\* Cancelled is confirmed only with no released Job at the run's name. A report that showed the
+\* name empty after the stop may arrive when a create that was still in flight has put a Job
+\* there since; that Job stays suspended (StopBlocksRelease) and the agent deletes it.
+CancelChecksName == [][\A r \in Runs : CancelConfirm(r) => jobAt[r] \notin unsuspended[r]]_vars
+
+\* A run is held as Unknown for a lost Job only when the bound Job is gone (or the WorkflowRun).
+LostChecksJob == [][\A r \in Runs : Lost(r) => jobAt[r] # apiJob[r] \/ wrGone[r]]_vars
 
 \* A producer that succeeded keeps its key until its run can no longer use it.
 NoEarlySeal ==

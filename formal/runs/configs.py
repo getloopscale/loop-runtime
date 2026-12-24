@@ -27,20 +27,21 @@ CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop Cancel
 CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
 DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
 CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
-StopKeepsCond""".split()
+StopKeepsCond GoneNeedsAdopted EmptyNeedsStop""".split()
 invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
 ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
 NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline""".split()
-actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName".split()  # action properties, checked with the invariants
+actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
-def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, off=(),
+def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
         invs=invariants, props=None, constraint=None, acts=actions):
     lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
              f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
-             f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}"]
+             f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}",
+             f"  LateReports = {'TRUE' if late else 'FALSE'}"]
     lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in guards]
     if props:
         lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
@@ -73,6 +74,13 @@ cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs an
     ["p1"], props=liveness)
 cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
     ["p1"], dark=True, props=liveness)
+# Reports that arrive late, after newer ones and after the cell changed: what the API decides
+# on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
+# made after. No order between reports is assumed.
+cfg("runs-late", "Late reports, every guard on: one pod, a create sent twice, outside deletions, a node cut off; no outputs.",
+    ["p1"], creates=2, outputs=False, dark=True, late=True)
+cfg("runs-late-outputs", "Late reports, every guard on: one producer with outputs and outside deletions.",
+    ["p1"], late=True)
 # One mutant per guard: name -> (guards off, expected, kwargs, comment).
 P1, P2 = ["p1"], ["p1", "p2"]
 mutants = [
@@ -90,11 +98,11 @@ mutants = [
  ("without-cancel-blocks-deadline", ["CancelBlocksDeadline"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the deadline's failure through."),
  ("without-cancel-blocks-grant", ["CancelBlocksGrant"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets an upload intent through."),
  ("without-grant-needs-admitted", ["GrantNeedsAdmitted"], "property:IntentsResolve", dict(pods=P1, props=["IntentsResolve"]), "An intent for a pod the API never admitted can never be resolved."),
- ("without-cancel-needs-stop", ["CancelNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop."),
+ ("without-cancel-needs-stop", ["CancelNeedsStop", "EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop; EmptyNeedsStop, which takes the name empty only from a report made after the stop, is a second layer and goes with it."),
  ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "property:CancelChecksName", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
  ("without-cancel-needs-outcomes", ["CancelNeedsOutcomes"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False, dark=True), "Cancelled while an admitted pod's node is cut off."),
- ("without-cancel-needs-stop-bound", ["CancelNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, with no Job UID taken."),
- ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunStoppedOrBound), removed with CancelNeedsStop, the layer under it."),
+ ("without-cancel-needs-stop-bound", ["CancelNeedsStop", "EmptyNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, with no Job UID taken (EmptyNeedsStop, the second layer, goes with it)."),
+ ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop", "EmptyNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunStoppedOrBound), removed with CancelNeedsStop, the layer under it, and EmptyNeedsStop, which also needs the stop."),
  ("without-release-needs-no-job", ["ReleaseNeedsNoJob"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes with a released Job left."),
  ("without-release-needs-outcomes", ["ReleaseNeedsOutcomes"], "invariant:ReservationCoversPods", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod's node is cut off."),
  ("without-release-needs-outcomes-authorized", ["ReleaseNeedsOutcomes"], "invariant:AuthorizedIsCovered", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod, its node cut off, has not received the answer that starts its program."),
@@ -111,6 +119,8 @@ mutants = [
  ("without-retry-after-release", ["RetryAfterRelease"], "invariant:OneAttemptRuns", dict(pods=P1, attempts=2, outputs=False, dark=True), "A second attempt while the first one's node is cut off."),
  ("without-retry-after-terminal", ["RetryAfterTerminal", "RetryAfterRelease"], "invariant:RetryOnlyAfterTerminal", dict(pods=P1, attempts=2, outputs=False), "A second attempt before the first ended: release needs a terminal, so both layers go."),
  ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
+ ("without-gone-needs-adopted", ["GoneNeedsAdopted"], "property:LostChecksJob", dict(pods=P1, outputs=False, outside=False, late=True), "A report made before a Job was adopted arrives after the bind and shows the bound Job gone: the run is held as Unknown with its Job running."),
+ ("without-empty-needs-stop", ["EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, creates=2, outputs=False, outside=False, late=True), "A report made before the stop shows the name empty and arrives once a Job was created and released: Cancelled with that Job running."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
@@ -161,6 +171,8 @@ CHECKS += [
     ("quick", "runs-outside", "WorkflowRun", "pass", 20),
     ("quick", "runs-dark", "WorkflowRun", "pass", 20),
     ("quick", "runs-retry", "WorkflowRun", "pass", 20),
+    ("quick", "runs-late", "WorkflowRun", "pass", 10),
+    ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-outside", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
@@ -191,7 +203,8 @@ def group_of(scope, config, module):
         return "-"
     if module == "RunCommands":
         return "runs-commands"
-    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry"):
+    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry",
+                                                     "runs-late", "runs-late-outputs"):
         return "runs-core"
     if config.startswith("runs-live-"):
         return config

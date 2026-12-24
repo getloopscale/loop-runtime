@@ -34,11 +34,15 @@ quick runs-mutants without-key-stays-occupied WorkflowRun invariant:SealHolds 10
 quick runs-mutants without-retry-after-release WorkflowRun invariant:OneAttemptRuns 10 auto -
 quick runs-mutants without-retry-after-terminal WorkflowRun invariant:RetryOnlyAfterTerminal 10 auto -
 quick runs-mutants without-keep-winner WorkflowRun invariant:SuccessorFromWinner 10 auto -
+quick runs-mutants without-gone-needs-adopted WorkflowRun property:LostChecksJob 10 auto -
+quick runs-mutants without-empty-needs-stop WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
 quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
 quick runs-core runs-dark WorkflowRun pass 20 auto -
 quick runs-core runs-retry WorkflowRun pass 20 auto -
+quick runs-core runs-late WorkflowRun pass 10 auto -
+quick runs-core runs-late-outputs WorkflowRun pass 10 auto -
 quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
 quick runs-live-outside runs-live-outside WorkflowRun pass 15 auto -
 quick runs-core deadline-without-fresh-check RunDeadline invariant:CreditIsObserved 10 auto -
