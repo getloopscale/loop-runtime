@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -48,6 +49,11 @@ var (
 	startup error
 	once    sync.Once
 	stop    func() error
+	// testEnv and adminConfig add users; auditPath is the API server's audit log, every
+	// request at Metadata level, written before the answer.
+	testEnv     *envtest.Environment
+	adminConfig *rest.Config
+	auditPath   string
 )
 
 func TestMain(m *testing.M) {
@@ -91,15 +97,34 @@ func start() error {
 	if m, ok := mutated[crd]; ok {
 		crd = m
 	}
+	roots, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases", "runtime.getloopscale.com_ownershiproots.yaml"))
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "releaseapply-audit-")
+	if err != nil {
+		return err
+	}
+	policy := filepath.Join(dir, "audit-policy.yaml")
+	auditPath = filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n"), 0o600); err != nil {
+		return err
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd},
+		CRDDirectoryPaths:     []string{crd, roots},
 		ErrorIfCRDPathMissing: true,
 	}
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("audit-policy-file", policy).
+		Set("audit-log-path", auditPath).
+		Set("audit-log-mode", "blocking").
+		Set("audit-log-maxsize", "102400")
 	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return fmt.Errorf("start envtest: %w", err)
 	}
-	stop = env.Stop
+	testEnv, adminConfig = env, cfg
+	stop = func() error { return errors.Join(env.Stop(), os.RemoveAll(dir)) }
 	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
 		return err
 	}

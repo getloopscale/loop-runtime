@@ -16,6 +16,13 @@ var newerStatusSchemaRefusals = prometheus.NewCounter(prometheus.CounterOpts{
 	Help: "Reconciles of an EnvironmentRelease refused because an operator with a newer status schema wrote its status.",
 })
 
+// effects counts the operator's writes to the API server by verb, resource and outcome
+// (LoggedEffects).
+var effects = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_cell_operator_effects_total",
+	Help: "Mutating requests the cell operator sent to the API server, by verb, resource and outcome.",
+}, []string{"verb", "resource", "outcome"})
+
 func init() {
-	ctrlmetrics.Registry.MustRegister(newerStatusSchemaRefusals)
+	ctrlmetrics.Registry.MustRegister(newerStatusSchemaRefusals, effects)
 }
