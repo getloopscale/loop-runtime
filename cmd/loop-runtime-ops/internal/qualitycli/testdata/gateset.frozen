@@ -33,8 +33,6 @@ dashboard-promtool	gates	Validates Grafana dashboard + Prometheus rules via prom
 db-generated-boundary	gates	MA-7 Gate A: no services/routes/server imports internal/db/generated.
 dockerfile-no-docker-hub	gates	Forbids unqualified docker.io/Docker Hub base images.
 domain-sink-purity	gates	Ratchet: the services DAG sink must not grow its persistence surface (B-049).
-drill-creds-isolation	-	Ensures DR-drill credentials are isolated from production.
-drill-outputs-consumers	gates	Verifies drill Pulumi-output consumers use the canonical schema.
 ecosystem-validators	gates	Runs `check_xrefs.py` and `test_e2e_smoke.py`, which the golden-rule change protocol requires green and which no gate ran (B-129). Reports FAIL and WARN SEPARATELY: adding them would let the warning erase the failure.
 english-only	gates	Go strings and identifiers, YAML and JSON keys and values, and tracked paths are English; comments are not read, and exemptions are registered with a reason.
 error-vocabulary	gates	An authored error message must not carry an internal term forbidden by Rule 3.
@@ -62,7 +60,6 @@ no-cloud-dev-default	gates	T1.1 hermetic guard of plan m1-commit-canonical-30-fi
 no-env-vault-secrets	gates	Forbids secrets-as-env-var regression after the ESO/OpenBao migration.
 no-legacy-sa-token-secret	gates	Forbids legacy kubernetes.io/service-account-token Secrets.
 no-migrate-force	gates	Forbids forced/destructive DB migration operations.
-no-pulumi-inline-secrets	-	Forbids inline secret literals in Pulumi code.
 no-shell-wrap	gates	Forbids thin shell wrappers around pure-logic that belongs in Go.
 oidc-cred-admin-loop-runtime	gates	Rejects fabricated paulo@loop-runtime.test/LoopRuntimeDev2026! credentials; canonical is admin@getloopscale.com/loop-runtime-dev-password (M-Migrate2 2026-07-07 replaces infra/tests/check-oidc-cred-admin-loop_runtime_test.sh).
 openbao-bootstrap-in-core-task	gates	Forbids installing the secrets plane into the mgmt cluster: fails the bootstrap-in-core task and any secrets helmfile pointed at a mgmt context, across every taskfiles/*.yml (B-047, ADR 2026-08-12-openbao-in-core-rule-vs-task).
@@ -77,7 +74,6 @@ prod-image-digests	gates	Production manifests reference images by digest.
 prod-image-tags	gates	Forbids mutable :latest-style image tags in production manifests.
 proxy-exposure	gates	Every edge reverse_proxy declares what it lets through.
 publish-hygiene	gates	No LIVE versioned file carries a workstation path. A dated record is exempt by design (docs/README.md forbids rewriting it). The IP half of the sibling loop-runtime-rag gate was NOT carried over: against this tree it produced 104 findings, almost all false (version strings, Cloudflare CIDRs, the declared live target). B-130.
-pulumi-required-secrets	gates	T1.5 — the prod and drill Pulumi stacks carry the required secret keys as config entries (a comment does not count). Prod=4 keys, drill=3 (DO token via env var per D7' sponsor override). M-Migrate2 2026-07-07 replaces infra/tests/docs/pulumi-required-secrets_test.sh.
 quarantine-protect	diff	Protects the canonical-tests-v1 quarantine from accidental edits.
 readiness-summary	gates	The readiness summary is the last status mutation before persisting, in all six reconcilers.
 regression-test	-	Asserts a regression test exists for tracked fixed bugs.

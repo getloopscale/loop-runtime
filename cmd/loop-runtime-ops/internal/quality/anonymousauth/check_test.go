@@ -103,18 +103,6 @@ func TestCheck_AllowsK3dSubdir(t *testing.T) {
 	}
 }
 
-// EC: LOCAL k3s diagnostic scenario fixtures in pulumi-platform overrides
-// (applied via docker exec to k3d) are explicitly allowlisted by path.
-func TestCheck_AllowsFulcioOIDCOverrides(t *testing.T) {
-	root := t.TempDir()
-	write(t, root, "infra/pulumi-platform/values-fulcio-oidc-overrides/scenario-a.yaml",
-		"kube-apiserver-arg:\n  - \"anonymous-auth=true\"\n")
-	out, _ := Check(Config{RepoRoot: root})
-	if !out.Pass {
-		t.Fatalf("infra/pulumi-platform/values-fulcio-oidc-overrides/ must PASS: %+v", out)
-	}
-}
-
 // EC: the gate's own source defines the constant and must not self-trip.
 func TestCheck_AllowsOwnSource(t *testing.T) {
 	root := t.TempDir()

@@ -45,8 +45,6 @@ includes:
   observabilityfile:
     taskfile: ./taskfiles/observability.yml
     flatten: true
-  drill:
-    taskfile: ./taskfiles/drill.yml
     optional: false
   quality:
     taskfile: ./taskfiles/quality.yml

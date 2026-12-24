@@ -114,9 +114,9 @@ var notCalling = map[string]bool{
 // a certificate's names.
 var skippedKeys = map[string]bool{"description": true, "dnsNames": true}
 
-// drillDatabaseEnv is what drill-helmfile-bootstrap.sh exports for the drill's managed
-// databases, in the shapes it gives them.
-var drillDatabaseEnv = []string{
+// managedDatabaseEnv is the connection of managed databases, in the shapes the helmfiles
+// read from the environment.
+var managedDatabaseEnv = []string{
 	"HYDRA_DSN=postgres://hydra@drill-pg.example:25060/hydra?sslmode=require",
 	"KRATOS_DSN=postgres://kratos@drill-pg.example:25060/kratos?sslmode=require",
 	"GITEA_HOST=drill-pg.example", "GITEA_PORT=25060", "GITEA_DB=gitea", "GITEA_USER=gitea", "GITEA_PASSWORD=unused",
@@ -256,7 +256,7 @@ func TestEveryReleaseNeedsTheServicesItCalls(t *testing.T) {
 }
 
 func checkNeedsCoverServices(t *testing.T, helmfile, env string) {
-	outputs := append(append(append([]string{}, helmfileBuildEnv...), uniqueEnvOutputs(env)...), drillDatabaseEnv...)
+	outputs := append(append(append([]string{}, helmfileBuildEnv...), uniqueEnvOutputs(env)...), managedDatabaseEnv...)
 	releases := builtReleases(t, outputs, helmfile, env)
 	installed := map[string]builtRelease{}
 	namespaces := map[string]bool{"default": true, "kube-system": true}

@@ -634,54 +634,6 @@ tasks:
         echo ""
         echo "⚠️  Do NOT use 'kubectl set image'. This task is the sanctioned fast-path."
 
-  infra:drift:
-    desc: Check Pulumi drift (expect no changes). Run locally or in CI.
-    cmds:
-      - |
-        cd infra/pulumi
-        echo "=== Pulumi Drift Check ==="
-        echo "  Time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        npx pulumi preview --stack homolog --expect-no-changes --non-interactive 2>&1 || {
-          echo ""
-          echo "🚨 DRIFT DETECTED! Review changes above."
-          echo "   If intentional (hotfix): reconcile via 'pulumi up' within 24h."
-          echo "   If unauthorized: investigate and revert."
-          exit 1
-        }
-        echo "✅ No drift detected."
-
-  infra:state-delete:
-    desc: Wrapper for 'pulumi state delete' with audit trail. Use ONLY when necessary.
-    vars:
-      URN: '{{.URN}}'
-      REASON: '{{.REASON | default "no reason provided"}}'
-    cmds:
-      - |
-        set -euo pipefail
-        if [ -z "{{.URN}}" ]; then
-          echo "ERROR: URN is required. Usage: task infra:state-delete URN=<urn> REASON='why'"
-          exit 1
-        fi
-        echo "=== Pulumi State Delete (AUDITED) ==="
-        echo "  Operator: $(whoami)"
-        echo "  Time:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        echo "  URN:      {{.URN}}"
-        echo "  Reason:   {{.REASON}}"
-        echo ""
-        echo "⚠️  WARNING: This removes the resource from Pulumi state."
-        echo "⚠️  The REAL resource in the cloud is NOT deleted."
-        echo "⚠️  You MUST delete the real resource FIRST (doctl/aws/cf)."
-        echo ""
-        read -p "Have you already deleted the real resource? [y/N] " -n 1 -r
-        echo
-        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-          echo "Aborted. Delete the real resource first, then retry."
-          exit 1
-        fi
-        cd infra/pulumi
-        npx pulumi state delete --stack homolog "{{.URN}}" --force
-        echo "✅ Resource removed from state."
-
   break-glass:
     desc: Issue time-boxed cluster-admin access for emergency operations (MEET-055 M3)
     vars:

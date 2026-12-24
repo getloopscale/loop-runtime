@@ -74,25 +74,6 @@ var (
 		Name: "loop_runtime_cluster_credential_argocd_server",
 		Help: "1 for each cell Argo CD should manage, labelled with the cell's API server.",
 	}, []string{"cell", "server"})
-
-	// PulumiArchivesTotal tracks the number of Pulumi state archives
-	// in s3://loop-runtime-archive/pulumi-state/. CHG-2026-04-30-INFRA-NORMALIZE
-	// Phase 3 condition C20. Updated by the quarterly archive scan
-	// (.github/workflows/pulumi-archive.yml). Alert
-	// PulumiArchiveStaleness fires when no archive in 90d.
-	PulumiArchivesTotal = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "loop_runtime_pulumi_archives_total",
-		Help: "Number of Pulumi state archives currently in S3 (loop-runtime-archive/pulumi-state/).",
-	})
-
-	// PulumiStacksTotal tracks the number of live Pulumi stacks across
-	// the canonical project. C20 + monitors the re-introduction of a
-	// parallel-project stack (any stack outside the canonical name set →
-	// PulumiOrphanStackDetected alert).
-	PulumiStacksTotal = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "loop_runtime_pulumi_stacks_total",
-		Help: "Number of live Pulumi stacks in the canonical project (loop-runtime-infra).",
-	})
 )
 
 // Leader election metrics — MEET-2026-04-04-029 P1.

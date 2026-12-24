@@ -104,7 +104,7 @@ func TestClusterCredentialCreateRendersTheCanonicalLabelSet(t *testing.T) {
 }
 
 func TestClusterCredentialCreateHonoursAnExplicitAPIServer(t *testing.T) {
-	// Arrange — drill reads the endpoint from a stack output, not from the kubeconfig.
+	// Arrange — the API server comes from the caller, not from the kubeconfig.
 	kc := writeKubeconfig(t, "https://internal:6443")
 
 	// Act
@@ -140,39 +140,6 @@ func TestClusterCredentialCreateRejectsAnInvalidTLSInsecureValue(t *testing.T) {
 	}
 	if !strings.Contains(string(exitErr.Stderr), "TLS_INSECURE must be 'true' or 'false'") {
 		t.Errorf("stderr does not name the bad value: %s", exitErr.Stderr)
-	}
-}
-
-func TestDrillCellBootstrapLabelsTheCredentialWithTheCanonicalCellLabel(t *testing.T) {
-	// Arrange — the drill library, fed a stack output fixture, in dry-run mode.
-	for _, tool := range []string{"jq", "npx", "kubectl"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("%s is a prerequisite of the drill bootstrap and is not on PATH", tool)
-		}
-	}
-	mgmt := writeKubeconfig(t, "https://mgmt:6443")
-	fixture := `{"runtimeClusterEndpoint":"https://abc.k8s.ondigitalocean.com",` +
-		`"runtimeClusterKubeconfig":"apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://abc.k8s.ondigitalocean.com\n"}`
-	script := `source ../../scripts/lib/bootstrap-cell-cc-drill-common.sh && bootstrap_cell_cc_drill cell-0 runtimeCluster --dry-run`
-	cmd := exec.Command("bash", "-c", script)
-	cmd.Env = append(os.Environ(), "DRILL_KUBECONFIG="+mgmt, "MOCK_PULUMI_JSON="+fixture)
-
-	// Act
-	out, err := cmd.Output()
-
-	// Assert
-	if err != nil {
-		t.Fatalf("drill dry run failed: %v\n%s", err, out)
-	}
-	s := string(out)
-	for _, want := range []string{"runtime.getloopscale.com/cell: cell-0", "app.kubernetes.io/managed-by: bootstrap-cell-cc-drill",
-		"apiServer: https://abc.k8s.ondigitalocean.com", "kind: ClusterCredential"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("drill render lacks %q:\n%s", want, s)
-		}
-	}
-	if strings.Contains(s, "loop-runtime.dev/") {
-		t.Errorf("drill render still carries a loop-runtime.dev/ label:\n%s", s)
 	}
 }
 

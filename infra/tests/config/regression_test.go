@@ -62,7 +62,7 @@ func TestRegressionScriptHasAllBugChecks(t *testing.T) {
 		t.Fatalf("read regression-checks.sh: %v", err)
 	}
 	content := string(data)
-	for _, bug := range []string{"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B11", "B16", "B18"} {
+	for _, bug := range []string{"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B11", "B16"} {
 		if !strings.Contains(content, bug) {
 			t.Errorf("regression-checks.sh missing reference to %s", bug)
 		}

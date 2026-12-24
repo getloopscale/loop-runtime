@@ -109,7 +109,6 @@ cmd/loop-runtime-ops/internal/quality/nocloud/check_test.go	t.Skipf("could not l
 cmd/loop-runtime-ops/internal/quality/nolegacysatoken/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/nolegacysatoken/check_test.go	t.Skip("CLAUDE.md not found")
 cmd/loop-runtime-ops/internal/quality/nolegacysatoken/check_test.go	t.Skip("LIVE state has pre-T7 legacy literals; gate enforces post-T7 invariant")
-cmd/loop-runtime-ops/internal/quality/nopulumiinlinesecrets/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/oidccredadminloopruntime/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/openbaoinitauth/check_test.go	t.Skip("helm not on PATH — skipping")
 cmd/loop-runtime-ops/internal/quality/openbaoinitauth/check_test.go	t.Skip("could not locate ROADMAP.md")
@@ -117,7 +116,6 @@ cmd/loop-runtime-ops/internal/quality/orykratoslifespan/check_test.go	t.Skip("co
 cmd/loop-runtime-ops/internal/quality/orykratospublicurls/check_test.go	t.Skip("helmfile not available — cannot exercise allowlist path")
 cmd/loop-runtime-ops/internal/quality/orykratospublicurls/check_test.go	t.Skip("no allowlist means test can't distinguish paths without helmfile — accepting either")
 cmd/loop-runtime-ops/internal/quality/prodimagetags/check_test.go	t.Skipf("prod overlay dir not found from test CWD (%v) — skipping repo-level assertion", err)
-cmd/loop-runtime-ops/internal/quality/pulumirequiredsecrets/check_test.go	t.Skip("could not locate infra/pulumi/Pulumi.prod.yaml within 8 parent dirs")
 cmd/loop-runtime-ops/internal/quality/routeauthcoverage/check_test.go	t.Skip("could not locate api/internal/server/router.go within 8 parent dirs")
 cmd/loop-runtime-ops/internal/quality/scriptsaudit/check_test.go	t.Skipf("symlink not supported on this filesystem: %v", err)
 cmd/loop-runtime-ops/internal/quality/shellcheckadvisory/check_test.go	t.Skip("shellcheck not installed; advisory fallthrough tested separately")
@@ -144,7 +142,6 @@ cmd/loop-runtime-ops/internal/quality/vaultbootstrapunsealloop/check_test.go	t.S
 cmd/loop-runtime-ops/internal/quality/vaultpromalerts/check_test.go	t.Skipf("could not locate ROADMAP.md (skipping)")
 cmd/loop-runtime-ops/internal/quality/webhookcanonicalpath/check_failclosed_test.go	t.Skip("permission-based walk-error test needs non-root (root bypasses chmod 000)")
 cmd/loop-runtime-ops/internal/quality/workercsp/check_test.go	t.Skipf("worker not found from this path: %s", out.Reason)
-infra/pulumi/src/__tests__/helmfile-environments-parity.test.ts	it.skip('helmfile binary not available — skipping parity test', () => {});
 infra/tests/chaos/cell_isolation_test.go	t.Skip("LOOP_RUNTIME_CHAOS_TEST not set; skipping LIVE k3d chaos test")
 infra/tests/chaos/cell_isolation_test.go	t.Skip("k3d cluster loop-runtime-cell-0 is not running; skipping (re-run after task setup)")
 infra/tests/charts/openbao_cert_san_canonical_test.go	t.Skip("helm not on PATH — skipping render assertion")
