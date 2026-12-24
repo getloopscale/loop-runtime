@@ -54,7 +54,10 @@ var CollisionAt = func() int {
 
 // BudgetName is the name of a component's PodDisruptionBudget, the object a third party may
 // hold before the component is applied. Every kind of a component is one the cell operator's
-// production roles let it write in a delivery namespace.
+// production roles let it write in a delivery namespace. The PodDisruptionBudget stands in for
+// the ConfigMap only until those roles grant ConfigMap, NetworkPolicy, ExternalSecret and
+// HTTPScaledObject (#1459): then the producers cover every kind of the renderer's matrix, and
+// phase 4 is not delivered before they do.
 func BudgetName(c Component) string { return Base(c) + "-budget" }
 
 // Base is the name of a component's objects: the component and its content, so two contents
