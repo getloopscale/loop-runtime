@@ -64,6 +64,20 @@ type DomainHealthChecker struct {
 	// certificateInterval is how often a routed domain without a recorded certificate is
 	// looked up at the edge.
 	certificateInterval time.Duration
+	// txt answers the TXT lookups of the auto-verify; net.DefaultResolver unless a test
+	// sets another (WithTXTResolver).
+	txt TXTResolver
+}
+
+// TXTResolver looks up the TXT records of a name. *net.Resolver satisfies it.
+type TXTResolver interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// WithTXTResolver makes the auto-verify look TXT records up through r.
+func (h *DomainHealthChecker) WithTXTResolver(r TXTResolver) *DomainHealthChecker {
+	h.txt = r
+	return h
 }
 
 // WithDeployedApps lets the checker fail a domain whose app is no longer part
@@ -120,6 +134,7 @@ func NewDomainHealthChecker(
 	// Empty means every cell (backgroundloops.Deps) — how the API runs its loops (#450).
 	cellID := cfg.CellID
 	return &DomainHealthChecker{
+		txt:                 net.DefaultResolver,
 		store:               store,
 		cnameTarget:         cfg.CNAMETarget,
 		graceDays:           graceDays,
@@ -220,7 +235,7 @@ func (h *DomainHealthChecker) autoVerifyPending(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		verified, err := verifyTXT(ctx, d.Domain, d.VerificationToken)
+		verified, err := verifyTXT(ctx, h.txt, d.Domain, d.VerificationToken)
 		if err != nil {
 			// CODE-006 fix: log DNS errors instead of swallowing silently
 			h.logger.Warn("domain health: auto-verify DNS lookup failed", "domain", d.Domain, "error", err)
@@ -407,9 +422,9 @@ func (h *DomainHealthChecker) checkTLSExpiry(ctx context.Context) {
 
 // verifyTXT checks DNS TXT records.
 // CODE-007 fix: distinguishes NXDOMAIN from transient DNS errors.
-func verifyTXT(ctx context.Context, domain, expectedToken string) (bool, error) {
+func verifyTXT(ctx context.Context, resolver TXTResolver, domain, expectedToken string) (bool, error) {
 	txtName := VerificationTXTName(domain)
-	records, err := net.DefaultResolver.LookupTXT(ctx, txtName)
+	records, err := resolver.LookupTXT(ctx, txtName)
 	if err != nil {
 		// CODE-007 fix: NXDOMAIN is not an error — record just doesn't exist yet
 		var dnsErr *net.DNSError
