@@ -242,7 +242,11 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		err = loopruntimeerrors.ErrSourceChanged
 	}
 	if err != nil {
-		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureSourceUnavailable, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
+		if code := sourceFailureCode(err); code == events.FailureSourceUnavailable {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
+		} else {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s could not be read again before the build was recorded. Retry the deploy.", req.CommitSHA))
+		}
 		return nil, err
 	}
 	// The build waited QUEUED while its source resolved again, which waits for
@@ -594,4 +598,14 @@ func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref str
 		return sourcearchive.Record{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
 	}
 	return rec, nil
+}
+
+// sourceFailureCode is the reason_code of a source that failed its second
+// resolution: SOURCE_UNAVAILABLE only when it changed or is gone, PLATFORM_ERROR
+// when the registry could not be read.
+func sourceFailureCode(err error) events.FailureReason {
+	if errors.Is(err, loopruntimeerrors.ErrSourceChanged) || errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+		return events.FailureSourceUnavailable
+	}
+	return events.FailurePlatform
 }

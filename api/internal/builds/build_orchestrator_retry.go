@@ -5,6 +5,7 @@ package builds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -36,7 +37,11 @@ func (o *BuildOrchestrator) RetryReleaseActivation(ctx context.Context, build *d
 		}
 		slog.Warn("retry release activation: Phase 2 failed, will retry on next tick",
 			"build_id", build.ID, "error", activationErr)
-		o.emitActivationFailure(ctx, build.ID, activationErr)
+		// The delivery activator ends the deploy itself when it can say why; a second
+		// event would replace its cause with a generic one.
+		if !errors.Is(activationErr, deploycontracts.ErrActivationAlreadyHandled) {
+			o.emitActivationFailure(ctx, build.ID, activationErr)
+		}
 		return activationErr
 	}
 

@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
 // ExtractReaperReason pulls the rich reaper_reason text from a release's
@@ -70,4 +72,26 @@ func sanitizeReaperText(s string) string {
 		s = strings.ReplaceAll(s, "  ", " ")
 	}
 	return strings.TrimSpace(s)
+}
+
+// FailureReasonOf is the reason_code of a release that ended in SYNC_FAILED or
+// GIT_MIRROR_FAILED, for the build.failed event of its build. The reaper records
+// the event it ended the release with; a push that failed outright has none.
+func FailureReasonOf(release *db.Release) events.FailureReason {
+	var reaperEvent string
+	if release != nil && len(release.SideEffects) > 0 {
+		var sideEffects map[string]any
+		if json.Unmarshal(release.SideEffects, &sideEffects) == nil {
+			reaperEvent, _ = sideEffects["reaper_event"].(string)
+		}
+	}
+	switch {
+	case release != nil && release.Status == string(statemachine.ReleaseGitMirrorFailed):
+		if reaperEvent == string(statemachine.RPEventGitPushTimeout) {
+			return events.FailureDeliveryTimeout
+		}
+		return events.FailureDelivery
+	default:
+		return events.FailureSyncTimeout
+	}
 }

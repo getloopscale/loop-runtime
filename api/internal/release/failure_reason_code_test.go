@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,9 +137,13 @@ func TestAReapedReleaseCarriesItsCodeAndItsText(t *testing.T) {
 	} {
 		t.Run(string(event), func(t *testing.T) {
 			rs := newFakeReleaseStoreReaper()
+			state := statemachine.RPhPending
+			if event == statemachine.RPEventGitPushTimeout {
+				state = statemachine.RPhReady
+			}
 			rs.releases["rel-1"] = &db.Release{ID: "rel-1", TenantID: "tn-1", ProjectID: "proj-1",
-				Environment: "production", Status: "PENDING", BuildID: "build-1"}
-			checker := &fakeStaleReleaseChecker{result: []StaleRelease{{ID: "rel-1", State: statemachine.RPhPending,
+				Environment: "production", Status: string(state), BuildID: "build-1"}
+			checker := &fakeStaleReleaseChecker{result: []StaleRelease{{ID: "rel-1", State: state,
 				Event: event, TenantID: "tn-1", ProjectID: "proj-1", Environment: "production", BuildID: "build-1"}}}
 			es := &fakeEventStoreReleaseReaper{}
 			reaper := NewReleaseReaper(rs, checker, &fakeLockerReleaseReaper{}, es, slog.Default(), DefaultReleaseReaperConfig())
@@ -180,8 +185,12 @@ func TestARefusedSyncEndsAsADeliveryFailure(t *testing.T) {
 			data = e.Data
 		}
 	}
-	if got := decodeTerminalFailure(t, "deploy.sync_failed", data); got.ReasonCode != string(events.FailureDelivery) {
+	got := decodeTerminalFailure(t, "deploy.sync_failed", data)
+	if got.ReasonCode != string(events.FailureDelivery) {
 		t.Errorf("reason_code = %q, want %q", got.ReasonCode, events.FailureDelivery)
+	}
+	if strings.Contains(got.Reason, "healthy") || strings.Contains(got.Reason, "logs") {
+		t.Errorf("reason %q blames the app for a sync the cell refused", got.Reason)
 	}
 }
 
@@ -197,8 +206,8 @@ func TestAFailedPushEndsAsADeliveryFailure(t *testing.T) {
 
 	if err := activator.Activate(context.Background(), build, deploycontracts.BuildCallbackRequest{
 		Status: "succeeded", Apps: []deploycontracts.AppRelease{{Name: "api"}}, Manifests: "manifests-yaml",
-	}); err == nil {
-		t.Fatal("Activate succeeded with a failed push")
+	}); !errors.Is(err, deploycontracts.ErrActivationAlreadyHandled) {
+		t.Fatalf("Activate = %v, want the failure already handled: the orchestrator would end the deploy a second time, as an activation failure", err)
 	}
 	var data json.RawMessage
 	for _, e := range es.events {
@@ -208,5 +217,58 @@ func TestAFailedPushEndsAsADeliveryFailure(t *testing.T) {
 	}
 	if got := decodeTerminalFailure(t, "deploy.delivery_failed", data); got.ReasonCode != string(events.FailureDelivery) {
 		t.Errorf("reason_code = %q, want %q", got.ReasonCode, events.FailureDelivery)
+	}
+}
+
+// An image that cannot be pulled never started: the text sent the user to the
+// output of a container that had none.
+func TestAnImageThatCannotBePulledIsNotDescribedAsARestart(t *testing.T) {
+	specs := []db.BuildAppSpec{{Name: "web", Port: 3000}}
+	data := timeOutReleaseEvent(t, releaseAppsOf(specs), &fakeBuildApps{specs: specs}, &fakeWorkloadDiagnostics{
+		failures: []deploycontracts.ProbeFailure{{Workload: "proj-1-web", Container: "web", Reason: "BackOff", Count: 3,
+			Message: "Back-off pulling image \"registry/web:abc\""}},
+	})
+	got := decodeTerminalFailure(t, "deploy.sync_failed", data)
+	if strings.Contains(got.Reason, "restarting") || strings.Contains(got.Reason, "logs") {
+		t.Errorf("reason %q describes a pull failure as a restart", got.Reason)
+	}
+	if !strings.Contains(got.Reason, "could not be pulled") {
+		t.Errorf("reason %q does not say the image could not be pulled", got.Reason)
+	}
+}
+
+// The canary's code came from searching the reason text, which names the app and
+// its probe path: an app called "users" aborted as USER_ABORTED.
+func TestTheCanaryCodeDoesNotDependOnTheAppOrItsPath(t *testing.T) {
+	f := newVerifyFixture(&verifySyncClient{}, 10*time.Minute, func(r *db.Release) {
+		r.Apps = json.RawMessage(`[{"name":"users-analysis-progress","rendering":"container"}]`)
+	})
+
+	f.verify()
+
+	if got := decodeTerminalFailure(t, "rollout.aborted", f.events.eventData("rollout.aborted")); got.ReasonCode != string(events.FailurePodUnhealthy) {
+		t.Errorf("reason_code = %q, want %q", got.ReasonCode, events.FailurePodUnhealthy)
+	}
+}
+
+func TestAFailedReleaseNamesItsCauseForTheBuild(t *testing.T) {
+	reaped := func(event statemachine.ReleasePhaseEvent) json.RawMessage {
+		raw, _ := json.Marshal(map[string]string{"reaper_event": string(event), "reaper_reason": "text"})
+		return raw
+	}
+	for name, tc := range map[string]struct {
+		release db.Release
+		want    events.FailureReason
+	}{
+		"push timed out":     {db.Release{Status: "GIT_MIRROR_FAILED", SideEffects: reaped(statemachine.RPEventGitPushTimeout)}, events.FailureDeliveryTimeout},
+		"push failed":        {db.Release{Status: "GIT_MIRROR_FAILED"}, events.FailureDelivery},
+		"sync timed out":     {db.Release{Status: "SYNC_FAILED", SideEffects: reaped(statemachine.RPEventSyncTimeout)}, events.FailureSyncTimeout},
+		"never became ready": {db.Release{Status: "SYNC_FAILED"}, events.FailureSyncTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := FailureReasonOf(&tc.release); got != tc.want {
+				t.Errorf("FailureReasonOf = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

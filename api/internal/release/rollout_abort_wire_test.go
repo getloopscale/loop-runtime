@@ -6,8 +6,7 @@
 // callers — canary abort SSE contract is dead code.
 //
 // These tests assert (a) failRelease wires EmitRolloutAborted for
-// Rollout-backed releases, (b) static-only releases skip the canary event,
-// (c) the reason classifier maps free-text to the documented enum.
+// Rollout-backed releases and (b) static-only releases skip the canary event.
 
 package release
 
@@ -70,36 +69,5 @@ func TestIsRolloutBackedRelease_MalformedAppsFailsClosed(t *testing.T) {
 	release := &db.Release{Apps: json.RawMessage(`{not valid json`)}
 	if !isRolloutBackedRelease(release) {
 		t.Error("malformed Apps JSON must fail closed (return true) so canary event still fires")
-	}
-}
-
-func TestClassifyAbortReason_AnalysisFailed(t *testing.T) {
-	got := classifyAbortReason("AnalysisRun success-rate dropped below threshold")
-	if got != "analysis-failed" {
-		t.Errorf("expected analysis-failed, got %q", got)
-	}
-}
-
-func TestClassifyAbortReason_DeadlineExceeded(t *testing.T) {
-	got := classifyAbortReason("progressDeadlineSeconds exceeded")
-	if got != "progress-deadline-exceeded" {
-		t.Errorf("expected progress-deadline-exceeded, got %q", got)
-	}
-}
-
-func TestClassifyAbortReason_UserAborted(t *testing.T) {
-	got := classifyAbortReason("user requested cancel")
-	if got != "user-aborted" {
-		t.Errorf("expected user-aborted, got %q", got)
-	}
-}
-
-func TestClassifyAbortReason_DefaultPodUnhealthy(t *testing.T) {
-	// Convergence loop's primary failure: "Sync timeout: service did not
-	// become healthy within the time limit" — should classify as
-	// pod-unhealthy by default.
-	got := classifyAbortReason("Sync timeout: service did not become healthy within the time limit")
-	if got != "pod-unhealthy" {
-		t.Errorf("expected pod-unhealthy default, got %q", got)
 	}
 }

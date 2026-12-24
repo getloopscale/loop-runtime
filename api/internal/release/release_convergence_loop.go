@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -616,12 +615,14 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 	// canary-specific event surfaces reason + weight + step for Pro/Team
 	// canary visibility.
 	if isRolloutBackedRelease(release) {
-		// The loop does not observe the canary's step or weight, so the event leaves
-		// both out rather than report 0.
-		abortReason := classifyAbortReason(reason)
+		// The loop fails a release only when its pods did not become healthy in
+		// time, so the abort is pod-unhealthy whatever the text says: the text
+		// names the app and its probe path, and no word in them may pick the
+		// cause. The loop does not observe the canary's step or weight, so the
+		// event leaves both out rather than report 0.
 		abortedEv := RolloutAbortedEvent{
-			Reason:     abortReason,
-			ReasonCode: canaryAbortCode(abortReason),
+			Reason:     "pod-unhealthy",
+			ReasonCode: events.FailurePodUnhealthy,
 			Message:    reason,
 		}
 		if emitErr := EmitRolloutAborted(ctx, r.logger, r.eventStore, release.BuildID, abortedEv); emitErr != nil {
@@ -662,25 +663,6 @@ func isRolloutBackedRelease(release *db.Release) bool {
 		}
 	}
 	return false
-}
-
-// classifyAbortReason — maps a free-text reason from the convergence loop to
-// the documented rollout.aborted reason enum (analysis-failed | pod-unhealthy |
-// user-aborted | progress-deadline-exceeded). Best-effort; default is
-// pod-unhealthy because the convergence loop's primary failure path is
-// "release did not become healthy within sync timeout".
-func classifyAbortReason(reason string) string {
-	r := strings.ToLower(reason)
-	switch {
-	case strings.Contains(r, "analysis"):
-		return "analysis-failed"
-	case strings.Contains(r, "deadline") || strings.Contains(r, "progress"):
-		return "progress-deadline-exceeded"
-	case strings.Contains(r, "user") || strings.Contains(r, "cancel") || strings.Contains(r, "abort"):
-		return "user-aborted"
-	default:
-		return "pod-unhealthy"
-	}
 }
 
 // convergenceSyncPolicy is the stuck-operation rule the convergence loop applies
