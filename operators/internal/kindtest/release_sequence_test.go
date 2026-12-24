@@ -209,7 +209,8 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 	const maxSteps = 2000
 	// A release of this size settles in seconds (seed 1 of the first CI run: five releases in
 	// 43 s); one that has not in 90 s is waiting on something that will not come.
-	deadline := time.Now().Add(90 * time.Second)
+	start := time.Now()
+	deadline := start.Add(90 * time.Second)
 	var last error
 	for step := 0; ; step++ {
 		if step == maxSteps || time.Now().After(deadline) {
@@ -217,6 +218,8 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		}
 		settled, err := d.step(ctx, r.Revision, s)
 		if settled {
+			// The settle time of every release, read from the CI log to size the deadline.
+			t.Logf("releaseprop: release %d settled in %s after %d steps", r.Revision, time.Since(start).Round(time.Millisecond), step+1)
 			break
 		}
 		switch {
