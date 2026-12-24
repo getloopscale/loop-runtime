@@ -42,6 +42,22 @@ jobs:
         with:
           fetch-depth: 0                 # full history: the base can be several merges back
           persist-credentials: false     # zizmor artipacked: no later step pushes
+      # A release ships only once operators/internal/releaseapply/published_status_schemas.json
+      # records what it publishes of the EnvironmentRelease status: the release PR writes its
+      # entry (go run ./genpublished -release vX.Y.Z), and here the tag must match it. The
+      # operator's status schema ratchet reads that file (#1482).
+      - if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: ./.github/actions/setup-go-cached
+        with:
+          repo-dir: .
+          go-version-file: operators/go.mod
+          scope: public
+      - name: The published status schemas are what the release tags hold
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        working-directory: operators/internal/releaseapply
+        env:
+          GOWORK: "off"
+        run: go run ./genpublished -check
       # The COMMIT date, not the build time. Two reasons, and the second decides: a build
       # timestamp changes on every run and the value enters the layer's cache key (the ARG is
       # used in the RUN), so EVERY build would recompile from scratch; and the commit date is
