@@ -65,5 +65,8 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "snapshot.go", From: "obj.SetOwnerReferences([]metav1.OwnerReference{{", To: "obj.SetOwnerReferences(append(obj.GetOwnerReferences(), metav1.OwnerReference{"},
 			{File: "snapshot.go", From: "Controller: &yes, BlockOwnerDeletion: &yes,\n\t}})", To: "Controller: &yes, BlockOwnerDeletion: &yes,\n\t}))"}},
 			CaughtBy: []string{"TestObjectHangsFromItsRoot"}, Cause: "want the root alone"},
+		{Name: "an object held twice is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if first, ok := held[id]; ok {", To: "if first, ok := held[id]; ok && false {"}},
+			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "for an object held twice"},
 	})
 }

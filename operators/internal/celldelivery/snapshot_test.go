@@ -184,6 +184,29 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one object under two roots", func(t *testing.T) {
+		s := clone()
+		dup := s.Objects[len(s.Objects)-1]
+		copied := map[string]any{}
+		for k, v := range dup.Manifest {
+			copied[k] = v
+		}
+		// The same object again, under the root that sorts last and with another version of
+		// its group: the objects stay sorted, and only the identity repeats.
+		u := unstructured.Unstructured{Object: copied}
+		gv := u.GroupVersionKind()
+		gv.Version = "v9"
+		u.SetAPIVersion(gv.GroupVersion().String())
+		s.Objects = append(s.Objects, celldelivery.SnapshotObject{Root: "zz-last", Manifest: copied})
+		s.Roots = append(s.Roots, celldelivery.SnapshotRoot{Name: "zz-last", Unit: s.Roots[0].Unit, Content: s.Roots[0].Content, RefersTo: []string{}})
+		b, err := celldelivery.EncodeSnapshot(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := celldelivery.ParseSnapshot(b); !errors.Is(err, celldelivery.ErrSnapshotInvalid) || !strings.Contains(err.Error(), "twice") {
+			t.Fatalf("%v, want ErrSnapshotInvalid for an object held twice", err)
+		}
+	})
 	t.Run("a cycle of references", func(t *testing.T) {
 		s := clone()
 		s.Roots[0].RefersTo = []string{s.Roots[1].Name}
