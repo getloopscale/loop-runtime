@@ -65,9 +65,10 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
+    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
     StatusBinding) echo status-binding ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
+    AlternationReach) echo apply-design ;;
     RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
@@ -243,6 +244,13 @@ while read -r scope config expected; do
   fi
 done < "$here/apply-design-checks.txt"
 
+# Witness that scale-alternate-safety is not vacuous: under HTTP at zero the route
+# goes to zero behind the interceptor and back to the Service (#1071).
+check alternation-reach AlternationReach invariant:AlternationUnreached 10
+# Negative control: without the HTTP wake of KEDA there is no round trip, so the
+# witness above stands on the request the interceptor held.
+check alternation-without-http-wake AlternationReach pass 10
+
 # Proof of absence: the listing binding holds the namespace until the drain (#1180). The
 # drain and the hold keep orphans out; the listing is what shows nothing fenced was left
 # when the release went on record.
@@ -266,6 +274,17 @@ check absence-recreate-open-record AbsenceProof pass 10
 # is not marked deleted while one is in flight (#1236).
 check absence-recreate-off-record AbsenceProof invariant:NoNamespaceAfterAbsent 10
 check absence-proof-unstable AbsenceProof invariant:NoNamespaceAfterAbsent 10
+
+# HTTP at zero: the operator's hysteresis, not ApplyDesign's ScaleBudget, is what
+# stops the route and the minimum from flapping once the load settles (#1071).
+check route-hysteresis RouteHysteresis pass 5
+check route-without-quiet-interceptor RouteHysteresis property:RouteSettles 5
+check route-without-quiet-doze RouteHysteresis property:RouteSettles 5
+check route-without-load-wake RouteHysteresis property:RouteSettles 5
+check route-without-load-service RouteHysteresis property:RouteSettles 5
+# Negative control of Reachable: the route goes back to the Service on a written
+# minimum, before a replica is ready.
+check route-without-replica-service RouteHysteresis invariant:Reachable 5
 
 # Postgres restore, old API processes and cell rebuild (phase 8 of #1062). The
 # witnesses must be violated: each shows the safe model reaches its case. The
