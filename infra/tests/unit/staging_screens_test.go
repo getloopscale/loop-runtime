@@ -115,7 +115,7 @@ var requiredScreens = map[string][]string{
 	"sandboxes":      {"Sandboxes", "Sandbox detail"},
 	"artifacts":      {"Artifacts", "Artifact detail", "Share"},
 	"memory":         {"Overview", "Memories", "Episodes", "Playground", "Entities", "Graph", "Skills", "Exports", "Webhooks"},
-	"knowledge-base": {"Overview", "Collections", "Connectors", "Documents", "Wiki", "Ask", "GraphRAG", "Analytics"},
+	"knowledge-base": {"Home", "Ask", "Spaces", "Space", "Find in a space", "Map of links", "Sources", "Insights"},
 	"prompts":        {"Overview", "Catalog", "New revision"},
 	"skills":         {"Overview", "Catalog", "Discovery", "New skill", "Distribution"},
 	"trust":          {"Overview", "Violations", "Guardrails", "Enforcement"},
