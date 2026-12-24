@@ -51,6 +51,16 @@ spec:
       expression: "request.operation == 'DELETE' ? oldObject : object"
     - name: specChanged
       expression: "request.operation == 'CREATE' || (request.operation == 'UPDATE' && object.spec != oldObject.spec)"
+    - name: metadataBytes
+      expression: >-
+        (has(object.metadata.labels) ? object.metadata.labels.map(k, size(bytes(k)) + size(bytes(object.metadata.labels[k]))).sum() : 0) +
+        (has(object.metadata.annotations) ? object.metadata.annotations.map(k, size(bytes(k)) + size(bytes(object.metadata.annotations[k]))).sum() : 0)
+    - name: metadataChanged
+      expression: >-
+        request.operation == 'CREATE' ||
+        (request.operation == 'UPDATE' &&
+          ((has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) ||
+           (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})))
     - name: finalizersChanged
       expression: >-
         request.operation == 'UPDATE' &&
@@ -68,6 +78,14 @@ spec:
       reason: Forbidden
     - expression: "request.operation != 'UPDATE' || !variables.specChanged || object.spec.revision > oldObject.spec.revision"
       message: "A changed release spec must carry a higher revision."
+      reason: Invalid
+    # The status bounds of the release (operators/api/v1, MaxReleaseMetadataBytes) keep the
+    # whole object under one etcd request only while its labels and annotations stay within
+    # this budget, counted in UTF-8 bytes of keys and values: JSON can escape each byte to six.
+    # Only a write that changes them is checked, so a release stored before this rule can
+    # still lose its finalizers.
+    - expression: "!variables.metadataChanged || variables.metadataBytes <= 32768"
+      messageExpression: "'The labels and annotations of a release hold ' + string(variables.metadataBytes) + ' bytes; at most 32768 fit beside the largest spec and status.'"
       reason: Invalid
     - expression: "request.userInfo.username != '{{ $agent }}' || request.operation != 'CREATE' || !has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0"
       message: "The delivery agent does not set finalizers; the cell operator owns them."
