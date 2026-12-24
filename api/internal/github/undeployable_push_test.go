@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // pushTo runs HandlePush against a repository with the given files and
@@ -131,5 +132,30 @@ func TestHandlePush_AMissingDescriptorMarksTheCommitFailed(t *testing.T) {
 	}
 	if !strings.Contains(statuses[0].Description, "loopscale.yaml") {
 		t.Errorf("description = %q, want it to name loopscale.yaml", statuses[0].Description)
+	}
+}
+
+// A commit status holds 140 characters. A descriptor with several problems names
+// the first and how many more there are, so the status never ends inside a
+// problem or inside a character.
+func TestHandlePush_ADescriptorWithSeveralProblemsSaysHowManyMoreThereAre(t *testing.T) {
+	statuses := pushTo(t, map[string]string{
+		"owner-repo-abc123/main.go":        "package main",
+		"owner-repo-abc123/loopscale.yaml": "project: Héllo\napps:\n  web:\n    port: \"8080\"\n    replica: 3\n",
+	})
+
+	if len(statuses) != 1 {
+		t.Fatalf("commit statuses = %+v, want exactly one", statuses)
+	}
+	want := `loopscale.yaml is invalid: apps.web.port: expected integer, got string "8080" (and 4 more; run loopscale validate)`
+	if got := statuses[0].Description; got != want {
+		t.Errorf("description = %q, want %q", got, want)
+	}
+}
+
+func TestFitCommitStatusDescriptionCutsWholeCharacters(t *testing.T) {
+	got := fitCommitStatusDescription(strings.Repeat("é", commitStatusDescriptionLimit))
+	if !utf8.ValidString(got) || utf8.RuneCountInString(got) > commitStatusDescriptionLimit {
+		t.Fatalf("fit = %q (%d characters), want valid UTF-8 within %d", got, utf8.RuneCountInString(got), commitStatusDescriptionLimit)
 	}
 }

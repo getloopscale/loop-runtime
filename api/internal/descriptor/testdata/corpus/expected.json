@@ -1,4 +1,15 @@
 {
+  "app-name-empty-null.yaml": {
+    "problems": [
+      "apps[\"\"]: expected mapping, got null",
+      "apps[\"\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-name-empty.yaml": {
+    "problems": [
+      "apps[\"\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
   "app-name-too-long.yaml": {
     "problems": [
       "apps.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: invalid name, must be at most 63 characters long, got 64"
@@ -12,6 +23,14 @@
   "app-name-with-dot.yaml": {
     "problems": [
       "apps[\"my.app\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-names-outside-the-basic-plane.yaml": {
+    "problems": [
+      "apps[\"Ａ\"]: expected mapping, got null",
+      "apps[\"Ａ\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen",
+      "apps[\"𐀀\"]: expected mapping, got null",
+      "apps[\"𐀀\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
     ]
   },
   "app-not-mapping.yaml": {
@@ -175,7 +194,7 @@
   },
   "path-absolute.yaml": {
     "problems": [
-      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment, got string \"/srv/app\""
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"/srv/app\""
     ]
   },
   "path-number.yaml": {
@@ -185,7 +204,7 @@
   },
   "path-space.yaml": {
     "problems": [
-      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment, got string \"my app\""
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"my app\""
     ]
   },
   "path-too-long.yaml": {
@@ -193,9 +212,14 @@
       "apps.web.path: must be at most 255 characters long, got 256"
     ]
   },
+  "path-trailing-slash.yaml": {
+    "problems": [
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"services/api/\""
+    ]
+  },
   "path-traversal.yaml": {
     "problems": [
-      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment, got string \"apps/../../etc\""
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"apps/../../etc\""
     ]
   },
   "port-boolean.yaml": {
@@ -304,14 +328,25 @@
       "apps.web.runtime: expected one of \"node\", \"python\", got string \"ruby\""
     ]
   },
+  "secrets-duplicate-numbers.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: expected string, got integer 1",
+      "apps.web.secrets[1]: expected string, got integer 1"
+    ]
+  },
   "secrets-duplicate.yaml": {
     "problems": [
-      "apps.web.secrets: must not repeat an entry"
+      "apps.web.secrets: must not repeat an entry, got \"API_KEY\" twice"
+    ]
+  },
+  "secrets-leading-underscore.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: must be a secret name of uppercase letters, digits and underscores, starting with a letter, got string \"_KEY\""
     ]
   },
   "secrets-lowercase.yaml": {
     "problems": [
-      "apps.web.secrets[1]: must be a secret name of uppercase letters, digits and underscores, not starting with a digit, got string \"api_key\""
+      "apps.web.secrets[1]: must be a secret name of uppercase letters, digits and underscores, starting with a letter, got string \"api_key\""
     ]
   },
   "secrets-not-list.yaml": {
@@ -322,6 +357,11 @@
   "secrets-number.yaml": {
     "problems": [
       "apps.web.secrets[1]: expected string, got integer 42"
+    ]
+  },
+  "secrets-reserved.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: is a variable the platform sets itself, so a secret of that name never reaches the app, got string \"PORT\""
     ]
   },
   "secrets-too-many.yaml": {
@@ -368,6 +408,11 @@
       "apps.web.start: must be at most 1024 characters long, got 1025"
     ]
   },
+  "start-unicode-space.yaml": {
+    "problems": [
+      "apps.web.start: must be a command, not only spaces, got string \" 　\""
+    ]
+  },
   "type-frontend.yaml": {
     "problems": [
       "apps.web.type: expected one of \"server\", \"worker\", got string \"frontend\""
@@ -390,7 +435,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         },
@@ -401,7 +446,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -466,7 +511,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -485,7 +530,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -501,10 +546,10 @@
           "runtime": "node",
           "start": "node server.js",
           "type": "server",
-          "path": "./services/.api/",
+          "path": "./services/.api",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -542,7 +587,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -561,7 +606,7 @@
           "path": ".",
           "port": 3000,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -580,7 +625,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -622,7 +667,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": [
             "DATABASE_URL",
@@ -644,7 +689,7 @@
           "path": ".",
           "port": 4000,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         },
@@ -655,7 +700,7 @@
           "path": ".",
           "port": 0,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         },
@@ -666,7 +711,7 @@
           "path": ".",
           "port": 8080,
           "healthcheck": "/health",
-          "replicas": 1,
+          "replicas": 0,
           "autoscaling": null,
           "secrets": []
         }
@@ -702,6 +747,12 @@
       "version: expected integer, got string \"1\""
     ]
   },
+  "yaml-alias-cycle.yaml": {
+    "unreadable": true
+  },
+  "yaml-alias-expansion.yaml": {
+    "unreadable": true
+  },
   "yaml-depth-at-limit.yaml": {
     "problems": [
       "extra: unknown field"
@@ -710,10 +761,90 @@
   "yaml-depth-past-limit.yaml": {
     "unreadable": true
   },
+  "yaml-depth-scalar-at-limit.yaml": {
+    "problems": [
+      "extra: unknown field"
+    ]
+  },
+  "yaml-depth-scalar-past-limit.yaml": {
+    "unreadable": true
+  },
   "yaml-duplicate-key.yaml": {
     "unreadable": true
   },
+  "yaml-sequence-key.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
   "yaml-syntax-error.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-int-invalid.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-int-on-quoted.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "yaml-tag-null-on-empty-quoted.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-seq-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-str-on-number.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "123",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "yaml-tag-unknown-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-unknown.yaml": {
     "unreadable": true
   },
   "yaml-two-documents.yaml": {

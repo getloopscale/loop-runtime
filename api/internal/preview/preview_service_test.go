@@ -6,7 +6,6 @@ package preview
 import (
 	"context"
 	"errors"
-	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"testing"
 	"time"
 
@@ -446,18 +445,18 @@ func TestPreviewURL_CanonicalWildcardConvention(t *testing.T) {
 }
 
 func TestEntryAppFromDescriptor(t *testing.T) {
-	server := descriptor.App{Type: "server"}
-	worker := descriptor.App{Type: "worker"}
+	server := ports.DescriptorApp{Type: "server"}
+	worker := ports.DescriptorApp{Type: "worker"}
 	cases := []struct {
 		name string
-		apps map[string]descriptor.App
+		apps map[string]ports.DescriptorApp
 		want string
 	}{
-		{name: "single server app is picked", apps: map[string]descriptor.App{"api": server}, want: "api"},
-		{name: "server and worker: the server, workers receive no traffic", apps: map[string]descriptor.App{"worker": worker, "api": server}, want: "api"},
-		{name: "name order, the same across reconciles", apps: map[string]descriptor.App{"zeta": server, "alpha": server}, want: "alpha"},
-		{name: "all workers: no entry", apps: map[string]descriptor.App{"worker": worker}, want: ""},
-		{name: "empty map: no entry", apps: map[string]descriptor.App{}, want: ""},
+		{name: "single server app is picked", apps: map[string]ports.DescriptorApp{"api": server}, want: "api"},
+		{name: "server and worker: the server, workers receive no traffic", apps: map[string]ports.DescriptorApp{"worker": worker, "api": server}, want: "api"},
+		{name: "name order, the same across reconciles", apps: map[string]ports.DescriptorApp{"zeta": server, "alpha": server}, want: "alpha"},
+		{name: "all workers: no entry", apps: map[string]ports.DescriptorApp{"worker": worker}, want: ""},
+		{name: "empty map: no entry", apps: map[string]ports.DescriptorApp{}, want: ""},
 		{name: "nil map: no entry", apps: nil, want: ""},
 	}
 	for _, tc := range cases {

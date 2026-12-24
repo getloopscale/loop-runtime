@@ -35,7 +35,7 @@ func TestConvertDescriptorAppsCarriesEveryField(t *testing.T) {
 `)
 	want := []AppSpec{{
 		Name: "web", Type: "server", Runtime: "node", Path: "apps/web", Port: 3000, Start: "npm start",
-		HealthPath: "/ready", Secrets: []string{"API_KEY"}, Autoscaling: &AppAutoscalingSpec{MinReplicas: 2, MaxReplicas: 5, TargetCPU: 70},
+		HealthPath: "/ready", Autoscaling: &AppAutoscalingSpec{MinReplicas: 2, MaxReplicas: 5, TargetCPU: 70},
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
@@ -47,8 +47,8 @@ func TestConvertDescriptorAppsCarriesEveryField(t *testing.T) {
 func TestConvertDescriptorAppsGivesAServerThePortTheCLIGives(t *testing.T) {
 	got := convertDescriptor(t, "apps:\n  web:\n    runtime: node\n    start: node server.js\n  jobs:\n    runtime: python\n    start: python jobs.py\n    type: worker\n")
 	want := []AppSpec{
-		{Name: "jobs", Type: "worker", Runtime: "python", Path: ".", Start: "python jobs.py", HealthPath: "/health", Replicas: 1, Secrets: []string{}},
-		{Name: "web", Type: "server", Runtime: "node", Path: ".", Port: 8080, Start: "node server.js", HealthPath: "/health", Replicas: 1, Secrets: []string{}},
+		{Name: "jobs", Type: "worker", Runtime: "python", Path: ".", Start: "python jobs.py", HealthPath: "/health", Replicas: 0},
+		{Name: "web", Type: "server", Runtime: "node", Path: ".", Port: 8080, Start: "node server.js", HealthPath: "/health", Replicas: 0},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)

@@ -208,7 +208,7 @@ func (d *PreviewDeployer) handleCreate(
 		log.Info("preview deploy: source bundle uploaded", "commit", short(commit))
 		req.SourceDigest, req.SourceSize = prepared.Archive.Digest, prepared.Archive.Size
 		if loopRuntimeYaml := prepared.Descriptor; loopRuntimeYaml != nil {
-			req.DescriptorApps = loopRuntimeYaml.Apps
+			req.DescriptorApps = previewApps(loopRuntimeYaml.Apps)
 			log.Info("preview deploy: loopzero.yaml apps inherited", "apps", len(loopRuntimeYaml.Apps))
 		}
 	} else {
@@ -269,4 +269,21 @@ func short(sha string) string {
 		return sha[:7]
 	}
 	return sha
+}
+
+// previewApps copies the apps of a descriptor into the shape the preview port
+// carries.
+func previewApps(apps map[string]descriptor.App) map[string]ports.DescriptorApp {
+	out := make(map[string]ports.DescriptorApp, len(apps))
+	for name, a := range apps {
+		p := ports.DescriptorApp{
+			Runtime: a.Runtime, Start: a.Start, Type: a.Type, Path: a.Path, Port: a.Port,
+			Healthcheck: a.Healthcheck, Replicas: a.Replicas, Secrets: a.Secrets,
+		}
+		if a.Autoscaling != nil {
+			p.Autoscaling = &ports.DescriptorAutoscaling{Min: a.Autoscaling.Min, Max: a.Autoscaling.Max, TargetCPU: a.Autoscaling.TargetCPU}
+		}
+		out[name] = p
+	}
+	return out
 }

@@ -16,7 +16,7 @@ import (
 // request preview: when it lived in each of them, the preview lost `start` and
 // failed while the push deployed the same file. The descriptor has passed its
 // schema (descriptor.Parse), so every field is typed and its defaults applied;
-// nothing here reads a raw map or falls back to a zero value (#1375).
+// nothing here reads a raw map (#1375).
 func ConvertDescriptorApps(apps map[string]descriptor.App) []AppSpec {
 	names := make([]string, 0, len(apps))
 	for name := range apps {
@@ -34,8 +34,13 @@ func ConvertDescriptorApps(apps map[string]descriptor.App) []AppSpec {
 			Port:       app.Port,
 			Start:      app.Start,
 			HealthPath: app.Healthcheck,
-			Replicas:   app.Replicas,
-			Secrets:    app.Secrets,
+			// Replicas 0 leaves the count to the renderer (two, for availability),
+			// as a push did before the descriptor had a schema.
+			Replicas: app.Replicas,
+			// Secrets is not carried: the renderer would then wait for an
+			// app-scoped Secret, and a secret set for the whole environment does
+			// not satisfy it. A push never carried it; loopscale deploy reads it to
+			// check the secrets before the upload.
 		}
 		if app.Autoscaling != nil {
 			spec.Autoscaling = &AppAutoscalingSpec{

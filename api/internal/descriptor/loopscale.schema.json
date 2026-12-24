@@ -48,7 +48,7 @@
           "description": "The command that runs the app.",
           "type": "string",
           "maxLength": 1024,
-          "pattern": "\\S",
+          "pattern": "[^\\t\\n\\v\\f\\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]",
           "x-pattern-hint": "must be a command, not only spaces"
         },
         "type": {
@@ -60,8 +60,8 @@
           "description": "The directory of the app, relative to the repository root. Default: the root.",
           "type": "string",
           "maxLength": 255,
-          "pattern": "^(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+)(/(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+))*/?$",
-          "x-pattern-hint": "must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment"
+          "pattern": "^(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+)(/(\\.|[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\\.\\.[A-Za-z0-9._-]+))*$",
+          "x-pattern-hint": "must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end"
         },
         "port": {
           "description": "The TCP port a server listens on. Default for a server: 8080. A worker takes none.",
@@ -86,12 +86,13 @@
           "description": "The names of the project secrets the app needs. loopscale deploy refuses to deploy while one of them is not set.",
           "type": "array",
           "maxItems": 64,
-          "uniqueItems": true,
           "items": {
             "type": "string",
             "maxLength": 128,
-            "pattern": "^[A-Z_][A-Z0-9_]*$",
-            "x-pattern-hint": "must be a secret name of uppercase letters, digits and underscores, not starting with a digit"
+            "pattern": "^[A-Z][A-Z0-9_]*$",
+            "x-pattern-hint": "must be a secret name of uppercase letters, digits and underscores, starting with a letter",
+            "not": { "enum": ["PORT"] },
+            "x-not-hint": "is a variable the platform sets itself, so a secret of that name never reaches the app"
           }
         },
         "autoscaling": {
