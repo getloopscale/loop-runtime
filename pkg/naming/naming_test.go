@@ -748,3 +748,23 @@ func TestMaxEnvNameLengthIsNotPositiveWhenTheProjectLeavesNoRoom(t *testing.T) {
 		t.Errorf("MaxEnvNameLength = %d, want 0 or less", got)
 	}
 }
+
+// Every name Namespace builds is an environment's namespace, and none of a cell's platform
+// namespaces is (#1407): the barrier exempts those by name.
+func TestIsEnvironmentNamespaceTellsEnvironmentsFromThePlatform(t *testing.T) {
+	for _, parts := range [][3]string{{"acme", "shop", "production"}, {"a", "b", "c"}, {"tn-acme", "web-shop", "preview-pr-12"}} {
+		ns, err := Namespace(parts[0], parts[1], parts[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !IsEnvironmentNamespace(ns) {
+			t.Errorf("Namespace%v = %s, which IsEnvironmentNamespace refuses", parts, ns)
+		}
+	}
+	for _, ns := range []string{"loop-runtime-system", "loop-runtime-sandbox", "loop-runtime-edge-canary", "loop-runtime-", "loop-runtime-a--b",
+		"traefik", "kube-system", "default", "cert-manager", "cosign-system", "monitoring", "LOOP-RUNTIME-A-B-C"} {
+		if IsEnvironmentNamespace(ns) {
+			t.Errorf("IsEnvironmentNamespace(%q) = true, want false", ns)
+		}
+	}
+}

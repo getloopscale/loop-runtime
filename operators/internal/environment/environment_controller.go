@@ -33,6 +33,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
 	"github.com/getloopscale/loop-runtime/pkg/correlation"
 	"github.com/getloopscale/loop-runtime/pkg/domain"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -233,6 +234,20 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			return ctrl.Result{}, nil
 		}
 		nsName = canonical
+	} else if !naming.IsEnvironmentNamespace(nsName) {
+		// A namespace named by the CR itself (no project) must still have the shape of an
+		// environment's: a cell's barrier exempts its platform namespaces by name, and an
+		// environment provisioned in one would write past it (#1407).
+		msg := fmt.Sprintf("spec.namespace.name %q is not an environment's namespace: it must be loop-runtime-<tenant>-<project>-<env>", nsName)
+		conditions.SetCondition(&env.Status.Conditions, conditions.TypeEnvNamespaceReady,
+			metav1.ConditionFalse, "NotAnEnvironmentNamespace", msg, env.Generation)
+		env.Status.ObservedGeneration = env.Generation
+		if statusErr := r.patchStatus(ctx, &env, base); statusErr != nil {
+			logger.Error(statusErr, "failed to persist NotAnEnvironmentNamespace condition")
+			return ctrl.Result{}, statusErr
+		}
+		// Structurally invalid until the CR names another namespace: no requeue.
+		return ctrl.Result{}, nil
 	}
 
 	// envStep pairs a condition type with its reconcile function and success message.
@@ -464,6 +479,13 @@ func (r *EnvironmentReconciler) deletionCell(ctx context.Context, env *looprunti
 // returned: "could not see it" is not "it is gone", and releasing the finalizer
 // on that confusion leaks the namespace and its workloads.
 func (r *EnvironmentReconciler) deleteNamespace(ctx context.Context, env *loopruntimev1.Environment, nsName string) (bool, error) {
+	// Only an environment's namespace is ever deleted for an Environment: a CR without a
+	// project names its own, and one provisioned before the name was checked could have
+	// labelled a platform namespace of the cell (#1407).
+	if !naming.IsEnvironmentNamespace(nsName) {
+		ctrl.LoggerFrom(ctx).Info("not deleting a namespace that is not an environment's", "namespace", nsName)
+		return true, nil
+	}
 	cellID, ok, err := r.deletionCell(ctx, env)
 	if err != nil {
 		return false, err

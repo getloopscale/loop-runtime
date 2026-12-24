@@ -11,6 +11,7 @@ package naming
 
 import (
 	"fmt"
+	"slices"
 	"regexp"
 	"strings"
 )
@@ -117,6 +118,21 @@ func Namespace(tenantSlug, projectSlug, envName string) (string, error) {
 
 // namespacePrefix starts every workload namespace built by Namespace.
 const namespacePrefix = "loop-runtime-"
+
+// IsEnvironmentNamespace reports whether name has the shape of a namespace Namespace builds:
+// the prefix, then at least three non-empty parts (tenant, project and environment, each of
+// which may hold hyphens), and a valid Kubernetes name. None of a cell's platform namespaces
+// has it (loop-runtime-system, loop-runtime-sandbox, traefik, ...), and a cell's barrier
+// exempts those by name: a controller that takes a namespace name from elsewhere checks it
+// before it provisions an environment there (getloopscale/loop-runtime#1407).
+func IsEnvironmentNamespace(name string) bool {
+	rest, ok := strings.CutPrefix(name, namespacePrefix)
+	if !ok || ValidateKubernetesName(name) != nil {
+		return false
+	}
+	parts := strings.Split(rest, "-")
+	return len(parts) >= 3 && !slices.Contains(parts, "")
+}
 
 // MaxEnvNameLength returns the longest environment name for which Namespace(tenantSlug,
 // projectSlug, envName) still fits MaxKubernetesNameLength. A result below 1 means the
