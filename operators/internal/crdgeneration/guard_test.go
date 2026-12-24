@@ -477,15 +477,18 @@ func TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld(t *testing.T) {
 // the policy and for one at a generation, or every such CRD would stay terminating.
 func TestGuardedCRDsCanBeDeleted(t *testing.T) {
 	g := startGuarded(t, func(g *guarded) {
-		if err := g.admin.Create(context.Background(), testCRD("legacies", nil)); err != nil {
-			t.Fatal(err)
+		// From before the policy: one without a generation, one with a value it cannot read.
+		for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("malformeds", generation("01"))} {
+			if err := g.admin.Create(context.Background(), crd); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 	ctx := context.Background()
 	if err := g.admin.Create(ctx, testCRD("adopteds", generation("4"))); err != nil {
 		t.Fatal(err)
 	}
-	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("adopteds", nil)} {
+	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("malformeds", nil), testCRD("adopteds", nil)} {
 		if err := g.admin.Delete(ctx, crd); err != nil {
 			t.Fatalf("delete %s: %v", crd.Name, err)
 		}

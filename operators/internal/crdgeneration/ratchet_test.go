@@ -8,6 +8,7 @@
 package crdgeneration_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -75,6 +76,25 @@ func specDigest(t *testing.T, spec any) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// decodeSpec reads the spec of a CRD manifest.
+func decodeSpec(t *testing.T, manifest []byte) any {
+	t.Helper()
+	j, err := yaml.YAMLToJSON(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Numbers keep their literal: a float64 merges integers above 2^53.
+	dec := json.NewDecoder(bytes.NewReader(j))
+	dec.UseNumber()
+	var obj struct {
+		Spec any `json:"spec"`
+	}
+	if err := dec.Decode(&obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj.Spec
+}
+
 func sourceCRDs(t *testing.T) []sourceCRD {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(basesDir, "runtime.getloopscale.com_*.yaml"))
@@ -99,10 +119,20 @@ func sourceCRDs(t *testing.T) []sourceCRD {
 		crds = append(crds, sourceCRD{
 			name:       obj.Metadata.Name,
 			generation: obj.Metadata.Annotations[GenerationAnnotation],
-			digest:     specDigest(t, obj.Spec),
+			digest:     specDigest(t, decodeSpec(t, readFile(t, p))),
 		})
 	}
 	return crds
+}
+
+// TestSpecDigestTellsLargeIntegersApart: a spec holds int64 bounds and defaults, and two
+// specs that differ in one of them above 2^53 are two specs.
+func TestSpecDigestTellsLargeIntegersApart(t *testing.T) {
+	a := specDigest(t, decodeSpec(t, []byte("spec:\n  default: 9007199254740992\n")))
+	b := specDigest(t, decodeSpec(t, []byte("spec:\n  default: 9007199254740993\n")))
+	if a == b {
+		t.Fatalf("two specs that differ in an integer above 2^53 have one digest, %s", a)
+	}
 }
 
 // TestEveryCRDOfTheGroupDeclaresItsSchemaGeneration: the admission policy refuses a CRD of

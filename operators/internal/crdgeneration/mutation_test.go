@@ -37,13 +37,21 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
 		Cause:    "leadingzero: create returned <nil>"},
 	{Name: "a CRD from before the policy is adopted with an unreadable generation", Edits: []mutationtest.Edit{
-		{File: policyFile, From: " && variables.previous == 0 && !variables.present)", To: " && variables.previous == 0)"}},
+		{File: policyFile, From: "(!variables.present || variables.kept)", To: "true"}},
 		CaughtBy: []string{"TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld"},
 		Cause:    "adopting a CRD from before the policy at generation \"01\" returned <nil>"},
 	{Name: "a CRD from before the policy cannot be written without a generation", Edits: []mutationtest.Edit{
-		{File: policyFile, From: "|| (request.operation == 'UPDATE' && variables.previous == 0 && !variables.present)", To: "|| false"}},
+		{File: policyFile, From: "|| (request.operation == 'UPDATE' && variables.previous == 0 && (!variables.present || variables.kept))", To: "|| false"}},
 		CaughtBy: []string{"TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld", "TestGuardedCRDsCanBeDeleted"},
 		AnyCause: []string{"still without a generation, was refused", "the policy holds its finalizer"}},
+	{Name: "an unreadable generation from before the policy holds its CRD's deletion", Edits: []mutationtest.Edit{
+		{File: policyFile, From: "(!variables.present || variables.kept)", To: "!variables.present"}},
+		CaughtBy: []string{"TestGuardedCRDsCanBeDeleted"},
+		Cause:    "malformeds.runtime.getloopscale.com is still there 60s after its delete"},
+	{Name: "the digest reads integers as floats", Edits: []mutationtest.Edit{
+		{File: "ratchet_test.go", From: "\tdec.UseNumber()\n", To: "\n"}},
+		CaughtBy: []string{"TestSpecDigestTellsLargeIntegersApart"},
+		Cause:    "have one digest"},
 	{Name: "the status subresource is not guarded", Edits: []mutationtest.Edit{
 		{File: policyFile, From: `resources: ["customresourcedefinitions", "customresourcedefinitions/status"]`, To: `resources: ["customresourcedefinitions"]`}},
 		CaughtBy: []string{"TestStatusWriteKeepsTheGeneration"},
