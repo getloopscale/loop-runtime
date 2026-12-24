@@ -227,7 +227,8 @@ type run struct {
 	mu       sync.Mutex
 	ledger   Ledger
 	tenants  []Tenant
-	urls     []string // the public URL of every app that serves
+	urls     []string     // the public URL of every app that serves
+	running  []RunningApp // every app that serves, in the order of urls
 	lastSamp Sample
 	// rules is the last reading of the placement decisions by rule, nil when unknown.
 	rules map[string]float64
@@ -445,6 +446,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	r.mu.Lock()
 	step.Tenants, step.Running = len(r.tenants), len(r.urls)
 	urls := append([]string(nil), r.urls...)
+	running := append([]RunningApp(nil), r.running...)
 	r.mu.Unlock()
 	if err != nil {
 		step.Aborted = r.abortReason(ctx, err)
@@ -458,6 +460,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	rps := min(r.cfg.Load.RPSPerApp*float64(len(urls)), r.cfg.Load.MaxTotalRPS)
 	r.deps.Log("step of %d apps: %d serve; %.0f requests a second for %s", target, len(urls), rps, r.cfg.Load.Duration)
 	step.Edge = r.deps.Load.Drive(ctx, urls, rps, r.cfg.Load.Duration)
+	load := LoadWindow{End: r.deps.Clock(), Duration: r.cfg.Load.Duration}
 	if ctx.Err() != nil {
 		step.Aborted = r.abortReason(ctx, ctx.Err())
 		return r.finishStep(step, began), wave
@@ -475,7 +478,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	}
 	r.placement(ctx, &step)
 	r.placementRules(ctx, &step)
-	r.footprint(ctx, &step)
+	r.footprint(ctx, &step, load, running)
 	step.Breaches = EvaluateSLOs(step, r.cfg.SLOs)
 	step.WithinSLO = len(step.Breaches) == 0 && step.Aborted == ""
 	step.Saturation = FindSaturation(step, r.baseline, r.cfg.SaturationThreshold)
@@ -509,22 +512,20 @@ func (r *run) placement(ctx context.Context, step *StepResult) {
 	step.Imbalance = PlacementImbalance(step.Cells, baseline)
 }
 
-// footprint records the CPU and memory of the run's app pods over the step's load, when the
-// sampler can read them. A store that cannot answer is the step's footprint error.
-func (r *run) footprint(ctx context.Context, step *StepResult) {
+// footprint records the CPU and memory of the run's app pods over the step's load, every query
+// evaluated at its end, when the sampler can read them. A store that cannot answer is the
+// step's footprint error.
+func (r *run) footprint(ctx context.Context, step *StepResult, load LoadWindow, running []RunningApp) {
 	fs, ok := r.deps.Sampler.(FootprintSampler)
 	if !ok {
 		return
 	}
-	containers, err := fs.AppContainers(ctx, r.cfg.Load.Duration)
+	pods, err := fs.AppContainers(ctx, load)
 	if err != nil {
-		step.Footprint = &StepFootprint{Error: err.Error(), NotProof: []string{"the containers could not be read"}}
+		step.Footprint = &StepFootprint{Window: load, Error: err.Error(), NotProof: []string{"the containers could not be read"}}
 		return
 	}
-	r.mu.Lock()
-	tenants := append([]Tenant(nil), r.tenants...)
-	r.mu.Unlock()
-	f := Footprint(containers, tenants)
+	f := Footprint(pods, FootprintExpectation{Apps: running, Cells: r.cfg.Cells, Window: load})
 	step.Footprint = &f
 }
 
@@ -633,6 +634,7 @@ func (r *run) deployRange(ctx context.Context, first, target int) ([]DeployResul
 			if res.OK {
 				r.mu.Lock()
 				r.urls = append(r.urls, res.URL)
+				r.running = append(r.running, RunningApp{TenantID: j.tenant.TenantID, Project: j.project})
 				r.mu.Unlock()
 			}
 			results[i] = res

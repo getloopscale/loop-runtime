@@ -216,3 +216,10 @@ func TestClusterSamplerWithoutAStoreCannotTellTheTenantsCells(t *testing.T) {
 		t.Fatal("TenantPods without a metrics store = nil error")
 	}
 }
+
+// A context named twice is one cell.
+func TestCellContextsCountsEachCellOnce(t *testing.T) {
+	if n := cellContexts([]string{"core", "cell-0", "cell-0", "cell-1", "build"}); n != 2 {
+		t.Errorf("cells = %d, want 2", n)
+	}
+}

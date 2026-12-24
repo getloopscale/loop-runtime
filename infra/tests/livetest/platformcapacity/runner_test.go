@@ -61,14 +61,16 @@ type fakeDeployer struct {
 	mu       sync.Mutex
 	clock    *fakeClock
 	deployed []string
-	deleted  []string
+	// by is the tenant of each deploy, in the order of deployed.
+	by      []string
+	deleted []string
 	// outcome decides each deploy from its project and how many apps exist with it.
 	outcome func(ctx context.Context, project string, nth int) DeployResult
 }
 
 func (f *fakeDeployer) Deploy(ctx context.Context, t Tenant, project string) DeployResult {
 	f.mu.Lock()
-	f.deployed = append(f.deployed, project)
+	f.deployed, f.by = append(f.deployed, project), append(f.by, t.TenantID)
 	nth := len(f.deployed)
 	f.mu.Unlock()
 	f.clock.Advance(10 * time.Second)
@@ -102,25 +104,27 @@ func (f *fakeSampler) NodePools(context.Context) []ClusterNodePools { return f.p
 
 func (f *fakeSampler) DeployPath(context.Context, time.Duration) []DeployPathMeasure { return f.path }
 
-// footprintSampler adds the containers of the app pods to a fakeSampler: an app container and
-// a sidecar for every tenant the fake created.
+// footprintSampler adds the containers of the app pods to a fakeSampler: one pod, with an app
+// container and a sidecar, for every app the fake deployed, on cell-0.
 type footprintSampler struct {
 	*fakeSampler
-	tenants *fakeTenants
-	windows []time.Duration
+	deployer *fakeDeployer
+	windows  []LoadWindow
 }
 
-func (f *footprintSampler) AppContainers(_ context.Context, window time.Duration) ([]ContainerUsage, error) {
-	f.windows = append(f.windows, window)
-	f.tenants.mu.Lock()
-	defer f.tenants.mu.Unlock()
+func (f *footprintSampler) AppContainers(_ context.Context, w LoadWindow) (AppPods, error) {
+	f.windows = append(f.windows, w)
+	f.deployer.mu.Lock()
+	defer f.deployer.mu.Unlock()
 	var out []ContainerUsage
-	for _, t := range f.tenants.created {
-		pod := "pod-" + t.TenantID
-		out = append(out, measured("cell-0", pod, "app", t.TenantID, 0.1, 64<<20, 0.01, 0.02, 40<<20),
-			measured("cell-0", pod, SidecarContainer, t.TenantID, 0.01, 32<<20, 0.002, 0.004, 15<<20))
+	for i, project := range f.deployer.deployed {
+		pod, tenant := "pod-"+project, f.deployer.by[i]
+		app := measured("cell-0", pod, "app", tenant, 0.1, 64<<20, 0.01, 0.02, 40<<20)
+		sidecar := measured("cell-0", pod, SidecarContainer, tenant, 0.01, 32<<20, 0.002, 0.004, 15<<20)
+		app.Project, sidecar.Project = project, project
+		out = append(out, app, sidecar)
 	}
-	return out, nil
+	return podsOf(out), nil
 }
 
 func (f *fakeSampler) Sample(context.Context) (Sample, error) {
@@ -376,23 +380,42 @@ func TestRun_TheLedgerNamesWhatWasCreatedAndNoToken(t *testing.T) {
 func TestRun_KeepsEachStepsFootprintAndTheCommit(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Commit = "0123456789abcdef0123456789abcdef01234567"
-	sampler := &footprintSampler{fakeSampler: h.sampler, tenants: h.tenants}
-	report := Run(context.Background(), h.cfg, Deps{Tenants: h.tenants, Deployer: h.deployer, Sampler: sampler, Load: h.load, Clock: h.clock.Now, LedgerPath: h.ledger, Log: func(string, ...any) {}})
+	h.cfg.Cells = 1
+	sampler := &footprintSampler{fakeSampler: h.sampler, deployer: h.deployer}
+	var loadEnds []time.Time
+	load := &endRecordingLoad{LoadDriver: h.load, now: h.clock.Now, ends: &loadEnds}
+	report := Run(context.Background(), h.cfg, Deps{Tenants: h.tenants, Deployer: h.deployer, Sampler: sampler, Load: load, Clock: h.clock.Now, LedgerPath: h.ledger, Log: func(string, ...any) {}})
 	if report.Commit != h.cfg.Commit {
 		t.Errorf("the report names commit %q", report.Commit)
 	}
 	if len(report.Steps) != 3 {
 		t.Fatalf("steps = %d", len(report.Steps))
 	}
-	for i, want := range []int{1, 2, 3} {
+	for i, want := range h.cfg.Steps {
 		f := report.Steps[i].Footprint
 		if f == nil || f.Pods != want || f.Sidecar.Containers != want || !f.Proof {
 			t.Errorf("step %d footprint = %+v, want %d pods each with its sidecar", report.Steps[i].Apps, f, want)
 		}
 	}
-	for _, w := range sampler.windows {
-		if w != h.cfg.Load.Duration {
-			t.Errorf("the footprint was read over %s, want the load's %s", w, h.cfg.Load.Duration)
+	if len(sampler.windows) != len(loadEnds) {
+		t.Fatalf("%d footprints for %d loads", len(sampler.windows), len(loadEnds))
+	}
+	for i, w := range sampler.windows {
+		if w.Duration != h.cfg.Load.Duration || !w.End.Equal(loadEnds[i]) {
+			t.Errorf("the footprint was read over %s up to %s, want the load's %s up to its end %s", w.Duration, w.End, h.cfg.Load.Duration, loadEnds[i])
 		}
 	}
+}
+
+// endRecordingLoad keeps the time each load ended.
+type endRecordingLoad struct {
+	LoadDriver
+	now  func() time.Time
+	ends *[]time.Time
+}
+
+func (l *endRecordingLoad) Drive(ctx context.Context, urls []string, rps float64, d time.Duration) LoadResult {
+	r := l.LoadDriver.Drive(ctx, urls, rps, d)
+	*l.ends = append(*l.ends, l.now())
+	return r
 }
