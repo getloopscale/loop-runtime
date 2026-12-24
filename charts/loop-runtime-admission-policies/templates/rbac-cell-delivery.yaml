@@ -133,6 +133,12 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentreleases/status"]
     verbs: ["get", "update", "patch"]
+  # The operator reports what it refuses to do with a release as an event on it
+  # (releaseapply.ReasonNewerStatusSchema), through controller-runtime's recorder, which
+  # creates an event and patches it as a series when it repeats. It reads none.
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["cellenvironments"]
     verbs: ["get", "list", "watch"]
