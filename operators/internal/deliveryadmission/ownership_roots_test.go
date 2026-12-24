@@ -7,10 +7,12 @@ import (
 	"context"
 	"testing"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 )
 
 const ownershipRootsPolicy = "loop-runtime-ownership-roots"
@@ -76,4 +78,21 @@ func TestOwnershipRootsAreTheCellOperatorsAlone(t *testing.T) {
 	expectPolicy(t, "administrator deletes the operator's root", c.admin.Delete(ctx, get()),
 		ownershipRootsPolicy, "Only the cell operator writes an ownership root")
 	expectAllowed(t, "operator deletes its root", c.operator.Delete(ctx, get()))
+
+	// An object whose owner reference to a root blocks the root's deletion needs update on the
+	// root's finalizers where OwnerReferencesPermissionEnforcement is on (envtest leaves it
+	// off, so the grant is checked by review): the operator holds it, no one else does.
+	for user, want := range map[string]bool{celltest.ServiceAccount(operatorSA): true, celltest.ServiceAccount(agentSA): false,
+		celltest.ServiceAccount(registrySA): false, "system:serviceaccount:" + ns.Name + ":default": false} {
+		review, err := c.clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, &authorizationv1.SubjectAccessReview{
+			Spec: authorizationv1.SubjectAccessReviewSpec{User: user, Groups: []string{"system:serviceaccounts", "system:authenticated"},
+				ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ns.Name, Verb: "update",
+					Group: "runtime.getloopscale.com", Resource: "ownershiproots", Subresource: "finalizers"}}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if review.Status.Allowed != want {
+			t.Errorf("%s may update the finalizers of a root: %v, want %v", user, review.Status.Allowed, want)
+		}
+	}
 }

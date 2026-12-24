@@ -141,6 +141,11 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["ownershiproots"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # A dependent's owner reference to a root blocks the root's deletion: with
+  # OwnerReferencesPermissionEnforcement on, setting it needs update on the root's finalizers.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["ownershiproots/finalizers"]
+    verbs: ["update"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
