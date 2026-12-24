@@ -104,6 +104,9 @@ func TestPreprodCapacity_RunsTheSuiteAgainstPreprodWithWhatItNeeds(t *testing.T)
 		"LOOP_RUNTIME_CAPACITY_SQL_POD=capacity-sql",
 		"LOOP_RUNTIME_CAPACITY_OUT=" + evidence,
 		"LOOP_RUNTIME_CAPACITY_RUN_ID=0123456-",
+		// The results name the commit they measured, and steps per cell count the cells.
+		"LOOP_RUNTIME_CAPACITY_COMMIT=" + capacitySHA + "\n",
+		"LOOP_RUNTIME_CAPACITY_CELLS=2\n",
 		// The run's parameters reach the suite as they were given.
 		"LOOP_RUNTIME_CAPACITY_STEPS=10,25", "LOOP_RUNTIME_CAPACITY_MAX_USD=9",
 	} {

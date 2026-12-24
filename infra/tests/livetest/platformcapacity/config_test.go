@@ -91,3 +91,41 @@ func TestConfigFromEnv_RefusesWhatIsUnsafeOrMeaningless(t *testing.T) {
 		}
 	}
 }
+
+// Steps per cell make each step the apps per cell times the cells, and "proof" is the ramp
+// of the phase 10 proof.
+func TestConfigFromEnv_StepsPerCellMultiplyByTheCells(t *testing.T) {
+	sha := "0123456789abcdef0123456789abcdef01234567"
+	cfg, err := ConfigFromEnv(envOf(map[string]string{
+		"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "5, 10", "LOOP_RUNTIME_CAPACITY_CELLS": "2", "LOOP_RUNTIME_CAPACITY_COMMIT": sha,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.StepsPerCell, []int{5, 10}) || !slices.Equal(cfg.Steps, []int{10, 20}) || cfg.Cells != 2 || cfg.Commit != sha {
+		t.Errorf("per cell %v, steps %v, cells %d, commit %q", cfg.StepsPerCell, cfg.Steps, cfg.Cells, cfg.Commit)
+	}
+	proof, err := ConfigFromEnv(envOf(map[string]string{"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "proof", "LOOP_RUNTIME_CAPACITY_CELLS": "2"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(proof.StepsPerCell, []int{50, 80, 110, 140, 160}) || !slices.Equal(proof.Steps, []int{100, 160, 220, 280, 320}) {
+		t.Errorf("the proof ramp: per cell %v, steps %v", proof.StepsPerCell, proof.Steps)
+	}
+	for name, values := range map[string]map[string]string{
+		"steps per cell without the cells": {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "5"},
+		"both kinds of steps":              {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "5", "LOOP_RUNTIME_CAPACITY_CELLS": "2", "LOOP_RUNTIME_CAPACITY_STEPS": "10"},
+		"more apps than the ceiling":       {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "300", "LOOP_RUNTIME_CAPACITY_CELLS": "2"},
+		"the proof ramp on too many cells": {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "proof", "LOOP_RUNTIME_CAPACITY_CELLS": "4"},
+		"steps per cell that go down":      {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "10,5", "LOOP_RUNTIME_CAPACITY_CELLS": "2"},
+		"cells above the ceiling":          {"LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL": "5", "LOOP_RUNTIME_CAPACITY_CELLS": "11"},
+		"a commit that is no SHA":          {"LOOP_RUNTIME_CAPACITY_COMMIT": "develop"},
+		"a commit that is a short SHA":     {"LOOP_RUNTIME_CAPACITY_COMMIT": "0123456"},
+	} {
+		if _, err := ConfigFromEnv(envOf(values)); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if !strings.Contains(err.Error(), "LOOP_RUNTIME_CAPACITY_") {
+			t.Errorf("%s: the error does not name the variable: %v", name, err)
+		}
+	}
+}

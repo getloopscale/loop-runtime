@@ -42,6 +42,7 @@ func RenderSummary(r Report) string {
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
 	line("## Platform capacity")
 	line("")
+	line("- Commit: `%s`.", r.Commit)
 	if !r.Cleanup.Complete {
 		line("**The clean-up did not finish. Left behind:** %s", strings.Join(r.Cleanup.Left, "; "))
 		line("")
@@ -122,6 +123,7 @@ func RenderSummary(r Report) string {
 			line("%s", c)
 		}
 	}
+	renderFootprints(line, r.Steps)
 	line("")
 	line("### Capacity model (from the configuration; the run above confirms or refutes it)")
 	line("")
@@ -151,4 +153,67 @@ func mostRequested(clusters []ClusterSample) string {
 		}
 	}
 	return name
+}
+
+// renderFootprints writes the CPU and memory of the app pods per step: the app and the in-flight
+// sidecar apart, and the requests per cell with the sidecar's projection named.
+func renderFootprints(line func(string, ...any), steps []StepResult) {
+	var rows, cells []string
+	for _, s := range steps {
+		f := s.Footprint
+		if f == nil {
+			continue
+		}
+		proof := "yes"
+		if !f.Proof {
+			proof = "no: " + strings.Join(f.NotProof, "; ")
+		}
+		if f.Error != "" {
+			proof += " (" + f.Error + ")"
+		}
+		for _, role := range []struct {
+			name string
+			c    ContainerFootprint
+		}{{"app", f.App}, {SidecarContainer, f.Sidecar}} {
+			rows = append(rows, fmt.Sprintf("| %d | %d | %s | %d | %s | %s | %s | %s |", s.Apps, f.Pods, role.name, role.c.Containers,
+				coreSpread(role.c.CPUAvgCores), coreSpread(role.c.CPUPeakCores), mib(role.c.MemoryMaxBytes), proof))
+		}
+		for _, c := range f.Cells {
+			cells = append(cells, fmt.Sprintf("| %d | %s | %d | %d | %d | %.3f | %.1f | %.3f | %.1f |", s.Apps, c.Cell, c.Pods, c.PodsWithSidecar,
+				c.PodsWithProjectedSidecar, c.CPURequestedCores, c.MemoryRequestedBytes/(1<<20), c.ProjectedCPUCores, c.ProjectedMemoryBytes/(1<<20)))
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	line("")
+	line("### App pods over each step's load, per container (p50 / p95 / max)")
+	line("")
+	line("| apps | pods | container | containers | CPU mean (cores) | CPU peak 1m (cores) | memory max (MiB) | counts as proof |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, r := range rows {
+		line("%s", r)
+	}
+	line("")
+	line("### Requests of the run's app pods per cell, sidecar included (projected where a pod has none)")
+	line("")
+	line("| apps | cell | pods | with sidecar | sidecar projected | CPU requested | memory requested (MiB) | of it projected CPU | of it projected memory (MiB) |")
+	line("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, c := range cells {
+		line("%s", c)
+	}
+}
+
+func coreSpread(d Distribution) string {
+	if d.Count == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.4f / %.4f / %.4f", d.P50, d.P95, d.Max)
+}
+
+func mib(d Distribution) string {
+	if d.Count == 0 {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.1f / %.1f / %.1f", d.P50/(1<<20), d.P95/(1<<20), d.Max/(1<<20))
 }

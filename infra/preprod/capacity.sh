@@ -103,6 +103,13 @@ export LOOP_RUNTIME_CAPACITY_OUT="$EVIDENCE"
 # In the tenants' addresses: a second run of one commit signs up addresses of its own.
 LOOP_RUNTIME_CAPACITY_RUN_ID="${sha:0:7}-$(date -u +%m%d%H%M)"
 export LOOP_RUNTIME_CAPACITY_RUN_ID
+# The results name the commit they measured.
+export LOOP_RUNTIME_CAPACITY_COMMIT="$sha"
+# Steps per cell (LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL, "proof" for 50 to 160) multiply by the
+# cells among the clusters.
+cells=0
+for context in $CLUSTER_CONTEXTS; do [[ "$context" != cell-* ]] || cells=$((cells + 1)); done
+export LOOP_RUNTIME_CAPACITY_CELLS="${LOOP_RUNTIME_CAPACITY_CELLS:-$cells}"
 
 # The deploy path a failed deploy goes through, as "<context> <namespace> <pod name prefix>":
 # the API, which answers the 503s and 500s, the operators that provision a tenant and an app,

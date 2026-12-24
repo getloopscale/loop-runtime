@@ -102,6 +102,27 @@ func (f *fakeSampler) NodePools(context.Context) []ClusterNodePools { return f.p
 
 func (f *fakeSampler) DeployPath(context.Context, time.Duration) []DeployPathMeasure { return f.path }
 
+// footprintSampler adds the containers of the app pods to a fakeSampler: an app container and
+// a sidecar for every tenant the fake created.
+type footprintSampler struct {
+	*fakeSampler
+	tenants *fakeTenants
+	windows []time.Duration
+}
+
+func (f *footprintSampler) AppContainers(_ context.Context, window time.Duration) ([]ContainerUsage, error) {
+	f.windows = append(f.windows, window)
+	f.tenants.mu.Lock()
+	defer f.tenants.mu.Unlock()
+	var out []ContainerUsage
+	for _, t := range f.tenants.created {
+		pod := "pod-" + t.TenantID
+		out = append(out, measured("cell-0", pod, "app", t.TenantID, 0.1, 64<<20, 0.01, 0.02, 40<<20),
+			measured("cell-0", pod, SidecarContainer, t.TenantID, 0.01, 32<<20, 0.002, 0.004, 15<<20))
+	}
+	return out, nil
+}
+
 func (f *fakeSampler) Sample(context.Context) (Sample, error) {
 	n := 3
 	if f.nodes != nil {
@@ -347,5 +368,31 @@ func TestRun_TheLedgerNamesWhatWasCreatedAndNoToken(t *testing.T) {
 	}
 	if len(ledger.Tenants) != 3 || len(ledger.Projects) != 9 || strings.Contains(string(raw), "token") {
 		t.Errorf("ledger %s", raw)
+	}
+}
+
+// Each step keeps the footprint of the run's app pods over its load, and the report names the
+// commit it measured.
+func TestRun_KeepsEachStepsFootprintAndTheCommit(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Commit = "0123456789abcdef0123456789abcdef01234567"
+	sampler := &footprintSampler{fakeSampler: h.sampler, tenants: h.tenants}
+	report := Run(context.Background(), h.cfg, Deps{Tenants: h.tenants, Deployer: h.deployer, Sampler: sampler, Load: h.load, Clock: h.clock.Now, LedgerPath: h.ledger, Log: func(string, ...any) {}})
+	if report.Commit != h.cfg.Commit {
+		t.Errorf("the report names commit %q", report.Commit)
+	}
+	if len(report.Steps) != 3 {
+		t.Fatalf("steps = %d", len(report.Steps))
+	}
+	for i, want := range []int{1, 2, 3} {
+		f := report.Steps[i].Footprint
+		if f == nil || f.Pods != want || f.Sidecar.Containers != want || !f.Proof {
+			t.Errorf("step %d footprint = %+v, want %d pods each with its sidecar", report.Steps[i].Apps, f, want)
+		}
+	}
+	for _, w := range sampler.windows {
+		if w != h.cfg.Load.Duration {
+			t.Errorf("the footprint was read over %s, want the load's %s", w, h.cfg.Load.Duration)
+		}
 	}
 }
