@@ -13,9 +13,12 @@
 (* reads again under the lock before it inserts (ReplayRecheck).           *)
 (*                                                                         *)
 (* Placement. The environment's placement may move to another cell at any  *)
-(* time (an admission operation). A retry is refused when the placement    *)
-(* moved since the previous attempt (RetryKeepsPlacement); the readmission *)
-(* in the new placement belongs to the admission.                          *)
+(* time (an admission operation). A placement is a cell and an epoch that *)
+(* every move increases, so a move back to the first cell is a placement  *)
+(* of its own. A retry is refused when the placement moved since the       *)
+(* previous attempt (RetryKeepsPlacement), compared by epoch as well as by *)
+(* cell (PlacementEpoch); the readmission in the new placement belongs to  *)
+(* the admission.                                                          *)
 (*                                                                         *)
 (* Commands. The API writes a command of a generation (1 start, 2 stop) in *)
 (* an outbox; the delivery loop sends it until the cell acknowledges it.   *)
@@ -34,6 +37,7 @@ CONSTANTS
     ReplayRecheck,       \* the request reads the record again under the advisory lock
     DigestChecked,       \* a replay with another digest gets 409
     RetryKeepsPlacement, \* a retry is refused when the placement moved since the first attempt
+    PlacementEpoch,      \* ... compared by cell and epoch; FALSE compares the cell only
     AheadReReported,     \* "ahead" keeps nothing and the agent reports its latest fact again until
                          \* it is accepted; FALSE is the API keeping the last ahead report to arrive
     OutboxUntilAck,      \* the outbox keeps a command until its acknowledgement
@@ -41,7 +45,9 @@ CONSTANTS
 
 Digests == {"d1", "d2"}
 Cells == {"A", "B"}
+MaxEpoch == 3            \* two moves: enough to go away and come back
 None == "none"
+NoPlace == <<>>          \* no placement recorded yet
 
 VARIABLES
     \* Requests.
@@ -52,10 +58,10 @@ VARIABLES
     inserts,     \* how many run records were inserted for the identity
     answers,     \* answers[q]: what the request answered: None, "created", "replay" or "conflict"
     \* Placement and retry.
-    place,       \* the environment's current placement
-    firstCell,   \* the cell of the first attempt, or None
-    retryCell,   \* the cell a retry was sent to, or None
-    placeAtRetry,\* the placement when the retry was accepted, or None
+    place,       \* the environment's current placement: <<cell, epoch>>
+    firstCell,   \* the placement of the first attempt, or NoPlace
+    retryCell,   \* the placement a retry was sent to, or NoPlace
+    placeAtRetry,\* the placement when the retry was accepted, or NoPlace
     \* Commands.
     outbox,      \* generations of commands written and not yet acknowledged (or not dropped)
     gen,         \* the highest generation the API wrote
@@ -78,7 +84,7 @@ Init ==
     /\ digestOf \in [Requests -> Digests]
     /\ lockHolder = None /\ record = None /\ inserts = 0
     /\ answers = [q \in Requests |-> None]
-    /\ place = "A" /\ firstCell = None /\ retryCell = None /\ placeAtRetry = None
+    /\ place = <<"A", 1>> /\ firstCell = NoPlace /\ retryCell = NoPlace /\ placeAtRetry = NoPlace
     /\ outbox = {} /\ gen = 0 /\ wire = {} /\ applied = 0
     /\ acks = {} /\ reports = {} /\ acked = 0 /\ pendingFact = 0 /\ fact = 0
 
@@ -113,7 +119,7 @@ Insert(q) ==
               /\ UNCHANGED <<record, inserts, firstCell, outbox, gen>>
          ELSE /\ record' = digestOf[q] /\ inserts' = inserts + 1
               /\ answers' = [answers EXCEPT ![q] = "created"]
-              /\ firstCell' = IF firstCell = None THEN place ELSE firstCell
+              /\ firstCell' = IF firstCell = NoPlace THEN place ELSE firstCell
               /\ gen' = IF gen = 0 THEN 1 ELSE gen
               /\ outbox' = IF gen = 0 THEN {1} ELSE outbox
     /\ rq' = [rq EXCEPT ![q] = "done"] /\ lockHolder' = None
@@ -131,14 +137,15 @@ Resend(q) ==
 (***************************************************************************)
 
 Move ==
-    /\ \E c \in Cells \ {place} : place' = c
+    /\ place[2] < MaxEpoch
+    /\ \E c \in Cells \ {place[1]} : place' = <<c, place[2] + 1>>
     /\ UNCHANGED <<reqVars, firstCell, retryCell, placeAtRetry, cmdVars>>
 
 \* A retry of the first attempt, once it ended (WorkflowRun.tla checks when). It goes to the
-\* first attempt's cell, so it is refused when the placement moved.
+\* first attempt's placement, so it is refused when the placement moved, even back to the same cell.
 Retry ==
-    /\ firstCell # None /\ retryCell = None
-    /\ RetryKeepsPlacement => place = firstCell
+    /\ firstCell # NoPlace /\ retryCell = NoPlace
+    /\ RetryKeepsPlacement => IF PlacementEpoch THEN place = firstCell ELSE place[1] = firstCell[1]
     /\ retryCell' = firstCell /\ placeAtRetry' = place
     /\ UNCHANGED <<reqVars, place, firstCell, cmdVars>>
 
@@ -243,7 +250,7 @@ ReplayMatchesContent ==
     \A q \in Requests : answers[q] = "replay" => record = digestOf[q]
 
 \* A retry runs where the environment is placed when it is accepted.
-RetryInCurrentPlacement == retryCell # None => retryCell = placeAtRetry
+RetryInCurrentPlacement == retryCell # NoPlace => retryCell = placeAtRetry
 
 \* The API's view of the cell never runs ahead of what the cell applied and never goes back.
 FactIsApplied == fact <= applied /\ pendingFact <= applied

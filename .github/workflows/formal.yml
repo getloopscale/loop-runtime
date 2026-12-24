@@ -68,11 +68,13 @@ jobs:
           # formal/runs/runs-checks.txt. Minutes are about twice each job's time
           # on run 51602809039, setup included: runs-core 1m57s, runs-mutants
           # 4m44s, runs-live-dark 1m06s, runs-live-outside 3m44s and
-          # runs-commands 2m39s.
+          # runs-commands 2m39s. runs-core grew with the deadline model that
+          # counts each report once (runs-deadline: 11,543,942 distinct states,
+          # 137 s on 2 CPU of the ops VPS).
           - group: runs-core
             script: formal/runs/check.sh
-            minutes: 4
-            job-minutes: 7
+            minutes: 10
+            job-minutes: 13
           - group: runs-mutants
             script: formal/runs/check.sh
             minutes: 10

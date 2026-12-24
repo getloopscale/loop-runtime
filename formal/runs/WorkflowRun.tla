@@ -94,7 +94,9 @@ CONSTANTS
     KeyStaysOccupied,    \* a taken key never empties (no delete marker, no lifecycle expiry)
     RetryAfterTerminal,  \* a new attempt starts only after the previous one failed or was cancelled
     RetryAfterRelease,   \* ... and released its reservation
-    KeepWinner           \* the collection keeps the winner a successor reads
+    KeepWinner,          \* the collection keeps the winner a successor reads
+    StopKeepsCond        \* the agent's stop keeps a bound Job whose terminal condition the API
+                         \* has not read yet
 
 Runs == {"a1", "a2"}
 None == "none"
@@ -364,12 +366,20 @@ PersistCond(r) ==
     /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, jobAt, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
 
+\* The Job at the run's name is the bound one, it holds a terminal condition, and the API has
+\* not read it: the Job may be the last place that condition can be read (the WorkflowRun may
+\* be gone), so the stop keeps it until the report of the condition is accepted.
+CondUnread(r) ==
+    /\ jobAt[r] # 0 /\ jobAt[r] = apiJob[r]
+    /\ jobCond[<<jobAt[r], r>>] # "none" /\ apiCond[r] = "none"
+
 \* A stopped run: the agent deletes the Job in the foreground and terminates the run's pods,
 \* found by label and by the admitted UIDs, never by force. It reaches only pods it can talk to.
 StopRun(r) ==
+    LET keep == StopKeepsCond /\ CondUnread(r) IN
     /\ crStop[r]
-    /\ jobAt[r] # 0 \/ \E p \in Pods : ~dark[r][p] /\ pod[r][p] \in Active
-    /\ jobAt' = [jobAt EXCEPT ![r] = 0]
+    /\ (jobAt[r] # 0 /\ ~keep) \/ \E p \in Pods : ~dark[r][p] /\ pod[r][p] \in Active
+    /\ jobAt' = IF keep THEN jobAt ELSE [jobAt EXCEPT ![r] = 0]
     /\ Kill(r, LAMBDA p : TRUE)
     /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
                    relFlight, jobCond, podJob, admitResp, dark, darks, storeVars>>
@@ -858,11 +868,11 @@ ReservationCoversPods == \A r \in Runs, p \in Pods : MayRun(r, p) => reserved[r]
 AuthorizedIsCovered ==
     \A r \in Runs, p \in Pods : pod[r][p] = "created" /\ admitResp[r][p] = "grant" => reserved[r]
 ReservationCoversJob == \A r \in Runs : jobAt[r] \in unsuspended[r] => reserved[r]
-\* A run reaches a terminal state only once its operator can no longer take a Job it has not
-\* taken yet: the agent's stop reached the WorkflowRun, the WorkflowRun is gone, or it already holds
-\* a Job UID (AdoptOnce keeps it). This is why ReleaseNeedsStop is a second layer for
+\* A terminal run is stopped, has lost its WorkflowRun, or already holds a Job UID (AdoptOnce
+\* keeps it). The operator may still adopt a Job after the terminal when the run is stopped, but
+\* never releases it (StopBlocksRelease). This is why ReleaseNeedsStop is a second layer for
 \* ReservationCoversJob: ReleaseNeedsNoJob and AdoptOnce leave no Job to release after a release.
-TerminalRunCannotAdopt ==
+TerminalRunStoppedOrBound ==
     \A r \in Runs : st[r] \in Terminal => crStop[r] \/ wrGone[r] \/ crJob[r] # 0
 OneAttemptRuns == ~((\E p \in Pods : MayRun("a1", p)) /\ (\E p \in Pods : MayRun("a2", p)))
 RetryOnlyAfterTerminal == st["a2"] # "Absent" => st["a1"] \in {"Failed", "Cancelled"}
@@ -873,6 +883,24 @@ RetryOnlyAfterTerminal == st["a2"] # "Absent" => st["a1"] \in {"Failed", "Cancel
 \* used where the expected result is a pass.
 MutantFocus ==
     \A r \in Runs : ~cancelSeen[r] /\ ~wrGone[r] /\ ~expired[r] /\ st[r] # "Unknown"
+
+\* A run fails only on a failure the platform observed: the bound Job's Failed condition, or a
+\* deadline that ran out with the outcome of every producer that held an intent known and not
+\* lost (a lost one makes the run Unknown), or the owner's resolution of an Unknown run.
+FailedOnlyFromObservedFailure ==
+    \A r \in Runs : st[r] = "Failed" =>
+        \/ reason[r] = "job" /\ apiCond[r] = "failed"
+        \/ reason[r] = "deadline" /\
+             \A p \in Pods : intent[r][p] # None => apiPod[r][p] \in {"succeeded", "failed"}
+        \/ reason[r] = "resolved"
+
+\* The agent's stop never destroys the last proof of a success: a success provable before the
+\* stop is provable after it.
+StopPreservesProof == [][\A r \in Runs : Provable(r) /\ StopRun(r) => Provable(r)']_vars
+
+\* Cancelled is confirmed only with no Job at the run's name, released or suspended. (A create
+\* still in flight may put a suspended Job there later; StopBlocksRelease keeps it suspended.)
+CancelChecksName == [][\A r \in Runs : CancelConfirm(r) => jobAt[r] = 0]_vars
 
 \* A producer that succeeded keeps its key until its run can no longer use it.
 NoEarlySeal ==

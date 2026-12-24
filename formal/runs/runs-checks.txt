@@ -14,9 +14,9 @@ quick runs-mutants without-cancel-blocks-deadline WorkflowRun invariant:NoDecisi
 quick runs-mutants without-cancel-blocks-grant WorkflowRun invariant:NoDecisionAfterCancel 10 auto -
 quick runs-mutants without-grant-needs-admitted WorkflowRun property:IntentsResolve 10 auto -
 quick runs-mutants without-cancel-needs-stop WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
-quick runs-mutants without-cancel-needs-no-job WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
+quick runs-mutants without-cancel-needs-no-job WorkflowRun property:CancelChecksName 10 auto -
 quick runs-mutants without-cancel-needs-outcomes WorkflowRun invariant:CancelledNoProgram 10 auto -
-quick runs-mutants without-cancel-needs-stop-adopts WorkflowRun invariant:TerminalRunCannotAdopt 10 auto -
+quick runs-mutants without-cancel-needs-stop-bound WorkflowRun invariant:TerminalRunStoppedOrBound 10 auto -
 quick runs-mutants without-release-needs-stop WorkflowRun invariant:ReservationCoversJob 10 auto -
 quick runs-mutants without-release-needs-no-job WorkflowRun invariant:ReservationCoversJob 10 auto -
 quick runs-mutants without-release-needs-outcomes WorkflowRun invariant:ReservationCoversPods 10 auto -
@@ -24,6 +24,7 @@ quick runs-mutants without-release-needs-outcomes-authorized WorkflowRun invaria
 quick runs-mutants without-deadline-no-eligible WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
 quick runs-mutants without-deadline-intents WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
 quick runs-mutants without-deadline-pods WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
+quick runs-mutants without-deadline-pods-lost WorkflowRun invariant:FailedOnlyFromObservedFailure 10 auto -
 quick runs-mutants without-resolve-outcomes WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
 quick runs-mutants without-resolve-intents WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
 quick runs-mutants without-resolve-cond WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
@@ -33,6 +34,7 @@ quick runs-mutants without-key-stays-occupied WorkflowRun invariant:SealHolds 10
 quick runs-mutants without-retry-after-release WorkflowRun invariant:OneAttemptRuns 10 auto -
 quick runs-mutants without-retry-after-terminal WorkflowRun invariant:RetryOnlyAfterTerminal 10 auto -
 quick runs-mutants without-keep-winner WorkflowRun invariant:SuccessorFromWinner 10 auto -
+quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
 quick runs-core runs-dark WorkflowRun pass 20 auto -
@@ -41,11 +43,13 @@ quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
 quick runs-live-outside runs-live-outside WorkflowRun pass 15 auto -
 quick runs-core deadline-without-fresh-check RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-core deadline-without-gap-resets RunDeadline invariant:CreditIsObserved 10 auto -
+quick runs-core deadline-without-report-once RunDeadline invariant:ReportCountsOnce 10 auto -
 quick runs-core runs-deadline RunDeadline pass 10 auto -
 quick runs-commands commands-without-replay-recheck RunCommands invariant:OneRunPerIdentity 10 auto -
 quick runs-commands commands-without-digest-checked RunCommands invariant:ReplayMatchesContent 10 auto -
 quick runs-commands commands-without-retry-keeps-placement RunCommands invariant:RetryInCurrentPlacement 10 auto -
-quick runs-commands commands-without-ahead-rereported RunCommands property:StopFactAccepted 10 1 ReportArrive(2),ReportArrive(1),AckArrive(1),AckArrive(2)
+quick runs-commands commands-without-placement-epoch RunCommands invariant:RetryInCurrentPlacement 10 auto -
+quick runs-commands commands-without-ahead-rereported RunCommands property:StopFactAccepted 10 1 ReportArrive(2),ReportArrive(1),AckArrive,AckArrive
 quick runs-commands commands-without-outbox-until-ack RunCommands property:CommandsApplied 10 auto -
 quick runs-commands commands-without-stale-ignored RunCommands property:OldReportKeepsFact 10 auto -
 quick runs-commands runs-commands RunCommands pass 10 auto -
