@@ -39,7 +39,7 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 	if err != nil {
 		return nil, err
 	}
-	syncClient, err := backgroundloops.NewSyncClient(cfg, nil, logger)
+	syncClient, _, err := backgroundloops.NewSyncClient(cfg, nil, logger)
 	if err != nil {
 		return nil, err
 	}

@@ -47,9 +47,17 @@ import (
 	pkglogging "github.com/getloopscale/loop-runtime/pkg/logging"
 )
 
-// setupHealthServices creates deep health checkers for critical dependencies.
-func setupHealthServices(cfg config.Config) []healthhttp.ServiceHealthChecker {
+// setupHealthServices creates deep health checkers for critical dependencies. With a token
+// provider in workflows, its own check comes first: a provider that holds no token yet, on
+// the empty Secret pre-core wrote before the argocd-token seed, refuses deploys and degrades
+// the deep health, and the readiness probe stays out of it (#1016, #1402).
+func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhttp.ServiceHealthChecker {
 	var healthServices []healthhttp.ServiceHealthChecker
+	if workflows != nil {
+		if token, ok := workflows.ArgoCDToken.(healthhttp.ServiceHealthChecker); ok {
+			healthServices = append(healthServices, token)
+		}
+	}
 	if cfg.ArgocdURL != "" {
 		healthServices = append(healthServices, healthhttp.NewHTTPServiceChecker(
 			"argocd", cfg.ArgocdURL+"/api/v1/applications", cfg.ArgocdToken, nil))
