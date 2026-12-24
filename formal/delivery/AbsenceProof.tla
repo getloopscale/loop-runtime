@@ -49,7 +49,7 @@ CONSTANTS
     StaleAdmission, \* admission reads the namespace from the API server's cache, which can still hold
                     \* the namespace gone before when the name is created again (#1249)
     CheckSystemLive, \* the cleanup admission reads the namespace from the API server, not its cache,
-                    \* for the CREATEs of the controllers that write in every new namespace (#1249)
+                    \* for the CREATEs it is sent in a namespace (#1249, #1298)
     CheckSystemFenced, \* the barrier puts those controllers' CREATEs in the environment's namespace on
                     \* record, and refuses them once the record is closed (#1235)
     CheckSystemFencedAgain, \* ... in the namespace created again too, where its live read finds the
@@ -80,11 +80,11 @@ VARIABLES
     absent,       \* the operator declared the environment absent
     label,        \* the namespace's label: "env" (the environment's) or "cleanup"
     recreated,    \* the operator created the gone namespace again
-    sys,          \* a system write in the recreated namespace: "none", "pending", "stored", "done" or "orphan"
+    sys,          \* a system write in the recreated namespace: "none", one of Admitting, "pending",
+                  \* "stored", "done" or "orphan"
     sys1,         \* a system write in the first incarnation: "none", "pending", "stored", "done" or "orphan"
     late,         \* a write naming no owner, by a user neither fenced nor a system creator, in the
-                  \* namespace created again: "none", "checking" (between two registrations),
-                  \* "pending", "stored", "done" or "orphan"
+                  \* namespace created again: as sys
     nsAdmitted,   \* CREATEs of the namespace again admitted so far
     nsPending,    \* CREATEs of the namespace again admitted and not ended
     releasedHere, \* the release on record is of the namespace as it is now, not of one gone before
@@ -316,13 +316,59 @@ DeleteRecreated == recreated /\ ~absent /\ DeleteNamespace /\ UNCHANGED nsv
 \* is finalized, or stored after it is gone, stays ("orphan"). CheckEmpty and List do not see sys or sys1: the
 \* proof must not need them to, and NoObjectAfterAbsent checks them directly. A fenced write
 \* ends on the record when it ends (StoreSystem1 is fair): one whose webhook fails after it
-\* put it on record never ends, and that is #1246. AdmitSystem, in the namespace created again,
-\* is not fenced: the cleanup admission decides there, on a live read of the namespace.
+\* put it on record never ends, and that is #1246.
+\*
+\* A CREATE in the namespace created again, by a system creator (sys) or by anyone else (late),
+\* passes admission in steps, and the API server's namespace cache can catch up between any two
+\* (#1298, #1322):
+\*   - arriving, while the namespace is active (the namespace lifecycle admission): the
+\*     exclusion, on its own read of the cache, refuses everyone but the fenced writers and the
+\*     system creators in a namespace it sees with the environment's label. The barrier fences
+\*     a system creator's write there on its live read of the namespace (#1235). The two
+\*     evaluations are one step, and that loses no behavior: between them only the cache can
+\*     catch up (CatchUp) and the namespace can start terminating, the two commute, and the
+\*     later steps may still take place after either.
+\*   - "checking": the cleanup admission's first registration chooses the write on its own read
+\*     of the cache (CleanupSelection). Chosen, the admission reads the namespace and refuses
+\*     the write if it carries the cleanup label or cannot be read (CheckSystemLive), or if the
+\*     cache shows the label (~CheckSystemLive).
+\*   - "second": with CleanupSelection "labels", the registration of the environment's label,
+\*     on its own read of the cache.
+\* A refused write goes back to "none": the writer may try again. One that no step refuses is
+\* "pending", and is stored at any later time.
+Admitting == {"checking", "second"}
+
+\* What a registration or a policy reads from the cache: the namespace gone before, with the
+\* environment's label, while the cache is stale.
+CachedLabel == IF stale THEN "env" ELSE label
+
+\* The cleanup admission's decision on a write it is sent.
+CleanupRefuses ==
+    IF CheckSystemLive THEN phase = "gone" \/ label = "cleanup" ELSE CachedLabel = "cleanup"
+
+\* The cleanup admission's first registration sends it the write.
+FirstSent ==
+    IF CleanupSelection = "name" THEN TRUE ELSE CachedLabel = "cleanup"
+
+\* One step of the cleanup admission for a write in state x, from "checking" or "second".
+CleanupStep(x) ==
+    IF x = "checking"
+      THEN IF FirstSent
+             THEN IF CleanupRefuses THEN "none" ELSE "pending"
+             ELSE IF CleanupSelection = "labels" THEN "second" ELSE "pending"
+      ELSE IF CachedLabel = "env"
+             THEN IF CleanupRefuses THEN "none" ELSE "pending"
+             ELSE "pending"
+
+\* The exclusion admits a system creator. The barrier reads the namespace live: it fences the
+\* write only where the label is there.
 AdmitSystem ==
-    \* A stale cache shows the namespace gone before: active, with the environment's label.
-    /\ recreated /\ phase = "active" /\ (label = "env" \/ (stale /\ ~CheckSystemLive)) /\ sys = "none" /\ sys' = "pending"
-    \* The barrier reads the namespace live: it fences the write only where the label is there.
-    /\ (label = "env" /\ CheckSystemFencedAgain) => ~closed
+    /\ recreated /\ phase = "active" /\ sys = "none"
+    /\ ~(label = "env" /\ CheckSystemFencedAgain /\ closed) /\ sys' = "checking"
+    /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
+
+CheckSystem ==
+    /\ sys \in {"checking", "second"} /\ sys' = CleanupStep(sys)
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys1, late, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
 
 \* Stored in the namespace, the namespace controller deletes it; stored after, it stays.
@@ -353,27 +399,15 @@ FinalizeNs ==
     /\ Finalize /\ sys' = Left1(sys) /\ sys1' = Left1(sys1) /\ late' = Left1(late)
     /\ UNCHANGED <<label, recreated, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
 
-\* Anyone else writes in the namespace created again only where admission takes it for the
-\* environment's: the exclusion lets only the fenced writers and the system creators create in a
-\* namespace with the environment's label, and the cleanup admission refuses every CREATE it is
-\* sent in one marked for cleanup, on the namespace read live. Every user the exclusion lets in
-\* is modeled already; this one stands for the exclusion not being installed in front. The API
-\* server evaluates each registration's namespace selector on its own read of the cache:
-\*   - "marked": a cache that shows the namespace gone before selects nothing, and the write is
-\*     admitted;
-\*   - "labels": the registration of the cleanup label is not selected on that view, and the
-\*     cache can catch up before the registration of the environment's label is evaluated
-\*     (SecondLook);
-\*   - "name": the one registration reads no label, so the write is always sent, and refused.
+\* Anyone else's CREATE in the namespace created again. Every user the exclusion lets in where
+\* it sees the environment's label is modeled already, as a fenced writer or a system creator;
+\* this one is refused there, and otherwise meets the cleanup admission.
 AdmitLate ==
-    /\ recreated /\ phase = "active" /\ stale /\ CleanupSelection \in {"marked", "labels"} /\ late = "none"
-    /\ late' = IF CleanupSelection = "marked" THEN "pending" ELSE "checking"
+    /\ recreated /\ phase = "active" /\ late = "none" /\ CachedLabel # "env" /\ late' = "checking"
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
 
-\* The registration of the environment's label, on the cache as it is now: still stale, it sends
-\* the write, which is refused; caught up, it does not, and the write is admitted.
-SecondLook ==
-    /\ late = "checking" /\ late' = IF stale THEN "none" ELSE "pending"
+CheckLate ==
+    /\ late \in {"checking", "second"} /\ late' = CleanupStep(late)
     /\ UNCHANGED <<phase, closed, writers, content, binding, sawEmpty, operator, label, recreated, sys, sys1, nsAdmitted, nsPending, releasedHere, recVer, proof, proofVer, stale>>
 
 StoreLate ==
@@ -392,8 +426,9 @@ Next ==
     \/ Kept(Close) \/ Kept(DeleteNamespace) \/ DeleteContentNs \/ Kept(CheckEmpty) \/ FinalizeNs
     \/ Kept(SeeTerminating) \/ Kept(SeeDrained) \/ Kept(List) \/ MarkReleaseHere \/ Kept(RemoveFinalizer)
     \/ TakeProof \/ DeclareAbsent \/ DropProof
-    \/ StoreHold \/ AdmitRecreate \/ StoreRecreate \/ FailRecreate \/ DeleteRecreated \/ AdmitSystem \/ StoreSystem
-    \/ AdmitSystem1 \/ StoreSystem1 \/ AdmitLate \/ SecondLook \/ StoreLate \/ CatchUp
+    \/ StoreHold \/ AdmitRecreate \/ StoreRecreate \/ FailRecreate \/ DeleteRecreated
+    \/ AdmitSystem \/ CheckSystem \/ StoreSystem
+    \/ AdmitSystem1 \/ StoreSystem1 \/ AdmitLate \/ CheckLate \/ StoreLate \/ CatchUp
 
 Fairness ==
     /\ WF_vars(Kept(StoreFenced) \/ Kept(FailFenced)) /\ WF_vars(Kept(StoreUnfenced))
@@ -401,7 +436,8 @@ Fairness ==
     /\ WF_vars(Kept(SeeTerminating)) /\ WF_vars(Kept(SeeDrained)) /\ WF_vars(Kept(List))
     /\ WF_vars(MarkReleaseHere) /\ WF_vars(Kept(RemoveFinalizer)) /\ WF_vars(TakeProof) /\ WF_vars(DeclareAbsent) /\ WF_vars(DropProof)
     /\ WF_vars(StoreHold) /\ WF_vars(AdmitRecreate) /\ WF_vars(StoreRecreate \/ FailRecreate)
-    /\ WF_vars(DeleteRecreated) /\ WF_vars(StoreSystem) /\ WF_vars(StoreSystem1) /\ WF_vars(SecondLook) /\ WF_vars(StoreLate) /\ WF_vars(CatchUp)
+    /\ WF_vars(DeleteRecreated) /\ WF_vars(CheckSystem) /\ WF_vars(StoreSystem) /\ WF_vars(StoreSystem1)
+    /\ WF_vars(CheckLate) /\ WF_vars(StoreLate) /\ WF_vars(CatchUp)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -409,9 +445,9 @@ TypeOK ==
     /\ phase \in {"active", "terminating", "gone"}
     /\ binding \in {"pending", "held", "released", "absent", "orphan"}
     /\ label \in {"env", "cleanup"}
-    /\ sys \in {"none", "pending", "stored", "done", "orphan"}
+    /\ sys \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
     /\ sys1 \in {"none", "pending", "stored", "done", "orphan"}
-    /\ late \in {"none", "checking", "pending", "stored", "done", "orphan"}
+    /\ late \in {"none", "pending", "stored", "done", "orphan"} \cup Admitting
     /\ fPending <= fAdmitted /\ fAdmitted <= MaxFenced
     /\ uPending <= uAdmitted /\ uAdmitted <= MaxUnfenced
     /\ nsPending <= nsAdmitted /\ nsAdmitted <= MaxRecreate
@@ -419,6 +455,11 @@ TypeOK ==
 \* Once the environment is declared absent, nothing of it is left in etcd, then or
 \* later: absent stays TRUE, so an orphan stored after the declaration violates it.
 NoObjectAfterAbsent == absent => (fOrphans = 0 /\ uOrphans = 0 /\ sys # "orphan" /\ sys1 # "orphan" /\ late # "orphan" /\ binding # "orphan")
+
+\* Not a property of the protocol: a check that the model lets a write of a user neither fenced
+\* nor a system creator reach the cleanup admission in the namespace created again, so the
+\* configurations that hold do not hold because none ever does (#1322).
+LateNeverChecked == late \notin {"checking", "second"}
 
 \* Nothing creates the namespace again once the environment is deleted: no pass would delete
 \* it (#1236).
