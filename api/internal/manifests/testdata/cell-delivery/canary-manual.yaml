@@ -310,8 +310,6 @@ spec:
   - kind: Rule
     match: Host(`tenant-a-shop-api-canary-manual.apps.example.com`)
     middlewares:
-    - name: rate-limit
-      namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-canary-manual
     services:
@@ -366,8 +364,6 @@ spec:
   - kind: Rule
     match: Host(`api.example.org`)
     middlewares:
-    - name: rate-limit
-      namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-canary-manual
     services:

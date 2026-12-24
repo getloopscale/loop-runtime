@@ -193,7 +193,7 @@ func TestEveryRouteOfAnAppAtZeroWritesItsRouteHeader(t *testing.T) {
 			t.Fatalf("parse IngressRoute: %v", err)
 		}
 		for _, r := range route.Spec.Routes {
-			if len(r.Services) != 1 || r.Services[0].Name != "keda-add-ons-http-interceptor-proxy" {
+			if len(r.Services) != 1 || r.Services[0] != (traefikRouteService{Name: InterceptorService, Port: InterceptorPort}) {
 				t.Errorf("route %q goes to %+v, want the interceptor", r.Match, r.Services)
 				continue
 			}
@@ -207,6 +207,45 @@ func TestEveryRouteOfAnAppAtZeroWritesItsRouteHeader(t *testing.T) {
 	for _, host := range []string{"acme-webapp-api-production.getloopscale.app.com", "api.mycompany.com", "shop.mycompany.com"} {
 		if !routed["Host(`"+host+"`)"] {
 			t.Errorf("no route for %s to the interceptor; routed %v", host, routed)
+		}
+	}
+}
+
+// The route of an app at zero reaches the interceptor through an ExternalName Service of its
+// own namespace, since a cell's Traefik takes no reference across namespaces (#1324). The
+// render writes that Service once for the environment, only when an app scales to zero.
+func TestTheInterceptorIsReachedThroughAServiceOfTheEnvironment(t *testing.T) {
+	input := baseInput()
+	second := scaleToZeroServer()
+	second.Name = "web"
+	input.Apps = []AppManifestInput{scaleToZeroServer(), second}
+
+	rendered := mustRender(t, input)
+	ns := routesOf(t, input)[0].Metadata.Namespace
+	var found []k8sExternalNameService
+	for _, doc := range docsOfKind(t, rendered, "Service") {
+		var svc k8sExternalNameService
+		if err := sigsyaml.Unmarshal([]byte(doc), &svc); err != nil {
+			t.Fatalf("parse Service: %v", err)
+		}
+		if svc.Metadata.Name == InterceptorService {
+			found = append(found, svc)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("rendered %d Services named %s for two apps at zero, want 1", len(found), InterceptorService)
+	}
+	svc := found[0]
+	if svc.Metadata.Namespace != ns || svc.Spec.Type != "ExternalName" ||
+		svc.Spec.ExternalName != "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local" ||
+		len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 8080 {
+		t.Fatalf("Service %+v, want an ExternalName to the interceptor on 8080 in %s", svc, ns)
+	}
+
+	input.Apps = []AppManifestInput{{Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123"}}
+	for _, doc := range docsOfKind(t, mustRender(t, input), "Service") {
+		if strings.Contains(doc, "ExternalName") {
+			t.Errorf("rendered an ExternalName Service for an environment with no app at zero:\n%s", doc)
 		}
 	}
 }

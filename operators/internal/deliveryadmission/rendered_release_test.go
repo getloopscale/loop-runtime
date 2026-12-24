@@ -239,6 +239,8 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		}
 		admitted := variant("-v", setRules(map[string]any{"headers": []any{header(own)}}))
 		expectAllowed(t, "operator writes an InterceptorRoute with its own route header", c.operator.Create(ctx, admitted, client.DryRunAll))
+	case "Service":
+		refusedExternalNames(t, c, want)
 	case "Middleware":
 		if _, found, _ := unstructured.NestedStringMap(want.Object, "spec", "headers", "customRequestHeaders"); !found {
 			return
@@ -266,7 +268,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		for _, r := range routesOf {
 			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
 			for _, svc := range services {
-				if svc.(map[string]any)["name"] == "keda-add-ons-http-interceptor-proxy" {
+				if svc.(map[string]any)["name"] == "interceptor" {
 					toInterceptor = true
 				}
 			}
@@ -295,7 +297,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shop-api-route", "namespace": "loop-runtime-other-env"})
 			}))), writesPolicy, ingressRule)
 		// Each rule alone: another environment's Middleware before the route header, and a route
-		// header Middleware of the shared traefik namespace at the end.
+		// header Middleware of the traefik namespace at the end.
 		expectPolicy(t, "operator writes a route through another environment's Middleware before its route header",
 			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
 				return append(append(m[:len(m)-1:len(m)-1], map[string]any{"name": "tap", "namespace": "loop-runtime-other-env"}), m[len(m)-1])
@@ -304,8 +306,8 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 			c.operator.Create(ctx, variant("-v", editMiddlewares(func(m []any) []any {
 				return append(m[:len(m)-1:len(m)-1], map[string]any{"name": "shared-route", "namespace": "traefik"})
 			}))), writesPolicy, ingressRule)
-		// An app's own Service may carry the interceptor's name (project keda-add-ons, app
-		// http-interceptor-proxy): a route to it in its own namespace needs no route header.
+		// An app's own Service may carry the KEDA proxy's name (project keda-add-ons, app
+		// http-interceptor-proxy): it is no interceptor, and a route to it needs no route header.
 		local := variant("-local", func(o *unstructured.Unstructured) {
 			editMiddlewares(func(m []any) []any { return m[:len(m)-1] })(o)
 			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
@@ -316,9 +318,70 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 				t.Fatal(err)
 			}
 		})
-		expectAllowed(t, "operator writes a route to a Service of its own namespace named as the interceptor", c.operator.Create(ctx, local, client.DryRunAll))
+		expectAllowed(t, "operator writes a route to a Service of its own namespace named as the KEDA proxy", c.operator.Create(ctx, local, client.DryRunAll))
+		// A route rendered before the interceptor Service leads to the keda Service itself, and
+		// stays admitted until every environment is rendered again (#1324): with its route header
+		// Middleware, and never without it.
+		toKeda := func(o *unstructured.Unstructured) {
+			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range rs {
+				rs[i].(map[string]any)["services"] = []any{map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}}
+			}
+			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expectAllowed(t, "operator writes a route rendered before the interceptor Service, to the keda Service with its route header",
+			c.operator.Create(ctx, variant("-legacy", toKeda), client.DryRunAll))
+		expectPolicy(t, "operator writes a route to the keda Service without the route header Middleware",
+			c.operator.Create(ctx, variant("-legacy", func(o *unstructured.Unstructured) {
+				toKeda(o)
+				editMiddlewares(func(m []any) []any { return m[:len(m)-1] })(o)
+			})), writesPolicy, ingressRule)
 		refusedPathsToTheInterceptor(t, c, ns, want.GetLabels())
 	}
+}
+
+// refusedExternalNames writes, beside a rendered Service, the Services that would make the cell's
+// Traefik a proxy to a host of the tenant's choosing or pass for the interceptor, and wants each
+// refused by the writes policy: an ExternalName Service is the interceptor Service, named
+// interceptor and naming the KEDA HTTP interceptor, and the interceptor Service is ExternalName.
+// The rendered Services, the interceptor's among them, are the admitted side.
+func refusedExternalNames(t *testing.T, c *cell, want *unstructured.Unstructured) {
+	t.Helper()
+	const rule = "A Service is ExternalName exactly when it is named interceptor"
+	external := func(name, host string) *unstructured.Unstructured {
+		svc := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "v1", "kind": "Service",
+			"metadata": map[string]any{"namespace": want.GetNamespace(), "name": name},
+			"spec": map[string]any{
+				"type": "ExternalName", "externalName": host,
+				"ports": []any{map[string]any{"port": int64(8080), "targetPort": int64(8080), "protocol": "TCP"}},
+			},
+		}}
+		svc.SetLabels(want.GetLabels())
+		return svc
+	}
+	const fqdn = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local"
+	for what, svc := range map[string]*unstructured.Unstructured{
+		"the interceptor Service naming a host outside the cell":       external("interceptor", "attacker.example.com"),
+		"the interceptor Service naming another environment's app":     external("interceptor", "shop-api.loop-runtime-other-env.svc.cluster.local"),
+		"the interceptor Service naming the interceptor without a dot": external("interceptor", "keda-add-ons-http-interceptor-proxy.keda"),
+		"an ExternalName Service under another name":                   external("keda-proxy", fqdn),
+		"an ExternalName Service named as the KEDA proxy":              external("keda-add-ons-http-interceptor-proxy", fqdn),
+	} {
+		expectPolicy(t, "operator writes "+what, c.operator.Create(context.Background(), svc), writesPolicy, rule)
+	}
+	selecting := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"namespace": want.GetNamespace(), "name": "interceptor"},
+		"spec": map[string]any{
+			"selector": map[string]any{"app": "shop-api"},
+			"ports":    []any{map[string]any{"port": int64(8080), "targetPort": int64(8080), "protocol": "TCP"}},
+		},
+	}}
+	selecting.SetLabels(want.GetLabels())
+	expectPolicy(t, "operator writes an interceptor Service that selects pods", c.operator.Create(context.Background(), selecting), writesPolicy, rule)
 }
 
 // refusedHostsAndServices writes copies of an admitted IngressRoute whose routes claim a host the
@@ -358,6 +421,7 @@ func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*u
 	}
 	const serviceRule = "leads to Services of its own namespace or to the KEDA HTTP interceptor"
 	for name, svc := range map[string]map[string]any{
+		"the interceptor Service of another environment":    {"name": "interceptor", "namespace": "loop-runtime-other-env", "port": int64(8080)},
 		"another environment's Service":                     {"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)},
 		"another environment's TraefikService":              {"name": "shop-api", "namespace": "loop-runtime-other-env", "kind": "TraefikService"},
 		"a Service named as the interceptor elsewhere":      {"name": "keda-add-ons-http-interceptor-proxy", "namespace": "loop-runtime-other-env", "port": int64(8080)},
@@ -418,9 +482,20 @@ func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*u
 // passing the route header Middleware, and wants each refused by the writes policy.
 func refusedPathsToTheInterceptor(t *testing.T, c *cell, ns string, labels map[string]string) {
 	t.Helper()
-	interceptor := map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}
+	// The namespace's interceptor Service, and the keda Service that routes rendered before it
+	// name (#1324): both are the interceptor.
+	for _, interceptor := range []map[string]any{
+		{"name": "interceptor", "port": int64(8080)},
+		{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)},
+	} {
+		refusedPathsTo(t, c, ns, labels, interceptor)
+	}
+}
+
+func refusedPathsTo(t *testing.T, c *cell, ns string, labels map[string]string, interceptor map[string]any) {
+	t.Helper()
 	local := map[string]any{"name": "shop-api", "port": int64(8080)}
-	const rule = "Only an IngressRoute route leads to the KEDA HTTP interceptor"
+	const rule = "Only an IngressRoute route leads to the KEDA HTTP interceptor or the interceptor Service"
 	for name, spec := range map[string]map[string]any{
 		"weighted":            {"weighted": map[string]any{"services": []any{local, interceptor}}},
 		"highestRandomWeight": {"highestRandomWeight": map[string]any{"services": []any{interceptor}}},
@@ -518,7 +593,7 @@ func refusedReferencesAcrossNamespaces(t *testing.T, c *cell, variant func(strin
 			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
 			for i := range rs {
 				r := rs[i].(map[string]any)
-				r["services"] = []any{map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}}
+				r["services"] = []any{map[string]any{"name": "interceptor", "port": int64(8080)}}
 				r["middlewares"] = []any{map[string]any{"name": want.GetName() + "-route", "namespace": ""}}
 			}
 			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
@@ -557,8 +632,8 @@ func refusedReferencesAcrossNamespaces(t *testing.T, c *cell, variant func(strin
 		"errors to its own Service":       errorsOf(local),
 		"tap request to its own Service":  {"tap": map[string]any{"request": map[string]any{"service": local}}},
 		"tap response to its own Service": {"tap": map[string]any{"response": map[string]any{"service": local}}},
-		"chain of its own Middleware":     {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "basic-auth"}}}},
 		"chain of a traefik Middleware":   {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "shared", "namespace": "traefik"}}}},
+		"chain of its own Middleware":     {"chain": map[string]any{"middlewares": []any{map[string]any{"name": "basic-auth"}}}},
 	} {
 		mw := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",

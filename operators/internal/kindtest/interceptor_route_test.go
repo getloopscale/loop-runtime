@@ -28,7 +28,8 @@ import (
 var interceptorRouteGVK = schema.GroupVersionKind{Group: "http.keda.sh", Version: "v1beta1", Kind: "InterceptorRoute"}
 
 // The objects the API renders for a server that scales to zero (api/internal/manifests,
-// buildInterceptorRoute, buildRouteHeader and buildScaledObject), reduced to what the
+// buildInterceptorRoute, buildRouteHeader, buildScaledObject and buildEnvironmentRouting's
+// interceptor Service, an ExternalName to the interceptor), reduced to what the
 // interceptor and Traefik read. The InterceptorRoute matches only the X-LoopScale-Route header
 // with its own namespace and name; the route Middleware writes that header on every route of
 // the IngressRoute, one route per host, over whatever the client sent.
@@ -84,7 +85,7 @@ func scaleToZeroObjects(ns, app string, hosts ...string) []*unstructured.Unstruc
 		routes = append(routes, map[string]any{
 			"match": "Host(`" + host + "`)", "kind": "Rule",
 			"middlewares": []any{map[string]any{"name": app + "-route", "namespace": ns}},
-			"services":    []any{map[string]any{"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "port": int64(8080)}},
+			"services":    []any{map[string]any{"name": "interceptor", "port": int64(8080)}},
 		})
 	}
 	ingress := &unstructured.Unstructured{Object: map[string]any{
@@ -92,7 +93,16 @@ func scaleToZeroObjects(ns, app string, hosts ...string) []*unstructured.Unstruc
 		"metadata": map[string]any{"namespace": ns, "name": app},
 		"spec":     map[string]any{"entryPoints": []any{"websecure"}, "routes": routes},
 	}}
-	return []*unstructured.Unstructured{route, so, header, ingress}
+	interceptor := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Service",
+		"metadata": map[string]any{"namespace": ns, "name": "interceptor"},
+		"spec": map[string]any{
+			"type":         "ExternalName",
+			"externalName": "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local",
+			"ports":        []any{map[string]any{"port": int64(8080), "targetPort": int64(8080), "protocol": "TCP"}},
+		},
+	}}
+	return []*unstructured.Unstructured{route, so, header, interceptor, ingress}
 }
 
 // throughTraefik sends GET path to host on Traefik's websecure entry point, with the extra

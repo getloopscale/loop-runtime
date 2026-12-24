@@ -222,6 +222,11 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 		}
 		raw = append(raw, docs...)
 	}
+	shared, err := buildEnvironmentRouting(scope)
+	if err != nil {
+		return nil, fmt.Errorf("manifests: environment routing: %w", err)
+	}
+	raw = append(raw, shared...)
 	docs := make([]K8sDoc, 0, len(raw))
 	for _, body := range raw {
 		docs = append(docs, K8sDoc{YAML: body})

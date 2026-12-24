@@ -37,23 +37,70 @@ func buildService(ri renderScope, app AppManifestInput, port int) k8sService {
 	}
 }
 
-// AppRateLimitMiddleware and AppMiddlewareNamespace name the cells' shared rate limit every
-// app route references first (infra/helm/traefik/middlewares.yaml): 100 requests a second
-// and a burst of 200 per client, keyed as #393 describes (#677). Each Traefik pod keeps its
-// own counters in memory, so a cell with two pods admits up to twice that.
+// An app route references only Middlewares of its own namespace: the Traefik of a cell takes no
+// reference across namespaces (infra/helm/traefik/values-cell.yaml, #1324).
 //
-// Then each route references its app's body cap (#678), a buffering middleware rendered
-// beside the route (buildBodyLimit), so it reaches the cell with the route and never after
-// it: Traefik disables a route whose middleware does not exist. The rate limit goes first,
-// so a flood is refused before a body is buffered.
+// The cells' rate limit (infra/helm/traefik/middlewares.yaml: 100 requests a second and a
+// burst of 200 per client, keyed as #393 describes, #677) is not a route Middleware: the cell's
+// websecure entry point puts it in front of every route it serves (values-cell.yaml). Traefik
+// builds one limiter per route from it, so each route counts its own requests, as when the
+// routes named it; and each Traefik pod keeps its own counters in memory, so a cell with two
+// pods admits up to twice that.
+//
+// Each route references its app's body cap (#678), a buffering middleware rendered beside the
+// route (buildBodyLimit), so it reaches the cell with the route and never after it: Traefik
+// disables a route whose middleware does not exist. The entry point's rate limit runs before
+// it, so a flood is refused before a body is buffered.
 //
 // No other middleware: one that sets headers would replace the per-request CSP nonce apps
 // send (#59), and the cells' body-limit buffers the whole response, which would hold a
 // streamed answer until it ends.
+
+// The route of an app that scales to zero leads to InterceptorService, an ExternalName Service
+// of the environment's namespace whose external name is the KEDA HTTP interceptor
+// (keda-add-ons-http 0.16.0 names its proxy Service keda-add-ons-http-interceptor-proxy, in
+// the keda namespace). The admission policies admit an ExternalName Service in a tenant
+// namespace only with this name and this external name. The name has no hyphen, so no app's
+// Service, whose name is <project>-<app...>, can take it.
 const (
-	AppRateLimitMiddleware = "rate-limit"
-	AppMiddlewareNamespace = "traefik"
+	InterceptorService      = "interceptor"
+	InterceptorExternalName = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local"
+	InterceptorPort         = 8080
 )
+
+// environmentLabels are the labels of an object the renderer writes once for the whole
+// environment, not for one app.
+func environmentLabels(ri renderScope) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/managed-by":         "loop-runtime",
+		"runtime.getloopscale.com/tenant":      ri.TenantID,
+		"runtime.getloopscale.com/project":     ri.ProjectID,
+		"runtime.getloopscale.com/environment": ri.Environment,
+	}
+}
+
+// buildEnvironmentRouting is what the routes of the environment share: the interceptor's
+// Service when an app scales to zero, written once however many do.
+func buildEnvironmentRouting(ri renderScope) ([]string, error) {
+	var docs docSet
+	for _, app := range ri.Apps {
+		if app.Type == ServiceTypeWorker || !isScaleToZero(app.Autoscaling) {
+			continue
+		}
+		docs.add(k8sExternalNameService{
+			APIVersion: "v1",
+			Kind:       "Service",
+			Metadata:   k8sMetadata{Name: InterceptorService, Namespace: ri.ns, Labels: environmentLabels(ri)},
+			Spec: k8sExternalNameServiceSpec{
+				Type:         "ExternalName",
+				ExternalName: InterceptorExternalName,
+				Ports:        []k8sServicePort{{Port: InterceptorPort, TargetPort: InterceptorPort, Protocol: "TCP"}},
+			},
+		})
+		break
+	}
+	return docs.result()
+}
 
 // bodyLimitName is the name of an app's body-limit middleware, in the app's namespace.
 func bodyLimitName(resName string) string { return resName + "-body-limit" }
@@ -69,7 +116,7 @@ func routeHeaderMiddlewareName(resName string) string { return resName + "-route
 // appRouteMiddlewares is what every route of an app references. A route to the interceptor
 // ends with the app's route header Middleware.
 func appRouteMiddlewares(ri renderScope, app AppManifestInput, resName string) []traefikRouteMiddleware {
-	mws := []traefikRouteMiddleware{{Name: AppRateLimitMiddleware, Namespace: AppMiddlewareNamespace}}
+	var mws []traefikRouteMiddleware
 	if ri.AppRequestBodyLimit != NoRequestBodyLimit {
 		mws = append(mws, traefikRouteMiddleware{Name: bodyLimitName(resName), Namespace: ri.ns})
 	}
@@ -173,11 +220,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 	//   3. Direct to Service for legacy / standard apps.
 	serviceTarget := traefikRouteService{Name: resName, Port: port}
 	if isScaleToZero(app.Autoscaling) {
-		serviceTarget = traefikRouteService{
-			Name:      "keda-add-ons-http-interceptor-proxy",
-			Namespace: "keda",
-			Port:      8080,
-		}
+		serviceTarget = traefikRouteService{Name: InterceptorService, Port: InterceptorPort}
 	} else if ri.ProgressiveDelivery {
 		// EC-2 fix: Kind=TraefikService routes to the weighted CRD; the
 		// TraefikService itself defines port/services internally.
@@ -260,11 +303,7 @@ func buildIngressResources(ri renderScope, app AppManifestInput, port int) ([]st
 		// delivery is enabled, otherwise canary traffic split is bypassed.
 		cdServiceTarget := traefikRouteService{Name: resName, Port: port}
 		if isScaleToZero(app.Autoscaling) {
-			cdServiceTarget = traefikRouteService{
-				Name:      "keda-add-ons-http-interceptor-proxy",
-				Namespace: "keda",
-				Port:      8080,
-			}
+			cdServiceTarget = traefikRouteService{Name: InterceptorService, Port: InterceptorPort}
 		} else if ri.ProgressiveDelivery {
 			cdServiceTarget = traefikRouteService{
 				Name: resName,
