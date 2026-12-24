@@ -247,8 +247,10 @@ const SystemWebhookName = "system." + WebhookName
 // The cleanup admission (CleanupWebhooks) already sends the barrier these same CREATEs in every
 // namespace. It answers within 3 seconds or fails closed: the controllers try again, so a
 // barrier down shows as a new namespace's ServiceAccount and CA late, never as an object on no
-// record.
-func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []string) admissionregistrationv1.ValidatingWebhook {
+// record. It is not sent the CREATEs in exempt (ExemptNamespaces): the barrier's own pods need
+// their namespace's ServiceAccount and CA to start, and a cell whose barrier is down could not
+// bring it back (#1296).
+func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users, exempt []string) admissionregistrationv1.ValidatingWebhook {
 	quoted := make([]string, 0, len(users))
 	for _, u := range users {
 		quoted = append(quoted, strconv.Quote(u))
@@ -264,10 +266,20 @@ func SystemWebhook(client admissionregistrationv1.WebhookClientConfig, users []s
 				Resources: []string{"serviceaccounts", "configmaps"}, Scope: &namespaced},
 		}},
 		MatchConditions: []admissionregistrationv1.MatchCondition{
+			notExemptCondition(exempt),
 			{Name: "system-creators", Expression: "request.userInfo.username in [" + strings.Join(quoted, ", ") + "]"},
 		},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}
+}
+
+// notExemptCondition holds for a request outside the namespaces of exempt.
+func notExemptCondition(exempt []string) admissionregistrationv1.MatchCondition {
+	names := make([]string, len(exempt))
+	for i, ns := range exempt {
+		names[i] = strconv.Quote(ns)
+	}
+	return admissionregistrationv1.MatchCondition{Name: "not-exempt", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])"}
 }
 
 // maxReview bounds the AdmissionReview body read. A request to the API server is at most 3 MiB,

@@ -1,0 +1,302 @@
+{{- if .Values.cellBarrier.enabled }}
+{{- $b := .Values.cellBarrier }}
+{{- $ns := "loop-runtime-system" }}
+{{- if ne .Release.Namespace $ns }}
+{{- fail (printf "cellBarrier: the barrier server runs in %s, the namespace its registrations exempt; the release is in %s" $ns .Release.Namespace) }}
+{{- end }}
+{{- if ne .Values.cellDelivery.operatorServiceAccount "loop-runtime-delivery-operator" }}
+{{- fail "cellBarrier: files/cell-barrier-registrations.yaml fences loop-runtime-delivery-operator; regenerate it (TestChartRegistersWhatTheServerAnswers) for another operator" }}
+{{- end }}
+{{- $repository := $b.image.repository }}
+{{- if $b.image.registry }}
+{{- $repository = printf "%s/%s" ($b.image.registry | trimSuffix "/") $b.image.repository }}
+{{- end }}
+{{- $image := "" }}
+{{- if $b.image.digest }}
+{{- $image = printf "%s@%s" $repository $b.image.digest }}
+{{- else }}
+{{- $image = printf "%s:%s" $repository (required "cellBarrier.image.tag (or image.digest) is required when the barrier is enabled" $b.image.tag) }}
+{{- end }}
+# The cell's barrier server (#1296): cell-operator --controller=barrier-server answers the
+# barrier's fence, the cleanup admission, the namespace exclusion and the scale guard, and
+# files/cell-barrier-registrations.yaml registers them. Every registration fails closed, so
+# three pods on separate nodes keep the cell writable through a node's loss and a rollout.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+automountServiceAccountToken: true
+---
+# What the handlers read live: namespaces (the cleanup admission and the environment of a
+# namespace), and ScaledObjects (the scale guard).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loop-runtime-barrier
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get"]
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loop-runtime-barrier
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: loop-runtime-barrier
+subjects:
+  - kind: ServiceAccount
+    name: loop-runtime-barrier
+    namespace: {{ $ns }}
+---
+# The barrier's records: a ConfigMap per environment in the platform namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-barrier
+subjects:
+  - kind: ServiceAccount
+    name: loop-runtime-barrier
+    namespace: {{ $ns }}
+---
+# The serving key pair, signed by the cell's self-signed issuer below. cert-manager's CA
+# injector writes the CA into every registration of files/cell-barrier-registrations.yaml
+# (cert-manager.io/inject-ca-from), and the server reads a renewed key pair without a restart.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+spec:
+  secretName: loop-runtime-barrier-tls
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - loop-runtime-barrier.{{ $ns }}.svc
+  issuerRef:
+    kind: Issuer
+    name: loop-runtime-barrier
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  selector:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+spec:
+  minAvailable: {{ $b.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-barrier
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loop-runtime-barrier
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-barrier
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: {{ $b.replicas }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-barrier
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loop-runtime-barrier
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      serviceAccountName: loop-runtime-barrier
+      {{- with $b.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: loop-runtime-barrier
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: loop-runtime-barrier
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      containers:
+        - name: barrier
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $b.image.pullPolicy | default "IfNotPresent" }}
+          # The users here are the ones files/cell-barrier-registrations.yaml names:
+          # TestChartRegistersWhatTheServerAnswers builds the registrations from these
+          # arguments and compares them with the file.
+          args:
+            - --controller=barrier-server
+            - --operator=system:serviceaccount:{{ $ns }}:loop-runtime-delivery-operator
+            - --fenced-controllers=system:serviceaccount:cert-manager:cert-manager,system:serviceaccount:external-secrets:external-secrets
+            - --exclusion-system={{ join "," $b.exclusionSystem }}
+            - --platform-namespace={{ $ns }}
+            - --tls-dir=/var/run/loop-runtime/tls
+            - --webhook-bind-address=:9443
+            - --health-probe-bind-address=:8081
+          ports:
+            - name: webhook
+              containerPort: 9443
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+          resources:
+            {{- toYaml $b.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tls
+              mountPath: /var/run/loop-runtime/tls
+              readOnly: true
+      volumes:
+        # Mounted without subPath, so the kubelet swaps the files when cert-manager renews them.
+        - name: tls
+          secret:
+            secretName: loop-runtime-barrier-tls
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+---
+{{ .Files.Get "files/cell-barrier-registrations.yaml" }}
+{{- if .Values.alerts.enabled }}
+---
+# The API server refuses a write when it cannot call a registration that fails closed. Any
+# such refusal means the barrier server is down or unreachable, and the cell's writes in the
+# environments stop.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: loop-runtime-barrier-alerts
+  namespace: {{ .Values.alerts.namespace | quote }}
+  labels:
+    release: {{ .Values.alerts.prometheusReleaseLabel | quote }}
+    runtime.getloopscale.com/component: barrier
+spec:
+  groups:
+    - name: loop-runtime.barrier
+      rules:
+        - alert: LoopRuntimeBarrierUnreachable
+          expr: |
+            sum by (cluster, name) (rate(apiserver_admission_webhook_rejection_count{error_type="calling_webhook_error", name=~".*(barrier|exclusive)\\.runtime\\.getloopscale\\.com|scale-(bounds|chain)\\.runtime\\.getloopscale\\.com"}[5m])) > 0
+          for: 2m
+          labels:
+            severity: critical
+            loop_runtime_component: barrier
+          annotations:
+            summary: "The API server cannot call the barrier's webhook {{`{{ $labels.name }}`}}"
+            description: "Writes the webhook {{`{{ $labels.name }}`}} registers are refused for 2 minutes: the barrier server in {{ $ns }} is down or unreachable."
+        - alert: LoopRuntimeBarrierReplicasLow
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"} < {{ $b.minAvailable }}
+          for: 5m
+          labels:
+            severity: warning
+            loop_runtime_component: barrier
+          annotations:
+            summary: "Fewer than {{ $b.minAvailable }} barrier server pods are available"
+            description: "A node's loss now takes the cell's writes in the environments down."
+{{- end }}
+{{- end }}

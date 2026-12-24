@@ -12,6 +12,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apiserver/pkg/admission"
+	"k8s.io/apiserver/pkg/admission/plugin/cel"
+	"k8s.io/apiserver/pkg/admission/plugin/webhook"
+	"k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules"
+	"k8s.io/apiserver/pkg/authentication/user"
+	celenvironment "k8s.io/apiserver/pkg/cel/environment"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -117,7 +125,7 @@ func TestDuplicateSystemCreateEndsOnTheAuditLog(t *testing.T) {
 // without the environment label, and the CREATE would pass on no record.
 func TestSystemWebhookSelectsEveryNamespace(t *testing.T) {
 	url := "https://barrier.invalid/barrier"
-	hook := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &url}, barrier.SystemCreators)
+	hook := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &url}, barrier.SystemCreators, barrier.ExemptNamespaces("loop-runtime-system"))
 	if hook.NamespaceSelector != nil || hook.ObjectSelector != nil {
 		t.Fatalf("the system creators' registration selects by labels the API server reads from its cache: namespaces %v, objects %v",
 			hook.NamespaceSelector, hook.ObjectSelector)
@@ -137,5 +145,53 @@ func TestHandlerRefusesAUserThatIsBothControllerAndSystem(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), systemCreatorName) {
 		t.Fatalf("the handler took %s as both a controller and a system creator: %v", systemCreatorName, err)
+	}
+}
+
+// The system creators' registration leaves out the exempt namespaces, the barrier server's
+// among them (#1296): its pods need their namespace's ServiceAccount and CA to start, and while
+// the barrier is down a CREATE sent to it is refused. Elsewhere it sends a system creator's
+// CREATE of a ServiceAccount and of a ConfigMap, and no one else's. The API server's own rule
+// matcher and match conditions decide.
+func TestSystemWebhookLeavesOutTheExemptNamespaces(t *testing.T) {
+	url := "https://barrier.invalid/barrier"
+	exempt := barrier.ExemptNamespaces("loop-runtime-system", "cell-infra")
+	hook := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &url}, barrier.SystemCreators, exempt)
+	accessor := webhook.NewValidatingWebhookAccessor("system", "barrier", &hook)
+	sent := func(namespace, username string, resource schema.GroupVersionResource, kind schema.GroupVersionKind, obj runtime.Object) bool {
+		t.Helper()
+		attr := admission.NewAttributesRecord(obj, nil, kind, namespace, "default", resource, "",
+			admission.Create, &metav1.CreateOptions{}, false, &user.DefaultInfo{Name: username})
+		matched := false
+		for _, r := range hook.Rules {
+			m := rules.Matcher{Rule: r, Attr: attr}
+			matched = matched || m.Matches()
+		}
+		if !matched {
+			return false
+		}
+		compiler := cel.NewConditionCompiler(celenvironment.MustBaseEnvSet(celenvironment.DefaultCompatibilityVersion()))
+		res := accessor.GetCompiledMatcher(compiler).Match(context.Background(), &admission.VersionedAttributes{Attributes: attr, VersionedKind: kind, VersionedObject: obj}, nil, nil)
+		if res.Error != nil {
+			t.Fatalf("evaluate the conditions: %v", res.Error)
+		}
+		return res.Matches
+	}
+	sa := &corev1.ServiceAccount{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ServiceAccount"}, ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	cm := &corev1.ConfigMap{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}, ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt"}}
+	sas, saKind := schema.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}, schema.GroupVersionKind{Version: "v1", Kind: "ServiceAccount"}
+	cms, cmKind := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"}
+	for _, creator := range barrier.SystemCreators {
+		for _, ns := range exempt {
+			if sent(ns, creator, sas, saKind, sa) || sent(ns, creator, cms, cmKind, cm) {
+				t.Errorf("a CREATE of %s in the exempt namespace %s is sent to the barrier", creator, ns)
+			}
+		}
+		if !sent("shop-production", creator, sas, saKind, sa) || !sent("shop-production", creator, cms, cmKind, cm) {
+			t.Errorf("a CREATE of %s in an environment's namespace is not sent to the barrier", creator)
+		}
+	}
+	if sent("shop-production", "system:serviceaccount:shop:app", sas, saKind, sa) {
+		t.Error("a CREATE of a user that is no system creator is sent to the barrier")
 	}
 }
