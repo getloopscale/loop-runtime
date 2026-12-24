@@ -167,7 +167,7 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				}
 				what := bare.GetKind() + " " + bare.GetName()
 				labels := bare.GetLabels()
-				for _, k := range []string{celldelivery.TenantUIDLabel, celldelivery.ProjectUIDLabel, celldelivery.EnvironmentUIDLabel} {
+				for _, k := range []string{celldelivery.TenantIDLabel, celldelivery.ProjectIDLabel, celldelivery.EnvironmentUIDLabel} {
 					delete(labels, k)
 				}
 				bare.SetLabels(labels)

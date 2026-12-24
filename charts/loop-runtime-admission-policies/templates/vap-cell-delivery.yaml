@@ -196,8 +196,8 @@ spec:
       expression: "request.resource.resource"
   validations:
     - expression: >-
-        variables.labels[?'runtime.getloopscale.com/tenant-uid'].orValue('') == params.spec.identity.tenantUID &&
-        variables.labels[?'runtime.getloopscale.com/project-uid'].orValue('') == params.spec.identity.projectUID &&
+        variables.labels[?'runtime.getloopscale.com/tenant-id'].orValue('') == params.spec.identity.tenantID &&
+        variables.labels[?'runtime.getloopscale.com/project-id'].orValue('') == params.spec.identity.projectID &&
         variables.labels[?'runtime.getloopscale.com/environment-uid'].orValue('') == params.spec.identity.environmentUID
       message: "The object is not labelled with the tenant, project and environment UIDs of the namespace's registration."
       reason: Forbidden

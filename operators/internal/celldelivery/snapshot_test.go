@@ -164,8 +164,8 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 			s.Objects[0].Manifest["metadata"].(map[string]any)["ownerReferences"] = []any{
 				map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "x", "uid": "u"}, nil}
 		}, "carries owner references"},
-		"object with the tenant label":      {func(s *celldelivery.Snapshot) { label(s, celldelivery.TenantUIDLabel) }, "carries label " + celldelivery.TenantUIDLabel},
-		"object with the project label":     {func(s *celldelivery.Snapshot) { label(s, celldelivery.ProjectUIDLabel) }, "carries label " + celldelivery.ProjectUIDLabel},
+		"object with the tenant label":      {func(s *celldelivery.Snapshot) { label(s, celldelivery.TenantIDLabel) }, "carries label " + celldelivery.TenantIDLabel},
+		"object with the project label":     {func(s *celldelivery.Snapshot) { label(s, celldelivery.ProjectIDLabel) }, "carries label " + celldelivery.ProjectIDLabel},
 		"object with the environment label": {func(s *celldelivery.Snapshot) { label(s, celldelivery.EnvironmentUIDLabel) }, "carries label " + celldelivery.EnvironmentUIDLabel},
 		"negative zero":                     {func(s *celldelivery.Snapshot) { number(s, "-0") }, "holds the number -0"},
 		"a fraction":                        {func(s *celldelivery.Snapshot) { number(s, "1.0") }, "holds the number 1.0"},

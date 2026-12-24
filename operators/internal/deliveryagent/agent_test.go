@@ -102,7 +102,7 @@ func newEnv(t *testing.T, epoch int64) *env {
 	t.Helper()
 	n := envCounter.Add(1)
 	e := &env{
-		id:        loopruntimev1.EnvironmentIdentity{TenantUID: uuidFor(0x0a, n), ProjectUID: uuidFor(0x0b, n), EnvironmentUID: uuidFor(0x0c, n)},
+		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
 	ctx := context.Background()
@@ -201,7 +201,7 @@ func digest(b []byte) string {
 func (e *env) command(epoch, revision int64, snapshot string) cellapi.Command {
 	n := commandCounter.Add(1)
 	return cellapi.Command{
-		ID: uuidFor(0x1d, n), ClaimID: uuidFor(0x1c, n), TenantID: e.id.TenantUID, EnvironmentUID: e.id.EnvironmentUID,
+		ID: uuidFor(0x1d, n), ClaimID: uuidFor(0x1c, n), TenantID: e.id.TenantID, EnvironmentUID: e.id.EnvironmentUID,
 		PlacementEpoch: epoch, Revision: revision, Kind: cellapi.CommandApply, OperationKind: "deploy",
 		OperationID: uuidFor(0x10, n), SnapshotDigest: digest([]byte(snapshot)), Snapshot: []byte(snapshot),
 	}

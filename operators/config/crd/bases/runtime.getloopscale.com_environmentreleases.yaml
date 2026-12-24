@@ -57,22 +57,25 @@ spec:
                 type: integer
               identity:
                 description: |-
-                  EnvironmentIdentity names an environment by the platform's UUIDs. Names
-                  can repeat across tenants and projects; these cannot.
+                  EnvironmentIdentity names an environment by the IDs the platform's API gives it.
+                  Names can repeat across tenants and projects; these cannot. Tenant and project IDs
+                  are the API's own (tenant provisioning names tenants tn-...; projects are lower case
+                  DNS labels), and they go into label values, so they fit in 63 characters. Change the
+                  patterns together with the API's outbox (api/internal/db/store, validateDeliveryIdentity).
                 properties:
                   environmentUID:
                     pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
                     type: string
-                  projectUID:
-                    pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                  projectID:
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                     type: string
-                  tenantUID:
-                    pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                  tenantID:
+                    pattern: ^tn-[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$
                     type: string
                 required:
                 - environmentUID
-                - projectUID
-                - tenantUID
+                - projectID
+                - tenantID
                 type: object
               revision:
                 format: int64

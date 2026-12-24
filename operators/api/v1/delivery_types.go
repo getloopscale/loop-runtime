@@ -36,13 +36,16 @@ const (
 	NamespaceRoleRun NamespaceRole = "Run"
 )
 
-// EnvironmentIdentity names an environment by the platform's UUIDs. Names
-// can repeat across tenants and projects; these cannot.
+// EnvironmentIdentity names an environment by the IDs the platform's API gives it.
+// Names can repeat across tenants and projects; these cannot. Tenant and project IDs
+// are the API's own (tenant provisioning names tenants tn-...; projects are lower case
+// DNS labels), and they go into label values, so they fit in 63 characters. Change the
+// patterns together with the API's outbox (api/internal/db/store, validateDeliveryIdentity).
 type EnvironmentIdentity struct {
-	// +kubebuilder:validation:Pattern=`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
-	TenantUID string `json:"tenantUID"`
-	// +kubebuilder:validation:Pattern=`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
-	ProjectUID string `json:"projectUID"`
+	// +kubebuilder:validation:Pattern=`^tn-[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$`
+	TenantID string `json:"tenantID"`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
+	ProjectID string `json:"projectID"`
 	// +kubebuilder:validation:Pattern=`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 	EnvironmentUID string `json:"environmentUID"`
 }

@@ -184,7 +184,7 @@ func (s Snapshot) validate() error {
 		if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "ownerReferences"); ok {
 			return invalid("%s %s carries owner references: the cell sets the root as its owner", u.GetKind(), u.GetName())
 		}
-		for _, key := range []string{TenantUIDLabel, ProjectUIDLabel, EnvironmentUIDLabel} {
+		for _, key := range []string{TenantIDLabel, ProjectIDLabel, EnvironmentUIDLabel} {
 			if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "labels", key); ok {
 				return invalid("%s %s carries label %s: the cell sets the environment's labels", u.GetKind(), u.GetName(), key)
 			}

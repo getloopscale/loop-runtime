@@ -46,9 +46,9 @@ const (
 )
 
 var (
-	tenantA = loopruntimev1.EnvironmentIdentity{TenantUID: "0a000000-0000-4000-8000-000000000001", ProjectUID: "0b000000-0000-4000-8000-000000000001", EnvironmentUID: "0c000000-0000-4000-8000-000000000001"}
+	tenantA = loopruntimev1.EnvironmentIdentity{TenantID: "tn-dout-a", ProjectID: "proj-shop-a", EnvironmentUID: "0c000000-0000-4000-8000-000000000001"}
 	// Tenant B names its project and environment like tenant A; only the UIDs differ.
-	tenantB = loopruntimev1.EnvironmentIdentity{TenantUID: "0a000000-0000-4000-8000-000000000002", ProjectUID: "0b000000-0000-4000-8000-000000000002", EnvironmentUID: "0c000000-0000-4000-8000-000000000002"}
+	tenantB = loopruntimev1.EnvironmentIdentity{TenantID: "tn-dout-b", ProjectID: "proj-shop-b", EnvironmentUID: "0c000000-0000-4000-8000-000000000002"}
 )
 
 // cell is one envtest API server with the chart's delivery contract installed.
@@ -165,8 +165,8 @@ func deployment(ns, name string, id loopruntimev1.EnvironmentIdentity, image str
 	labels := map[string]string{"app": name}
 	d := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: map[string]string{
-			"runtime.getloopscale.com/tenant-uid":      id.TenantUID,
-			"runtime.getloopscale.com/project-uid":     id.ProjectUID,
+			"runtime.getloopscale.com/tenant-id":       id.TenantID,
+			"runtime.getloopscale.com/project-id":      id.ProjectID,
 			"runtime.getloopscale.com/environment-uid": id.EnvironmentUID,
 		}},
 		Spec: appsv1.DeploymentSpec{
@@ -604,8 +604,8 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	withFinalizer.Finalizers = []string{finalizer}
 	expectPolicy(t, "agent creates a release with a finalizer", c.agent.Create(ctx, withFinalizer), releasePolicy, "does not set finalizers")
 	malformed := release(ns.Name, "malformed", tenantA, 1, 1)
-	malformed.Spec.Identity.TenantUID = "tenant-a"
-	expectStructural(t, "agent creates a release that names its tenant by name", c.agent.Create(ctx, malformed), "spec.identity.tenantUID")
+	malformed.Spec.Identity.TenantID = "tenant-a"
+	expectStructural(t, "agent creates a release that names its tenant by name", c.agent.Create(ctx, malformed), "spec.identity.tenantID")
 	expectStructural(t, "agent creates a release at revision 0", c.agent.Create(ctx, release(ns.Name, "zero", tenantA, 1, 0)), "spec.revision")
 	r := get("r1")
 	r.Spec.Revision = 2
@@ -734,7 +734,7 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	job := func(nsName, name string) *batchv1.Job {
 		return &batchv1.Job{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: nsName, Labels: map[string]string{
-				"runtime.getloopscale.com/tenant-uid": tenantA.TenantUID, "runtime.getloopscale.com/project-uid": tenantA.ProjectUID,
+				"runtime.getloopscale.com/tenant-id": tenantA.TenantID, "runtime.getloopscale.com/project-id": tenantA.ProjectID,
 				"runtime.getloopscale.com/environment-uid": tenantA.EnvironmentUID,
 			}},
 			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: func() corev1.PodSpec {
