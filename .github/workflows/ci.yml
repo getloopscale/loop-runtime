@@ -149,11 +149,6 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # issues: read lets the infra shard check that every proof the failure matrix still owes
-    # cites an open issue (infra/tests/unit/failure_matrix_test.go).
-    permissions:
-      contents: read
-      issues: read
     env:
       # The private module only: public ones come through the proxy and the checksum
       # database (infra/tests/unit/go_private_modules_test.go).
@@ -423,8 +418,6 @@ jobs:
       - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
@@ -1034,6 +1027,42 @@ jobs:
       contents: read
     uses: ./.github/workflows/operator-apply-kind.yml
 
+  # Every proof the failure matrix (infra/tests/failure-matrix.yaml) still owes cites an issue,
+  # and the issue must be open. The unit suite checks the matrix offline; this job reads the
+  # issues from GitHub, so it holds the only token of the check, and no answer fails it. Skipped
+  # on a fork pull request for the reason go is: the module workspace needs the deploy key.
+  matrix-issues:
+    name: failure matrix issues are open
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    env:
+      GOPRIVATE: github.com/getloopscale/contracts
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          path: loop-runtime
+
+      - uses: ./loop-runtime/.github/actions/private-go-workspace
+        with:
+          ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: infra
+
+      - name: Check that every owed proof cites an open issue
+        working-directory: loop-runtime/infra/tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          go test -count=1 -tags matrixissues -run '^TestFailureMatrixOwedProofsCiteOpenIssues$' ./unit/
+
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
   # runs always() and asserts every result itself, and each skip it accepts is named
@@ -1041,7 +1070,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images]
+    needs: [changes, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1054,6 +1083,7 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
           GO: ${{ needs.go.result }}
+          MATRIX_ISSUES: ${{ needs.matrix-issues.result }}
           RACE: ${{ needs.race.result }}
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
@@ -1153,6 +1183,14 @@ jobs:
               echo "::notice::go skipped: a fork pull request receives no secret for the private module"
             else
               bad "go is $GO"
+            fi
+          fi
+
+          if [ "$MATRIX_ISSUES" != success ]; then
+            if [ "$MATRIX_ISSUES" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::matrix-issues skipped: a fork pull request receives no secret for the private module"
+            else
+              bad "matrix-issues is $MATRIX_ISSUES"
             fi
           fi
 

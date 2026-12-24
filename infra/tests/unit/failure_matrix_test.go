@@ -36,7 +36,9 @@ import (
 // names, for each phase that owns it, the environments its proof needs and either the tests that
 // give that proof or the open issue that owes them. These tests keep that file honest: every
 // test it names exists where it says, runs in the environment it claims, and every proof still
-// owed points at an open issue. Phase 10 runs them with LOOP_RUNTIME_PROOF=complete, and then a
+// owed points at an open issue (that check reads GitHub, so it lives in
+// failure_matrix_issues_test.go behind the matrixissues build tag, and CI's matrix-issues job
+// runs it). Phase 10 runs them with LOOP_RUNTIME_PROOF=complete, and then a
 // single owed proof fails the run.
 
 const (
@@ -508,17 +510,6 @@ func retryWait(h http.Header) time.Duration {
 	return 2 * time.Second
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
 // closedOwers names every issue a pending proof cites that is closed, is a pull request, or
 // cannot be read.
 func closedOwers(ctx context.Context, m failureMatrix, state issueState) []string {
@@ -553,22 +544,6 @@ func closedOwers(ctx context.Context, m failureMatrix, state issueState) []strin
 func TestFailureMatrixNamesRealTestsAndAnOwnerForEveryMissingProof(t *testing.T) {
 	m := readFailureMatrix(t)
 	for _, problem := range failureMatrixProblems(m, repoRoot(), failurePlan, phaseOwners) {
-		t.Error(problem)
-	}
-}
-
-// The issues that owe a proof are read from GitHub, with GH_TOKEN or GITHUB_TOKEN when one is
-// set (CI sets it). No answer is a failure: an owner that cannot be checked is not checked.
-func TestFailureMatrixOwedProofsCiteOpenIssues(t *testing.T) {
-	m := readFailureMatrix(t)
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
-	state := githubIssueState(&http.Client{Timeout: 20 * time.Second}, "https://api.github.com", token, sleepCtx)
-	for _, problem := range closedOwers(ctx, m, state) {
 		t.Error(problem)
 	}
 }
