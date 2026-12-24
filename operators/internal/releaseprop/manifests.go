@@ -30,7 +30,9 @@ type producer struct {
 	make func(p Params, c Component, base string) map[string]any
 }
 
-// producers are the objects of each component's root.
+// producers are the objects of each component's root. Each is of a kind the type matrix
+// (api/internal/manifests, objectContracts) says the renderer emits and the cell operator
+// applies; TestProducersEmitOnlyRendererKinds reads the matrix to hold that.
 var producers = []producer{
 	{name: "budget", make: budget},
 	{name: "service", make: service},
@@ -53,11 +55,7 @@ var CollisionAt = func() int {
 }()
 
 // BudgetName is the name of a component's PodDisruptionBudget, the object a third party may
-// hold before the component is applied. Every kind of a component is one the cell operator's
-// production roles let it write in a delivery namespace. The PodDisruptionBudget stands in for
-// the ConfigMap only until those roles grant ConfigMap, NetworkPolicy, ExternalSecret and
-// HTTPScaledObject (#1459): then the producers cover every kind of the renderer's matrix, and
-// phase 4 is not delivered before they do.
+// hold before the component is applied.
 func BudgetName(c Component) string { return Base(c) + "-budget" }
 
 // Base is the name of a component's objects: the component and its content, so two contents
