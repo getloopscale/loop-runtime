@@ -55,7 +55,7 @@ CLOUDWATCH_ALARM_TYPES = ["MetricAlarm", "CompositeAlarm", "LogAlarm"]
 LISTED_ARN_TYPES = {
     "ec2": {"instance", "volume", "network-interface", "elastic-ip", "natgateway", "vpc", "subnet", "security-group",
             "route-table", "internet-gateway", "vpc-endpoint", "launch-template", "key-pair", "snapshot", "image",
-            "vpc-flow-log", "network-acl", "security-group-rule"},
+            "vpc-flow-log", "network-acl", "security-group-rule", "subnet-cidr-reservation"},
     "elasticloadbalancing": {"loadbalancer", "targetgroup"},
     "eks": {"cluster", "nodegroup", "addon", "fargateprofile"},
     "autoscaling": {"autoScalingGroup"},
@@ -89,11 +89,18 @@ def _call(client, operation, kwargs):
 
 
 def _pages(client, operation, **kwargs):
-    """Every page of a List or Describe call, through its paginator when it has one."""
+    """Every page of a List or Describe call, through its paginator when it has one, and
+    following its NextToken when it has none."""
     if client.can_paginate(operation):
         yield from client.get_paginator(operation).paginate(**kwargs)
-    else:
-        yield _call(client, operation, kwargs)
+        return
+    token = None
+    while True:
+        page = _call(client, operation, {**kwargs, **({"NextToken": token} if token else {})})
+        yield page
+        token = page.get("NextToken")
+        if not token:
+            return
 
 
 def _paged(client, operation, result_key, **kwargs):
@@ -168,19 +175,21 @@ def _cloudfront_list(operation, result_key):
 
 
 def _digest(item, drop=()):
-    """A short digest of what an item holds, so an item changed under its id counts as another."""
+    """A short digest of what an item holds, so an item changed under its id counts as another.
+    A DNS record's values have no order."""
     kept = {k: v for k, v in item.items() if k not in drop}
+    if "ResourceRecords" in kept:
+        kept["ResourceRecords"] = sorted(kept["ResourceRecords"], key=lambda r: json.dumps(r, sort_keys=True))
     return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def _secrets(client_for, account):
+def _secrets(client_for, account, tagged_arns):
     """Every secret, asked one by one: ListSecrets can lag five minutes behind a change, so a
-    secret only it names may be gone, and one it does not name yet may exist. The Tagging API
-    names the rest."""
+    secret only it names may be gone, and one it does not name yet may exist. The Tagging API's
+    scan of the snapshot names the rest."""
     client = client_for("secretsmanager", REGION)
     arns = {s["ARN"] for s in _paged(client, "list_secrets", "SecretList", IncludePlannedDeletion=True)}
-    tagging = client_for("resourcegroupstaggingapi", REGION)
-    arns |= {m["ResourceARN"] for m in _paged(tagging, "get_resources", "ResourceTagMappingList", ResourceTypeFilters=["secretsmanager:secret"])}
+    arns |= {arn for arn in tagged_arns if arn.split(":")[2:3] == ["secretsmanager"]}
     out = []
     for arn in sorted(arns):
         try:
@@ -308,7 +317,8 @@ def _sources():
         "logs:log-group": _simple("logs", r, "describe_log_groups", "logGroups", lambda lg: f"{lg['logGroupName']}#{lg.get('creationTime', '')}"),
         "ecr:repository": _simple("ecr", r, "describe_repositories", "repositories", lambda e: f"{e['repositoryArn']}#{e.get('createdAt', '')}"),
         "ecr:creation-template": _simple("ecr", r, "describe_repository_creation_templates", "repositoryCreationTemplates", lambda t: t["prefix"]),
-        "secretsmanager:secret": _secrets,
+        # snapshot() fills it in with the Tagging API's scan.
+        "secretsmanager:secret": None,
         # Without MaxResults, SQS returns its first 1000 queues and no NextToken.
         "sqs:queue": _simple("sqs", r, "list_queues", "QueueUrls", lambda q: q, {"MaxResults": 1000}),
         "sns:topic": _simple("sns", r, "list_topics", "Topics", lambda t: t["TopicArn"]),
@@ -350,10 +360,10 @@ def _listed_by_a_kind(arn):
     return (resource[:cut] if cut >= 0 else "") in LISTED_ARN_TYPES.get(service, set())
 
 
-def _tagged(client_for, account):
-    tagging = client_for("resourcegroupstaggingapi", REGION)
-    return [(m["ResourceARN"], None) for m in _paged(tagging, "get_resources", "ResourceTagMappingList")
-            if not _listed_by_a_kind(m["ResourceARN"]) and m["ResourceARN"].split(":")[2:3] != ["secretsmanager"]]
+def _tagged(tagged_arns):
+    """The tagged ARNs no kind answers for. Secrets are read one by one by their own kind."""
+    return [(arn, None) for arn in tagged_arns
+            if not _listed_by_a_kind(arn) and arn.split(":")[2:3] != ["secretsmanager"]]
 
 
 def snapshot(client_for, account, clock=None):
@@ -362,8 +372,12 @@ def snapshot(client_for, account, clock=None):
     identity = client_for("sts", REGION).get_caller_identity()
     if identity["Account"] != account:
         raise RuntimeError(f"the credentials are of account {identity['Account']}, not {account}")
+    # One scan of the Tagging API, first: what it names is checked by the kinds read after it.
+    tagging = client_for("resourcegroupstaggingapi", REGION)
+    tagged_arns = [m["ResourceARN"] for m in _paged(tagging, "get_resources", "ResourceTagMappingList")]
     sources = _sources()
-    sources["tagged:us-east-1"] = _tagged
+    sources["secretsmanager:secret"] = lambda c, a: _secrets(c, a, tagged_arns)
+    sources["tagged:us-east-1"] = lambda c, a: _tagged(tagged_arns)
     resources, states = {}, {}
     for kind, lister in sources.items():
         found = dict(lister(client_for, account))
@@ -423,6 +437,9 @@ def diff(before, after):
                 removed.append(f"{key} ({new_why} since the install)")
             elif new == LIVE:
                 left.append(f"{key} (its deletion was cancelled)")
+            elif old == DRAINING and new == AWAITING_REPLICAS:
+                # Its countdown stopped: it may wait for replicas for as long as they live.
+                left.append(f"{key} (its deletion now waits for its replicas)")
             else:
                 tolerated.append(f"{key} ({new_why}, as its deletion goes on)")
     return left, removed, tolerated

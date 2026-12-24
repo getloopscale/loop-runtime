@@ -18,7 +18,7 @@ ACCOUNT = "111122223333"
 # The operations boto3 has no paginator for, by service, called by name.
 UNPAGINATED = {("ec2", "describe_key_pairs"), ("ec2", "describe_addresses"), ("iam", "list_open_id_connect_providers"),
                ("route53", "get_hosted_zone"), ("cloudfront", "list_functions"), ("ec2", "get_subnet_cidr_reservations"),
-               ("secretsmanager", "describe_secret")}
+               ("secretsmanager", "describe_secret"), ("events", "list_event_buses")}
 
 
 class NotFound(Exception):
@@ -130,8 +130,11 @@ ACCOUNT_PAGES = {
         "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-2"}]}, {"Vpcs": [{"VpcId": "vpc-1"}]}],
         "describe_key_pairs": [{"KeyPairs": [{"KeyPairId": "key-1"}]}],
         "describe_subnets": [{"Subnets": [{"SubnetId": "subnet-1"}]}],
-        "get_subnet_cidr_reservations": [{"SubnetIpv4CidrReservations": [{"SubnetCidrReservationId": "scr-1", "Cidr": "10.0.0.0/28"}],
-                                          "SubnetIpv6CidrReservations": []}],
+        "get_subnet_cidr_reservations": lambda kw: (
+            {"SubnetIpv4CidrReservations": [{"SubnetCidrReservationId": "scr-2", "Cidr": "10.0.0.16/28"}], "SubnetIpv6CidrReservations": []}
+            if kw.get("NextToken") == "p2" else
+            {"SubnetIpv4CidrReservations": [{"SubnetCidrReservationId": "scr-1", "Cidr": "10.0.0.0/28"}], "SubnetIpv6CidrReservations": [],
+             "NextToken": "p2"}),
         "describe_security_group_rules": [{"SecurityGroupRules": [{"SecurityGroupRuleId": "sgr-1", "GroupId": "sg-1", "IsEgress": False,
                                                                    "IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "CidrIpv4": "10.0.0.0/16"}]}],
         "describe_network_acls": [{"NetworkAcls": [{"NetworkAclId": "acl-1"}]}],
@@ -154,7 +157,10 @@ ACCOUNT_PAGES = {
                        "describe_secret": secret},
     "logs": {"describe_log_groups": [{"logGroups": [{"logGroupName": "/aws/eks/core/cluster", "creationTime": 1766570000000}]}]},
     "ecr": {"describe_repositories": [{"repositories": [{"repositoryArn": "arn:ecr/r", "createdAt": datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)}]}]},
-    "events": {"list_event_buses": [{"EventBuses": [{"Name": "default"}, {"Name": "custom"}]}], "list_rules": rules},
+    # Without a paginator: the second bus is on the page NextToken names.
+    "events": {"list_event_buses": lambda kw: {"EventBuses": [{"Name": "custom"}]} if kw.get("NextToken") == "p2"
+               else {"EventBuses": [{"Name": "default"}], "NextToken": "p2"},
+               "list_rules": rules},
     "iam": {"list_roles": [{"Roles": [
         {"Arn": "arn:role/eks", "RoleId": "AROA1", "Path": "/aws-service-role/eks.amazonaws.com/"},
         {"Arn": "arn:role/node", "RoleId": "AROA2", "Path": "/"},
@@ -201,6 +207,7 @@ TAGGED = [{"ResourceTagMappingList": [
         # Deleted by the teardown, and still in the Tagging API: their own kinds answer.
         {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:network-acl/acl-9"},
         {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:security-group-rule/sgr-9"},
+        {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:subnet-cidr-reservation/scr-9"},
         {"ResourceARN": "arn:aws:secretsmanager:us-east-1:111122223333:secret:arn:secret/new"},
     ]}]
 
@@ -229,7 +236,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(r["ecr:repository"], ["arn:ecr/r#2026-12-01 00:00:00+00:00"])
         self.assertEqual(r["rds:parameter-group"], ["arn:rds-pg/mine"])
         self.assertEqual(r["rds:cluster-parameter-group"], [])
-        self.assertEqual(r["ec2:subnet-cidr-reservation"], ["subnet-1/scr-1 10.0.0.0/28"])
+        self.assertEqual(r["ec2:subnet-cidr-reservation"], ["subnet-1/scr-1 10.0.0.0/28", "subnet-1/scr-2 10.0.0.16/28"])
         self.assertEqual(r["ec2:network-acl"], ["acl-1"])
         self.assertEqual(len(r["ec2:security-group-rule"]), 1)
         self.assertTrue(r["ec2:security-group-rule"][0].startswith("sg-1/sgr-1#"), r["ec2:security-group-rule"])
@@ -293,6 +300,19 @@ class SnapshotTest(unittest.TestCase):
             DB_ALIAS["DNSName"] = "original.elb.amazonaws.com."
         self.assertEqual(len(set(before) ^ set(after)), 2, (before, after))
 
+    def test_the_order_of_a_records_values_does_not_count(self):
+        def record(values):
+            return {"route53": {"list_hosted_zones": [{"HostedZones": [{"Id": "/hostedzone/Z", "Config": {"PrivateZone": False}}]}],
+                                "list_resource_record_sets": [{"ResourceRecordSets": [
+                                    {"Name": "a.example.", "Type": "A", "TTL": 60, "ResourceRecords": [{"Value": v} for v in values]}]}]}}
+        self.assertEqual(take(record(["10.0.0.1", "10.0.0.2"]))["resources"]["route53:record"],
+                         take(record(["10.0.0.2", "10.0.0.1"]))["resources"]["route53:record"])
+
+    def test_the_tagging_api_is_read_once_for_secrets_and_the_rest(self):
+        calls = []
+        take(ACCOUNT_PAGES, calls)
+        self.assertEqual(len([op for service, op, _ in calls if op == "get_resources"]), 1, calls)
+
     def test_a_failed_describe_secret_fails_the_snapshot(self):
         pages = dict(ACCOUNT_PAGES)
         pages["secretsmanager"] = {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}]}], "describe_secret": lambda kw: (_ for _ in ()).throw(RuntimeError("AccessDenied: describe_secret"))}
@@ -346,6 +366,11 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(inventory.diff(before, after)[1], ["kms:key arn:key/p (pending deletion of its replicas since the install)"])
         self.assertEqual(inventory.diff(after, before)[0], ["kms:key arn:key/p (its deletion was cancelled)"])
         self.assertEqual(inventory.diff(snap({}), after)[0], ["kms:key arn:key/p"])
+
+    def test_a_key_set_back_to_wait_for_replicas_fails(self):
+        before = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": PENDING})
+        after = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": REPLICAS})
+        self.assertEqual(inventory.diff(before, after)[0], ["kms:key arn:key/p (its deletion now waits for its replicas)"])
 
     def test_a_key_that_waited_for_its_replicas_may_go_on_with_its_deletion(self):
         before = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": REPLICAS})
