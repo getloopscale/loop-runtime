@@ -17,7 +17,13 @@ import inventory  # noqa: E402
 ACCOUNT = "111122223333"
 # The operations boto3 has no paginator for, by service, called by name.
 UNPAGINATED = {("ec2", "describe_key_pairs"), ("ec2", "describe_addresses"), ("iam", "list_open_id_connect_providers"),
-               ("route53", "get_hosted_zone"), ("cloudfront", "list_functions")}
+               ("route53", "get_hosted_zone"), ("cloudfront", "list_functions"), ("ec2", "get_subnet_cidr_reservations"),
+               ("secretsmanager", "describe_secret")}
+
+
+class NotFound(Exception):
+    """A botocore ClientError for a resource that is gone."""
+    response = {"Error": {"Code": "ResourceNotFoundException"}}
 
 
 class FakeClient:
@@ -94,10 +100,24 @@ def functions(kw):
     return {"FunctionList": {"Items": [{"FunctionMetadata": {"FunctionARN": "arn:fn/1"}}], "NextMarker": "m"}}
 
 
+DB_ALIAS = {"DNSName": "original.elb.amazonaws.com.", "HostedZoneId": "Z1", "EvaluateTargetHealth": False}
+
+
 def records(kw):
     if kw["HostedZoneId"] == "/hostedzone/ZPRIV":
-        return [{"ResourceRecordSets": [{"Name": "db.example.", "Type": "A"}, {"Name": "w.example.", "Type": "A", "SetIdentifier": "blue"}]}]
-    return [{"ResourceRecordSets": [{"Name": "example.", "Type": "NS"}]}]
+        return [{"ResourceRecordSets": [{"Name": "db.example.", "Type": "A", "AliasTarget": DB_ALIAS},
+                                        {"Name": "w.example.", "Type": "A", "SetIdentifier": "blue", "TTL": 60, "ResourceRecords": [{"Value": "10.0.0.1"}]}]}]
+    return [{"ResourceRecordSets": [{"Name": "example.", "Type": "NS", "TTL": 172800, "ResourceRecords": [{"Value": "ns-1."}]}]}]
+
+
+def secret(kw):
+    if kw["SecretId"] == "arn:secret/gone":
+        raise NotFound(kw["SecretId"])
+    return {"ARN": kw["SecretId"], **({"DeletedDate": "2026-12-24"} if kw["SecretId"] == "arn:secret/b" else {})}
+
+
+def rules(kw):
+    return [{"Rules": [{"Arn": f"arn:rule/{kw.get('EventBusName', 'none')}/r"}]}]
 
 
 ACCOUNT_PAGES = {
@@ -109,6 +129,12 @@ ACCOUNT_PAGES = {
         "describe_nat_gateways": [{"NatGateways": [{"NatGatewayId": "nat-1", "State": "available"}, {"NatGatewayId": "nat-2", "State": "deleted"}]}],
         "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-2"}]}, {"Vpcs": [{"VpcId": "vpc-1"}]}],
         "describe_key_pairs": [{"KeyPairs": [{"KeyPairId": "key-1"}]}],
+        "describe_subnets": [{"Subnets": [{"SubnetId": "subnet-1"}]}],
+        "get_subnet_cidr_reservations": [{"SubnetIpv4CidrReservations": [{"SubnetCidrReservationId": "scr-1", "Cidr": "10.0.0.0/28"}],
+                                          "SubnetIpv6CidrReservations": []}],
+        "describe_security_group_rules": [{"SecurityGroupRules": [{"SecurityGroupRuleId": "sgr-1", "GroupId": "sg-1", "IsEgress": False,
+                                                                   "IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "CidrIpv4": "10.0.0.0/16"}]}],
+        "describe_network_acls": [{"NetworkAcls": [{"NetworkAclId": "acl-1"}]}],
     },
     "eks": {
         "list_clusters": [{"clusters": ["core"]}],
@@ -117,15 +143,29 @@ ACCOUNT_PAGES = {
     },
     "kms": {
         "list_keys": [{"Keys": [{"KeyArn": "arn:key/a"}, {"KeyArn": "arn:key/b"}, {"KeyArn": "arn:key/c"}, {"KeyArn": "arn:key/d"}]}],
-        "list_aliases": [{"Aliases": [{"AliasArn": "arn:alias/aws/ebs", "AliasName": "alias/aws/ebs"}, {"AliasArn": "arn:alias/mine", "AliasName": "alias/mine"}]}],
+        "list_aliases": [{"Aliases": [{"AliasArn": "arn:alias/aws/ebs", "AliasName": "alias/aws/ebs"},
+                                      {"AliasArn": "arn:alias/mine", "AliasName": "alias/mine", "TargetKeyId": "key-a"}]}],
         "describe_key": key_metadata,
     },
-    "secretsmanager": {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}, {"ARN": "arn:secret/b", "DeletedDate": "2026-12-24"}]}]},
+    # The list lags: it still names arn:secret/gone, and not yet arn:secret/new, which the Tagging
+    # API names. DescribeSecret answers for each.
+    "secretsmanager": {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}, {"ARN": "arn:secret/b", "DeletedDate": "2026-12-24"},
+                                                        {"ARN": "arn:secret/gone"}]}],
+                       "describe_secret": secret},
+    "logs": {"describe_log_groups": [{"logGroups": [{"logGroupName": "/aws/eks/core/cluster", "creationTime": 1766570000000}]}]},
+    "ecr": {"describe_repositories": [{"repositories": [{"repositoryArn": "arn:ecr/r", "createdAt": datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)}]}]},
+    "events": {"list_event_buses": [{"EventBuses": [{"Name": "default"}, {"Name": "custom"}]}], "list_rules": rules},
     "iam": {"list_roles": [{"Roles": [
         {"Arn": "arn:role/eks", "RoleId": "AROA1", "Path": "/aws-service-role/eks.amazonaws.com/"},
         {"Arn": "arn:role/node", "RoleId": "AROA2", "Path": "/"},
     ]}]},
-    "rds": {"describe_db_instances": [{"DBInstances": [{"DBInstanceArn": "arn:db/x", "DbiResourceId": "db-ABC"}]}]},
+    "rds": {
+        "describe_db_instances": [{"DBInstances": [{"DBInstanceArn": "arn:db/x", "DbiResourceId": "db-ABC"}]}],
+        "describe_db_parameter_groups": [{"DBParameterGroups": [{"DBParameterGroupArn": "arn:rds-pg/default", "DBParameterGroupName": "default.postgres17"},
+                                                                {"DBParameterGroupArn": "arn:rds-pg/mine", "DBParameterGroupName": "loop-runtime"}]}],
+        "describe_db_cluster_parameter_groups": [{"DBClusterParameterGroups": [
+            {"DBClusterParameterGroupArn": "arn:rds-cpg/default", "DBClusterParameterGroupName": "default.aurora-postgresql17"}]}],
+    },
     "cloudfront": {
         "list_distributions": [{"DistributionList": {"Items": [{"ARN": "arn:cf/1"}]}}],
         "list_functions": functions,
@@ -137,7 +177,7 @@ ACCOUNT_PAGES = {
         {"ARN": "arn:pg/mine", "CacheParameterGroupName": "loop-runtime-preprod"},
     ]}]},
     "scheduler": {
-        "list_schedules": [{"Schedules": [{"GroupName": "loopscale-preprod", "Name": "cost-guard"}]}],
+        "list_schedules": [{"Schedules": [{"GroupName": "loopscale-preprod", "Name": "cost-guard", "CreationDate": "2026-12-24T09:00:00Z"}]}],
         "list_schedule_groups": [{"ScheduleGroups": [{"Name": "default"}, {"Name": "loopscale-preprod"}]}],
     },
     "route53": {
@@ -150,13 +190,28 @@ ACCOUNT_PAGES = {
     },
     "budgets": {"describe_budgets": [{"Budgets": [{"BudgetName": "loopscale-preprod-daily"}]}]},
     "cloudwatch": {"describe_alarms": [{"MetricAlarms": [{"AlarmArn": "arn:alarm/m"}], "CompositeAlarms": [{"AlarmArn": "arn:alarm/c"}]}]},
-    "resourcegroupstaggingapi": {"get_resources": [{"ResourceTagMappingList": [
+    "resourcegroupstaggingapi": {"get_resources": lambda kw: tagged_pages(kw)},
+}
+
+TAGGED = [{"ResourceTagMappingList": [
         {"ResourceARN": "arn:aws:apigateway:us-east-1::/restapis/abc"},
         # Deleted, and still in the Tagging API: ec2:instance answers for it.
         {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-2"},
         {"ResourceARN": "arn:aws:sns:us-east-1:111122223333:topic"},
-    ]}]},
-}
+        # Deleted by the teardown, and still in the Tagging API: their own kinds answer.
+        {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:network-acl/acl-9"},
+        {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:security-group-rule/sgr-9"},
+        {"ResourceARN": "arn:aws:secretsmanager:us-east-1:111122223333:secret:arn:secret/new"},
+    ]}]
+
+
+def tagged_pages(kw):
+    """The Tagging API's pages, by the resource types asked for."""
+    wanted = kw.get("ResourceTypeFilters")
+    if not wanted:
+        return TAGGED
+    return [{"ResourceTagMappingList": [m for p in TAGGED for m in p["ResourceTagMappingList"]
+                                        if any(m["ResourceARN"].split(":")[2] == t.split(":")[0] for t in wanted)]}]
 
 
 class SnapshotTest(unittest.TestCase):
@@ -169,7 +224,17 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(r["ec2:key-pair"], ["key-1"])
         self.assertEqual(r["eks:nodegroup"], ["core/system"])
         self.assertEqual(r["eks:addon"], ["core/vpc-cni"])
-        self.assertEqual(r["kms:alias"], ["arn:alias/mine"])
+        self.assertEqual(r["kms:alias"], ["arn:alias/mine#key-a"])
+        self.assertEqual(r["logs:log-group"], ["/aws/eks/core/cluster#1766570000000"])
+        self.assertEqual(r["ecr:repository"], ["arn:ecr/r#2026-12-01 00:00:00+00:00"])
+        self.assertEqual(r["rds:parameter-group"], ["arn:rds-pg/mine"])
+        self.assertEqual(r["rds:cluster-parameter-group"], [])
+        self.assertEqual(r["ec2:subnet-cidr-reservation"], ["subnet-1/scr-1 10.0.0.0/28"])
+        self.assertEqual(r["ec2:network-acl"], ["acl-1"])
+        self.assertEqual(len(r["ec2:security-group-rule"]), 1)
+        self.assertTrue(r["ec2:security-group-rule"][0].startswith("sg-1/sgr-1#"), r["ec2:security-group-rule"])
+        self.assertEqual(r["events:rule"], ["arn:rule/custom/r", "arn:rule/default/r"])
+        self.assertEqual(r["secretsmanager:secret"], ["arn:aws:secretsmanager:us-east-1:111122223333:secret:arn:secret/new", "arn:secret/a", "arn:secret/b"])
         self.assertEqual(r["iam:role"], ["arn:role/eks#AROA1", "arn:role/node#AROA2"])
         self.assertEqual(r["rds:instance"], ["arn:db/x#db-ABC"])
         self.assertEqual(r["cloudfront:distribution"], ["arn:cf/1"])
@@ -177,10 +242,10 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(r["cloudfront:key-value-store"], ["arn:kvs/1"])
         self.assertEqual(r["cloudformation:stack"], ["s-1"])
         self.assertEqual(r["elasticache:parameter-group"], ["arn:pg/mine"])
-        self.assertEqual(r["scheduler:schedule"], ["loopscale-preprod/cost-guard"])
+        self.assertEqual(r["scheduler:schedule"], ["loopscale-preprod/cost-guard#2026-12-24T09:00:00Z"])
         self.assertEqual(r["scheduler:schedule-group"], ["loopscale-preprod"])
-        self.assertEqual(r["route53:record"], ["/hostedzone/ZPRIV db.example. A", "/hostedzone/ZPRIV w.example. A blue",
-                                               "/hostedzone/ZPUB example. NS"])
+        self.assertEqual([i.split("#")[0] for i in r["route53:record"]],
+                         ["/hostedzone/ZPRIV db.example. A", "/hostedzone/ZPRIV w.example. A blue", "/hostedzone/ZPUB example. NS"])
         self.assertEqual(r["route53:vpc-association"], ["/hostedzone/ZPRIV us-east-1 vpc-1"])
         self.assertEqual(r["budgets:budget"], ["loopscale-preprod-daily"])
         self.assertEqual(r["cloudwatch:alarm"], ["arn:alarm/c", "arn:alarm/m"])
@@ -191,7 +256,8 @@ class SnapshotTest(unittest.TestCase):
             "iam:role arn:role/eks#AROA1": {"state": "exempt", "why": "a service-linked role"},
             "kms:key arn:key/b": {"state": "draining", "why": "pending deletion"},
             "kms:key arn:key/c": {"state": "exempt", "why": "an AWS managed key"},
-            # arn:key/d waits in PendingReplicaDeletion for as long as its replicas live: live.
+            # arn:key/d waits in PendingReplicaDeletion for as long as its replicas live.
+            "kms:key arn:key/d": {"state": "awaiting-replicas", "why": "pending deletion of its replicas"},
             "secretsmanager:secret arn:secret/b": {"state": "draining", "why": "scheduled for deletion"},
         })
 
@@ -201,6 +267,12 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["taken_at"], "2026-12-24T12:00:00Z")
         asked = {(service, op): kw for service, op, kw in calls}
         self.assertEqual(asked[("ec2", "describe_snapshots")], {"OwnerIds": ["self"]})
+        # Automated snapshots, disabled images and rules on every bus are resources too.
+        self.assertEqual(asked[("ec2", "describe_images")], {"Owners": ["self"], "IncludeDisabled": True})
+        self.assertEqual(asked[("rds", "describe_db_snapshots")], {})
+        self.assertEqual(asked[("rds", "describe_db_cluster_snapshots")], {})
+        self.assertIn(("events", "list_rules", {"EventBusName": "custom"}), calls)
+        self.assertIn(("ec2", "get_subnet_cidr_reservations", {"SubnetId": "subnet-1"}), calls)
         self.assertEqual(asked[("iam", "list_policies")], {"Scope": "Local"})
         self.assertEqual(asked[("secretsmanager", "list_secrets")], {"IncludePlannedDeletion": True})
         self.assertEqual(asked[("sqs", "list_queues")], {"MaxResults": 1000})
@@ -211,6 +283,21 @@ class SnapshotTest(unittest.TestCase):
         self.assertNotIn(("route53", "get_hosted_zone", {"Id": "/hostedzone/ZPUB"}), calls)
         # Only metadata is asked of Secrets Manager.
         self.assertFalse([op for _, op, _ in calls if "secret_value" in op])
+
+    def test_a_record_pointed_elsewhere_is_another_record(self):
+        before = take(ACCOUNT_PAGES)["resources"]["route53:record"]
+        DB_ALIAS["DNSName"] = "replacement.elb.amazonaws.com."
+        try:
+            after = take(ACCOUNT_PAGES)["resources"]["route53:record"]
+        finally:
+            DB_ALIAS["DNSName"] = "original.elb.amazonaws.com."
+        self.assertEqual(len(set(before) ^ set(after)), 2, (before, after))
+
+    def test_a_failed_describe_secret_fails_the_snapshot(self):
+        pages = dict(ACCOUNT_PAGES)
+        pages["secretsmanager"] = {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}]}], "describe_secret": lambda kw: (_ for _ in ()).throw(RuntimeError("AccessDenied: describe_secret"))}
+        with self.assertRaisesRegex(RuntimeError, "AccessDenied: describe_secret"):
+            take(pages)
 
     def test_a_failed_call_fails_the_snapshot(self):
         with self.assertRaisesRegex(RuntimeError, "AccessDenied: describe_volumes"):
@@ -229,6 +316,7 @@ def snap(resources, states=None, taken="2026-12-24T10:00:00Z", account=ACCOUNT):
 
 
 PENDING = ("draining", "pending deletion")
+REPLICAS = ("awaiting-replicas", "pending deletion of its replicas")
 
 
 class DiffTest(unittest.TestCase):
@@ -251,6 +339,19 @@ class DiffTest(unittest.TestCase):
     def test_a_deletion_cancelled_during_the_run_fails(self):
         before = snap({"kms:key": ["arn:key/old"]}, {"kms:key arn:key/old": PENDING})
         self.assertEqual(inventory.diff(before, snap({"kms:key": ["arn:key/old"]}))[0], ["kms:key arn:key/old (its deletion was cancelled)"])
+
+    def test_a_pre_existing_key_set_to_wait_for_its_replicas_fails(self):
+        before = snap({"kms:key": ["arn:key/p"]})
+        after = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": REPLICAS})
+        self.assertEqual(inventory.diff(before, after)[1], ["kms:key arn:key/p (pending deletion of its replicas since the install)"])
+        self.assertEqual(inventory.diff(after, before)[0], ["kms:key arn:key/p (its deletion was cancelled)"])
+        self.assertEqual(inventory.diff(snap({}), after)[0], ["kms:key arn:key/p"])
+
+    def test_a_key_that_waited_for_its_replicas_may_go_on_with_its_deletion(self):
+        before = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": REPLICAS})
+        after = snap({"kms:key": ["arn:key/p"]}, {"kms:key arn:key/p": PENDING})
+        self.assertEqual(inventory.diff(before, after)[:2], ([], []))
+        self.assertEqual(inventory.diff(before, snap({}))[:2], ([], []))
 
     def test_a_role_replaced_under_the_same_name_fails(self):
         left, removed, _ = inventory.diff(snap({"iam:role": ["arn:role/db#OLD"]}), snap({"iam:role": ["arn:role/db#NEW"]}))
@@ -299,6 +400,10 @@ class TaggedTest(unittest.TestCase):
             "arn:aws:s3:::bucket",
             "arn:aws:kms:us-east-1:111122223333:key/k",
             "arn:aws:scheduler:us-east-1:111122223333:schedule-group/loopscale-preprod",
+            "arn:aws:ec2:us-east-1:111122223333:network-acl/acl-1",
+            "arn:aws:ec2:us-east-1:111122223333:security-group-rule/sgr-1",
+            "arn:aws:rds:us-east-1:111122223333:pg:loop-runtime",
+            "arn:aws:rds:us-east-1:111122223333:cluster-pg:loop-runtime",
         ]
         for arn in listed:
             self.assertTrue(inventory._listed_by_a_kind(arn), arn)
