@@ -17,8 +17,9 @@
 --
 -- The progress deadline of the environment's operation in flight counts a slice of time
 -- on a status that carries the environment in full (accepted or unchanged, not stale),
--- in the session's latest report, newer than the last one it counted (CheckSeq), in the
--- same session as that one (NoRetroCredit), while the cell is observed (CheckSession).
+-- only in the session's latest report (CheckSeq), from the last report it counted in the
+-- same session (NoRetroCredit), while the cell is observed (CheckSession). The slice ends
+-- at the report's instant, so the same report counted again adds nothing.
 -- The delivery deadline, before the acknowledgement, is not counted yet (#1481).
 BEGIN;
 
@@ -197,20 +198,19 @@ BEGIN
         outcome := 'accepted';
     END IF;
 
-    -- The progress deadline. The status counts only in the session's latest report, while
-    -- the cell is observed, and only once: a later report than the last one counted, or
-    -- the first one of a new session (with no credit across sessions).
+    -- The progress deadline. The status counts only in the session's latest report and
+    -- while the cell is observed, for the time from the last report counted in the same
+    -- session to this one; the first report of a session gets no credit.
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id;
     IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq
-       OR obs.reported_at < clock_timestamp() - make_interval(secs => p_observation_timeout_seconds)
-       OR (st.progress_counted_session = obs.observation_session AND p_report_seq <= st.progress_counted_seq) THEN
+       OR obs.reported_at < clock_timestamp() - make_interval(secs => p_observation_timeout_seconds) THEN
         RETURN outcome;
     END IF;
     SELECT e.inflight_operation_id INTO op FROM public.delivery_environments e
     WHERE e.environment_uid = p_environment_uid;
     UPDATE public.delivery_cell_states s
     SET progress_consumed = CASE
-            WHEN st.progress_operation_id IS DISTINCT FROM op OR op IS NULL THEN interval '0'
+            WHEN st.progress_operation_id IS DISTINCT FROM op THEN interval '0'
             WHEN st.progress_counted_session = obs.observation_session
             THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
