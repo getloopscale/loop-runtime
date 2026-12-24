@@ -26,6 +26,7 @@ import (
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].reason`
 // +kubebuilder:printcolumn:name="Checked",type=date,JSONPath=`.status.lastCheckedAt`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type PostgresParameterGrant struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
