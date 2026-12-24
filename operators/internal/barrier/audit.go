@@ -71,6 +71,15 @@ func WithAuditID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, attemptKey{}, &attempt{id: id})
 }
 
+// AttemptIDOf returns the attempt ID ctx carries, set by WithAuditID.
+func AttemptIDOf(ctx context.Context) (string, bool) {
+	a, ok := ctx.Value(attemptKey{}).(*attempt)
+	if !ok {
+		return "", false
+	}
+	return a.id, true
+}
+
 // headerAuditID is the header the API server takes the audit ID of a request from.
 const headerAuditID = "Audit-ID"
 
