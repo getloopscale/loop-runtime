@@ -43,8 +43,8 @@ func parseFieldSince(raw []byte) (map[string]int64, error) {
 	since := map[string]int64{}
 	for _, key := range slices.Sorted(maps.Keys(byVersion)) {
 		v, err := strconv.ParseInt(key, 10, 64)
-		if err != nil || v < 1 {
-			return nil, fmt.Errorf("schema version %q is not a positive integer", key)
+		if err != nil || v < 1 || strconv.FormatInt(v, 10) != key {
+			return nil, fmt.Errorf("schema version %q is not a positive integer in decimal with no leading zero", key)
 		}
 		for _, path := range byVersion[key] {
 			for _, p := range withContainers(path) {
@@ -117,6 +117,48 @@ func requiredSchema(since map[string]int64, status map[string]any) (int64, error
 		return 0, err
 	}
 	return required, nil
+}
+
+// statusPaths is the path of every field, object and list present in status, an
+// unstructured status, a list element written as [].
+func statusPaths(status map[string]any) map[string]bool {
+	paths := map[string]bool{}
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		if path != "" {
+			paths[path] = true
+		}
+		switch v := v.(type) {
+		case map[string]any:
+			for k, child := range v {
+				p := k
+				if path != "" {
+					p = path + "." + k
+				}
+				walk(p, child)
+			}
+		case []any:
+			for _, child := range v {
+				walk(path+"[]", child)
+			}
+		}
+	}
+	walk("", status)
+	return paths
+}
+
+// unwrittenField is a field of status newer than writable that read, the status as the
+// operator read it, does not hold: a field this build would be the first to write. The
+// fields a newer operator wrote are in read, and the operator one release back writes
+// them back. It returns "" when there is none.
+func unwrittenField(since map[string]int64, status, read map[string]any, writable int64) (string, int64) {
+	held := statusPaths(read)
+	for _, p := range slices.Sorted(maps.Keys(statusPaths(status))) {
+		if since[p] > writable && !held[p] {
+			return p, since[p]
+		}
+	}
+	return "", 0
 }
 
 // knownSchema is the status schema version this build knows: the newest the table records.

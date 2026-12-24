@@ -329,3 +329,12 @@ func TestCheckPublishedHoldsTheTableToTheReleases(t *testing.T) {
 		}
 	}
 }
+
+func TestParseFieldSinceRefusesANonCanonicalVersion(t *testing.T) {
+	// "01" would read as schema 1 and give its fields the age of a published schema.
+	for _, key := range []string{"01", "+1", "0", "-1", "x"} {
+		if _, err := releaseapply.ParseFieldSince([]byte(`{"1": ["intent"], "` + key + `": ["late"]}`)); err == nil {
+			t.Errorf("ParseFieldSince with schema %q: nil error; want a failure", key)
+		}
+	}
+}
