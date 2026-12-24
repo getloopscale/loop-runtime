@@ -16,6 +16,8 @@ package platformcapacity
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +32,14 @@ const (
 	maxDurationCeiling = 140 * time.Minute
 	maxNodesCeiling    = 200
 	maxRPSCeiling      = 2000
+	maxCells           = 10
 )
+
+// ProofStepsPerCell are the steps of the phase 10 proof of the cell operator, in apps per cell;
+// LOOP_RUNTIME_CAPACITY_STEPS_PER_CELL=proof selects them.
+var ProofStepsPerCell = []int{50, 80, 110, 140, 160}
+
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // SLOs are the objectives a step must meet for its app count to count as supported.
 type SLOs struct {
@@ -79,6 +88,11 @@ type Config struct {
 	// Steps are the app counts the ramp reaches, increasing. Each step adds apps to those
 	// of the steps before it.
 	Steps []int `json:"steps"`
+	// StepsPerCell, when set, are the steps as apps per cell, and Steps is each times Cells.
+	StepsPerCell []int `json:"steps_per_cell,omitempty"`
+	Cells        int   `json:"cells,omitempty"`
+	// Commit is the full SHA of the installed commit (LOOP_RUNTIME_CAPACITY_COMMIT).
+	Commit string `json:"commit"`
 	// AppsPerTenant is how many apps, one project each, a tenant holds before the ramp
 	// signs up the next. It must fit the plan's project cap (Plan).
 	AppsPerTenant int `json:"apps_per_tenant"`
@@ -157,7 +171,39 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	}
 	r := envReader{getenv: getenv}
 	if raw := r.raw("STEPS"); raw != nil {
-		cfg.Steps = r.steps(*raw)
+		cfg.Steps = r.steps("STEPS", *raw, maxStepApps)
+	}
+	if raw := r.raw("STEPS_PER_CELL"); raw != nil {
+		r.integer("CELLS", &cfg.Cells, 1, maxCells)
+		switch {
+		case r.raw("STEPS") != nil:
+			r.fail("STEPS_PER_CELL", "set it or LOOP_RUNTIME_CAPACITY_STEPS, not both")
+		case cfg.Cells == 0:
+			r.fail("STEPS_PER_CELL", "the steps per cell need LOOP_RUNTIME_CAPACITY_CELLS, the number of cells")
+		default:
+			if strings.TrimSpace(*raw) == "proof" {
+				cfg.StepsPerCell = slices.Clone(ProofStepsPerCell)
+			} else {
+				cfg.StepsPerCell = r.steps("STEPS_PER_CELL", *raw, maxStepApps/cfg.Cells)
+			}
+			if len(cfg.StepsPerCell) == 0 {
+				break
+			}
+			if cfg.StepsPerCell[len(cfg.StepsPerCell)-1]*cfg.Cells > maxStepApps {
+				r.fail("STEPS_PER_CELL", "%d apps on each of %d cells pass the ceiling of %d apps", cfg.StepsPerCell[len(cfg.StepsPerCell)-1], cfg.Cells, maxStepApps)
+				break
+			}
+			cfg.Steps = make([]int, len(cfg.StepsPerCell))
+			for i, n := range cfg.StepsPerCell {
+				cfg.Steps[i] = n * cfg.Cells
+			}
+		}
+	}
+	if raw := r.raw("COMMIT"); raw != nil {
+		cfg.Commit = strings.TrimSpace(*raw)
+		if !fullSHA.MatchString(cfg.Commit) {
+			r.fail("COMMIT", "%q is not the full SHA of a commit", *raw)
+		}
 	}
 	r.integer("APPS_PER_TENANT", &cfg.AppsPerTenant, 1, 100)
 	if raw := r.raw("PLAN"); raw != nil {
@@ -215,7 +261,7 @@ func (r *envReader) raw(name string) *string {
 	return &value
 }
 
-func (r *envReader) steps(raw string) []int {
+func (r *envReader) steps(name, raw string, ceiling int) []int {
 	var steps []int
 	for _, field := range strings.Split(raw, ",") {
 		field = strings.TrimSpace(field)
@@ -223,18 +269,18 @@ func (r *envReader) steps(raw string) []int {
 			continue
 		}
 		n, err := strconv.Atoi(field)
-		if err != nil || n < 1 || n > maxStepApps {
-			r.fail("STEPS", "%q is not an app count from 1 to %d", field, maxStepApps)
+		if err != nil || n < 1 || n > ceiling {
+			r.fail(name, "%q is not an app count from 1 to %d", field, ceiling)
 			return nil
 		}
 		if len(steps) > 0 && n <= steps[len(steps)-1] {
-			r.fail("STEPS", "the steps must increase: %d comes after %d", n, steps[len(steps)-1])
+			r.fail(name, "the steps must increase: %d comes after %d", n, steps[len(steps)-1])
 			return nil
 		}
 		steps = append(steps, n)
 	}
 	if len(steps) == 0 {
-		r.fail("STEPS", "no step in %q", raw)
+		r.fail(name, "no step in %q", raw)
 	}
 	return steps
 }

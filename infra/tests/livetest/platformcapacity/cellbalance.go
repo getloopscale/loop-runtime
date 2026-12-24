@@ -40,6 +40,17 @@ type PlacementSampler interface {
 
 func isCell(cluster string) bool { return strings.HasPrefix(cluster, "cell-") }
 
+// cellContexts counts the cells among the kubectl contexts of a run.
+func cellContexts(contexts []string) int {
+	n := 0
+	for _, c := range contexts {
+		if isCell(c) {
+			n++
+		}
+	}
+	return n
+}
+
 func cpuFree(c ClusterSample) float64 {
 	return math.Round((c.CPUAllocatable-c.CPURequested)*1000) / 1000
 }

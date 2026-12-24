@@ -142,6 +142,9 @@ type StepResult struct {
 	Saturation        *Saturation         `json:"saturation,omitempty"`
 	DeployPath        []DeployPathMeasure `json:"deploy_path,omitempty"`
 	Cells             []CellPlacement     `json:"cells,omitempty"`
+	// Footprint is the CPU and memory of the run's app pods over the step's load, per
+	// container role, the in-flight sidecar apart (FootprintSampler).
+	Footprint *StepFootprint `json:"footprint,omitempty"`
 	// PlacementRules is how many tenants the platform placed during the step, by the rule
 	// that chose their cell (loop_runtime_placement_decisions_total): usage, tenant_count or
 	// tenant_count_fallback. None when the store cannot tell, or a counter was reset.
@@ -177,6 +180,8 @@ type CleanupResult struct {
 
 // Report is a whole run.
 type Report struct {
+	// Commit is the full SHA of the installed commit the run measured.
+	Commit           string        `json:"commit"`
 	StartedAt        time.Time     `json:"started_at"`
 	EndedAt          time.Time     `json:"ended_at"`
 	Config           Config        `json:"config"`
@@ -245,7 +250,7 @@ func Run(ctx context.Context, cfg Config, deps Deps) Report {
 		deps.Log = func(string, ...any) {}
 	}
 	r := &run{cfg: cfg, deps: deps, meter: NewCostMeter(cfg.Prices, cfg.DefaultNodeUSDPerHour, cfg.ControlPlaneUSDPerHour), started: deps.Clock()}
-	report := Report{StartedAt: r.started, Config: cfg}
+	report := Report{Commit: cfg.Commit, StartedAt: r.started, Config: cfg}
 	if np, ok := deps.Sampler.(NodePoolSampler); ok {
 		poolCtx, cancel := context.WithTimeout(ctx, sampleRetryTimeout)
 		report.NodePools = np.NodePools(poolCtx)
@@ -470,6 +475,7 @@ func (r *run) step(ctx context.Context, target int) (StepResult, time.Duration) 
 	}
 	r.placement(ctx, &step)
 	r.placementRules(ctx, &step)
+	r.footprint(ctx, &step)
 	step.Breaches = EvaluateSLOs(step, r.cfg.SLOs)
 	step.WithinSLO = len(step.Breaches) == 0 && step.Aborted == ""
 	step.Saturation = FindSaturation(step, r.baseline, r.cfg.SaturationThreshold)
@@ -501,6 +507,25 @@ func (r *run) placement(ctx context.Context, step *StepResult) {
 		baseline = r.baseline.Clusters
 	}
 	step.Imbalance = PlacementImbalance(step.Cells, baseline)
+}
+
+// footprint records the CPU and memory of the run's app pods over the step's load, when the
+// sampler can read them. A store that cannot answer is the step's footprint error.
+func (r *run) footprint(ctx context.Context, step *StepResult) {
+	fs, ok := r.deps.Sampler.(FootprintSampler)
+	if !ok {
+		return
+	}
+	containers, err := fs.AppContainers(ctx, r.cfg.Load.Duration)
+	if err != nil {
+		step.Footprint = &StepFootprint{Error: err.Error(), NotProof: []string{"the containers could not be read"}}
+		return
+	}
+	r.mu.Lock()
+	tenants := append([]Tenant(nil), r.tenants...)
+	r.mu.Unlock()
+	f := Footprint(containers, tenants)
+	step.Footprint = &f
 }
 
 // placementRules keeps the placement decisions the step made, by rule, when the sampler

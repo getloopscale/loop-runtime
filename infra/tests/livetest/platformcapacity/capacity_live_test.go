@@ -14,6 +14,7 @@
 //	LOOP_RUNTIME_CAPACITY_METRICS_URL       the metrics store; empty reads the clusters' APIs only
 //	LOOP_RUNTIME_CAPACITY_OUT               where capacity.json, summary.md and ledger.json go
 //	LOOP_RUNTIME_CAPACITY_RUN_ID            tells this run's tenants from another's
+//	LOOP_RUNTIME_CAPACITY_COMMIT            the full SHA of the installed commit, kept in the results
 //
 // and the parameters of config.go. It passes when it measured at least one step and deleted
 // everything it created: a step that breaches an objective is the answer it looks for, not a
@@ -54,6 +55,12 @@ func TestPlatformCapacityLive(t *testing.T) {
 	required(t, dogfood.CoreContextEnv)
 	clusters := strings.Fields(required(t, "LOOP_RUNTIME_CAPACITY_CLUSTERS"))
 	sqlPod := required(t, "LOOP_RUNTIME_CAPACITY_SQL_POD")
+	if cfg.Commit == "" {
+		t.Fatal("set LOOP_RUNTIME_CAPACITY_COMMIT to the full SHA of the installed commit: the results name it")
+	}
+	if cells := cellContexts(clusters); cfg.StepsPerCell != nil && cfg.Cells != cells {
+		t.Fatalf("LOOP_RUNTIME_CAPACITY_CELLS is %d, and LOOP_RUNTIME_CAPACITY_CLUSTERS names %d cells", cfg.Cells, cells)
+	}
 
 	// SIGTERM from the job's time limit ends the ramp; the clean-up still runs.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
