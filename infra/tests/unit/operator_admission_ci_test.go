@@ -31,6 +31,7 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"no result", map[string]string{"OPERATOR_ADMISSION": ""}, true},
 		{"green with a shard that never ran", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_WORKLOADS": ""}, true},
 		{"green with the admission shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_ADMISSION": ""}, true},
+		{"green with the workloads-apply shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_WORKLOADS_APPLY": ""}, true},
 		{"green with a shard of the barrier mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER_1": ""}, true},
 		{"a push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PREPROD_PINS": "skipped", "OPERATOR_ADMISSION": "failure"}, true},
 	}
