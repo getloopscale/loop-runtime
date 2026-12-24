@@ -42,6 +42,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -115,15 +116,76 @@ func run(m *testing.M) (int, error) {
 	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
 		return 0, err
 	}
-	dir, err := os.MkdirTemp("", "barrier-envtest-")
+	ctx := context.Background()
+	if v := os.Getenv(sharedEnv); v != "" {
+		// A mutant: the API server of the process that runs the mutants, with fixtures of
+		// its own (mutation_test.go).
+		var spec sharedControlPlane
+		if err := json.Unmarshal([]byte(v), &spec); err != nil {
+			return 0, fmt.Errorf("decode %s: %w", sharedEnv, err)
+		}
+		if err := useControlPlane(spec); err != nil {
+			return 0, err
+		}
+	} else {
+		dir, err := os.MkdirTemp("", "barrier-envtest-")
+		if err != nil {
+			return 0, err
+		}
+		defer os.RemoveAll(dir)
+		env, err := startControlPlane(ctx, dir)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = env.Stop() }()
+	}
+	stop, err := startWebhooks(ctx)
 	if err != nil {
 		return 0, err
 	}
-	defer os.RemoveAll(dir)
+	defer stop()
+	return m.Run(), nil
+}
+
+// sharedEnv carries, to each mutant's tests, the control plane of the process that runs the
+// mutants (sharedControlPlane, as JSON): the mutants share one API server and keep their
+// fixtures apart by fixtureID.
+const sharedEnv = "BARRIER_SHARED_CONTROL_PLANE"
+
+// sharedControlPlane is how a mutant reaches the shared API server: a kubeconfig per user,
+// the API server's audit log, and the fixture ID of the mutant.
+type sharedControlPlane struct {
+	Admin, Operator, Controller, System string
+	AuditLog                            string
+	FixtureID                           string
+}
+
+// shared is the control plane this process started, for its mutants. Empty in a mutant.
+var shared sharedControlPlane
+
+// fixtureID tells this process's fixtures apart from those of the other processes on the same
+// API server: it starts the name of every namespace and cluster-scoped object a test creates,
+// and is the value of testLabel. Every webhook the harness registers is narrowed to it.
+var fixtureID = "t0"
+
+func fixturePrefix() string { return fixtureID + "-" }
+
+// fixtureName is a new name for a namespace of this process: base, a number, and the prefix.
+func fixtureName(base string) string {
+	return fmt.Sprintf("%s%s-%d", fixturePrefix(), base, namespaceSeq.Add(1))
+}
+
+// fixtureAgent is the User-Agent of every request of this process: the audit log tells the
+// processes' writes apart by it (TestMutantsTouchNoObjectOfAnother).
+func fixtureAgent(id string) string { return "barrier-fixture/" + id }
+
+// startControlPlane starts the API server and etcd, installs what every process shares (the
+// platform namespace, the widgets), and writes a kubeconfig per user into dir for the mutants.
+func startControlPlane(ctx context.Context, dir string) (*envtest.Environment, error) {
 	policy := filepath.Join(dir, "audit-policy.yaml")
 	auditPath = filepath.Join(dir, "audit.log")
 	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n"), 0o600); err != nil {
-		return 0, err
+		return nil, err
 	}
 	env := &envtest.Environment{}
 	env.ControlPlane.GetAPIServer().Configure().
@@ -132,45 +194,84 @@ func run(m *testing.M) (int, error) {
 		Set("audit-log-mode", "blocking")
 	cfg, err := envtestguard.Start(env)
 	if err != nil {
-		return 0, fmt.Errorf("start envtest: %w", err)
+		return nil, fmt.Errorf("start envtest: %w", err)
 	}
-	defer func() { _ = env.Stop() }()
-	adminCfg = cfg
-	if admin, err = client.New(cfg, client.Options{Scheme: scheme}); err != nil {
-		return 0, err
+	shared = sharedControlPlane{AuditLog: auditPath}
+	users := []struct {
+		name string
+		path *string
+	}{{"barrier-admin", &shared.Admin}, {operatorName, &shared.Operator}, {controllerName, &shared.Controller}, {systemCreatorName, &shared.System}}
+	for i, u := range users {
+		user, err := env.AddUser(envtest.User{Name: u.name, Groups: []string{"system:masters"}}, cfg)
+		if err != nil {
+			_ = env.Stop()
+			return nil, fmt.Errorf("user %s: %w", u.name, err)
+		}
+		kc, err := user.KubeConfig()
+		if err != nil {
+			_ = env.Stop()
+			return nil, err
+		}
+		*u.path = filepath.Join(dir, fmt.Sprintf("kubeconfig-%d", i))
+		if err := os.WriteFile(*u.path, kc, 0o600); err != nil {
+			_ = env.Stop()
+			return nil, err
+		}
 	}
-	user, err := env.AddUser(envtest.User{Name: operatorName, Groups: []string{"system:masters"}}, cfg)
-	if err != nil {
-		return 0, fmt.Errorf("operator user: %w", err)
+	if err := useControlPlane(shared); err != nil {
+		_ = env.Stop()
+		return nil, err
 	}
-	operatorCfg = rest.CopyConfig(user.Config())
-	operatorCfg.Timeout = 30 * time.Second
-	ctrl, err := env.AddUser(envtest.User{Name: controllerName, Groups: []string{"system:masters"}}, cfg)
-	if err != nil {
-		return 0, fmt.Errorf("controller user: %w", err)
-	}
-	controllerCfg = rest.CopyConfig(ctrl.Config())
-	sys, err := env.AddUser(envtest.User{Name: systemCreatorName, Groups: []string{"system:masters"}}, cfg)
-	if err != nil {
-		return 0, fmt.Errorf("system creator user: %w", err)
-	}
-	systemCfg = rest.CopyConfig(sys.Config())
-	barrier.SendAuditIDs(operatorCfg)
-	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
-
-	ctx := context.Background()
 	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: platformNamespace}}); err != nil {
-		return 0, err
+		_ = env.Stop()
+		return nil, err
 	}
 	if err := installWidgets(ctx); err != nil {
-		return 0, err
+		_ = env.Stop()
+		return nil, err
 	}
-	stop, err := startWebhooks(ctx)
-	if err != nil {
-		return 0, err
+	return env, nil
+}
+
+// useControlPlane builds the clients of every user from spec. A mutant takes its fixture ID
+// from spec; the process that started the control plane keeps t0.
+func useControlPlane(spec sharedControlPlane) error {
+	if spec.FixtureID != "" {
+		fixtureID = spec.FixtureID
 	}
-	defer stop()
-	return m.Run(), nil
+	auditPath = spec.AuditLog
+	load := func(path string) (*rest.Config, error) {
+		kc, err := os.ReadFile(path) //nolint:gosec // G304: a kubeconfig the parent test process wrote
+		if err != nil {
+			return nil, err
+		}
+		cfg, err := clientcmd.RESTConfigFromKubeConfig(kc)
+		if err != nil {
+			return nil, fmt.Errorf("kubeconfig %s: %w", path, err)
+		}
+		cfg.UserAgent = fixtureAgent(fixtureID)
+		return cfg, nil
+	}
+	var err error
+	if adminCfg, err = load(spec.Admin); err != nil {
+		return err
+	}
+	if admin, err = client.New(adminCfg, client.Options{Scheme: scheme}); err != nil {
+		return err
+	}
+	if operatorCfg, err = load(spec.Operator); err != nil {
+		return err
+	}
+	operatorCfg.Timeout = 30 * time.Second
+	if controllerCfg, err = load(spec.Controller); err != nil {
+		return err
+	}
+	if systemCfg, err = load(spec.System); err != nil {
+		return err
+	}
+	barrier.SendAuditIDs(operatorCfg)
+	operatorCfg.Wrap(func(rt http.RoundTripper) http.RoundTripper { return faultTransport{next: rt} })
+	return nil
 }
 
 // widgetGroup serves widgets, a custom resource in two versions: v1 (stored) and v2, and
@@ -200,7 +301,8 @@ func installCRD(ctx context.Context, names apiextensionsv1.CustomResourceDefinit
 			Group: widgetGroup, Scope: apiextensionsv1.NamespaceScoped, Names: names, Versions: versions,
 		},
 	}
-	if err := admin.Create(ctx, crd); err != nil {
+	// The processes that share one API server install the same definitions.
+	if err := admin.Create(ctx, crd); err != nil && !apierrors.IsAlreadyExists(err) {
 		return fmt.Errorf("%s CRD: %w", names.Plural, err)
 	}
 	deadline := time.Now().Add(time.Minute)
@@ -389,10 +491,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
 		Environment: func(_ context.Context, ns string) (string, bool, error) {
-			if strings.HasPrefix(ns, unknownEnvironmentPrefix) {
+			if strings.HasPrefix(ns, fixturePrefix()+unknownEnvironmentPrefix) {
 				return "", false, errors.New("the namespace cannot be read now")
 			}
-			return ns, !strings.HasPrefix(ns, noEnvironmentPrefix), nil
+			return ns, !strings.HasPrefix(ns, fixturePrefix()+noEnvironmentPrefix), nil
 		},
 		References: annotatedRoutes,
 	})
@@ -421,7 +523,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		{Operations: ops, Rule: admissionregistrationv1.Rule{APIGroups: []string{rbacv1.GroupName}, APIVersions: []string{"v1"},
 			Resources: []string{"rolebindings"}, Scope: ptr.To(admissionregistrationv1.NamespacedScope)}},
 	}
-	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: fixtureID}}
 	operatorOnly := []admissionregistrationv1.MatchCondition{{Name: "operator", Expression: fmt.Sprintf("request.userInfo.username == '%s'", operatorName)}}
 	hook := func(name, path string, timeout int32, side admissionregistrationv1.SideEffectClass, match []admissionregistrationv1.MatchCondition) admissionregistrationv1.ValidatingWebhook {
 		url := fmt.Sprintf("https://%s%s", ln.Addr(), path)
@@ -444,11 +546,11 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	// The controllers' registration is production's, narrowed to the test namespaces.
 	controllersURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	controllers := barrier.ControllerWebhook(admissionregistrationv1.WebhookClientConfig{URL: &controllersURL, CABundle: caPEM}, []string{controllerName})
-	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: "true"}
+	controllers.NamespaceSelector.MatchLabels = map[string]string{testLabel: fixtureID}
 	// The system creators' registration is production's, narrowed to the test namespaces.
 	systemURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	systemCreates := barrier.SystemWebhook(admissionregistrationv1.WebhookClientConfig{URL: &systemURL, CABundle: caPEM}, []string{systemCreatorName})
-	systemCreates.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: "true"}}
+	systemCreates.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{testLabel: fixtureID}}
 	deletionsURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
 	cleanupURL := fmt.Sprintf("https://%s/cleanup", ln.Addr())
 	deletions := admissionregistrationv1.ValidatingWebhook{
@@ -460,7 +562,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		TimeoutSeconds: ptr.To(int32(5)), AdmissionReviewVersions: []string{"v1"},
 	}
 	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{
-		ObjectMeta: metav1.ObjectMeta{Name: "barrier-test"},
+		ObjectMeta: metav1.ObjectMeta{Name: fixturePrefix() + "barrier-test"},
 		Webhooks: []admissionregistrationv1.ValidatingWebhook{
 			hook(barrier.WebhookName, "/barrier", 10, admissionregistrationv1.SideEffectClassNoneOnDryRun, operatorOnly),
 			controllers,
@@ -472,13 +574,22 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	// The barrier's server runs in the platform namespace, as in a cell; cleanupExempt stands
 	// for a namespace a cell adds to the list.
-	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM},
-		operatorName, harnessExempt())...)
+	// Production's registrations, each narrowed to this process's fixtures: the processes
+	// that share the API server each run their own, mutated, admission.
+	for _, h := range barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM},
+		operatorName, harnessExempt()) {
+		h.MatchConditions = append(h.MatchConditions, ownFixtures(h))
+		cfg.Webhooks = append(cfg.Webhooks, h)
+	}
 	if err := admin.Create(ctx, cfg); err != nil {
 		_ = srv.Close()
 		return nil, fmt.Errorf("webhook configuration: %w", err)
 	}
-	stop := func() { _ = srv.Close() }
+	stop := func() {
+		// The configuration names this process's server, which is going away.
+		_ = admin.Delete(context.Background(), cfg)
+		_ = srv.Close()
+	}
 	// The API server picks the configuration up asynchronously.
 	ns, err := newNamespace(ctx, "probe")
 	if err != nil {
@@ -506,20 +617,33 @@ func startWebhooks(ctx context.Context) (func(), error) {
 
 var namespaceSeq atomic.Int64
 
+// ownFixtures is the match condition that keeps a cleanup registration to this process's
+// fixtures: by the name of a namespace written, or by the namespace of an object. It reads no
+// label, so the registration's choice still reads nothing from the namespace cache.
+func ownFixtures(h admissionregistrationv1.ValidatingWebhook) admissionregistrationv1.MatchCondition {
+	field := "request.namespace"
+	for _, r := range h.Rules {
+		if r.Scope != nil && *r.Scope == admissionregistrationv1.ClusterScope {
+			field = "request.name"
+		}
+	}
+	return admissionregistrationv1.MatchCondition{Name: "own-fixtures", Expression: fmt.Sprintf("%s.startsWith(%q)", field, fixturePrefix())}
+}
+
 // harnessExempt is the one list of exempt namespaces of the harness: the cleanup admission's
 // registration and every record store take it.
 func harnessExempt() []string {
-	return barrier.ExemptNamespaces(platformNamespace, append(burstBaseline(), cleanupExempt)...)
+	return barrier.ExemptNamespaces(platformNamespace, append(burstBaseline(), cleanupExempt())...)
 }
 
 // cleanupExempt is a namespace the cleanup admission is not sent CREATEs in.
-const cleanupExempt = "cleanup-exempt"
+func cleanupExempt() string { return fixturePrefix() + "cleanup-exempt" }
 
 // newNamespace creates a test namespace (the barrier fences it) and opens its record for
 // generation 1. The namespace is its own environment.
 func newNamespace(ctx context.Context, prefix string) (string, error) {
-	name := fmt.Sprintf("%s-%d", prefix, namespaceSeq.Add(1))
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: "true", barrier.EnvironmentLabel: name}}}
+	name := fixtureName(prefix)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testLabel: fixtureID, barrier.EnvironmentLabel: name}}}
 	if err := admin.Create(ctx, ns); err != nil {
 		return "", err
 	}

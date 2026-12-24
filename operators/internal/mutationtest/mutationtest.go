@@ -68,6 +68,10 @@ type Config struct {
 	Parallel int
 	// Quiet: lines of the output that contain one of these are left out of the red log.
 	Quiet []string
+	// Env, when set, gives the environment the tests of the i-th mutant run with, on top of
+	// this process's: for example, the address of a control plane the mutants share and the
+	// name that keeps each mutant's fixtures apart.
+	Env func(i int) []string
 }
 
 // Run runs every mutant against the package in the current directory, four at a time. Lines
@@ -94,12 +98,16 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 		parallel = 4
 	}
 	sem := make(chan struct{}, parallel)
-	for _, m := range mutants {
+	for i, m := range mutants {
+		var env []string
+		if cfg.Env != nil {
+			env = cfg.Env(i)
+		}
 		t.Run(m.Name, func(t *testing.T) {
 			t.Parallel()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out := runMutant(t, dir, gobin, cfg.Tags, m)
+			out := runMutant(t, dir, gobin, cfg.Tags, env, m)
 			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
 				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
 			}
@@ -129,7 +137,7 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	}
 }
 
-func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte {
+func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) []byte {
 	t.Helper()
 	mutated := map[string]string{}
 	for _, e := range m.Edits {
@@ -183,7 +191,7 @@ func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte 
 	}
 	cmd := exec.Command(gobin, append(args, ".")...) //nolint:gosec // G204: the go command found on PATH, run on the package under test
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), FilesEnv+"="+string(filesJSON))
+	cmd.Env = append(append(os.Environ(), env...), FilesEnv+"="+string(filesJSON))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("mutant survived: %s\n%s", m.Name, out)

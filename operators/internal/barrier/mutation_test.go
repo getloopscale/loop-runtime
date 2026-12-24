@@ -4,6 +4,14 @@
 package barrier_test
 
 import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
@@ -287,6 +295,9 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
+// The mutants share this process's API server: each runs its own, mutated, webhooks, narrowed
+// to its own fixtures (fixtureID), which saves an API server and an etcd per mutant (#1311).
+// Once they are done, the audit log must show that no two processes wrote the same object.
 func TestMutationsAreCaught(t *testing.T) {
 	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
@@ -296,5 +307,86 @@ func TestMutationsAreCaught(t *testing.T) {
 		}
 		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
 	}
-	mutationtest.Run(t, ms, "pending as expected")
+	if shared.Admin == "" {
+		t.Fatal("the mutants run on the control plane this process started, and it started none")
+	}
+	cfg := mutationtest.Config{Quiet: []string{"pending as expected"}, Env: func(i int) []string {
+		spec := shared
+		spec.FixtureID = fmt.Sprintf("m%d", i)
+		b, err := json.Marshal(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{sharedEnv + "=" + string(b)}
+	}}
+	t.Run("mutants", func(t *testing.T) { mutationtest.RunWith(t, cfg, ms) })
+	f, err := os.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	found, writers, err := fixtureCollisions(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The check reads the fixtures by their User-Agent: a log with no mutant's write in it
+	// would pass it with nothing checked.
+	if !slices.Contains(writers, "t0") || !slices.ContainsFunc(writers, func(id string) bool { return strings.HasPrefix(id, "m") }) {
+		t.Errorf("the audit log holds writes of the fixtures %v: the check sees neither this process nor a mutant", writers)
+	}
+	for _, c := range found {
+		t.Errorf("two processes on the shared API server wrote the same object: %s", c)
+	}
+}
+
+// sharedObjects may be written by every process on the shared API server: the definitions
+// each installs, identical.
+var sharedObjects = []string{"apiextensions.k8s.io/customresourcedefinitions"}
+
+// fixtureCollisions reads an audit log and returns, for each object that requests of more than
+// one fixture (by their User-Agent, fixtureAgent) wrote with success, the object and the
+// fixtures, and every fixture that wrote. Requests of no fixture, reads and refused writes are
+// left out.
+func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error) {
+	writers := map[string]map[string]bool{}
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(log)
+	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
+	for sc.Scan() {
+		var ev struct {
+			Stage, Verb, UserAgent string
+			ObjectRef              *struct{ APIGroup, Resource, Subresource, Namespace, Name string }
+			ResponseStatus         *struct{ Code int }
+		}
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			return nil, nil, fmt.Errorf("audit line: %w", err)
+		}
+		id, ok := strings.CutPrefix(ev.UserAgent, fixtureAgent(""))
+		if !ok || ev.Stage != "ResponseComplete" || ev.ObjectRef == nil || ev.ObjectRef.Name == "" ||
+			ev.ResponseStatus == nil || ev.ResponseStatus.Code < 200 || ev.ResponseStatus.Code > 299 ||
+			!slices.Contains([]string{"create", "update", "patch", "delete"}, ev.Verb) {
+			continue
+		}
+		seen[id] = true
+		r := ev.ObjectRef
+		if slices.Contains(sharedObjects, r.APIGroup+"/"+r.Resource) {
+			continue
+		}
+		key := fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
+		if writers[key] == nil {
+			writers[key] = map[string]bool{}
+		}
+		writers[key][id] = true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, nil, err
+	}
+	var out []string
+	for key, ids := range writers {
+		if len(ids) > 1 {
+			out = append(out, fmt.Sprintf("%s by %v", key, slices.Sorted(maps.Keys(ids))))
+		}
+	}
+	slices.Sort(out)
+	return out, slices.Sorted(maps.Keys(seen)), nil
 }

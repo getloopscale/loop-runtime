@@ -56,8 +56,8 @@ func impersonating(t *testing.T, user string) client.Client {
 // reads it from the API server, so a normal namespace keeps its ServiceAccount and CA.
 func TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup(t *testing.T) {
 	ctx := context.Background()
-	normal := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("system-normal-%d", namespaceSeq.Add(1))}}
-	marked := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("system-marked-%d", namespaceSeq.Add(1)),
+	normal := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("system-normal")}}
+	marked := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("system-marked"),
 		Labels: map[string]string{barrier.CleanupLabel: "system-env"}}}
 	for _, ns := range []*corev1.Namespace{normal, marked} {
 		if err := admin.Create(ctx, ns); err != nil {
@@ -100,7 +100,7 @@ func TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup(t *testing.T) 
 // nor removes it from one, so no namespace is marked for cleanup that was not created so.
 func TestCleanupLabelIsNeverAddedOrRemoved(t *testing.T) {
 	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("label-added-%d", namespaceSeq.Add(1))}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("label-added")}}
 	if err := admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestCleanupLabelIsNeverAddedOrRemoved(t *testing.T) {
 	if err := admin.Update(ctx, ns); err == nil || !strings.Contains(err.Error(), "set only when the operator creates") {
 		t.Errorf("the cleanup label was added to a namespace: %v", err)
 	}
-	marked := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("label-removed-%d", namespaceSeq.Add(1)),
+	marked := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("label-removed"),
 		Labels: map[string]string{barrier.CleanupLabel: "label-env"}}}
 	if err := admin.Create(ctx, marked); err != nil {
 		t.Fatal(err)
