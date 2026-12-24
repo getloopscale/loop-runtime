@@ -274,6 +274,10 @@ func (h *harness) argoCDToken(ctx context.Context, t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "argocd-refresh-credentials", Namespace: controlPlaneNamespace},
 		Data:       map[string][]byte{"argocd-account-token": []byte("account-token")},
 	})
+	// The install writes the token Secret (the argocd-token seed); the API only updates it.
+	h.create(ctx, t, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "loop-runtime-api-tokens", Namespace: controlPlaneNamespace},
+	})
 	var minted atomic.Int32
 	var issued atomic.Value // the last token ArgoCD minted
 	argo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +295,7 @@ func (h *harness) argoCDToken(ctx context.Context, t *testing.T) {
 	must(t, err, "API clientset")
 	provider, err := argocd.NewKubeMintingTokenProvider(argocd.KubeMintingConfig{ArgoCDBaseURL: argo.URL, KubeClient: kube})
 	must(t, err, "build the token provider (get loop-runtime-api-tokens)")
-	must(t, provider.Refresh(), "first mint (get argocd-refresh-credentials, create loop-runtime-api-tokens)")
+	must(t, provider.Refresh(), "first mint (get argocd-refresh-credentials, get, update loop-runtime-api-tokens)")
 	must(t, provider.Refresh(), "second mint (get, update loop-runtime-api-tokens)")
 
 	var tokens corev1.Secret
@@ -358,7 +362,7 @@ func (h *harness) eviction(ctx context.Context, t *testing.T) {
 	}
 }
 
-// denied checks the grants #1374 removed, with SubjectAccessReviews for the API identity.
+// denied checks the grants #1374 and #1402 removed, with SubjectAccessReviews for the API identity.
 func (h *harness) denied(ctx context.Context, t *testing.T) {
 	for _, attr := range []authorizationv1.ResourceAttributes{
 		{Namespace: "", Resource: "secrets", Verb: "list"},
@@ -377,6 +381,17 @@ func (h *harness) denied(ctx context.Context, t *testing.T) {
 	} {
 		if h.can(ctx, t, attr) {
 			t.Errorf("the API identity may %s %s/%s %q in namespace %q", attr.Verb, attr.Group, attr.Resource, attr.Subresource, attr.Namespace)
+		}
+	}
+	// No Secret of the namespace but the two named ones: tenant secret values stay off core,
+	// and the API creates no Secret (#1402).
+	for _, verb := range []string{"get", "create", "update", "patch", "delete"} {
+		attr := authorizationv1.ResourceAttributes{Namespace: controlPlaneNamespace, Resource: "secrets", Verb: verb, Name: "secret-tn-a-web-api-key"}
+		if verb == "create" {
+			attr.Name = ""
+		}
+		if h.can(ctx, t, attr) {
+			t.Errorf("the API identity may %s Secret %q in %s", verb, attr.Name, controlPlaneNamespace)
 		}
 	}
 	// The named grant the token provider needs stays.

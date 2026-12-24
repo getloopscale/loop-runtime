@@ -48,9 +48,8 @@ const platformGroup = "runtime.getloopscale.com"
 //   - exposedroutes: K8sEdgeRouteSource (list) and the evictor (list, delete, patch).
 //   - clustercredentials: K8sCellStore (list).
 //   - secrets: the ArgoCD token provider reads argocd-refresh-credentials and keeps its token
-//     in loop-runtime-api-tokens (get, create, update); the secret-sync broker writes one Secret
-//     per tenant secret under a generated name (get, create, update, delete), which is why
-//     the last rule cannot name its objects.
+//     in loop-runtime-api-tokens (get, update), both by name. The install writes the token
+//     Secret; the API creates no Secret (#1402).
 var loopRuntimeAPIControlPlaneAccess = map[string][]string{
 	"tenants":                 {"get", "list", "create", "update", "patch", "delete"},
 	"loopruntimeapplications": {"get", "list", "create", "update", "patch", "delete"},
@@ -71,10 +70,6 @@ func wantLoopRuntimeAPIControlPlaneGrants() []loopRuntimeAPIControlPlaneGrant {
 		{group: "", resource: "secrets", verb: "get", names: "argocd-refresh-credentials"},
 		{group: "", resource: "secrets", verb: "get", names: "loop-runtime-api-tokens"},
 		{group: "", resource: "secrets", verb: "update", names: "loop-runtime-api-tokens"},
-		{group: "", resource: "secrets", verb: "create"},
-		{group: "", resource: "secrets", verb: "get"},
-		{group: "", resource: "secrets", verb: "update"},
-		{group: "", resource: "secrets", verb: "delete"},
 	}...)
 	sortGrants(want)
 	return want

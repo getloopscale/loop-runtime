@@ -21,15 +21,11 @@ No watch and no status subresource: the API reads with direct calls and never wr
 status. ClusterCredential Secrets, PlatformBootstraps and the other platform CRs belong to
 the operators.
 
-Secrets:
-  - the ArgoCD token provider reads argocd-refresh-credentials and keeps the token it
-    mints in loop-runtime-api-tokens
-    (api/internal/release/argocd/kube_minting_token_provider.go);
-  - the ESO sync broker keeps one Secret per tenant secret under a generated name, and
-    deletes it with the tenant secret
-    (api/internal/k8s/secretsync/secret_k8s_manager.go).
-Kubernetes cannot restrict create by resourceNames, and the broker's names are generated,
-so the last two Secret rules name no objects. They still reach one namespace only.
+Secrets: the ArgoCD token provider reads argocd-refresh-credentials and keeps the token it
+mints in loop-runtime-api-tokens, which the install writes
+(api/internal/release/argocd/kube_minting_token_provider.go). Both rules name their object.
+Tenant secret values never pass through a Secret here: the cells' ExternalSecrets resolve
+them through the loop-runtime-broker webhook from the API's store (#1402).
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -62,9 +58,6 @@ rules:
     resources: ["secrets"]
     resourceNames: ["loop-runtime-api-tokens"]
     verbs: ["get", "update"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create", "get", "update", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

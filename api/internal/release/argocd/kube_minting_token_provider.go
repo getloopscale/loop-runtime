@@ -19,7 +19,6 @@ import (
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/golang-jwt/jwt/v5"
-	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -38,7 +37,8 @@ import (
 //     using credentials from a separate Secret (default:
 //     argocd-refresh-credentials with keys argocd-username + argocd-password
 //     OR argocd-account + argocd-account-token).
-//  5. Persists the new token back to the same K8s Secret AND updates the
+//  5. Persists the new token back to the same K8s Secret, which the install
+//     writes (the provider never creates it), AND updates the
 //     in-memory atomic value used by SyncClient on its hot path.
 //  6. Exposes Prometheus metrics:
 //     loop_runtime_argocd_token_age_seconds        — gauge, sec since last mint
@@ -562,24 +562,18 @@ func (p *KubeMintingTokenProvider) readSecretToken(ctx context.Context) (string,
 	return tok, jwtIat(tok), nil
 }
 
-// writeSecretToken updates Secret in place via Update (creates if missing).
+// ErrTokenSecretMissing is returned by a mint when the token Secret does not exist. The
+// install writes it (the argocd-token seed, or External Secrets on a cell); the API may only
+// get and update it by name, and never creates Secrets (#1402).
+var ErrTokenSecretMissing = errors.New("argocd token Secret does not exist")
+
+// writeSecretToken updates the token Secret in place. It never creates it.
 func (p *KubeMintingTokenProvider) writeSecretToken(ctx context.Context, token string) error {
 	sec, err := p.cfg.KubeClient.CoreV1().Secrets(p.cfg.Namespace).Get(
 		ctx, p.cfg.TokenSecretName, metav1.GetOptions{},
 	)
 	if k8serrors.IsNotFound(err) {
-		sec = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      p.cfg.TokenSecretName,
-				Namespace: p.cfg.Namespace,
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{p.cfg.TokenSecretKey: []byte(token)},
-		}
-		_, err = p.cfg.KubeClient.CoreV1().Secrets(p.cfg.Namespace).Create(
-			ctx, sec, metav1.CreateOptions{},
-		)
-		return err
+		return fmt.Errorf("%w: %s/%s", ErrTokenSecretMissing, p.cfg.Namespace, p.cfg.TokenSecretName)
 	}
 	if err != nil {
 		return err
