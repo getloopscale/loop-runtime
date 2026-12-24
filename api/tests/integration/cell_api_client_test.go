@@ -90,6 +90,7 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 	status := cellapi.Status{
 		EnvironmentUID: ack.EnvironmentUID, Version: versions[0], ResourceUID: "uid-a", PlacementEpoch: ack.PlacementEpoch,
 		Revision: ack.Revision, Generation: 1, ObservedGeneration: 1, Ready: true, SnapshotDigest: ack.SnapshotDigest,
+		SessionID: fixtureObservationSession, ReportSeq: 1,
 	}
 	if changed, err := client.ReportStatus(ctx, status); err != nil || !changed {
 		t.Fatalf("report a status: %v, %v", changed, err)

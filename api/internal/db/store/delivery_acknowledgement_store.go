@@ -214,6 +214,11 @@ func (o *PostgresDeliveryOutbox) CellStates(ctx context.Context, tenantID, envir
 				Generation: deref(r.StatusGeneration), ObservedGeneration: deref(r.StatusObservedGeneration),
 				Ready: r.StatusReady, SnapshotDigest: derefString(r.StatusDigest),
 			}
+			components, err := componentsOf(r.StatusComponents)
+			if err != nil {
+				return nil, fmt.Errorf("delivery outbox: cell state of environment %s in cell %s: %w", environmentUID, r.CellID, err)
+			}
+			cs.Status.Components = components
 		}
 		out = append(out, cs)
 	}

@@ -207,10 +207,9 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 }
 
 // decode reads the body as exactly one JSON object of v's fields, at most
-// cellapi.MaxRequestBytes, or
-// answers 400 and returns false.
+// cellapi.MaxRequestBytesOf the request's path, or answers 400 and returns false.
 func (cfg Config) decode(w http.ResponseWriter, r *http.Request, what string, v any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, cellapi.MaxRequestBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, int64(cellapi.MaxRequestBytesOf(r.URL.Path))))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, "the body is not a "+what+": "+err.Error())

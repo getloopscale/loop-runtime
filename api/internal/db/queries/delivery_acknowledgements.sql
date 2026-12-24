@@ -25,28 +25,29 @@ SELECT delivery_observe_cell(@cell_id::text, @session_id::uuid, @report_seq::big
 -- name: ReportDeliveryUnobservable :one
 -- Worker pool: the agent could not observe the environment in this report (migration 000105).
 SELECT delivery_report_unobservable(@cell_id::text, @environment_uid::uuid, @session_id::uuid,
-    @report_seq::bigint, @reason::text)::text AS outcome;
+    @report_seq::bigint, @reason::text, @observation_timeout_seconds::float8)::text AS outcome;
 
 -- name: DeliveryCellObservation :one
--- The cell's observation (migration 000105): its session, latest report, and whether that
--- report is within the observation timeout by the database's clock.
+-- The cell's observation (migration 000105): its session, latest report, and whether the
+-- latest message of that report is within the observation timeout by the database's clock.
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
-    (o.reported_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8))::boolean AS available
+    (o.seen_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8))::boolean AS available
 FROM delivery_cell_observations o
 WHERE o.cell_id = @cell_id;
 
 -- name: DeliveryProgressDeadline :one
 -- Request pool: the progress deadline of the environment's operation in flight in its cell
--- (migration 000105), with whether the cell is observed and its current session carried the
--- environment's full status.
+-- (migration 000105): decidable when the cell is observed and its current session counted
+-- the environment's full status for that operation. observation_age_us is the time since
+-- the cell's latest message, -1 for a cell that never reported.
 SELECT e.inflight_operation_id, s.progress_operation_id,
     (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
     s.progress_counted_seq,
+    COALESCE((EXTRACT(EPOCH FROM clock_timestamp() - o.seen_at) * 1000000)::bigint, -1)::bigint AS observation_age_us,
     (o.cell_id IS NOT NULL
-     AND o.reported_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8)
+     AND o.seen_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8)
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
-     AND NOT (s.unobservable_session IS NOT DISTINCT FROM o.observation_session
-              AND s.unobservable_seq >= s.progress_counted_seq))::boolean AS decidable
+     AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable
 FROM delivery_environments e
 JOIN delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
 LEFT JOIN delivery_cell_observations o ON o.cell_id = s.cell_id

@@ -61,6 +61,7 @@ func gatewayStatus(c gatewayCommand, uid string, version int64) map[string]any {
 	return map[string]any{
 		"environment_uid": c.EnvironmentUID, "version": version, "resource_uid": uid, "placement_epoch": c.PlacementEpoch,
 		"revision": c.Revision, "generation": 1, "observed_generation": 1, "ready": true, "snapshot_digest": c.SnapshotDigest,
+		"session_id": fixtureObservationSession, "report_seq": 1,
 	}
 }
 

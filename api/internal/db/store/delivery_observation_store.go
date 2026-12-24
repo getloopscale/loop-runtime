@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,6 +32,14 @@ const (
 	DefaultProgressBudget = 15 * time.Minute
 	// maxComponents bounds the components of one status, as the release's status does.
 	maxComponents = 64
+)
+
+// The fields of a component as the release's status holds them (operators/api/v1,
+// ComponentStatus): the outbox takes from a cell nothing the CRD would refuse.
+var (
+	componentName   = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	componentReason = regexp.MustCompile(`^[A-Za-z]([A-Za-z0-9_,:]{0,126}[A-Za-z0-9_])?$`)
+	componentStates = map[string]bool{"Ready": true, "Progressing": true, "Stalled": true, "Unknown": true, "Paused": true}
 )
 
 // DeliveryDeadlineSettings are the bounds of the deadlines the outbox counts.
@@ -141,6 +150,15 @@ func (o *PostgresDeliveryOutbox) DeliveryDeadlines(ctx context.Context, environm
 		p.Consumed = time.Duration(row.ConsumedUs) * time.Microsecond
 	}
 	p.Expired = p.Decidable && p.Consumed >= p.Budget
+	// The observation deadline: the time since the cell's latest message. A cell that
+	// never reported has run out of it.
+	obs := &out.Observation
+	obs.Budget, obs.Decidable = o.Deadlines.observationTimeout(), true
+	obs.Expired = row.ObservationAgeUs < 0
+	if !obs.Expired {
+		obs.Consumed = time.Duration(row.ObservationAgeUs) * time.Microsecond
+		obs.Expired = obs.Consumed > obs.Budget
+	}
 	return out, nil
 }
 
@@ -149,30 +167,45 @@ func componentsJSON(cs []ports.DeliveryComponent) ([]byte, error) {
 	if len(cs) > maxComponents {
 		return nil, fmt.Errorf("delivery outbox: report a status: %d components, at most %d: %w", len(cs), maxComponents, ports.ErrDeliveryInvalidRequest)
 	}
-	type component struct {
-		Name       string `json:"name"`
-		Role       string `json:"role"`
-		Epoch      int64  `json:"epoch"`
-		Revision   int64  `json:"revision"`
-		Generation int64  `json:"generation"`
-		State      string `json:"state"`
-		Reason     string `json:"reason"`
-	}
-	out := make([]component, 0, len(cs))
+	out := make([]storedComponent, 0, len(cs))
 	seen := map[string]bool{}
 	for _, c := range cs {
-		if c.Name == "" || c.State == "" || seen[c.Name] || c.Epoch < 1 || c.Revision < 1 || c.Generation < 1 {
-			return nil, fmt.Errorf("delivery outbox: report a status: component %q: an empty or repeated name, an empty state, or an epoch, revision or generation below 1: %w",
+		if !componentName.MatchString(c.Name) || !componentName.MatchString(c.Role) || !componentStates[c.State] ||
+			!componentReason.MatchString(c.Reason) || seen[c.Name] || c.Epoch < 1 || c.Revision < 1 || c.Generation < 1 {
+			return nil, fmt.Errorf("delivery outbox: report a status: component %q: a name or role, state or reason the release's status cannot hold, a repeated name, or an epoch, revision or generation below 1: %w",
 				c.Name, ports.ErrDeliveryInvalidRequest)
 		}
-		if err := errors.Join(textTheDatabaseHolds("component name", c.Name), textTheDatabaseHolds("component role", c.Role),
-			textTheDatabaseHolds("component state", c.State), textTheDatabaseHolds("component reason", c.Reason)); err != nil {
-			return nil, err
-		}
 		seen[c.Name] = true
-		out = append(out, component(c))
+		out = append(out, storedComponent(c))
 	}
 	return json.Marshal(out)
+}
+
+// storedComponent is a component as the outbox stores it (status_components).
+type storedComponent struct {
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Epoch      int64  `json:"epoch"`
+	Revision   int64  `json:"revision"`
+	Generation int64  `json:"generation"`
+	State      string `json:"state"`
+	Reason     string `json:"reason"`
+}
+
+// componentsOf reads the components the outbox stored with a status.
+func componentsOf(raw []byte) ([]ports.DeliveryComponent, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	var stored []storedComponent
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, fmt.Errorf("the stored components are not an array of components: %w", err)
+	}
+	out := make([]ports.DeliveryComponent, len(stored))
+	for i, c := range stored {
+		out[i] = ports.DeliveryComponent(c)
+	}
+	return out, nil
 }
 
 // reportUnobservable records that the agent could not observe the environment in its
@@ -205,6 +238,7 @@ func (o *PostgresDeliveryOutbox) reportUnobservable(ctx context.Context, st port
 	what := fmt.Sprintf("environment %s unobservable (%s) in report %d of cell %s", st.EnvironmentUID, st.UnavailableReason, st.ReportSeq, st.CellID)
 	outcome, err := generated.New().ReportDeliveryUnobservable(ctx, pool, generated.ReportDeliveryUnobservableParams{
 		CellID: st.CellID, EnvironmentUid: envUID, SessionID: session, ReportSeq: st.ReportSeq, Reason: string(st.UnavailableReason),
+		ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
 	})
 	if err != nil {
 		return deliveryError(what, err)

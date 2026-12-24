@@ -572,7 +572,7 @@ func TestDeliveryAcknowledgementsAreWrittenOnlyThroughTheFunctions(t *testing.T)
 		`SELECT delivery_acknowledge_command('cell-0', gen_random_uuid(), gen_random_uuid(), 'uid-x', 1, $1)`,
 		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 1, 'uid-x', 1, 1, 1, 1, true, $1, gen_random_uuid(), 1, '[]', 30)`,
 		`SELECT delivery_observe_cell('cell-0', gen_random_uuid(), 1, 30) WHERE $1 <> ''`,
-		`SELECT delivery_report_unobservable('cell-0', gen_random_uuid(), gen_random_uuid(), 1, 'READ_FAILED') WHERE $1 <> ''`,
+		`SELECT delivery_report_unobservable('cell-0', gen_random_uuid(), gen_random_uuid(), 1, 'READ_FAILED', 30) WHERE $1 <> ''`,
 		`SELECT delivery_status_versions('cell-0', ARRAY[gen_random_uuid()]) WHERE $1 <> ''`,
 	} {
 		_, err := f.request.Exec(asTenant(doutTenant), q, strings.Repeat("a", 64))
@@ -737,7 +737,7 @@ func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
 			{lit(fixtureObservationSession), "uuid"}, {"1", "bigint"}, {lit("[]"), "jsonb"}, {"30", "float8"}}},
 		{"delivery_observe_cell", []arg{{lit("cell-0"), "text"}, {lit(fixtureObservationSession), "uuid"}, {"1", "bigint"}, {"30", "float8"}}},
 		{"delivery_report_unobservable", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {lit(fixtureObservationSession), "uuid"},
-			{"1", "bigint"}, {lit("READ_FAILED"), "text"}}},
+			{"1", "bigint"}, {lit("READ_FAILED"), "text"}, {"30", "float8"}}},
 		{"delivery_status_versions", []arg{{lit("cell-0"), "text"}, {"ARRAY[" + lit(env.UID) + "::uuid]", "uuid[]"}}},
 	}
 	before := f.deliveryTenantRows(t, doutTenant)
@@ -851,8 +851,9 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 	for name, q := range map[string]string{
 		"observation report 0":     `SELECT delivery_observe_cell('cell-0', ` + sess + `, 0, 30)`,
 		"observation timeout 0":    `SELECT delivery_observe_cell('cell-0', ` + sess + `, 1, 0)`,
-		"unobservable report 0":    `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 0, 'READ_FAILED')`,
-		"unobservable reason none": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'GONE')`,
+		"unobservable report 0":    `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 0, 'READ_FAILED', 30)`,
+		"unobservable reason none": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'GONE', 30)`,
+		"unobservable timeout 0":   `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'READ_FAILED', 0)`,
 	} {
 		if _, err := f.worker.Exec(context.Background(), q); !isDeliverySQLState(err, "LD006") {
 			t.Errorf("%s: %v, want LD006", name, err)
