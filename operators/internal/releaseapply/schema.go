@@ -11,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
@@ -22,7 +23,8 @@ import (
 //go:embed status_schema_fields.json
 var statusSchemaFieldsJSON []byte
 
-// fieldSince is the first status schema version that knows each field.
+// fieldSince is the first status schema version that knows each field, and each object or
+// list that holds fields: a container is as old as the oldest field under it.
 var fieldSince = mustFieldSince(statusSchemaFieldsJSON)
 
 func mustFieldSince(raw []byte) map[string]int64 {
@@ -45,12 +47,30 @@ func parseFieldSince(raw []byte) (map[string]int64, error) {
 			return nil, fmt.Errorf("schema version %q is not a positive integer", key)
 		}
 		for _, path := range byVersion[key] {
-			if s, ok := since[path]; !ok || v < s {
-				since[path] = v
+			for _, p := range withContainers(path) {
+				if s, ok := since[p]; !ok || v < s {
+					since[p] = v
+				}
 			}
 		}
 	}
 	return since, nil
+}
+
+// withContainers is path and every object or list above it: components[].diagnosis.pod
+// gives components, components[], components[].diagnosis and itself.
+func withContainers(path string) []string {
+	var paths []string
+	for i := 0; i < len(path); i++ {
+		switch {
+		case path[i] == '.':
+			paths = append(paths, path[:i])
+		case strings.HasPrefix(path[i:], "[]"):
+			paths = append(paths, path[:i], path[:i+2])
+			i++
+		}
+	}
+	return append(paths, path)
 }
 
 // errUnknownStatusField is a status field the schema table does not record: a build that
@@ -58,13 +78,20 @@ func parseFieldSince(raw []byte) (map[string]int64, error) {
 var errUnknownStatusField = errors.New("status field is not recorded in status_schema_fields.json")
 
 // requiredSchema is the lowest status schema version that knows every field present in
-// status, an unstructured status: the version an operator needs to write it back without
-// loss. A status that holds only fields of version 1 requires 1, whatever version the
+// status, an unstructured status, empty objects and lists included: the version an
+// operator needs to write it back without loss. A status that holds only fields of version 1 requires 1, whatever version the
 // writer knows, so the operator one release back keeps writing it.
 func requiredSchema(since map[string]int64, status map[string]any) (int64, error) {
 	required := int64(1)
 	var walk func(path string, v any) error
 	walk = func(path string, v any) error {
+		if path != "" {
+			s, ok := since[path]
+			if !ok {
+				return fmt.Errorf("%s: %w", path, errUnknownStatusField)
+			}
+			required = max(required, s)
+		}
 		switch v := v.(type) {
 		case map[string]any:
 			for k, child := range v {
@@ -83,13 +110,7 @@ func requiredSchema(since map[string]int64, status map[string]any) (int64, error
 					return err
 				}
 			}
-			return nil
 		}
-		s, ok := since[path]
-		if !ok {
-			return fmt.Errorf("%s: %w", path, errUnknownStatusField)
-		}
-		required = max(required, s)
 		return nil
 	}
 	if err := walk("", status); err != nil {

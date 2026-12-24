@@ -144,7 +144,7 @@ func TestEnvironmentReleaseServesOneStoredVersion(t *testing.T) {
 func TestStatusRequiresTheLowestSchemaThatKnowsItsFields(t *testing.T) {
 	since, err := releaseapply.ParseFieldSince([]byte(`{
 		"1": ["phase", "intent.epoch", "components[].name"],
-		"2": ["phase", "intent.epoch", "components[].name", "intent.operation", "components[].zone"]}`))
+		"2": ["phase", "intent.epoch", "components[].name", "intent.operation", "components[].zone", "extra.flag", "items[].name"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +159,9 @@ func TestStatusRequiresTheLowestSchemaThatKnowsItsFields(t *testing.T) {
 		{"a_field_of_schema_2_in_the_intent", map[string]any{"intent": map[string]any{"epoch": int64(1), "operation": "op"}}, 2},
 		{"a_field_of_schema_2_in_one_list_element", map[string]any{"components": []any{
 			map[string]any{"name": "web"}, map[string]any{"name": "worker", "zone": "a"}}}, 2},
+		{"an_empty_object_of_schema_2", map[string]any{"extra": map[string]any{}}, 2},
+		{"an_empty_list_of_schema_2", map[string]any{"items": []any{}}, 2},
+		{"an_empty_element_of_a_list_of_schema_2", map[string]any{"items": []any{map[string]any{}}}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := releaseapply.RequiredSchema(since, c.status)
@@ -167,7 +170,13 @@ func TestStatusRequiresTheLowestSchemaThatKnowsItsFields(t *testing.T) {
 			}
 		})
 	}
-	if _, err := releaseapply.RequiredSchema(since, map[string]any{"intent": map[string]any{"unrecorded": "x"}}); !errors.Is(err, releaseapply.ErrUnknownStatusField) {
-		t.Errorf("a status field the table does not record: %v; want ErrUnknownStatusField", err)
+	for _, status := range []map[string]any{
+		{"intent": map[string]any{"unrecorded": "x"}},
+		{"unrecorded": map[string]any{}},
+		{"unrecorded": []any{}},
+	} {
+		if _, err := releaseapply.RequiredSchema(since, status); !errors.Is(err, releaseapply.ErrUnknownStatusField) {
+			t.Errorf("status %v, with a field the table does not record: %v; want ErrUnknownStatusField", status, err)
+		}
 	}
 }

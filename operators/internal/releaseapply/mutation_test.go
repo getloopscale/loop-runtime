@@ -144,11 +144,11 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the operator refuses only the schema right above its own", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v == loopruntimev1.EnvironmentReleaseStatusSchemaVersion+1 {"}},
 		CaughtBy: []string{"TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
-		Cause:    "RecordStatus on a status of schema 3"},
+		Cause:    "status apply attempted after 1 status writes"},
 	{Name: "the status is written without its schema version", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "\tst[\"schemaVersion\"] = required\n", To: "\t_ = required\n"}},
 		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote"},
-		Cause:    "want this operator's schema"},
+		Cause:    "want 1, the schema of its fields"},
 	{Name: "the status requires the newest schema its writer knows", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: "required := int64(1)", To: "required := knownSchema(since)"}},
 		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
@@ -158,9 +158,13 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
 		Cause:    "a_field_of_schema_2_in_one_list_element"},
 	{Name: "a status field the table does not record is written", Edits: []mutationtest.Edit{
-		{File: "schema.go", From: "\t\tif !ok {\n\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)", To: "\t\tif !ok && false {\n\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)"}},
+		{File: "schema.go", From: "\t\t\tif !ok {\n\t\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)", To: "\t\t\tif !ok && false {\n\t\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)"}},
 		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
 		Cause:    "want ErrUnknownStatusField"},
+	{Name: "an object of the status is not checked against the table", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\tif path != \"\" {\n\t\t\ts, ok := since[path]", To: "\t\tif _, object := v.(map[string]any); path != \"\" && !object {\n\t\t\ts, ok := since[path]"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "an_empty_object_of_schema_2"},
 	{Name: "a refused release gets no event", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Events.Eventf(release, nil, corev1.EventTypeWarning,", To: "_ = fmt.Sprint(release, nil, corev1.EventTypeWarning,"}},
 		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},

@@ -185,8 +185,9 @@ func requireUnchanged(t *testing.T, key types.NamespacedName, before *unstructur
 
 func TestOlderOperatorKeepsTheStatusANewerOneWrote(t *testing.T) {
 	key := releaseWithIntent(t)
-	if v := read(t, key).Status.SchemaVersion; v != loopruntimev1.EnvironmentReleaseStatusSchemaVersion {
-		t.Fatalf("status.schemaVersion %d after the operator recorded the intent; want this operator's schema %d", v, loopruntimev1.EnvironmentReleaseStatusSchemaVersion)
+	// The intent and the conditions are fields of schema 1, whatever schema this build knows.
+	if v := read(t, key).Status.SchemaVersion; v != 1 {
+		t.Fatalf("status.schemaVersion %d after the operator recorded the intent; want 1, the schema of its fields", v)
 	}
 	installNewerSchema(t)
 	applyAsNewerOperator(t, key)
