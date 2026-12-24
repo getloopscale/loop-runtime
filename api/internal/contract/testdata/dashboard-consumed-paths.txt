@@ -2,7 +2,8 @@
 # consumes via the transparent /engine/* reverse proxy, normalized to template
 # form ({} = any path param). The engine spec (api/openapi/engine.yaml) MUST cover
 # every path here. Generated from `grep -rhoE '/engine/api/v1/...' dashboard/src`
-# then normalized; kept in sync by the drift guard in dashboard_consumer_test.go.
+# then normalized. Keeping it in step with the dashboard belongs to loop-console's side
+# (getloopscale/loop-console#922).
 #
 # M10 T2.1: the dashboard — NOT the loop-console Go BFF — is the real consumer of
 # the engine REST contract, because the BFF is a transparent proxy (cmd/main.go
@@ -20,3 +21,4 @@
 /api/v1/projects/{}/promote
 /api/v1/projects/{}/rollback
 /api/v1/teams/members
+/api/v1/public/artifacts/{}/view

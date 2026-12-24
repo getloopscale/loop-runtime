@@ -19,7 +19,7 @@ import (
 // CLI depends on, so a producer change that drops/renames a consumer route fails
 // here BEFORE the CLI breaks at runtime (ROADMAP low-coupling guarantee #1). The list in
 // testdata is what the CLI consumes; keeping it in step with the CLI's source is the
-// consumer's side of the contract, in the CLI's repository.
+// consumer's side of the contract, in the CLI's repository (getloopscale/loop-cli#139).
 
 const cliPathsFile = "testdata/cli-consumed-paths.txt"
 
