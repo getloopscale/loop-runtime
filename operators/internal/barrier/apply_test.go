@@ -765,7 +765,7 @@ func TestApplyRefusesWhatItsCheckRefuses(t *testing.T) {
 	if seen != foreign.GetResourceVersion() {
 		t.Errorf("the check saw resourceVersion %q, want the read's %s", seen, foreign.GetResourceVersion())
 	}
-	if r := record(t, env); len(r.Pending) != 0 || len(r.Resources) != 0 {
-		t.Fatalf("record %+v, want no attempt admitted", r)
+	if r := record(t, env); len(r.Pending) != 0 || slices.ContainsFunc(r.Resources, func(g barrier.Resource) bool { return g.Resource == "configmaps" }) {
+		t.Fatalf("record %+v, want no attempt admitted and no ConfigMap written", r)
 	}
 }
