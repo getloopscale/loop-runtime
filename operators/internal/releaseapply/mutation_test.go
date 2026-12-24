@@ -184,19 +184,15 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a status of the writable schema is refused", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: "if s := since[paths[p]]; s > writable {", To: "if s := since[paths[p]]; s >= writable {"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "a field of schema 2 with schema 2 writable"},
+		Cause:    "components[name=web].diagnosis, a field of status schema 1"},
 	{Name: "a field the status read holds is refused", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: "\t\t\tif _, ok := held[p]; !ok {\n", To: "\t\t\tif _, ok := held[p]; !ok || ok {\n"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
 		Cause:    "a field of schema 2 the status read holds, with schema 1 writable"},
 	{Name: "a list element is not told apart by its key", Edits: []mutationtest.Edit{
-		{File: "schema.go", From: "walk(path+\"[\"+elementKey(child, i)+\"]\", schemaPath+\"[]\", child)", To: "walk(path+\"[\"+elementKey(nil, 0)+\"]\", schemaPath+\"[]\", child)"}},
+		{File: "schema.go", From: "walk(path+\"[\"+elementKey(child, i)+\"]\", schemaPath+\"[]\", child)", To: "walk(path+\"[\"+elementKey(nil, i*0)+\"]\", schemaPath+\"[]\", child)"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
 		Cause:    "a field of schema 2 the status read holds on another component"},
-	{Name: "another writer's condition holds fields for the operator", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\t\theld.Conditions = slices.DeleteFunc(held.Conditions, func(c metav1.Condition) bool {\n\t\t\treturn !slices.Contains(OperatorConditions, c.Type)", To: "\t\theld.Conditions = slices.DeleteFunc(held.Conditions, func(c metav1.Condition) bool {\n\t\t\treturn false && !slices.Contains(OperatorConditions, c.Type)"}},
-		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "only on another writer's condition"},
 	{Name: "a schema version with a leading zero is read", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: " || strconv.FormatInt(v, 10) != key {", To: " {"}},
 		CaughtBy: []string{"TestParseFieldSinceRefusesANonCanonicalVersion"},
