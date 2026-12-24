@@ -1,6 +1,7 @@
 # Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the held
 # namespace of a deleted environment fires after 15 minutes, and only for an environment's
-# namespace.
+# namespace; a cell whose agent stopped claiming fires after its last claim is 5 minutes old
+# for 5 minutes, and only for that cell.
 rule_files:
   - rules/delivery.yml
 evaluation_interval: 1m
@@ -48,4 +49,35 @@ tests:
     alert_rule_test:
       - eval_time: 20m
         alertname: LoopRuntimeEnvironmentNamespaceHeld
+        exp_alerts: []
+  # LoopRuntimeCellDeliveryAgentSilent: cell-1's agent stops claiming at minute 0, cell-0's
+  # claims every 5 seconds. Past 300 seconds from minute 6, so it fires 5 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_last_claim_age_seconds{cell="cell-1",instance="api-0"}'
+        values: '0+60x20'
+      - series: 'loop_runtime_delivery_last_claim_age_seconds{cell="cell-0",instance="api-0"}'
+        values: '5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeCellDeliveryAgentSilent
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: LoopRuntimeCellDeliveryAgentSilent
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              cell: "cell-1"
+            exp_annotations:
+              summary: "The delivery agent of cell cell-1 stopped claiming"
+              description: "The delivery agent of cell cell-1 last claimed 12m 0s ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
+              runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell, that it holds its lease, and that its log shows claims. A cell taken out of service on purpose is retired in the cells table, which removes the series."
+  # Silent: an agent restarted, its last claim 4 minutes old for one read, then claiming again.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_last_claim_age_seconds{cell="cell-1",instance="api-0"}'
+        values: '5 5 60 120 180 240 5 5 5 5 5 5 5 5 5 5 5 5 5 5 5'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeCellDeliveryAgentSilent
         exp_alerts: []

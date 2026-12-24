@@ -60,6 +60,17 @@ type Gateway interface {
 	Fail(ctx context.Context, commandID string, f cellapi.Failure) error
 }
 
+// Progress hears of the agent's work; *deliveryprogress.Tracker is one, and answers the
+// agent's readiness from it.
+type Progress interface {
+	// Started: the agent took the lease and claims from now on.
+	Started()
+	// Progressed: the gateway answered a claim, or a reply with an outcome of the outbox.
+	Progressed()
+	// RoundEnded: a round claimed this many commands and ended with err.
+	RoundEnded(claimed int, err error)
+}
+
 // Config is what the agent needs.
 type Config struct {
 	// CellID is the cell the agent runs in; it reads only registrations for it.
@@ -83,7 +94,9 @@ type Config struct {
 	ReplyAttempts int
 	// Sleep waits d or until ctx ends; nil waits on a timer.
 	Sleep func(ctx context.Context, d time.Duration) error
-	Log   logr.Logger
+	// Progress, when set, hears of each start, answer and round.
+	Progress Progress
+	Log      logr.Logger
 }
 
 func (c Config) validate() error {
@@ -113,6 +126,9 @@ func New(cfg Config) (*Agent, error) {
 	if cfg.Sleep == nil {
 		cfg.Sleep = sleep
 	}
+	if cfg.Progress == nil {
+		cfg.Progress = noProgress{}
+	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -120,6 +136,12 @@ func New(cfg Config) (*Agent, error) {
 		Reader: cfg.Reader, Writer: cfg.Writer, Namespace: cfg.PlatformNamespace, CellID: cfg.CellID,
 	}}, nil
 }
+
+type noProgress struct{}
+
+func (noProgress) Started()              {}
+func (noProgress) Progressed()           {}
+func (noProgress) RoundEnded(int, error) {}
 
 func sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
@@ -139,9 +161,11 @@ func (a *Agent) NeedLeaderElection() bool { return true }
 
 // Start claims and delivers until ctx ends.
 func (a *Agent) Start(ctx context.Context) error {
+	a.cfg.Progress.Started()
 	backoff := a.cfg.PollInterval
 	for {
 		n, err := a.Round(ctx)
+		a.cfg.Progress.RoundEnded(n, err)
 		wait := a.cfg.PollInterval
 		switch {
 		case ctx.Err() != nil:
@@ -172,6 +196,7 @@ func (a *Agent) Round(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, notServed(fmt.Errorf("claim: %w", err))
 	}
+	a.cfg.Progress.Progressed()
 	for _, cmd := range cmds {
 		if err := a.reply(ctx, cmd, a.deliver(ctx, cmd)); err != nil {
 			return len(cmds), err
@@ -495,15 +520,18 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 	}
 	switch code := cellapi.CodeOf(err); {
 	case err == nil:
+		a.cfg.Progress.Progressed()
 		log.Info("replied", "acknowledged", o.ack != nil, "failed", o.fail, "reason", o.reason)
 		return nil
 	case code == cellapi.CodeUnauthenticated || code == cellapi.CodeForbidden:
 		return notServed(err)
 	case code == cellapi.CodeClaimNotCurrent:
+		a.cfg.Progress.Progressed()
 		// The claim expired or was replaced: the command comes back in a later claim if
 		// it is still due.
 		log.Info("the claim is no longer current", "detail", err.Error())
 	case code != "":
+		a.cfg.Progress.Progressed()
 		log.Error(err, "the outbox refused the reply", "code", code)
 	default:
 		// Still unknown after every attempt: the claim expires and the command is

@@ -223,6 +223,31 @@ func (o *PostgresDeliveryOutbox) Claim(ctx context.Context, cellID string, lease
 	return out, nil
 }
 
+// CellSignals reads, for every registered cell, its pending commands, how long the oldest
+// due one has waited and when its agent last claimed. It runs on the worker pool: on a
+// pool scoped to one tenant it would count that tenant's commands only.
+func (o *PostgresDeliveryOutbox) CellSignals(ctx context.Context) ([]ports.DeliveryCellSignal, error) {
+	rows, err := generated.New().DeliveryCellSignals(ctx, db.Generated(o.DB))
+	if err != nil {
+		return nil, fmt.Errorf("delivery outbox: read the cells' delivery signals: %w", err)
+	}
+	out := make([]ports.DeliveryCellSignal, 0, len(rows))
+	for _, r := range rows {
+		if !r.ObservedAt.Valid {
+			return nil, fmt.Errorf("delivery outbox: the signals of cell %s carry no observation time", r.CellID)
+		}
+		s := ports.DeliveryCellSignal{CellID: r.CellID, Status: r.Status, Pending: r.Pending, ObservedAt: r.ObservedAt.Time}
+		if r.OldestDueAt.Valid {
+			s.OldestDueAt = r.OldestDueAt.Time
+		}
+		if r.LastClaimAt.Valid {
+			s.LastClaimAt = r.LastClaimAt.Time
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // Defer gives a claimed command back, to be taken again after retryAfter, and records why.
 // Only the current, unexpired claim of a pending command may defer; any other gets
 // ErrDeliveryClaimNotCurrent and changes nothing, except that a claim found expired loses

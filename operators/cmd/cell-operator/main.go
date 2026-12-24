@@ -11,6 +11,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -21,6 +22,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
+	"github.com/getloopscale/loop-runtime/operators/internal/deliveryprogress"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/healthcheck"
 )
@@ -81,6 +83,9 @@ func run(cfg config) error {
 	if err != nil {
 		return fmt.Errorf("create manager: %w", err)
 	}
+	// The leader is ready while the gateway answers it; a standby is ready while it waits
+	// for the lease (#1395).
+	progress := deliveryprogress.New(deliveryprogress.DefaultStale, time.Now)
 	agent, err := deliveryagent.New(deliveryagent.Config{
 		CellID:            cfg.cellID,
 		PlatformNamespace: cfg.platformNamespace,
@@ -93,6 +98,7 @@ func run(cfg config) error {
 		PollInterval:  cfg.pollInterval,
 		MaxBackoff:    cfg.maxBackoff,
 		ReplyAttempts: cfg.replyAttempts,
+		Progress:      progress,
 		Log:           ctrl.Log.WithName("delivery-agent"),
 	})
 	if err != nil {
@@ -104,7 +110,7 @@ func run(cfg config) error {
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		return fmt.Errorf("add health check: %w", err)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("delivery-progress", progress.Check); err != nil {
 		return fmt.Errorf("add ready check: %w", err)
 	}
 	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "cell", cfg.cellID,

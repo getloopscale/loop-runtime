@@ -1,4 +1,13 @@
-# Alerts of the cell delivery: the namespace of an environment is held by the cell operator
+# Alerts of the cell delivery.
+#
+# A cell whose delivery stalled (#1395): the API's outbox holds commands for the cell that
+# are due and nobody claims them, or the cell's agent stopped claiming at all. The API's
+# delivery signals collector (api/internal/deliverysignals) sets the series every 30
+# seconds, from the process that runs the background loops only, for each cell the gateway
+# serves. A deferral or a live claim makes a command due later, so a command given back for
+# an hour (the agent's RetryUnsupported) waits that hour without counting as overdue.
+#
+# The namespace of an environment is held by the cell operator
 # until the environment is drained and proven empty (barrier.Writer.Hold, #1180). A namespace
 # held longer than that means the operator is not running, or the proof cannot finish (a write
 # whose end has no evidence, an object the namespace controller cannot delete). The
@@ -15,6 +24,35 @@ spec:
   groups:
     - name: loop-runtime.delivery
       rules:
+        # 180 seconds: three leases of the gateway's default 60 seconds
+        # (LOOP_RUNTIME_CELL_GATEWAY_LEASE), and twice the longest wait of a healthy agent
+        # between two claims, 90 seconds: the 60 second pause after failed claims
+        # (--max-backoff) plus one claim's 30 second bound (--request-timeout). The 5
+        # minutes keep one slow read or one missed scrape from paging.
+        - alert: LoopRuntimeCellDeliveryStalled
+          expr: |
+            max by (cell) (loop_runtime_delivery_overdue_seconds) > 180
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Delivery to cell {{ $labels.cell }} stalled"
+            description: "A delivery command for cell {{ $labels.cell }} has been due for {{ $value | humanizeDuration }} and no agent claimed it. Deploys, rollbacks and deletions placed on the cell wait until its delivery agent claims again."
+            runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell and that one pod is not ready: the leader's readiness fails once the gateway has not answered it for 5 minutes. Read its log for the claim's error, and the API's loop_runtime_cell_gateway_requests_total for the cell's answers (401 and 403 are its certificate or its status in the cells table)."
+        # 300 seconds: sixty times the agent's 5 second pause between idle claims
+        # (--poll-interval) and five times the longest pause after failed ones. The series
+        # exists only for a cell whose agent claimed at least once, so a cell that never ran
+        # an agent does not fire.
+        - alert: LoopRuntimeCellDeliveryAgentSilent
+          expr: |
+            max by (cell) (loop_runtime_delivery_last_claim_age_seconds) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "The delivery agent of cell {{ $labels.cell }} stopped claiming"
+            description: "The delivery agent of cell {{ $labels.cell }} last claimed {{ $value | humanizeDuration }} ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
+            runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell, that it holds its lease, and that its log shows claims. A cell taken out of service on purpose is retired in the cells table, which removes the series."
         # 15 minutes: the drain waits for the evidence of every pending write, which on EKS
         # comes from the control plane's audit log in CloudWatch; the kind cell ends an
         # environment within seconds of its drain (TestAnalysisRunNeverOutlivesDeletion logs

@@ -45,7 +45,7 @@ func TestBuildReturnsEveryLoopEitherBinaryRuns(t *testing.T) {
 	// Assert — the loops the controller's hand-wired copy used to lack are present.
 	want := []string{
 		"build-reconcile", "build-reaper", "release-reaper", "release-convergence",
-		"idempotency-cleaner", "event-pruner", "cell-metrics", "build-gc",
+		"idempotency-cleaner", "event-pruner", "cell-metrics", "delivery-signals", "build-gc",
 		"audit-log-pruner", "domain-provisioner", "domain-health-checker",
 	}
 	if !slices.Equal(names, want) {

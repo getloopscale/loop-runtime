@@ -39,6 +39,10 @@ spec:
       labels:
         app.kubernetes.io/name: loop-runtime-delivery-agent
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      # The agent's rounds and the time the gateway last answered it (#1395).
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
     spec:
       serviceAccountName: {{ $sa }}
       {{- with .Values.priorityClassName }}
@@ -71,15 +75,20 @@ spec:
             - --credentials-dir=/var/run/loop-runtime/cell
             - --platform-namespace=loop-runtime-system
             - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8080
           ports:
             - name: health
               containerPort: 8081
+            - name: metrics
+              containerPort: 8080
           livenessProbe:
             httpGet:
               path: /healthz
               port: health
             initialDelaySeconds: 10
             periodSeconds: 20
+          # Not ready while it leads and the gateway has not answered it for 5 minutes
+          # (deliveryprogress.DefaultStale); a standby is ready.
           readinessProbe:
             httpGet:
               path: /readyz
