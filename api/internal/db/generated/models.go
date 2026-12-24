@@ -739,6 +739,7 @@ type Subscription struct {
 	AccountID                string             `json:"account_id"`
 	AmountMinor              *int64             `json:"amount_minor"`
 	Currency                 *string            `json:"currency"`
+	DelinquentSince          pgtype.Timestamptz `json:"delinquent_since"`
 }
 
 type TeamInvite struct {

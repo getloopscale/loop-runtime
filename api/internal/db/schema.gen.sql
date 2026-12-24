@@ -815,6 +815,49 @@ BEGIN
 END;
 $$;
 
+-- Name: subscriptions_derive_delinquent_since(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.subscriptions_derive_delinquent_since() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    previous TIMESTAMPTZ;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.delinquent_since IS NOT NULL THEN
+            RAISE EXCEPTION 'subscriptions.delinquent_since is derived from status and cannot be written'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    ELSE
+        IF NEW.delinquent_since IS DISTINCT FROM OLD.delinquent_since THEN
+            RAISE EXCEPTION 'subscriptions.delinquent_since is derived from status and cannot be written'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        previous := OLD.delinquent_since;
+    END IF;
+    IF NEW.status IN ('past_due', 'unpaid') THEN
+        NEW.delinquent_since := COALESCE(previous, now());
+    ELSE
+        NEW.delinquent_since := NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: subscriptions_notify_standing(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.subscriptions_notify_standing() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- On INSERT, OLD is NULL, so every column is distinct and the new row notifies.
+    IF OLD.status IS DISTINCT FROM NEW.status OR OLD.plan IS DISTINCT FROM NEW.plan THEN
+        PERFORM pg_notify('loop_runtime_billing_standing', NEW.account_id);
+    END IF;
+    RETURN NULL;
+END
+$$;
+
 -- Name: account_limit_overrides; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.account_limit_overrides (
@@ -1862,8 +1905,10 @@ CREATE TABLE public.subscriptions (
     account_id text NOT NULL,
     amount_minor bigint,
     currency text,
+    delinquent_since timestamp with time zone,
+    CONSTRAINT subscriptions_delinquent_since_check CHECK (((status = ANY (ARRAY['past_due'::text, 'unpaid'::text])) = (delinquent_since IS NOT NULL))),
     CONSTRAINT subscriptions_plan_check CHECK ((plan = ANY (ARRAY['starter'::text, 'pro'::text, 'team'::text, 'enterprise'::text]))),
-    CONSTRAINT subscriptions_status_check CHECK ((status = ANY (ARRAY['active'::text, 'past_due'::text, 'canceled'::text, 'incomplete'::text, 'trialing'::text, 'unpaid'::text])))
+    CONSTRAINT subscriptions_status_check CHECK ((status = ANY (ARRAY['active'::text, 'trialing'::text, 'past_due'::text, 'unpaid'::text, 'canceled'::text, 'incomplete'::text, 'incomplete_expired'::text, 'paused'::text])))
 );
 
 ALTER TABLE ONLY public.subscriptions FORCE ROW LEVEL SECURITY;
@@ -3013,6 +3058,14 @@ CREATE TRIGGER releases_attestation_url_audit AFTER INSERT ON public.releases FO
 -- Name: releases releases_attestation_url_immutable; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER releases_attestation_url_immutable BEFORE UPDATE ON public.releases FOR EACH ROW EXECUTE FUNCTION public.reject_attestation_url_mutation();
+
+-- Name: subscriptions subscriptions_derive_delinquent_since; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER subscriptions_derive_delinquent_since BEFORE INSERT OR UPDATE ON public.subscriptions FOR EACH ROW EXECUTE FUNCTION public.subscriptions_derive_delinquent_since();
+
+-- Name: subscriptions subscriptions_notify_standing; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER subscriptions_notify_standing AFTER INSERT OR UPDATE OF status, plan ON public.subscriptions FOR EACH ROW EXECUTE FUNCTION public.subscriptions_notify_standing();
 
 -- Name: audit_log trg_audit_log_immutable; Type: TRIGGER; Schema: public; Owner: -
 
