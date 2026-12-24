@@ -231,6 +231,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -392,10 +393,56 @@ type ComponentStatus struct {
 	Diagnosis *PodDiagnosis `json:"diagnosis,omitempty"`
 }
 
+// EnvironmentReleaseStatusSchemaVersion is the newest status schema this build of the
+// operator knows: the set of status fields it reads and writes back without loss.
+// Server-side apply removes every field its field manager wrote before and leaves out
+// now, so an operator that does not know a field drops it, even inside the intent.
+//
+// Every status write of the operator carries status.schemaVersion: the lowest schema that
+// knows every field the written status holds (releaseapply's status_schema_fields.json
+// records the fields of each schema). The operator writes no status and starts no effect
+// on a release whose schemaVersion is above its own. The CRD refuses a status write that
+// removes schemaVersion, or the whole status, once it is set, so an operator built before
+// schemaVersion existed cannot drop a field either.
+//
+// A status field is added in two releases, so the operator can always be rolled back one
+// release:
+//
+//  1. Release K adds the field to EnvironmentReleaseStatus and to the CRD, raises this
+//     version and records the new field set in status_schema_fields.json. It sets or
+//     resets the field wherever it sets or resets the structure the field belongs to,
+//     IntentOf included when the field is part of the intent, and writes no value of its
+//     own otherwise. Its statuses require the previous schema, so the release before K
+//     keeps operating on them.
+//  2. Release K+1 writes the field.
+//
+// Rolling K+1 back to K keeps every field and K goes on operating, since K knows the
+// field. Rolling back past K stops the delivery of each release whose status holds the
+// field, without losing any of it: the operator reports a NewerStatusSchema event on the
+// release and counts the refusal in
+// loop_runtime_cell_operator_newer_status_schema_refusals_total. Roll forward to K.
+//
+// Other status writers own their conditions alone: they apply only their own conditions,
+// under their own field manager, and never send schemaVersion or a field of the operator.
+// A writer that sent schemaVersion would share its ownership and keep it alive while an
+// older operator drops the fields it does not know.
+//
+// The CRD must never go back either: an older schema prunes the fields it does not
+// declare, schemaVersion included. The loop-runtime-crds release has a lifecycle of its
+// own and keeps its CRDs on uninstall, but a rollback of that release would install the
+// older schema; it is not supported.
+const EnvironmentReleaseStatusSchemaVersion int64 = 1
+
 // EnvironmentReleaseStatus is the operator's report on a release.
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.intent) || !has(self.observedRevision) || self.observedRevision <= self.intent.revision",message="observedRevision cannot pass the revision of the intent"
 type EnvironmentReleaseStatus struct {
+	// SchemaVersion is the lowest status schema that knows every field of the status, as
+	// the operator that wrote it last computed it (see
+	// EnvironmentReleaseStatusSchemaVersion).
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	SchemaVersion int64 `json:"schemaVersion,omitempty"`
 	// ObservedGeneration is the metadata.generation the status was computed from. Ready
 	// holds only while it equals the release's generation.
 	// +optional

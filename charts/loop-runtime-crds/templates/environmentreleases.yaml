@@ -326,6 +326,14 @@ spec:
                 - Abandoned
                 - Deleting
                 type: string
+              schemaVersion:
+                description: |-
+                  SchemaVersion is the lowest status schema that knows every field of the status, as
+                  the operator that wrote it last computed it (see
+                  EnvironmentReleaseStatusSchemaVersion).
+                format: int64
+                minimum: 1
+                type: integer
             type: object
             x-kubernetes-validations:
             - message: observedRevision cannot pass the revision of the intent
@@ -334,6 +342,11 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'status.schemaVersion stays once set: a writer that does not know
+            it may not write or remove the status'
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status)
+            && has(self.status.schemaVersion))'
     served: true
     storage: true
     subresources:

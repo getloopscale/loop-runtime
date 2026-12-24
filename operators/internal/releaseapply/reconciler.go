@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -58,13 +60,29 @@ func finalizerApply(release *loopruntimev1.EnvironmentRelease) *unstructured.Uns
 // condition belongs to another writer, and the operator never sends it.
 var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeReconciling, loopruntimev1.TypeStalled}
 
+// ErrNewerStatusSchema is the refusal of a release whose status an operator with a newer
+// status schema wrote: this operator would drop the fields it does not know (see
+// loopruntimev1.EnvironmentReleaseStatusSchemaVersion).
+var ErrNewerStatusSchema = errors.New("the status was written by an operator with a newer status schema")
+
+// ReasonNewerStatusSchema is the reason of the Warning event the reconciler reports on a
+// release it refuses with ErrNewerStatusSchema.
+const ReasonNewerStatusSchema = "NewerStatusSchema"
+
 // RecordStatus writes what the operator's status field manager owns on the release: every
 // field of status but the conditions of other writers, which it leaves out of the apply so
-// it never shares or takes their ownership. The write is a server-side apply conditional
-// on the UID and resourceVersion of release. Every status write of the operator goes
-// through it.
+// it never shares or takes their ownership, stamped with the lowest status schema version
+// that knows every field it holds.
+// The write is a server-side apply conditional on the UID and resourceVersion of release,
+// so a status that a newer operator wrote after the read is refused too. It refuses, with
+// ErrNewerStatusSchema and no write, a release read with a newer status schema. Every
+// status write of the operator goes through it.
 func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
+	if err := checkStatusSchema(release); err != nil {
+		return fmt.Errorf("record the status: %w", err)
+	}
 	status = *status.DeepCopy()
+	status.SchemaVersion = 0
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c metav1.Condition) bool {
 		return !slices.Contains(OperatorConditions, c.Type)
 	})
@@ -72,6 +90,11 @@ func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
+	required, err := requiredSchema(fieldSince, st)
+	if err != nil {
+		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	st["schemaVersion"] = required
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,
@@ -93,6 +116,8 @@ type Reconciler struct {
 	// effects must rest on what is persisted.
 	Reader  client.Reader
 	Effects Effects
+	// Events reports on a release what the operator refuses to do with it.
+	Events events.EventRecorder
 }
 
 // New checks a Reconciler's dependencies.
@@ -104,6 +129,8 @@ func New(r Reconciler) (*Reconciler, error) {
 		return nil, errors.New("releaseapply: Reader is required: it reads from the API server")
 	case r.Effects == nil:
 		return nil, errors.New("releaseapply: Effects is required")
+	case r.Events == nil:
+		return nil, errors.New("releaseapply: Events is required: a refused release is reported on it")
 	}
 	return &r, nil
 }
@@ -126,6 +153,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, nil
 		}
 		return reconcile.Result{}, fmt.Errorf("read release %s: %w", req.NamespacedName, err)
+	}
+	// A newer operator wrote the status: no write and no effect, so nothing it recorded is
+	// lost and nothing runs on an intent this operator may not understand. The refusal is an
+	// event on the release and a metric to alert on; the fix is to roll forward.
+	if err := checkStatusSchema(release); err != nil {
+		newerStatusSchemaRefusals.Inc()
+		r.Events.Eventf(release, nil, corev1.EventTypeWarning, ReasonNewerStatusSchema, "Reconcile",
+			"status schema %d is newer than this operator's %d: no status write and no effect until an operator that knows schema %d runs",
+			release.Status.SchemaVersion, loopruntimev1.EnvironmentReleaseStatusSchemaVersion, release.Status.SchemaVersion)
+		return reconcile.Result{}, err
 	}
 	if release.DeletionTimestamp == nil && !slices.Contains(release.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer) {
 		if err := r.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(finalizerApply(release)),
