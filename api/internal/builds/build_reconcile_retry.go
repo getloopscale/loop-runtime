@@ -96,7 +96,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 			r.logger.Warn("reconcile loop: release in failed state, failing build",
 				"build_id", build.ID, "release_id", existingRelease.ID,
 				"release_status", existingRelease.Status)
-			r.failBuild(ctx, build, events.FailureActivation, release.FormatBuildFailureReason(existingRelease))
+			r.failBuild(ctx, build, release.FailureReasonOf(existingRelease), release.FormatBuildFailureReason(existingRelease))
 			return
 		default:
 			// Release in transient state (READY, PENDING) — wait for it to resolve
@@ -200,8 +200,8 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	}
 	// Admitted again: what the first attempt reserved is the environment's
 	// demand now, so a retry of the same release adds nothing (#1027).
-	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
-		r.failBuild(ctx, build, events.FailureCellCapacity, refusal)
+	if code, refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
 		return
 	}
 

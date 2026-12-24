@@ -70,8 +70,8 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 
 	// The size cap of the plan, before any release: an image over it is
 	// deleted and the build fails, so the app keeps its current release (#681).
-	if refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
-		r.failBuild(ctx, build, events.FailureImageSize, refusal)
+	if code, refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
 		return
 	}
 
@@ -145,8 +145,8 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// The cell must reach what the release adds before anything is written to
 	// GitOps; otherwise its pods wait for a node and the deploy times out five
 	// minutes later (#1027).
-	if refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
-		r.failBuild(ctx, build, events.FailureCellCapacity, refusal)
+	if code, refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
 		return
 	}
 

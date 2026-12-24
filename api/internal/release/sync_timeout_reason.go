@@ -176,6 +176,9 @@ var (
 // probe, the request it made, what it got and what to change.
 func describeProbeFailure(app probedApp, f deploycontracts.ProbeFailure) string {
 	counted := fmt.Sprintf("(container %s, %d failures)", f.Container, f.Count)
+	if f.Reason == "BackOff" && !appIsAtFault(f) {
+		return fmt.Sprintf("the image of container %s could not be pulled %s; retry the deploy, and contact support if it fails again", f.Container, counted)
+	}
 	if f.Reason == "BackOff" {
 		return fmt.Sprintf("container %s keeps restarting %s; read its output with loopscale logs", f.Container, counted)
 	}

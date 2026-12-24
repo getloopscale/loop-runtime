@@ -122,8 +122,9 @@ func (c *ContainerDeliveryActivator) Activate(ctx context.Context, build deployc
 		return err
 	}
 	if deliveryFailed {
-		// Return error so BuildOrchestrator keeps build in RELEASING for retry
-		return fmt.Errorf("delivery failed: gitops push error")
+		// The build stays in RELEASING for a retry. deploy.delivery_failed already
+		// ended the deploy, so the orchestrator emits nothing more.
+		return fmt.Errorf("delivery failed: gitops push error: %w", deploycontracts.ErrActivationAlreadyHandled)
 	}
 
 	// Phase D is now ASYNC (MEET-2026-03-28-015).

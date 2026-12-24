@@ -131,10 +131,11 @@ func (f buildFinalizer) emitBuildFailed(ctx context.Context, buildID string, cod
 	if f.sse == nil {
 		return
 	}
-	payload := map[string]string{"build_id": buildID, "status": "failed", "reason_code": string(code)}
+	// reason is the key every client reads; error stays for the console, which read
+	// it before reason was written, and is left out when the failure had no message.
+	payload := map[string]string{"build_id": buildID, "status": "failed", "reason_code": string(code),
+		"reason": "The build failed without a message. Read its logs with loopscale logs --build " + buildID}
 	if reason != "" {
-		// reason is the key every client reads; error stays for the console, which
-		// read it before reason was written.
 		payload["reason"] = reason
 		payload["error"] = reason
 	}
