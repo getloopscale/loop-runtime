@@ -762,8 +762,13 @@ jobs:
   # the shard with the slowest mutants took 279s. The
   # workloads packages run in two shards: scalebounds and releaseapply took 286s and 287s
   # each on one runner of four CPUs.
+  # The controllers shards run every other package of the operators module that has tests:
+  # the controllers' envtest suites (tenant and platform, routes and apps, preview) and the
+  # unit tests of the binaries and helpers (#1368). internal/preview took 167s, internal/tenant
+  # 117s and internal/routes 106s on the test VPS.
   # operators/internal/mutationtest/ci_shards_test.go fails when a test of the package, or a
-  # shard of its mutants, is in no shard, or a shard is missing from CI gate.
+  # shard of its mutants, is in no shard, or a shard is missing from CI gate, and
+  # ci_coverage_test.go when a test of any package of the module runs in no CI job or in two.
   # No secret: it runs on a fork too.
   # The envtest archive, downloaded once per cache key and checked against the SHA-512 the
   # repository pins (#1169). Every job that runs envtest needs this one and restores the
@@ -832,6 +837,9 @@ jobs:
       barrier-3: ${{ steps.passed.outputs.barrier-3 }}
       workloads: ${{ steps.passed.outputs.workloads }}
       workloads-apply: ${{ steps.passed.outputs.workloads-apply }}
+      controllers-units: ${{ steps.passed.outputs.controllers-units }}
+      controllers-tenant: ${{ steps.passed.outputs.controllers-tenant }}
+      controllers-routes: ${{ steps.passed.outputs.controllers-routes }}
     strategy:
       fail-fast: false
       matrix:
@@ -857,6 +865,12 @@ jobs:
             packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/ ./internal/typematrix/
+          - shard: controllers-units
+            packages: ./internal/preview/ ./cmd/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
+          - shard: controllers-tenant
+            packages: ./internal/tenant/ ./internal/platform/
+          - shard: controllers-routes
+            packages: ./internal/routes/ ./internal/app/ ./internal/canary/ ./internal/cellrouting/
     env:
       GOWORK: "off"
       ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
@@ -1168,6 +1182,9 @@ jobs:
           OPERATOR_ADMISSION_BARRIER_3: ${{ needs.operator-admission.outputs.barrier-3 }}
           OPERATOR_ADMISSION_WORKLOADS: ${{ needs.operator-admission.outputs.workloads }}
           OPERATOR_ADMISSION_WORKLOADS_APPLY: ${{ needs.operator-admission.outputs.workloads-apply }}
+          OPERATOR_ADMISSION_CONTROLLERS_UNITS: ${{ needs.operator-admission.outputs.controllers-units }}
+          OPERATOR_ADMISSION_CONTROLLERS_TENANT: ${{ needs.operator-admission.outputs.controllers-tenant }}
+          OPERATOR_ADMISSION_CONTROLLERS_ROUTES: ${{ needs.operator-admission.outputs.controllers-routes }}
           OPERATOR_KIND: ${{ needs.operator-kind.result }}
           OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
           PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
@@ -1225,6 +1242,9 @@ jobs:
           [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
           # Only an explicit "false" from the classification lets it skip.
