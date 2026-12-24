@@ -14,14 +14,17 @@ service missing here still shows up. A call that fails, for example on a denied 
 fails the snapshot: a partial inventory cannot prove that nothing was left.
 
 Each resource has a state. It is live, draining (a KMS key pending deletion, a secret scheduled
-for deletion: AWS deletes it later by itself) or exempt (a role AWS made for one of its
+for deletion: AWS deletes it later by itself), awaiting replicas (a KMS primary key scheduled for
+deletion, which starts draining once its replicas are gone) or exempt (a role AWS made for one of its
 services, a key AWS manages: AWS creates them on first use and no destroy removes them). An
 identifier holds the resource's immutable id where its service has one (an IAM role's RoleId, an
-RDS instance's DbiResourceId), so a resource replaced under the same name counts as a change.
+RDS instance's DbiResourceId), or its creation time, or a digest of what it holds (a DNS record's
+values, a security group rule, the key an alias points at), so a resource replaced or changed
+under the same name counts as a change.
 
 `diff` exits 1 when the second snapshot holds a live resource the first did not (left by the
-run), lacks a live resource the first held, holds as draining a resource the first held as live
-(both removed by the run), or holds as live one the first held as draining (its deletion was
+run), lacks a live resource the first held, holds as scheduled for deletion a resource the first held as live
+(both removed by the run), or holds as live one the first held as scheduled (its deletion was
 cancelled). A new draining resource is named and does not fail, and neither does a draining
 resource that is gone; exempt resources are named and never fail.
 
@@ -30,12 +33,16 @@ It needs boto3 and credentials that may read the account. It never reads a secre
 
 import argparse
 import datetime
+import hashlib
 import json
 import sys
 
 REGION = "us-east-1"
 SNAPSHOT_VERSION = 2
 LIVE, DRAINING, EXEMPT = "live", "draining", "exempt"
+# A KMS primary key scheduled for deletion waits here for its replicas, then starts draining.
+AWAITING_REPLICAS = "awaiting-replicas"
+SCHEDULED = (DRAINING, AWAITING_REPLICAS)
 
 # ACM lists RSA 2048 certificates alone unless it is asked for every key type.
 ACM_KEY_TYPES = ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"]
@@ -48,17 +55,16 @@ CLOUDWATCH_ALARM_TYPES = ["MetricAlarm", "CompositeAlarm", "LogAlarm"]
 LISTED_ARN_TYPES = {
     "ec2": {"instance", "volume", "network-interface", "elastic-ip", "natgateway", "vpc", "subnet", "security-group",
             "route-table", "internet-gateway", "vpc-endpoint", "launch-template", "key-pair", "snapshot", "image",
-            "vpc-flow-log"},
+            "vpc-flow-log", "network-acl", "security-group-rule"},
     "elasticloadbalancing": {"loadbalancer", "targetgroup"},
     "eks": {"cluster", "nodegroup", "addon", "fargateprofile"},
     "autoscaling": {"autoScalingGroup"},
-    "rds": {"db", "cluster", "subgrp", "snapshot", "cluster-snapshot"},
+    "rds": {"db", "cluster", "subgrp", "snapshot", "cluster-snapshot", "pg", "cluster-pg"},
     "elasticache": {"replicationgroup", "cluster", "subnetgroup", "parametergroup"},
     "elasticfilesystem": {"file-system"},
     "kms": {"key", "alias"},
     "logs": {"log-group"},
     "ecr": {"repository"},
-    "secretsmanager": {"secret"},
     "sqs": {""},
     "sns": {""},
     "dynamodb": {"table"},
@@ -122,9 +128,11 @@ def _kms_keys(client_for, account):
         if metadata.get("KeyManager") == "AWS":
             state = (EXEMPT, "an AWS managed key")
         elif metadata.get("KeyState") == "PendingDeletion":
-            # Not PendingReplicaDeletion: a primary key waits there for as long as its replicas
-            # live, and its countdown has not started.
             state = (DRAINING, "pending deletion")
+        elif metadata.get("KeyState") == "PendingReplicaDeletion":
+            # Scheduled for deletion, and unusable, while its replicas live: its countdown
+            # starts once they are gone.
+            state = (AWAITING_REPLICAS, "pending deletion of its replicas")
         else:
             state = None
         out.append((key["KeyArn"], state))
@@ -159,6 +167,49 @@ def _cloudfront_list(operation, result_key):
     return lister
 
 
+def _digest(item, drop=()):
+    """A short digest of what an item holds, so an item changed under its id counts as another."""
+    kept = {k: v for k, v in item.items() if k not in drop}
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _secrets(client_for, account):
+    """Every secret, asked one by one: ListSecrets can lag five minutes behind a change, so a
+    secret only it names may be gone, and one it does not name yet may exist. The Tagging API
+    names the rest."""
+    client = client_for("secretsmanager", REGION)
+    arns = {s["ARN"] for s in _paged(client, "list_secrets", "SecretList", IncludePlannedDeletion=True)}
+    tagging = client_for("resourcegroupstaggingapi", REGION)
+    arns |= {m["ResourceARN"] for m in _paged(tagging, "get_resources", "ResourceTagMappingList", ResourceTypeFilters=["secretsmanager:secret"])}
+    out = []
+    for arn in sorted(arns):
+        try:
+            described = client.describe_secret(SecretId=arn)
+        except Exception as e:  # botocore's ClientError: only a secret that is gone is skipped
+            if getattr(e, "response", {}).get("Error", {}).get("Code") != "ResourceNotFoundException":
+                raise
+            continue
+        out.append((arn, (DRAINING, "scheduled for deletion") if described.get("DeletedDate") else None))
+    return out
+
+
+def _cidr_reservations(client_for, account):
+    client = client_for("ec2", REGION)
+    out = []
+    for subnet in _paged(client, "describe_subnets", "Subnets"):
+        for page in _pages(client, "get_subnet_cidr_reservations", SubnetId=subnet["SubnetId"]):
+            for key in ("SubnetIpv4CidrReservations", "SubnetIpv6CidrReservations"):
+                out += [(f"{subnet['SubnetId']}/{r['SubnetCidrReservationId']} {r['Cidr']}", None) for r in page.get(key) or []]
+    return out
+
+
+def _event_rules(client_for, account):
+    client = client_for("events", REGION)
+    return [(rule["Arn"], None)
+            for bus in _paged(client, "list_event_buses", "EventBuses")
+            for rule in _paged(client, "list_rules", "Rules", EventBusName=bus["Name"])]
+
+
 def _hosted_zones(client_for):
     return list(_paged(client_for("route53", None), "list_hosted_zones", "HostedZones"))
 
@@ -171,7 +222,8 @@ def _zone_records(client_for, account):
             name = f"{zone['Id']} {record['Name']} {record['Type']}"
             if record.get("SetIdentifier"):
                 name += f" {record['SetIdentifier']}"
-            out.append((name, None))
+            # Its values, alias target and routing: a record pointed elsewhere is another record.
+            out.append((f"{name}#{_digest(record, drop=('Name', 'Type', 'SetIdentifier'))}", None))
     return out
 
 
@@ -213,6 +265,10 @@ def _sources():
         "ec2:vpc": _simple("ec2", r, "describe_vpcs", "Vpcs", lambda v: v["VpcId"]),
         "ec2:subnet": _simple("ec2", r, "describe_subnets", "Subnets", lambda s: s["SubnetId"]),
         "ec2:security-group": _simple("ec2", r, "describe_security_groups", "SecurityGroups", lambda s: s["GroupId"]),
+        "ec2:security-group-rule": _simple("ec2", r, "describe_security_group_rules", "SecurityGroupRules",
+                                           lambda x: f"{x['GroupId']}/{x['SecurityGroupRuleId']}#{_digest(x, drop=('Tags',))}"),
+        "ec2:network-acl": _simple("ec2", r, "describe_network_acls", "NetworkAcls", lambda a: a["NetworkAclId"]),
+        "ec2:subnet-cidr-reservation": _cidr_reservations,
         "ec2:route-table": _simple("ec2", r, "describe_route_tables", "RouteTables", lambda t: t["RouteTableId"]),
         "ec2:internet-gateway": _simple("ec2", r, "describe_internet_gateways", "InternetGateways", lambda i: i["InternetGatewayId"]),
         "ec2:vpc-endpoint": _simple("ec2", r, "describe_vpc_endpoints", "VpcEndpoints", lambda e: e["VpcEndpointId"],
@@ -220,7 +276,7 @@ def _sources():
         "ec2:launch-template": _simple("ec2", r, "describe_launch_templates", "LaunchTemplates", lambda t: t["LaunchTemplateId"]),
         "ec2:key-pair": _simple("ec2", r, "describe_key_pairs", "KeyPairs", lambda k: k["KeyPairId"]),
         "ec2:snapshot": _simple("ec2", r, "describe_snapshots", "Snapshots", lambda s: s["SnapshotId"], {"OwnerIds": ["self"]}),
-        "ec2:image": _simple("ec2", r, "describe_images", "Images", lambda i: i["ImageId"], {"Owners": ["self"]}),
+        "ec2:image": _simple("ec2", r, "describe_images", "Images", lambda i: i["ImageId"], {"Owners": ["self"], "IncludeDisabled": True}),
         "ec2:flow-log": _simple("ec2", r, "describe_flow_logs", "FlowLogs", lambda f: f["FlowLogId"]),
         "elbv2:load-balancer": _simple("elbv2", r, "describe_load_balancers", "LoadBalancers", lambda b: b["LoadBalancerArn"]),
         "elbv2:target-group": _simple("elbv2", r, "describe_target_groups", "TargetGroups", lambda t: t["TargetGroupArn"]),
@@ -233,9 +289,13 @@ def _sources():
         "rds:instance": _simple("rds", r, "describe_db_instances", "DBInstances", lambda d: f"{d['DBInstanceArn']}#{d['DbiResourceId']}"),
         "rds:cluster": _simple("rds", r, "describe_db_clusters", "DBClusters", lambda d: f"{d['DBClusterArn']}#{d['DbClusterResourceId']}"),
         "rds:subnet-group": _simple("rds", r, "describe_db_subnet_groups", "DBSubnetGroups", lambda s: s["DBSubnetGroupArn"]),
-        "rds:snapshot": _simple("rds", r, "describe_db_snapshots", "DBSnapshots", lambda s: s["DBSnapshotArn"], {"SnapshotType": "manual"}),
-        "rds:cluster-snapshot": _simple("rds", r, "describe_db_cluster_snapshots", "DBClusterSnapshots", lambda s: s["DBClusterSnapshotArn"],
-                                        {"SnapshotType": "manual"}),
+        "rds:snapshot": _simple("rds", r, "describe_db_snapshots", "DBSnapshots", lambda s: s["DBSnapshotArn"]),
+        "rds:cluster-snapshot": _simple("rds", r, "describe_db_cluster_snapshots", "DBClusterSnapshots", lambda s: s["DBClusterSnapshotArn"]),
+        "rds:parameter-group": _simple("rds", r, "describe_db_parameter_groups", "DBParameterGroups", lambda p: p["DBParameterGroupArn"],
+                                       keep=lambda p: not p["DBParameterGroupName"].startswith("default.")),
+        "rds:cluster-parameter-group": _simple("rds", r, "describe_db_cluster_parameter_groups", "DBClusterParameterGroups",
+                                               lambda p: p["DBClusterParameterGroupArn"],
+                                               keep=lambda p: not p["DBClusterParameterGroupName"].startswith("default.")),
         "elasticache:replication-group": _simple("elasticache", r, "describe_replication_groups", "ReplicationGroups", lambda e: e["ARN"]),
         "elasticache:cluster": _simple("elasticache", r, "describe_cache_clusters", "CacheClusters", lambda e: e["ARN"]),
         "elasticache:subnet-group": _simple("elasticache", r, "describe_cache_subnet_groups", "CacheSubnetGroups", lambda e: e["ARN"]),
@@ -243,21 +303,20 @@ def _sources():
                                                keep=lambda e: not e["CacheParameterGroupName"].startswith("default.")),
         "efs:file-system": _simple("efs", r, "describe_file_systems", "FileSystems", lambda f: f["FileSystemArn"]),
         "kms:key": _kms_keys,
-        "kms:alias": _simple("kms", r, "list_aliases", "Aliases", lambda a: a["AliasArn"],
+        "kms:alias": _simple("kms", r, "list_aliases", "Aliases", lambda a: f"{a['AliasArn']}#{a.get('TargetKeyId', '')}",
                              keep=lambda a: not a["AliasName"].startswith("alias/aws/")),
-        "logs:log-group": _simple("logs", r, "describe_log_groups", "logGroups", lambda lg: lg["logGroupName"]),
-        "ecr:repository": _simple("ecr", r, "describe_repositories", "repositories", lambda e: e["repositoryArn"]),
+        "logs:log-group": _simple("logs", r, "describe_log_groups", "logGroups", lambda lg: f"{lg['logGroupName']}#{lg.get('creationTime', '')}"),
+        "ecr:repository": _simple("ecr", r, "describe_repositories", "repositories", lambda e: f"{e['repositoryArn']}#{e.get('createdAt', '')}"),
         "ecr:creation-template": _simple("ecr", r, "describe_repository_creation_templates", "repositoryCreationTemplates", lambda t: t["prefix"]),
-        "secretsmanager:secret": _simple("secretsmanager", r, "list_secrets", "SecretList", lambda s: s["ARN"], {"IncludePlannedDeletion": True},
-                                         state=lambda s: (DRAINING, "scheduled for deletion") if s.get("DeletedDate") else None),
+        "secretsmanager:secret": _secrets,
         # Without MaxResults, SQS returns its first 1000 queues and no NextToken.
         "sqs:queue": _simple("sqs", r, "list_queues", "QueueUrls", lambda q: q, {"MaxResults": 1000}),
         "sns:topic": _simple("sns", r, "list_topics", "Topics", lambda t: t["TopicArn"]),
         "dynamodb:table": _simple("dynamodb", r, "list_tables", "TableNames", lambda t: t),
         "lambda:function": _simple("lambda", r, "list_functions", "Functions", lambda f: f["FunctionArn"]),
         "cloudwatch:alarm": _alarms,
-        "events:rule": _simple("events", r, "list_rules", "Rules", lambda e: e["Arn"]),
-        "scheduler:schedule": _simple("scheduler", r, "list_schedules", "Schedules", lambda s: f"{s['GroupName']}/{s['Name']}"),
+        "events:rule": _event_rules,
+        "scheduler:schedule": _simple("scheduler", r, "list_schedules", "Schedules", lambda s: f"{s['GroupName']}/{s['Name']}#{s.get('CreationDate', '')}"),
         "scheduler:schedule-group": _simple("scheduler", r, "list_schedule_groups", "ScheduleGroups", lambda s: s["Name"],
                                             keep=lambda s: s["Name"] != "default"),
         "acm:certificate": _simple("acm", r, "list_certificates", "CertificateSummaryList", lambda c: c["CertificateArn"],
@@ -294,7 +353,7 @@ def _listed_by_a_kind(arn):
 def _tagged(client_for, account):
     tagging = client_for("resourcegroupstaggingapi", REGION)
     return [(m["ResourceARN"], None) for m in _paged(tagging, "get_resources", "ResourceTagMappingList")
-            if not _listed_by_a_kind(m["ResourceARN"])]
+            if not _listed_by_a_kind(m["ResourceARN"]) and m["ResourceARN"].split(":")[2:3] != ["secretsmanager"]]
 
 
 def snapshot(client_for, account, clock=None):
@@ -356,14 +415,16 @@ def diff(before, after):
                 else:
                     left.append(key)
             elif new is None:
-                if old == DRAINING:
+                if old in SCHEDULED:
                     tolerated.append(f"{key} (its deletion finished)")
                 else:
                     removed.append(key)
             elif old == LIVE:
                 removed.append(f"{key} ({new_why} since the install)")
-            else:
+            elif new == LIVE:
                 left.append(f"{key} (its deletion was cancelled)")
+            else:
+                tolerated.append(f"{key} ({new_why}, as its deletion goes on)")
     return left, removed, tolerated
 
 
