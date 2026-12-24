@@ -268,7 +268,7 @@ spec:
             has(r.middlewares) && size(r.middlewares) > 0 &&
             r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
             (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
-              r.middlewares[size(r.middlewares) - 1].namespace == request.namespace)))))
+              r.middlewares[size(r.middlewares) - 1].namespace in ['', request.namespace])))))
       message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
       reason: Forbidden
     # Only an IngressRoute route reaches the interceptor, where the rule above holds it to the
@@ -357,7 +357,7 @@ spec:
           (!has(object.spec.chain) || !has(object.spec.chain.middlewares) ||
             object.spec.chain.middlewares.all(m, !m.name.contains('@') &&
               (!has(m.namespace) || m.namespace in ['', request.namespace, 'traefik']))))
-      message: "A Middleware leads only to Services and Middlewares of its own namespace."
+      message: "A Middleware leads only to Services of its own namespace and to Middlewares of its own namespace or traefik, never by provider name."
       reason: Forbidden
     # The registration's execution profile, limits and authorized references (§6.1).
     - expression: >-
