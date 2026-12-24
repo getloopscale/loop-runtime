@@ -2,10 +2,10 @@
 {{- $b := .Values.cellBarrier }}
 {{- $ns := "loop-runtime-system" }}
 {{- if not (has .Release.Namespace (list "cosign-system" $ns)) }}
-{{- fail (printf "cellBarrier: the release keeps its Helm revisions in %s, which the barrier's registrations do not exempt (--startup-namespaces): a repair of a barrier that is down could not be installed" .Release.Namespace) }}
+{{- fail (printf "cellBarrier: the release keeps its Helm revisions in %s, which the barrier's registrations do not exempt (--exempt-namespaces): a repair of a barrier that is down could not be installed" .Release.Namespace) }}
 {{- end }}
-{{- if gt (int $b.minAvailable) (int $b.replicas) }}
-{{- fail (printf "cellBarrier.minAvailable (%v) is more than cellBarrier.replicas (%v): no pod could ever be evicted" $b.minAvailable $b.replicas) }}
+{{- if ge (int $b.minAvailable) (int $b.replicas) }}
+{{- fail (printf "cellBarrier.minAvailable (%v) is not below cellBarrier.replicas (%v): no pod could be evicted, and no node drained" $b.minAvailable $b.replicas) }}
 {{- end }}
 {{- /* The writers the namespace exclusion lets create in an environment's namespace: the
   control plane users of the values, the delivery agent and the tenant controller, and the
@@ -231,9 +231,11 @@ spec:
   revisionHistoryLimit: 3
   strategy:
     type: RollingUpdate
+    # One pod per node (the anti-affinity below), so a rollout replaces a pod in place: no
+    # surge pod needs a node of its own, and the budget's pods stay up.
     rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+      maxUnavailable: 1
+      maxSurge: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: loop-runtime-barrier
@@ -257,17 +259,17 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      # Every registration fails closed, and a tenant's CREATE waits on the server: no two
+      # pods share a node, so a node's loss takes one.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: loop-runtime-barrier
+                  app.kubernetes.io/instance: {{ .Release.Name | quote }}
       topologySpreadConstraints:
-        # A node the pods do not tolerate (a dedicated sandbox node) counts for no skew, so
-        # the surge pod of a rollout finds a place on three nodes.
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: DoNotSchedule
-          nodeTaintsPolicy: Honor
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: loop-runtime-barrier
-              app.kubernetes.io/instance: {{ .Release.Name | quote }}
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: ScheduleAnyway
@@ -287,10 +289,12 @@ spec:
             - --operator=system:serviceaccount:{{ $ns }}:loop-runtime-delivery-operator
             - --fenced-controllers=system:serviceaccount:cert-manager:cert-manager,system:serviceaccount:external-secrets:external-secrets
             - --exclusion-system={{ join "," $exclusionSystem }}
-            # cert-manager renews the server's key pair, and the cell helmfile keeps this
-            # release's Helm revisions in cosign-system: a repair of the barrier creates one
-            # there.
-            - --startup-namespaces=cert-manager,cosign-system
+            # The cell's platform namespaces, each one a release of the cell helmfile renders
+            # into (TestTheBarrierExemptsExactlyTheCellsPlatformNamespaces). A barrier down
+            # stops no CREATE there: cert-manager renews the server's key pair, this release
+            # keeps its Helm revisions in cosign-system for a repair to install, and the
+            # cell's controllers go on (#1407). The tenants' namespaces fail closed.
+            - --exempt-namespaces=argo-rollouts,cert-manager,cosign-system,external-secrets,keda,loop-runtime-edge-canary,loop-runtime-sandbox,monitoring,traefik
             - --platform-namespace={{ $ns }}
             - --tls-dir=/var/run/loop-runtime/tls
             - --webhook-bind-address=:9443

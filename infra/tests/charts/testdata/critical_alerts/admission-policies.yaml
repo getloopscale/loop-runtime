@@ -159,7 +159,7 @@ tests:
               severity: "critical"
             exp_annotations:
               summary: "The API server cannot call the barrier's webhook creates.cleanup.barrier.runtime.getloopscale.com"
-              description: "Writes the webhook creates.cleanup.barrier.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable."
+              description: "Writes the webhook creates.cleanup.barrier.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
           - exp_labels:
               cluster: "cell-1"
               name: "scale-bounds.runtime.getloopscale.com"
@@ -167,7 +167,7 @@ tests:
               severity: "critical"
             exp_annotations:
               summary: "The API server cannot call the barrier's webhook scale-bounds.runtime.getloopscale.com"
-              description: "Writes the webhook scale-bounds.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable."
+              description: "Writes the webhook scale-bounds.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
   # LoopRuntimeBarrierUnreachable stays silent: the barrier answers and refuses writes, its
   # calls stopped failing long ago, and another webhook cannot be called.
   - interval: 1m
@@ -181,4 +181,34 @@ tests:
     alert_rule_test:
       - eval_time: 25m
         alertname: LoopRuntimeBarrierUnreachable
+        exp_alerts: []
+  # LoopRuntimeBarrierDown: the barrier server's last pod goes.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
+        values: '3x5 0x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: LoopRuntimeBarrierDown
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              namespace: "loop-runtime-system"
+              deployment: "loop-runtime-barrier"
+              loop_runtime_component: "barrier"
+              severity: "critical"
+            exp_annotations:
+              summary: "No barrier server pod is available"
+              description: "The barrier server has had no available pod for a minute. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
+  # LoopRuntimeBarrierDown stays silent: one pod is left, and a deployment of that name in
+  # another namespace has none.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
+        values: '1x15'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="shop-production",deployment="loop-runtime-barrier"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeBarrierDown
         exp_alerts: []

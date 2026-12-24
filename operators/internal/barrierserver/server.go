@@ -67,15 +67,17 @@ type Config struct {
 	// server runs there. It is exempt from the cleanup admission and from the system creators'
 	// registration (barrier.ExemptNamespaces).
 	Namespace string
-	// StartupNamespaces are the namespaces of what the server needs to start or to renew its
-	// key pair (cert-manager): they are exempt too, so a barrier down cannot keep cert-manager
-	// from bringing its pods back, and cert-manager from bringing the barrier back.
-	StartupNamespaces []string
+	// ExemptNamespaces are the cell's platform namespaces, named by request.namespace, which
+	// no cache feeds: the registrations that read no label leave them out, so a barrier down
+	// stops no CREATE there. cert-manager must be among them, or a barrier down keeps
+	// cert-manager from renewing the barrier's key pair, and the release namespace too, for a
+	// repair to install (#1296, #1407). No environment's namespace may be named here.
+	ExemptNamespaces []string
 }
 
 // Exempt is the one list of namespaces the registrations and the records leave out.
 func (c Config) Exempt() []string {
-	return barrier.ExemptNamespaces(c.Namespace, c.StartupNamespaces...)
+	return barrier.ExemptNamespaces(c.Namespace, c.ExemptNamespaces...)
 }
 
 // exclusionSystem is ExclusionSystem with every system creator: the barrier puts their CREATEs

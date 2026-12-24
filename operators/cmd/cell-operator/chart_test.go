@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -25,6 +24,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -51,7 +51,7 @@ func barrierRegistrations(t *testing.T, args []string) []byte {
 	port := int32(443)
 	regs, err := barrierserver.Registrations(barrierserver.Config{
 		Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
-		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS,
+		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, ExemptNamespaces: cfg.exemptNS,
 	}, func(path string) admissionregistrationv1.WebhookClientConfig {
 		return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{
 			Namespace: cfg.platformNamespace, Name: "loop-runtime-barrier", Path: &path, Port: &port}}
@@ -394,7 +394,7 @@ func barrierExclusion(t *testing.T, set ...string) http.Handler {
 		t.Fatal(err)
 	}
 	h, err := barrierserver.Handler(barrierserver.Config{Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
-		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS}, liveClient(t))
+		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, ExemptNamespaces: cfg.exemptNS}, liveClient(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,30 +453,97 @@ func TestChartLetsTheCellsWritersCreate(t *testing.T) {
 	}
 }
 
-// The chart refuses what the barrier cannot run with: a disruption budget above the replicas,
-// which no eviction could ever meet, and a release namespace whose Helm revisions the
+// The chart refuses what the barrier cannot run with: fewer than three pods, a disruption
+// budget no eviction could meet, and a release namespace whose Helm revisions the
 // registrations do not exempt.
 func TestChartRefusesABarrierItCannotRun(t *testing.T) {
 	chart := filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies")
-	// HelmTemplate builds the chart's dependencies, which a fresh checkout lacks.
-	celltest.HelmTemplate(t, "admission-policies", chart, "--namespace", "cosign-system")
 	for name, c := range map[string]struct {
 		namespace string
 		set       []string
 		want      string
 	}{
-		"a budget above the replicas": {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=4"}, "is more than cellBarrier.replicas"},
+		"one pod":                     {"cosign-system", []string{"cellBarrier.replicas=1", "cellBarrier.minAvailable=0"}, "/cellBarrier/replicas"},
+		"two pods":                    {"cosign-system", []string{"cellBarrier.replicas=2", "cellBarrier.minAvailable=1"}, "/cellBarrier/replicas"},
+		"a budget of every pod":       {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=3"}, "is not below cellBarrier.replicas"},
+		"a budget above the replicas": {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=4"}, "is not below cellBarrier.replicas"},
 		"another release namespace":   {"default", nil, "which the barrier's registrations do not exempt"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			args := []string{"template", "admission-policies", chart, "--namespace", c.namespace, "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test"}
+			args := []string{"--namespace", c.namespace, "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test"}
 			for _, kv := range c.set {
 				args = append(args, "--set", kv)
 			}
-			out, err := exec.Command("helm", args...).CombinedOutput() //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
-			if err == nil || !strings.Contains(string(out), c.want) {
-				t.Fatalf("helm template = %v, want it refused with %q: %s", err, c.want, out)
+			// celltest renders the chart as a mutant changed it.
+			if _, err := celltest.HelmTemplateE(t, "admission-policies", chart, args...); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("helm template = %v, want it refused with %q", err, c.want)
 			}
 		})
+	}
+}
+
+// The barrier stays up through a node's loss and a rollout (#1407): every registration fails
+// closed, and a tenant's CREATE waits on it. No two pods share a node, a rollout replaces one
+// pod at a time with no surge pod that would need a node of its own, and the disruption budget
+// keeps the pods a rollout keeps.
+func TestChartKeepsTheBarrierUpThroughANodesLoss(t *testing.T) {
+	var dep *appsv1.Deployment
+	var budget *policyv1.PodDisruptionBudget
+	for _, u := range celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
+		"--namespace", "cosign-system", "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml") {
+		switch u.GetKind() {
+		case "Deployment":
+			dep = &appsv1.Deployment{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep); err != nil {
+				t.Fatal(err)
+			}
+		case "PodDisruptionBudget":
+			budget = &policyv1.PodDisruptionBudget{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, budget); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if dep == nil || budget == nil {
+		t.Fatal("the chart renders no barrier Deployment or no PodDisruptionBudget")
+	}
+	replicas := int(*dep.Spec.Replicas)
+	if replicas < 2 {
+		t.Fatalf("%d barrier pods, want at least 2", replicas)
+	}
+	pods := labels.Set(dep.Spec.Template.Labels)
+	var spread bool
+	if a := dep.Spec.Template.Spec.Affinity; a != nil && a.PodAntiAffinity != nil {
+		for _, term := range a.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution {
+			selector, err := metav1.LabelSelectorAsSelector(term.LabelSelector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spread = spread || (term.TopologyKey == corev1.LabelHostname && !selector.Empty() && selector.Matches(pods))
+		}
+	}
+	if !spread {
+		t.Errorf("no required anti-affinity keeps two barrier pods off one node: %+v", dep.Spec.Template.Spec.Affinity)
+	}
+	selector, err := metav1.LabelSelectorAsSelector(budget.Spec.Selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if budget.Spec.MinAvailable == nil || !selector.Matches(pods) {
+		t.Fatalf("the budget %+v does not hold the barrier's pods", budget.Spec)
+	}
+	minAvailable := budget.Spec.MinAvailable.IntValue()
+	if minAvailable < 1 || minAvailable >= replicas {
+		t.Errorf("the budget keeps %d of %d pods, want at least one and fewer than all, so a node drains", minAvailable, replicas)
+	}
+	roll := dep.Spec.Strategy.RollingUpdate
+	if roll == nil || roll.MaxSurge == nil || roll.MaxUnavailable == nil {
+		t.Fatalf("the rollout is %+v, want a rolling update with its surge and unavailable set", dep.Spec.Strategy)
+	}
+	if roll.MaxSurge.IntValue() != 0 {
+		t.Errorf("a rollout adds %s pods, which the anti-affinity needs a free node for", roll.MaxSurge.String())
+	}
+	if down := roll.MaxUnavailable.IntValue(); down < 1 || replicas-down < minAvailable {
+		t.Errorf("a rollout takes %d of %d pods down, want at least one and no more than leaves the budget's %d", down, replicas, minAvailable)
 	}
 }

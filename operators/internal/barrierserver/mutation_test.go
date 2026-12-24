@@ -21,9 +21,9 @@ func TestMutationsAreCaught(t *testing.T) {
 				"\tif err := r.Reader.Get(ctx, key, obj, opts...); err != nil {\n\t\treturn err\n\t}\n" +
 				"\tr.seen[key.Name] = obj.(*corev1.Namespace).DeepCopy()\n\treturn nil\n}\n\n// EnvironmentOf maps"}},
 			CaughtBy: []string{"TestServerDecidesEachCleanupWriteOnALiveRead"}},
-		{Name: "the startup namespaces are not exempt", Edits: []mutationtest.Edit{{File: "server.go",
-			From: "barrier.ExemptNamespaces(c.Namespace, c.StartupNamespaces...)", To: "barrier.ExemptNamespaces(c.Namespace)"}},
-			CaughtBy: []string{"TestRegistrationsLetTheBarrierComeBackWhileItIsDown"}},
+		{Name: "the platform namespaces are not exempt", Edits: []mutationtest.Edit{{File: "server.go",
+			From: "barrier.ExemptNamespaces(c.Namespace, c.ExemptNamespaces...)", To: "barrier.ExemptNamespaces(c.Namespace)"}},
+			CaughtBy: []string{"TestRegistrationsLetTheBarrierComeBackWhileItIsDown", "TestABarrierDownRefusesOnlyTheTenantsCreates"}},
 		{Name: "the exclusion does not take the system creators", Edits: []mutationtest.Edit{{File: "server.go",
 			From: "System: cfg.exclusionSystem(), Controllers", To: "System: cfg.ExclusionSystem, Controllers"}},
 			CaughtBy: []string{"TestExclusionAdmitsEverySystemCreator"}},

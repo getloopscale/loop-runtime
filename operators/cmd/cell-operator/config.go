@@ -55,7 +55,7 @@ type config struct {
 	controllers     []string
 	systemCreators  []string
 	exclusionSystem []string
-	startupNS       []string
+	exemptNS        []string
 	webhookAddr     string
 	tlsDir          string
 }
@@ -111,8 +111,8 @@ func loadConfig(args []string) (config, error) {
 	fs.Var(listFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
 	fs.Var(listFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
 	fs.Var(listFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
-	cfg.startupNS = []string{"cert-manager"}
-	fs.Var(listFlag{&cfg.startupNS}, "startup-namespaces", "Barrier server: comma separated namespaces of what the server needs to start or renew its key pair, exempt from its registrations.")
+	cfg.exemptNS = []string{"cert-manager"}
+	fs.Var(listFlag{&cfg.exemptNS}, "exempt-namespaces", "Barrier server: comma separated platform namespaces of the cell, exempt from the registrations that read no label.")
 	fs.StringVar(&cfg.webhookAddr, "webhook-bind-address", ":9443", "Barrier server: the address the webhooks are served on, over TLS.")
 	fs.StringVar(&cfg.tlsDir, "tls-dir", "", "Barrier server: directory holding the serving "+certFileName+" and "+keyFileName+".")
 	if err := fs.Parse(args); err != nil {

@@ -35,7 +35,7 @@ func runBarrierServer(ctx context.Context, cfg config, restCfg *rest.Config) err
 	}
 	handler, err := barrierserver.Handler(barrierserver.Config{
 		Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
-		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS,
+		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, ExemptNamespaces: cfg.exemptNS,
 	}, live)
 	if err != nil {
 		return err

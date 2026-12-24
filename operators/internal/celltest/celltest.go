@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -213,6 +214,17 @@ var chartDependenciesBuilt sync.Map
 // HelmTemplate renders a chart with helm, as the helmfile release does.
 func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstructured.Unstructured {
 	t.Helper()
+	objs, err := HelmTemplateE(t, release, chart, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return objs
+}
+
+// HelmTemplateE is HelmTemplate for a test whose assertion is that helm refuses: the error
+// carries helm's own message.
+func HelmTemplateE(t testing.TB, release, chart string, args ...string) ([]*unstructured.Unstructured, error) {
+	t.Helper()
 	// A fresh checkout has no charts/ directory for a chart's file:// dependencies
 	// (loop-runtime-common), and helm template refuses to render without it.
 	if _, built := chartDependenciesBuilt.LoadOrStore(chart, true); !built {
@@ -228,7 +240,7 @@ func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstru
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("helm template %s: %v: %s", chart, err, stderr.String())
+		return nil, fmt.Errorf("helm template %s: %w: %s", chart, err, stderr.String())
 	}
 	var objs []*unstructured.Unstructured
 	dec := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(out), 4096)
@@ -244,5 +256,5 @@ func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstru
 			objs = append(objs, u)
 		}
 	}
-	return objs
+	return objs, nil
 }

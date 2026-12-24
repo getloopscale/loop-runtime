@@ -1,6 +1,8 @@
 {{- if .Values.alerts.enabled }}
 {{- $b := .Values.cellBarrier }}
 {{- $ns := "loop-runtime-system" }}
+{{- /* The runbook of the barrier being down, in each alert's description. */}}
+{{- $runbook := printf "Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n %s get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in %s. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on." $ns $ns }}
 # The barrier's alerts render whether or not cellBarrier runs: the metrics store loads the
 # rules of this chart rendered with its defaults, and both expressions read series that
 # exist only once the barrier server and its registrations do, so a cell without the
@@ -29,7 +31,7 @@ spec:
             loop_runtime_component: barrier
           annotations:
             summary: "The API server cannot call the barrier's webhook {{`{{ $labels.name }}`}}"
-            description: "Writes the webhook {{`{{ $labels.name }}`}} registers are refused for 2 minutes: the barrier server in {{ $ns }} is down or unreachable."
+            description: "Writes the webhook {{`{{ $labels.name }}`}} registers are refused for 2 minutes: the barrier server in {{ $ns }} is down or unreachable. {{ $runbook }}"
         - alert: LoopRuntimeBarrierReplicasLow
           expr: |
             kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"} < {{ $b.minAvailable }}
@@ -39,5 +41,15 @@ spec:
             loop_runtime_component: barrier
           annotations:
             summary: "Fewer than {{ $b.minAvailable }} barrier server pods are available"
-            description: "A node's loss now takes the cell's writes in the environments down."
+            description: "A node's loss now takes the cell's writes in the environments down. {{ $runbook }}"
+        - alert: LoopRuntimeBarrierDown
+          expr: |
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="loop-runtime-barrier"} == 0
+          for: 1m
+          labels:
+            severity: critical
+            loop_runtime_component: barrier
+          annotations:
+            summary: "No barrier server pod is available"
+            description: "The barrier server has had no available pod for a minute. {{ $runbook }}"
 {{- end }}

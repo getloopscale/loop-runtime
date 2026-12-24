@@ -114,8 +114,10 @@ webhooks:
       port: 443
   failurePolicy: Fail
   matchConditions:
-  - expression: '!(request.namespace in ["cert-manager", "cosign-system", "kube-node-lease",
-      "kube-public", "kube-system", "loop-runtime-system"])'
+  - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
+      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
+      "traefik"])'
     name: not-exempt
   - expression: request.userInfo.username in ["system:serviceaccount:kube-system:service-account-controller",
       "system:serviceaccount:kube-system:root-ca-cert-publisher", "system:kube-controller-manager"]
@@ -234,8 +236,10 @@ webhooks:
       port: 443
   failurePolicy: Fail
   matchConditions:
-  - expression: '!(request.namespace in ["cert-manager", "cosign-system", "kube-node-lease",
-      "kube-public", "kube-system", "loop-runtime-system"])'
+  - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
+      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
+      "traefik"])'
     name: not-exempt
   - expression: '!(request.resource.resource == ''events'' && (request.resource.group
       == '''' || request.resource.group == ''events.k8s.io''))'
@@ -263,8 +267,10 @@ webhooks:
       port: 443
   failurePolicy: Fail
   matchConditions:
-  - expression: '!(request.namespace in ["cert-manager", "cosign-system", "kube-node-lease",
-      "kube-public", "kube-system", "loop-runtime-system"])'
+  - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
+      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
+      "traefik"])'
     name: not-exempt
   - expression: 'has(object.metadata) && has(object.metadata.finalizers) && (!has(oldObject.metadata)
       || !has(oldObject.metadata.finalizers) || (size(object.metadata.finalizers)

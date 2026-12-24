@@ -70,7 +70,7 @@ tests:
               severity: "warning"
             exp_annotations:
               summary: "Fewer than 2 barrier server pods are available"
-              description: "A node's loss now takes the cell's writes in the environments down."
+              description: "A node's loss now takes the cell's writes in the environments down. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
   # LoopRuntimeBarrierReplicasLow stays silent: the budget's two pods are available, and a
   # deployment of that name in another namespace is down.
   - interval: 1m

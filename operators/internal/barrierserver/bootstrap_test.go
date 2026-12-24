@@ -114,11 +114,11 @@ func sentTo(t *testing.T, regs []admissionregistrationv1.ValidatingWebhookConfig
 // would be refused, and the barrier would never come up again.
 func TestRegistrationsLetTheBarrierComeBackWhileItIsDown(t *testing.T) {
 	cfg := barrierserver.Config{
-		Operator:          "system:serviceaccount:loop-runtime-system:loop-runtime-delivery-operator",
-		Controllers:       []string{"system:serviceaccount:cert-manager:cert-manager", "system:serviceaccount:external-secrets:external-secrets"},
-		SystemCreators:    barrier.SystemCreators,
-		Namespace:         "loop-runtime-system",
-		StartupNamespaces: []string{"cert-manager", "cosign-system"},
+		Operator:         "system:serviceaccount:loop-runtime-system:loop-runtime-delivery-operator",
+		Controllers:      []string{"system:serviceaccount:cert-manager:cert-manager", "system:serviceaccount:external-secrets:external-secrets"},
+		SystemCreators:   barrier.SystemCreators,
+		Namespace:        "loop-runtime-system",
+		ExemptNamespaces: []string{"cert-manager", "cosign-system"},
 	}
 	regs, err := barrierserver.Registrations(cfg, func(path string) admissionregistrationv1.WebhookClientConfig {
 		return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{Namespace: cfg.Namespace, Name: "loop-runtime-barrier", Path: &path}}
