@@ -45,10 +45,13 @@ const (
 	silentAlert   = "LoopRuntimeCellDeliveryStalled"
 	// silentBudget bounds the journey: a first build, 3 minutes until the command is
 	// overdue, 5 minutes of the alert's for, a minute each of scrape, collector and rule
-	// evaluation, and the delivery once the agent is back. With the 3 minutes the restore
-	// of the agent may take after it, it ends inside the 30 minutes validate.sh gives each
-	// journey (-test.timeout), so the restore always runs.
-	silentBudget = 25 * time.Minute
+	// evaluation, and the delivery once the agent is back. With the restore of the agent
+	// (restoreBound) and the three deletions (cleanupStep each) after it, the journey ends
+	// within 28 minutes, inside the 30 validate.sh gives each journey (-test.timeout), so
+	// the restore and the deletions always run.
+	silentBudget = 22 * time.Minute
+	restoreBound = 3 * time.Minute
+	cleanupStep  = time.Minute
 	// alertTimeout is how long after the release is due the alert has to fire.
 	alertTimeout = 13 * time.Minute
 )
@@ -113,7 +116,7 @@ var _ = Describe("A cell whose delivery agent stops is paged", Label("live", "do
 				return
 			}
 			// A context of its own: the journey's may be spent, and the agent must come back.
-			restore, stop := context.WithTimeout(context.Background(), 3*time.Minute)
+			restore, stop := context.WithTimeout(context.Background(), restoreBound)
 			defer stop()
 			Expect(scaleDeliveryAgent(restore, silentCell, replicas)).To(Succeed())
 		})
@@ -315,21 +318,27 @@ func (t *pinnedTenant) awaitActive(ctx context.Context, buildID string) error {
 }
 
 // Close deletes the project, asks for the team's deletion and deletes the identity, each
-// that was created, under a context of its own.
+// that was created, each under a context of its own of cleanupStep, so one deletion that
+// takes its whole bound leaves the others theirs.
 func (t *pinnedTenant) Close() error {
-	cleanup, stop := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer stop()
+	step := func(do func(context.Context) error) error {
+		ctx, stop := context.WithTimeout(context.Background(), cleanupStep)
+		defer stop()
+		return do(ctx)
+	}
 	var failures []error
 	if t.tenantID != "" {
-		if err := t.engine.DeleteProject(cleanup, t.project); err != nil {
+		if err := step(func(ctx context.Context) error { return t.engine.DeleteProject(ctx, t.project) }); err != nil {
 			failures = append(failures, fmt.Errorf("delete the project %s: %w", t.project, err))
 		}
-		if err := t.engine.DeleteTenant(cleanup, t.tenantID); err != nil {
+		if err := step(func(ctx context.Context) error { return t.engine.DeleteTenant(ctx, t.tenantID) }); err != nil {
 			failures = append(failures, fmt.Errorf("ask for the deletion of team %s: %w", t.tenantID, err))
 		}
 	}
 	if t.identityID != "" {
-		if err := DeleteIdentity(cleanup, t.env.HTTPClient, KratosAdminURL(), t.identityID); err != nil {
+		if err := step(func(ctx context.Context) error {
+			return DeleteIdentity(ctx, t.env.HTTPClient, KratosAdminURL(), t.identityID)
+		}); err != nil {
 			failures = append(failures, fmt.Errorf("delete the identity %s: %w", t.identityID, err))
 		}
 	}

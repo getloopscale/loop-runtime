@@ -2,7 +2,7 @@
 # namespace of a deleted environment fires after 15 minutes, and only for an environment's
 # namespace; a cell whose agent stopped claiming fires after its last claim is 5 minutes old
 # for 5 minutes, and only for that cell; reads of the delivery signals that keep failing
-# fire after 10 minutes, and one failed read does not; a cell's oldest pending command past
+# fire, steady or 4 minutes in every 12, and one failed read does not; a cell's oldest pending command past
 # two hours fires after 15 minutes, and one deferred for an hour does not.
 rule_files:
   - rules/delivery.yml
@@ -85,8 +85,8 @@ tests:
         alertname: LoopRuntimeCellDeliveryAgentSilent
         exp_alerts: []
   # LoopRuntimeDeliverySignalsUnread: every read of the leader fails, two a minute; the
-  # other API process never reads. A failure in the window from minute 1, so it fires 10
-  # minutes later, at minute 11 and not before.
+  # other API process never reads. Past 10 failures from minute 6, so it fires 5 minutes
+  # later, at minute 11 and not before.
   - interval: 1m
     input_series:
       - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-0"}'
@@ -104,7 +104,47 @@ tests:
               severity: "warning"
             exp_annotations:
               summary: "The API cannot read the cells' delivery signals"
-              description: "Reads of the delivery outbox for the cells' signals have kept failing for 10 minutes. LoopRuntimeCellDeliveryStalled and LoopRuntimeCellDeliveryAgentSilent cannot fire while they fail."
+              description: "More than 10 reads of the delivery outbox for the cells' signals failed in 30 minutes. LoopRuntimeCellDeliveryStalled, LoopRuntimeCellDeliveryAgentSilent and LoopRuntimeCellDeliveryNotFinishing cannot fire while they fail."
+              runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
+  # LoopRuntimeDeliverySignalsUnread fires for reads that fail 4 minutes in every 12,
+  # eight failures each time: past 10 in 30 minutes from minute 15, so at minute 20.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-0"}'
+        values: '0+2x4 8x7 8+2x4 16x7 16+2x4 24x7'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "The API cannot read the cells' delivery signals"
+              description: "More than 10 reads of the delivery outbox for the cells' signals failed in 30 minutes. LoopRuntimeCellDeliveryStalled, LoopRuntimeCellDeliveryAgentSilent and LoopRuntimeCellDeliveryNotFinishing cannot fire while they fail."
+              runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
+  # LoopRuntimeDeliverySignalsUnread counts the failures of every API process: six on
+  # api-0, then the lead moves and six on api-1. Past 10 from minute 9, so at minute 14.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-0"}'
+        values: '0+2x3 6x26'
+      - series: 'loop_runtime_delivery_signal_read_failures_total{instance="api-1"}'
+        values: '0x5 0+2x3 6x21'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "The API cannot read the cells' delivery signals"
+              description: "More than 10 reads of the delivery outbox for the cells' signals failed in 30 minutes. LoopRuntimeCellDeliveryStalled, LoopRuntimeCellDeliveryAgentSilent and LoopRuntimeCellDeliveryNotFinishing cannot fire while they fail."
               runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
   # Silent: one failed read at minute 3, and one more at minute 12, between reads that
   # succeed.

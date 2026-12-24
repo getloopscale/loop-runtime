@@ -322,7 +322,7 @@ func deliveryFunctionDefinitions(t *testing.T, tx pgx.Tx) map[string]string {
 	rows, err := tx.Query(context.Background(), `SELECT p.oid::regprocedure::text,
 		pg_get_functiondef(p.oid) || E'\ngrants: ' || coalesce((
 			SELECT string_agg(CASE WHEN x.grantee = p.proowner THEN 'owner' WHEN x.grantee = 0 THEN 'PUBLIC' ELSE x.grantee::regrole::text END
-				|| ' ' || x.privilege_type, ',' ORDER BY 1)
+				|| ' ' || x.privilege_type || CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END, ',' ORDER BY 1)
 			FROM aclexplode(p.proacl) x), 'default')
 		FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
 		WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname LIKE 'delivery\_%'`)

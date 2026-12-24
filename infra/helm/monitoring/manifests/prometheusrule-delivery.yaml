@@ -68,18 +68,19 @@ spec:
             description: "The oldest pending delivery command for cell {{ $labels.cell }} was recorded {{ $value | humanizeDuration }} ago and has not finished. Its deploy, rollback or deletion waits."
             runbook: "Find the cell's oldest pending row in delivery_commands: its attempts and last error say whether the agent keeps claiming it without an answer (a snapshot larger than --max-claim-bytes), defers it (a kind it does not carry) or never claims it. Read the agent's log for the command's ID."
         # The alerts above read series the collector removes once its reads have failed
-        # for 2 minutes (deliverysignals.KeepFor), so reads that keep failing would silence
-        # them. Any failed read in each 5 minute window, for 10 minutes: a read that fails
-        # once does not warn.
+        # for 2 minutes (deliverysignals.KeepFor), so reads that keep failing, or fail for
+        # minutes now and then, would silence them. More than 10 failed reads in 30 minutes,
+        # 5 minutes of them at one read every 30 seconds, however they are spread: a read
+        # that fails once does not warn.
         - alert: LoopRuntimeDeliverySignalsUnread
           expr: |
-            sum(increase(loop_runtime_delivery_signal_read_failures_total[5m])) > 0
-          for: 10m
+            sum(increase(loop_runtime_delivery_signal_read_failures_total[30m])) > 10
+          for: 5m
           labels:
             severity: warning
           annotations:
             summary: "The API cannot read the cells' delivery signals"
-            description: "Reads of the delivery outbox for the cells' signals have kept failing for 10 minutes. LoopRuntimeCellDeliveryStalled and LoopRuntimeCellDeliveryAgentSilent cannot fire while they fail."
+            description: "More than 10 reads of the delivery outbox for the cells' signals failed in 30 minutes. LoopRuntimeCellDeliveryStalled, LoopRuntimeCellDeliveryAgentSilent and LoopRuntimeCellDeliveryNotFinishing cannot fire while they fail."
             runbook: "Read the log of the API process that runs the background loops for \"delivery signals: read failed\": the worker role's connection to the database, or the query DeliveryCellSignals."
         # 15 minutes: the drain waits for the evidence of every pending write, which on EKS
         # comes from the control plane's audit log in CloudWatch; the kind cell ends an
