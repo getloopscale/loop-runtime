@@ -372,6 +372,34 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
 
+  /api/v1/billing/standing:
+    get:
+      tags: [billing]
+      summary: Billing standing of the caller's account
+      description: >-
+        What the account's subscription allows its workloads to do. While a renewal is unpaid
+        the account is in its grace period until grace_ends_at, then suspended: builds,
+        deploys and changes to what runs answer 402 ACCOUNT_SUSPENDED until the payment goes
+        through.
+      responses:
+        "200":
+          description: the account's standing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, plan, grace_ends_at]
+                properties:
+                  state: {type: string, enum: [good, grace, suspended, lapsed]}
+                  plan: {type: string, description: the plan the account is entitled to}
+                  grace_ends_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: when an unpaid renewal suspends the account; null unless one is unpaid
+        "503":
+          description: the standing could not be read
+
   /api/v1/billing/portal:
     post:
       tags: [billing]
