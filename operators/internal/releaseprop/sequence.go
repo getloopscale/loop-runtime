@@ -100,12 +100,19 @@ type Release struct {
 	Revision   int64
 	Components []Component
 	Faults     []Fault
+	// Taken is the digest of the component whose ConfigMap a third party already holds in the
+	// environment's namespace, under the name the component's own would have (Sequence.Taken):
+	// a release with that component fails, and the operator must leave the object alone.
+	Taken string
 }
 
-// Fails reports whether the release must fail: one of its components is invalid.
+// Fails reports whether the release must fail: one of its components is invalid, or collides
+// with the third party's object.
 func (r Release) Fails() bool {
-	return slices.ContainsFunc(r.Components, func(c Component) bool { return c.Invalid })
+	return slices.ContainsFunc(r.Components, func(c Component) bool { return c.Invalid || r.collides(c) })
 }
+
+func (r Release) collides(c Component) bool { return r.Taken != "" && c.Digest() == r.Taken }
 
 func (r Release) String() string {
 	parts := make([]string, 0, len(r.Components))
@@ -123,10 +130,16 @@ func (r Release) String() string {
 type Sequence struct {
 	Seed     uint64
 	Releases []Release
+	// Taken is the component whose ConfigMap a third party holds in the environment's
+	// namespace before the first release, if any (ConfigName names the object).
+	Taken *Component
 }
 
 func (s Sequence) String() string {
 	lines := []string{fmt.Sprintf("seed %d (replay with %s=%d)", s.Seed, SeedEnv, s.Seed)}
+	if s.Taken != nil {
+		lines = append(lines, fmt.Sprintf("  a third party holds the ConfigMap of %s", s.Taken))
+	}
 	for _, r := range s.Releases {
 		lines = append(lines, "  "+r.String())
 	}
@@ -162,11 +175,16 @@ var templates = []string{"a", "b"}
 func Generate(seed uint64, cfg Config) Sequence {
 	rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	seq := Sequence{Seed: seed}
+	taken := ""
+	if rng.IntN(2) == 0 {
+		c := Component{Name: names[rng.IntN(len(names))], Template: templates[rng.IntN(len(templates))], Scale: Scales[rng.IntN(len(Scales))]}
+		seq.Taken, taken = &c, c.Digest()
+	}
 	var current []Component
 	var active []Component
 	for i := range cfg.Releases {
 		next := mutate(rng, current, cfg.MaxComponents)
-		r := Release{Revision: int64(i + 1), Components: next}
+		r := Release{Revision: int64(i + 1), Components: next, Taken: taken}
 		bound := MinWrites(active, r)
 		n := rng.IntN(cfg.MaxFaults + 1)
 		writes := rng.Perm(bound)
@@ -247,7 +265,7 @@ var ObjectsPerComponent = len(producers)
 // MinWrites is a lower bound on the writes an operator sends to apply r over active, the
 // components of the release that serves: the record's preparation; for each component that
 // reuses no root, its root's CREATE, the record of its UID and the CREATE of each object up to
-// the first invalid one; the record's confirmation or abandonment; and, for each root
+// the first invalid or taken one; the record's confirmation or abandonment; and, for each root
 // retired, the record of its retirement and of its end.
 func MinWrites(active []Component, r Release) int {
 	reused := func(c Component) bool {
@@ -261,6 +279,10 @@ func MinWrites(active []Component, r Release) int {
 		n += 2
 		if c.Invalid {
 			n += InvalidAt
+			break
+		}
+		if r.collides(c) {
+			n += CollisionAt
 			break
 		}
 		n += ObjectsPerComponent

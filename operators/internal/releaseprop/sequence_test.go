@@ -69,6 +69,9 @@ func TestGeneratedSequencesCoverEveryStep(t *testing.T) {
 				seen[string(f.Kind)] = true
 			}
 			for _, c := range r.Components {
+				if r.collides(c) {
+					seen["collision"] = true
+				}
 				for _, p := range prev {
 					switch {
 					case p.Digest() == c.Digest():
@@ -90,7 +93,7 @@ func TestGeneratedSequencesCoverEveryStep(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"failure", "reuse", "scale", "rename", "removal",
+	for _, want := range []string{"failure", "collision", "reuse", "scale", "rename", "removal",
 		string(FaultRefuse), string(FaultLoseAnswer), string(FaultCrashBeforeAnswer), string(FaultCrashAfterAnswer)} {
 		if !seen[want] {
 			t.Errorf("no sequence of 200 seeds has a %s", want)
