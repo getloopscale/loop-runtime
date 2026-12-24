@@ -33,8 +33,20 @@ const (
 
 func commandPath(id, action string) string { return "/v1/cell/commands/" + id + "/" + action }
 
-// MaxRequestBytes bounds every request body.
+// MaxRequestBytes bounds every request body but a Status's.
 const MaxRequestBytes = 4 << 10
+
+// MaxStatusRequestBytes bounds a Status's body: room for MaxComponents components with
+// every field at the most the release's status holds (MaxStatusBytesHoldTheLargestStatus).
+const MaxStatusRequestBytes = 32 << 10
+
+// MaxRequestBytesOf is the bound of the body of a request to path.
+func MaxRequestBytesOf(path string) int {
+	if path == statusPath {
+		return MaxStatusRequestBytes
+	}
+	return MaxRequestBytes
+}
 
 // MaxRetryAfter bounds how long a cell may give a command back for.
 const MaxRetryAfter = time.Hour

@@ -176,8 +176,8 @@ func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer
 	if err != nil {
 		return fmt.Errorf("cell API client: encode %s: %w", path, err)
 	}
-	if len(payload) > MaxRequestBytes {
-		return fmt.Errorf("cell API client: %s: the request has %d bytes, above %d", path, len(payload), MaxRequestBytes)
+	if limit := MaxRequestBytesOf(path); len(payload) > limit {
+		return fmt.Errorf("cell API client: %s: the request has %d bytes, above %d", path, len(payload), limit)
 	}
 	target := *c.base
 	target.Path = path
