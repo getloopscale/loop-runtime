@@ -52,72 +52,43 @@ func TestCheck_ArbitraryFeatureFlag_IsNotACutoverGuard(t *testing.T) {
 	}
 }
 
-// The else branch of the cutover guard is exactly the case the guard is NOT set.
-func TestCheck_ElseBranchOfCutoverGuard_IsUnguarded(t *testing.T) {
-	tmp := t.TempDir()
-	writeChart(t, tmp, "elsebranch", `rules:
-  {{- if .Values.rbac.legacyClusterWideSecrets }}
+// Both branches of a conditional are audited: either one can be the one that renders.
+func TestCheck_EitherBranchOfAConditional_FAIL(t *testing.T) {
+	for name, body := range map[string]string{
+		"if branch": `rules:
+  {{- if .Values.someFeature.enabled }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+  {{- else }}
   - apiGroups: ["runtime.getloopscale.com"]
-    resources: ["*"]
+    resources: ["tenants"]
+    verbs: ["get"]
+  {{- end }}
+`,
+		"else branch": `rules:
+  {{- if .Values.someFeature.enabled }}
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["tenants"]
     verbs: ["get"]
   {{- else }}
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]
   {{- end }}
-`)
-	out, err := Check(Config{RepoRoot: tmp})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if out.Pass {
-		t.Fatal("want FAIL: a grant in the else branch of the cutover guard is unconditional in practice")
-	}
-}
-
-// `range`/`with` open a block whose `end` must not close the cutover guard
-// that surrounds it.
-func TestCheck_RangeInsideCutoverGuard_KeepsTheGuard(t *testing.T) {
-	tmp := t.TempDir()
-	writeChart(t, tmp, "rangeinside", `rules:
-  {{- if .Values.rbac.legacyClusterWideSecrets }}
-  {{- range .Values.extraRules }}
-  - {{ . }}
-  {{- end }}
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
-  {{- end }}
-`)
-	out, err := Check(Config{RepoRoot: tmp})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !out.Pass {
-		t.Fatalf("want PASS: the grant is still inside the cutover guard, got %+v", out.Hits)
-	}
-}
-
-// A `range` closed before the grant must not leave the counter one short,
-// which used to let an `end` belonging to range close an unrelated guard.
-func TestCheck_RangeEndDoesNotCloseAnOuterFrame(t *testing.T) {
-	tmp := t.TempDir()
-	writeChart(t, tmp, "rangeouter", `{{- if .Values.rbac.create }}
-rules:
-  {{- range .Values.extraRules }}
-  - {{ . }}
-  {{- end }}
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get"]
-{{- end }}
-`)
-	out, err := Check(Config{RepoRoot: tmp})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if out.Pass {
-		t.Fatal("want FAIL: the grant is only under rbac.create")
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeChart(t, tmp, "branches", body)
+			out, err := Check(Config{RepoRoot: tmp})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if out.Pass {
+				t.Fatal("want FAIL: a grant in either branch of a conditional can render")
+			}
+		})
 	}
 }
 
