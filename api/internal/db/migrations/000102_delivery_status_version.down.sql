@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Goes back to 000099's status binding. 000099 cannot express what 000101 records: it binds
--- a record UID that 000101 never asked for, and orders statuses by a sequence 000101 never
+-- Goes back to 000099's status binding. 000099 cannot express what 000102 records: it binds
+-- a record UID that 000102 never asked for, and orders statuses by a sequence 000102 never
 -- kept. So the rollback runs only on a database where nothing of it was recorded (no cell
 -- state and no acknowledgement), and otherwise refuses, says why, and changes nothing. The
 -- forced row security is set aside for that check, as only the owner can.
@@ -18,7 +18,7 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM delivery_cell_states)
        OR EXISTS (SELECT 1 FROM delivery_commands WHERE state = 'acknowledged') THEN
-        RAISE EXCEPTION '000099 cannot express the acknowledgements and statuses this database recorded under 000101: roll back only a database without them'
+        RAISE EXCEPTION '000099 cannot express the acknowledgements and statuses this database recorded under 000102: roll back only a database without them'
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 END
