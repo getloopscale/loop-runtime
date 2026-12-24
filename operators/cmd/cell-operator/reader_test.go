@@ -47,6 +47,7 @@ func TestBoundedClientBoundsEveryRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
+	start := time.Now()
 	go func() {
 		var regs loopruntimev1.EnvironmentRegistrationList
 		done <- reader.List(context.Background(), &regs, client.InNamespace("loop-runtime-system"))
@@ -57,6 +58,11 @@ func TestBoundedClientBoundsEveryRequest(t *testing.T) {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("a list from an API server that answers nothing succeeded")
+		}
+		// The bound is the timeout given: the list ends no sooner, and well before ten
+		// times it.
+		if took := time.Since(start); took < 200*time.Millisecond || took >= 2*time.Second {
+			t.Fatalf("the list ended after %s, want at least 200ms and below 2s", took)
 		}
 	case <-guard.C:
 		t.Fatal("a list from an API server that answers nothing is still waiting after a minute")
