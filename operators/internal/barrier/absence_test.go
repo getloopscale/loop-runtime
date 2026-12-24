@@ -140,7 +140,10 @@ func TestAttemptOutsideTheEnvironmentIsRefused(t *testing.T) {
 // is never a namespace of an environment, so no environment write can skip the barrier there.
 func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	env := "platform-env"
-	if err := adminStore().Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+	// The barrier's server may run elsewhere: the records' namespace is refused on its own,
+	// not because it is on the exempt list.
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces("barrier-server")}
+	if err := s.Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
 		t.Fatalf("an environment was opened in the platform namespace: %v", err)
 	}
 }
