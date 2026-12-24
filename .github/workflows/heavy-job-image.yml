@@ -19,6 +19,9 @@ on:
       - infra/images/heavy-job/**
       - infra/tools/tools.lock
       - infra/tools/install-tools.sh
+      - .dockerignore
+      # The envtest pins the check compares with.
+      - .github/workflows/ci.yml
       - .github/workflows/heavy-job-image.yml
   push:
     branches: [develop]
@@ -26,6 +29,9 @@ on:
       - infra/images/heavy-job/**
       - infra/tools/tools.lock
       - infra/tools/install-tools.sh
+      - .dockerignore
+      # The envtest pins the check compares with.
+      - .github/workflows/ci.yml
       - .github/workflows/heavy-job-image.yml
   # Weekly, so an exception past its date or a CVE published since the last build fails here,
   # even while nobody touches the image.
@@ -85,10 +91,10 @@ jobs:
             helm version --short
             kubectl version --client
             test "$(command -v helm)" = /opt/tools/helm
-            cp -r /src/charts /tmp/charts
-            helm dependency build /tmp/charts/loop-runtime-crds
-            cp -r /src/operators /src/pkg /tmp/
-            cd /tmp/operators
+            # A writable copy of the tree: the suite reads fixtures from api/ too.
+            cp -r /src /tmp/src
+            helm dependency build /tmp/src/charts/loop-runtime-crds
+            cd /tmp/src/operators
             GOWORK=off go test -count=1 ./internal/scalebounds/
           '
 
@@ -115,7 +121,15 @@ jobs:
     name: "heavy-job image: the digest to pin"
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # A new package is private until someone makes it public, so the read is authenticated.
+    permissions:
+      packages: read
     steps:
+      - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Write the digest to the summary
         env:
           REPOSITORY: ghcr.io/${{ github.repository_owner }}/loopruntime-heavy-job
