@@ -4,6 +4,16 @@
 {{- if not (has .Release.Namespace (list "cosign-system" $ns)) }}
 {{- fail (printf "cellBarrier: the release keeps its Helm revisions in %s, which the barrier's registrations do not exempt (--startup-namespaces): a repair of a barrier that is down could not be installed" .Release.Namespace) }}
 {{- end }}
+{{- if gt (int $b.minAvailable) (int $b.replicas) }}
+{{- fail (printf "cellBarrier.minAvailable (%v) is more than cellBarrier.replicas (%v): no pod could ever be evicted" $b.minAvailable $b.replicas) }}
+{{- end }}
+{{- /* The writers the namespace exclusion lets create in an environment's namespace: the
+  control plane users of the values, the delivery agent and the tenant controller, and the
+  registry token minter when it runs (it creates the pull Secret in every tenant namespace). */}}
+{{- $exclusionSystem := concat $b.exclusionSystem (list (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.agentServiceAccount) (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.registryWriterServiceAccount)) }}
+{{- if and .Values.tenantImagePolicy.enabled .Values.tenantImagePolicy.registryToken.enabled }}
+{{- $exclusionSystem = append $exclusionSystem (printf "system:serviceaccount:%s:%s" .Release.Namespace .Values.tenantImagePolicy.registryToken.name) }}
+{{- end }}
 {{- if ne .Values.cellDelivery.operatorServiceAccount "loop-runtime-delivery-operator" }}
 {{- fail "cellBarrier: files/cell-barrier-registrations.yaml fences loop-runtime-delivery-operator; regenerate it (TestChartRegistersWhatTheServerAnswers) for another operator" }}
 {{- end }}
@@ -276,7 +286,7 @@ spec:
             - --controller=barrier-server
             - --operator=system:serviceaccount:{{ $ns }}:loop-runtime-delivery-operator
             - --fenced-controllers=system:serviceaccount:cert-manager:cert-manager,system:serviceaccount:external-secrets:external-secrets
-            - --exclusion-system={{ join "," (concat $b.exclusionSystem (list (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.agentServiceAccount) (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.registryWriterServiceAccount))) }}
+            - --exclusion-system={{ join "," $exclusionSystem }}
             # cert-manager renews the server's key pair, and the cell helmfile keeps this
             # release's Helm revisions in cosign-system: a repair of the barrier creates one
             # there.
