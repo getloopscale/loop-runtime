@@ -49,32 +49,30 @@ jobs:
             minutes: 5
             job-minutes: 8
           # The single execution of workflow runs, one job per group of
-          # formal/runs/runs-checks.txt. Minutes are about twice each job's time
-          # on run 51602809039, setup included: runs-core 1m57s, runs-mutants
-          # 4m44s, runs-live-dark 1m06s, runs-live-outside 3m44s and
-          # runs-commands 2m39s. runs-core grew with the deadline model that
-          # counts each report once (runs-deadline: 11,543,942 distinct states,
-          # 137 s on 2 CPU of the ops VPS).
+          # formal/runs/runs-checks.txt. Minutes are about 1.5 times each job's
+          # time on run 51615565397 (commit 68d270aff), setup included, and the
+          # job gets three more: runs-core 3m12s, runs-mutants 7m02s,
+          # runs-live-dark 53s, runs-live-outside 3m54s and runs-commands 4m38s.
           - group: runs-core
             script: formal/runs/check.sh
-            minutes: 10
-            job-minutes: 13
+            minutes: 5
+            job-minutes: 8
           - group: runs-mutants
             script: formal/runs/check.sh
-            minutes: 10
-            job-minutes: 13
+            minutes: 11
+            job-minutes: 14
           - group: runs-live-dark
             script: formal/runs/check.sh
-            minutes: 3
-            job-minutes: 6
+            minutes: 2
+            job-minutes: 5
           - group: runs-live-outside
-            script: formal/runs/check.sh
-            minutes: 8
-            job-minutes: 11
-          - group: runs-commands
             script: formal/runs/check.sh
             minutes: 6
             job-minutes: 9
+          - group: runs-commands
+            script: formal/runs/check.sh
+            minutes: 7
+            job-minutes: 10
           # Measured on run 51251074762 and on the first run of the pull request
           # that moved the models to develop, the slower of the two: apply-protocol
           # 33s, apply-design 10m57s, apply-design-scale 6m03s and
