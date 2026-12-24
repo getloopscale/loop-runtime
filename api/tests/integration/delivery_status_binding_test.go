@@ -6,6 +6,10 @@ package integration
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -481,9 +485,10 @@ func TestDeliveryStatusBindingMigrationRollsBackOnlyWithoutBindings(t *testing.T
 // Migration 000099 goes up, down and up again, and the down leaves every delivery function
 // as 000098 installs it: the same signatures and the same bodies, compared as text with
 // comments and spacing set aside. The acknowledgement and the status it restores start
-// with 000098's delivery_worker_call_alone, as every worker call does. The database is
-// emptied first, inside a transaction the test rolls back, since the down refuses one
-// with bindings.
+// with 000098's delivery_worker_call_alone, as every worker call does. The later migrations
+// of the delivery schema are taken back first, in order, and the delivery tables are
+// emptied, inside a transaction the test rolls back, since each down refuses a database
+// with rows it cannot express.
 func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	ctx := context.Background()
@@ -494,9 +499,22 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
-		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
-		exec(q, q)
+	// Migrations roll back in order: the delivery migrations after 000099 go first, newest
+	// first, and come back at the end. Every delivery table is emptied before, with the
+	// triggers off, since each rollback refuses a database with rows it cannot express.
+	exec("triggers off", `SET LOCAL session_replication_role = replica`)
+	exec("empty the delivery tables", `DO $$
+DECLARE t TEXT;
+BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'delivery\_%' LOOP
+        EXECUTE format('DELETE FROM public.%I', t);
+    END LOOP;
+END
+$$`)
+	exec("triggers on", `SET LOCAL session_replication_role = origin`)
+	later := laterDeliveryMigrations(t, 99)
+	for i := len(later) - 1; i >= 0; i-- {
+		exec("roll back "+later[i], migrationStatements(t, later[i]+".down.sql"))
 	}
 	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
 	restored := deliveryFunctions(t, tx)
@@ -526,6 +544,43 @@ func TestDeliveryStatusBindingRollbackRestoresTheFunctionsOf000098(t *testing.T)
 		}
 	}
 	exec("000099 again after its rollback", migrationStatements(t, "000099_delivery_status_binding.up.sql"))
+	for _, m := range later {
+		exec(m+" again", migrationStatements(t, m+".up.sql"))
+	}
+}
+
+// laterDeliveryMigrations names the migrations above version after that touch the delivery
+// schema (their up migration names a delivery_ object), oldest first, without their .up.sql
+// or .down.sql suffix.
+func laterDeliveryMigrations(t *testing.T, after int) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join("..", "..", "internal", "db", "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".up.sql")
+		if !ok {
+			continue
+		}
+		version, err := strconv.Atoi(name[:strings.IndexByte(name, '_')])
+		if err != nil {
+			t.Fatalf("migration %s: %v", e.Name(), err)
+		}
+		if version <= after {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "db", "migrations", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "delivery_") {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // deliveryFunctions returns each delivery function of the schema by its signature, with
