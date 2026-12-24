@@ -122,8 +122,9 @@ func TestCleanupCreatesAreSentByOneRegistrationWhateverTheCacheShows(t *testing.
 // selects the cleanup label on the cache, which can show the incarnation gone before, and its
 // rule sends no subresource. So the UPDATEs that add a finalizer, through the object or any of
 // its subresources, are sent by a registration that reads no label of the namespace, chosen by
-// what the UPDATE does: no view of the cache leaves one unsent. The others in such a namespace
-// are left to the objects registration: they create nothing and hold nothing.
+// what the UPDATE does: no view of the cache leaves one unsent. The other UPDATEs of an object
+// in such a namespace are left to the objects registration, and the other subresource writes
+// to none: they create nothing and hold nothing.
 func TestCleanupFinalizerAdditionsAreSentWhateverTheCacheShows(t *testing.T) {
 	url := "https://cleanup.invalid/cleanup"
 	hooks := barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &url}, "loop-runtime-operator", barrier.ExemptNamespaces("loop-runtime-system"))

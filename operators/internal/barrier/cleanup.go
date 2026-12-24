@@ -60,8 +60,10 @@ var SystemCreators = []string{
 //     added to one marked with it;
 //   - every CREATE in a namespace marked with CleanupLabel, by anyone, SystemCreators among
 //     them: refused. Events are not sent here;
-//   - every UPDATE in such a namespace: refused, but one that only removes finalizers (the
-//     release of the hold, the garbage collector's). A DELETE is not sent here.
+//   - every UPDATE of an object in such a namespace: refused, but one that only removes
+//     finalizers (the release of the hold, the garbage collector's). A write through a
+//     subresource is refused only when it adds a finalizer: the status writes of what was
+//     left there must pass. A DELETE is not sent here.
 //
 // The API server picks the namespaces a registration's namespaceSelector matches from its
 // namespace cache, separately for each registration, and that cache can still hold the
@@ -295,13 +297,13 @@ func CleanupWebhooks(client admissionregistrationv1.WebhookClientConfig, operato
 	return []admissionregistrationv1.ValidatingWebhook{namespaces, labels, objects, creates, finalizers}
 }
 
-// addsAFinalizerCEL holds for an UPDATE whose object carries a finalizer its old object did not,
-// or more of them. The object of a subresource without metadata.finalizers, such as a Scale,
-// adds none.
+// addsAFinalizerCEL holds for an UPDATE whose object carries some finalizer more times than its
+// old object did: a new one, one swapped for another, or one held once more, whatever the
+// length of the list (finalizers may repeat, and releasesOnly counts them the same way). The
+// object of a subresource without metadata.finalizers, such as a Scale, adds none.
 const addsAFinalizerCEL = "has(object.metadata) && has(object.metadata.finalizers) && " +
-	"(!has(oldObject.metadata) || !has(oldObject.metadata.finalizers) || " +
-	"size(object.metadata.finalizers) > size(oldObject.metadata.finalizers) || " +
-	"object.metadata.finalizers.exists(f, !(f in oldObject.metadata.finalizers)))"
+	"object.metadata.finalizers.exists(f, size(object.metadata.finalizers.filter(x, x == f)) > " +
+	"(has(oldObject.metadata) && has(oldObject.metadata.finalizers) ? size(oldObject.metadata.finalizers.filter(x, x == f)) : 0))"
 
 // notAnEventCEL holds for a request that does not write an Event, of either API. A resource
 // named events in any other group is no Event: it does not expire.

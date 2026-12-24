@@ -47,6 +47,11 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 	if _, err := cs.AppsV1().Deployments(name).Create(ctx, left, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	bare := left.DeepCopy()
+	bare.Name, bare.Finalizers = "bare", nil
+	if _, err := cs.AppsV1().Deployments(name).Create(ctx, bare, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
 	// The namespace goes as the namespace controller ends it when something was stored after
 	// its last check: finalized, with the Deployment still under its name.
 	if err := cs.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
@@ -95,6 +100,15 @@ func TestCleanupNamespacesTakeNoNewFinalizer(t *testing.T) {
 	d.Finalizers = append(d.Finalizers, d.Finalizers...)
 	if _, err := deployments.UpdateStatus(ctx, d, metav1.UpdateOptions{}); !refusedForCleanup(err) {
 		t.Errorf("a status UPDATE repeated a finalizer of an object in a namespace created again for cleanup: %v", err)
+	}
+	// The first finalizer of an object that had none.
+	b, err := deployments.Get(ctx, "bare", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Finalizers = []string{"barrier.test/first"}
+	if _, err := deployments.UpdateStatus(ctx, b, metav1.UpdateOptions{}); !refusedForCleanup(err) {
+		t.Errorf("a status UPDATE gave an object its first finalizer in a namespace created again for cleanup: %v", err)
 	}
 	if got := current().Finalizers; !slices.Equal(got, []string{"barrier.test/kept"}) {
 		t.Errorf("the Deployment left under the name holds %v, want only the finalizer it had", got)
