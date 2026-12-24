@@ -316,26 +316,30 @@ func TestRootIsOnRecordBeforeItsObjects(t *testing.T) {
 }
 
 // A pass whose root's UID cannot reach the record sends no write of an object that would
-// hang from the root.
+// hang from the root: whether the record refuses the resolution of the root's CREATE and the
+// UID with it, or only the write of the UID.
 func TestNoObjectIsSentBeforeItsRootIsOnRecord(t *testing.T) {
-	var f *effectsFixture
-	var created atomic.Bool
-	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
-		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") {
-			created.Store(true)
-		}
-		if created.Load() && f.isRecordWrite(req) {
-			return errors.New("the record cannot be written")
-		}
-		return nil
-	}})
-	if err := f.apply(t); err == nil {
-		t.Fatal("a pass whose root's UID never reached the record succeeded, want its error")
-	}
-	for _, e := range f.sink.all() {
-		if e.Resource.Resource == "configmaps" && e.Name == "web-config" {
-			t.Fatalf("an object was written before its root was on record: %+v", e)
-		}
+	for name, from := range map[string]int32{"every record write after the root's CREATE": 1, "the write of the root's UID": 2} {
+		t.Run(name, func(t *testing.T) {
+			var f *effectsFixture
+			var created atomic.Bool
+			var writes atomic.Int32
+			f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+				if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") {
+					created.Store(true)
+				}
+				if created.Load() && f.isRecordWrite(req) && writes.Add(1) >= from {
+					return errors.New("the record cannot be written")
+				}
+				return nil
+			}})
+			if err := f.apply(t); err == nil {
+				t.Fatal("a pass whose root's UID never reached the record succeeded, want its error")
+			}
+			if n := f.objectWrites(); n != 0 {
+				t.Fatalf("an object was written before its root was on record: %+v", f.sink.all())
+			}
+		})
 	}
 }
 
