@@ -13,6 +13,10 @@
 (* service completed, and the slot before had the same. The first such     *)
 (* slot after the start or after a gap is the reference and counts zero.   *)
 (*                                                                         *)
+(* Each report counts for one slot at most: a slot uses the fresh reports *)
+(* that arrived in it and no earlier slot used (ReportOnce), so a report   *)
+(* delivered twice does not stand for a second slot.                       *)
+(*                                                                         *)
 (* A report may arrive late, more than once, or never; either service may  *)
 (* go down and come back at any moment; the core may skip evaluating a     *)
 (* slot (it was down), which the next evaluation treats as a gap.          *)
@@ -24,8 +28,9 @@ CONSTANTS
     Deadline,         \* counted slots after which the deadline runs out
     MaxFlips,         \* how many times each service may go down or come back
     FreshCheck,       \* a report counts only if made in this slot or the one before
-    GapResets         \* a slot counts only if the slot before had a fresh pair after the start
+    GapResets,        \* a slot counts only if the slot before had a fresh pair after the start
                       \* (so the first slot after the start or a gap is the reference)
+    ReportOnce        \* a report already used by an earlier slot does not make a slot fresh
 
 VARIABLES
     slot,         \* the database's current slot
@@ -35,86 +40,95 @@ VARIABLES
     resUp,        \* the results service can probe right now
     flips,        \* outages and recoveries so far
     inflight,     \* stamps (slots) of reports sent and not yet delivered
-    cellFresh,    \* a fresh report arrived in this slot
+    freshIn,      \* stamps of fresh reports that arrived in this slot
+    used,         \* stamps of reports an earlier slot used
     resFresh,     \* a probe completed in this slot
     prevPair,     \* the slot before had a fresh report and a probe
     credit,       \* slots counted
     expired,      \* the deadline ran out
     cellUpIn,     \* slots in which the cell was up at some moment (what really happened)
     resUpIn,      \* slots in which the results service was up at some moment
-    credited      \* slots that counted
+    credited,     \* slots that counted
+    creditedBy    \* <<slot, stamp>>: the reports each counted slot used
 
-vars == <<slot, started, startSlot, cellUp, resUp, flips, inflight, cellFresh, resFresh, prevPair,
-          credit, expired, cellUpIn, resUpIn, credited>>
+vars == <<slot, started, startSlot, cellUp, resUp, flips, inflight, freshIn, used, resFresh, prevPair,
+          credit, expired, cellUpIn, resUpIn, credited, creditedBy>>
 
 Init ==
     /\ slot = 1 /\ started = FALSE /\ startSlot = 0
     /\ cellUp \in BOOLEAN /\ resUp \in BOOLEAN /\ flips = 0
     /\ inflight = {}
-    /\ cellFresh = FALSE /\ resFresh = FALSE /\ prevPair = FALSE
+    /\ freshIn = {} /\ used = {} /\ resFresh = FALSE /\ prevPair = FALSE
     /\ credit = 0 /\ expired = FALSE
     /\ cellUpIn = IF cellUp THEN {1} ELSE {}
     /\ resUpIn = IF resUp THEN {1} ELSE {}
-    /\ credited = {}
+    /\ credited = {} /\ creditedBy = {}
 
 Start ==
     /\ ~started
     /\ started' = TRUE /\ startSlot' = slot
-    /\ UNCHANGED <<slot, cellUp, resUp, flips, inflight, cellFresh, resFresh, prevPair, credit, expired,
-                   cellUpIn, resUpIn, credited>>
+    /\ UNCHANGED <<slot, cellUp, resUp, flips, inflight, freshIn, used, resFresh, prevPair, credit,
+                   expired, cellUpIn, resUpIn, credited, creditedBy>>
 
 \* Either service goes down or comes back.
 FlipCell ==
     /\ flips < MaxFlips
     /\ flips' = flips + 1 /\ cellUp' = ~cellUp
     /\ cellUpIn' = IF ~cellUp THEN cellUpIn \cup {slot} ELSE cellUpIn
-    /\ UNCHANGED <<slot, started, startSlot, resUp, inflight, cellFresh, resFresh, prevPair, credit,
-                   expired, resUpIn, credited>>
+    /\ UNCHANGED <<slot, started, startSlot, resUp, inflight, freshIn, used, resFresh, prevPair,
+                   credit, expired, resUpIn, credited, creditedBy>>
 FlipResults ==
     /\ flips < MaxFlips
     /\ flips' = flips + 1 /\ resUp' = ~resUp
     /\ resUpIn' = IF ~resUp THEN resUpIn \cup {slot} ELSE resUpIn
-    /\ UNCHANGED <<slot, started, startSlot, cellUp, inflight, cellFresh, resFresh, prevPair, credit,
-                   expired, cellUpIn, credited>>
+    /\ UNCHANGED <<slot, started, startSlot, cellUp, inflight, freshIn, used, resFresh, prevPair,
+                   credit, expired, cellUpIn, credited, creditedBy>>
 
 \* The agent observes the run and sends a report stamped with the current slot.
 Report ==
     /\ cellUp /\ slot \notin inflight
     /\ inflight' = inflight \cup {slot}
-    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, cellFresh, resFresh, prevPair,
-                   credit, expired, cellUpIn, resUpIn, credited>>
+    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, freshIn, used, resFresh, prevPair,
+                   credit, expired, cellUpIn, resUpIn, credited, creditedBy>>
 
-\* A report arrives, maybe late; it may stay in flight to arrive again (a repeated message).
+\* A report arrives, maybe late; it may stay in flight to arrive again (a repeated message). It
+\* is fresh when made in this slot or the one before, and, with ReportOnce, when no earlier slot
+\* used it.
 Deliver(s) ==
     /\ s \in inflight
     /\ \/ inflight' = inflight \ {s}
        \/ UNCHANGED inflight
-    /\ cellFresh' = (cellFresh \/ (FreshCheck => s + 1 >= slot))
-    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, resFresh, prevPair, credit, expired,
-                   cellUpIn, resUpIn, credited>>
+    /\ LET fresh == (FreshCheck => s + 1 >= slot) /\ (ReportOnce => s \notin used)
+       IN freshIn' = IF fresh THEN freshIn \cup {s} ELSE freshIn
+    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, used, resFresh, prevPair, credit,
+                   expired, cellUpIn, resUpIn, credited, creditedBy>>
 
 \* The results service completes a probe: a read of the store and a write of the database.
 Probe ==
     /\ resUp /\ ~resFresh
     /\ resFresh' = TRUE
-    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, inflight, cellFresh, prevPair,
-                   credit, expired, cellUpIn, resUpIn, credited>>
+    /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, inflight, freshIn, used, prevPair,
+                   credit, expired, cellUpIn, resUpIn, credited, creditedBy>>
 
 \* The database evaluates the slot and moves to the next one, or skips the evaluation because
-\* the core was down (the next slot then sees a gap).
+\* the core was down (the next slot then sees a gap). An evaluated slot uses the fresh reports
+\* that arrived in it.
 EndSlot ==
     /\ slot < MaxSlot
-    /\ LET pair == cellFresh /\ resFresh
+    /\ LET pair == freshIn # {} /\ resFresh
            counts == /\ started /\ ~expired /\ pair
                      /\ GapResets => prevPair
        IN \/ /\ credit' = IF counts THEN credit + 1 ELSE credit
              /\ credited' = IF counts THEN credited \cup {slot} ELSE credited
+             /\ creditedBy' = IF counts THEN creditedBy \cup {<<slot, x>> : x \in freshIn}
+                                       ELSE creditedBy
              /\ expired' = (expired \/ (counts /\ credit + 1 = Deadline))
              /\ prevPair' = (started /\ pair)
-          \/ /\ UNCHANGED <<credit, credited, expired>>
+             /\ used' = used \cup freshIn
+          \/ /\ UNCHANGED <<credit, credited, creditedBy, expired, used>>
              /\ prevPair' = FALSE
     /\ slot' = slot + 1
-    /\ cellFresh' = FALSE /\ resFresh' = FALSE
+    /\ freshIn' = {} /\ resFresh' = FALSE
     /\ cellUpIn' = IF cellUp THEN cellUpIn \cup {slot + 1} ELSE cellUpIn
     /\ resUpIn' = IF resUp THEN resUpIn \cup {slot + 1} ELSE resUpIn
     /\ UNCHANGED <<started, startSlot, cellUp, resUp, flips, inflight>>
@@ -133,6 +147,9 @@ CreditIsObserved ==
     \A s \in credited :
         /\ s - 1 >= startSlot
         /\ Observed(s) /\ Observed(s - 1)
+
+\* Each report counts for one slot at most.
+ReportCountsOnce == \A a, b \in creditedBy : a[2] = b[2] => a[1] = b[1]
 
 \* The deadline runs out only after Deadline counted slots.
 ExpiresOnCredit == expired => Cardinality(credited) = Deadline

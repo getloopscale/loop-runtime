@@ -19,6 +19,10 @@ import (
 // both commands applied, the newer report arrives before the older one, then both
 // acknowledgements, and the fact stays old.
 func aheadBufferTrace(reports ...string) string {
+	return aheadBufferTraceWithAcks(reports, "1", "2")
+}
+
+func aheadBufferTraceWithAcks(reports []string, acks ...string) string {
 	lines := []string{
 		"Error: Temporal property StopFactAccepted was violated.",
 		"State 1: <Initial predicate>",
@@ -34,7 +38,7 @@ func aheadBufferTrace(reports ...string) string {
 		lines = append(lines, "State "+strconv.Itoa(n)+": <ReportArrive("+r+") line 206, col 5 to line 216, col 80 of module RunCommands>")
 		n++
 	}
-	for _, g := range []string{"1", "2"} {
+	for _, g := range acks {
 		lines = append(lines, "State "+strconv.Itoa(n)+": <AckArrive("+g+") line 184, col 5 to line 193, col 68 of module RunCommands>")
 		n++
 	}
@@ -52,7 +56,7 @@ func runTraceOrder(t *testing.T, trace, order string) (string, error) {
 	return string(out), err
 }
 
-const aheadBufferOrder = "ReportArrive(2),ReportArrive(1),AckArrive(1),AckArrive(2)"
+const aheadBufferOrder = "ReportArrive(2),ReportArrive(1),AckArrive,AckArrive"
 
 func TestFormalTraceOrderAcceptsTheStepsInOrderWithOthersBetween(t *testing.T) {
 	if out, err := runTraceOrder(t, aheadBufferTrace("2", "1"), aheadBufferOrder); err != nil {
@@ -73,5 +77,17 @@ func TestFormalTraceOrderRefusesTheStepsOutOfOrder(t *testing.T) {
 func TestFormalTraceOrderRefusesAMissingStep(t *testing.T) {
 	if _, err := runTraceOrder(t, aheadBufferTrace("2"), aheadBufferOrder); err == nil {
 		t.Fatal("a counterexample without the older report was accepted")
+	}
+}
+
+func TestFormalTraceOrderMatchesAStepWithoutArgumentsToAnyArguments(t *testing.T) {
+	if out, err := runTraceOrder(t, aheadBufferTraceWithAcks([]string{"2", "1"}, "2", "1"), aheadBufferOrder); err != nil {
+		t.Fatalf("acknowledgements in the other order were refused: %v\n%s", err, out)
+	}
+	if _, err := runTraceOrder(t, aheadBufferTraceWithAcks([]string{"2", "1"}, "1"), aheadBufferOrder); err == nil {
+		t.Fatal("a counterexample with one acknowledgement was accepted")
+	}
+	if _, err := runTraceOrder(t, aheadBufferTrace("2", "1"), "ReportArrive(2),ReportArrive(1),AckArrive(2),AckArrive(1)"); err == nil {
+		t.Fatal("a step with arguments matched other arguments")
 	}
 }
