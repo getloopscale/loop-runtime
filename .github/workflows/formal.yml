@@ -53,6 +53,13 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
+          # The deadlines under the cells' observation: each of the nine checks took
+          # 2s or less on the test runner (2 workers); the largest is 106,156
+          # distinct states.
+          - group: cell-deadlines
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
           # Postgres restore, cell rebuild and operator upgrade (phase 8 of
           # #1062): about 2 minutes on 2 workers off CI, under 1 MB of states.
           - group: evolution
