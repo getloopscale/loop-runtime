@@ -177,6 +177,7 @@ check status-version-without-read-after StatusVersion property:NeverOlder 10
 check status-version-without-resend StatusVersion property:LatestHeard 10
 check status-version-certification StatusVersion pass 30
 check status-version-certification-liveness StatusVersion pass 15
+check status-version-certification-liveness-drops StatusVersion pass 15
 check status-version-without-activation-uid StatusVersion invariant:ActivatedOnAckedUID 10
 check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
@@ -338,6 +339,7 @@ else
   check apply-protocol-pause-deep ApplyProtocol pass 60
   check status-version-liveness-deep StatusVersion pass 240
   check status-version-certification-deep StatusVersion pass 240
+  check status-version-certification-drops StatusVersion pass 240
   check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
