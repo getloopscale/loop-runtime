@@ -325,6 +325,27 @@ func TestDomains_Verify_ADomainRemovedDuringTheLookupIsNotVerified(t *testing.T)
 	}
 }
 
+// A store failure is not a domain that moved on: the caller gets 500, not a 409 that tells it
+// to retry a write that may never succeed (#1384).
+func TestDomains_Verify_AStoreFailureIsNotAConflict(t *testing.T) {
+	store := &fakeDomainStore{
+		domain:       &CustomDomain{ID: "dom-1", Domain: "example.com", Status: "pending_verification", VerificationToken: "t"},
+		updateVerErr: errors.New("connection reset"),
+	}
+	h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	req = routestest.WithChiParam(req, "domain", "example.com")
+	w := httptest.NewRecorder()
+
+	h.Verify(w, req)
+
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "INTERNAL_ERROR") {
+		t.Fatalf("want 500 INTERNAL_ERROR, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
 // A verification that finds the TXT record marks the registration it read, from the status it
 // read: a retry from failed is told failed, not pending_verification.
 func TestDomains_Verify_MarksTheRegistrationAndStatusItRead(t *testing.T) {
