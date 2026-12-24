@@ -108,6 +108,9 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) (int, error) {
+	if os.Getenv(childEnv) != "" {
+		return runChild()
+	}
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		return 0, errors.New("KUBEBUILDER_ASSETS is not set: install the envtest binaries with setup-envtest (see the operator-admission job in .github/workflows/ci.yml)")
 	}
@@ -128,6 +131,7 @@ func run(m *testing.M) (int, error) {
 		if err := useControlPlane(spec); err != nil {
 			return 0, err
 		}
+		controlPlane = spec
 	} else {
 		dir, err := os.MkdirTemp("", "barrier-envtest-")
 		if err != nil {
@@ -139,6 +143,7 @@ func run(m *testing.M) (int, error) {
 			return 0, err
 		}
 		defer func() { _ = env.Stop() }()
+		controlPlane = shared
 	}
 	if err := installWidgets(ctx); err != nil {
 		return 0, err
@@ -166,6 +171,10 @@ type sharedControlPlane struct {
 
 // shared is the control plane this process started, for its mutants. Empty in a mutant.
 var shared sharedControlPlane
+
+// controlPlane is the control plane this process uses, started or shared: a child process
+// of a test runs on it (apply_test.go).
+var controlPlane sharedControlPlane
 
 // fixtureID tells this process's fixtures apart from those of the other processes on the same
 // API server: it starts the name of every namespace and cluster-scoped object a test creates,

@@ -48,11 +48,24 @@ func NewAttemptID() (string, error) {
 func (w *Writer) settle(ctx context.Context, id string, err error) (string, error) {
 	if ev, ok := FromAnswer(id, err); ok {
 		if rerr := w.Record.Resolve(ctx, w.Environment, ev); rerr != nil {
-			return id, errors.Join(err, fmt.Errorf("resolve attempt %s on its answer: %w", id, rerr))
+			return id, errors.Join(err, &resolveError{attempt: id, err: rerr})
 		}
 	}
 	return id, err
 }
+
+// resolveError is a resolution of an attempt on its definite answer that did not reach the
+// record: the attempt stays open, and only that answer, or a read that ends it, closes it.
+type resolveError struct {
+	attempt string
+	err     error
+}
+
+func (e *resolveError) Error() string {
+	return fmt.Sprintf("resolve attempt %s on its answer: %v", e.attempt, e.err)
+}
+
+func (e *resolveError) Unwrap() error { return e.err }
 
 // Create sends obj as a new attempt and returns the attempt's ID with the API server's answer.
 func (w *Writer) Create(ctx context.Context, obj client.Object) (string, error) {
