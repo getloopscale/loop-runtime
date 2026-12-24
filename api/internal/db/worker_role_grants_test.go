@@ -60,6 +60,19 @@ var requestPoolOnly = map[string]string{
 		"CASCADE of migration 000097, and no background loop reads them",
 }
 
+// requestPoolOnlyFunctions lists the functions the engine calls but never on the
+// cross-tenant pool. Each carries the evidence; the test also requires that
+// loop_runtime_worker cannot execute it.
+var requestPoolOnlyFunctions = map[string]string{
+	"workflow_start": "called only by PostgresWorkflowRuns.Start, which runs the owner's request " +
+		"on the request pool under the tenant's scope; a workflow starts only from StartRun " +
+		"(plan section 6.9), never from a background loop",
+	"workflow_retry": "called only by PostgresWorkflowRuns.Retry on the request pool: a new " +
+		"attempt is the owner's request, and nothing retries a run on its own",
+	"workflow_run_resolve": "called only by PostgresWorkflowRuns.Resolve on the request pool: " +
+		"only the owner ends a run held as Unknown",
+}
+
 // A statement the engine runs, and where it was found.
 type engineStatement struct {
 	origin string
@@ -84,6 +97,9 @@ func TestTheCrossTenantRoleHoldsEveryPrivilegeTheEngineSQLNeeds(t *testing.T) {
 	for _, st := range statements {
 		for _, a := range accessesOf(st.sql, schema.tables, schema.functions) {
 			if _, onlyRequest := requestPoolOnly[a.table]; onlyRequest {
+				continue
+			}
+			if _, onlyRequest := requestPoolOnlyFunctions[a.table]; onlyRequest && a.verb == "EXECUTE" {
 				continue
 			}
 			if a.verb == "EXECUTE" {
@@ -158,6 +174,17 @@ func TestTheRequestOnlyTablesGrantTheCrossTenantRoleNothing(t *testing.T) {
 			if len(cols) > 0 {
 				t.Errorf("loop_runtime_worker holds %s %v on %q, declared request-only; revoke it in a new migration", verb, sortedKeys(cols), table)
 			}
+		}
+	}
+	for _, fn := range sortedKeys(requestPoolOnlyFunctions) {
+		if !schema.functions[fn] {
+			t.Errorf("requestPoolOnlyFunctions names %q, which no migration creates", fn)
+		}
+		if !queried[fn] {
+			t.Errorf("requestPoolOnlyFunctions names %q, which no engine statement calls; remove the entry", fn)
+		}
+		if schema.functionExecute[fn] || schema.functionPublic[fn] {
+			t.Errorf("loop_runtime_worker can execute %q, declared request-only; revoke it in a new migration", fn)
 		}
 	}
 }

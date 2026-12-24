@@ -854,6 +854,97 @@ type WorkQueue struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Workflow struct {
+	WorkflowID             pgtype.UUID        `json:"workflow_id"`
+	TenantID               string             `json:"tenant_id"`
+	EnvironmentUid         pgtype.UUID        `json:"environment_uid"`
+	OperationID            pgtype.UUID        `json:"operation_id"`
+	RequestDigest          string             `json:"request_digest"`
+	Revision               int64              `json:"revision"`
+	CellID                 string             `json:"cell_id"`
+	PlacementEpoch         int64              `json:"placement_epoch"`
+	StageCount             int32              `json:"stage_count"`
+	OutputDeadlineSeconds  int32              `json:"output_deadline_seconds"`
+	OutputRetentionSeconds int32              `json:"output_retention_seconds"`
+	State                  string             `json:"state"`
+	ReservedCpuMillis      int64              `json:"reserved_cpu_millis"`
+	ReservedMemoryBytes    int64              `json:"reserved_memory_bytes"`
+	ReservationReleasedAt  pgtype.Timestamptz `json:"reservation_released_at"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WorkflowRun struct {
+	RunID               pgtype.UUID        `json:"run_id"`
+	TenantID            string             `json:"tenant_id"`
+	WorkflowID          pgtype.UUID        `json:"workflow_id"`
+	Stage               int32              `json:"stage"`
+	Attempt             int32              `json:"attempt"`
+	PreviousRunID       pgtype.UUID        `json:"previous_run_id"`
+	InputOutputID       pgtype.UUID        `json:"input_output_id"`
+	EnvironmentUid      pgtype.UUID        `json:"environment_uid"`
+	Component           string             `json:"component"`
+	OperationID         pgtype.UUID        `json:"operation_id"`
+	RequestDigest       *string            `json:"request_digest"`
+	CellID              string             `json:"cell_id"`
+	PlacementEpoch      int64              `json:"placement_epoch"`
+	State               string             `json:"state"`
+	UnknownReason       *string            `json:"unknown_reason"`
+	FailureReason       *string            `json:"failure_reason"`
+	CellGeneration      int16              `json:"cell_generation"`
+	CellAckedGeneration int16              `json:"cell_acked_generation"`
+	WorkflowRunUid      *string            `json:"workflow_run_uid"`
+	JobUid              *string            `json:"job_uid"`
+	JobCondition        string             `json:"job_condition"`
+	JobAbsent           bool               `json:"job_absent"`
+	StoppedAbsentAt     pgtype.Timestamptz `json:"stopped_absent_at"`
+	LastReportedAt      pgtype.Timestamptz `json:"last_reported_at"`
+	AwaitingSince       pgtype.Timestamptz `json:"awaiting_since"`
+	OutputWaitMs        int64              `json:"output_wait_ms"`
+	OutputWaitTickedAt  pgtype.Timestamptz `json:"output_wait_ticked_at"`
+	WinnerOutputID      pgtype.UUID        `json:"winner_output_id"`
+	CancelRequestedAt   pgtype.Timestamptz `json:"cancel_requested_at"`
+	TerminalAt          pgtype.Timestamptz `json:"terminal_at"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WorkflowRunOutput struct {
+	OutputID       pgtype.UUID        `json:"output_id"`
+	RunID          pgtype.UUID        `json:"run_id"`
+	TenantID       string             `json:"tenant_id"`
+	JobUid         string             `json:"job_uid"`
+	PodUid         string             `json:"pod_uid"`
+	ObjectKey      string             `json:"object_key"`
+	ObjectVersion  string             `json:"object_version"`
+	SizeBytes      int64              `json:"size_bytes"`
+	Digest         string             `json:"digest"`
+	DeclaredSize   int64              `json:"declared_size"`
+	DeclaredDigest string             `json:"declared_digest"`
+	Intact         *bool              `json:"intact"`
+	RecordedAt     pgtype.Timestamptz `json:"recorded_at"`
+	CollectedAt    pgtype.Timestamptz `json:"collected_at"`
+}
+
+type WorkflowRunPod struct {
+	RunID      pgtype.UUID        `json:"run_id"`
+	PodUid     string             `json:"pod_uid"`
+	TenantID   string             `json:"tenant_id"`
+	JobUid     string             `json:"job_uid"`
+	Outcome    string             `json:"outcome"`
+	ReportedAt pgtype.Timestamptz `json:"reported_at"`
+}
+
+type WorkflowStage struct {
+	WorkflowID            pgtype.UUID `json:"workflow_id"`
+	Stage                 int32       `json:"stage"`
+	TenantID              string      `json:"tenant_id"`
+	Component             string      `json:"component"`
+	ActiveDeadlineSeconds int32       `json:"active_deadline_seconds"`
+	Snapshot              []byte      `json:"snapshot"`
+	SnapshotDigest        string      `json:"snapshot_digest"`
+}
+
 type WorkspaceWebhook struct {
 	ID        string             `json:"id"`
 	Subject   string             `json:"subject"`
