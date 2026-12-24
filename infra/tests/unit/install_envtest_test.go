@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha512"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// infra/tools/install-envtest.sh installs the envtest binaries (etcd, kube-apiserver and
+// kubectl) of one Kubernetes version from the release archive, checked against a SHA-512 the
+// repository pins. ci.yml's operator-admission job keeps the archive in the Actions cache, and
+// the heavy-job image installs it at build time: neither reads the remote envtest index.
+
+const envtestVersion = "1.34.1"
+
+func envtestArchive(t *testing.T, members ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, name := range members {
+		body := []byte("#!/bin/sh\necho " + filepath.Base(name) + "\n")
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func fullEnvtestArchive(t *testing.T) []byte {
+	return envtestArchive(t, "controller-tools/envtest/etcd", "controller-tools/envtest/kube-apiserver", "controller-tools/envtest/kubectl")
+}
+
+func sha512Hex(b []byte) string {
+	sum := sha512.Sum512(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// envtestReleases serves archive at the path of the release of envtestVersion, or answers
+// status to every request. It counts the requests.
+func envtestReleases(t *testing.T, archive []byte, status int) (base string, requests *atomic.Int32) {
+	t.Helper()
+	requests = &atomic.Int32{}
+	want := "/envtest-v" + envtestVersion + "/envtest-v" + envtestVersion + "-linux-amd64.tar.gz"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if status != 0 {
+			w.WriteHeader(status)
+			return
+		}
+		if r.URL.Path != want {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(archive)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, requests
+}
+
+func installEnvtest(t *testing.T, base, sum, archive, dest string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "install-envtest.sh"), envtestVersion, sum, archive, dest) //nolint:gosec // G204: the script of this repository
+	cmd.Env = append(os.Environ(), "ENVTEST_RELEASES_URL="+base)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestInstallEnvtestInstallsTheBinariesOfThePinnedArchive(t *testing.T) {
+	archive := fullEnvtestArchive(t)
+	base, requests := envtestReleases(t, archive, 0)
+	dir := t.TempDir()
+	cached, dest := filepath.Join(dir, "cache", "envtest.tar.gz"), filepath.Join(dir, "envtest")
+
+	out, err := installEnvtest(t, base, sha512Hex(archive), cached, dest)
+	if err != nil {
+		t.Fatalf("install-envtest: %v\n%s", err, out)
+	}
+	for _, name := range []string{"etcd", "kube-apiserver", "kubectl"} {
+		if got, err := exec.Command(filepath.Join(dest, name)).Output(); err != nil || strings.TrimSpace(string(got)) != name { //nolint:gosec // G204: a binary the test wrote
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	if kept, err := os.ReadFile(cached); err != nil || !bytes.Equal(kept, archive) { //nolint:gosec // G304: a path of the test
+		t.Errorf("the archive is not kept at %s for the cache: %v", cached, err)
+	}
+	if requests.Load() != 1 {
+		t.Errorf("%d requests, want 1", requests.Load())
+	}
+}
+
+// A run that restored the archive from the cache asks the release host nothing: an outage
+// of the host does not fail it.
+func TestInstallEnvtestFromTheCachedArchiveAsksTheReleaseHostNothing(t *testing.T) {
+	archive := fullEnvtestArchive(t)
+	base, requests := envtestReleases(t, nil, http.StatusServiceUnavailable)
+	dir := t.TempDir()
+	cached := filepath.Join(dir, "envtest.tar.gz")
+	if err := os.WriteFile(cached, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := installEnvtest(t, base, sha512Hex(archive), cached, filepath.Join(dir, "envtest"))
+	if err != nil {
+		t.Fatalf("install-envtest: %v\n%s", err, out)
+	}
+	if requests.Load() != 0 {
+		t.Errorf("%d requests to the release host, want none", requests.Load())
+	}
+}
+
+// A failed download is one request and a clear error, never a retry.
+func TestInstallEnvtestFailsOnceAndClearlyWhenTheDownloadFails(t *testing.T) {
+	base, requests := envtestReleases(t, nil, http.StatusServiceUnavailable)
+	dir := t.TempDir()
+	cached, dest := filepath.Join(dir, "envtest.tar.gz"), filepath.Join(dir, "envtest")
+
+	out, err := installEnvtest(t, base, sha512Hex(fullEnvtestArchive(t)), cached, dest)
+	if err == nil {
+		t.Fatalf("install-envtest succeeded with the release host answering 503:\n%s", out)
+	}
+	if !strings.Contains(out, "cannot download "+base+"/envtest-v"+envtestVersion+"/") || !strings.Contains(out, "503") {
+		t.Errorf("the error does not name the URL and the status:\n%s", out)
+	}
+	if requests.Load() != 1 {
+		t.Errorf("%d requests, want 1: a failed download is not retried", requests.Load())
+	}
+	for _, path := range []string{cached, dest} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("%s exists after a failed download", path)
+		}
+	}
+}
+
+// An archive with another SHA-512, downloaded or restored, installs nothing and is removed,
+// so a bad copy is not kept.
+func TestInstallEnvtestRefusesAnArchiveWithAnotherSha512(t *testing.T) {
+	archive := fullEnvtestArchive(t)
+	for _, restored := range []bool{false, true} {
+		base, _ := envtestReleases(t, archive, 0)
+		dir := t.TempDir()
+		cached, dest := filepath.Join(dir, "envtest.tar.gz"), filepath.Join(dir, "envtest")
+		if restored {
+			if err := os.WriteFile(cached, archive, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := installEnvtest(t, base, strings.Repeat("0", 128), cached, dest)
+		if err == nil || !strings.Contains(out, "sha512") {
+			t.Fatalf("restored %v: err %v, want a sha512 refusal:\n%s", restored, err, out)
+		}
+		for _, path := range []string{cached, dest} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Errorf("restored %v: %s exists after the refusal", restored, path)
+			}
+		}
+	}
+}
+
+func TestInstallEnvtestRefusesAnArchiveWithoutABinary(t *testing.T) {
+	archive := envtestArchive(t, "controller-tools/envtest/etcd", "controller-tools/envtest/kubectl")
+	base, _ := envtestReleases(t, archive, 0)
+	dir := t.TempDir()
+
+	out, err := installEnvtest(t, base, sha512Hex(archive), filepath.Join(dir, "envtest.tar.gz"), filepath.Join(dir, "envtest"))
+	if err == nil || !strings.Contains(out, "kube-apiserver") {
+		t.Fatalf("err %v, want a refusal naming kube-apiserver:\n%s", err, out)
+	}
+}
+
+// The operator-admission job takes envtest from the archive the repository pins, kept in the
+// Actions cache under its version and SHA-512, and reads no remote index: the index host
+// answering 503 failed a shard of a pull request that changed nothing near envtest.
+func TestOperatorAdmissionInstallsEnvtestFromTheCachedPinnedArchive(t *testing.T) {
+	job := ciJobs(t, "ci.yml")["operator-admission"]
+	env := ciJobEnv(t, "ci.yml", "operator-admission")
+	if !regexp.MustCompile(`^[0-9a-f]{128}$`).MatchString(env["ENVTEST_ARCHIVE_SHA512"]) {
+		t.Errorf("ENVTEST_ARCHIVE_SHA512 = %q, want the SHA-512 of the linux/amd64 archive", env["ENVTEST_ARCHIVE_SHA512"])
+	}
+	for _, name := range []string{"ENVTEST_INDEX", "SETUP_ENVTEST_REF"} {
+		if _, ok := env[name]; ok {
+			t.Errorf("operator-admission still sets %s: the job reads no remote index", name)
+		}
+	}
+	cacheAt, installAt := -1, -1
+	for i, step := range job.Steps {
+		if strings.Contains(step.Run, "setup-envtest") || strings.Contains(step.Run, "envtest-releases.yaml") {
+			t.Errorf("step %q reads the remote envtest index", step.Name)
+		}
+		if strings.HasPrefix(step.Uses, "actions/cache@") {
+			key, _ := step.With["key"].(string)
+			path, _ := step.With["path"].(string)
+			if strings.Contains(key, "${{ env.ENVTEST_K8S_VERSION }}") && strings.Contains(key, "${{ env.ENVTEST_ARCHIVE_SHA512 }}") &&
+				strings.TrimSpace(path) == "${{ runner.temp }}/envtest-archive/envtest.tar.gz" {
+				cacheAt = i
+			}
+		}
+		if strings.Contains(step.Run,
+			`bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"`) &&
+			strings.Contains(step.Run, `KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest`) {
+			installAt = i
+		}
+	}
+	if cacheAt < 0 {
+		t.Error("no step keeps the envtest archive in actions/cache keyed on ENVTEST_K8S_VERSION and ENVTEST_ARCHIVE_SHA512")
+	}
+	if installAt < 0 || installAt < cacheAt {
+		t.Errorf("no step after the cache installs envtest with install-envtest.sh and exports KUBEBUILDER_ASSETS (cache at %d, install at %d)", cacheAt, installAt)
+	}
+}
+
+// The heavy-job image installs the same archive, by the same script and pins.
+func TestHeavyJobImageInstallsTheEnvtestArchiveCIPins(t *testing.T) {
+	dockerfile := readRepoFile(t, "infra", "images", "heavy-job", "Dockerfile")
+	env := ciJobEnv(t, "ci.yml", "operator-admission")
+	for _, name := range []string{"ENVTEST_K8S_VERSION", "ENVTEST_ARCHIVE_SHA512"} {
+		m := regexp.MustCompile(`(?m)^ARG ` + name + `=(\S+)$`).FindStringSubmatch(dockerfile)
+		if m == nil || m[1] != env[name] {
+			t.Errorf("the heavy-job Dockerfile pins %s to %v, ci.yml to %q", name, m, env[name])
+		}
+	}
+	if strings.Contains(dockerfile, "setup-envtest") || strings.Contains(dockerfile, "envtest-releases.yaml") {
+		t.Error("the heavy-job Dockerfile still reads the remote envtest index")
+	}
+	if !strings.Contains(dockerfile, "install-envtest.sh") {
+		t.Error("the heavy-job Dockerfile does not install envtest with infra/tools/install-envtest.sh")
+	}
+}
+
+func ciJobEnv(t *testing.T, workflow, job string) map[string]string {
+	t.Helper()
+	var wf struct {
+		Jobs map[string]struct {
+			Env map[string]string `yaml:"env"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, ".github", "workflows", workflow)), &wf); err != nil {
+		t.Fatalf("%s: %v", workflow, err)
+	}
+	return wf.Jobs[job].Env
+}
