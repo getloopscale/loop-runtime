@@ -71,7 +71,15 @@ func (a apiAccess) allowed(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("SubjectAccessReview for %s: %w: %s", a, err, strings.TrimSpace(out))
 	}
-	return strings.TrimSpace(out) == "true", nil
+	// kubectlStdin returns stderr too: a warning next to the answer must not read as a denial.
+	switch answer := strings.TrimSpace(out); answer {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("SubjectAccessReview for %s: want true or false, got %q", a, answer)
+	}
 }
 
 var _ = Describe("API RBAC", Label("live", "dogfood", "api-rbac"), Ordered, func() {
@@ -116,6 +124,7 @@ var _ = Describe("API RBAC", Label("live", "dogfood", "api-rbac"), Ordered, func
 
 		kept := []apiAccess{
 			{verb: "get", resource: "secrets", namespace: "loop-runtime-system", name: "argocd-refresh-credentials"},
+			{verb: "get", resource: "secrets", namespace: "loop-runtime-system", name: "loop-runtime-api-tokens"},
 			{verb: "update", resource: "secrets", namespace: "loop-runtime-system", name: "loop-runtime-api-tokens"},
 			{verb: "patch", resource: "tenants", group: "runtime.getloopscale.com", namespace: "loop-runtime-system"},
 			{verb: "list", resource: "clustercredentials", group: "runtime.getloopscale.com", namespace: "loop-runtime-system"},

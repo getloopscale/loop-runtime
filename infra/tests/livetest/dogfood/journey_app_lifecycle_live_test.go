@@ -359,6 +359,8 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 
 	It("step 2: delivers two secrets of one app after a redeploy of the same image", func() {
 		Expect(buildID).ToNot(BeEmpty(), "step 2 needs the build of step 1")
+		before, err := CoreSecretCopies(ctx, HostKubectl, target.TenantID)
+		must("step 2: list the secret copies of the tenant on core", err)
 		digests := map[string]string{}
 		for _, name := range []string{firstSecretName, secondSecretName} {
 			value, err := NewSecretValue()
@@ -368,17 +370,11 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 		}
 
 		// The cell resolves each value through the broker webhook from the API's store, so
-		// setting a secret leaves no copy of it on core (#1402). Names only: no value is read.
-		names, err := HostKubectl(ctx, "--context", "core", "-n", "loop-runtime-system", "get", "secrets", "-o", "name")
-		must("step 2: list the Secret names of loop-runtime-system on core", err)
-		copyPrefix := "secret/secret-" + strings.ToLower(target.TenantID) + "-"
-		var copies []string
-		for _, line := range strings.Fields(names) {
-			if strings.HasPrefix(line, copyPrefix) {
-				copies = append(copies, line)
-			}
-		}
-		Expect(copies).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
+		// setting a secret writes no copy of it on core (#1402). Copies an older API left for
+		// this tenant may still be there; only one this round created or rewrote fails.
+		after, err := CoreSecretCopies(ctx, HostKubectl, target.TenantID)
+		must("step 2: list the secret copies of the tenant on core", err)
+		Expect(SecretCopiesWrittenSince(before, after)).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
 
 		// The source did not change, so this build reuses the image: the pods
 		// roll only because the release does.
