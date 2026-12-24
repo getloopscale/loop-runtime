@@ -864,21 +864,13 @@ var _ = Describe("TenantController — NetworkPolicy", Ordered, func() {
 			}, timeout, interval).Should(Succeed())
 		})
 
-		It("should NOT have any rule with cidr 0.0.0.0/0 (internet blocked)", func() {
+		It("should reach the internet on TCP 80 and 443 only", func() {
 			nsName := "loop-runtime-" + tenantName + "-default-project-production"
-			var policies networkingv1.NetworkPolicyList
-			Expect(k8sClient.List(ctx, &policies, client.InNamespace(nsName))).To(Succeed())
-
-			for _, policy := range policies.Items {
-				for _, egress := range policy.Spec.Egress {
-					for _, to := range egress.To {
-						if to.IPBlock != nil {
-							Expect(to.IPBlock.CIDR).ToNot(Equal("0.0.0.0/0"),
-								"no policy should allow internet egress (cidr 0.0.0.0/0)")
-						}
-					}
-				}
-			}
+			Eventually(func(g Gomega) {
+				var policies networkingv1.NetworkPolicyList
+				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace(nsName))).To(Succeed())
+				expectInternetEgressOnHTTPOnly(g, policies)
+			}, timeout, interval).Should(Succeed())
 		})
 	})
 
