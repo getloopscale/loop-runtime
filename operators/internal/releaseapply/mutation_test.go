@@ -78,11 +78,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a declared component not observed: Ready"},
 	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if !seen[name] {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
+		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "an_observed_component_the_revision_does_not_declare"},
 	{Name: "a revision without components certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if len(declared) == 0 {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
+		{File: "state.go", From: "if len(declared) == 0 {", To: "if false {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "no_component_declared"},
 	{Name: "a message is bound in characters", Edits: []mutationtest.Edit{
@@ -114,7 +114,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
 		Cause:    "observed revision 1 certified revision 3"},
 	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
+		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false {"}},
 		CaughtBy: []string{"TestDeletingReleaseIsNeverReady"},
 		Cause:    "certified: Ready"},
 	{Name: "a certified release stays Reconciling", Edits: []mutationtest.Edit{
@@ -206,15 +206,19 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "and the effect log does not"},
 	{Name: "a dry run is an effect", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "if _, dry := req.URL.Query()[\"dryRun\"]; dry {", To: "if _, dry := req.URL.Query()[\"dryRun\"]; dry && false {"}},
+		{File: "effectlog.go", From: "\tif dry {\n\t\treturn t.next.RoundTrip(req)", To: "\tif false {\n\t\treturn t.next.RoundTrip(req)"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "nor a dry run"},
-	{Name: "an effect does not read what it sends", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "\t\tread(&e, req.Header.Get(\"Content-Type\"), body)\n", To: "\n"}},
+	{Name: "a delete reads its dry run from the query", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tdry = len(sent.options.DryRun) > 0\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "dryRun in its query only"},
+	{Name: "an effect does not read the preconditions it sends", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.PreconditionUID, e.PreconditionResourceVersion = sent.uid, sent.resourceVersion\n", To: "\t\t_ = sent.uid\n"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "update a: precondition"},
 	{Name: "a protobuf body is not read", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "if strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
+		{File: "effectlog.go", From: "\tcase runtime.ContentTypeProtobuf:\n\t\treturn decodeProtobuf(body)", To: "\tcase runtime.ContentTypeProtobuf:\n\t\treturn s, nil"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "creates of a"},
 	{Name: "an apply is recorded as a patch", Edits: []mutationtest.Edit{
@@ -230,17 +234,57 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "creates of a"},
 	{Name: "an effect takes another controller's reference for its root", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "ref.APIVersion == loopruntimev1.GroupVersion.String() && ref.Kind == \"OwnershipRoot\"", To: "ref.APIVersion != \"\""}},
-		CaughtBy: []string{"TestAForeignControllerIsNoRoot"},
-		Cause:    "want one with no root"},
+		{File: "effectlog.go", From: "ref[\"controller\"] == true && ref[\"apiVersion\"] == loopruntimev1.GroupVersion.String() && ref[\"kind\"] == \"OwnershipRoot\"", To: "ref[\"controller\"] == true"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_foreign_controller"},
+	{Name: "a strategic merge patch that removes the root names it", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif _, directive := ref[\"$patch\"]; directive {", To: "\t\tif _, directive := ref[\"$patch\"]; directive && false {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "removes_the_root_reference"},
+	{Name: "a create is conditional on the UID it sends", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tcase e.Verb != VerbCreate:", To: "\tdefault:"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "copies_the_UID"},
+	{Name: "an eviction is not read as a delete", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: " || e.Subresource == \"eviction\"\n", To: "\n"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "an_eviction"},
+	{Name: "a namespace is its own namespace", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.Namespace = \"\"\n", To: "\n"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_delete_of_a_namespace"},
+	{Name: "a refused delete of a collection stored nothing", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif e.Verb == VerbDeleteCollection && e.Outcome == OutcomeRefused {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_delete_of_a_collection"},
 	{Name: "a 5xx is a refused effect", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400:"}},
-		CaughtBy: []string{"TestAWriteWithoutADefiniteAnswerIsIndeterminate"},
-		Cause:    "want one indeterminate"},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_503"},
 	{Name: "a 408 is a refused effect", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400 && code < 500:"}},
-		CaughtBy: []string{"TestAWriteWithoutADefiniteAnswerIsIndeterminate"},
-		Cause:    "request_timeout"},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_408"},
+	{Name: "a write for no resource is sent unrecorded", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tif !info.IsResourceRequest {", To: "\tif false {"}},
+		CaughtBy: []string{"TestAWriteTheLogCannotReadIsNotSent"},
+		Cause:    "a_request_for_no_resource"},
+	{Name: "a create with a generated name is sent", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif sent.generateName != \"\" && sent.name == \"\" {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestAWriteTheLogCannotReadIsNotSent"},
+		Cause:    "a_create_with_a_generated_name"},
+	{Name: "the path of the server is not taken off", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tparsed.URL.Path = strings.TrimPrefix(path, t.prefix)\n", To: "\n"}},
+		CaughtBy: []string{"TestAServerUnderAPathIsRecorded"},
+		Cause:    "want the create of n/a"},
+	{Name: "the log sits over the transports the config wraps", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tvar out http.RoundTripper = effectTransport{next: rt, log: log, prefix: prefix}\n\t\tif previous != nil {\n\t\t\tout = previous(out)\n\t\t}\n\t\treturn out", To: "\t\tif previous != nil {\n\t\t\trt = previous(rt)\n\t\t}\n\t\treturn effectTransport{next: rt, log: log, prefix: prefix}"}},
+		CaughtBy: []string{"TestEachRequestSentAgainIsAnEffect"},
+		Cause:    "want [503 indeterminate"},
+	{Name: "an effect without answer has no audit ID", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.AuditID = req.Header.Get(\"Audit-ID\")\n", To: "\n"}},
+		CaughtBy: []string{"TestAnAttemptWithoutAnswerIsIndeterminateUnderItsID"},
+		Cause:    "under its ID"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

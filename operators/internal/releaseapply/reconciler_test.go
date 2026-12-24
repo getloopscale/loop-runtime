@@ -50,7 +50,7 @@ var (
 	once    sync.Once
 	stop    func() error
 	// testEnv and adminConfig add users; auditPath is the API server's audit log, every
-	// request at Metadata level, written before the answer.
+	// request with its request object, written before the answer.
 	testEnv     *envtest.Environment
 	adminConfig *rest.Config
 	auditPath   string
@@ -107,7 +107,7 @@ func start() error {
 	}
 	policy := filepath.Join(dir, "audit-policy.yaml")
 	auditPath = filepath.Join(dir, "audit.log")
-	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Metadata\n"), 0o600); err != nil {
+	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Request\n"), 0o600); err != nil {
 		return err
 	}
 	env := &envtest.Environment{

@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,6 +72,12 @@ func (s *effectSink) named(t *testing.T, verb, name string) releaseapply.Effect 
 // operatorClients are the clients of a user whose config, as the cell operator's, passes
 // through RecordEffects and then barrier.SendAuditIDs.
 func operatorClients(t *testing.T, user string) (client.Client, dynamic.Interface, *effectSink) {
+	c, dyn, sink, _ := operatorConfig(t, user)
+	return c, dyn, sink
+}
+
+// operatorConfig is operatorClients with the config they are built from.
+func operatorConfig(t *testing.T, user string) (client.Client, dynamic.Interface, *effectSink, *rest.Config) {
 	t.Helper()
 	cluster(t)
 	u, err := testEnv.AddUser(envtest.User{Name: user, Groups: []string{"system:masters"}}, adminConfig)
@@ -77,7 +86,9 @@ func operatorClients(t *testing.T, user string) (client.Client, dynamic.Interfac
 	}
 	cfg := rest.CopyConfig(u.Config())
 	sink := &effectSink{}
-	releaseapply.RecordEffects(cfg, sink)
+	if err := releaseapply.RecordEffects(cfg, sink); err != nil {
+		t.Fatal(err)
+	}
 	barrier.SendAuditIDs(cfg)
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
@@ -87,7 +98,7 @@ func operatorClients(t *testing.T, user string) (client.Client, dynamic.Interfac
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c, dyn, sink
+	return c, dyn, sink, cfg
 }
 
 // auditedWrite is a mutating request the API server's audit log holds, at its end.
@@ -110,10 +121,16 @@ type auditedWrite struct {
 	ResponseStatus struct {
 		Code int `json:"code"`
 	} `json:"responseStatus"`
+	// RequestObject is the DeleteOptions of a delete, from its body or its query.
+	RequestObject struct {
+		DryRun []string `json:"dryRun"`
+	} `json:"requestObject"`
 }
 
 // auditedWrites are the mutating requests of user that stored or could store something: dry
-// runs are left out.
+// runs are left out. The dry run of a delete is in its DeleteOptions, which the API server
+// takes from the body, or from the query without one; any other write takes it from the
+// query. It fails the test on two requests under one audit ID.
 func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 	t.Helper()
 	f, err := os.Open(auditPath)
@@ -123,19 +140,31 @@ func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 	defer f.Close()
 	writes := map[string]auditedWrite{}
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	for sc.Scan() {
 		var ev auditedWrite
 		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
 			t.Fatalf("audit event: %v", err)
 		}
-		if ev.User.Username != user || ev.Stage != barrier.StageResponseComplete || strings.Contains(ev.RequestURI, "dryRun=") {
+		if ev.User.Username != user || ev.Stage != barrier.StageResponseComplete {
 			continue
 		}
 		switch ev.Verb {
-		case "create", "update", "patch", "delete", "deletecollection":
-			writes[ev.AuditID] = ev
+		case "delete", "deletecollection":
+			if len(ev.RequestObject.DryRun) > 0 {
+				continue
+			}
+		case "create", "update", "patch":
+			if strings.Contains(ev.RequestURI, "dryRun=") {
+				continue
+			}
+		default:
+			continue
 		}
+		if prev, twice := writes[ev.AuditID]; twice {
+			t.Errorf("two requests under audit ID %s: %s %s and %s %s", ev.AuditID, prev.Verb, prev.RequestURI, ev.Verb, ev.RequestURI)
+		}
+		writes[ev.AuditID] = ev
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatal(err)
@@ -151,7 +180,7 @@ func auditedWrites(t *testing.T, user string) map[string]auditedWrite {
 // object and code, and every effect is a write the audit log holds.
 func TestEveryWriteOfTheOperatorIsAnEffect(t *testing.T) {
 	const user = "effect-writer"
-	c, dyn, sink := operatorClients(t, user)
+	c, dyn, sink, effectConfig := operatorConfig(t, user)
 	ctx := releaseapply.WithRelease(context.Background(), "release-uid", 7)
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "effects-"}}
 	if err := admin.Create(ctx, ns); err != nil {
@@ -215,14 +244,39 @@ func TestEveryWriteOfTheOperatorIsAnEffect(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A delete takes its options from the body: dryRun in the query of a delete with a body
+	// deletes for real, and dryRun in the body deletes nothing.
+	for _, name := range []string{"f", "g"} {
+		if err := c.Create(ctx, owned(name, "root-a")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kube, err := kubernetes.NewForConfig(effectConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.CoreV1().RESTClient().Delete().AbsPath("/api/v1/namespaces", ns.Name, "configmaps", "f").Param("dryRun", "All").
+		SetHeader("Content-Type", "application/json").Body([]byte(`{"kind":"DeleteOptions","apiVersion":"v1"}`)).Do(ctx).Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, owned("g", "root-a"), client.DryRunAll); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "f"}, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("f after a delete with dryRun in its query and options in its body: %v, want it deleted", err)
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "g"}, &corev1.ConfigMap{}); err != nil {
+		t.Fatalf("g after a dry run delete: %v, want it kept", err)
+	}
 	if err := c.DeleteAllOf(ctx, &corev1.ConfigMap{}, client.InNamespace(ns.Name), client.MatchingLabels{"effects": "yes"}); err != nil {
 		t.Fatal(err)
 	}
 	release := newRelease(t, 1, 1, "snapshot-1")
 	key := client.ObjectKeyFromObject(release)
 	rec := reconciler(t, c, c, &recorder{})
+	rctx := releaseapply.WithRelease(context.Background(), release.UID, release.Spec.Revision)
 	for range 2 {
-		if _, err := rec.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		if _, err := rec.Reconcile(rctx, reconcile.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -255,8 +309,8 @@ func TestEveryWriteOfTheOperatorIsAnEffect(t *testing.T) {
 			t.Errorf("audit ID %s: effect %q, audit log %q", id, got, want)
 		}
 	}
-	if len(audited) < 11 {
-		t.Errorf("the audit log holds %d writes of %s, want at least the 11 sent", len(audited), user)
+	if len(audited) < 14 {
+		t.Errorf("the audit log holds %d writes of %s, want at least the 14 sent", len(audited), user)
 	}
 
 	var creates []string
@@ -282,9 +336,12 @@ func TestEveryWriteOfTheOperatorIsAnEffect(t *testing.T) {
 		t.Errorf("create c: attempt %q, audit ID %q, want both %s", e.Attempt, e.AuditID, attempt)
 	}
 	for _, e := range effects {
-		if e.Name == "d" || e.Name == "e" {
+		if e.Name == "d" || e.Name == "e" || e.Verb == releaseapply.VerbDelete && e.Name == "g" {
 			t.Errorf("effect %s %s: neither the second request of an attempt nor a dry run is sent as a write", e.Verb, e.Name)
 		}
+	}
+	if e := sink.named(t, releaseapply.VerbDelete, "f"); e.Outcome != releaseapply.OutcomeStored {
+		t.Errorf("delete f with dryRun in its query only: %+v, want a stored effect", e)
 	}
 	if e := sink.named(t, releaseapply.VerbDelete, "root-x"); e.Root != "root-x" || e.PreconditionUID != root.UID || e.PreconditionResourceVersion != root.ResourceVersion {
 		t.Errorf("delete root-x: %+v, want the root itself with precondition %s at %s", e, root.UID, root.ResourceVersion)
@@ -299,6 +356,9 @@ func TestEveryWriteOfTheOperatorIsAnEffect(t *testing.T) {
 				status++
 			} else {
 				finalizer++
+			}
+			if e.ReleaseUID != release.UID || e.Revision != release.Spec.Revision {
+				t.Errorf("write of the release: effect of release %s revision %d, want %s revision %d", e.ReleaseUID, e.Revision, release.UID, release.Spec.Revision)
 			}
 			if e.PreconditionUID != release.UID || e.PreconditionResourceVersion == "" {
 				t.Errorf("write of the release: precondition %s at %q, want its UID and a resourceVersion", e.PreconditionUID, e.PreconditionResourceVersion)
@@ -333,71 +393,221 @@ func TestCreateRefusedIsARefusedEffect(t *testing.T) {
 	}
 }
 
-// TestAWriteWithoutADefiniteAnswerIsIndeterminate: a 503, a 408 and a connection closed
-// before any answer leave the write's fate unknown, and the effect says so.
-func TestAWriteWithoutADefiniteAnswerIsIndeterminate(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		answer func(w http.ResponseWriter)
-		code   int
-	}{
-		{"service unavailable", func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }, http.StatusServiceUnavailable},
-		{"request timeout", func(w http.ResponseWriter) { w.WriteHeader(http.StatusRequestTimeout) }, http.StatusRequestTimeout},
-		{"connection closed", func(w http.ResponseWriter) {
-			conn, _, err := w.(http.Hijacker).Hijack()
-			if err == nil {
+// fakeServer answers every request with code, or closes the connection when code is 0, and
+// serves under prefix.
+func fakeServer(t *testing.T, code int) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if code == 0 {
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
 				_ = conn.Close()
 			}
-		}, 0},
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// effectClient is an HTTP client of cfg, through the effect log and the barrier's transport.
+func effectClient(t *testing.T, cfg *rest.Config) (*http.Client, *effectSink) {
+	t.Helper()
+	sink := &effectSink{}
+	if err := releaseapply.RecordEffects(cfg, sink); err != nil {
+		t.Fatal(err)
+	}
+	barrier.SendAuditIDs(cfg)
+	hc, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hc, sink
+}
+
+func send(ctx context.Context, hc *http.Client, method, url, contentType, body string) error {
+	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	if body == "" {
+		req.Body, req.GetBody, req.ContentLength = http.NoBody, nil, 0
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.Body.Close()
+}
+
+const rootRef = `{"apiVersion":"runtime.getloopscale.com/v1","kind":"OwnershipRoot","name":"root","uid":"2","controller":true}`
+
+// TestEffectReadsWhatTheWriteSends: each kind of body names its object, its preconditions
+// and its root as the API server reads them.
+func TestEffectReadsWhatTheWriteSends(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, contentType, body string
+		code                                  int
+		want                                  string
+	}{
+		{"an apply in YAML with a charset", http.MethodPatch, "/api/v1/namespaces/n/configmaps/a", "application/apply-patch+yaml; charset=utf-8",
+			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  uid: u1\n  resourceVersion: \"7\"\n  ownerReferences:\n  - " + rootRef + "\n", 200,
+			"apply n/a u1@7 root=root stored"},
+		{"a JSON patch with test operations", http.MethodPatch, "/api/v1/namespaces/n/configmaps/a", "application/json-patch+json",
+			`[{"op":"test","path":"/metadata/uid","value":"u1"},{"op":"test","path":"/metadata/resourceVersion","value":"7"},{"op":"remove","path":"/metadata/finalizers/0"}]`, 200,
+			"patch n/a u1@7 root= stored"},
+		{"a strategic merge patch that removes the root reference", http.MethodPatch, "/api/v1/namespaces/n/configmaps/a", "application/strategic-merge-patch+json",
+			`{"metadata":{"ownerReferences":[{"$patch":"delete","apiVersion":"runtime.getloopscale.com/v1","kind":"OwnershipRoot","name":"root","uid":"2","controller":true}]}}`, 200,
+			"patch n/a @ root= stored"},
+		{"a foreign controller and a root that is not the controller", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json",
+			`{"metadata":{"name":"a","ownerReferences":[{"apiVersion":"apps/v1","kind":"ReplicaSet","name":"rs","uid":"1","controller":true},{"apiVersion":"runtime.getloopscale.com/v1","kind":"OwnershipRoot","name":"root","uid":"2"}]}}`, 201,
+			"create n/a @ root= stored"},
+		{"a create that copies the UID of another object", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json",
+			`{"metadata":{"name":"a","uid":"u-other"}}`, 201,
+			"create n/a @ root= stored"},
+		{"an eviction with preconditions", http.MethodPost, "/api/v1/namespaces/n/pods/p/eviction", "application/json",
+			`{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"p"},"deleteOptions":{"preconditions":{"uid":"u1","resourceVersion":"7"}}}`, 201,
+			"create n/p u1@7 root= stored"},
+		{"a delete of a root without a body", http.MethodDelete, "/apis/runtime.getloopscale.com/v1/namespaces/n/ownershiproots/r1", "", "", 200,
+			"delete n/r1 @ root=r1 stored"},
+		{"a delete with preconditions and no kind", http.MethodDelete, "/api/v1/namespaces/n/configmaps/a", "application/json",
+			`{"preconditions":{"uid":"u1","resourceVersion":"7"}}`, 200,
+			"delete n/a u1@7 root= stored"},
+		{"a create of a namespace", http.MethodPost, "/api/v1/namespaces", "application/json", `{"metadata":{"name":"foo"}}`, 201,
+			"create /foo @ root= stored"},
+		{"a delete of a namespace", http.MethodDelete, "/api/v1/namespaces/foo", "", "", 200,
+			"delete /foo @ root= stored"},
+		{"a delete of a collection refused after it started", http.MethodDelete, "/api/v1/namespaces/n/configmaps", "application/json", `{}`, 409,
+			"deletecollection n/ @ root= indeterminate"},
+		{"a 503", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`, 503,
+			"create n/a @ root= indeterminate"},
+		{"a 408", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`, 408,
+			"create n/a @ root= indeterminate"},
+		{"a 409", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`, 409,
+			"create n/a @ root= refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tc.answer(w) }))
-			defer srv.Close()
-			cfg := &rest.Config{Host: srv.URL}
-			sink := &effectSink{}
-			releaseapply.RecordEffects(cfg, sink)
-			barrier.SendAuditIDs(cfg)
-			dyn, err := dynamic.NewForConfig(cfg)
-			if err != nil {
+			srv := fakeServer(t, tc.code)
+			hc, sink := effectClient(t, &rest.Config{Host: srv.URL})
+			if err := send(context.Background(), hc, tc.method, srv.URL+tc.path, tc.contentType, tc.body); err != nil {
 				t.Fatal(err)
 			}
-			obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "a"}}}
-			if _, err := dyn.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace("n").Create(context.Background(), obj, metav1.CreateOptions{}); err == nil {
-				t.Fatal("the create succeeded")
+			var got []string
+			for _, e := range sink.all() {
+				got = append(got, fmt.Sprintf("%s %s/%s %s@%s root=%s %s", e.Verb, e.Namespace, e.Name, e.PreconditionUID, e.PreconditionResourceVersion, e.Root, e.Outcome))
 			}
-			effects := sink.all()
-			if len(effects) != 1 || effects[0].Outcome != releaseapply.OutcomeIndeterminate || effects[0].Code != tc.code ||
-				effects[0].Verb != releaseapply.VerbCreate || effects[0].Name != "a" || effects[0].Namespace != "n" {
-				t.Errorf("effects %+v, want one indeterminate create of n/a with code %d", effects, tc.code)
+			if fmt.Sprint(got) != fmt.Sprint([]string{tc.want}) {
+				t.Errorf("effects %q, want %q", got, tc.want)
 			}
 		})
 	}
 }
 
-// TestAForeignControllerIsNoRoot: only a controller reference to an OwnershipRoot names the
-// root of a write; another controller, or a root that is not the controller, does not.
-func TestAForeignControllerIsNoRoot(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusCreated) }))
-	defer srv.Close()
-	cfg := &rest.Config{Host: srv.URL}
-	sink := &effectSink{}
-	releaseapply.RecordEffects(cfg, sink)
-	dyn, err := dynamic.NewForConfig(cfg)
+// TestAWriteTheLogCannotReadIsNotSent: a write the effect log cannot account for is refused
+// before it leaves, so it never escapes the log.
+func TestAWriteTheLogCannotReadIsNotSent(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, contentType, body string
+	}{
+		{"a body of an unknown media type", http.MethodPatch, "/api/v1/namespaces/n/configmaps/a", "application/apply-patch+cbor", "\xa0"},
+		{"a create with a generated name", http.MethodPost, "/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"generateName":"worker-"}}`},
+		{"a request for no resource", http.MethodPost, "/healthz", "application/json", `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reached atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { reached.Add(1); w.WriteHeader(http.StatusOK) }))
+			defer srv.Close()
+			hc, sink := effectClient(t, &rest.Config{Host: srv.URL})
+			err := send(context.Background(), hc, tc.method, srv.URL+tc.path, tc.contentType, tc.body)
+			if !errors.Is(err, releaseapply.ErrUnrecordable) || reached.Load() != 0 || len(sink.all()) != 0 {
+				t.Errorf("error %v, %d requests reached the server, %d effects; want ErrUnrecordable and nothing sent", err, reached.Load(), len(sink.all()))
+			}
+		})
+	}
+}
+
+// TestAServerUnderAPathIsRecorded: a server whose URL has a path (a gateway in front of the
+// cell) serves the API under it, and every write under it is an effect.
+func TestAServerUnderAPathIsRecorded(t *testing.T) {
+	srv := fakeServer(t, http.StatusCreated)
+	hc, sink := effectClient(t, &rest.Config{Host: srv.URL + "/clusters/cell-a"})
+	if err := send(context.Background(), hc, http.MethodPost, srv.URL+"/clusters/cell-a/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if effects := sink.all(); len(effects) != 1 || effects[0].Name != "a" || effects[0].Resource.Resource != "configmaps" {
+		t.Errorf("effects %+v, want the create of n/a", effects)
+	}
+}
+
+// TestAnAttemptWithoutAnswerIsIndeterminateUnderItsID: the lost answer of an attempt leaves
+// an indeterminate effect under the attempt's ID, the key the barrier resolves it by.
+func TestAnAttemptWithoutAnswerIsIndeterminateUnderItsID(t *testing.T) {
+	srv := fakeServer(t, 0)
+	hc, sink := effectClient(t, &rest.Config{Host: srv.URL})
+	id, err := barrier.NewAttemptID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj := &unstructured.Unstructured{}
-	obj.SetAPIVersion("v1")
-	obj.SetKind("ConfigMap")
-	obj.SetName("a")
-	obj.SetOwnerReferences([]metav1.OwnerReference{
-		{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "rs", UID: "1", Controller: ptr.To(true)},
-		{APIVersion: loopruntimev1.GroupVersion.String(), Kind: "OwnershipRoot", Name: "root", UID: "2"},
-	})
-	// The fake server answers with no body, which the client cannot decode: only the effect
-	// matters here.
-	_, _ = dyn.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace("n").Create(context.Background(), obj, metav1.CreateOptions{})
-	if effects := sink.all(); len(effects) != 1 || effects[0].Root != "" {
-		t.Errorf("effects %+v, want one with no root", effects)
+	if err := send(barrier.WithAuditID(context.Background(), id), hc, http.MethodPost, srv.URL+"/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`); err == nil {
+		t.Fatal("the create got an answer")
+	}
+	if effects := sink.all(); len(effects) != 1 || effects[0].Attempt != id || effects[0].AuditID != id || effects[0].Code != 0 || effects[0].Outcome != releaseapply.OutcomeIndeterminate {
+		t.Errorf("effects %+v, want one indeterminate effect of attempt %s under its ID, with no code", effects, id)
 	}
 }
+
+// TestEachRequestSentAgainIsAnEffect: a transport the config wrapped before the log, which
+// sends a request again after a 503, sends two requests, and each one is an effect.
+func TestEachRequestSentAgainIsAnEffect(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	cfg := &rest.Config{Host: srv.URL, WrapTransport: func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			resp, err := rt.RoundTrip(req)
+			if err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+				return resp, err
+			}
+			_ = resp.Body.Close()
+			again := req.Clone(req.Context())
+			if again.Body, err = req.GetBody(); err != nil {
+				return nil, err
+			}
+			return rt.RoundTrip(again)
+		})
+	}}
+	sink := &effectSink{}
+	if err := releaseapply.RecordEffects(cfg, sink); err != nil {
+		t.Fatal(err)
+	}
+	hc, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := send(context.Background(), hc, http.MethodPost, srv.URL+"/api/v1/namespaces/n/configmaps", "application/json", `{"metadata":{"name":"a"}}`); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range sink.all() {
+		got = append(got, fmt.Sprintf("%d %s", e.Code, e.Outcome))
+	}
+	if want := []string{"503 indeterminate", "201 stored"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("effects %v, want %v", got, want)
+	}
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
