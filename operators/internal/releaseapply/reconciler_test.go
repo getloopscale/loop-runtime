@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,12 +25,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
@@ -76,8 +79,20 @@ func start() error {
 	if err := loopruntimev1.AddToScheme(scheme); err != nil {
 		return err
 	}
+	crd, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases", "runtime.getloopscale.com_environmentreleases.yaml"))
+	if err != nil {
+		return err
+	}
+	// A mutant of the CRD's validation reaches the API server through its mutated copy.
+	mutated, err := mutationtest.MutatedFiles()
+	if err != nil {
+		return err
+	}
+	if m, ok := mutated[crd]; ok {
+		crd = m
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases", "runtime.getloopscale.com_environmentreleases.yaml")},
+		CRDDirectoryPaths:     []string{crd},
 		ErrorIfCRDPathMissing: true,
 	}
 	cfg, err := envtestguard.Start(env)
@@ -152,7 +167,7 @@ func (e *recorder) count() int {
 
 func reconciler(t *testing.T, c client.Client, reader client.Reader, effects releaseapply.Effects) *releaseapply.Reconciler {
 	t.Helper()
-	r, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: reader, Effects: effects})
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: reader, Effects: effects, Events: events.NewFakeRecorder(100)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +470,7 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 	held = read(t, key)
 	intent := releaseapply.IntentOf(held)
 	held.Status = loopruntimev1.EnvironmentReleaseStatus{ObservedGeneration: held.Generation, ObservedRevision: 1, Intent: &intent,
-		Phase: loopruntimev1.ReleaseCompensating}
+		Phase: loopruntimev1.ReleaseCompensating, SchemaVersion: math.MaxInt64}
 	for i := range loopruntimev1.MaxReleaseConditions {
 		typ := fmt.Sprintf("example.com/%s%02d", strings.Repeat("T", 300), i)
 		if i < 3 {
