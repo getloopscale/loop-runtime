@@ -48,7 +48,7 @@ func NewAttemptID() (string, error) {
 func (w *Writer) settle(ctx context.Context, id string, err error) (string, error) {
 	if ev, ok := FromAnswer(id, err); ok {
 		if rerr := w.Record.Resolve(ctx, w.Environment, ev); rerr != nil {
-			return id, errors.Join(err, &resolveError{attempt: id, err: rerr})
+			return id, errors.Join(err, &resolveError{attempt: id, err: rerr, evidence: ev})
 		}
 	}
 	return id, err
@@ -59,6 +59,38 @@ func (w *Writer) settle(ctx context.Context, id string, err error) (string, erro
 type resolveError struct {
 	attempt string
 	err     error
+	// evidence is the answer that ends the attempt.
+	evidence Evidence
+}
+
+// Unresolved returns the evidence of every definite answer err carries whose resolution did
+// not reach the record: the answer of the write that returned err, and of the writes it made
+// before returning (a hand back). Only an answer the write itself received is returned, never
+// the status of another request err also carries, so resolving each is safe. A caller that
+// resolves them ends attempts no read could end: a CREATE refused because another object holds
+// its name.
+func Unresolved(err error) []Evidence {
+	var out []Evidence
+	var walk func(error)
+	walk = func(err error) {
+		if err == nil {
+			return
+		}
+		if r, ok := err.(*resolveError); ok {
+			out = append(out, r.evidence)
+			return
+		}
+		switch u := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, e := range u.Unwrap() {
+				walk(e)
+			}
+		case interface{ Unwrap() error }:
+			walk(u.Unwrap())
+		}
+	}
+	walk(err)
+	return out
 }
 
 func (e *resolveError) Error() string {

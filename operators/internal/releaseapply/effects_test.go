@@ -6,6 +6,7 @@ package releaseapply_test
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,16 +42,25 @@ import (
 const effectsPlatform = "loop-runtime-system"
 
 // webSnapshot is a snapshot of one component root, web, and one ConfigMap of namespace hanging
-// from it, in
-// the canonical encoding the cell reads.
+// from it, in the canonical encoding the cell reads.
 func webSnapshot(t *testing.T, namespace string) []byte {
+	return snapshotOf(t, []string{"web"}, map[string]any{"a": "1"}, namespace)
+}
+
+// snapshotOf is a snapshot of the component roots named, and the ConfigMap web-config of
+// namespace with data, hanging from root web.
+func snapshotOf(t *testing.T, rootNames []string, data map[string]any, namespace string) []byte {
 	t.Helper()
+	var rs []celldelivery.SnapshotRoot
+	for _, name := range rootNames {
+		rs = append(rs, celldelivery.SnapshotRoot{Name: name, Unit: loopruntimev1.OwnershipUnitComponent,
+			Content: strings.Repeat("a", 64), RefersTo: []string{}})
+	}
 	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
 		SchemaVersion: celldelivery.SnapshotSchemaVersion,
-		Roots: []celldelivery.SnapshotRoot{{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent,
-			Content: strings.Repeat("a", 64), RefersTo: []string{}}},
+		Roots:         rs,
 		Objects: []celldelivery.SnapshotObject{{Root: "web", Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "web-config", "namespace": namespace}, "data": map[string]any{"a": "1"}}}},
+			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "web-config", "namespace": namespace}, "data": data}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +77,11 @@ type faults struct {
 	refuse func(req *http.Request) error
 	// lose sends the request and drops its answer.
 	lose func(req *http.Request) bool
+	// snapshot, when set, is the release's snapshot for its namespace.
+	snapshot func(namespace string) []byte
+	// denyRoots makes an admission webhook refuse every CREATE of a root in the namespace,
+	// after the barrier admitted it.
+	denyRoots bool
 }
 
 // effectsFixture is an Applier for a release, the operator's effects, and the records.
@@ -126,10 +142,23 @@ func serveBarrier(t *testing.T) error {
 	if err != nil {
 		return err
 	}
+	mux := http.NewServeMux()
+	mux.Handle("/barrier", handler)
+	mux.HandleFunc("/deny", denyAll)
 	// The server lives as long as the process: the API server keeps calling it.
-	srv := webhooktest.Serve(noCleanup{t}, handler)
-	url := srv.Base + "/"
+	srv := webhooktest.Serve(noCleanup{t}, mux)
+	url, deny := srv.Base+"/barrier", srv.Base+"/deny"
 	hooks := barrier.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: srv.CA}, []string{effectsOperator}, effectsPlatform)
+	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
+	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "deny-roots.effects.test", ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &deny, CABundle: srv.CA},
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{loopruntimev1.GroupVersion.Group}, APIVersions: []string{"*"}, Resources: []string{"ownershiproots"}},
+		}},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{denyRootsLabel: "true"}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
 	if err := admin.Create(ctx, &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "effects-barrier"}, Webhooks: hooks,
 	}); err != nil {
@@ -164,6 +193,23 @@ func serveBarrier(t *testing.T) error {
 	}
 }
 
+// denyRootsLabel marks a namespace whose roots' CREATEs the deny webhook refuses.
+const denyRootsLabel = "effects.test/deny-roots"
+
+// denyAll refuses every request it is sent.
+func denyAll(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(r.Body).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, "not an admission review", http.StatusBadRequest)
+		return
+	}
+	review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: false,
+		Result: &metav1.Status{Code: http.StatusForbidden, Message: "denied by the test"}}
+	review.Request = nil
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(review)
+}
+
 // noCleanup keeps what the first test serves past its end.
 type noCleanup struct{ testing.TB }
 
@@ -176,8 +222,15 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	envUID := randomUID(t)
 	// An environment of its own, in a namespace the barrier maps to it.
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "effects-", Labels: map[string]string{barrier.EnvironmentLabel: envUID}}}
+	if fault.denyRoots {
+		ns.Labels[denyRootsLabel] = "true"
+	}
 	if err := admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
+	}
+	snapshot := webSnapshot(t, ns.Name)
+	if fault.snapshot != nil {
+		snapshot = fault.snapshot(ns.Name)
 	}
 	release := &loopruntimev1.EnvironmentRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: ns.Name},
@@ -186,7 +239,7 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 				TenantUID: "11111111-1111-1111-1111-111111111111", ProjectUID: "22222222-2222-2222-2222-222222222222",
 				EnvironmentUID: envUID,
 			},
-			Epoch: 1, Revision: 1, Snapshot: webSnapshot(t, ns.Name),
+			Epoch: 1, Revision: 1, Snapshot: snapshot,
 		},
 	}
 	if err := admin.Create(ctx, release); err != nil {
@@ -545,6 +598,77 @@ func TestARefusedCreateWhoseResolutionFailedIsResolved(t *testing.T) {
 	if p := f.pending(t); len(p) != 0 {
 		t.Fatalf("attempts left open: %+v", p)
 	}
+}
+
+// An attempt with no evidence of its end keeps the next pass from writing: a root's CREATE
+// admitted by the barrier and refused after it, whose answer is lost, may still be stored for
+// all a read can tell, and a second CREATE could take its name.
+func TestAnUnansweredRootCreateIsNotSentAgain(t *testing.T) {
+	var f *effectsFixture
+	f = effectsFor(t, faults{denyRoots: true, lose: func(req *http.Request) bool {
+		return req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots")
+	}})
+	if err := f.apply(t); err == nil {
+		t.Fatal("the pass whose root CREATE lost its answer succeeded, want its error")
+	}
+	if p := f.pending(t); len(p) != 1 {
+		t.Fatalf("pending %+v after the unanswered CREATE, want its attempt: the fixture lost nothing", p)
+	}
+	if err := f.apply(t); err != nil {
+		t.Fatalf("the next pass: %v", err)
+	}
+	creates := 0
+	for _, e := range f.sink.all() {
+		if e.Resource.Resource == "ownershiproots" && e.Verb == releaseapply.VerbCreate {
+			creates++
+		}
+	}
+	if creates != 1 {
+		t.Fatalf("the root's CREATE was sent %d times, want once while its first attempt is open: %+v", creates, f.sink.all())
+	}
+}
+
+// An object controlled by another root of the environment is not taken over: it belongs to
+// another unit, which a revision being prepared never changes.
+func TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten(t *testing.T) {
+	var f *effectsFixture
+	var raced atomic.Bool
+	var api types.UID
+	f = effectsFor(t, faults{
+		snapshot: func(ns string) []byte { return snapshotOf(t, []string{"api", "web"}, map[string]any{"a": "1"}, ns) },
+		refuse: func(req *http.Request) error {
+			if req.Method == http.MethodPost && isObjectWrite(req) && raced.CompareAndSwap(false, true) {
+				api = f.rootRecord(t, "api-r1").UID
+				foreignConfigMap(t, f, &metav1.OwnerReference{APIVersion: loopruntimev1.GroupVersion.String(), Kind: "OwnershipRoot", Name: "api-r1", UID: api})
+			}
+			return nil
+		},
+	})
+	if err := f.apply(t); err != nil {
+		t.Fatalf("the pass that raced: %v", err)
+	}
+	if !raced.Load() || api == "" {
+		t.Fatal("the pass sent no CREATE of web-config after root api-r1 was on record: the fixture raced nothing")
+	}
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
+	if ref := f.controllerOf(t); ref == nil || ref.UID != api {
+		t.Fatalf("web-config is controlled by %+v, want root api-r1 (%s) still", ref, api)
+	}
+}
+
+// An object the API server refuses as invalid stalls the revision: a new read does not make
+// it valid.
+func TestAnObjectTheAPIServerRefusesStallsTheRevision(t *testing.T) {
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte {
+		return snapshotOf(t, []string{"web"}, map[string]any{"not a key!": "1"}, ns)
+	}})
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectInvalid)
 }
 
 // stalledWith fails unless the release's status says Stalled for reason.

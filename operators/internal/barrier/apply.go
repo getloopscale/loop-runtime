@@ -159,7 +159,7 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	var serr error
 	if ev, ok := FromAnswer(id, aerr); ok {
 		if rerr := w.Record.Resolve(ctx, w.Environment, ev); rerr != nil {
-			serr = &resolveError{attempt: id, err: rerr}
+			serr = &resolveError{attempt: id, err: rerr, evidence: ev}
 		}
 	}
 	// Step 3 follows the apply, stored or refused: the attempt's entry goes back either way.
