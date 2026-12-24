@@ -34,6 +34,8 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"an apply writes over an object its check refuses", []edit{{"apply.go", "\tif found && o.expect != nil {", "\tif found && o.expect != nil && false {"}},
+		[]string{"TestApplyRefusesWhatItsCheckRefuses"}},
 	{"a hand back goes on over an attempt its conflict left open", []edit{{"apply.go", "if apierrors.IsConflict(err) && !errors.As(err, &rerr) {", "if apierrors.IsConflict(err) && (!errors.As(err, &rerr) || true) {"}},
 		[]string{"TestHandBackConflictWhoseResolutionFailsIsAnError"}},
 	{"a lost create race drops its answer", []edit{{"apply.go", "\"%w: %s was created after the read: %w\", ErrApplyConflict", "\"%w: %s was created after the read: %v\", ErrApplyConflict"}},
@@ -384,6 +386,7 @@ var causes = map[string]string{
 	"a hand back that stored goes on reading":                      "want ErrHandBackIncomplete false",
 	"a removal of finalizers by an attempt skips the record":       "the refused apply dropped one",
 	"a hand back goes on over an attempt its conflict left open":   "want the record's failure",
+	"an apply writes over an object its check refuses":             "want no attempt and the check's error",
 	"a lost create race drops its answer":                          "want ErrApplyConflict with the 409 and the record's failure",
 }
 
