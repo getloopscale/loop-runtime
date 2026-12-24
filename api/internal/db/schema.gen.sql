@@ -212,6 +212,57 @@ BEGIN
 END
 $_$;
 
+-- Name: delivery_begin_restore(bigint, boolean); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_begin_restore(p_restore_generation bigint, p_history_complete boolean) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    newest BIGINT;
+    deadline TIMESTAMPTZ;
+BEGIN
+    IF num_nulls(p_restore_generation, p_history_complete) > 0 THEN
+        RAISE EXCEPTION 'delivery_begin_restore takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'delivery_begin_restore runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LD022';
+    END IF;
+    -- One restore at a time, alone on the three tables, and never waiting while it holds
+    -- part of them.
+    deadline := clock_timestamp() + interval '5 minutes';
+    LOOP
+        BEGIN
+            LOCK TABLE public.delivery_restores, public.delivery_environments, public.delivery_commands
+                IN EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION 'delivery_begin_restore could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+    SELECT COALESCE(max(r.restore_generation), 1) INTO newest FROM public.delivery_restores r;
+    IF p_restore_generation <= newest THEN
+        RAISE EXCEPTION 'restore generation % is not above the newest recorded, %', p_restore_generation, newest
+            USING ERRCODE = 'LD021';
+    END IF;
+    INSERT INTO public.delivery_restores (restore_generation, history_complete)
+    VALUES (p_restore_generation, p_history_complete);
+    PERFORM set_config('loop_runtime.delivery_restore', 'on', true);
+    UPDATE public.delivery_environments e
+    SET recovery_mode = CASE WHEN p_history_complete THEN 'recovering' ELSE 'recovery_required' END
+    WHERE e.deleted_at IS NULL;
+    UPDATE public.delivery_commands c
+    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.state = 'pending';
+    PERFORM set_config('loop_runtime.delivery_restore', 'off', true);
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -278,6 +329,26 @@ BEGIN
     IF NEW.state IN ('superseded', 'failed') THEN
         NEW.claim_id := NULL;
         NEW.claim_expires_at := NULL;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: delivery_commands_restore_fence(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_commands_restore_fence() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    mode TEXT;
+BEGIN
+    SELECT e.recovery_mode INTO mode FROM public.delivery_environments e
+    WHERE e.environment_uid = NEW.environment_uid
+    FOR SHARE;
+    IF mode IS DISTINCT FROM 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no command until recovery ends', NEW.environment_uid, COALESCE(mode, 'no visible row')
+            USING ERRCODE = 'LD020';
     END IF;
     RETURN NEW;
 END
@@ -453,6 +524,12 @@ BEGIN
         RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
             USING ERRCODE = 'LD001';
     END IF;
+    -- A restored database decides nothing until recovery compared it with the cell: not
+    -- even the replay of an operation, which the restore may have lost.
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no revision until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
 
     SELECT * INTO rev FROM public.delivery_revisions r
     WHERE r.tenant_id = p_tenant_id AND r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id;
@@ -516,10 +593,12 @@ CREATE TABLE public.delivery_environments (
     inflight_operation_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
+    recovery_mode text DEFAULT 'serving'::text NOT NULL,
     CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
-    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1))
+    CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT delivery_environments_recovery_mode_check CHECK ((recovery_mode = ANY (ARRAY['serving'::text, 'recovering'::text, 'recovery_required'::text])))
 );
 
 ALTER TABLE ONLY public.delivery_environments FORCE ROW LEVEL SECURITY;
@@ -605,19 +684,29 @@ CREATE FUNCTION public.delivery_settle_operation(p_tenant_id text, p_environment
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+    env public.delivery_environments;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_settle_operation');
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    UPDATE public.delivery_environments e
-    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+    -- The environment's row first, whatever operation it runs, so the mode and the
+    -- operation are judged on the row this transaction then writes.
+    SELECT * INTO env FROM public.delivery_environments e
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
-      AND e.inflight_operation_id = p_operation_id;
-    IF NOT FOUND THEN
+    FOR NO KEY UPDATE;
+    IF FOUND AND env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no operation settles until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    IF NOT FOUND OR env.inflight_operation_id IS DISTINCT FROM p_operation_id THEN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
     END IF;
+    UPDATE public.delivery_environments e
+    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+    WHERE e.environment_uid = env.environment_uid;
 END
 $$;
 
@@ -1078,6 +1167,15 @@ CREATE TABLE public.delivery_cell_states (
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_restores; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_restores (
+    restore_generation bigint NOT NULL,
+    history_complete boolean NOT NULL,
+    began_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_restores_restore_generation_check CHECK ((restore_generation >= 2))
+);
 
 -- Name: delivery_retired_uids; Type: TABLE; Schema: public; Owner: -
 
@@ -2183,6 +2281,11 @@ ALTER TABLE ONLY public.delivery_environments
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
 
+-- Name: delivery_restores delivery_restores_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_restores
+    ADD CONSTRAINT delivery_restores_pkey PRIMARY KEY (restore_generation);
+
 -- Name: delivery_retired_uids delivery_retired_uids_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_retired_uids
@@ -2974,6 +3077,10 @@ CREATE TRIGGER custom_domains_notify_work AFTER INSERT OR UPDATE OF status ON pu
 
 CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
 
+-- Name: delivery_commands delivery_commands_restore_fence; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_commands_restore_fence BEFORE INSERT ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_restore_fence();
+
 -- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_guard();
@@ -3488,6 +3595,10 @@ CREATE POLICY delivery_cell_states_worker_functions ON public.delivery_cell_stat
 
 ALTER TABLE public.delivery_commands ENABLE ROW LEVEL SECURITY;
 
+-- Name: delivery_commands delivery_commands_restore; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_commands_restore ON public.delivery_commands TO loop_runtime USING (((SESSION_USER = CURRENT_USER) AND (current_setting('loop_runtime.delivery_restore'::text, true) = 'on'::text))) WITH CHECK (((SESSION_USER = CURRENT_USER) AND (current_setting('loop_runtime.delivery_restore'::text, true) = 'on'::text)));
+
 -- Name: delivery_commands delivery_commands_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_commands_tenant_isolation ON public.delivery_commands USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
@@ -3503,6 +3614,10 @@ CREATE POLICY delivery_commands_worker_functions ON public.delivery_commands TO 
 -- Name: delivery_environments; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.delivery_environments ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_environments delivery_environments_restore; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_environments_restore ON public.delivery_environments TO loop_runtime USING (((SESSION_USER = CURRENT_USER) AND (current_setting('loop_runtime.delivery_restore'::text, true) = 'on'::text))) WITH CHECK (((SESSION_USER = CURRENT_USER) AND (current_setting('loop_runtime.delivery_restore'::text, true) = 'on'::text)));
 
 -- Name: delivery_environments delivery_environments_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 

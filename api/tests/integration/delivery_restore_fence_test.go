@@ -387,7 +387,7 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_retired_records`,
+	for _, q := range []string{`DELETE FROM delivery_retired_uids`,
 		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`,
 		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		exec(q, q)
@@ -468,33 +468,18 @@ func TestRestoreRecordsWhetherItsHistoryWasComplete(t *testing.T) {
 	}
 }
 
-// A status of a pair that is not bound issues a rebind while the environment serves. Out of
-// Serving it issues nothing: the status is refused, and the binding stays as it was.
-func TestRestoreRefusesAStatusThatWouldIssueARebind(t *testing.T) {
-	f, env := boundEnvironment(t, "restore-rebind")
+// Out of Serving a status is still taken, as the evidence the recovery compares, and it
+// issues nothing: no command is recorded for the environment and none is claimed.
+func TestRestoreTakesAStatusAndIssuesNothing(t *testing.T) {
+	f, env := acknowledgedEnvironment(t, "restore-status")
+	before := len(f.commands(t, doutTenant, env))
 	f.restore(t, false)
-	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryEnvironmentRecovering)
-	if got := f.rebinds(t, env); len(got) != 0 {
-		t.Fatalf("rebinds = %+v, want none out of Serving", got)
+	f.report(t, f.status(t, env, "uid-1", f.version(t, env), 1, false))
+	if got := f.commands(t, doutTenant, env); len(got) != before {
+		t.Fatalf("commands after a status out of Serving = %+v, want the %d it had", got, before)
 	}
 	if got := f.claim(t, "cell-0"); len(got) != 0 {
 		t.Fatalf("claimed %+v out of Serving", got)
-	}
-}
-
-// A rebind pending when the restore starts is superseded like any other command.
-func TestRestoreSupersedesAPendingRebind(t *testing.T) {
-	f, env := boundEnvironment(t, "restore-pending-rebind")
-	f.wantStatus(t, f.statusPair(t, env, "uid-1", "rec-2", 1, 1), ports.ErrDeliveryPairNotBound)
-	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "pending" {
-		t.Fatalf("rebinds before the restore = %+v, want one pending", got)
-	}
-	f.restore(t, true)
-	if got := f.rebinds(t, env); len(got) != 1 || got[0].state != "superseded" {
-		t.Fatalf("rebinds after the restore = %+v, want it superseded", got)
-	}
-	if got := f.claim(t, "cell-0"); len(got) != 0 {
-		t.Fatalf("claimed %+v after the restore", got)
 	}
 }
 
@@ -818,7 +803,7 @@ func TestRestoreBehindAReplayThatHoldsTheRow(t *testing.T) {
 // starts then must not hold anything the acknowledgement's later write needs: the
 // acknowledgement completes once the cell's state is free, and the restore follows it.
 func TestRestoreBehindAnAcknowledgementThatHoldsTheCommand(t *testing.T) {
-	f, env := boundEnvironment(t, "restore-ack")
+	f, env := acknowledgedEnvironment(t, "restore-ack")
 	c := f.deliver(t, env, uuid.NewString(), "b")
 	holdTx, holdPID := beginOwner(t, f.admin, pgx.TxOptions{})
 	if _, err := holdTx.Exec(context.Background(), `SELECT 1 FROM delivery_cell_states
@@ -901,5 +886,40 @@ func (f deliveryOutboxFixture) noRestoreRecorded(t *testing.T) {
 	t.Helper()
 	if _, err := f.admin.Exec(context.Background(), `DELETE FROM delivery_restores`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// acknowledgedEnvironment delivers revision 1, acknowledges it as uid-1 and takes a ready
+// status of it at the current version; the environment admits its next operation.
+func acknowledgedEnvironment(t *testing.T, name string) (deliveryOutboxFixture, ports.DeliveryEnvironment) {
+	t.Helper()
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, name, "cell-0")
+	op := uuid.NewString()
+	f.acknowledge(t, ackOf(f.deliver(t, env, op, "a"), "uid-1", 1))
+	f.report(t, f.status(t, env, "uid-1", f.version(t, env), 1, true))
+	f.settle(t, doutTenant, env, op)
+	return f, env
+}
+
+// waitDoneOrBlockedBehind waits until done closes, reporting false, or until a backend
+// waits for the holder's locks, reporting true.
+func waitDoneOrBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, done <-chan struct{}) bool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		select {
+		case <-done:
+			return false
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))`, holder).Scan(&blocked); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if blocked {
+			return true
+		}
 	}
 }
