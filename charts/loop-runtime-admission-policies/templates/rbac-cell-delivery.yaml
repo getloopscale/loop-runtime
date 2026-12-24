@@ -161,7 +161,8 @@ rules:
     resources: ["replicasets"]
     verbs: ["get", "list", "watch"]
   # A server's health reads the EndpointSlices of its Service, as kube-proxy does
-  # (health.Reader).
+  # (health.Reader), and the canary certifies a step only on endpoints the API server has
+  # ready (routes.ServesWeights).
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["get", "list", "watch"]

@@ -729,7 +729,7 @@ jobs:
           - shard: barrier
             packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/barrier/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/...
           - shard: workloads
-            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/health/
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/health/ ./internal/releaseapply/
     env:
       GOWORK: "off"
       ENVTEST_K8S_VERSION: 1.34.1

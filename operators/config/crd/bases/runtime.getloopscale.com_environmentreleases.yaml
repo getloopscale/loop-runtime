@@ -96,6 +96,114 @@ spec:
           status:
             description: EnvironmentReleaseStatus is the operator's report on a release.
             properties:
+              components:
+                description: Components is the health of each component for the revision
+                  of the intent.
+                items:
+                  description: |-
+                    ComponentStatus is the health of one component of the release, for the revision it
+                    names.
+                  properties:
+                    diagnosis:
+                      description: |-
+                        PodDiagnosis is why a pod of a component does not serve, as the CLI shows it: the
+                        container and the reason the kubelet gives (CrashLoopBackOff, ImagePullBackOff,
+                        OOMKilled, a failing probe).
+                      properties:
+                        container:
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          type: string
+                        message:
+                          description: Message holds at most 256 UTF-8 bytes.
+                          maxLength: 256
+                          type: string
+                          x-kubernetes-validations:
+                          - message: a diagnosis message holds at most 256 bytes
+                            rule: size(bytes(self)) <= 256
+                        pod:
+                          maxLength: 253
+                          minLength: 1
+                          pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                          type: string
+                        reason:
+                          maxLength: 128
+                          minLength: 1
+                          pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                          type: string
+                        restartCount:
+                          format: int32
+                          minimum: 0
+                          type: integer
+                      required:
+                      - pod
+                      - reason
+                      type: object
+                    epoch:
+                      description: |-
+                        Epoch, Revision and Generation name the intent this observation was made for. An
+                        observation of another intent never certifies this one.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    generation:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    message:
+                      description: Message holds at most 256 UTF-8 bytes.
+                      maxLength: 256
+                      type: string
+                      x-kubernetes-validations:
+                      - message: a component message holds at most 256 bytes
+                        rule: size(bytes(self)) <= 256
+                    name:
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    reason:
+                      maxLength: 128
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    revision:
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    role:
+                      description: Role is the component's role in the revision (server-direct,
+                        worker-replicas, ...).
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    state:
+                      description: |-
+                        ComponentState is the health of one component for one revision (§6.3 of the operator
+                        design): Ready, Progressing within its deadline, Stalled with a diagnosed cause, Unknown
+                        while the observation cannot decide, or Paused by a confirmed intent.
+                      enum:
+                      - Ready
+                      - Progressing
+                      - Stalled
+                      - Unknown
+                      - Paused
+                      type: string
+                  required:
+                  - epoch
+                  - generation
+                  - name
+                  - reason
+                  - revision
+                  - role
+                  - state
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -151,14 +259,91 @@ spec:
                   - status
                   - type
                   type: object
+                maxItems: 20
                 type: array
-              observedRevision:
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: a condition message holds at most 1024 bytes
+                  rule: self.all(c, size(bytes(c.message)) <= 1024)
+                - message: other writers hold at most 17 conditions, so the operator's
+                    three always fit
+                  rule: self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size()
+                    <= 17
+              intent:
+                description: Intent is the revision the operator committed to apply.
+                properties:
+                  epoch:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  generation:
+                    description: Generation is the metadata.generation of the spec
+                      the intent was taken from.
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  revision:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  snapshotDigest:
+                    description: SnapshotDigest is the hex SHA-256 of the spec's snapshot.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                required:
+                - epoch
+                - generation
+                - revision
+                - snapshotDigest
+                type: object
+              observedGeneration:
+                description: |-
+                  ObservedGeneration is the metadata.generation the status was computed from. Ready
+                  holds only while it equals the release's generation.
                 format: int64
                 type: integer
+              observedRevision:
+                description: ObservedRevision is the revision the status was computed
+                  for.
+                format: int64
+                type: integer
+              phase:
+                description: |-
+                  ReleasePhase is where the cell operator is with the revision of its intent. The
+                  phases follow the cell decision of the apply design (formal/delivery/ApplyDesign.tla,
+                  dec.phase): a revision is prepared beside the confirmed one, promoted, and either kept
+                  or compensated, or abandoned before any promotion.
+                enum:
+                - Accepted
+                - Preparing
+                - Promoting
+                - Compensating
+                - Abandoned
+                - Deleting
+                type: string
+              schemaVersion:
+                description: |-
+                  SchemaVersion is the lowest status schema that knows every field of the status, as
+                  the operator that wrote it last computed it (see
+                  EnvironmentReleaseStatusSchemaVersion).
+                format: int64
+                minimum: 1
+                type: integer
             type: object
+            x-kubernetes-validations:
+            - message: observedRevision cannot pass the revision of the intent
+              rule: '!has(self.intent) || !has(self.observedRevision) || self.observedRevision
+                <= self.intent.revision'
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: 'status.schemaVersion stays once set: a writer that does not know
+            it may not write or remove the status'
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status)
+            && has(self.status.schemaVersion))'
     served: true
     storage: true
     subresources:

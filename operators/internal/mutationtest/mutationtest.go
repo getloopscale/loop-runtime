@@ -10,6 +10,7 @@ package mutationtest
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +24,26 @@ import (
 var failure = regexp.MustCompile(`^\s+\w+_test\.go:\d+: `)
 
 // Edit replaces the only copy of From in File, with To. File is relative to the package under
-// test, and may name a file of a package it imports.
+// test, and may name a file of a package it imports. A file that is not Go source, such as a
+// chart template, reaches the tests through FilesEnv: the code that reads it must look there.
 type Edit struct{ File, From, To string }
+
+// FilesEnv names the environment variable that carries, to the tests of a mutant, a JSON map
+// from the absolute path of each mutated file that is not Go source to the path of its
+// mutated copy.
+const FilesEnv = "MUTATIONTEST_FILES"
+
+// MutatedFiles reads FilesEnv: the mutated copy of each file that is not Go source, by the
+// absolute path of the original. Outside a mutant it is empty.
+func MutatedFiles() (map[string]string, error) {
+	files := map[string]string{}
+	if v := os.Getenv(FilesEnv); v != "" {
+		if err := json.Unmarshal([]byte(v), &files); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", FilesEnv, err)
+		}
+	}
+	return files, nil
+}
 
 // Mutant is one broken guard.
 type Mutant struct {
@@ -49,6 +68,14 @@ type Config struct {
 	Parallel int
 	// Quiet: lines of the output that contain one of these are left out of the red log.
 	Quiet []string
+	// Env, when set, gives the environment the tests of the i-th mutant run with, on top of
+	// this process's: for example, the address of a control plane the mutants share and the
+	// name that keeps each mutant's fixtures apart.
+	Env func(i int) []string
+	// After, when set, runs once the tests of the i-th mutant have exited, however they
+	// exited: for example, to remove what the mutant left on a control plane the mutants
+	// share. An error fails the mutant.
+	After func(i int) error
 }
 
 // Run runs every mutant against the package in the current directory, four at a time. Lines
@@ -75,12 +102,23 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 		parallel = 4
 	}
 	sem := make(chan struct{}, parallel)
-	for _, m := range mutants {
+	for i, m := range mutants {
+		var env []string
+		if cfg.Env != nil {
+			env = cfg.Env(i)
+		}
 		t.Run(m.Name, func(t *testing.T) {
 			t.Parallel()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out := runMutant(t, dir, gobin, cfg.Tags, m)
+			if cfg.After != nil {
+				defer func() {
+					if err := cfg.After(i); err != nil {
+						t.Errorf("mutant %q: clean up after it: %v", m.Name, err)
+					}
+				}()
+			}
+			out := runMutant(t, dir, gobin, cfg.Tags, env, m)
 			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
 				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
 			}
@@ -110,7 +148,7 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	}
 }
 
-func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte {
+func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) []byte {
 	t.Helper()
 	mutated := map[string]string{}
 	for _, e := range m.Edits {
@@ -129,6 +167,7 @@ func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte 
 	}
 	tmp := t.TempDir()
 	replace := map[string]string{}
+	files := map[string]string{}
 	for file, src := range mutated {
 		// One directory per mutated file keeps its base name, whatever package it is in.
 		sub, err := os.MkdirTemp(tmp, "file")
@@ -139,7 +178,15 @@ func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte 
 		if err := os.WriteFile(out, []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		replace[filepath.Join(dir, file)] = out
+		if filepath.Ext(file) == ".go" {
+			replace[filepath.Join(dir, file)] = out
+		} else {
+			files[filepath.Clean(filepath.Join(dir, file))] = out
+		}
+	}
+	filesJSON, err := json.Marshal(files)
+	if err != nil {
+		t.Fatal(err)
 	}
 	overlay, err := json.Marshal(map[string]any{"Replace": replace})
 	if err != nil {
@@ -155,6 +202,7 @@ func runMutant(t *testing.T, dir, gobin string, tags []string, m Mutant) []byte 
 	}
 	cmd := exec.Command(gobin, append(args, ".")...) //nolint:gosec // G204: the go command found on PATH, run on the package under test
 	cmd.Dir = dir
+	cmd.Env = append(append(os.Environ(), env...), FilesEnv+"="+string(filesJSON))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("mutant survived: %s\n%s", m.Name, out)

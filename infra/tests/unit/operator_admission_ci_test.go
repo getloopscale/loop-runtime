@@ -126,7 +126,7 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 	}
 	for _, pkg := range []string{"./internal/deliveryadmission/", "./internal/celldelivery/", "./internal/barrier/", "./internal/roots/",
-		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/envtestguard/..."} {
+		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/releaseapply/", "./internal/envtestguard/..."} {
 		if !shards[pkg] {
 			t.Errorf("no shard of operator-admission runs %s", pkg)
 		}

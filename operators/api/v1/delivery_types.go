@@ -219,6 +219,10 @@ type CellEnvironmentList struct {
 	Items           []CellEnvironment `json:"items"`
 }
 
+// EnvironmentReleaseFinalizer is the cell operator's finalizer on every EnvironmentRelease.
+// The delivery agent never sets or removes it.
+const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-release"
+
 // EnvironmentRelease is one revision of an environment that the delivery
 // agent hands to the cell operator. The agent writes the spec; the operator
 // writes the status and its finalizer.
@@ -227,6 +231,7 @@ type CellEnvironmentList struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -251,11 +256,217 @@ type EnvironmentReleaseSpec struct {
 	Snapshot []byte `json:"snapshot"`
 }
 
+// ReleasePhase is where the cell operator is with the revision of its intent. The
+// phases follow the cell decision of the apply design (formal/delivery/ApplyDesign.tla,
+// dec.phase): a revision is prepared beside the confirmed one, promoted, and either kept
+// or compensated, or abandoned before any promotion.
+// +kubebuilder:validation:Enum=Accepted;Preparing;Promoting;Compensating;Abandoned;Deleting
+type ReleasePhase string
+
+const (
+	// ReleaseAccepted: the intent is on record and nothing of the revision is applied yet.
+	ReleaseAccepted ReleasePhase = "Accepted"
+	// ReleasePreparing: the revision's roots and objects are being created beside the
+	// confirmed ones, out of public traffic.
+	ReleasePreparing ReleasePhase = "Preparing"
+	// ReleasePromoting: public traffic moves to the revision.
+	ReleasePromoting ReleasePhase = "Promoting"
+	// ReleaseCompensating: a failure after the promotion began; the confirmed set is being
+	// restored.
+	ReleaseCompensating ReleasePhase = "Compensating"
+	// ReleaseAbandoned: the revision failed before its promotion and is being discarded.
+	ReleaseAbandoned ReleasePhase = "Abandoned"
+	// ReleaseDeleting: the release is being deleted.
+	ReleaseDeleting ReleasePhase = "Deleting"
+)
+
+// ComponentState is the health of one component for one revision (§6.3 of the operator
+// design): Ready, Progressing within its deadline, Stalled with a diagnosed cause, Unknown
+// while the observation cannot decide, or Paused by a confirmed intent.
+// +kubebuilder:validation:Enum=Ready;Progressing;Stalled;Unknown;Paused
+type ComponentState string
+
+const (
+	ComponentReady       ComponentState = "Ready"
+	ComponentProgressing ComponentState = "Progressing"
+	ComponentStalled     ComponentState = "Stalled"
+	ComponentUnknown     ComponentState = "Unknown"
+	ComponentPaused      ComponentState = "Paused"
+)
+
+// Status bounds. The whole release, status and managedFields included, must stay under
+// the 1.5 MiB the API server's etcd accepts per request, with the largest spec the
+// dispatcher sends (768 KiB, §6.7), labels and annotations at MaxReleaseMetadataBytes, and
+// every message and annotation made of characters JSON escapes to six bytes each. Only messages may hold such characters: names, roles and reasons have
+// patterns.
+const (
+	// MaxReleaseConditions bounds status.conditions.
+	MaxReleaseConditions = 20
+	// MaxForeignConditions bounds the conditions of other writers, so the three the
+	// operator owns (Ready, Reconciling, Stalled) always fit.
+	MaxForeignConditions = MaxReleaseConditions - 3
+	// MaxStatusMessageLength bounds, in UTF-8 bytes, the message of a condition.
+	MaxStatusMessageLength = 1024
+	// MaxComponentMessageLength bounds, in UTF-8 bytes, the messages of a component and
+	// of its pod diagnosis.
+	MaxComponentMessageLength = 256
+	// MaxReleaseComponents bounds status.components.
+	MaxReleaseComponents = 64
+	// MaxReleaseMetadataBytes bounds the labels and annotations of a release, keys and
+	// values, in UTF-8 bytes. The schema cannot reach them: the release admission policy
+	// (charts/loop-runtime-admission-policies, vap-cell-delivery.yaml) holds the same number.
+	MaxReleaseMetadataBytes = 32 << 10
+)
+
+// ReleaseIntent is the revision the operator committed to apply. The operator writes it,
+// and its finalizer, before the first effect of the revision.
+type ReleaseIntent struct {
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	// Generation is the metadata.generation of the spec the intent was taken from.
+	// +kubebuilder:validation:Minimum=1
+	Generation int64 `json:"generation"`
+	// SnapshotDigest is the hex SHA-256 of the spec's snapshot.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	SnapshotDigest string `json:"snapshotDigest"`
+}
+
+// PodDiagnosis is why a pod of a component does not serve, as the CLI shows it: the
+// container and the reason the kubelet gives (CrashLoopBackOff, ImagePullBackOff,
+// OOMKilled, a failing probe).
+type PodDiagnosis struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
+	Pod string `json:"pod"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Container string `json:"container,omitempty"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`
+	Reason string `json:"reason"`
+	// Message holds at most 256 UTF-8 bytes.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 256",message="a diagnosis message holds at most 256 bytes"
+	Message string `json:"message,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	RestartCount int32 `json:"restartCount,omitempty"`
+}
+
+// ComponentStatus is the health of one component of the release, for the revision it
+// names.
+type ComponentStatus struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Name string `json:"name"`
+	// Role is the component's role in the revision (server-direct, worker-replicas, ...).
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	Role string `json:"role"`
+	// Epoch, Revision and Generation name the intent this observation was made for. An
+	// observation of another intent never certifies this one.
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	// +kubebuilder:validation:Minimum=1
+	Generation int64          `json:"generation"`
+	State      ComponentState `json:"state"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$`
+	Reason string `json:"reason"`
+	// Message holds at most 256 UTF-8 bytes.
+	// +optional
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 256",message="a component message holds at most 256 bytes"
+	Message string `json:"message,omitempty"`
+	// +optional
+	Diagnosis *PodDiagnosis `json:"diagnosis,omitempty"`
+}
+
+// EnvironmentReleaseStatusSchemaVersion is the newest status schema this build of the
+// operator knows: the set of status fields it reads and writes back without loss.
+// Server-side apply removes every field its field manager wrote before and leaves out
+// now, so an operator that does not know a field drops it, even inside the intent.
+//
+// Every status write of the operator carries status.schemaVersion: the lowest schema that
+// knows every field the written status holds (releaseapply's status_schema_fields.json
+// records the fields of each schema). The operator writes no status and starts no effect
+// on a release whose schemaVersion is above its own. The CRD refuses a status write that
+// removes schemaVersion, or the whole status, once it is set, so an operator built before
+// schemaVersion existed cannot drop a field either.
+//
+// A status field is added in two releases, so the operator can always be rolled back one
+// release:
+//
+//  1. Release K adds the field to EnvironmentReleaseStatus and to the CRD, raises this
+//     version and records the new field set in status_schema_fields.json. It sets or
+//     resets the field wherever it sets or resets the structure the field belongs to,
+//     IntentOf included when the field is part of the intent, and writes no value of its
+//     own otherwise. Its statuses require the previous schema, so the release before K
+//     keeps operating on them.
+//  2. Release K+1 writes the field.
+//
+// Rolling K+1 back to K keeps every field and K goes on operating, since K knows the
+// field. Rolling back past K stops the delivery of each release whose status holds the
+// field, without losing any of it: the operator reports a NewerStatusSchema event on the
+// release and counts the refusal in
+// loop_runtime_cell_operator_newer_status_schema_refusals_total. Roll forward to K.
+//
+// Other status writers own their conditions alone: they apply only their own conditions,
+// under their own field manager, and never send schemaVersion or a field of the operator.
+// A writer that sent schemaVersion would share its ownership and keep it alive while an
+// older operator drops the fields it does not know.
+//
+// The CRD must never go back either: an older schema prunes the fields it does not
+// declare, schemaVersion included. The loop-runtime-crds release has a lifecycle of its
+// own and keeps its CRDs on uninstall, but a rollback of that release would install the
+// older schema; it is not supported.
+const EnvironmentReleaseStatusSchemaVersion int64 = 1
+
 // EnvironmentReleaseStatus is the operator's report on a release.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.intent) || !has(self.observedRevision) || self.observedRevision <= self.intent.revision",message="observedRevision cannot pass the revision of the intent"
 type EnvironmentReleaseStatus struct {
+	// SchemaVersion is the lowest status schema that knows every field of the status, as
+	// the operator that wrote it last computed it (see
+	// EnvironmentReleaseStatusSchemaVersion).
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	SchemaVersion int64 `json:"schemaVersion,omitempty"`
+	// ObservedGeneration is the metadata.generation the status was computed from. Ready
+	// holds only while it equals the release's generation.
+	// +optional
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ObservedRevision is the revision the status was computed for.
 	// +optional
 	ObservedRevision int64 `json:"observedRevision,omitempty"`
+	// Intent is the revision the operator committed to apply.
 	// +optional
+	Intent *ReleaseIntent `json:"intent,omitempty"`
+	// +optional
+	Phase ReleasePhase `json:"phase,omitempty"`
+	// Components is the health of each component for the revision of the intent.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=64
+	Components []ComponentStatus `json:"components,omitempty"`
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:XValidation:rule="self.all(c, size(bytes(c.message)) <= 1024)",message="a condition message holds at most 1024 bytes"
+	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size() <= 17",message="other writers hold at most 17 conditions, so the operator's three always fit"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 

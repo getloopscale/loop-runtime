@@ -35,6 +35,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/envtestguard"
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
 // The identities of cell delivery, as the admission-policies chart names them.
@@ -167,6 +168,44 @@ func DeliveryContract(t testing.TB) []*unstructured.Unstructured {
 	return objs
 }
 
+// mutatedChart is chart itself, or, under a mutant that changes one of its files
+// (mutationtest.FilesEnv), a copy of it with the mutated files in place.
+func mutatedChart(t testing.TB, chart string) string {
+	t.Helper()
+	files, err := mutationtest.MutatedFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart = filepath.Clean(chart)
+	var mine []string
+	for original := range files {
+		if strings.HasPrefix(original, chart+string(filepath.Separator)) {
+			mine = append(mine, original)
+		}
+	}
+	if len(mine) == 0 {
+		return chart
+	}
+	dir := filepath.Join(t.TempDir(), filepath.Base(chart))
+	if err := os.CopyFS(dir, os.DirFS(chart)); err != nil {
+		t.Fatalf("copy chart %s for a mutant: %v", chart, err)
+	}
+	for _, original := range mine {
+		src, err := os.ReadFile(files[original]) //nolint:gosec // G304: the mutated copy mutationtest wrote
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(chart, original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, rel), src, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 // chartDependenciesBuilt records the charts whose dependencies this test binary already
 // built.
 var chartDependenciesBuilt sync.Map
@@ -183,6 +222,7 @@ func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstru
 			t.Fatalf("helm dependency build %s: %v: %s", chart, err, out)
 		}
 	}
+	chart = mutatedChart(t, chart)
 	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", PlatformNamespace}, args...)...) //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
