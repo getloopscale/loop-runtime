@@ -6,6 +6,9 @@ package github
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -139,5 +142,49 @@ func TestParseDeployDescriptor_AcceptsNodeAndPythonAppsWithAStartCommand(t *test
 
 	if _, err := ParseDeployDescriptor([]byte(content)); err != nil {
 		t.Fatalf("ParseDeployDescriptor: %v", err)
+	}
+}
+
+// unreadableDescriptorTree serves a source tree from disk but fails every read
+// of the descriptor, as a disk or permission error would.
+type unreadableDescriptorTree struct{ fs.FS }
+
+var errDescriptorRead = errors.New("input/output error")
+
+func (t unreadableDescriptorTree) Open(name string) (fs.File, error) {
+	if slices.Contains(DeployDescriptorPaths, name) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errDescriptorRead}
+	}
+	return t.FS.Open(name)
+}
+
+func (t unreadableDescriptorTree) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Lstat(t.FS, name)
+}
+
+func (t unreadableDescriptorTree) ReadLink(name string) (string, error) {
+	return fs.ReadLink(t.FS, name)
+}
+
+// A descriptor that is there and cannot be read is not an absent one. The
+// preview used to fall back to the apps of the last build on any error, so a
+// read failure built apps the pull request may not declare (#1375).
+func TestPrepareSourceBundle_ADescriptorThatCannotBeReadBuildsNoPreview(t *testing.T) {
+	sources := newMemorySources()
+	d := newTestDeployer(t, minimalLoopRuntimeYaml, AutoDeployConfig{
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: sources,
+		SourceTree: func(dir string) fs.FS { return unreadableDescriptorTree{os.DirFS(dir)} },
+	})
+
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha-unreadable", 1, "tenant-1")
+
+	if !errors.Is(err, errDescriptorRead) {
+		t.Fatalf("PrepareSourceBundle = (%+v, %v), want the read error", prepared.Descriptor, err)
+	}
+	if errors.Is(err, ErrNoDeployDescriptor) {
+		t.Error("a descriptor that cannot be read was reported as absent")
+	}
+	if len(sources.records) != 0 {
+		t.Error("the archive was staged for a preview whose descriptor could not be read")
 	}
 }

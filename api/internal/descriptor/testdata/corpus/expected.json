@@ -423,6 +423,25 @@
       "apps.web.type: expected one of \"server\", \"worker\", got string \"yes\""
     ]
   },
+  "valid-anchor-on-start.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
   "valid-anchors.yaml": {
     "valid": {
       "version": 1,
@@ -494,6 +513,25 @@
             "max": 2,
             "targetCPU": 80
           },
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-bang-inside-start.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node -e \"console.log(1)\" ! \u0026x",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
           "secrets": []
         }
       }
@@ -815,6 +853,24 @@
         }
       }
     }
+  },
+  "yaml-tag-non-specific-after-anchor.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-after-bom.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-key.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-number.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-text.yaml": {
+    "unreadable": true
   },
   "yaml-tag-null-on-empty-quoted.yaml": {
     "unreadable": true

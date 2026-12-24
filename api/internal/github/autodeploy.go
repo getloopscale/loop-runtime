@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
@@ -64,6 +63,9 @@ type AutoDeployConfig struct {
 	// BuildQuota gates a push on the plan's builds per month, the limit the
 	// deploy route enforces. Nil builds every push.
 	BuildQuota BuildQuota
+	// SourceTree opens the unpacked source of a commit for reading. Nil reads
+	// it from disk (os.DirFS); tests inject a tree whose reads fail.
+	SourceTree func(dir string) fs.FS
 }
 
 const (
@@ -171,7 +173,7 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	}
 	defer src.Close()
 
-	loopRuntimeYaml, err := DeployDescriptorIn(src.Tree)
+	loopRuntimeYaml, err := DeployDescriptorInFS(d.sourceTree(src.Tree))
 	if err != nil {
 		// Not deployable by the same rule Connect applies: nothing to build.
 		log.Warn("auto-deploy: repository is not deployable, skipping", "error", err)
@@ -365,7 +367,7 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 	}
 	defer src.Close()
 
-	loopRuntimeYaml, descriptorErr := DeployDescriptorIn(src.Tree)
+	loopRuntimeYaml, descriptorErr := DeployDescriptorInFS(d.sourceTree(src.Tree))
 	var invalid *InvalidDeployDescriptorError
 	switch {
 	case errors.As(descriptorErr, &invalid):
@@ -389,6 +391,14 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
 	return PreparedSource{Descriptor: loopRuntimeYaml, Archive: src.Archive}, nil
+}
+
+// sourceTree opens the unpacked source at dir (AutoDeployConfig.SourceTree).
+func (d *AutoDeployer) sourceTree(dir string) fs.FS {
+	if d.cfg.SourceTree != nil {
+		return d.cfg.SourceTree(dir)
+	}
+	return os.DirFS(dir)
 }
 
 func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
@@ -468,14 +478,20 @@ func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packe
 
 // --- deploy descriptor extraction ---
 
-// deployDescriptorIn reads the deploy descriptor at the root of a validated
-// tree and applies ParseDeployDescriptor to it; ErrNoDeployDescriptor when the
-// tree holds none. A repository may carry more
-// than one of the names; the first in DeployDescriptorPaths wins.
+// DeployDescriptorIn reads the deploy descriptor at the root of a validated
+// tree on disk; see DeployDescriptorInFS.
 func DeployDescriptorIn(tree string) (*descriptor.Descriptor, error) {
+	return DeployDescriptorInFS(os.DirFS(tree))
+}
+
+// DeployDescriptorInFS reads the deploy descriptor at the root of tree and
+// applies ParseDeployDescriptorFile to it; ErrNoDeployDescriptor when the tree
+// holds none. A repository may carry more than one of the names; the first in
+// DeployDescriptorPaths wins. A descriptor that is there but cannot be read
+// returns that error as is, never ErrNoDeployDescriptor.
+func DeployDescriptorInFS(tree fs.FS) (*descriptor.Descriptor, error) {
 	for _, name := range DeployDescriptorPaths {
-		path := filepath.Join(tree, name)
-		info, err := os.Lstat(path)
+		info, err := fs.Lstat(tree, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -488,7 +504,7 @@ func DeployDescriptorIn(tree string) (*descriptor.Descriptor, error) {
 		if info.Size() > descriptor.MaxBytes {
 			return nil, &InvalidDeployDescriptorError{Path: name, Reason: fmt.Sprintf("is %d bytes, past the %d bytes a descriptor may have.", info.Size(), descriptor.MaxBytes)}
 		}
-		data, err := os.ReadFile(path) //nolint:gosec // G304: path is a fixed name inside the validated tree
+		data, err := fs.ReadFile(tree, name)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", name, err)
 		}
