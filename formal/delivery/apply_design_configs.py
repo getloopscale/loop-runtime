@@ -37,6 +37,11 @@ SCEN = {
  'issuance-deletion': (["issuance", "deletion"], 2, 1, 0, 1, True, True),
  'issuance-deep':     (["issuance", "deletion", "b9", "promote"], 2, 1, 0, 2, True, True),
  'scale':             (["scale", "pause", "traffic", "routers", "opwrite"], 1, 1, 0, 1, True, True),
+ # The same scenario with four steps of the scale chain instead of three: with the routers
+ # that install the route on their own and the requests that carry their path, it takes
+ # 14.7 million states and 33 minutes on 2 CPUs, past the 10 minutes a quick configuration
+ # gets in CI, so it runs in the deep profile.
+ 'scale-deep':        (["scale", "pause", "traffic", "routers", "opwrite"], 1, 1, 0, 1, True, True),
  'canary':            (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
  'canary-deep':       (["promote", "canary", "loss", "analysis", "routers"], 2, 3, 2, 1, True, True),
  'leaders':           (["revisions", "promote", "leaders"], 2, 1, 0, 1, True, True),
@@ -77,7 +82,7 @@ def cfg(name, scen, off=(), invs=None, props=None, spec='Spec', witness=0, feasi
     # operator's exemption from the bounds needs three, and its mutant finds
     # the violation in seconds (scale-objects-three).
     sb = {'scale-two': 1, 'scale-pause-two': 2, 'scale-objects': 2, 'scale-objects-deep': 3, 'scale-alternate': 4, 'scale-alternate-traffic': 4,
-          'scale-objects-three': 3}.get(scen, 4)
+          'scale-objects-three': 3, 'scale': 3, 'scale-deep': 4}.get(scen, 4)
     if feasible is not None: fe = feasible
     if evidence is not None: ev = evidence
     L = ['\\* ' + l for l in comment.strip().split('\n')] + ['CONSTANTS',

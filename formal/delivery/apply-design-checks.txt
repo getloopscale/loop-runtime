@@ -12,6 +12,7 @@ quick apply-design-issuance-safety pass
 quick apply-design-issuance-deletion-safety pass
 deep apply-design-issuance-deep-safety pass
 quick apply-design-scale-safety pass
+deep apply-design-scale-deep-safety pass
 quick apply-design-canary-safety pass
 deep apply-design-canary-deep-safety pass
 quick apply-design-leaders-safety pass
