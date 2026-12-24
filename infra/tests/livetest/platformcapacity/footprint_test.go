@@ -18,7 +18,7 @@ func f64(v float64) *float64 { return &v }
 
 func measured(cluster, pod, container, tenant string, cpuReq, memReq, avg, peak, mem float64) ContainerUsage {
 	return ContainerUsage{Cluster: cluster, Namespace: "ns-" + pod, Pod: pod, Container: container, TenantID: tenant, Project: "app-" + pod,
-		CPURequestCores: f64(cpuReq), MemoryRequestBytes: f64(memReq), CPUAvgCores: f64(avg), CPUPeakCores: f64(peak), MemoryMaxBytes: f64(mem), Samples: f64(5)}
+		CPURequestCores: f64(cpuReq), MemoryRequestBytes: f64(memReq), CPUAvgCores: f64(avg), CPUPeakCores: f64(peak), MemoryMaxBytes: f64(mem), Samples: f64(5), CPUSamples: f64(5)}
 }
 
 // podsOf is the pods the containers belong to, as the store lists them.
@@ -127,10 +127,24 @@ func TestFootprintIsNoProofOfAnIncompleteRun(t *testing.T) {
 	failed := podsOf(append(whole("cell-0", "p9", "t1"), whole("cell-1", "p2", "t2")...))
 	notProof(t, Footprint(failed, both), "1 of 2 running apps have no pod measured")
 
-	// A pod the store lists with no container, and a pod with only its sidecar.
+	// A pod the store lists with no container at the end ended during the load: it is not
+	// counted, nor is a sidecar projected for it.
 	missing := two
 	missing.Pods = append(append([]AppPod(nil), two.Pods...), AppPod{Cluster: "cell-0", Namespace: "ns-p3", Pod: "p3", TenantID: "t1", Project: "app-p1"})
-	notProof(t, Footprint(missing, both), "1 of 3 pods have no app container")
+	f := Footprint(missing, both)
+	notProof(t, f, "1 pods of the run ended during the load")
+	if f.Pods != 2 || f.Cells[0].PodsWithProjectedSidecar != 0 || f.Cells[0].CPURequestedCores != 0.11 {
+		t.Errorf("an ended pod counts: pods %d, cell-0 %+v", f.Pods, f.Cells[0])
+	}
+	// A pod that came up after the pod list's last evaluation counts from its containers.
+	late := two
+	late.Containers = append(append([]ContainerUsage(nil), two.Containers...), measured("cell-0", "p4", "app", "t1", 0.1, 128*oneMiB, 0.02, 0.05, 60*oneMiB))
+	late.Containers[len(late.Containers)-1].Project = "app-p1"
+	f = Footprint(late, both)
+	notProof(t, f, "1 of 3 pods have no inflight-proxy")
+	if f.Pods != 3 {
+		t.Errorf("a pod missing from the pod list is not counted: pods %d", f.Pods)
+	}
 	lone := podsOf(append(whole("cell-0", "p1", "t1"), whole("cell-1", "p2", "t2")[1]))
 	notProof(t, Footprint(lone, both), "1 of 2 pods have no app container")
 }
@@ -151,9 +165,11 @@ func TestFootprintIsNoProofWithoutTheRequests(t *testing.T) {
 func TestFootprintIsNoProofOfAContainerSampledForPartOfTheLoad(t *testing.T) {
 	containers := whole("cell-0", "p1", "t1")
 	containers[0].Samples = f64(2)
-	notProof(t, Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"})), "1 containers have fewer than 4 working-set samples")
+	notProof(t, Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"})), "1 containers have fewer than 4 working-set or CPU samples")
 	containers[0].Samples = nil
-	notProof(t, Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"})), "1 containers have fewer than 4 working-set samples")
+	notProof(t, Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"})), "1 containers have fewer than 4 working-set or CPU samples")
+	containers[0].Samples, containers[0].CPUSamples = f64(5), f64(2)
+	notProof(t, Footprint(podsOf(containers), expect(cell0, RunningApp{"t1", "app-p1"})), "1 containers have fewer than 4 working-set or CPU samples")
 }
 
 // A load too short to measure is no proof: the mean needs two scrapes, the peak a rate window.
@@ -221,6 +237,9 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 		var result []string
 		kind := "vector"
 		switch {
+		case strings.HasPrefix(q, "max by (cluster, namespace, pod, tenant_id, project) (") && r.URL.Path == "/api/v1/query":
+			// p1 at the start of the load.
+			result = []string{fmt.Sprintf(`{%s,"value":[1,"1"]}`, labels("p1", ""))}
 		case r.URL.Path == "/api/v1/query_range" && strings.HasPrefix(q, "max by (cluster, namespace, pod, tenant_id, project) ("):
 			kind = "matrix"
 			// p0 was replaced during the load: it still counts.
@@ -228,19 +247,24 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 		case r.URL.Path == "/api/v1/query_range":
 			kind = "matrix"
 			result = []string{matrix("p1", "app", 0.03, 0.05, 0.04), matrix("p1", SidecarContainer, 0.009)}
+			// A NaN among the points is no measure; a series of NaN alone is none.
+			result[0] = strings.Replace(result[0], `[2,"0.04"]`, `[2,"0.04"],[3,"NaN"]`, 1)
 		case strings.Contains(q, "kube_pod_container_info"):
 			result = []string{series("app", 1), series(SidecarContainer, 1)}
 		case strings.Contains(q, `resource="cpu"`):
 			result = []string{series("app", 0.1)}
 		case strings.Contains(q, `resource="memory"`):
 			result = []string{series("app", 128*oneMiB), series(SidecarContainer, 32*oneMiB)}
+		case strings.Contains(q, "count_over_time") && strings.Contains(q, "cpu"):
+			result = []string{series("app", 4), series(SidecarContainer, 4)}
 		case strings.Contains(q, "count_over_time"):
 			result = []string{series("app", 5), series(SidecarContainer, 5)}
 		case strings.Contains(q, "rate(container_cpu_usage_seconds_total"):
 			// A container the info series does not know is a pod that is gone.
 			result = []string{series("app", 0.02), series(SidecarContainer, 0.004), fmt.Sprintf(`{%s,"value":[1,"9"]}`, labels("gone", "app"))}
 		case strings.Contains(q, "container_memory_working_set_bytes"):
-			result = []string{series("app", 60*oneMiB)}
+			result = []string{series("app", 60*oneMiB), series(SidecarContainer, 0)}
+			result[1] = strings.Replace(result[1], `"0"]`, `"NaN"]`, 1)
 		}
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":%q,"result":[%s]}}`, kind, strings.Join(result, ","))
 	}))
@@ -257,7 +281,7 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 		t.Fatalf("containers = %+v, want the app and the sidecar of p1", got.Containers)
 	}
 	app, sidecar := got.Containers[0], got.Containers[1]
-	if app.Container != "app" || *app.CPURequestCores != 0.1 || *app.CPUAvgCores != 0.02 || *app.CPUPeakCores != 0.05 || *app.MemoryMaxBytes != 60*oneMiB || *app.Samples != 5 {
+	if app.Container != "app" || *app.CPURequestCores != 0.1 || *app.CPUAvgCores != 0.02 || *app.CPUPeakCores != 0.05 || *app.MemoryMaxBytes != 60*oneMiB || *app.Samples != 5 || *app.CPUSamples != 4 {
 		t.Errorf("app = %+v", app)
 	}
 	if sidecar.Container != SidecarContainer || sidecar.CPURequestCores != nil || *sidecar.MemoryRequestBytes != 32*oneMiB || sidecar.MemoryMaxBytes != nil || *sidecar.CPUPeakCores != 0.009 {
@@ -288,6 +312,12 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(q, "max by (cluster, namespace, pod, tenant_id, project) (") {
+			if c.time != start {
+				t.Errorf("the pods at the start are read at %q, want %s", c.time, start)
+			}
+			continue
+		}
 		if c.time != end {
 			t.Errorf("a query is evaluated at %q, not at the end of the load (%s): %s", c.time, end, q)
 		}
@@ -300,7 +330,7 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 				t.Errorf("a kube-state-metrics query misses the native sidecar: %s", q)
 			}
 		case strings.Contains(q, "count_over_time"):
-			if !strings.Contains(q, "container_memory_working_set_bytes{container!=\"\",container!=\"POD\"}[300s]") {
+			if !strings.Contains(q, "{container!=\"\",container!=\"POD\"}[300s]") {
 				t.Errorf("the samples are not counted over the load: %s", q)
 			}
 		case strings.Contains(q, "container_memory_working_set_bytes"):
@@ -321,9 +351,52 @@ func TestAppContainersReadsEachContainerFromTheStore(t *testing.T) {
 	}
 }
 
-// A duration under a second is still a valid PromQL duration.
-func TestPromSecondsRoundsUpAndIsNeverZero(t *testing.T) {
-	for d, want := range map[time.Duration]string{500 * time.Millisecond: "1s", 0: "1s", 90*time.Second + time.Millisecond: "91s", 5 * time.Minute: "300s"} {
+// A window off the second and off the minute: every query keeps inside the load, and the range
+// queries' last evaluation is its end.
+func TestAppContainersKeepsInsideALoadOffTheSecond(t *testing.T) {
+	type asked struct{ path, query, time, start, end string }
+	var calls []asked
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := r.URL.Query()
+		calls = append(calls, asked{r.URL.Path, v.Get("query"), v.Get("time"), v.Get("start"), v.Get("end")})
+		kind := "vector"
+		if r.URL.Path == "/api/v1/query_range" {
+			kind = "matrix"
+		}
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":%q,"result":[]}}`, kind)
+	}))
+	defer store.Close()
+	s := ClusterSampler{Metrics: &MetricsStore{URL: store.URL, Client: store.Client(), ClusterLabel: "cluster"}}
+	end := time.Date(2026, 12, 24, 12, 5, 30, 700e6, time.UTC)
+	if _, err := s.AppContainers(context.Background(), LoadWindow{End: end, Duration: 330 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	unix := func(at time.Time) string { return strconv.FormatInt(at.Unix(), 10) }
+	last, first := end.Truncate(time.Second), end.Add(-330*time.Second).Truncate(time.Second).Add(time.Second)
+	for _, c := range calls {
+		switch {
+		case c.path == "/api/v1/query_range":
+			if c.end != unix(last) {
+				t.Errorf("a range query ends at %s, want %s: %s", c.end, unix(last), c.query)
+			}
+			from := last.Add(-5 * time.Minute)
+			if strings.Contains(c.query, "rate(") {
+				from = last.Add(-time.Minute)
+			}
+			if c.start != unix(from) {
+				t.Errorf("a range query starts at %s, want %s, a whole number of minutes before the end: %s", c.start, unix(from), c.query)
+			}
+		case strings.Contains(c.query, "["):
+			if c.time != unix(last) || !strings.Contains(c.query, "[329s]") {
+				t.Errorf("a window reaches outside the load from %s to %s: at %s, %s", first, last, c.time, c.query)
+			}
+		}
+	}
+}
+
+// A duration under a second is still a valid PromQL duration, and none reaches past its span.
+func TestPromSecondsRoundsDownAndIsNeverZero(t *testing.T) {
+	for d, want := range map[time.Duration]string{500 * time.Millisecond: "1s", 0: "1s", 90*time.Second + 999*time.Millisecond: "90s", 5 * time.Minute: "300s"} {
 		if got := promSeconds(d); got != want {
 			t.Errorf("promSeconds(%s) = %s, want %s", d, got, want)
 		}

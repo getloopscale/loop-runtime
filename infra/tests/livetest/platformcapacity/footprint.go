@@ -57,8 +57,10 @@ type ContainerUsage struct {
 	CPUAvgCores    *float64 `json:"cpu_avg_cores,omitempty"`
 	CPUPeakCores   *float64 `json:"cpu_peak_cores,omitempty"`
 	MemoryMaxBytes *float64 `json:"memory_max_bytes,omitempty"`
-	// Samples is how many working-set samples cAdvisor took of the container inside the load.
-	Samples *float64 `json:"samples,omitempty"`
+	// Samples and CPUSamples are how many working-set and CPU samples cAdvisor took of the
+	// container inside the load.
+	Samples    *float64 `json:"samples,omitempty"`
+	CPUSamples *float64 `json:"cpu_samples,omitempty"`
 }
 
 // AppPod is a pod of a tenant app that was active at some point of the load.
@@ -171,9 +173,23 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 	}
 	containers := map[podKey][]ContainerUsage{}
 	for _, c := range found.Containers {
+		if !ours[c.TenantID] || !isCell(c.Cluster) {
+			continue
+		}
 		k := podKey{c.Cluster, c.Namespace, c.Pod}
-		if _, listed := pods[k]; listed {
-			containers[k] = append(containers[k], c)
+		containers[k] = append(containers[k], c)
+		// A pod that came up after the pod list's last evaluation still counts.
+		if _, listed := pods[k]; !listed {
+			pods[k] = AppPod{Cluster: c.Cluster, Namespace: c.Namespace, Pod: c.Pod, TenantID: c.TenantID, Project: c.Project}
+		}
+	}
+	// A pod with no container at the end of the load ended during it: its containers were not
+	// read, so it is not counted, and the step is no proof.
+	ended := 0
+	for k := range pods {
+		if len(containers[k]) == 0 {
+			ended++
+			delete(pods, k)
 		}
 	}
 	keys := make([]podKey, 0, len(pods))
@@ -212,7 +228,7 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 			} else {
 				cell.MemoryRequestedBytes += *c.MemoryRequestBytes
 			}
-			if c.Samples == nil || *c.Samples < wantSamples {
+			if c.Samples == nil || *c.Samples < wantSamples || c.CPUSamples == nil || *c.CPUSamples < wantSamples {
 				fewSamples++
 			}
 			if c.Container == SidecarContainer {
@@ -289,6 +305,9 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 	if len(foreign) > 0 {
 		why("pods of the run are on %s, which is not a cell of the run", strings.Join(foreign, ", "))
 	}
+	if ended > 0 {
+		why("%d pods of the run ended during the load and were not measured", ended)
+	}
 	if noApp > 0 {
 		why("%d of %d pods have no app container", noApp, f.Pods)
 	}
@@ -296,7 +315,7 @@ func Footprint(found AppPods, want FootprintExpectation) StepFootprint {
 		why("%d of %d pods have no %s container: its request is projected and its usage unmeasured", projected, f.Pods, SidecarContainer)
 	}
 	if fewSamples > 0 {
-		why("%d containers have fewer than %.0f working-set samples inside the load", fewSamples, wantSamples)
+		why("%d containers have fewer than %.0f working-set or CPU samples inside the load", fewSamples, wantSamples)
 	}
 	if noCPURequest > 0 {
 		why("%d containers have no CPU request series", noCPURequest)
@@ -376,8 +395,20 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 		return AppPods{}, errors.New("no metrics store: the containers' usage comes from cAdvisor there")
 	}
 	by := s.Metrics.ClusterLabel
-	span := promSeconds(w.Duration)
+	// The store's times are whole seconds: the window starts at the first second inside the
+	// load and ends at the last, so no sample from before or after it counts.
+	end := w.End.Truncate(time.Second)
 	start := w.End.Add(-w.Duration)
+	if t := start.Truncate(time.Second); t.Before(start) {
+		start = t.Add(time.Second)
+	}
+	spanned := max(end.Sub(start), time.Second)
+	span := promSeconds(spanned)
+	// A range query evaluates from its start every step: started a whole number of steps
+	// before the end, its last evaluation is the end itself.
+	alignedTo := func(from time.Duration) time.Time {
+		return end.Add(-time.Duration(int64(max(from, 0)/CadvisorScrapeInterval)) * CadvisorScrapeInterval)
+	}
 	pods := appPodSeries(by)
 	keep := fmt.Sprintf(`* on (%[1]s, namespace, pod) group_left (tenant_id, project) %[2]s`, by, pods)
 	group := fmt.Sprintf(`%s, namespace, pod, container`, by)
@@ -389,19 +420,28 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 			group, family, selector, sidecarSelector(selector))
 	}
 	working := `container_memory_working_set_bytes{container!="",container!="POD"}`
-	at := func(query string) ([]storeSample, error) { return s.Metrics.vectorAt(ctx, query, w.End) }
+	at := func(query string) ([]storeSample, error) { return s.Metrics.vectorAt(ctx, query, end) }
 
 	var out AppPods
-	// Every pod active at a scrape of the load, so a pod replaced during it still counts.
-	samples, err := s.Metrics.rangeMax(ctx, fmt.Sprintf(`max by (%s, namespace, pod, tenant_id, project) (%s)`, by, pods), start, w.End, CadvisorScrapeInterval)
+	// Every pod active at its start or at a scrape of the load up to its end, so a pod replaced
+	// during it still counts.
+	podQuery := fmt.Sprintf(`max by (%s, namespace, pod, tenant_id, project) (%s)`, by, pods)
+	atStart, err := s.Metrics.vectorAt(ctx, podQuery, start)
 	if err != nil {
 		return AppPods{}, err
 	}
-	for _, sm := range samples {
-		if sm.Metric["pod"] == "" {
+	during, err := s.Metrics.rangeMax(ctx, podQuery, alignedTo(spanned), end, CadvisorScrapeInterval)
+	if err != nil {
+		return AppPods{}, err
+	}
+	seen := map[AppPod]bool{}
+	for _, sm := range append(atStart, during...) {
+		p := AppPod{Cluster: sm.Metric[by], Namespace: sm.Metric["namespace"], Pod: sm.Metric["pod"], TenantID: sm.Metric["tenant_id"], Project: sm.Metric["project"]}
+		if p.Pod == "" || seen[p] {
 			continue
 		}
-		out.Pods = append(out.Pods, AppPod{Cluster: sm.Metric[by], Namespace: sm.Metric["namespace"], Pod: sm.Metric["pod"], TenantID: sm.Metric["tenant_id"], Project: sm.Metric["project"]})
+		seen[p] = true
+		out.Pods = append(out.Pods, p)
 	}
 	slices.SortFunc(out.Pods, func(a, b AppPod) int {
 		return strings.Compare(a.Cluster+"/"+a.Namespace+"/"+a.Pod, b.Cluster+"/"+b.Namespace+"/"+b.Pod)
@@ -424,13 +464,14 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 		{func() ([]storeSample, error) {
 			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(span), keep))
 		}, func(c *ContainerUsage, v float64) { c.CPUAvgCores = &v }},
-		// The peak: a rate every scrape from the first whose window lies inside the load.
+		// The peak: a rate every scrape up to the end of the load, from the first whose window
+		// lies inside it.
 		{func() ([]storeSample, error) {
-			from := start.Add(CPUPeakRateWindow)
-			if from.After(w.End) {
+			if spanned < CPUPeakRateWindow {
 				return nil, nil
 			}
-			return s.Metrics.rangeMax(ctx, fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(promSeconds(CPUPeakRateWindow)), keep), from, w.End, CadvisorScrapeInterval)
+			return s.Metrics.rangeMax(ctx, fmt.Sprintf(`max by (%[1]s, tenant_id, project) (%[2]s %[3]s)`, group, cpu(promSeconds(CPUPeakRateWindow)), keep),
+				alignedTo(spanned-CPUPeakRateWindow), end, CadvisorScrapeInterval)
 		}, func(c *ContainerUsage, v float64) { c.CPUPeakCores = &v }},
 		// Raw samples inside the load: no lookback reaches before it.
 		{func() ([]storeSample, error) {
@@ -439,6 +480,9 @@ func (s ClusterSampler) AppContainers(ctx context.Context, w LoadWindow) (AppPod
 		{func() ([]storeSample, error) {
 			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (sum by (%[1]s) (max by (%[1]s, id) (count_over_time(%[2]s[%[3]s]))) %[4]s)`, group, working, span, keep))
 		}, func(c *ContainerUsage, v float64) { c.Samples = &v }},
+		{func() ([]storeSample, error) {
+			return at(fmt.Sprintf(`max by (%[1]s, tenant_id, project) (sum by (%[1]s) (max by (%[1]s, id, cpu) (count_over_time(container_cpu_usage_seconds_total{container!="",container!="POD"}[%[2]s]))) %[3]s)`, group, span, keep))
+		}, func(c *ContainerUsage, v float64) { c.CPUSamples = &v }},
 	}
 	type key struct{ cluster, namespace, pod, container string }
 	found := map[key]*ContainerUsage{}
@@ -483,7 +527,8 @@ func sidecarSelector(selector string) string {
 	return strings.TrimSuffix(selector, "}") + "," + match + "}"
 }
 
-// promSeconds is a PromQL duration of whole seconds, rounded up, and never zero.
+// promSeconds is a PromQL duration of whole seconds, rounded down, and never zero: a window
+// never reaches past the span it measures.
 func promSeconds(d time.Duration) string {
-	return fmt.Sprintf("%ds", max(int64(math.Ceil(d.Seconds())), 1))
+	return fmt.Sprintf("%ds", max(int64(d/time.Second), 1))
 }
