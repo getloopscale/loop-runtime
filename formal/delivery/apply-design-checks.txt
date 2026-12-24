@@ -8,6 +8,8 @@ quick apply-design-barrier-safety pass
 deep apply-design-barrier-deep-safety pass
 quick apply-design-backend-safety pass
 quick apply-design-update-safety pass
+quick apply-design-handoff-safety pass
+deep apply-design-handoff-deep-safety pass
 quick apply-design-issuance-safety pass
 quick apply-design-issuance-deletion-safety pass
 deep apply-design-issuance-deep-safety pass
@@ -101,4 +103,7 @@ quick apply-design-progress-canary-without-bound-result property:Resolves
 deep apply-design-progress-issuance-deep pass
 quick apply-design-progress-deletion pass
 quick apply-design-progress-deletion-without-evidence property:DeletionCompletes
+quick apply-design-progress-handoff pass
+quick apply-design-progress-handoff-without-rename-back property:HeldReleased
+quick apply-design-progress-handoff-without-recovery property:HeldReleased
 quick apply-design-pending-without-evidence pass

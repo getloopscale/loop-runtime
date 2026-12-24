@@ -12,7 +12,7 @@
 #   quick (default): every model at the bounds CI checks, a few minutes.
 #   deep: larger bounds (three revisions, health that flaps, two epochs with
 #   progress, a return to the first cell, a status binding with three records
-#   and two resources). It needs more memory and time than a
+#   and two resources, two failed requests in a handoff). It needs more memory and time than a
 #   hosted runner has, so it runs by hand on a dedicated host, never in CI; the
 #   pull request that changes the models records its result with the SHA.
 #   Two combinations are in no profile, because TLC does not finish them on
@@ -67,7 +67,7 @@ group_of() {
   case "$1" in
     ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
     StatusBinding) echo status-binding ;;
-    ApplyProtection|ApplyProtocol) echo apply-protocol ;;
+    ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
@@ -192,6 +192,13 @@ check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
 check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
 check status-without-no-pending StatusBinding property:ApplyKept 10
 check status-without-rebind-request StatusBinding property:LatestHeard 10
+
+# Field ownership of one applied object: the attempt's manager while it writes,
+# the stable manager at rest, and recovery after a restart (#1247).
+check field-ownership FieldOwnership pass 10
+check field-ownership-without-rename-back FieldOwnership invariant:NoOrphanEntry 10
+check field-ownership-without-recovery FieldOwnership invariant:NoOrphanEntry 10
+check field-ownership-unconditional FieldOwnership invariant:OtherKept 10
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10

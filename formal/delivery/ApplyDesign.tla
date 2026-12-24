@@ -21,6 +21,7 @@ CONSTANTS
   NRev,          \* revisions A, B, C (1..3); C repeats A's server content
   NSteps,        \* canary steps after 100/0: 1 means 0/100, 3 means 20, 50, 100
   MaxLosses,     \* losses of the weighted object
+  MaxOpFailures, \* refusals and crashes of the requests of a handoff
   NAttempts,     \* slots of the write barrier
   ScaleBudget,   \* writes of /scale and configuration changes per server root
   Mechanisms,    \* subset of the mechanism names below
@@ -46,6 +47,8 @@ CONSTANTS
   GScaleBounds,  \* the admission checks the ScaledObject's minimum, not only the pause
   GNoWriterExemption, \* the admission applies the bounds to the operator's writes too
                  \* its attempt carries (FALSE is a mutant of the environment, not of ours)
+  GRenameBack,   \* the operator hands the fields of a patch back to its stable manager
+  GRecoverHeld,  \* a new generation hands back the fields an older one left held
   GRouteAfterTable, \* HTTP at zero: the route moves to the interceptor only once it routes the host
   GMinAfterRoute,   \* ... the minimum drops to zero only once the route is on the interceptor
   GDropAfterRoute,  \* ... the InterceptorRoute goes only once the route is back on the Service
@@ -70,6 +73,13 @@ On(m) == m \in Mechanisms
 \* "scale"      KEDA, the HPA and mode changes act on the servers
 \* "pause"      the administrator pauses and resumes
 \* "worker"     the candidate's worker can fail
+\* "handoff"    a patch takes three requests through the barrier: a rename of
+\*              the operator's entry in managedFields to the attempt's, the
+\*              apply under the attempt's manager, and a rename back; each is a
+\*              barrier attempt of its own, conditional on the resourceVersion.
+\*              FieldOwnership.tla checks which manager holds which field; here
+\*              fl.held records an entry an attempt holds, by the generation
+\*              that renamed it.
 
 Revs == 1..NRev
 Comps == {"srv", "wrk"}
@@ -86,7 +96,10 @@ Steps == 0..NSteps               \* index of the canary step; NSteps is 100%
 UnitStates == {"none", "Preparing", "Retained", "Retiring", "Terminating", "Gone"}
 Live(s) == s \in {"Preparing", "Retained", "Retiring", "Terminating"}
 \* Resources written through the barrier.
-ResKinds == {"unit", "update", "weighted", "secret", "analysis"}
+ResKinds == {"unit", "update", "weighted", "secret", "analysis", "rename", "back"}
+\* The conditional updates of an existing object: the patch and, with the
+\* handoff, the two renames of its managedFields.
+UpdateKinds == {"update", "rename", "back"}
 
 VARIABLES
   auth,      \* the administrative record: gen, applied (generation allowed to write), ver, phase
@@ -190,7 +203,7 @@ Dest(u) == IF GExclusiveIssuer THEN u ELSE <<1, "srv">>
 FreeSlot == {a \in Attempts : att[a].st = "free"}
 NoRun == [uid |-> 0, gen |-> 0, step |-> 0, w |-> 0, done |-> FALSE]
 NoAtt == [st |-> "free", prod |-> "op", kind |-> "unit", u |-> NoUnit, rv |-> 0, gen |-> 0, phaseRead |-> "Open",
-          lost |-> FALSE, ev |-> "none"]
+          lost |-> FALSE, ev |-> "none", next |-> FALSE, nrv |-> 0]
 
 \* The monitor; each action ends with Mon.
 MonFinal == CASE Witness = 1 -> 4 [] Witness = 2 -> 3 [] Witness = 3 -> 4 [] Witness = 4 -> 3
@@ -313,7 +326,7 @@ Init ==
   /\ ns = [app |-> "Active", exec |-> "Active", listed |-> {}, verified |-> FALSE, cleaned |-> {}]
   /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {}]
   /\ fl = [foreign |-> ~GExclusiveNamespace, foreignHit |-> FALSE, leaked |-> FALSE,
-           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}]
+           stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0]
   /\ mon = 0
 
 -----------------------------------------------------------------------------
@@ -416,8 +429,9 @@ CoreDelete ==
 Send(kind, prod, u) ==
   \E a \in FreeSlot :
     att' = [att EXCEPT ![a] = [st |-> "sent", prod |-> prod, kind |-> kind, u |-> u,
-                               rv |-> IF kind = "update" THEN urv[u] ELSE 0,
-                               gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none"]]
+                               rv |-> IF kind \in UpdateKinds THEN urv[u] ELSE 0,
+                               gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
+                               next |-> FALSE, nrv |-> 0]]
 
 Pending(kind, u) == \E a \in Attempts : att[a].kind = kind /\ att[a].u = u /\ att[a].st # "free"
 
@@ -450,10 +464,21 @@ Timeout(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
+\* A request of a handoff that fails without storing takes one of the
+\* MaxOpFailures the environment has: each retry is admitted again, and the
+\* record's version would otherwise grow without bound (a progress
+\* configuration has no view to abstract it).
+OpHandoff(a) == On("handoff") /\ att[a].prod = "op" /\ att[a].kind \in UpdateKinds
+OpFail(a) ==
+  IF OpHandoff(a)
+    THEN fl.fails < MaxOpFailures /\ fl' = [fl EXCEPT !.fails = @ + 1]
+    ELSE UNCHANGED fl
+
 Crash(a) ==
   /\ att[a].st \in {"admitted", "executing"}
   /\ att' = [att EXCEPT ![a].st = "dead", ![a].lost = TRUE]
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ OpFail(a)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* A server root created while a pause is effective starts at zero replicas:
@@ -479,14 +504,19 @@ StoreUnit(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, retired, snap, cn, trafVars, pz, secret, ns, wk>>
   /\ Mon
 
-\* A patch of an existing object, conditional on its resourceVersion.
+\* A patch of an existing object, conditional on its resourceVersion. The
+\* operator sends a patch only when a dry run shows it changes the object
+\* (Writer.Apply), so a stored patch always moves the resourceVersion.
 StoreUpdate(a) ==
   /\ Running(a) /\ att[a].kind = "update"
   /\ LET u == att[a].u IN
        IF urv[u] = att[a].rv /\ st[u] \in {"Preparing", "Retained"}
          THEN /\ att' = [att EXCEPT ![a].st = "stored"]
               /\ urv' = [urv EXCEPT ![u] = @ + 1]
-              /\ LateStore(a)
+              \* Under the handoff the apply's attempt holds what it stored until
+              \* the rename back, with or without a rename before it.
+              /\ fl' = [fl EXCEPT !.leaked = @ \/ Gone, !.stale = @ \/ att[a].gen < auth.applied,
+                                  !.held = IF OpHandoff(a) THEN @ \cup {<<u, att[a].gen>>} ELSE @]
          ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
               /\ UNCHANGED <<urv, fl>>
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
@@ -520,7 +550,8 @@ StoreSecret(a) ==
 Refuse(a) ==
   /\ att[a].st = "admitted"
   /\ att' = [att EXCEPT ![a].st = "refused"]
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ OpFail(a)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Evidence that ends an attempt (plan section 4.3). The API server's internal
@@ -551,11 +582,11 @@ CreatedPresent(a) ==
     [] OTHER                    -> FALSE
 
 ReadUID(a) ==
-  /\ att[a].kind # "update" /\ att[a].st = "stored" /\ att[a].ev = "none" /\ CreatedPresent(a)
+  /\ att[a].kind \notin UpdateKinds /\ att[a].st = "stored" /\ att[a].ev = "none" /\ CreatedPresent(a)
   /\ SetEv(a, "uid") /\ EvidenceUnchanged /\ Mon
 
 PreconditionMoved(a) ==
-  /\ att[a].kind = "update" /\ att[a].st # "free" /\ att[a].ev = "none" /\ urv[att[a].u] # att[a].rv
+  /\ att[a].kind \in UpdateKinds /\ att[a].st # "free" /\ att[a].ev = "none" /\ urv[att[a].u] # att[a].rv
   /\ SetEv(a, "precondition") /\ EvidenceUnchanged /\ Mon
 
 AuditEvidence(a) ==
@@ -605,11 +636,28 @@ RetryCreate(a) ==
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
 
+\* The handoff (#1247). The operator decides on what it knows: the record (an
+\* attempt it holds open may still store), the requests of its own generation
+\* it still waits on, and the answers it received. An entry is held from the
+\* rename that stored it to the rename back that stored.
+Busy(u) ==
+  \E a \in Attempts : /\ att[a].u = u /\ att[a].kind \in UpdateKinds
+                     /\ \/ a \in pend
+                        \/ att[a].st = "sent" /\ att[a].gen = auth.gen
+EntryHeld(u) == \E g \in 1..2 : <<u, g>> \in fl.held
+\* A rename whose stored answer the operator received, whose apply it has not
+\* sent.
+RenameAnswered(a, u) ==
+  att[a].kind = "rename" /\ att[a].u = u /\ att[a].st = "stored" /\ att[a].ev = "answer" /\ ~att[a].next
+
 \* An attempt out of the record whose execution ended frees its slot. The
 \* API server's execution does not depend on the record: a resolution only
 \* removes the pending entry.
 Forget(a) ==
   /\ att[a].st \in {"refused", "stored", "dead"} /\ a \notin pend /\ ~(rsv.on /\ rsv.a = a)
+  \* The operator still holds the answer of a rename whose apply it has to
+  \* send; a new generation no longer does.
+  /\ ~(RenameAnswered(a, att[a].u) /\ att[a].gen = auth.gen)
   /\ att' = [att EXCEPT ![a] = NoAtt]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
@@ -619,8 +667,83 @@ SendUpdate ==
   /\ On("update") /\ Open /\ Writer /\ FreeSlot # {}
   /\ LET u == SrvOf(dec.confirmed) IN
        /\ st[u] = "Retained" /\ ~Pending("update", u) /\ urv[u] <= 2
-       /\ Send("update", "op", u)
+       /\ IF On("handoff")
+            THEN /\ ~Busy(u) /\ ~EntryHeld(u) /\ ~\E a \in Attempts : RenameAnswered(a, u) /\ att[a].gen = auth.gen
+                 \* A rename when the stable manager holds fields to hand over;
+                 \* otherwise the apply goes alone, on the version read.
+                 /\ \/ Send("rename", "op", u)
+                    \/ Send("update", "op", u)
+            ELSE Send("update", "op", u)
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Another writer of the object (the autoscaler on the replica count, or a
+\* person) moves its resourceVersion between two requests of a handoff. It
+\* takes from the same budget as the failures, so progress is still checked
+\* on a finite graph.
+ForeignWrite(u) ==
+  /\ On("handoff") /\ fl.fails < MaxOpFailures /\ st[u] \in {"Preparing", "Retained"}
+  /\ urv' = [urv EXCEPT ![u] = @ + 1]
+  /\ fl' = [fl EXCEPT !.fails = @ + 1]
+  /\ UNCHANGED <<auth, att, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* Step 1 stored: the entry is the attempt's. The answer carries the new
+\* resourceVersion (nrv), on which the apply is conditional; rv stays the
+\* version the rename was conditional on, whose move is its evidence.
+StoreRename(a) ==
+  /\ Running(a) /\ att[a].kind = "rename"
+  /\ LET u == att[a].u IN
+       IF urv[u] = att[a].rv /\ st[u] \in {"Preparing", "Retained"}
+         THEN /\ att' = [att EXCEPT ![a].st = "stored", ![a].nrv = urv[u] + 1]
+              /\ urv' = [urv EXCEPT ![u] = @ + 1]
+              /\ fl' = [fl EXCEPT !.held = @ \cup {<<u, att[a].gen>>}]
+         ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+              /\ UNCHANGED <<urv, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
+  /\ Mon
+
+\* Step 2 sent: the apply, conditional on the resourceVersion step 1 returned.
+SendApply(a) ==
+  /\ On("handoff") /\ Open /\ Writer /\ FreeSlot # {}
+  /\ RenameAnswered(a, att[a].u) /\ att[a].gen = auth.gen /\ ~Busy(att[a].u)
+  /\ \E b \in FreeSlot :
+       att' = [att EXCEPT ![a].next = TRUE,
+                          ![b] = [st |-> "sent", prod |-> "op", kind |-> "update", u |-> att[a].u, rv |-> att[a].nrv,
+                                  gen |-> auth.gen, phaseRead |-> auth.phase, lost |-> FALSE, ev |-> "none",
+                                  next |-> FALSE, nrv |-> 0]]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Step 3 sent, on a fresh read: the rename back, once the record holds no
+\* request of the handoff open, the operator waits on none, and no stored
+\* rename waits for its apply. It follows an apply stored or refused, a
+\* rename whose answer was lost and then resolved, and a rename back refused
+\* on a moved resourceVersion. An entry an older generation left held is the
+\* new generation's to hand back (recovery).
+SendBack(u) ==
+  /\ On("handoff") /\ Open /\ Writer /\ FreeSlot # {}
+  /\ \E g \in 1..2 :
+       /\ <<u, g>> \in fl.held
+       /\ g = auth.gen => GRenameBack
+       /\ g < auth.gen => GRecoverHeld
+  /\ ~Busy(u) /\ ~\E a \in Attempts : RenameAnswered(a, u) /\ att[a].gen = auth.gen
+  /\ Send("back", "op", u)
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* Step 3 stored: the stable manager holds the operator's fields again.
+\* Neither rename changes a field value, so neither is a stale mutation.
+StoreBack(a) ==
+  /\ Running(a) /\ att[a].kind = "back"
+  /\ LET u == att[a].u IN
+       IF urv[u] = att[a].rv /\ st[u] \in {"Preparing", "Retained"}
+         THEN /\ att' = [att EXCEPT ![a].st = "stored"]
+              /\ urv' = [urv EXCEPT ![u] = @ + 1]
+              /\ fl' = [fl EXCEPT !.held = {h \in @ : h[1] # u}]
+         ELSE /\ att' = [att EXCEPT ![a].st = "refused"]
+              /\ UNCHANGED <<urv, fl>>
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, st, retired, snap, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Cleanup during closing rewrites the root (finalizer removal), which also
@@ -1551,7 +1674,8 @@ Next ==
                          \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
                          \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
                          \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
-  \/ ResolveWrite \/ SendUpdate
+                         \/ StoreRename(a) \/ SendApply(a) \/ StoreBack(a)
+  \/ ResolveWrite \/ SendUpdate \/ \E u \in Units : SendBack(u) \/ ForeignWrite(u)
   \/ \E u \in Units : CleanupPatch(u) \/ Issue(u) \/ CollectSecret(u) \/ RootReady(u)
                       \/ DeleteRoot(u) \/ FinalizeRoot(u) \/ WorkerHeal(u)
                       \/ RecreateChain(u) \/ KedaDecide(u) \/ HpaDecide(u, 1) \/ HpaDecide(u, 2) \/ KedaAdmit(u)
@@ -1608,6 +1732,7 @@ TypeOK ==
   /\ inflight \subseteq Routers \X Units \X {"svc", "icpt"}
   /\ \A d \in Units : secret[d] \in UnitsOrNone
   /\ wk.active \in Units
+  /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures
 
 NoForeignMutation == ~fl.foreignHit
 NoResurrection == ~fl.leaked
@@ -1709,16 +1834,19 @@ EnvironmentSettles ==
   <>[][~(Lose \/ WorkerFail \/ InvalidateRequest \/ \E a \in Attempts : Crash(a) \/ Timeout(a))]_vars
 
 StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ StoreAnalysis(a)
+                \/ StoreRename(a) \/ StoreBack(a)
 
 Fairness ==
   /\ \A a \in Attempts : /\ WF_vars(Admit(a) \/ Deny(a)) /\ SF_vars(StoreAny(a))
                          /\ WF_vars(ResolveRead(a)) /\ WF_vars(Forget(a))
                          /\ WF_vars(DeliverResult(a)) /\ WF_vars(ReadUID(a))
                          /\ WF_vars(PreconditionMoved(a)) /\ WF_vars(AuditEvidence(a))
+                         /\ WF_vars(SendApply(a))
   /\ WF_vars(ResolveWrite)
   /\ \A u \in Units : /\ WF_vars(CollectSecret(u)) /\ WF_vars(RootReady(u)) /\ WF_vars(DeleteRoot(u))
                       /\ WF_vars(FinalizeRoot(u)) /\ WF_vars(WorkerHeal(u)) /\ WF_vars(KedaLand(u))
                       /\ WF_vars(HpaLand(u)) /\ WF_vars(KedaAdmit(u)) /\ WF_vars(HpaAdmit(u)) /\ WF_vars(Issue(u)) /\ WF_vars(CleanupPatch(u))
+                      /\ WF_vars(SendBack(u))
   /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
@@ -1764,6 +1892,15 @@ CompensationCompletes ==
 RetirementCompletes ==
   \A u \in Units : (Open /\ st[u] = "Retained" /\ u \notin TrueProtected)
                      ~> ((st[u] = "Gone" /\ \A d \in Units : secret[d] # u) \/ u \in TrueProtected \/ ~Open)
+
+\* An entry a chain renamed to its attempt goes back to the stable manager,
+\* or the object stops being the operator's to write (deleted, or the barrier
+\* closed for the deletion of the environment). A conflict, a lost answer and
+\* a change of leader only delay it.
+HeldReleased ==
+  EnvironmentSettles =>
+    \A u \in Units : \A g \in 1..2 :
+      (<<u, g>> \in fl.held) ~> (<<u, g>> \notin fl.held \/ ~Live(st[u]) \/ ~Open)
 
 \* With evidence, a deletion ends acknowledged and empty.
 DeletionCompletes == core.deleting ~> (fl.ack /\ EnvObjects = {})
