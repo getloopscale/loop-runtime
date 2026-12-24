@@ -21,6 +21,9 @@ type Params struct {
 	Namespace string
 	// Image is the pod image every workload runs, present on the nodes.
 	Image string
+	// Start is when the sequence starts, from the harness's clock: the cron window of the
+	// event trigger is placed from it (quietWindow).
+	Start time.Time
 }
 
 // producer makes one object of a component's root, named after base. Each piece of the
@@ -116,28 +119,24 @@ func deployment(p Params, c Component, base string) map[string]any {
 	}
 }
 
-// neverOpen is a cron window, from 00:00 to 00:05 UTC on January 1, that no sequence runs in
-// (CheckOutsideTheCronWindow): an event trigger that never fires.
-var neverOpen = map[string]any{"timezone": "Etc/UTC", "start": "0 0 1 1 *", "end": "5 0 1 1 *", "desiredReplicas": "2"}
-
-// CheckOutsideTheCronWindow refuses to start a sequence that could run while neverOpen is
-// open, which would scale its workloads by the clock instead of by its seed. A sequence
-// lasts minutes, so it refuses from an hour before the window to its end.
-func CheckOutsideTheCronWindow(now time.Time) error {
-	now = now.UTC()
-	window := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
-	if now.Month() == time.December && now.Day() == 31 {
-		window = window.AddDate(1, 0, 0)
+// quietWindow is the cron window of an event trigger that never fires while a sequence runs:
+// five minutes a day, starting twelve hours after the sequence starts, on any date. A sequence
+// lasts minutes, so the window's last opening before it is twelve hours behind and its next one
+// twelve hours ahead.
+func quietWindow(start time.Time) map[string]any {
+	open := start.UTC().Add(12 * time.Hour)
+	shut := open.Add(5 * time.Minute)
+	return map[string]any{
+		"timezone":        "Etc/UTC",
+		"start":           fmt.Sprintf("%d %d * * *", open.Minute(), open.Hour()),
+		"end":             fmt.Sprintf("%d %d * * *", shut.Minute(), shut.Hour()),
+		"desiredReplicas": "2",
 	}
-	if !now.Before(window.Add(-time.Hour)) && now.Before(window.Add(5*time.Minute)) {
-		return fmt.Errorf("releaseprop: %s is within an hour of the cron window of the event trigger (%s to %s UTC); run the sequences after it", now.Format(time.RFC3339), window.Format(time.RFC3339), window.Add(5*time.Minute).Format("15:04"))
-	}
-	return nil
 }
 
 func scaledObject(p Params, c Component, base string) map[string]any {
 	minReplicas, maxReplicas := int64(1), int64(1)
-	triggers := []any{map[string]any{"type": "cron", "metadata": neverOpen}}
+	triggers := []any{map[string]any{"type": "cron", "metadata": quietWindow(p.Start)}}
 	switch c.Scale {
 	case ScaleFixedTwo:
 		minReplicas, maxReplicas = 2, 2

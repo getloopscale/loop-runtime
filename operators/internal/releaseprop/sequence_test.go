@@ -4,6 +4,7 @@
 package releaseprop
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -111,20 +112,18 @@ func named(cs []Component, name string) bool {
 	return false
 }
 
-func TestNoSequenceRunsInTheCronWindow(t *testing.T) {
-	for _, tc := range []struct {
-		at   string
-		runs bool
-	}{
-		{"2026-12-31T22:59:59Z", true}, {"2026-12-31T23:00:00Z", false}, {"2027-01-01T00:02:00Z", false},
-		{"2027-01-01T00:05:00Z", true}, {"2027-06-01T00:02:00Z", true},
-	} {
-		at, err := time.Parse(time.RFC3339, tc.at)
+// The event trigger's window opens twelve hours from the start of the sequence, whatever the
+// date: on the eve of a new year as on any other day.
+func TestTheCronWindowIsAwayFromTheSequence(t *testing.T) {
+	for _, at := range []string{"2026-12-31T23:30:00Z", "2027-01-01T00:02:00Z", "2027-06-15T11:58:00Z"} {
+		start, err := time.Parse(time.RFC3339, at)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := CheckOutsideTheCronWindow(at); (err == nil) != tc.runs {
-			t.Errorf("at %s: %v, want runs %t", tc.at, err, tc.runs)
+		w := quietWindow(start)
+		open, shut := start.Add(12*time.Hour), start.Add(12*time.Hour+5*time.Minute)
+		if w["start"] != fmt.Sprintf("%d %d * * *", open.Minute(), open.Hour()) || w["end"] != fmt.Sprintf("%d %d * * *", shut.Minute(), shut.Hour()) || w["timezone"] != "Etc/UTC" {
+			t.Errorf("from %s: window %v, want it daily from %s to %s UTC", at, w, open.Format("15:04"), shut.Format("15:04"))
 		}
 	}
 }
