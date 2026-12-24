@@ -111,6 +111,7 @@ type Deps struct {
 // loop by hand.
 func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	reconcile := newReconcileLoop(cfg, d, logger)
+	provisioner := newDomainProvisioner(cfg, d, logger)
 	loops := []Loop{
 		{"build-reconcile", reconcile.Start},
 		{"build-reaper", newBuildReaper(cfg, d, reconcile, logger).Start},
@@ -122,8 +123,15 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 		{"build-gc", builds.NewBuildGC(&store.PostgresBuildGCStore{DB: d.WorkerPool}, logger, time.Hour, 30*24*time.Hour, 10).Start},
 		// ADR-0047 audit_log retention (1 year); prunes nightly at 02:00.
 		{"audit-log-pruner", audit.NewAuditLogPruner(&store.PostgresAuditLogPruneStore{Pool: d.WorkerPool.Pool}, audit.AuditLogPrunerOpts{Logger: logger}).Start},
-		{"domain-provisioner", newDomainProvisioner(cfg, d, logger).Start},
+		{"domain-provisioner", provisioner.Start},
 		{"domain-health-checker", newDomainHealthChecker(cfg, d, logger).Start},
+	}
+	// A domain the API marks verified or removing, in this process or another, wakes the
+	// provisioner instead of waiting for its next scan (#1352). The listener holds one
+	// connection of its own, outside the pool's count, for as long as it listens.
+	if d.WorkerPool != nil && d.WorkerPool.Pool != nil {
+		loops = append(loops, Loop{"domain-work-listener",
+			domainsadapter.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{
