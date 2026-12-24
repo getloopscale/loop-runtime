@@ -290,6 +290,15 @@ jobs:
           go vet -tags envtest ./api/internal/k8s/apirbac/
           go test -tags envtest -count=1 -v ./api/internal/k8s/apirbac/
 
+      # The submitter against the full Workflow CRD the build cluster runs (#1368).
+      - name: Workflow submitter on the Workflow CRD (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/builds/argo/
+          go test -tags envtest -count=1 -run '^TestWorkflowSubmitter_' ./api/internal/builds/argo/
+
       - name: Test cmd/loop-runtime-ops except the secret scan
         if: matrix.shard == 'ops'
         working-directory: loop-runtime/cmd/loop-runtime-ops
@@ -522,6 +531,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The tenant GitOps server, at the version infra/helm/gitea/values.yaml runs, for the
+      # pusher's tests in api/internal/gitops (#1368).
+      gitea:
+        image: docker.gitea.com/gitea:1.22.6@sha256:538658de667c5d098a274f2f63aa6ec891d88f670cdd5282cf27221ba747dda4
+        env:
+          GITEA__security__INSTALL_LOCK: "true"
+          GITEA__database__DB_TYPE: sqlite3
+          GITEA__server__ROOT_URL: http://localhost:3000/
+          GITEA__server__HTTP_PORT: "3000"
+        ports:
+          - 3000:3000
+        options: >-
+          --health-cmd "curl -fsS http://localhost:3000/api/healthz"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
@@ -630,6 +655,30 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 -p 1 ./internal/db/... ./internal/lock/...
+
+      # An admin with a token, and the organization the pusher writes to.
+      - name: Gitea user, token and organization for the GitOps pusher
+        env:
+          GITEA_CONTAINER: ${{ job.services.gitea.id }}
+        run: |
+          set -euo pipefail
+          docker exec -u git "$GITEA_CONTAINER" gitea admin user create --admin \
+            --username loop-runtime-ci --password "$(openssl rand -hex 16)" --email ci@loop-runtime.test --must-change-password=false
+          token=$(docker exec -u git "$GITEA_CONTAINER" gitea admin user generate-access-token \
+            --username loop-runtime-ci --token-name ci --scopes all --raw)
+          echo "::add-mask::${token}"
+          curl -fsS -X POST -H "Authorization: token ${token}" -H 'Content-Type: application/json' \
+            -d '{"username":"loop-runtime"}' http://localhost:3000/api/v1/orgs >/dev/null
+          echo "GITEA_TEST_TOKEN=${token}" >>"${GITHUB_ENV}"
+
+      - name: GitOps pusher against Gitea (fails if Gitea vanishes, never skips)
+        env:
+          LOOP_RUNTIME_TEST_SERVICES: gitea
+          GITEA_TEST_URL: http://localhost:3000
+        working-directory: loop-runtime/api
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/gitops/
 
   # ---------------------------------------------------------------------------
   # The gate an outside contributor meets. It uses no secret, by construction: of the

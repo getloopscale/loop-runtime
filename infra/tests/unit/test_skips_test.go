@@ -248,3 +248,81 @@ func TestNoCIRunOfTheAPIIsShort(t *testing.T) {
 		}
 	}
 }
+
+var goTestEnvtest = regexp.MustCompile(`(?m)^\s*go test\b.*-tags[ =]envtest\b(.*)$`)
+
+// envtestProblems lists the packages under the modules of root with a test file built only
+// with the envtest tag that no `go test -tags envtest` line of workflow selects: without the
+// tag those tests do not even compile, so nothing else would run them.
+func envtestProblems(t *testing.T, root string, modules []string, workflow string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(workflow) //nolint:gosec // G304: a workflow of this repository or a fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patterns []string
+	for _, line := range goTestEnvtest.FindAllStringSubmatch(string(raw), -1) {
+		for field := range strings.FieldsSeq(line[1]) {
+			if strings.HasPrefix(field, "./") {
+				patterns = append(patterns, filepath.Clean(field))
+			}
+		}
+	}
+	dirs := map[string]bool{}
+	for _, module := range modules {
+		err := filepath.WalkDir(filepath.Join(root, module), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && (d.Name() == "testdata" || d.Name() == "node_modules") {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ParseComments|parser.PackageClauseOnly)
+			if err != nil {
+				return err
+			}
+			for _, group := range f.Comments {
+				if group.Pos() >= f.Package {
+					break
+				}
+				for _, c := range group.List {
+					if strings.HasPrefix(c.Text, "//go:build") && strings.Contains(c.Text, "envtest") {
+						rel, _ := filepath.Rel(root, filepath.Dir(path))
+						dirs[rel] = true
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var problems []string
+	for dir := range dirs {
+		if !slices.ContainsFunc(patterns, func(p string) bool { return patternSelects(p, dir) }) {
+			problems = append(problems, fmt.Sprintf("%s has envtest tests, and no go test -tags envtest line of %s runs it", dir, filepath.Base(workflow)))
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func TestEveryEnvtestPackageOfTheAPIRunsInCI(t *testing.T) {
+	root := repoRoot()
+	for _, p := range envtestProblems(t, root, []string{"api", "pkg"}, filepath.Join(root, ".github", "workflows", "ci.yml")) {
+		t.Error(p)
+	}
+}
+
+func TestTheEnvtestCheckFindsAPackageNoStepRuns(t *testing.T) {
+	root := filepath.Join("testdata", "testskips")
+	got := envtestProblems(t, root, []string{"api"}, filepath.Join(root, "ci.yml"))
+	want := []string{"api/envtestonly has envtest tests, and no go test -tags envtest line of ci.yml runs it"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("problems = %q, want %q", got, want)
+	}
+}

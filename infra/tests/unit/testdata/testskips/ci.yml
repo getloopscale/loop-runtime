@@ -6,3 +6,8 @@ jobs:
         env:
           LOOP_RUNTIME_TEST_SERVICES: postgres
         run: go test -count=1 ./withjob/...
+  envtest:
+    steps:
+      - working-directory: checkout
+        run: |
+          go test -tags envtest -count=1 ./api/envtestrun/
