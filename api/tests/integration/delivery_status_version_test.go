@@ -396,9 +396,15 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 	_ = tx.Rollback(ctx)
 
 	empty, _ := f.beginAdmin(t)
-	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`,
+		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		if _, err := empty.Exec(ctx, q); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, down := range migrationsDownAbove(t, 103) {
+		if _, err := empty.Exec(ctx, migrationStatements(t, down)); err != nil {
+			t.Fatalf("roll back %s: %v", down, err)
 		}
 	}
 	if _, err := empty.Exec(ctx, migrationStatements(t, "000103_delivery_status_version.down.sql")); err != nil {
@@ -467,8 +473,12 @@ func TestDeliveryStatusVersionRollbackRestoresTheFunctionsOf000099(t *testing.T)
 			t.Fatalf("%s: %v", what, err)
 		}
 	}
-	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
+	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`,
+		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		exec(q, q)
+	}
+	for _, down := range migrationsDownAbove(t, 103) {
+		exec("roll back "+down, migrationStatements(t, down))
 	}
 	exec("roll back 000103", migrationStatements(t, "000103_delivery_status_version.down.sql"))
 	restored := deliveryFunctions(t, tx)
