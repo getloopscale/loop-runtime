@@ -222,7 +222,9 @@ func environment(t *testing.T, prefix string) string {
 	return name
 }
 
-func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func writes() *barrier.Store {
+	return &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
+}
 
 func verifier(t *testing.T) *barrier.Verifier {
 	t.Helper()

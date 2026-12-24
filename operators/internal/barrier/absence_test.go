@@ -140,8 +140,32 @@ func TestAttemptOutsideTheEnvironmentIsRefused(t *testing.T) {
 // is never a namespace of an environment, so no environment write can skip the barrier there.
 func TestPlatformNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	env := "platform-env"
-	if err := adminStore().Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+	// The barrier's server may run elsewhere: the records' namespace is refused on its own,
+	// not because it is on the exempt list.
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces("barrier-server")}
+	if err := s.Open(context.Background(), env, 1, platformNamespace); !errors.Is(err, barrier.ErrOutsideEnvironment) {
 		t.Fatalf("an environment was opened in the platform namespace: %v", err)
+	}
+}
+
+// No environment owns a namespace the cleanup admission is not sent CREATEs in: there, a write
+// in the namespace created again for cleanup would not be refused.
+func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
+	s := adminStore()
+	s.Exempt = barrier.ExemptNamespaces(platformNamespace, "cell-infra")
+	for _, ns := range []string{"cell-infra", "kube-system"} {
+		if err := s.Open(context.Background(), "exempt-"+ns, 1, "exempt-"+ns, ns); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+			t.Errorf("an environment was opened with the exempt namespace %s: %v", ns, err)
+		}
+	}
+}
+
+// A store given no exempt namespaces cannot tell an environment's namespace from one the
+// cleanup admission is not sent CREATEs in, so it opens no record.
+func TestStoreOpensNoRecordWithoutTheExemptNamespaces(t *testing.T) {
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
+	if err := s.Open(context.Background(), "no-exempt-list", 1, "no-exempt-list"); err == nil {
+		t.Error("a store without the exempt namespaces opened a record")
 	}
 }
 
