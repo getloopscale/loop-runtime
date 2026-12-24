@@ -70,37 +70,59 @@ func TestAccountStanding_ATrialingSubscriptionIsMeteredAtItsPlan(t *testing.T) {
 	}
 }
 
-// The grace period is counted from delinquent_since, the time the database set: at its end
-// the Account is suspended and keeps its plan, so nothing renders differently.
+// The grace period is counted from delinquent_since and measured on the database's clock,
+// the one that set it: at its end the Account is suspended and keeps its plan, so nothing
+// renders differently.
 func TestAccountStanding_ADelinquentAccountIsSuspendedWhenItsGracePeriodEnds(t *testing.T) {
 	tn1, tn2 := standingSeed(t, "stand-grace", "team", "unpaid")
-	super := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
-	var since time.Time
-	if err := super.QueryRow(context.Background(),
-		`SELECT delinquent_since FROM subscriptions WHERE account_id = 'acct-stand-grace'`).Scan(&since); err != nil {
-		t.Fatalf("read delinquent_since: %v", err)
-	}
-	end := since.Add(testGrace)
 	limits := store.NewPlanLimitsStore(&db.PgxAdapter{Pool: workerPool(t)}, testStanding)
 
 	for _, c := range []struct {
-		at   time.Time
+		name string
+		// left is how much of the grace period is left at the database's now().
+		left time.Duration
 		want standing.State
 	}{
-		{end.Add(-time.Microsecond), standing.Grace},
-		{end, standing.Suspended},
+		{"an hour left", time.Hour, standing.Grace},
+		{"ended a second ago", -time.Second, standing.Suspended},
 	} {
-		limits.Now = func() time.Time { return c.at }
+		since := backdateDelinquency(t, "acct-stand-grace", testGrace-c.left)
 		for _, tenant := range []string{tn1, tn2} {
 			st, err := limits.AccountStanding(context.Background(), tenant)
 			if err != nil {
-				t.Fatalf("standing of %s at %s: %v", tenant, c.at, err)
+				t.Fatalf("%s: standing of %s: %v", c.name, tenant, err)
 			}
-			if st.State != c.want || st.Plan != "team" || !st.GraceEndsAt.Equal(end) {
-				t.Errorf("standing of %s at %s = %+v; want %s on team, grace ending %s", tenant, c.at, st, c.want, end)
+			if st.State != c.want || st.Plan != "team" || !st.GraceEndsAt.Equal(since.Add(testGrace)) {
+				t.Errorf("%s: standing of %s = %+v; want %s on team, grace ending %s", c.name, tenant, st, c.want, since.Add(testGrace))
 			}
 		}
 	}
+}
+
+// backdateDelinquency moves the Account's delinquent_since to ago before the database's
+// now() and returns it. The trigger that derives delinquent_since refuses a writer that
+// sets it, so the write runs as the superuser with the triggers of the session off.
+func backdateDelinquency(t *testing.T, account string, ago time.Duration) time.Time {
+	t.Helper()
+	ctx := context.Background()
+	super := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
+	tx, err := super.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the triggers off: %v", err)
+	}
+	var since time.Time
+	if err := tx.QueryRow(ctx, `UPDATE subscriptions SET delinquent_since = now() - make_interval(secs => $2)
+		WHERE account_id = $1 RETURNING delinquent_since`, account, ago.Seconds()).Scan(&since); err != nil {
+		t.Fatalf("backdate delinquent_since: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	return since
 }
 
 // A canceled subscription ends the paid plan: the Account reads Starter everywhere.
