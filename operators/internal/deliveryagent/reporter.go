@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,7 @@ import (
 // StatusGateway is what the reporter asks of the API's cell gateway; *cellapi.Client is
 // one.
 type StatusGateway interface {
+	Observe(ctx context.Context, o cellapi.Observation) (string, error)
 	StatusVersions(ctx context.Context, environmentUIDs []string) ([]int64, error)
 	ReportStatus(ctx context.Context, s cellapi.Status) (changed bool, err error)
 }
@@ -67,11 +69,23 @@ func (c ReporterConfig) validate() error {
 // The outbox takes it only while that version is still current, so an observation read
 // before any later change is refused, and the next report reads again.
 //
-// The reporter keeps nothing between reports: each report gets the versions again and
-// sends every observation again, changed or not (CheckResend). An unchanged observation
-// is answered unchanged and moves nothing in the outbox.
+// The reporter keeps nothing between reports but its observation session: each report
+// gets the versions again and sends every observation again, changed or not
+// (CheckResend). An unchanged observation is answered unchanged and moves nothing in the
+// outbox.
+//
+// Each report is one report of the reporter's observation session (CellDeadlines'
+// Connect and Send): it opens with Observe, and every status it sends names the session
+// and the report. The session is new for every reporter and every Start, which is one
+// leadership term; the reports of a session count from 1. An environment of the cell the
+// reporter cannot observe is reported so, with the reason, never left out in silence: the
+// API decides nothing about it until a later report of the session carries it.
 type Reporter struct {
 	cfg ReporterConfig
+	// session and seq are the observation session and its latest report. Only the
+	// goroutine that runs Start, or the caller of Report, touches them.
+	session string
+	seq     int64
 }
 
 // NewReporter checks the configuration and returns the reporter.
@@ -82,7 +96,7 @@ func NewReporter(cfg ReporterConfig) (*Reporter, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	return &Reporter{cfg: cfg}, nil
+	return &Reporter{cfg: cfg, session: uuid.NewString()}, nil
 }
 
 // NeedLeaderElection is true, and the model rests on it: only the elected agent runs
@@ -91,8 +105,9 @@ func NewReporter(cfg ReporterConfig) (*Reporter, error) {
 // it sends once any later change moved the version.
 func (r *Reporter) NeedLeaderElection() bool { return true }
 
-// Start reports until ctx ends.
+// Start reports until ctx ends, in an observation session of its own.
 func (r *Reporter) Start(ctx context.Context) error {
+	r.session, r.seq = uuid.NewString(), 0
 	backoff := r.cfg.Interval
 	for {
 		_, err := r.Report(ctx)
@@ -112,24 +127,50 @@ func (r *Reporter) Start(ctx context.Context) error {
 	}
 }
 
-// registered is an environment of the cell and its App namespace.
+// registered is an environment of the cell and its App namespace, or the reason its
+// registrations name no single release to observe.
 type registered struct {
-	uid       string
-	namespace string
+	uid         string
+	namespace   string
+	unavailable string
 }
 
-// Report reports every registered environment once. It returns how many observations
-// the outbox took as a change, and an error when the report could not run: the
-// registrations or the versions could not be read, or the gateway stopped serving the
-// cell. A failure of one environment's read or report is logged and leaves the others.
+// ErrSessionReplaced is a report refused because a later observation session of the
+// cell replaced the reporter's: another agent holds the lease.
+var ErrSessionReplaced = errors.New("status reporter: a later observation session of the cell replaced this one")
+
+// Report reports every registered environment once, in the next report of the session.
+// It returns how many observations the outbox took as a change, and an error when the
+// report could not run: the registrations or the versions could not be read, the report
+// could not be opened, or the gateway stopped serving the cell. A failure of one
+// environment's read or report is reported as such and leaves the others.
 func (r *Reporter) Report(ctx context.Context) (int, error) {
 	envs, err := r.registered(ctx)
 	if err != nil {
 		return 0, err
 	}
+	r.seq++
+	// Connect, and the instant the report is taken: every status below belongs to it.
+	outcome, err := r.cfg.Gateway.Observe(ctx, cellapi.Observation{SessionID: r.session, ReportSeq: r.seq})
+	switch {
+	case err != nil:
+		return 0, notServed(fmt.Errorf("open report %d of the observation session: %w", r.seq, err))
+	case outcome == cellapi.OutcomeStale:
+		return 0, ErrSessionReplaced
+	}
 	changed := 0
-	for start := 0; start < len(envs); start += cellapi.MaxVersionsBatch {
-		chunk := envs[start:min(start+cellapi.MaxVersionsBatch, len(envs))]
+	var observable []registered
+	for _, e := range envs {
+		if e.unavailable == "" {
+			observable = append(observable, e)
+			continue
+		}
+		if err := r.reportUnavailable(ctx, e.uid, e.unavailable); err != nil {
+			return changed, err
+		}
+	}
+	for start := 0; start < len(observable); start += cellapi.MaxVersionsBatch {
+		chunk := observable[start:min(start+cellapi.MaxVersionsBatch, len(observable))]
 		uids := make([]string, len(chunk))
 		for i, e := range chunk {
 			uids[i] = e.uid
@@ -152,9 +193,10 @@ func (r *Reporter) Report(ctx context.Context) (int, error) {
 	return changed, nil
 }
 
-// registered lists the environments registered for the cell with one App namespace,
-// sorted by UID. An environment with more than one registration is left out, as the
-// agent leaves out its commands.
+// registered lists the environments registered for the cell, sorted by UID. One with
+// more than one registration, whose commands the agent leaves out, or whose registration
+// does not name exactly one App namespace, is listed with the reason it cannot be
+// observed.
 func (r *Reporter) registered(ctx context.Context) ([]registered, error) {
 	var regs loopruntimev1.EnvironmentRegistrationList
 	if err := r.cfg.Reader.List(ctx, &regs, client.InNamespace(r.cfg.PlatformNamespace)); err != nil {
@@ -174,15 +216,25 @@ func (r *Reporter) registered(ctx context.Context) ([]registered, error) {
 				app = append(app, ns.Name)
 			}
 		}
+		e := registered{uid: uid}
 		if len(app) == 1 {
-			envs = append(envs, registered{uid: uid, namespace: app[0]})
+			e.namespace = app[0]
+		} else {
+			e.unavailable = cellapi.UnavailableAppNamespaceAmbiguous
 		}
+		envs = append(envs, e)
 	}
 	kept := envs[:0]
+	listed := map[string]bool{}
 	for _, e := range envs {
-		if count[e.uid] == 1 {
-			kept = append(kept, e)
+		switch {
+		case listed[e.uid]:
+			continue
+		case count[e.uid] > 1:
+			e = registered{uid: e.uid, unavailable: cellapi.UnavailableDuplicateRegistration}
 		}
+		listed[e.uid] = true
+		kept = append(kept, e)
 	}
 	sort.Slice(kept, func(i, j int) bool { return kept[i].uid < kept[j].uid })
 	return kept, nil
@@ -201,29 +253,48 @@ func (r *Reporter) reportOne(ctx context.Context, e registered, version int64) (
 	switch {
 	case err != nil:
 		log.Error(err, "read the release to report its status")
-		return false, nil
+		return false, r.reportUnavailable(ctx, e.uid, cellapi.UnavailableReadFailed)
 	case rel == nil:
-		return false, nil
+		return false, r.reportUnavailable(ctx, e.uid, cellapi.UnavailableReleaseMissing)
 	case rel.Spec.Identity.EnvironmentUID != e.uid:
 		// The namespace holds another environment's release: not this one's to report.
 		log.Info("the release names another environment", "release_environment", rel.Spec.Identity.EnvironmentUID)
-		return false, nil
+		return false, r.reportUnavailable(ctx, e.uid, cellapi.UnavailableReleaseMissing)
 	}
-	took, err := r.cfg.Gateway.ReportStatus(ctx, observe(e.uid, version, rel))
+	s := observe(e.uid, version, rel)
+	s.SessionID, s.ReportSeq = r.session, r.seq
+	took, err := r.cfg.Gateway.ReportStatus(ctx, s)
+	return took, r.answered(log, err)
+}
+
+// reportUnavailable says the reporter could not observe the environment in this report,
+// and why. It returns an error only when the gateway stopped serving the cell.
+func (r *Reporter) reportUnavailable(ctx context.Context, uid, reason string) error {
+	log := r.cfg.Log.WithValues("environment", uid, "unavailable", reason)
+	_, err := r.cfg.Gateway.ReportStatus(ctx, cellapi.Status{
+		EnvironmentUID: uid, SessionID: r.session, ReportSeq: r.seq, UnavailableReason: reason,
+	})
+	return r.answered(log, err)
+}
+
+// answered acts on the gateway's answer to one status. It returns an error only when the
+// gateway stopped serving the cell.
+func (r *Reporter) answered(log logr.Logger, err error) error {
 	switch code := cellapi.CodeOf(err); {
 	case err == nil:
-		return took, nil
+		return nil
 	case code == cellapi.CodeUnauthenticated || code == cellapi.CodeForbidden:
-		return false, notServed(fmt.Errorf("report status: %w", err))
+		return notServed(fmt.Errorf("report status: %w", err))
 	case code == cellapi.CodeStatusStale:
-		// The version moved after it was handed out: the next report reads again.
+		// The version moved after it was handed out, or the outbox holds no
+		// acknowledgement of the environment in the cell: the next report reads again.
 		log.V(1).Info("the status is stale", "detail", err.Error())
 	case code != "":
 		log.Error(err, "the outbox refused the status", "code", code)
 	default:
 		log.Error(err, "the status report's outcome is unknown")
 	}
-	return false, nil
+	return nil
 }
 
 // read returns the release in ns, or nil when there is none.
@@ -243,6 +314,13 @@ func observe(environmentUID string, version int64, rel *loopruntimev1.Environmen
 		Revision:       rel.Spec.Revision,
 		Generation:     rel.Generation,
 		SnapshotDigest: digestOf(rel.Spec.Snapshot),
+		Components:     make([]cellapi.Component, 0, len(rel.Status.Components)),
+	}
+	for _, c := range rel.Status.Components {
+		s.Components = append(s.Components, cellapi.Component{
+			Name: c.Name, Role: c.Role, Epoch: c.Epoch, Revision: c.Revision, Generation: c.Generation,
+			State: string(c.State), Reason: c.Reason,
+		})
 	}
 	if c := apimeta.FindStatusCondition(rel.Status.Conditions, loopruntimev1.TypeReady); c != nil {
 		s.ObservedGeneration = c.ObservedGeneration
