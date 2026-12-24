@@ -183,9 +183,23 @@ def group_of(scope, config, module):
     return "runs-mutants"
 
 
+# Checks that run on one TLC worker: with several workers, a liveness counterexample may
+# interleave other steps differently from run to run, and these traces are quoted in reviews
+# (check.sh also fixes TLC's fingerprint function and seed).
+ONE_WORKER = {"commands-without-ahead-rereported"}
+
+# Steps a mutant's counterexample must take in this order (trace-order.sh), where the trace is
+# the finding a review quotes: the API kept the last ahead report to arrive, so the older one
+# replaced the newer one before both acknowledgements and the fact stayed old.
+TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive(1),AckArrive(2)"}
+for config in TRACES:
+    if not any(c == config and e != "pass" for _, c, _, e, _ in CHECKS):
+        sys.exit(f"{config} has a trace but no check that expects a violation")
+
 emit("runs-checks.txt",
-     "# scope group config module expected minutes; written by configs.py, never by hand\n"
-     + "".join(f"{s} {group_of(s, c, m)} {c} {m} {e} {n}\n" for s, c, m, e, n in CHECKS))
+     "# scope group config module expected minutes workers trace; written by configs.py, never by hand\n"
+     + "".join(f"{s} {group_of(s, c, m)} {c} {m} {e} {n} {'1' if c in ONE_WORKER else 'auto'} {TRACES.get(c, '-')}\n"
+               for s, c, m, e, n in CHECKS))
 
 
 def committed(directory):
