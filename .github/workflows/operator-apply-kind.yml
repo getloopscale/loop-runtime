@@ -18,16 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Two cells, each with its own share of the tests and a go test timeout of about twice the
-    # time its tests took (run 51668784282: 717 s for both together). `sequences` runs the
-    # release sequence property, ok-fail-fail-ok and their mutants; `cell` skips exactly those,
-    # so every test runs in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
+    # longest time its tests took. `cell`: 559 s in run 51672262299. `sequences`: 94 s in that
+    # run with seed 2 stopping early on #1465, and about 410 s for the same tests and mutants
+    # when they shared one cell in run 51668784282, the figure the timeout doubles. `sequences`
+    # runs the release sequence property, ok-fail-fail-ok and their mutants; `cell` skips
+    # exactly those, so every test runs in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: cell
             skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
-            timeout: 12m
+            timeout: 19m
           - shard: sequences
             run: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 14m
