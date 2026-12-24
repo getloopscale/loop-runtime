@@ -52,5 +52,21 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\", \"patch\"]\n", To: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\"]\n"}},
 			CaughtBy: []string{"TestOperatorReportsANewerStatusSchemaAsItsServiceAccount"},
 			Cause:    "no matching NewerStatusSchema event in namespace refusal-event within 30s (1 of that reason"},
+		{Name: "the operator reads ConfigMaps across the cell", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: `resources: ["pods", "events"]`, To: `resources: ["pods", "events", "configmaps"]`}},
+			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
+			Cause:    "grants [get list watch] on configmaps; the type matrix derives []"},
+		{Name: "the operator cannot delete a Job", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"jobs\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\"]", To: "resources: [\"jobs\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]"}},
+			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
+			Cause:    "grants [get list watch create update patch] on jobs.batch; the type matrix derives [get list watch create update patch delete]"},
+		{Name: "the operator may update a promotion's AnalysisRun", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"analysisruns\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\"]", To: "resources: [\"analysisruns\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\"]"}},
+			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
+			Cause:    "grants [get list watch create update] on analysisruns.argoproj.io; the type matrix derives [get list watch create]"},
+		{Name: "the operator cannot create a Deployment", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\"]", To: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"update\", \"patch\", \"delete\"]"}},
+			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
+			Cause:    "the operator creates deployments.apps (Deployment from renderer)"},
 	})
 }
