@@ -41,6 +41,9 @@ on:
       sign:            { required: false, type: string,  default: "false" }   # SBOM+provenance(mode=max)+cosign — release only
       verify:          { required: false, type: string,  default: "false" }   # identity-pinned cosign verify (needs sign=true)
       trivy:           { required: false, type: string,  default: "false" }   # CRITICAL/HIGH Trivy gate before push (uses .trivyignore if present)
+      # The exceptions the Trivy gate reads: the action's comma-separated .trivyignore files, or
+      # one .trivyignore.yaml, whose entries can be held to a path and an expiry date.
+      trivyignores:    { required: false, type: string,  default: ".trivyignore" }
       dockerhub_image: { required: false, type: string,  default: "" }      # e.g. "loop-runtime/themory" — also push to Docker Hub when DOCKERHUB_TOKEN is set
       # Default = `ubuntu-latest`, a GitHub-hosted runner (2026-09-16).
       #
@@ -405,7 +408,7 @@ jobs:
           severity: CRITICAL,HIGH
           exit-code: '1'
           ignore-unfixed: true
-          trivyignores: .trivyignore
+          trivyignores: ${{ inputs.trivyignores }}
 
       # Registry login happens HERE — AFTER the (slow, cold-cache) Trivy build-for-scan — so the
       # GHCR token is FRESH at push time. A long build (e.g. a native-compile image via the Trivy

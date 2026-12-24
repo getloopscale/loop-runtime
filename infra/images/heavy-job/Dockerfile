@@ -16,6 +16,8 @@
 # The envtest values must match the operator-admission job's env in .github/workflows/ci.yml;
 # the heavy-job-image job there fails when they drift apart.
 #
+# Known CVEs of the upstream binaries are accepted one by one, for 30 days, in trivyignore.yaml.
+#
 # It runs as root: heavy-run mounts the job's caches under /root/.cache. Nothing in it is
 # downloaded when a job runs.
 FROM mirror.gcr.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3

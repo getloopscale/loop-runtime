@@ -8,10 +8,10 @@
 # and pushes ghcr.io/getloopscale/loopruntime-heavy-job:develop-<sha7>, signed with SBOM and
 # provenance; the summary names the digest jobs should pin.
 #
-# The publish runs without build-publish's CVE gate, on purpose: this image never serves
-# traffic and only runs tests on the queue's hosts, and the gate would refuse the upstream
-# envtest binaries (etcd, kube-apiserver), which carry fixable HIGH findings in their
-# dependencies that only a rebuild from source would clear. The platform's images keep the gate.
+# Both runs hold it to build-publish's CVE gate (CRITICAL and HIGH, fixed only) with
+# infra/images/heavy-job/trivyignore.yaml: each known CVE of the upstream test binaries is accepted
+# only in the binary it was found in and for 30 days, so a new CVE, or an old one past its date,
+# fails the build.
 name: heavy-job-image
 on:
   pull_request:
@@ -27,6 +27,10 @@ on:
       - infra/tools/tools.lock
       - infra/tools/install-tools.sh
       - .github/workflows/heavy-job-image.yml
+  # Weekly, so an exception past its date or a CVE published since the last build fails here,
+  # even while nobody touches the image.
+  schedule:
+    - cron: "17 6 * * 1"
   workflow_dispatch: {}
 permissions:
   contents: read
@@ -62,6 +66,17 @@ jobs:
       - name: Build
         run: docker build -f infra/images/heavy-job/Dockerfile -t heavy-job:ci .
 
+      - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/trivy.lock"
+          grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: CVE gate with the image's exceptions
+        run: trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml heavy-job:ci
+
       - name: helm, kubectl and envtest come from the image
         run: |
           set -euo pipefail
@@ -79,7 +94,7 @@ jobs:
 
   publish:
     needs: check
-    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/develop' }}
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' }}
     permissions:
       contents: read
       packages: write
@@ -92,7 +107,8 @@ jobs:
       context: .
       sign: ${{ 'true' }}
       verify: ${{ 'true' }}
-      trivy: ${{ 'false' }}
+      trivy: ${{ 'true' }}
+      trivyignores: infra/images/heavy-job/trivyignore.yaml
 
   digest:
     needs: publish
