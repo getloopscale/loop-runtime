@@ -34,7 +34,9 @@ on:
       - .github/workflows/ci.yml
       - .github/workflows/heavy-job-image.yml
   # Weekly, so an exception past its date or a CVE published since the last build fails here,
-  # even while nobody touches the image.
+  # even while nobody touches the image. GitHub runs a schedule from the default branch (main),
+  # so it starts once this file is released there, and it checks develop, where the image is
+  # published from.
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch: {}
@@ -56,6 +58,7 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
 
       - name: The envtest pins match the operator-admission job
         run: |
@@ -115,28 +118,36 @@ jobs:
       verify: ${{ 'true' }}
       trivy: ${{ 'true' }}
       trivyignores: infra/images/heavy-job/trivyignore.yaml
+    # Named, not inherited: the forge credentials are the only ones build-publish.yml reads for
+    # an image without private modules, and only when the variable FORGE_HOST is set.
+    secrets:
+      FORGE_USERNAME: ${{ secrets.FORGE_USERNAME }}
+      FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}
 
   digest:
     needs: publish
     name: "heavy-job image: the digest to pin"
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # A new package is private until someone makes it public, so the read is authenticated.
+    # A new package is private until someone makes it public, so the read is authenticated, on
+    # the registry build-publish.yml resolved: the company forge when FORGE_HOST is set, GHCR
+    # otherwise.
     permissions:
       packages: read
     steps:
       - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: ${{ vars.FORGE_HOST != '' && vars.FORGE_HOST || 'ghcr.io' }}
+          username: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
+          password: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
       - name: Write the digest to the summary
         env:
-          REPOSITORY: ghcr.io/${{ github.repository_owner }}/loopruntime-heavy-job
+          REGISTRY: ${{ vars.FORGE_HOST != '' && vars.FORGE_HOST || 'ghcr.io' }}
+          OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          repository=$(printf '%s' "${REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          repository=$(printf '%s/%s/loopruntime-heavy-job' "${REGISTRY}" "${OWNER}" | tr '[:upper:]' '[:lower:]')
           tag="develop-${SHA:0:7}"
           digest=$(docker buildx imagetools inspect "${repository}:${tag}" --format '{{json .Manifest}}' | jq -r '.digest')
           printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
