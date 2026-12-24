@@ -36,7 +36,6 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -54,7 +53,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentsadapter"
-	"github.com/getloopscale/loop-runtime/api/internal/k8s/secretsync"
 	"github.com/getloopscale/loop-runtime/api/internal/k8s/tenancy"
 	"github.com/getloopscale/loop-runtime/api/internal/k8s/workload"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -105,7 +103,6 @@ func TestLoopRuntimeAPIRunsOnCoreWithTheChartRBAC(t *testing.T) {
 	t.Run("environment readiness and cell pin", func(t *testing.T) { h.environmentAndCell(ctx, t) })
 	t.Run("cell discovery and edge routes", func(t *testing.T) { h.cellsAndRoutes(ctx, t) })
 	t.Run("ArgoCD token Secret", func(t *testing.T) { h.argoCDToken(ctx, t) })
-	t.Run("secret-sync Secrets", func(t *testing.T) { h.secretSync(ctx, t) })
 	t.Run("administrative eviction", func(t *testing.T) { h.eviction(ctx, t) })
 	t.Run("grants it no longer holds", func(t *testing.T) { h.denied(ctx, t) })
 }
@@ -114,7 +111,6 @@ func start(t *testing.T) *harness {
 	t.Helper()
 	testEnv := &envtest.Environment{
 		CRDDirectoryPaths:     []string{repoPath(t, "operators", "config", "crd", "bases")},
-		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{externalSecretCRD()},
 		ErrorIfCRDPathMissing: true,
 	}
 	adminCfg, err := testEnv.Start()
@@ -317,21 +313,6 @@ func shortLivedJWT(n int) string {
 	return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString([]byte(payload)) + ".sig"
 }
 
-type staticCell string
-
-func (c staticCell) GetTenantCellID(context.Context, string) (string, error) { return string(c), nil }
-
-func (h *harness) secretSync(ctx context.Context, t *testing.T) {
-	// The runtime side is the cell, reached with the cell's own identity: the admin
-	// kubeconfig stands in for it. Only the core side runs as the API.
-	mgr, err := secretsync.NewSecretK8sManager(h.apiKubeconfig, "", h.adminKubecfg, "", cellID, staticCell(cellID))
-	must(t, err, "build SecretK8sManager")
-	ref := ports.SecretRef{TenantID: tenantID, Project: project, Environment: env, App: "web", Name: "API_KEY"}
-	must(t, mgr.CreateSecret(ctx, ref, "one"), "write the tenant secret (get, create)")
-	must(t, mgr.CreateSecret(ctx, ref, "two"), "rewrite the tenant secret (get, update)")
-	must(t, mgr.DeleteSecret(ctx, ref), "delete the tenant secret (delete)")
-}
-
 func (h *harness) eviction(ctx context.Context, t *testing.T) {
 	h.create(ctx, t, &apiv1.Environment{
 		ObjectMeta: metav1.ObjectMeta{Name: "rbac-env", Namespace: controlPlaneNamespace},
@@ -457,27 +438,6 @@ func workloadNamespace(t *testing.T) string {
 	ns, err := ref.Namespace()
 	must(t, err, "workload namespace")
 	return ns
-}
-
-// externalSecretCRD is the shape of the ESO CRD the secret-sync broker writes on the cell.
-func externalSecretCRD() *apiextensionsv1.CustomResourceDefinition {
-	preserve := true
-	return &apiextensionsv1.CustomResourceDefinition{
-		ObjectMeta: metav1.ObjectMeta{Name: "externalsecrets.external-secrets.io"},
-		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
-			Group: "external-secrets.io",
-			Names: apiextensionsv1.CustomResourceDefinitionNames{
-				Plural: "externalsecrets", Singular: "externalsecret", Kind: "ExternalSecret", ListKind: "ExternalSecretList",
-			},
-			Scope: apiextensionsv1.NamespaceScoped,
-			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
-				Name: "v1", Served: true, Storage: true,
-				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
-					Type: "object", XPreserveUnknownFields: &preserve,
-				}},
-			}},
-		},
-	}
 }
 
 func repoPath(t *testing.T, elem ...string) string {

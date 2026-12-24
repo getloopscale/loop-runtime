@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 // Copyright 2025-2026 The LoopRuntime Authors
 
-// Package secretsync owns the Kubernetes half of secret delivery: the K8s Secret
-// written on the management cluster and the ExternalSecret CR written on the
-// runtime cluster for ESO to reconcile.
+// Package secretsync owns the Kubernetes half of secret delivery: the
+// ExternalSecret CR written on the runtime cluster for ESO to reconcile. ESO
+// resolves each entry through the loop-runtime-broker webhook, which reads the
+// store, so no copy of the value is written on the management cluster.
 //
 // One of the three homes the B-058 split gave the responsibilities that used to
 // share api/internal/k8s because they shared client-go. It is deliberately the K8s
@@ -19,13 +20,11 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/getloopscale/loop-runtime/api/internal/k8s"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -34,12 +33,12 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// SecretK8sManager creates K8s Secrets on mgmt cluster and ExternalSecret CRs
-// on the workload (runtime) cluster for ESO to sync.
+// SecretK8sManager writes the ExternalSecret of a tenant secret's target on the
+// workload (runtime) cluster. External Secrets resolves each entry with the
+// loop-runtime-broker webhook, which reads the API's store, so the value is
+// written nowhere in Kubernetes but the workload Secret ESO keeps (#1402).
 type SecretK8sManager struct {
-	mgmtClient     kubernetes.Interface
 	runtimeDynamic dynamic.Interface
-	mgmtNamespace  string
 	// tenantCells and runtimeCellID keep writes on the one cluster this
 	// manager can reach: runtimeDynamic serves runtimeCellID only.
 	tenantCells   TenantCellLookup
@@ -80,29 +79,12 @@ var externalSecretGVR = schema.GroupVersionResource{
 	Resource: "externalsecrets",
 }
 
-// NewSecretK8sManager creates a manager that can create K8s Secrets on mgmt
-// and ExternalSecret CRs on runtime cluster.
-//
-// CHG-2026-04-30-DOGFOOD-LOCAL-HEAL NEW-15 follow-up: prefer in-cluster
-// rest config for the mgmt client so loop-runtime-api SA RBAC applies (Secret
-// read/write granted via clusterrolebinding/loop-runtime-api). The previous
-// out-of-cluster path used a kubeconfig with kube-system:default SA token
-// which doesn't have those permissions, producing 403 on every loop-runtime
-// secret set call.
-func NewSecretK8sManager(mgmtKubeconfig, mgmtContext, runtimeKubeconfig, runtimeContext, runtimeCellID string, tenantCells TenantCellLookup) (*SecretK8sManager, error) {
+// NewSecretK8sManager creates a manager that writes ExternalSecret CRs on the
+// runtime cluster of runtimeCellID.
+func NewSecretK8sManager(runtimeKubeconfig, runtimeContext, runtimeCellID string, tenantCells TenantCellLookup) (*SecretK8sManager, error) {
 	if tenantCells == nil || runtimeCellID == "" {
 		return nil, errors.New("secret k8s manager: the tenant cell lookup and the runtime cell id are required")
 	}
-	// Mgmt cluster — typed client for Secret creation. In-cluster preferred.
-	mgmtConfig, err := k8s.RestConfig(mgmtKubeconfig, mgmtContext)
-	if err != nil {
-		return nil, fmt.Errorf("secret k8s manager: mgmt config: %w", err)
-	}
-	mgmtClient, err := kubernetes.NewForConfig(mgmtConfig)
-	if err != nil {
-		return nil, fmt.Errorf("secret k8s manager: mgmt client: %w", err)
-	}
-
 	// Runtime cluster — dynamic client for ExternalSecret CRs. The API does
 	// not run there, so no in-cluster preference.
 	runtimeConfig, err := k8s.ExplicitRestConfig(runtimeKubeconfig, runtimeContext)
@@ -115,9 +97,7 @@ func NewSecretK8sManager(mgmtKubeconfig, mgmtContext, runtimeKubeconfig, runtime
 	}
 
 	return &SecretK8sManager{
-		mgmtClient:     mgmtClient,
 		runtimeDynamic: runtimeDynamic,
-		mgmtNamespace:  k8s.ControlPlaneNamespace,
 		tenantCells:    tenantCells,
 		runtimeCellID:  runtimeCellID,
 	}, nil
@@ -127,11 +107,6 @@ func NewSecretK8sManager(mgmtKubeconfig, mgmtContext, runtimeKubeconfig, runtime
 func k8sName(parts ...string) string {
 	name := strings.ToLower(strings.Join(parts, "-"))
 	return strings.ReplaceAll(name, "_", "-")
-}
-
-// secretName generates a K8s-compatible name for a secret.
-func secretName(tenantID, app, name string) string {
-	return k8sName("secret", tenantID, app, name)
 }
 
 // targetSecretName returns the materialized K8s Secret name that ESO will
@@ -411,10 +386,10 @@ func sortedNames(names map[string]struct{}) []string {
 	return sorted
 }
 
-// CreateSecret creates a K8s Secret on the mgmt cluster and adds the secret to
-// the ExternalSecret of its target on the runtime cluster, for ESO to sync the
-// value to the workload namespace.
-func (m *SecretK8sManager) CreateSecret(ctx context.Context, ref ports.SecretRef, value string) error {
+// CreateSecret adds the secret to the ExternalSecret of its target on the
+// runtime cluster. ESO resolves the value through the broker webhook and syncs
+// it to the workload namespace; the value itself is not passed here.
+func (m *SecretK8sManager) CreateSecret(ctx context.Context, ref ports.SecretRef) error {
 	tenantID, projectID, env := ref.TenantID, ref.Project, ref.Environment
 	app, name := ref.App, ref.Name
 	if err := m.requireServedCell(ctx, tenantID); err != nil {
@@ -423,44 +398,7 @@ func (m *SecretK8sManager) CreateSecret(ctx context.Context, ref ports.SecretRef
 		metrics.SecretExternalSecretTotal.WithLabelValues("fail").Inc()
 		return err
 	}
-	// T4.1 (plan 2026-06-10-j22-layer2-code-review-fixes): rename local var to
-	// `secretObjName` so it no longer shadows the package-level `k8sName` func
-	// declared 30 LOC above. Originally LIVE-caught by /loop-code-review as a
-	// MEDIUM naming-collision finding.
-	secretObjName := secretName(tenantID, app, name)
-
-	// 1. Create/update K8s Secret on mgmt cluster
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretObjName,
-			Namespace: m.mgmtNamespace,
-			Labels:    buildSecretLabels(tenantID, projectID, app),
-		},
-		StringData: map[string]string{
-			"value": value,
-		},
-	}
-
-	_, err := m.mgmtClient.CoreV1().Secrets(m.mgmtNamespace).Get(ctx, secretObjName, metav1.GetOptions{})
-	if err != nil {
-		if k8serrors.IsNotFound(err) {
-			_, err = m.mgmtClient.CoreV1().Secrets(m.mgmtNamespace).Create(ctx, secret, metav1.CreateOptions{})
-		}
-	} else {
-		_, err = m.mgmtClient.CoreV1().Secrets(m.mgmtNamespace).Update(ctx, secret, metav1.UpdateOptions{})
-	}
-	if err != nil {
-		// B-177: count this exit. By the time CreateSecret runs, the caller in
-		// routes/secrets has already persisted the row via store.Set, so
-		// returning here leaves a row in `secrets` behind. The `result="fail"`
-		// series is the observable form of that — see the comment on
-		// metrics.SecretExternalSecretTotal for why every exit of this
-		// function has to move it.
-		metrics.SecretExternalSecretTotal.WithLabelValues("fail").Inc()
-		return fmt.Errorf("create k8s secret on mgmt: %w", err)
-	}
-
-	// 2. Create/update ExternalSecret CR on runtime cluster.
+	// The ExternalSecret CR of the target, on the runtime cluster.
 	// Canonical M2 namespace: loop-runtime-{tenantID}-{projectID}-{env}
 	// (3-segment per `pkg/naming.Namespace`). The earlier draft used the
 	// M1 legacy 2-segment `loop-runtime-{tenantID}-{env}` which the TenantController
@@ -473,8 +411,7 @@ func (m *SecretK8sManager) CreateSecret(ctx context.Context, ref ports.SecretRef
 	// `tenantNamespaceFor(...)` wrapper above. Errors surface (never silent).
 	tenantNS, err := tenantNamespaceFor(tenantID, projectID, env)
 	if err != nil {
-		// B-177: same reason as the mgmt-write exit above — the row is already
-		// persisted when this return is taken.
+		// B-177: the row is already persisted when this return is taken.
 		metrics.SecretExternalSecretTotal.WithLabelValues("fail").Inc()
 		return err
 	}
@@ -509,28 +446,18 @@ func (m *SecretK8sManager) CreateSecret(ctx context.Context, ref ports.SecretRef
 	return nil
 }
 
-// DeleteSecret removes the K8s Secret from mgmt and the secret's entry from the
-// ExternalSecret of its target on runtime, so the key leaves the app's Secret.
+// DeleteSecret removes the secret's entry from the ExternalSecret of its target
+// on runtime, so the key leaves the app's Secret.
 // ref.Project is the canonical M2 namespace segment (per
 // `pkg/naming.Namespace`), so the delete path mirrors CreateSecret's M2
 // canonical 3-segment namespace.
 func (m *SecretK8sManager) DeleteSecret(ctx context.Context, ref ports.SecretRef) error {
 	tenantID, projectID, env := ref.TenantID, ref.Project, ref.Environment
-	app, name := ref.App, ref.Name
+	name := ref.Name
 	if err := m.requireServedCell(ctx, tenantID); err != nil {
 		return err
 	}
-	// T4.1: rename local var to avoid shadowing the package-level `k8sName` func.
-	secretObjName := secretName(tenantID, app, name)
-
-	// 1. Delete K8s Secret from mgmt
-	err := m.mgmtClient.CoreV1().Secrets(m.mgmtNamespace).Delete(ctx, secretObjName, metav1.DeleteOptions{})
-	if err != nil && !k8serrors.IsNotFound(err) {
-		return fmt.Errorf("delete k8s secret from mgmt: %w", err)
-	}
-
-	// 2. Delete ExternalSecret CR from runtime (M2 canonical 3-segment ns
-	//    via `naming.Namespace` — T4.1 + ADR D5 absorption).
+	// The M2 canonical 3-segment namespace, via `naming.Namespace`.
 	tenantNS, err := tenantNamespaceFor(tenantID, projectID, env)
 	if err != nil {
 		return err

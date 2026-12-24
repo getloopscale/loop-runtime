@@ -475,7 +475,7 @@ type fakeK8sSyncT11 struct {
 	failOnEnv   map[string]error // env → error to return on CreateSecret
 }
 
-func (f *fakeK8sSyncT11) CreateSecret(_ context.Context, ref ports.SecretRef, _ string) error {
+func (f *fakeK8sSyncT11) CreateSecret(_ context.Context, ref ports.SecretRef) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.createCalls = append(f.createCalls, ref.TenantID+":"+ref.Project+":"+ref.Environment+":"+ref.Name)
