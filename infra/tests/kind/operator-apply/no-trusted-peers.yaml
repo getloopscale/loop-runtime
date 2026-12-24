@@ -1,0 +1,4 @@
+# The environment values render-middlewares.sh reads for the kind cell: no peer is trusted
+# for forwarded headers, so the rate limit keys on the remote address.
+traefik:
+  forwardedHeadersTrustedIPs: []

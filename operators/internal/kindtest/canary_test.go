@@ -37,10 +37,15 @@ const (
 	window         = 1000
 	shareTolerance = 0.05
 	minPerRouter   = 100
+	// loadShareOfLimit is the share of the cell's rate limit (cellRateLimit) the whole load
+	// sends. The websecure entry point puts traefik/rate-limit in front of every route, the
+	// canary's too, and all the load comes from one source: above the limit the routers answer
+	// 429 and no window is clean. The canary is judged on its shares, not on the limit.
+	loadShareOfLimit = 0.9
 )
 
 // load sends requests to host through Traefik's websecure entry point, from four clients, and
-// streams of one second each (/sse) from two more, so that requests are in flight across every
+// streams of one second each (/sse) from two more, loadShareOfLimit of the cell's rate limit in all, so that requests are in flight across every
 // change; it accounts for each one: answered (status 200 with no redirect followed, the whole
 // body, from one of the pods the promotion has, through a router that names itself), failed,
 // or cut by the end of the load.
@@ -60,6 +65,7 @@ type load struct {
 	marks   int
 	crossed int
 	first   string
+	last    string
 	stop    func()
 }
 
@@ -81,12 +87,22 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 		// A redirect is an unexpected answer, not a hop to follow.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithCancel(context.Background())
+	// Each tick lets one client send one request.
+	pace := time.NewTicker(time.Duration(float64(time.Second) / (loadShareOfLimit * cellRateLimit(t))))
+	next := func() bool {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-pace.C:
+			return true
+		}
+	}
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for ctx.Err() == nil {
+			for next() {
 				l.mu.Lock()
 				l.sent++
 				l.mu.Unlock()
@@ -98,7 +114,7 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for ctx.Err() == nil {
+			for next() {
 				l.mu.Lock()
 				l.sent++
 				l.mu.Unlock()
@@ -111,6 +127,7 @@ func startLoad(t *testing.T, host string, pods ...string) *load {
 		once.Do(func() {
 			cancel()
 			wg.Wait()
+			pace.Stop()
 			transport.CloseIdleConnections()
 		})
 	}
@@ -200,6 +217,7 @@ func (l *load) fail(why string) {
 	if l.failures == 0 {
 		l.first = why
 	}
+	l.last = why
 	l.failures++
 }
 
@@ -208,6 +226,14 @@ func (l *load) failed() (int, string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.failures, l.first
+}
+
+// lastFailure returns the latest failure, which tells what fails now when the first one was
+// only the routes not installed yet.
+func (l *load) lastFailure() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last
 }
 
 func (l *load) counts() (map[string]map[string]int, int) {
@@ -333,7 +359,7 @@ func waitShares(t *testing.T, s *served, l *load, candidate string, what string,
 		}
 		if time.Now().After(deadline) {
 			total, first := l.failed()
-			t.Fatalf("%s: no clean window within two minutes: %v; %d requests failed in all, the first: %s", what, err, total, first)
+			t.Fatalf("%s: no clean window within two minutes: %v; %d requests failed in all, the first: %s; the last: %s", what, err, total, first, l.lastFailure())
 		}
 	}
 }
