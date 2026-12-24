@@ -756,6 +756,25 @@
       }
     }
   },
+  "valid-verbatim-str-tag.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
   "valid-worker.yaml": {
     "valid": {
       "version": 1,
@@ -808,6 +827,18 @@
     "unreadable": true
   },
   "yaml-duplicate-key.yaml": {
+    "unreadable": true
+  },
+  "yaml-invalid-utf8.yaml": {
+    "unreadable": true
+  },
+  "yaml-line-separator-after-comment.yaml": {
+    "unreadable": true
+  },
+  "yaml-next-line-in-quoted-start.yaml": {
+    "unreadable": true
+  },
+  "yaml-paragraph-separator-before-block-scalar.yaml": {
     "unreadable": true
   },
   "yaml-sequence-key.yaml": {
@@ -872,6 +903,12 @@
   "yaml-tag-non-specific-on-text.yaml": {
     "unreadable": true
   },
+  "yaml-tag-non-specific-verbatim-escaped.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-verbatim.yaml": {
+    "unreadable": true
+  },
   "yaml-tag-null-on-empty-quoted.yaml": {
     "unreadable": true
   },
@@ -904,6 +941,12 @@
     "unreadable": true
   },
   "yaml-two-documents.yaml": {
+    "unreadable": true
+  },
+  "yaml-utf16be-with-bom.yaml": {
+    "unreadable": true
+  },
+  "yaml-utf16le-with-bom.yaml": {
     "unreadable": true
   }
 }

@@ -1,0 +1,4 @@
+apps:
+  web:
+    runtime: node
+    start: !<tag:yaml.org,2002:str> node
