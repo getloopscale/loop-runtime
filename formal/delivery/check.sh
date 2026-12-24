@@ -72,6 +72,7 @@ group_of() {
         *) echo status-version ;;
       esac ;;
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
+    ActivationDecision) echo activation-decision ;;
     AlternationReach) echo apply-design ;;
     RestoreRecovery|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
@@ -183,6 +184,18 @@ check status-version-without-observed-generation StatusVersion invariant:Activat
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
 check status-version-without-reactivation-once StatusVersion pass 15
+
+# The one decision that activates or cancels a delivery operation (#1094, part (d)).
+check activation-decision ActivationDecision pass 5
+check activation-decision-liveness ActivationDecision pass 5
+check activation-decision-without-validity ActivationDecision invariant:ActivatedOnValidRequest 5
+check activation-decision-without-session ActivationDecision invariant:ActivatedOnValidRequest 5
+check activation-decision-without-intent ActivationDecision invariant:ActivatedOnValidRequest 5
+check activation-decision-without-fresh ActivationDecision invariant:ActivatedOnFreshStatus 5
+check activation-decision-without-components ActivationDecision invariant:ActivatedWithEveryComponentReady 5
+check activation-decision-without-in-flight ActivationDecision invariant:OneTerminal 5
+check activation-decision-without-atomic-terminal ActivationDecision invariant:OneTerminal 5
+check activation-decision-without-asking-again ActivationDecision property:Settles 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
