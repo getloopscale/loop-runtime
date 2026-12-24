@@ -146,7 +146,7 @@ loadBalancers:
 platformImages:
   registry: "697741969364.dkr.ecr.us-east-1.amazonaws.com/"
   tags:
-    loopruntime-api: "2d66d6179b0cc2801004de70c5ac1de50df26c1c"
+    loopruntime-api: "06ff726bfcdf572efd72814796c9c773f4c1c1f8"
     loopruntime-tenant-operator: "61f64369001cdd442dd651fa4ef5392aa4c76a03"
     loopruntime-app-operator: "61f64369001cdd442dd651fa4ef5392aa4c76a03"
     loopruntime-preview-operator: "61f64369001cdd442dd651fa4ef5392aa4c76a03"
