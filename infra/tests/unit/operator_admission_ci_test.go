@@ -25,6 +25,8 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"green", map[string]string{"OPERATOR_ADMISSION": "success"}, false},
 		{"green on a fork", map[string]string{"OPERATOR_ADMISSION": "success", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, false},
 		{"red", map[string]string{"OPERATOR_ADMISSION": "failure"}, true},
+		{"the envtest archive failed to download", map[string]string{"ENVTEST_CACHE": "failure", "OPERATOR_ADMISSION": "skipped"}, true},
+		{"the envtest cache job skipped", map[string]string{"ENVTEST_CACHE": "skipped"}, true},
 		{"cancelled", map[string]string{"OPERATOR_ADMISSION": "cancelled"}, true},
 		{"skipped", map[string]string{"OPERATOR_ADMISSION": "skipped"}, true},
 		{"skipped on a fork", map[string]string{"OPERATOR_ADMISSION": "skipped", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, true},

@@ -4,7 +4,7 @@
 # On a pull request that touches the image or the tool pins, `check` builds it and runs, inside
 # it, what jobs ran into: helm dependency build on a chart, and the scalebounds envtest suite
 # against the image's own envtest binaries. It also fails when the envtest pins drift from the
-# operator-admission job in ci.yml. On develop, `publish` builds it again through build-publish.yml
+# envtest-cache job in ci.yml. On develop, `publish` builds it again through build-publish.yml
 # and pushes ghcr.io/getloopscale/loopruntime-heavy-job:develop-<sha7>, signed with SBOM and
 # provenance; the summary names the digest jobs should pin.
 #
@@ -65,14 +65,14 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
 
-      - name: The envtest pins match the operator-admission job
+      - name: The envtest pins match the envtest-cache job
         run: |
           set -euo pipefail
           for name in ENVTEST_K8S_VERSION ENVTEST_ARCHIVE_SHA512; do
             image=$(sed -n "s/^ARG ${name}=//p" infra/images/heavy-job/Dockerfile)
-            ci=$(yq -r ".jobs.operator-admission.env.${name}" .github/workflows/ci.yml)
+            ci=$(yq -r ".jobs.envtest-cache.env.${name}" .github/workflows/ci.yml)
             if [ -z "${image}" ] || [ "${image}" != "${ci}" ]; then
-              echo "::error::${name} is '${image}' in infra/images/heavy-job/Dockerfile and '${ci}' in ci.yml's operator-admission job"
+              echo "::error::${name} is '${image}' in infra/images/heavy-job/Dockerfile and '${ci}' in ci.yml's envtest-cache job"
               exit 1
             fi
           done
