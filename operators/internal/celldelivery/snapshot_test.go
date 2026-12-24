@@ -123,35 +123,64 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 		}
 		return s
 	}
-	cases := map[string]func(*celldelivery.Snapshot){
-		"no roots":                  func(s *celldelivery.Snapshot) { s.Roots = []celldelivery.SnapshotRoot{} },
-		"unknown unit":              func(s *celldelivery.Snapshot) { s.Roots[0].Unit = "service" },
-		"content not a digest":      func(s *celldelivery.Snapshot) { s.Roots[0].Content = "sha256:abc" },
-		"root name not a label":     func(s *celldelivery.Snapshot) { s.Roots[0].Name = "Shop_API" },
-		"roots out of order":        func(s *celldelivery.Snapshot) { s.Roots[0], s.Roots[1] = s.Roots[1], s.Roots[0] },
-		"root repeated":             func(s *celldelivery.Snapshot) { s.Roots[1].Name = s.Roots[0].Name },
-		"refersTo null":             func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = nil },
-		"refersTo unknown root":     func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{"zz-missing"} },
-		"refersTo out of order":     func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{s.Roots[1].Name, s.Roots[0].Name} },
-		"refersTo itself":           func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{s.Roots[0].Name} },
-		"object of an unknown root": func(s *celldelivery.Snapshot) { s.Objects[len(s.Objects)-1].Root = "zz-missing" },
-		"objects out of order":      func(s *celldelivery.Snapshot) { s.Objects[0], s.Objects[1] = s.Objects[1], s.Objects[0] },
-		"object without a name":     func(s *celldelivery.Snapshot) { delete(s.Objects[0].Manifest["metadata"].(map[string]any), "name") },
-		"object with an owner reference": func(s *celldelivery.Snapshot) {
+	// Each case names the rule it breaks by the refusal it expects: a case that broke a
+	// second rule would be refused for that one, and fail.
+	type breaking struct {
+		mutate func(*celldelivery.Snapshot)
+		want   string
+	}
+	label := func(s *celldelivery.Snapshot, key string) {
+		u := unstructured.Unstructured{Object: s.Objects[0].Manifest}
+		labels := u.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[key] = "0c000000-0000-4000-8000-000000000001"
+		u.SetLabels(labels)
+	}
+	number := func(s *celldelivery.Snapshot, n string) {
+		s.Objects[0].Manifest["metadata"].(map[string]any)["generation"] = json.Number(n)
+	}
+	cases := map[string]breaking{
+		"no roots":                  {func(s *celldelivery.Snapshot) { s.Roots = []celldelivery.SnapshotRoot{} }, "no roots"},
+		"unknown unit":              {func(s *celldelivery.Snapshot) { s.Roots[0].Unit = "service" }, "is not one of"},
+		"content not a digest":      {func(s *celldelivery.Snapshot) { s.Roots[0].Content = "sha256:abc" }, "not a hex SHA-256"},
+		"root name not a label":     {func(s *celldelivery.Snapshot) { s.Roots[0].Name = "Shop_API" }, "not a DNS label"},
+		"roots out of order":        {func(s *celldelivery.Snapshot) { s.Roots[0], s.Roots[1] = s.Roots[1], s.Roots[0] }, "roots are not sorted"},
+		"root repeated":             {func(s *celldelivery.Snapshot) { s.Roots[1].Name = s.Roots[0].Name }, "repeats"},
+		"refersTo null":             {func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = nil }, "sorted list without repeats"},
+		"refersTo unknown root":     {func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{"zz-missing"} }, "which the snapshot does not hold"},
+		"refersTo out of order":     {func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{s.Roots[1].Name, s.Roots[0].Name} }, "sorted list without repeats"},
+		"refersTo itself":           {func(s *celldelivery.Snapshot) { s.Roots[0].RefersTo = []string{s.Roots[0].Name} }, "cycle"},
+		"objects null":              {func(s *celldelivery.Snapshot) { s.Objects = nil }, "objects must be a list"},
+		"object of an unknown root": {func(s *celldelivery.Snapshot) { s.Objects[len(s.Objects)-1].Root = "zz-missing" }, "names root"},
+		"objects out of order":      {func(s *celldelivery.Snapshot) { s.Objects[0], s.Objects[1] = s.Objects[1], s.Objects[0] }, "objects are not sorted"},
+		"object without a name":     {func(s *celldelivery.Snapshot) { delete(s.Objects[0].Manifest["metadata"].(map[string]any), "name") }, "no apiVersion, kind or name"},
+		"object with an owner reference": {func(s *celldelivery.Snapshot) {
 			u := unstructured.Unstructured{Object: s.Objects[0].Manifest}
 			u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "u"}})
-		},
+		}, "carries owner references"},
+		"object with owner references that do not convert": {func(s *celldelivery.Snapshot) {
+			s.Objects[0].Manifest["metadata"].(map[string]any)["ownerReferences"] = []any{
+				map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "x", "uid": "u"}, nil}
+		}, "carries owner references"},
+		"object with the tenant label":      {func(s *celldelivery.Snapshot) { label(s, celldelivery.TenantUIDLabel) }, "carries label " + celldelivery.TenantUIDLabel},
+		"object with the project label":     {func(s *celldelivery.Snapshot) { label(s, celldelivery.ProjectUIDLabel) }, "carries label " + celldelivery.ProjectUIDLabel},
+		"object with the environment label": {func(s *celldelivery.Snapshot) { label(s, celldelivery.EnvironmentUIDLabel) }, "carries label " + celldelivery.EnvironmentUIDLabel},
+		"negative zero":                     {func(s *celldelivery.Snapshot) { number(s, "-0") }, "holds the number -0"},
+		"a fraction":                        {func(s *celldelivery.Snapshot) { number(s, "1.0") }, "holds the number 1.0"},
+		"an exponent":                       {func(s *celldelivery.Snapshot) { number(s, "1e3") }, "holds the number 1e3"},
 	}
-	for name, mutate := range cases {
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			s := clone()
-			mutate(&s)
+			c.mutate(&s)
 			b, err := celldelivery.EncodeSnapshot(s)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := celldelivery.ParseSnapshot(b); !errors.Is(err, celldelivery.ErrSnapshotInvalid) {
-				t.Fatalf("%v, want ErrSnapshotInvalid", err)
+			if _, err := celldelivery.ParseSnapshot(b); !errors.Is(err, celldelivery.ErrSnapshotInvalid) || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("%v, want ErrSnapshotInvalid for %q", err, c.want)
 			}
 		})
 	}
@@ -216,13 +245,15 @@ func swapFirstManifestKeys(t *testing.T, raw []byte) []byte {
 	return append(out, raw[kindEnd:]...)
 }
 
-// An object hangs from its root from its first write: the root is its only owner, as its
+// An object hangs from its root from its first write: the root replaces any owner it named and
+// is its only owner, as its
 // controller, and its deletion waits for the object. A root not created yet has no UID, and
 // a root of another namespace cannot own it.
 func TestObjectHangsFromItsRoot(t *testing.T) {
 	root := &loopruntimev1.OwnershipRoot{ObjectMeta: metav1.ObjectMeta{Name: "shop-api-workload-r1", Namespace: "app", UID: "root-uid"}}
 	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "Deployment",
-		"metadata": map[string]any{"name": "shop-api", "namespace": "app"}}}
+		"metadata": map[string]any{"name": "shop-api", "namespace": "app",
+			"ownerReferences": []any{map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "name": "earlier", "uid": "earlier-uid"}}}}}
 	if err := celldelivery.OwnedBy(obj, root); err != nil {
 		t.Fatal(err)
 	}

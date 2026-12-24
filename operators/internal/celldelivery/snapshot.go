@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -165,6 +166,9 @@ func (s Snapshot) validate() error {
 	if cycle := referenceCycle(known); cycle != "" {
 		return invalid("the references of the roots form a cycle through %s", cycle)
 	}
+	if s.Objects == nil {
+		return invalid("objects must be a list")
+	}
 	for i, o := range s.Objects {
 		if _, ok := known[o.Root]; !ok {
 			return invalid("object %d names root %q, which the snapshot does not hold", i, o.Root)
@@ -173,14 +177,48 @@ func (s Snapshot) validate() error {
 		if u.GetAPIVersion() == "" || u.GetKind() == "" || u.GetName() == "" {
 			return invalid("object %d of root %s has no apiVersion, kind or name", i, o.Root)
 		}
-		if len(u.GetOwnerReferences()) > 0 {
+		// Read from the map: GetOwnerReferences drops a list it cannot convert.
+		if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "ownerReferences"); ok {
 			return invalid("%s %s carries owner references: the cell sets the root as its owner", u.GetKind(), u.GetName())
+		}
+		for _, key := range []string{TenantUIDLabel, ProjectUIDLabel, EnvironmentUIDLabel} {
+			if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "labels", key); ok {
+				return invalid("%s %s carries label %s: the cell sets the environment's labels", u.GetKind(), u.GetName(), key)
+			}
+		}
+		if n, ok := nonCanonicalNumber(o.Manifest); ok {
+			return invalid("%s %s holds the number %s: numbers are integers written in their shortest form", u.GetKind(), u.GetName(), n)
 		}
 		if i > 0 && compareObjects(s.Objects[i-1], o) >= 0 {
 			return invalid("objects are not sorted by root, apiVersion, kind and name, or %s %s repeats", u.GetKind(), u.GetName())
 		}
 	}
 	return nil
+}
+
+// nonCanonicalNumber returns a number of v that is not an integer in its shortest form
+// (-0, 1.0, 1e3, 01): one content, one encoding.
+func nonCanonicalNumber(v any) (string, bool) {
+	switch v := v.(type) {
+	case json.Number:
+		i, err := strconv.ParseInt(string(v), 10, 64)
+		if err != nil || strconv.FormatInt(i, 10) != string(v) {
+			return string(v), true
+		}
+	case map[string]any:
+		for _, e := range v {
+			if n, ok := nonCanonicalNumber(e); ok {
+				return n, true
+			}
+		}
+	case []any:
+		for _, e := range v {
+			if n, ok := nonCanonicalNumber(e); ok {
+				return n, true
+			}
+		}
+	}
+	return "", false
 }
 
 func compareObjects(a, b SnapshotObject) int {

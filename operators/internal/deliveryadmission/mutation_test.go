@@ -11,7 +11,10 @@ import (
 
 // The policies are chart templates, not Go: the mutants reach the tests through the chart
 // copy celltest renders under a mutant.
-const releasePolicyTemplate = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-delivery.yaml"
+const (
+	releasePolicyTemplate = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-delivery.yaml"
+	deliveryRBACTemplate  = "../../../charts/loop-runtime-admission-policies/templates/rbac-cell-delivery.yaml"
+)
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
@@ -25,5 +28,9 @@ func TestMutationsAreCaught(t *testing.T) {
       message: "Only the cell operator writes an ownership root."`}},
 			CaughtBy: []string{"TestOwnershipRootsAreTheCellOperatorsAlone"},
 			Cause:    "did not refuse its probe"},
+		{Name: "the operator may not update the finalizers of a root", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: `resources: ["ownershiproots/finalizers"]`, To: `resources: ["ownershiproots/status"]`}},
+			CaughtBy: []string{"TestOwnershipRootsAreTheCellOperatorsAlone"},
+			Cause:    "may update the finalizers of a root"},
 	})
 }
