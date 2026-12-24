@@ -390,6 +390,7 @@ func TestADeadlineStartsAgainForTheNextOperation(t *testing.T) {
 func TestADeadlineNeverRunsBackwardWhenTheClockSteps(t *testing.T) {
 	f := newObservationFixture(t)
 	env := f.acked(t, "obs-step", "cell-0", "uid-1")
+	dark := f.acked(t, "obs-step-dark", "cell-0", "uid-2")
 	s := uuid.NewString()
 	f.observe(t, "cell-0", s, 1)
 	f.carry(t, env, "uid-1", s, 1)
@@ -398,6 +399,11 @@ func TestADeadlineNeverRunsBackwardWhenTheClockSteps(t *testing.T) {
 	f.observe(t, "cell-0", s, 2)
 	f.carry(t, env, "uid-1", s, 2)
 	f.wantConsumed(t, env, 0, 2)
+	unavailable := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: dark.UID, SessionID: s, ReportSeq: 2,
+		UnavailableReason: ports.DeliveryObservationReadFailed}
+	if _, err := f.agent.ReportStatus(context.Background(), unavailable); err != nil {
+		t.Fatalf("report an environment unobservable after the step: %v", err)
+	}
 	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationAvailable || o.Session != 1 {
 		t.Fatalf("observation of cell-0 = %+v, %v; want available in its first session", o, err)
 	}
@@ -582,11 +588,14 @@ func TestTwoFirstReportsAtOnceOpenTwoSessions(t *testing.T) {
 
 // A pass that takes longer than the observation timeout keeps the cell observed while its
 // statuses, or its reports that an environment could not be observed, keep coming: the
-// next report of the session is taken, and its slice counts from the report before.
+// cell stays available and its environments decidable, and the next report of the
+// session is taken, with its slice counted from the report before.
 func TestAPassThatKeepsReportingKeepsTheCellObserved(t *testing.T) {
-	for name, renew := range map[string]func(f observationFixture, env ports.DeliveryEnvironment, s string){
-		"status": func(f observationFixture, env ports.DeliveryEnvironment, s string) { f.carry(t, env, "uid-1", s, 1) },
-		"unavailable": func(f observationFixture, env ports.DeliveryEnvironment, s string) {
+	for name, renew := range map[string]func(t *testing.T, f observationFixture, env ports.DeliveryEnvironment, s string){
+		"status": func(t *testing.T, f observationFixture, env ports.DeliveryEnvironment, s string) {
+			f.carry(t, env, "uid-1", s, 1)
+		},
+		"unavailable": func(t *testing.T, f observationFixture, env ports.DeliveryEnvironment, s string) {
 			st := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: env.UID, SessionID: s, ReportSeq: 1,
 				UnavailableReason: ports.DeliveryObservationReadFailed}
 			if _, err := f.agent.ReportStatus(context.Background(), st); err != nil {
@@ -598,18 +607,36 @@ func TestAPassThatKeepsReportingKeepsTheCellObserved(t *testing.T) {
 			f := newObservationFixture(t)
 			env := f.acked(t, "obs-pass-"+name, "cell-0", "uid-1")
 			other := f.acked(t, "obs-pass-other-"+name, "cell-0", "uid-2")
+			ctx := context.Background()
+			available := func(reader *store.PostgresDeliveryOutbox, after string) {
+				t.Helper()
+				if o, err := reader.CellObservation(ctx, "cell-0"); err != nil || o.State != ports.CellObservationAvailable || o.Session != 1 {
+					t.Fatalf("observation of cell-0 %s = %+v, %v; want available in its first session", after, o, err)
+				}
+			}
 			s := uuid.NewString()
 			f.observe(t, "cell-0", s, 1)
 			f.carry(t, other, "uid-2", s, 1)
+			// 20 seconds into the pass, a message of report 1: by a 15 second timeout the
+			// cell is observed, though report 1 is older.
 			f.elapse(t, "cell-0", 20*time.Second)
-			renew(f, env, s)
-			short := f.outboxWithTimeout(15 * time.Second)
-			outcome, err := short.ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2})
-			if err != nil || outcome != ports.CellReportTaken {
-				t.Fatalf("report 2, 20 seconds after report 1 and right after its last message, with a 15 second timeout: %s, %v; want taken", outcome, err)
+			renew(t, f, env, s)
+			short := &store.PostgresDeliveryOutbox{DB: f.request,
+				Deadlines: store.DeliveryDeadlineSettings{ObservationTimeout: 15 * time.Second, Progress: progressBudget}}
+			available(short, "right after a message")
+			if d, err := short.DeliveryDeadlines(asTenant(doutTenant), other.UID); err != nil || !d.Progress.Decidable {
+				t.Fatalf("deadlines of the environment the pass carried, by a 15 second timeout = %+v, %v; want decidable", d, err)
 			}
+			// 40 seconds into the pass, past the 30 second timeout of report 1, a message
+			// 20 seconds after the last one still keeps the cell observed.
+			f.elapse(t, "cell-0", 20*time.Second)
+			renew(t, f, env, s)
+			f.elapse(t, "cell-0", 15*time.Second)
+			available(f.reader, "15 seconds after the last message, 55 after report 1")
+			f.observe(t, "cell-0", s, 2)
+			available(f.reader, "after report 2")
 			f.carry(t, other, "uid-2", s, 2)
-			f.wantConsumed(t, other, 20*time.Second, 2)
+			f.wantConsumed(t, other, 55*time.Second, 2)
 		})
 	}
 }

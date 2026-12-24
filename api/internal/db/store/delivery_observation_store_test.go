@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -23,7 +24,8 @@ func component(name string) ports.DeliveryComponent {
 }
 
 // The components of a status reach the database whole and as the cell named them, or
-// not at all: the database checks only that they are an array of at most 64.
+// not at all: the outbox takes only what the release's status can hold (operators/api/v1,
+// ComponentStatus), and the database checks only that they are an array of at most 64.
 func TestComponentsOfAStatusAreCheckedBeforeTheDatabase(t *testing.T) {
 	got, err := componentsJSON([]ports.DeliveryComponent{component("web"), component("jobs")})
 	if err != nil {
@@ -37,23 +39,55 @@ func TestComponentsOfAStatusAreCheckedBeforeTheDatabase(t *testing.T) {
 	if got, err := componentsJSON(nil); err != nil || string(got) != "[]" {
 		t.Fatalf("no components stored as %s, %v; want []", got, err)
 	}
+	with := func(edit func(*ports.DeliveryComponent)) []ports.DeliveryComponent {
+		c := component("web")
+		edit(&c)
+		return []ports.DeliveryComponent{c}
+	}
+	good := map[string][]ports.DeliveryComponent{
+		"a name of 63":    {component(strings.Repeat("a", 63))},
+		"a role of 63":    with(func(c *ports.DeliveryComponent) { c.Role = strings.Repeat("r", 63) }),
+		"a reason of 128": with(func(c *ports.DeliveryComponent) { c.Reason = "R" + strings.Repeat("a", 127) }),
+		"a short reason":  with(func(c *ports.DeliveryComponent) { c.Reason = "A" }),
+		"a reason with every character it may hold": with(func(c *ports.DeliveryComponent) { c.Reason = "Rollout_In,Progress:2" }),
+	}
+	for _, state := range []string{"Ready", "Progressing", "Stalled", "Unknown", "Paused"} {
+		good["state "+state] = with(func(c *ports.DeliveryComponent) { c.State = state })
+	}
+	for name, cs := range good {
+		if _, err := componentsJSON(cs); err != nil {
+			t.Errorf("components with %s: %v, want them taken", name, err)
+		}
+	}
 
 	many := make([]ports.DeliveryComponent, maxComponents+1)
 	for i := range many {
 		many[i] = component(fmt.Sprintf("c%d", i))
 	}
 	bad := map[string][]ports.DeliveryComponent{
-		"above the bound": many,
-		"an empty name":   {component("")},
-		"a repeated name": {component("web"), component("web")},
-		"an empty state":  {func() ports.DeliveryComponent { c := component("web"); c.State = ""; return c }()},
-		"epoch 0":         {func() ports.DeliveryComponent { c := component("web"); c.Epoch = 0; return c }()},
-		"revision 0":      {func() ports.DeliveryComponent { c := component("web"); c.Revision = 0; return c }()},
-		"generation 0":    {func() ports.DeliveryComponent { c := component("web"); c.Generation = 0; return c }()},
-		"a NUL in a name": {component("w\x00b")},
-		"a NUL in a role": {func() ports.DeliveryComponent { c := component("web"); c.Role = "a\x00"; return c }()},
-		"bad UTF-8 state": {func() ports.DeliveryComponent { c := component("web"); c.State = "\xff"; return c }()},
-		"a NUL reason":    {func() ports.DeliveryComponent { c := component("web"); c.Reason = "\x00"; return c }()},
+		"above the bound":                many,
+		"an empty name":                  {component("")},
+		"a repeated name":                {component("web"), component("web")},
+		"an empty state":                 {func() ports.DeliveryComponent { c := component("web"); c.State = ""; return c }()},
+		"epoch 0":                        {func() ports.DeliveryComponent { c := component("web"); c.Epoch = 0; return c }()},
+		"revision 0":                     {func() ports.DeliveryComponent { c := component("web"); c.Revision = 0; return c }()},
+		"generation 0":                   {func() ports.DeliveryComponent { c := component("web"); c.Generation = 0; return c }()},
+		"a NUL in a name":                {component("w\x00b")},
+		"a NUL in a role":                {func() ports.DeliveryComponent { c := component("web"); c.Role = "a\x00"; return c }()},
+		"bad UTF-8 state":                {func() ports.DeliveryComponent { c := component("web"); c.State = "\xff"; return c }()},
+		"a NUL reason":                   {func() ports.DeliveryComponent { c := component("web"); c.Reason = "\x00"; return c }()},
+		"a name of 64":                   {component(strings.Repeat("a", 64))},
+		"an uppercase name":              {component("Web")},
+		"a name ending in a dash":        {component("web-")},
+		"an empty role":                  with(func(c *ports.DeliveryComponent) { c.Role = "" }),
+		"a role of 64":                   with(func(c *ports.DeliveryComponent) { c.Role = strings.Repeat("r", 64) }),
+		"a role with a dot":              with(func(c *ports.DeliveryComponent) { c.Role = "server.direct" }),
+		"an unknown state":               with(func(c *ports.DeliveryComponent) { c.State = "Done" }),
+		"an empty reason":                with(func(c *ports.DeliveryComponent) { c.Reason = "" }),
+		"a reason of 129":                with(func(c *ports.DeliveryComponent) { c.Reason = "R" + strings.Repeat("a", 128) }),
+		"a reason with a space":          with(func(c *ports.DeliveryComponent) { c.Reason = "Not ready" }),
+		"a reason starting with a digit": with(func(c *ports.DeliveryComponent) { c.Reason = "1Ready" }),
+		"a reason ending in a colon":     with(func(c *ports.DeliveryComponent) { c.Reason = "Ready:" }),
 	}
 	for name, cs := range bad {
 		if _, err := componentsJSON(cs); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {

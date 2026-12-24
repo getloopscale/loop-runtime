@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -436,5 +437,39 @@ func TestClientUnknownOutcomeInFlightCarriesNoCode(t *testing.T) {
 	var refusal *cellapi.RefusalError
 	if !errors.Is(err, cellapi.ErrUnavailable) || cellapi.CodeOf(err) != "" || errors.As(err, &refusal) {
 		t.Fatalf("reply cancelled while its answer was read: %v, code %q, want ErrUnavailable and no code", err, cellapi.CodeOf(err))
+	}
+}
+
+// MaxStatusRequestBytes holds a status of MaxComponents components with every field at
+// the most the release's status holds, and the client sends it; a larger status is
+// refused before any request.
+func TestMaxStatusBytesHoldTheLargestStatus(t *testing.T) {
+	p := newPKI(t, "cell-0")
+	g := p.startGateway(t, nil)
+	c := p.client(t, g, 1<<20)
+	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"accepted"}`)
+	largest := cellapi.Status{
+		EnvironmentUID: "6f0c4a52-3d4e-4b8f-9a51-0d6f2c1e9a10", SessionID: "5d2e8f1a-3b4c-4d6e-9f0a-1b2c3d4e5f60",
+		ReportSeq: math.MaxInt64, Version: math.MaxInt64, ResourceUID: strings.Repeat("u", 128),
+		PlacementEpoch: math.MaxInt64, Revision: math.MaxInt64, Generation: math.MaxInt64, ObservedGeneration: math.MaxInt64,
+		Ready: true, SnapshotDigest: strings.Repeat("a", 64),
+	}
+	for i := range cellapi.MaxComponents {
+		largest.Components = append(largest.Components, cellapi.Component{
+			Name: fmt.Sprintf("%063d", i), Role: strings.Repeat("r", 63), Epoch: math.MaxInt64, Revision: math.MaxInt64,
+			Generation: math.MaxInt64, State: "Progressing", Reason: strings.Repeat("R", 128),
+		})
+	}
+	if _, err := c.ReportStatus(context.Background(), largest); err != nil {
+		t.Fatalf("the largest status: %v", err)
+	}
+	before := len(g.requests())
+	larger := largest
+	larger.ResourceUID = strings.Repeat("u", cellapi.MaxStatusRequestBytes)
+	if _, err := c.ReportStatus(context.Background(), larger); err == nil || errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("a status above %d bytes: %v, want a refusal before any request", cellapi.MaxStatusRequestBytes, err)
+	}
+	if len(g.requests()) != before {
+		t.Fatal("an oversized status was sent")
 	}
 }

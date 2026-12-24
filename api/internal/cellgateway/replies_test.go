@@ -243,7 +243,16 @@ func TestGatewayBoundsTheBodyOfAReply(t *testing.T) {
 	if status, raw, err := g.post(t, g.client(&cell0), path, padded(4097)); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
 		t.Fatalf("4097 bytes: %d %s, %v, want 400 invalid_request", status, raw, err)
 	}
-	if got := g.outbox.recorded(); len(got) != 1 {
-		t.Fatalf("the outbox acted on %d replies, want the one within the bound", len(got))
+	// A status has room for its components: its own bound.
+	status := replyBodies["/v1/cell/statuses"]
+	pad := func(n int) string { return status + strings.Repeat(" ", n-len(status)) }
+	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(cellapi.MaxStatusRequestBytes)); err != nil || code != http.StatusOK {
+		t.Fatalf("status of %d bytes: %d %s, %v, want 200", cellapi.MaxStatusRequestBytes, code, raw, err)
+	}
+	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(cellapi.MaxStatusRequestBytes+1)); err != nil || code != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+		t.Fatalf("status of %d bytes: %d %s, %v, want 400 invalid_request", cellapi.MaxStatusRequestBytes+1, code, raw, err)
+	}
+	if got := g.outbox.recorded(); len(got) != 2 {
+		t.Fatalf("the outbox acted on %d replies, want the two within their bounds", len(got))
 	}
 }

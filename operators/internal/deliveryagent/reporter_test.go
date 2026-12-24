@@ -674,6 +674,39 @@ func TestReporterSendsNothingInAReportItCouldNotOpen(t *testing.T) {
 	}
 }
 
+// A session found replaced is not used again: the deposed agent's late report that
+// replaced it would refuse it forever. The next report opens a new session, and a
+// report that failed otherwise keeps the session.
+func TestReporterOpensANewSessionAfterItsSessionWasReplaced(t *testing.T) {
+	e := delivered(t, "replaced session")
+	uid := e.id.EnvironmentUID
+	g := &statusGateway{versions: map[string]int64{uid: 2}, observeErr: errLost}
+	rep := newReporter(t, g, nil)
+	for range 2 {
+		if _, err := rep.Report(context.Background()); !errors.Is(err, cellapi.ErrUnavailable) {
+			t.Fatalf("Report = %v, want ErrUnavailable", err)
+		}
+	}
+	if a, b := g.observations[0], g.observations[1]; a.SessionID != b.SessionID || b.ReportSeq != 2 {
+		t.Fatalf("after a lost answer the reporter opened %+v after %+v, want report 2 of the same session", b, a)
+	}
+	g.observeErr, g.observeOutcome = nil, cellapi.OutcomeStale
+	if _, err := rep.Report(context.Background()); !errors.Is(err, deliveryagent.ErrSessionReplaced) {
+		t.Fatalf("Report = %v, want ErrSessionReplaced", err)
+	}
+	g.observeOutcome = ""
+	if _, err := rep.Report(context.Background()); err != nil {
+		t.Fatalf("Report after the replacement = %v", err)
+	}
+	replaced, next := g.observations[2], g.observations[3]
+	if next.SessionID == replaced.SessionID || next.ReportSeq != 1 {
+		t.Fatalf("after its session was replaced the reporter opened %+v after %+v, want report 1 of a new session", next, replaced)
+	}
+	if len(g.reports) != 1 || g.reports[0].SessionID != next.SessionID {
+		t.Fatalf("reported %+v, want one status in the new session", g.reports)
+	}
+}
+
 // The status carries the release's components as the cell operator wrote them, so the
 // API can tell which components of the intent are healthy.
 func TestReporterReportsTheReleasesComponents(t *testing.T) {
