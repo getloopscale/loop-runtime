@@ -181,6 +181,12 @@ func newFakeKubernetes(t *testing.T, workflows ...map[string]any) *fakeKubernete
 			k.workflowLists.Add(1)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/clustercredentials"):
 			list("ClusterCredentialList", cell)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/loop-runtime-system/secrets/loop-runtime-api-tokens":
+			// The install writes it empty before the API starts, which stops without it (#1402).
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "v1", "kind": "Secret",
+				"metadata": map[string]any{"name": "loop-runtime-api-tokens", "namespace": "loop-runtime-system"},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{
