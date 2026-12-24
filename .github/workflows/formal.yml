@@ -37,6 +37,12 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 14
             job-minutes: 17
+          # Postgres restore, cell rebuild and operator upgrade (phase 8 of
+          # #1062): about 2 minutes on 2 workers off CI, under 1 MB of states.
+          - group: evolution
+            script: formal/delivery/check.sh
+            minutes: 8
+            job-minutes: 11
           - group: sources
             script: formal/sources/check.sh
             minutes: 5

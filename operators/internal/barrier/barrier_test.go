@@ -27,7 +27,9 @@ import (
 // controls are in mutation_test.go: each guard of the production code, broken in turn, must
 // make the test that names it fail.
 
-func adminStore() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func adminStore() *barrier.Store {
+	return &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}
+}
 
 func configMap(env, name string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: env, Name: name}}
@@ -235,7 +237,7 @@ func TestAdmissionAfterCloseIsRefused(t *testing.T) {
 	env := environment(t, "cas")
 	reached, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	records.Store(env, &barrier.Store{Namespace: platformNamespace, Client: hookedClient{Client: admin, before: func() {
+	records.Store(env, &barrier.Store{Namespace: platformNamespace, Exempt: harnessExempt(), Client: hookedClient{Client: admin, before: func() {
 		once.Do(func() {
 			close(reached)
 			<-release
@@ -283,7 +285,7 @@ func TestResolutionLosesToAConcurrentAdmission(t *testing.T) {
 	wait(t, "the end of the first CREATE", done)
 	var second barrier.Attempt
 	var once sync.Once
-	w.Record = &barrier.Store{Namespace: platformNamespace, Client: hookedClient{Client: operatorClient(t), before: func() {
+	w.Record = &barrier.Store{Namespace: platformNamespace, Exempt: harnessExempt(), Client: hookedClient{Client: operatorClient(t), before: func() {
 		once.Do(func() {
 			// The second attempt is admitted between the resolution's read and its update.
 			second = lateCreate(t, writer(t, env), "second", loseAnswer).Attempt

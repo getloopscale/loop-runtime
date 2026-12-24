@@ -90,7 +90,9 @@ func run(m *testing.M) (int, error) {
 
 func store() *roots.Store { return &roots.Store{Writes: writes()} }
 
-func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func writes() *barrier.Store {
+	return &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
+}
 
 func deleter() *roots.Deleter {
 	return &roots.Deleter{Store: store(), Dynamic: dyn, Dependents: &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}}
