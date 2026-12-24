@@ -182,18 +182,17 @@ func TestADeadlineCountsAReportOnce(t *testing.T) {
 }
 
 // CellDeadlines -without-session: once a new session opens, a late status of the ended one
-// counts nothing and does not make the environment decidable in the new session.
+// counts nothing and does not make the environment decidable in the new session, even
+// when it names the same report number as the new session's latest.
 func TestADeadlineIgnoresAReportOfAnEndedSession(t *testing.T) {
 	f := newObservationFixture(t)
 	env := f.acked(t, "obs-session", "cell-0", "uid-1")
 	old, current := uuid.NewString(), uuid.NewString()
 	f.observe(t, "cell-0", old, 1)
-	f.carry(t, env, "uid-1", old, 1)
 	f.elapse(t, "cell-0", 10*time.Second)
-	f.observe(t, "cell-0", old, 2)
 	f.observe(t, "cell-0", current, 1)
-	f.carry(t, env, "uid-1", old, 2)
-	f.wantConsumed(t, env, 0, 1)
+	f.carry(t, env, "uid-1", old, 1)
+	f.wantConsumed(t, env, 0, 0)
 	if p := f.progress(t, env); p.Decidable {
 		t.Fatalf("progress = %+v: a status of the ended session made the environment decidable", p)
 	}
