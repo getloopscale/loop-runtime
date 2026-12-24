@@ -41,6 +41,9 @@ const (
 	// OriginDerived: a controller derives it from another object, and the cell operator
 	// never writes it.
 	OriginDerived Origin = "derived"
+	// OriginOperator: the cell operator creates it as a step of its protocol (a promotion's
+	// AnalysisRun), and another controller writes its status.
+	OriginOperator Origin = "operator"
 )
 
 // Contract is what the cell operator does with an object of one kind from one producer. Apply,
@@ -55,10 +58,20 @@ type Contract struct {
 	Health   string `json:"health"`
 }
 
+// ResourceAccess is what the cell operator's ClusterRole grants on one resource of the
+// matrix, across the cell: the least its contracts need (manifests.OperatorAccess). A resource
+// of the matrix with no entry is granted nothing.
+type ResourceAccess struct {
+	Group    string   `json:"group"`
+	Resource string   `json:"resource"`
+	Verbs    []string `json:"verbs"`
+}
+
 // Matrix is the type matrix.
 type Matrix struct {
-	Kinds     []Kind     `json:"kinds"`
-	Contracts []Contract `json:"contracts"`
+	Kinds          []Kind           `json:"kinds"`
+	Contracts      []Contract       `json:"contracts"`
+	OperatorAccess []ResourceAccess `json:"operatorAccess"`
 }
 
 // Read parses the embedded matrix. It refuses a field this package does not know, so a file the
@@ -79,7 +92,22 @@ func Read() (Matrix, error) {
 			return Matrix{}, fmt.Errorf("typematrix: the contract of %s from %s names a kind the matrix does not register", groupKind(c.Group, c.Kind), c.Producer)
 		}
 	}
+	for _, a := range m.OperatorAccess {
+		if !m.Registers(a.Group, a.Resource) {
+			return Matrix{}, fmt.Errorf("typematrix: the operator's access names %s, a resource the matrix does not register", groupKind(a.Group, a.Resource))
+		}
+	}
 	return m, nil
+}
+
+// Registers says whether a kind of the matrix is served as resource of group.
+func (m Matrix) Registers(group, resource string) bool {
+	for _, k := range m.Kinds {
+		if k.Group == group && k.Resource == resource {
+			return true
+		}
+	}
+	return false
 }
 
 // Kind returns the registration of a kind.

@@ -244,7 +244,8 @@ var wantContracts = map[contractKey]expectedContract{
 	{gk("argoproj.io", "AnalysisRun"), ProducerRollouts}:               {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("autoscaling", "HorizontalPodAutoscaler"), ProducerKEDA}:       {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 	{gk("", "Secret"), ProducerExternalSecrets}:                        {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
-	{gk("", "Secret"), ProducerCertManager}:                            {OriginDerived, ApplyNone, HealthNotChecked, DeleteAfterCertificate, false},
+	{gk("", "Secret"), ProducerCertManager}:                            {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
+	{gk("argoproj.io", "AnalysisRun"), ProducerCellOperator}:           {OriginOperator, ApplyCreateOnly, HealthNotChecked, DeleteByOwner, false},
 	{gk("cert-manager.io", "CertificateRequest"), ProducerCertManager}: {OriginDerived, ApplyNone, HealthNotChecked, DeleteByOwner, false},
 }
 

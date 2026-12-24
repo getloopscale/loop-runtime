@@ -353,7 +353,7 @@
       "producer": "cert-manager",
       "origin": "derived",
       "apply": "none",
-      "deletion": "after-certificate",
+      "deletion": "by-owner",
       "health": "not-checked"
     },
     {
@@ -364,6 +364,214 @@
       "apply": "none",
       "deletion": "by-owner",
       "health": "not-checked"
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisRun",
+      "producer": "cell-operator",
+      "origin": "operator",
+      "apply": "create-only",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    }
+  ],
+  "operatorAccess": [
+    {
+      "group": "apps",
+      "resource": "deployments",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "rollouts",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "",
+      "resource": "services",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "keda.sh",
+      "resource": "scaledobjects",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "http.keda.sh",
+      "resource": "interceptorroutes",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "autoscaling",
+      "resource": "horizontalpodautoscalers",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "ingressroutes",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "middlewares",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "traefikservices",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "cert-manager.io",
+      "resource": "certificates",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "analysistemplates",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "policy",
+      "resource": "poddisruptionbudgets",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "batch",
+      "resource": "jobs",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "apps",
+      "resource": "replicasets",
+      "verbs": [
+        "get",
+        "list",
+        "watch"
+      ]
+    },
+    {
+      "group": "",
+      "resource": "pods",
+      "verbs": [
+        "get",
+        "list",
+        "watch"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "analysisruns",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create"
+      ]
     }
   ]
 }

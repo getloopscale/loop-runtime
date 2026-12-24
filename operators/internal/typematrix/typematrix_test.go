@@ -42,6 +42,7 @@ func TestReadRefusesWhatItCannotRead(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"a field this package does not know", `{"kinds":[{"group":"","kind":"Pod","resource":"pods","version":"v1","namespaced":true}],"contracts":[{"group":"","kind":"Pod","producer":"kubernetes","origin":"derived","apply":"none","deletion":"by-owner","health":"not-checked","later":true}]}`, "unknown field"},
 		{"a contract of an unregistered kind", `{"kinds":[{"group":"","kind":"Pod","resource":"pods","version":"v1","namespaced":true}],"contracts":[{"group":"","kind":"Secret","producer":"kubernetes","origin":"derived","apply":"none","deletion":"by-owner","health":"not-checked"}]}`, "does not register"},
+		{"an access to an unregistered resource", `{"kinds":[{"group":"","kind":"Pod","resource":"pods","version":"v1","namespaced":true}],"contracts":[{"group":"","kind":"Pod","producer":"kubernetes","origin":"derived","apply":"none","deletion":"by-owner","health":"not-checked"}],"operatorAccess":[{"group":"","resource":"secrets","verbs":["get"]}]}`, "does not register"},
 		{"no contract", `{"kinds":[{"group":"","kind":"Pod","resource":"pods","version":"v1","namespaced":true}],"contracts":[]}`, "want both"},
 	} {
 		typeMatrixJSON = []byte(tc.file)
