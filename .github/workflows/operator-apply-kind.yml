@@ -14,9 +14,23 @@ permissions:
 
 jobs:
   kind:
-    name: "operator guards against a kind cell"
+    name: "operator guards against a kind cell (${{ matrix.shard }})"
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Two cells, each with its own share of the tests and a go test timeout of about twice the
+    # time its tests took (run 51668784282: 717 s for both together). `sequences` runs the
+    # release sequence property, ok-fail-fail-ok and their mutants; `cell` skips exactly those,
+    # so every test runs in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: cell
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 12m
+          - shard: sequences
+            run: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            timeout: 14m
     env:
       GOWORK: "off"
       CLUSTER: operator-apply
@@ -75,7 +89,12 @@ jobs:
         env:
           KIND_NODE: ${{ env.CLUSTER }}-control-plane
           KIND_AUDIT_LOG: /tmp/loop-runtime-kind-audit/audit.log
-        run: go test -tags kind -count=1 -timeout 15m -v ./internal/kindtest/...
+          RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
+          TIMEOUT: ${{ matrix.timeout }}
+        run: |
+          set -euo pipefail
+          go test -tags kind -count=1 -timeout "${TIMEOUT}" -v ${RUN:+-run "${RUN}"} ${SKIP:+-skip "${SKIP}"} ./internal/kindtest/...
 
       - name: Cluster state after a failure
         if: failure()

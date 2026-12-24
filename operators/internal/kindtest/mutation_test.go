@@ -96,7 +96,16 @@ var mutants = []mutationtest.Mutant{
 		{File: "harness_test.go", From: `barrier.ControllerWebhook(url("/barrier"), fencedControllers)`, To: `barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})`}},
 		CaughtBy: []string{"TestExternalSecretsCannotWriteAfterTheBarrierCloses"},
 		Cause:    "again after the barrier closed"},
-	// The release sequence oracle catches each break of the property in the stand-in operator.
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute}, mutants)
+}
+
+// sequenceMutants break the property in the stand-in operator of the release sequence tests.
+// They run in a kind cell of their own, with those tests (operator-apply-kind.yml, shard
+// sequences).
+var sequenceMutants = []mutationtest.Mutant{
 	{Name: "the stand-in never retires a root", Edits: []mutationtest.Edit{
 		{File: "release_sequence_driver_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
@@ -120,8 +129,8 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "  foreign-deleted: "},
 }
 
-func TestMutationsAreCaught(t *testing.T) {
+func TestReleaseSequenceMutationsAreCaught(t *testing.T) {
 	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute,
 		// The settle times the sequences log are no failure: the red log shows the oracle's verdict.
-		Quiet: []string{"releaseprop: release "}}, mutants)
+		Quiet: []string{"releaseprop: release "}}, sequenceMutants)
 }
