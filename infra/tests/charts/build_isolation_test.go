@@ -191,8 +191,13 @@ func TestTenantCodeEgressReachesNothingPrivate(t *testing.T) {
 
 func TestTheBuildExecutorReportsAsItsOwnServiceAccount(t *testing.T) {
 	values := helmfileValues(t, "build.helmfile.yaml.gotmpl", "staging", "argo-workflows", stagingOutputs...)
-	if got := dig(values, "workflowDefaults", "spec", "executor", "serviceAccountName"); got != buildisolation.ExecutorServiceAccount {
-		t.Errorf("workflowDefaults.spec.executor.serviceAccountName = %v, want %s: Argo refuses a workflow without a token for its main containers unless the executor has its own", got, buildisolation.ExecutorServiceAccount)
+	// The pinned chart (argo-workflows 1.0.5) writes controller.workflowDefaults into the
+	// controller's ConfigMap and reads no top-level workflowDefaults.
+	if got := dig(values, "controller", "workflowDefaults", "spec", "executor", "serviceAccountName"); got != buildisolation.ExecutorServiceAccount {
+		t.Errorf("controller.workflowDefaults.spec.executor.serviceAccountName = %v, want %s: Argo refuses a workflow without a token for its main containers unless the executor has its own", got, buildisolation.ExecutorServiceAccount)
+	}
+	if got := dig(values, "workflowDefaults"); got != nil {
+		t.Errorf("a top-level workflowDefaults reaches no ConfigMap of the chart: %v", got)
 	}
 
 	rendered := helmfileTemplate(t, "build.helmfile.yaml.gotmpl", "staging", "loop-runtime-build-cwts", "charts/loop-runtime-build-cwts", stagingOutputs...)

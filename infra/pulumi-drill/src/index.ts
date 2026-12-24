@@ -169,6 +169,15 @@ const buildCluster = new LoopRuntimeDOKSCluster("drill-build", {
   nodeSize: buildNodeSize,
   nodeCount: buildNodeCount,
   tags: drillTags,
+  // The build steps that run tenant code select this pool and tolerate its taint, and nothing of
+  // the platform does (getloopscale/loop-runtime#1376).
+  extraNodePools: [{
+    name: "drill-build-untrusted",
+    size: buildNodeSize,
+    nodeCount: config.getNumber("buildPoolNodeCount") ?? 1,
+    labels: { "loopscale.dev/build-pool": "untrusted" },
+    taints: [{ key: "loopscale.dev/build-pool", value: "untrusted", effect: "NoSchedule" }],
+  }],
 });
 
 const runtimeCluster = new LoopRuntimeDOKSCluster("drill-runtime", {

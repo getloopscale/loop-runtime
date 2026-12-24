@@ -133,7 +133,9 @@ require_platform() {
 # runner the build sync would select must unpack the sources the API publishes; then, on a
 # build cluster that has a build release, the clone templates are synced alone and proved
 # installed (release deployed, pinned runner, the chart's clone step), so the API never runs
-# ahead of templates that cannot open its sources. A template that did not install stops the
+# ahead of templates that cannot open its sources. The Argo controller, whose defaults give the
+# executor its own ServiceAccount, and the build pool's seccomp profiles go with them: the API
+# submits workflows that need both (#1376). A template that did not install stops the
 # stage, and this script, before the API moves.
 templates_before_api() {
   bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/preprod.yaml
@@ -143,7 +145,7 @@ templates_before_api() {
     (
       unset LOOP_RUNTIME_CELL_CONTEXT
       known metrics-store
-      sync build --selector name=loop-runtime-build-cwts
+      sync build --selector name=argo-workflows --selector name=build-node-profiles --selector name=loop-runtime-build-cwts
     )
   fi
   bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/preprod.yaml

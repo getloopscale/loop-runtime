@@ -34,6 +34,17 @@ export interface LoopRuntimeDOKSClusterArgs {
   tags?: pulumi.Input<pulumi.Input<string>[]>;
   /** Auto-upgrade (default false — mirror prod posture). */
   autoUpgrade?: pulumi.Input<boolean>;
+  /** More node pools beside the default one, each with its own labels and taints. */
+  extraNodePools?: LoopRuntimeDOKSNodePoolArgs[];
+}
+
+/** A node pool beside the cluster's default one. */
+export interface LoopRuntimeDOKSNodePoolArgs {
+  name: string;
+  size: pulumi.Input<string>;
+  nodeCount: pulumi.Input<number>;
+  labels?: Record<string, string>;
+  taints?: { key: string; value: string; effect: "NoSchedule" | "PreferNoSchedule" | "NoExecute" }[];
 }
 
 export class LoopRuntimeDOKSCluster extends pulumi.ComponentResource {
@@ -71,6 +82,22 @@ export class LoopRuntimeDOKSCluster extends pulumi.ComponentResource {
       },
       { parent: this },
     );
+
+    for (const pool of args.extraNodePools ?? []) {
+      new digitalocean.KubernetesNodePool(
+        `${name}-${pool.name}`,
+        {
+          clusterId: this.cluster.id,
+          name: pool.name,
+          size: pool.size,
+          nodeCount: pool.nodeCount,
+          labels: pool.labels,
+          taints: pool.taints,
+          tags: args.tags,
+        },
+        { parent: this },
+      );
+    }
 
     this.id = this.cluster.id;
     this.name = this.cluster.name;
