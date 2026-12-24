@@ -37,6 +37,7 @@ const (
 // +kubebuilder:printcolumn:name="Component",type=string,JSONPath=`.spec.component`
 // +kubebuilder:printcolumn:name="Unit",type=string,JSONPath=`.spec.unit`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type OwnershipRoot struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
