@@ -27,6 +27,14 @@ var (
 		Help: "How long the longest waiting due delivery command of the cell has been due without a claim.",
 	}, []string{"cell"})
 
+	// DeliveryOldestPendingSeconds is how long the oldest pending command of each served cell
+	// has been in the outbox, claimed or not: a command claimed again and again and never
+	// finished is never due for long, and grows here. 0 when nothing is pending.
+	DeliveryOldestPendingSeconds = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_delivery_oldest_pending_seconds",
+		Help: "Seconds since the cell's oldest pending delivery command was recorded, 0 when none is pending.",
+	}, []string{"cell"})
+
 	// DeliveryLastClaimAgeSeconds has no series for a cell whose agent never claimed.
 	DeliveryLastClaimAgeSeconds = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "loop_runtime_delivery_last_claim_age_seconds",
@@ -41,10 +49,12 @@ var (
 		Help: "Reads of the cells' delivery signals from the outbox that failed.",
 	})
 
-	// CellGatewayRequests counts the cell gateway's answers by route pattern and HTTP
-	// status. A request that matched no route has the route "unmatched".
+	// CellGatewayRequests counts the cell gateway's answers by route pattern, HTTP status and
+	// cell. A request that matched no route has the route "unmatched". The cell is the one a
+	// verified certificate of the cell CA names, or "unverified": only the cell CA adds
+	// label values.
 	CellGatewayRequests = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_cell_gateway_requests_total",
-		Help: "Requests the cell gateway answered, by route and HTTP status.",
-	}, []string{"route", "code"})
+		Help: "Requests the cell gateway answered, by route, HTTP status and verified cell.",
+	}, []string{"route", "code", "cell"})
 )

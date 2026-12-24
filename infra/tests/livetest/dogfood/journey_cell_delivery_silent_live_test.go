@@ -17,7 +17,7 @@
 // cellDelivery.agent.enabled is false in the staging values, and the change that enables
 // the agent lists it.
 //
-// Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=cell-delivery-silent
+// Build with: go test -tags=live -timeout 30m ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=cell-delivery-silent
 package dogfood
 
 import (
@@ -45,8 +45,10 @@ const (
 	silentAlert   = "LoopRuntimeCellDeliveryStalled"
 	// silentBudget bounds the journey: a first build, 3 minutes until the command is
 	// overdue, 5 minutes of the alert's for, a minute each of scrape, collector and rule
-	// evaluation, and the delivery once the agent is back.
-	silentBudget = 30 * time.Minute
+	// evaluation, and the delivery once the agent is back. With the 3 minutes the restore
+	// of the agent may take after it, it ends inside the 30 minutes validate.sh gives each
+	// journey (-test.timeout), so the restore always runs.
+	silentBudget = 25 * time.Minute
 	// alertTimeout is how long after the release is due the alert has to fire.
 	alertTimeout = 13 * time.Minute
 )

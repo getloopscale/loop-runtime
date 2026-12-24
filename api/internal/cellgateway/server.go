@@ -113,19 +113,27 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	return countAnswers(mux, cfg.authenticate(mux)), nil
 }
 
-// countAnswers counts each answer of next by the route mux matches and the status sent,
-// so the refusals of authenticate count under the route they were for.
+// countAnswers counts each answer of next by the route mux matches, the status sent and
+// the cell authenticate verified, so the refusals of authenticate count under the route
+// they were for.
 func countAnswers(mux *http.ServeMux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := "unmatched"
 		if _, pattern := mux.Handler(r); pattern != "" {
 			route = pattern
 		}
+		cell := &verifiedCell{name: "unverified"}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		metrics.CellGatewayRequests.WithLabelValues(route, strconv.Itoa(sw.status)).Inc()
+		next.ServeHTTP(sw, r.WithContext(context.WithValue(r.Context(), verifiedCellKey{}, cell)))
+		metrics.CellGatewayRequests.WithLabelValues(route, strconv.Itoa(sw.status), cell.name).Inc()
 	})
 }
+
+type verifiedCellKey struct{}
+
+// verifiedCell is where authenticate leaves the cell a verified certificate names, for
+// countAnswers to count the answer under.
+type verifiedCell struct{ name string }
 
 // statusWriter keeps the status of the answer: the first WriteHeader, or 200 when the body
 // is written without one.
@@ -195,6 +203,9 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 		if err != nil {
 			cfg.writeError(w, http.StatusUnauthorized, cellapi.CodeUnauthenticated, err.Error())
 			return
+		}
+		if cell, ok := r.Context().Value(verifiedCellKey{}).(*verifiedCell); ok {
+			cell.name = id.CellID
 		}
 		status, err := cfg.Registry.CellStatus(r.Context(), id.CellID)
 		switch {

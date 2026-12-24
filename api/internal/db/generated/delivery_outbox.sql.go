@@ -112,6 +112,7 @@ func (q *Queries) DeferDeliveryCommand(ctx context.Context, db DBTX, arg DeferDe
 const deliveryCellSignals = `-- name: DeliveryCellSignals :many
 SELECT c.cell_id::text AS cell_id, c.status::text AS status,
     count(d.id)::bigint AS pending,
+    min(d.created_at)::timestamptz AS oldest_pending_at,
     min(d.next_attempt_at) FILTER (WHERE d.next_attempt_at <= clock_timestamp())::timestamptz AS oldest_due_at,
     k.last_claim_at::timestamptz AS last_claim_at,
     clock_timestamp()::timestamptz AS observed_at
@@ -123,18 +124,20 @@ ORDER BY c.cell_id
 `
 
 type DeliveryCellSignalsRow struct {
-	CellID      string             `json:"cell_id"`
-	Status      string             `json:"status"`
-	Pending     int64              `json:"pending"`
-	OldestDueAt pgtype.Timestamptz `json:"oldest_due_at"`
-	LastClaimAt pgtype.Timestamptz `json:"last_claim_at"`
-	ObservedAt  pgtype.Timestamptz `json:"observed_at"`
+	CellID          string             `json:"cell_id"`
+	Status          string             `json:"status"`
+	Pending         int64              `json:"pending"`
+	OldestPendingAt pgtype.Timestamptz `json:"oldest_pending_at"`
+	OldestDueAt     pgtype.Timestamptz `json:"oldest_due_at"`
+	LastClaimAt     pgtype.Timestamptz `json:"last_claim_at"`
+	ObservedAt      pgtype.Timestamptz `json:"observed_at"`
 }
 
 // tenantpredicate:exempt
-// Worker pool, across tenants: per registered cell, its pending commands, the time the
-// oldest of those due became due, and when its agent last claimed, read on the database's
-// clock. A claimed command is due again only when its claim expires.
+// Worker pool, across tenants: per registered cell, its pending commands, when the oldest
+// of them was recorded, the time the oldest of those due became due, and when its agent
+// last claimed, read on the database's clock. A claimed command is due again only when its
+// claim expires.
 func (q *Queries) DeliveryCellSignals(ctx context.Context, db DBTX) ([]DeliveryCellSignalsRow, error) {
 	rows, err := db.Query(ctx, deliveryCellSignals)
 	if err != nil {
@@ -148,6 +151,7 @@ func (q *Queries) DeliveryCellSignals(ctx context.Context, db DBTX) ([]DeliveryC
 			&i.CellID,
 			&i.Status,
 			&i.Pending,
+			&i.OldestPendingAt,
 			&i.OldestDueAt,
 			&i.LastClaimAt,
 			&i.ObservedAt,

@@ -119,8 +119,16 @@ func TestDeliveryCellClaimsRollbackRestoresTheFunctionsOf000099(t *testing.T) {
 		`DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
 		exec(q, q)
 	}
+	before := deliveryFunctionDefinitions(t, tx)
 	exec("roll back 000102", migrationStatements(t, "000102_delivery_cell_claims.down.sql"))
 	restored := deliveryFunctionDefinitions(t, tx)
+	// The rollback keeps every grant: the reference below is rebuilt by migrations that
+	// replace functions in place, which keep whatever grants the rollback left.
+	for name, def := range restored {
+		if grantsOf(def) != grantsOf(before[name]) {
+			t.Errorf("the rollback of 000102 changed the grants of %s: %s, before %s", name, grantsOf(def), grantsOf(before[name]))
+		}
+	}
 	var left int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_class WHERE relname = 'delivery_cell_claims'`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("the rollback left %d tables delivery_cell_claims, %v", left, err)
@@ -300,6 +308,12 @@ func TestDeliveryServingRolesOnlyReadTheClaimTimes(t *testing.T) {
 	}
 }
 
+// grantsOf is the grants line of a definition from deliveryFunctionDefinitions.
+func grantsOf(def string) string {
+	_, grants, _ := strings.Cut(def, "\ngrants: ")
+	return grants
+}
+
 // deliveryFunctionDefinitions returns each delivery function's whole definition, with its
 // grants, by signature. The owner is named "owner" and grantors are left out: the test runs
 // the migrations again as another role than the chain's.
@@ -328,4 +342,33 @@ func deliveryFunctionDefinitions(t *testing.T, tx pgx.Tx) map[string]string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// A command claimed again and again and never finished is never due for long, and still
+// pending: its age counts from when it was recorded, claimed or not.
+func TestDeliveryCellSignalsCarryTheOldestPendingCommand(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "signals-old", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "old"))
+	cmd := f.commands(t, doutTenant, env)[0]
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_commands SET created_at = clock_timestamp() - interval '3 hours' WHERE id = $1`, cmd.ID); err != nil {
+		t.Fatal(err)
+	}
+	claimed := f.claimBatch(t, "cell-0", 1)
+	if len(claimed) != 1 || claimed[0].ID != cmd.ID {
+		t.Fatalf("claimed %+v, want the old command", claimed)
+	}
+	s := f.signalOf(t, "cell-0")
+	if age := s.ObservedAt.Sub(s.OldestPendingAt); age < 3*time.Hour || age > 3*time.Hour+time.Minute {
+		t.Fatalf("the oldest pending command is %s old (recorded %s, observed %s), want about 3h", age, s.OldestPendingAt, s.ObservedAt)
+	}
+	if !s.OldestDueAt.IsZero() {
+		t.Fatalf("a claimed command is due at %s", s.OldestDueAt)
+	}
+	if err := f.dispatch.Fail(context.Background(), claimOf(claimed[0]), "gave up"); err != nil {
+		t.Fatal(err)
+	}
+	if s = f.signalOf(t, "cell-0"); !s.OldestPendingAt.IsZero() {
+		t.Fatalf("after the command failed, the oldest pending command was recorded %s, want none", s.OldestPendingAt)
+	}
 }

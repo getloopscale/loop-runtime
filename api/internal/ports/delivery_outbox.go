@@ -240,6 +240,9 @@ type DeliveryCellSignal struct {
 	Status string
 	// Pending counts the cell's pending commands, claimed or not.
 	Pending int64
+	// OldestPendingAt is when the oldest of the cell's pending commands was recorded,
+	// claimed, deferred or due. Zero when none is pending.
+	OldestPendingAt time.Time
 	// OldestDueAt is when the longest waiting of the cell's due commands became due: a
 	// deferred command is due at the end of its deferral, a claimed one when its claim
 	// expires. Zero when none is due.

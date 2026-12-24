@@ -69,9 +69,12 @@ func (c *Collector) Start(ctx context.Context) {
 
 // Collect reads once and sets the gauges. A read that fails is counted and keeps the last
 // values until they are older than KeepFor, and then removes every series, so no value
-// stands long for what nobody measures.
+// stands long for what nobody measures. A read is bounded by the interval: one that waits
+// for a connection or the database fails, and is counted, like any other.
 func (c *Collector) Collect(ctx context.Context) error {
-	signals, err := c.source.CellSignals(ctx)
+	readCtx, cancel := context.WithTimeout(ctx, c.interval)
+	defer cancel()
+	signals, err := c.source.CellSignals(readCtx)
 	if err != nil {
 		metrics.DeliverySignalReadFailures.Inc()
 		if c.now().Sub(c.readAt) > KeepFor {
@@ -87,6 +90,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		}
 		seen[s.CellID] = true
 		metrics.DeliveryPendingCommands.WithLabelValues(s.CellID).Set(float64(s.Pending))
+		metrics.DeliveryOldestPendingSeconds.WithLabelValues(s.CellID).Set(age(s.ObservedAt, s.OldestPendingAt))
 		metrics.DeliveryOverdueSeconds.WithLabelValues(s.CellID).Set(age(s.ObservedAt, s.OldestDueAt))
 		if s.LastClaimAt.IsZero() {
 			metrics.DeliveryLastClaimAgeSeconds.DeleteLabelValues(s.CellID)
@@ -120,6 +124,7 @@ func (c *Collector) forget() {
 
 func deleteCell(cell string) {
 	metrics.DeliveryPendingCommands.DeleteLabelValues(cell)
+	metrics.DeliveryOldestPendingSeconds.DeleteLabelValues(cell)
 	metrics.DeliveryOverdueSeconds.DeleteLabelValues(cell)
 	metrics.DeliveryLastClaimAgeSeconds.DeleteLabelValues(cell)
 }

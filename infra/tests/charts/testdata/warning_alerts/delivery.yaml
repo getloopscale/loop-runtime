@@ -2,7 +2,8 @@
 # namespace of a deleted environment fires after 15 minutes, and only for an environment's
 # namespace; a cell whose agent stopped claiming fires after its last claim is 5 minutes old
 # for 5 minutes, and only for that cell; reads of the delivery signals that keep failing
-# fire after 10 minutes, and one failed read does not.
+# fire after 10 minutes, and one failed read does not; a cell's oldest pending command past
+# two hours fires after 15 minutes, and one deferred for an hour does not.
 rule_files:
   - rules/delivery.yml
 evaluation_interval: 1m
@@ -114,4 +115,36 @@ tests:
     alert_rule_test:
       - eval_time: 25m
         alertname: LoopRuntimeDeliverySignalsUnread
+        exp_alerts: []
+  # LoopRuntimeCellDeliveryNotFinishing: cell-1's oldest command is 7000 seconds old at
+  # minute 0 and grows; cell-0's was deferred for an hour. Past 7200 seconds from minute 4,
+  # so it fires 15 minutes later, at minute 19 and not before.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_oldest_pending_seconds{cell="cell-1",instance="api-0"}'
+        values: '7000+60x30'
+      - series: 'loop_runtime_delivery_oldest_pending_seconds{cell="cell-0",instance="api-0"}'
+        values: '3700x30'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: LoopRuntimeCellDeliveryNotFinishing
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: LoopRuntimeCellDeliveryNotFinishing
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              cell: "cell-1"
+            exp_annotations:
+              summary: "A delivery command for cell cell-1 is not finishing"
+              description: "The oldest pending delivery command for cell cell-1 was recorded 2h 15m 40s ago and has not finished. Its deploy, rollback or deletion waits."
+              runbook: "Find the cell's oldest pending row in delivery_commands: its attempts and last error say whether the agent keeps claiming it without an answer (a snapshot larger than --max-claim-bytes), defers it (a kind it does not carry) or never claims it. Read the agent's log for the command's ID."
+  # Silent: a command just under two hours old that then finishes.
+  - interval: 1m
+    input_series:
+      - series: 'loop_runtime_delivery_oldest_pending_seconds{cell="cell-1",instance="api-0"}'
+        values: '7100 7160 7220 7280 7340 7400 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: LoopRuntimeCellDeliveryNotFinishing
         exp_alerts: []

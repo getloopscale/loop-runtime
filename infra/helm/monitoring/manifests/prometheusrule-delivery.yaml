@@ -53,7 +53,21 @@ spec:
             summary: "The delivery agent of cell {{ $labels.cell }} stopped claiming"
             description: "The delivery agent of cell {{ $labels.cell }} last claimed {{ $value | humanizeDuration }} ago. Nothing it would deliver is due yet, or LoopRuntimeCellDeliveryStalled would fire too; the next deploy to the cell will wait."
             runbook: "Check that loop-runtime-delivery-agent runs in loop-runtime-system on the cell, that it holds its lease, and that its log shows claims. A cell taken out of service on purpose is retired in the cells table, which removes the series."
-        # The two alerts above read series the collector removes once its reads have failed
+        # 7200 seconds: twice the longest deferral the gateway grants (cellapi.MaxRetryAfter,
+        # one hour, which an agent asks for a kind of command it does not carry). A command
+        # pending longer was given back or lost at least twice, or is claimed again and
+        # again and never finished, which keeps it from ever being due for long.
+        - alert: LoopRuntimeCellDeliveryNotFinishing
+          expr: |
+            max by (cell) (loop_runtime_delivery_oldest_pending_seconds) > 7200
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "A delivery command for cell {{ $labels.cell }} is not finishing"
+            description: "The oldest pending delivery command for cell {{ $labels.cell }} was recorded {{ $value | humanizeDuration }} ago and has not finished. Its deploy, rollback or deletion waits."
+            runbook: "Find the cell's oldest pending row in delivery_commands: its attempts and last error say whether the agent keeps claiming it without an answer (a snapshot larger than --max-claim-bytes), defers it (a kind it does not carry) or never claims it. Read the agent's log for the command's ID."
+        # The alerts above read series the collector removes once its reads have failed
         # for 2 minutes (deliverysignals.KeepFor), so reads that keep failing would silence
         # them. Any failed read in each 5 minute window, for 10 minutes: a read that fails
         # once does not warn.

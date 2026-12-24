@@ -237,6 +237,9 @@ func (o *PostgresDeliveryOutbox) CellSignals(ctx context.Context) ([]ports.Deliv
 			return nil, fmt.Errorf("delivery outbox: the signals of cell %s carry no observation time", r.CellID)
 		}
 		s := ports.DeliveryCellSignal{CellID: r.CellID, Status: r.Status, Pending: r.Pending, ObservedAt: r.ObservedAt.Time}
+		if r.OldestPendingAt.Valid {
+			s.OldestPendingAt = r.OldestPendingAt.Time
+		}
 		if r.OldestDueAt.Valid {
 			s.OldestDueAt = r.OldestDueAt.Time
 		}
