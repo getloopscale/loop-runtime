@@ -11,6 +11,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/gitops"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
+	"github.com/getloopscale/loop-runtime/api/internal/release/argocd"
 )
 
 // WorkflowDeps holds the workflow submitter, the sync client and the gitops pusher.
@@ -19,6 +20,8 @@ type WorkflowDeps struct {
 	WorkflowSubmitter *orchestrationbreaker.CircuitBreakerWorkflowSubmitter
 	SyncClient        *orchestrationbreaker.CircuitBreakerSyncClient
 	GitOpsPusher      *gitops.GiteaGitOpsPusher
+	// ArgoCDToken is the sync client's token provider, nil on the static token.
+	ArgoCDToken argocd.TokenProvider
 }
 
 // setupWorkflows creates the Argo workflow submitter, the ArgoCD sync client
@@ -30,7 +33,7 @@ func setupWorkflows(cfg config.Config, httpTransport *http.Transport, logger *sl
 		return nil, err
 	}
 
-	syncClient, err := backgroundloops.NewSyncClient(cfg, httpTransport, logger)
+	syncClient, argoCDToken, err := backgroundloops.NewSyncClient(cfg, httpTransport, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -39,5 +42,6 @@ func setupWorkflows(cfg config.Config, httpTransport *http.Transport, logger *sl
 		WorkflowSubmitter: workflowSubmitter,
 		SyncClient:        syncClient,
 		GitOpsPusher:      backgroundloops.NewGitOpsPusher(cfg),
+		ArgoCDToken:       argoCDToken,
 	}, nil
 }

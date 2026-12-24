@@ -252,7 +252,7 @@ func main() {
 
 	buildHandler = withSecretResyncer(buildHandler, stores, k8sDeps, logger)
 
-	healthServices := setupHealthServices(cfg)
+	healthServices := setupHealthServices(cfg, workflows)
 	// Every replica checks the deploy path's dependencies for its own deploy routes (#1016).
 	deployDependencies := healthhttp.NewDependencyMonitor(healthServices...)
 	go deployDependencies.Start(shutdownCtx)

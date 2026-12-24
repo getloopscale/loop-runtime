@@ -362,9 +362,19 @@ func (p *KubeMintingTokenProvider) checkAndMaybeRefresh(ctx context.Context, tri
 	// closes after this very function's mintAndPersist call succeeds).
 	tok := p.loadCachedToken()
 	if tok == "" {
-		// No token at all — must mint to bootstrap.
+		// No token yet. The argocd-token seed may have written one since the last tick
+		// (pre-core creates the Secret empty before the API starts, #1402): adopt it, with
+		// no restart and no mint.
+		if p.adoptSecretToken(ctx) {
+			return
+		}
 		if err := p.mintAndPersist(ctx, trigger+"_empty"); err != nil {
-			p.log.Error("bootstrap token mint failed", "error", err)
+			if errors.Is(err, ErrTokenSecretMissing) {
+				p.log.Error("bootstrap token mint failed", "error", err)
+				return
+			}
+			p.log.Warn("argocd token Secret present but empty, waiting for the argocd-token seed",
+				"secret", p.cfg.Namespace+"/"+p.cfg.TokenSecretName, "mint_error", err)
 		}
 		return
 	}
@@ -578,6 +588,36 @@ func (p *KubeMintingTokenProvider) readSecretToken(ctx context.Context) (string,
 // it (the argocd-token seed); the API may only get and update it by name, and never creates
 // Secrets (#1402).
 var ErrTokenSecretMissing = errors.New("argocd token Secret does not exist")
+
+// adoptSecretToken takes the token the Secret holds when it is still valid, and reports
+// whether it did.
+func (p *KubeMintingTokenProvider) adoptSecretToken(ctx context.Context) bool {
+	tok, issuedAt, err := p.readSecretToken(ctx)
+	if err != nil || tok == "" || !jwtIsValid(tok, p.cfg.ProactiveRefreshThreshold) {
+		return false
+	}
+	p.token.Store(tok)
+	p.tokenIssued.Store(issuedAt)
+	updateAgeMetric(issuedAt)
+	p.firstMintOnce.Do(func() { close(p.firstMint) })
+	p.log.Info("adopted the argocd token the seed wrote", "secret", p.cfg.Namespace+"/"+p.cfg.TokenSecretName)
+	return true
+}
+
+// ErrTokenNotSeeded is the check's answer while the token Secret exists but holds no token:
+// pre-core created it empty, and the argocd-token seed has not written it yet (#1402).
+var ErrTokenNotSeeded = errors.New("argocd token Secret present but empty, waiting for the argocd-token seed")
+
+// Name is the dependency's name in the deep health and on the deploy routes.
+func (p *KubeMintingTokenProvider) Name() string { return "argocd-token" }
+
+// Check reports whether the provider holds a token.
+func (p *KubeMintingTokenProvider) Check(context.Context) error {
+	if p.loadCachedToken() == "" {
+		return fmt.Errorf("%w: %s/%s", ErrTokenNotSeeded, p.cfg.Namespace, p.cfg.TokenSecretName)
+	}
+	return nil
+}
 
 func (p *KubeMintingTokenProvider) tokenSecretMissing() error {
 	return fmt.Errorf("%w: %s/%s", ErrTokenSecretMissing, p.cfg.Namespace, p.cfg.TokenSecretName)

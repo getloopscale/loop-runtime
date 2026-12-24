@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -615,5 +616,82 @@ func TestProvider_UpdateOfAVanishedTokenSecretIsTokenSecretMissing(t *testing.T)
 
 	if !errors.Is(err, ErrTokenSecretMissing) {
 		t.Fatalf("Refresh() = %v, want ErrTokenSecretMissing", err)
+	}
+}
+
+// syncBuffer is a log sink the provider's goroutine and the test share.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// pre-core writes loop-runtime-api-tokens empty before the API starts, and the argocd-token
+// seed fills it after the core sync (#1402). In between the provider holds no token: its check
+// reports the wait and the log says why. Once the seed writes the token, the next tick adopts
+// it, with no restart and no mint.
+func TestProviderWaitsForTheSeedOnAnEmptyTokenSecretAndAdoptsItsToken(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
+	logs := &syncBuffer{}
+	clientset := fake.NewClientset(tokenSecret("")) // no refresh credentials, as on staging
+	p, err := NewKubeMintingTokenProvider(KubeMintingConfig{
+		ArgoCDBaseURL: srv.URL, KubeClient: clientset, Namespace: "loop-runtime-system",
+		PollInterval: 20 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewKubeMintingTokenProvider: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Start(ctx)
+	defer p.Stop()
+
+	// Empty: not usable, and said so.
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(logs.String(), "token Secret present but empty, waiting for the argocd-token seed") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no wait-for-seed log line; logs:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := p.Check(ctx); !errors.Is(err, ErrTokenNotSeeded) {
+		t.Fatalf("Check() on the empty Secret = %v, want ErrTokenNotSeeded", err)
+	}
+	if got := p.loadCachedToken(); got != "" {
+		t.Fatalf("the provider holds %q from an empty Secret", got)
+	}
+
+	// The seed writes the token.
+	seeded := mintTokenJWT(t, "loop-runtime-api:apiKey", time.Now().Add(24*time.Hour).Unix(), time.Now().Unix())
+	if _, err := clientset.CoreV1().Secrets("loop-runtime-system").Update(ctx, tokenSecret(seeded), metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("seed the token: %v", err)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for p.Check(ctx) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("the provider never adopted the seeded token; Check() = %v", p.Check(ctx))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := currentToken(p); got != seeded {
+		t.Errorf("Token() = %q, want the seeded token", got)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens; the seeded one is valid", n)
+	}
+	if p.Name() != "argocd-token" {
+		t.Errorf("Name() = %q, want argocd-token", p.Name())
 	}
 }

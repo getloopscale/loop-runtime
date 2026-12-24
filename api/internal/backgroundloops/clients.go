@@ -66,7 +66,10 @@ func NewWorkflowSubmitter(cfg config.Config, logger *slog.Logger) (*orchestratio
 // back to the static cfg.ArgocdToken otherwise. transport is shared pooling
 // for the secure case; nil uses the default transport. A configured CA that
 // cannot be used is an error: the client never falls back to insecure TLS.
-func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Logger) (*orchestrationbreaker.CircuitBreakerSyncClient, error) {
+//
+// The token provider comes back too (nil on the static token), for the deploy routes and
+// the deep health to report a provider that holds no token yet.
+func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Logger) (*orchestrationbreaker.CircuitBreakerSyncClient, argocd.TokenProvider, error) {
 	httpClient := &http.Client{Timeout: cfg.ArgocdClientTimeout}
 	if cfg.ArgocdInsecure {
 		// Local k3d only: cert-manager cannot issue for *.loop-runtime.local. Production
@@ -87,7 +90,7 @@ func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Lo
 	}
 	provider, err := newArgoCDTokenProvider(cfg, logger)
 	if err != nil {
-		return nil, fmt.Errorf("deployment sync client: %w", err)
+		return nil, nil, fmt.Errorf("deployment sync client: %w", err)
 	}
 	if provider != nil {
 		syncCfg.TokenProvider = provider
@@ -96,9 +99,9 @@ func NewSyncClient(cfg config.Config, transport *http.Transport, logger *slog.Lo
 	}
 	raw, err := argocd.NewSyncClient(syncCfg)
 	if err != nil {
-		return nil, fmt.Errorf("deployment sync client: %w", err)
+		return nil, nil, fmt.Errorf("deployment sync client: %w", err)
 	}
-	return orchestrationbreaker.NewCircuitBreakerSyncClient(raw, circuitBreaker(cfg), logger).WithDiagnostics(raw), nil
+	return orchestrationbreaker.NewCircuitBreakerSyncClient(raw, circuitBreaker(cfg), logger).WithDiagnostics(raw), provider, nil
 }
 
 // NewGitOpsPusher builds the Gitea pusher manifests are committed through.
