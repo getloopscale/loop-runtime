@@ -364,7 +364,7 @@ func setupOrchestrator(
 			// The tenant's plan, read the way the deploy and the domain provisioner
 			// read it, so a scale renders the deployed PriorityClass (#682). On the
 			// cross-tenant pool: an Account's plan may sit on a sibling tenant.
-			Plans: store.NewPlanLimitsStore(projectCap.crossTenant),
+			Plans: store.NewPlanLimitsStore(projectCap.crossTenant, cfg.BillingStanding),
 			Render: scaling.RenderSettings{
 				RegistryURL:           cfg.RegistryURL,
 				BaseDomain:            cfg.BaseDomain,

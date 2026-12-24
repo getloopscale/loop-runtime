@@ -245,7 +245,7 @@ func TestAnInviteStaysInItsTeam(t *testing.T) {
 // real plan limiter holding the team to its plan's seats (starter: 3).
 func seatLimited(t *testing.T, teamStore *store.PostgresTeamStore) *teamshttp.TeamHandler {
 	t.Helper()
-	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}, testStanding), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	check := func(ctx context.Context, tenantID string, inUse int) (enforcement.LimitResult, error) {
 		return limiter.CheckUsage(ctx, tenantID, "seats", func(context.Context, string) (int, error) { return inUse, nil })
 	}
@@ -439,7 +439,7 @@ func TestTwoInvitesRacingForTheLastSeatTakeItOnce(t *testing.T) {
 	invite(t, teamStore, inviteTn1, "second@example.com", "member")
 
 	limited := seatLimited(t, teamStore)
-	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&loopruntimedb.PgxAdapter{Pool: workerPool(t)}, testStanding), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	seatOf := func(ctx context.Context, tenantID string, inUse int) (enforcement.LimitResult, error) {
 		return limiter.CheckUsage(ctx, tenantID, "seats", func(context.Context, string) (int, error) { return inUse, nil })
 	}

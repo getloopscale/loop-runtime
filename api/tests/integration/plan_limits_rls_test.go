@@ -43,7 +43,7 @@ func workerPool(t *testing.T) *pgxpool.Pool {
 
 func planLimitsStoreOn(t *testing.T, url string) *store.PlanLimitsStore {
 	t.Helper()
-	return store.NewPlanLimitsStore(&db.PgxAdapter{Pool: poolFor(t, url)})
+	return store.NewPlanLimitsStore(&db.PgxAdapter{Pool: poolFor(t, url)}, testStanding)
 }
 
 func TestPlanLimitsStoreOnTheWorkerRoleReadsTheTenantPlan(t *testing.T) {
@@ -92,7 +92,7 @@ func TestPlanLimitsStoreReadsTheAccountPlanAsTheTenantPlanOfASiblingTenant(t *te
 func TestMeteringStoreReadsTheAccountPlanTierOfASiblingTenant(t *testing.T) {
 	const owner, acct, tn1, tn2 = "rls-meter-uid", "acct-rls-meter", "tn-rls-meter-a", "tn-rls-meter-b"
 	planLimitsSeed(t, owner, acct, tn1, tn2, "team")
-	metering := store.NewMeteringStore(workerPool(t))
+	metering := store.NewMeteringStore(workerPool(t), testStanding)
 
 	tier, err := metering.GetPlanTierForTenant(context.Background(), tn2)
 

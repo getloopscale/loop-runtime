@@ -59,7 +59,7 @@ func projectCapStore(t *testing.T) (*store.PostgresProjectStore, *sql.DB) {
 	t.Cleanup(func() { _ = stdDB.Close() })
 	// The plan is read through the cross-tenant worker role, as main wires it
 	// (wirePlanEnforcement): seedDBURL is LOOP_RUNTIME_WORKER_DATABASE_URL.
-	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&db.PgxAdapter{Pool: workerPool(t)}), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	limiter := enforcement.NewPlanLimiter(store.NewPlanLimitsStore(&db.PgxAdapter{Pool: workerPool(t)}, testStanding), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// The store runs as main wires it: on the request pool, whose connections
 	// carry the caller's tenant scope, and counting the Account's projects
 	// through the cross-tenant pool (wireProjectCap).

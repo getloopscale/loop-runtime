@@ -78,7 +78,7 @@ func TestWirePlanEnforcementReadsThroughTheCrossTenantConnection(t *testing.T) {
 	crossTenant := &dbtest.FakeDBTX{}
 	deps := &DatabaseDeps{}
 
-	wirePlanEnforcement(deps, crossTenant, quietLogger())
+	wirePlanEnforcement(deps, crossTenant, config.Load().BillingStanding, quietLogger())
 
 	if deps.PlanLimiter == nil || deps.PlanLimits == nil {
 		t.Fatalf("plan enforcement not wired: limiter=%v store=%v", deps.PlanLimiter, deps.PlanLimits)

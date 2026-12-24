@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/github/webhook"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -78,6 +79,7 @@ type PreviewDeployer struct {
 	previewService PreviewLifecycleService
 	repoStore      RepoLookup
 	bundlePrep     SourceBundlePreparer // optional but required for real builds
+	standing       standing.Source      // a suspended Account builds no preview; nil skips the check
 	logger         *slog.Logger
 }
 
@@ -97,6 +99,13 @@ func NewPreviewDeployer(svc PreviewLifecycleService, repoStore RepoLookup, logge
 // upload the source bundle to S3 before the preview build runs.
 func (d *PreviewDeployer) WithBundlePreparer(p SourceBundlePreparer) *PreviewDeployer {
 	d.bundlePrep = p
+	return d
+}
+
+// WithStanding wires the billing standing: a PR of a suspended Account builds no preview
+// (#1388), as POST /projects/{project}/previews refuses it.
+func (d *PreviewDeployer) WithStanding(source standing.Source) *PreviewDeployer {
+	d.standing = source
 	return d
 }
 
@@ -180,6 +189,18 @@ func (d *PreviewDeployer) handleCreate(
 	if event.Number <= 0 {
 		log.Warn("preview deploy: invalid PR number on event, skipping", "number", event.Number)
 		return nil
+	}
+
+	if d.standing != nil {
+		st, err := d.standing.AccountStanding(ctx, repo.TenantID)
+		if err != nil {
+			return fmt.Errorf("preview deploy: billing standing of tenant %s: %w", repo.TenantID, err)
+		}
+		if st.RefusesChanges() {
+			log.Warn("preview deploy: the account is suspended for an unpaid renewal, no preview is built",
+				"tenant_id", repo.TenantID, "grace_ended_at", st.GraceEndsAt)
+			return nil
+		}
 	}
 
 	req := ports.CreatePreviewRequest{

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/leader"
 )
 
@@ -39,6 +40,8 @@ type LoopConfig struct {
 	MaxDelta       time.Duration
 	MaxConcurrency int
 	Lease          leader.Lease
+	// Standing is the policy the plan tier of each tenant is read with.
+	Standing standing.Policy
 }
 
 // NewWorkerLoop assembles the full metering Loop: a MeteringStore over the
@@ -48,7 +51,7 @@ type LoopConfig struct {
 // system clock — fenced by the leader lease (SC-6). The pool's lifecycle is owned
 // by the caller (main.go closes it on shutdown).
 func NewWorkerLoop(pool *pgxpool.Pool, crClient client.Client, cellProvider CellClientProvider, cfg LoopConfig) *Loop {
-	store := store.NewMeteringStore(pool)
+	store := store.NewMeteringStore(pool, cfg.Standing)
 	metrics := NewPrometheusMetrics()
 	clock := SystemClock{}
 	worker := &Worker{

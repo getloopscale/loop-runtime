@@ -196,6 +196,11 @@ func wireDatabaseDeps(sc *server.Config, w serverWiring) {
 	sc.ProjectStore = w.dbDeps.ProjectStore
 	sc.DB = w.dbDeps.DBHealth
 	sc.Guards.PlanLimiter = w.dbDeps.PlanLimiter
+	// The routes that build, deploy or change what runs refuse a suspended Account (#1388),
+	// reading the standing through the store the plan gates read the plan through.
+	if w.dbDeps.PlanLimits != nil {
+		sc.Guards.Standing = w.dbDeps.PlanLimits
+	}
 	if w.dbDeps.PlanLimiter != nil {
 		sc.Guards.PlanUsage = planUsage{
 			PostgresPlanUsageStore: store.NewPostgresPlanUsageStore(w.dbDeps.DBAdapter.Pool),
@@ -304,6 +309,9 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	billingHandler := billinghttp.NewBillingHandler(sc.PlanTierStore, store.NewSubscriptionStore(d))
 	if w.dbDeps != nil && w.dbDeps.PlanLimiter != nil {
 		billingHandler.WithCostSource(store.NewSQLCostStore(d))
+	}
+	if w.dbDeps != nil && w.dbDeps.PlanLimits != nil {
+		billingHandler.WithStanding(w.dbDeps.PlanLimits)
 	}
 	sc.BillingHandler = billingHandler
 	// One team store serves the team admin endpoints and the /whoami lookup.

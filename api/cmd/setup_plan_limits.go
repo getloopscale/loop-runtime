@@ -36,7 +36,7 @@ func newPlanLimits(cfg config.Config, crossTenant *db.PgxAdapter, logger *slog.L
 		logger.Error("plan limits route off: cannot reach the cluster for token reviews", "component", "plan-limits", "error", err)
 		return nil
 	}
-	return planLimitsRoute(cfg, store.NewPlanLimitsStore(crossTenant), reviewer, logger)
+	return planLimitsRoute(cfg, store.NewPlanLimitsStore(crossTenant, cfg.BillingStanding), reviewer, logger)
 }
 
 // clusterTokenReviewer reviews tokens with the TokenReview API of the cluster the API runs
