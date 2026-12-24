@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -273,10 +274,15 @@ func reachesTheServer(t *testing.T, h admissionregistrationv1.ValidatingWebhook,
 		if v.Secret == nil || v.Secret.SecretName != secret {
 			continue
 		}
-		for _, item := range v.Secret.Items {
-			if (item.Key == "tls.crt" && item.Path != certFileName) || (item.Key == "tls.key" && item.Path != keyFileName) {
-				t.Fatalf("the Secret's %s is mounted as %s, which the server does not read", item.Key, item.Path)
+		projected := map[string]string{"tls.crt": "tls.crt", "tls.key": "tls.key"}
+		if len(v.Secret.Items) > 0 {
+			projected = map[string]string{}
+			for _, item := range v.Secret.Items {
+				projected[item.Key] = item.Path
 			}
+		}
+		if projected["tls.crt"] != certFileName || projected["tls.key"] != keyFileName {
+			t.Fatalf("the Secret is mounted as %v, and the server reads %s and %s", projected, certFileName, keyFileName)
 		}
 		for _, m := range pod.Containers[0].VolumeMounts {
 			mounted = mounted || (m.Name == v.Name && m.MountPath == cfg.tlsDir)
@@ -352,7 +358,8 @@ func admitsTheAPIServer(t *testing.T, dep *appsv1.Deployment, policies []network
 				continue
 			}
 			for _, p := range rule.Ports {
-				admitted = admitted || p.Port == nil || (p.Port.Type == intstr.String && p.Port.StrVal == "webhook")
+				tcp := p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP
+				admitted = admitted || (tcp && (p.Port == nil || (p.Port.Type == intstr.String && p.Port.StrVal == "webhook")))
 			}
 			admitted = admitted || len(rule.Ports) == 0
 		}
@@ -365,23 +372,24 @@ func admitsTheAPIServer(t *testing.T, dep *appsv1.Deployment, policies []network
 	}
 }
 
-// The exclusion lets the cell's delivery writers create in an environment's namespace
-// (#1296): the delivery agent its EnvironmentReleases, the tenant controller its
-// CellEnvironments. The chart names them to the server.
-func TestChartLetsTheDeliveryWritersCreate(t *testing.T) {
-	objs := celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
-		"--namespace", "cosign-system", "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml")
-	var args []string
-	for _, u := range objs {
+// barrierExclusion is the namespace exclusion of the server the chart runs, rendered with set.
+func barrierExclusion(t *testing.T, set ...string) http.Handler {
+	t.Helper()
+	args := []string{"--namespace", "cosign-system", "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml"}
+	for _, kv := range set {
+		args = append(args, "--set", kv)
+	}
+	var server []string
+	for _, u := range celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"), args...) {
 		if u.GetKind() == "Deployment" {
 			dep := &appsv1.Deployment{}
 			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep); err != nil {
 				t.Fatal(err)
 			}
-			args = dep.Spec.Template.Spec.Containers[0].Args
+			server = dep.Spec.Template.Spec.Containers[0].Args
 		}
 	}
-	cfg, err := loadConfig(args)
+	cfg, err := loadConfig(server)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,30 +398,85 @@ func TestChartLetsTheDeliveryWritersCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return h
+}
+
+// excludedCreate is the exclusion's answer to user creating resource in an environment's namespace.
+func excludedCreate(t *testing.T, h http.Handler, user string, resource metav1.GroupVersionResource) bool {
+	t.Helper()
+	req := &admissionv1.AdmissionRequest{UID: "write", Operation: admissionv1.Create, Namespace: "shop-production", Name: "x",
+		Resource: resource, UserInfo: authenticationv1.UserInfo{Username: user}}
+	body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, barrierserver.ExclusionPath, bytes.NewReader(body)))
+	var out admissionv1.AdmissionReview
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Response == nil {
+		t.Fatalf("HTTP %d, %s", rec.Code, rec.Body.String())
+	}
+	return out.Response.Allowed
+}
+
+// The exclusion lets the cell's writers other than the operator create in an environment's
+// namespace (#1296): the delivery agent its EnvironmentReleases, the tenant controller its
+// CellEnvironments, and, when it runs, the registry token minter its pull Secret. The chart
+// names them to the server.
+func TestChartLetsTheCellsWritersCreate(t *testing.T) {
+	releases := metav1.GroupVersionResource{Group: "runtime.getloopscale.com", Version: "v1", Resource: "environmentreleases"}
+	cells := metav1.GroupVersionResource{Group: "runtime.getloopscale.com", Version: "v1", Resource: "cellenvironments"}
+	secrets := metav1.GroupVersionResource{Version: "v1", Resource: "secrets"}
+	const minter = "system:serviceaccount:cosign-system:tenant-registry-token"
+	plain := barrierExclusion(t)
 	for _, c := range []struct {
 		user     string
-		resource string
+		resource metav1.GroupVersionResource
 		want     bool
 	}{
-		{"system:serviceaccount:loop-runtime-system:loop-runtime-delivery-agent", "environmentreleases", true},
-		{"system:serviceaccount:loop-runtime-system:loop-runtime-tenant-operator", "cellenvironments", true},
-		{"system:serviceaccount:shop:app", "environmentreleases", false},
+		{"system:serviceaccount:loop-runtime-system:loop-runtime-delivery-agent", releases, true},
+		{"system:serviceaccount:loop-runtime-system:loop-runtime-tenant-operator", cells, true},
+		{"system:serviceaccount:shop:app", releases, false},
+		// Without the minter, its identity is no writer.
+		{minter, secrets, false},
 	} {
-		req := &admissionv1.AdmissionRequest{UID: "write", Operation: admissionv1.Create, Namespace: "shop-production", Name: "x",
-			Resource: metav1.GroupVersionResource{Group: "runtime.getloopscale.com", Version: "v1", Resource: c.resource},
-			UserInfo: authenticationv1.UserInfo{Username: c.user}}
-		body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
-		if err != nil {
-			t.Fatal(err)
+		if got := excludedCreate(t, plain, c.user, c.resource); got != c.want {
+			t.Errorf("the exclusion answers %t to %s creating %s, want %t", got, c.user, c.resource.Resource, c.want)
 		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, barrierserver.ExclusionPath, bytes.NewReader(body)))
-		var out admissionv1.AdmissionReview
-		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Response == nil {
-			t.Fatalf("HTTP %d, %s", rec.Code, rec.Body.String())
-		}
-		if out.Response.Allowed != c.want {
-			t.Errorf("the exclusion answers %t to %s creating %s, want %t", out.Response.Allowed, c.user, c.resource, c.want)
-		}
+	}
+	withMinter := barrierExclusion(t, "tenantImagePolicy.enabled=true", "tenantImagePolicy.registryToken.enabled=true",
+		"tenantImagePolicy.registryToken.roleArn=arn:aws:iam::000000000000:role/minter", "tenantImagePolicy.registryToken.region=us-east-1",
+		"tenantImagePolicy.registryToken.repositoryPrefix=tenants", "tenantImagePolicy.registryToken.image.tag=test",
+		"tenantImagePolicy.imageGlobs[0]=registry.example/tenants/**", "tenantImagePolicy.publicKeySecret=tenant-signing")
+	if !excludedCreate(t, withMinter, minter, secrets) {
+		t.Errorf("the exclusion refuses the registry token minter's pull Secret")
+	}
+}
+
+// The chart refuses what the barrier cannot run with: a disruption budget above the replicas,
+// which no eviction could ever meet, and a release namespace whose Helm revisions the
+// registrations do not exempt.
+func TestChartRefusesABarrierItCannotRun(t *testing.T) {
+	chart := filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies")
+	// HelmTemplate builds the chart's dependencies, which a fresh checkout lacks.
+	celltest.HelmTemplate(t, "admission-policies", chart, "--namespace", "cosign-system")
+	for name, c := range map[string]struct {
+		namespace string
+		set       []string
+		want      string
+	}{
+		"a budget above the replicas": {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=4"}, "is more than cellBarrier.replicas"},
+		"another release namespace":   {"default", nil, "which the barrier's registrations do not exempt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := []string{"template", "admission-policies", chart, "--namespace", c.namespace, "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test"}
+			for _, kv := range c.set {
+				args = append(args, "--set", kv)
+			}
+			out, err := exec.Command("helm", args...).CombinedOutput() //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
+			if err == nil || !strings.Contains(string(out), c.want) {
+				t.Fatalf("helm template = %v, want it refused with %q: %s", err, c.want, out)
+			}
+		})
 	}
 }
