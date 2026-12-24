@@ -128,24 +128,6 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return err
 		}
 
-		// Step 2.5: ensure project exists in projects table (idempotent).
-		// After `loopscale project delete` + redeploy, the build succeeds but the
-		// project doesn't appear in `loopscale project list` because it was hard-deleted.
-		if o.projectStore != nil {
-			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
-				trace.WithAttributes(
-					attribute.String("loop-runtime.tenant", req.TenantID),
-					attribute.String("loop-runtime.project", req.ProjectID),
-				))
-			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
-				ensureSpan.RecordError(err)
-				ensureSpan.SetStatus(codes.Error, err.Error())
-				ensureSpan.End()
-				return wrapSubmitBuildError(StageEnsureProject, err)
-			}
-			ensureSpan.End()
-		}
-
 		// Step 2.6: find the images earlier builds of this commit and source
 		// archive already built and signed; the build reuses them by digest. An
 		// app with none is built again under a tag of this build
@@ -204,6 +186,29 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		}
 		if err := o.buildStore.SetAppsSpec(ctx, tx, build.ID, appsSpec); err != nil {
 			return wrapSubmitBuildError(StageSetAppsSpec, err)
+		}
+
+		// Step 4: ensure project exists in projects table (idempotent).
+		// After `loopscale project delete` + redeploy, the build succeeds but the
+		// project doesn't appear in `loopscale project list` because it was hard-deleted.
+		//
+		// Last on purpose: adding a NEW project takes the account's advisory lock
+		// until this transaction commits, so every other deploy of the account
+		// that adds a project waits for it. Nothing slow, such as the registry
+		// check of Step 2.6, may run after it (#1424).
+		if o.projectStore != nil {
+			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
+				trace.WithAttributes(
+					attribute.String("loop-runtime.tenant", req.TenantID),
+					attribute.String("loop-runtime.project", req.ProjectID),
+				))
+			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
+				ensureSpan.RecordError(err)
+				ensureSpan.SetStatus(codes.Error, err.Error())
+				ensureSpan.End()
+				return wrapSubmitBuildError(StageEnsureProject, err)
+			}
+			ensureSpan.End()
 		}
 
 		return nil

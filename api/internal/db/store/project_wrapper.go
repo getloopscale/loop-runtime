@@ -32,6 +32,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -111,9 +112,22 @@ func resolveAccountAndLock(ctx context.Context, tx db.DBTX, tenantID string) (st
 		return "", fmt.Errorf("project store: resolve account: %w", err)
 	}
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", accountID); err != nil {
+		if isLockTimeout(err) {
+			// Another creator of this account holds the lock past the caller's
+			// lock_timeout. That is contention, not a fault: the client can send
+			// the request again, as for the environment lock (#1424).
+			return "", loopruntimeerrors.NewLockTimeout("another deploy of this account is adding a project; send the request again in a few seconds")
+		}
 		return "", fmt.Errorf("project store: advisory lock: %w", err)
 	}
 	return accountID, nil
+}
+
+// isLockTimeout reports whether err is PostgreSQL's lock_not_available
+// (SQLSTATE 55P03), raised when lock_timeout expires while waiting for a lock.
+func isLockTimeout(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 // enforceProjectCapTx counts the Account's projects under the already-held
@@ -237,11 +251,11 @@ func (s *PostgresProjectStore) createProjectCapped(ctx context.Context, input po
 //
 // COST (bounded plans only): a bounded-plan deploy now does, before the
 // idempotent insert, one plan resolution + a per-account advisory lock + an
-// existence SELECT + a cross-tenant count — and serializes concurrent deploys of
-// the SAME account on hashtext(accountID) for the (short) remainder of the
-// build-submit tx. Deploys are low-QPS and the locked window is DB-only (the
-// workflow submit is outside it), so this is acceptable; enterprise/unlimited
-// and the nil-checker (dev) path stay zero-overhead (the early returns below).
+// existence SELECT + a cross-tenant count. Only a deploy that adds a NEW project
+// takes the lock, and it holds it until the build-submit tx commits, so the
+// orchestrator calls EnsureProject as its last step (#1424). A redeploy of an
+// existing project reads one row and takes no lock; enterprise/unlimited and the
+// nil-checker (dev) path stay zero-overhead (the early returns below).
 func (s *PostgresProjectStore) EnsureProject(ctx context.Context, tx db.DBTX, tenantID, name, createdBy string) error {
 	if s.capChecker != nil {
 		_, plan, cap, err := s.capChecker.CheckProjectsValue(ctx, tenantID, 0)
@@ -278,9 +292,10 @@ func (s *PostgresProjectStore) ensureProjectInsert(ctx context.Context, tx db.DB
 }
 
 // ensureProjectCapped enforces the per-Account project cap ATOMICALLY for a
-// genuinely-NEW project on the deploy path. Existence is checked UNDER the
-// advisory lock so a re-deploy to an EXISTING project is never blocked, even when
-// the account is at/over cap (ADR-M5-2, block-new-only).
+// genuinely-NEW project on the deploy path. A re-deploy to an EXISTING project is
+// never blocked, even when the account is at/over cap (ADR-M5-2, block-new-only),
+// and never takes the account lock (#1424). Existence is checked again under the
+// lock, against a concurrent first-time create of the same project.
 //
 // Deadlock-safety (ADR-M5-1): the advisory lock is taken on the CALLER's tx (the
 // build-submit env-lock'd tx) — never a nested BeginTx/connection. The build path
@@ -306,29 +321,42 @@ func (s *PostgresProjectStore) ensureProjectCapped(ctx context.Context, tx db.DB
 		capTx = &db.PgxTxAdapter{Tx: t}
 	}
 
+	// A redeploy of an existing project adds no row, so it has nothing to count
+	// and takes no account lock. The lock is held until the caller's transaction
+	// commits, so taking it here made every deploy of the account wait for the
+	// slowest one in flight (#1424). A project deleted after this read is the
+	// same race the lock never covered: deletion does not take it.
+	commitOwn := func() error {
+		if ownTx == nil {
+			return nil
+		}
+		if err := ownTx.Commit(ctx); err != nil {
+			return fmt.Errorf("project store: commit: %w", err)
+		}
+		return nil
+	}
+	exists, err := projectExists(ctx, capTx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return commitOwn()
+	}
+
 	accountID, err := resolveAccountAndLock(ctx, capTx, tenantID)
 	if err != nil {
 		return err
 	}
 
-	// Existence UNDER the lock: an already-existing (tenant_id, name) is a
-	// re-deploy → never blocked (ADR-M5-2). Checked after the lock so it cannot
-	// race a concurrent first-time create of the same project.
-	var one int
-	existErr := capTx.QueryRow(ctx, "SELECT 1 FROM projects WHERE tenant_id = $1 AND name = $2", tenantID, name).Scan(&one)
-	switch {
-	case existErr == nil:
-		// Project exists → no new row, no cap check. Commit our own tx if we own it.
-		if ownTx != nil {
-			if err := ownTx.Commit(ctx); err != nil {
-				return fmt.Errorf("project store: commit: %w", err)
-			}
-		}
-		return nil
-	case errors.Is(existErr, pgx.ErrNoRows) || errors.Is(existErr, db.ErrNoRows):
-		// Not found → genuinely new → enforce the cap below.
-	default:
-		return fmt.Errorf("project store: existence check: %w", existErr)
+	// Existence again UNDER the lock: a concurrent first-time create of the same
+	// project may have committed while this one waited. It is then a redeploy,
+	// never blocked (ADR-M5-2).
+	exists, err = projectExists(ctx, capTx, tenantID, name)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return commitOwn()
 	}
 
 	if err := enforceProjectCapTx(ctx, capTx, s.crossTenant, accountID, plan, cap); err != nil {
@@ -338,13 +366,21 @@ func (s *PostgresProjectStore) ensureProjectCapped(ctx context.Context, tx db.DB
 	if err := s.ensureProjectInsert(ctx, capTx, tenantID, name, createdBy); err != nil {
 		return err
 	}
+	return commitOwn()
+}
 
-	if ownTx != nil {
-		if err := ownTx.Commit(ctx); err != nil {
-			return fmt.Errorf("project store: commit: %w", err)
-		}
+// projectExists reports whether tenantID already has a project called name.
+func projectExists(ctx context.Context, tx db.DBTX, tenantID, name string) (bool, error) {
+	var one int
+	err := tx.QueryRow(ctx, "SELECT 1 FROM projects WHERE tenant_id = $1 AND name = $2", tenantID, name).Scan(&one)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, pgx.ErrNoRows) || errors.Is(err, db.ErrNoRows):
+		return false, nil
+	default:
+		return false, fmt.Errorf("project store: existence check: %w", err)
 	}
-	return nil
 }
 
 // ListByTenant returns all projects for a tenant, ordered by name.
