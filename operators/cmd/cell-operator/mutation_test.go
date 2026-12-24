@@ -47,7 +47,13 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
 		{Name: "the key is mounted under another name", Edits: []mutationtest.Edit{{File: barrierChart, From: "              - key: tls.key\n                path: tls.key", To: "              - key: tls.key\n                path: wrong.key"}},
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
-		{Name: "the delivery writers are left out of the exclusion", Edits: []mutationtest.Edit{{File: barrierChart, From: `{{ join "," (concat $b.exclusionSystem (list`, To: `{{ join "," $b.exclusionSystem }}{{/* (list`}, {File: barrierChart, From: `.Values.cellDelivery.registryWriterServiceAccount))) }}`, To: `.Values.cellDelivery.registryWriterServiceAccount) */}}`}},
-			CaughtBy: []string{"TestChartLetsTheDeliveryWritersCreate"}},
+		{Name: "the delivery writers are left out of the exclusion", Edits: []mutationtest.Edit{{File: barrierChart, From: "{{- $exclusionSystem := concat $b.exclusionSystem (list", To: "{{- $exclusionSystem := $b.exclusionSystem }}{{- $_ := (list"}},
+			CaughtBy: []string{"TestChartLetsTheCellsWritersCreate"}},
+		{Name: "the registry token minter is left out of the exclusion", Edits: []mutationtest.Edit{{File: barrierChart, From: "{{- $exclusionSystem = append $exclusionSystem", To: "{{- $_ := append $exclusionSystem"}},
+			CaughtBy: []string{"TestChartLetsTheCellsWritersCreate"}},
+		{Name: "the key is not mounted", Edits: []mutationtest.Edit{{File: barrierChart, From: "              - key: tls.key\n                path: tls.key\n", To: ""}},
+			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
+		{Name: "the policy lets in UDP only", Edits: []mutationtest.Edit{{File: barrierChart, From: "        - port: webhook\n          protocol: TCP", To: "        - port: webhook\n          protocol: UDP"}},
+			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
 	})
 }
