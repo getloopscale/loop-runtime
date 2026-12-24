@@ -31,12 +31,12 @@ func routesOf(t *testing.T, input RenderInput) []traefikIngressRoute {
 	return routes
 }
 
-// Every public route of an app, its platform host and each custom domain, counts requests
-// per client with the cell's shared rate-limit middleware (getloopscale/loop-runtime#677),
-// then caps the request body with the app's own body-limit middleware (#678), rendered
-// beside the route with the tenant plan's cap. Nothing else: no middleware that sets headers
-// (the per-request CSP nonce of #59). The rate limit comes first, so a flood is refused
-// before any body is buffered.
+// Every public route of an app, its platform host and each custom domain, caps the request
+// body with the app's own body-limit middleware (#678), rendered beside the route with the
+// tenant plan's cap. Nothing else: no middleware that sets headers (the per-request CSP nonce
+// of #59), and no Middleware of another namespace, which the cell's Traefik does not follow
+// (#1324). The rate limit per client (#677) is the cell's websecure entry point's, in front of
+// every route, so it is not a route Middleware.
 func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 	input := baseInput()
 	input.AppRequestBodyLimit = 32 << 20
@@ -57,7 +57,6 @@ func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 	}
 	ns := routes[0].Metadata.Namespace
 	want := []traefikRouteMiddleware{
-		{Name: "rate-limit", Namespace: "traefik"},
 		{Name: "webapp-api-body-limit", Namespace: ns},
 	}
 	for _, route := range routes {
@@ -88,16 +87,16 @@ func TestAppRoutesAreRateLimitedAndBodyLimited(t *testing.T) {
 }
 
 // A plan with no cap on the body gets no buffering middleware at all: buffering a request
-// with no bound only adds a copy to the edge's disk.
-func TestAppRoutesOfAPlanWithoutABodyCapAreOnlyRateLimited(t *testing.T) {
+// with no bound only adds a copy to the edge's disk. Its routes reference no Middleware.
+func TestAppRoutesOfAPlanWithoutABodyCapHaveNoMiddleware(t *testing.T) {
 	input := baseInput()
 	input.AppRequestBodyLimit = NoRequestBodyLimit
 	input.Apps = []AppManifestInput{{Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123"}}
 
 	for _, route := range routesOf(t, input) {
 		for _, r := range route.Spec.Routes {
-			if !slices.Equal(r.Middlewares, []traefikRouteMiddleware{{Name: "rate-limit", Namespace: "traefik"}}) {
-				t.Errorf("route %s has middlewares %+v, want the rate limit alone", route.Metadata.Name, r.Middlewares)
+			if len(r.Middlewares) != 0 {
+				t.Errorf("route %s has middlewares %+v, want none", route.Metadata.Name, r.Middlewares)
 			}
 		}
 	}

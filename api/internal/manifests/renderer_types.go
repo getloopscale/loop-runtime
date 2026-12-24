@@ -214,6 +214,20 @@ type k8sServiceSpec struct {
 	Ports    []k8sServicePort  `json:"ports"`
 }
 
+// k8sExternalNameService is a Service that names a host instead of selecting pods.
+type k8sExternalNameService struct {
+	APIVersion string                     `json:"apiVersion"`
+	Kind       string                     `json:"kind"`
+	Metadata   k8sMetadata                `json:"metadata"`
+	Spec       k8sExternalNameServiceSpec `json:"spec"`
+}
+
+type k8sExternalNameServiceSpec struct {
+	Type         string           `json:"type"`
+	ExternalName string           `json:"externalName"`
+	Ports        []k8sServicePort `json:"ports"`
+}
+
 type k8sServicePort struct {
 	Port       int    `json:"port"`
 	TargetPort int    `json:"targetPort"`

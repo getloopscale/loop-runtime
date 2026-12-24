@@ -328,15 +328,12 @@ spec:
   - kind: Rule
     match: Host(`tenant-a-shop-api-canary-zero.apps.example.com`)
     middlewares:
-    - name: rate-limit
-      namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-canary-zero
     - name: shop-api-route
       namespace: loop-runtime-tenant-a-shop-canary-zero
     services:
-    - name: keda-add-ons-http-interceptor-proxy
-      namespace: keda
+    - name: interceptor
       port: 8080
   tls:
     secretName: tls-shop-api
@@ -387,15 +384,12 @@ spec:
   - kind: Rule
     match: Host(`api.example.org`)
     middlewares:
-    - name: rate-limit
-      namespace: traefik
     - name: shop-api-body-limit
       namespace: loop-runtime-tenant-a-shop-canary-zero
     - name: shop-api-route
       namespace: loop-runtime-tenant-a-shop-canary-zero
     services:
-    - name: keda-add-ons-http-interceptor-proxy
-      namespace: keda
+    - name: interceptor
       port: 8080
   tls:
     secretName: tls-cd-api-example-org
@@ -470,3 +464,21 @@ spec:
   target:
     port: 8080
     service: shop-api-stable
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/environment: canary-zero
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: interceptor
+  namespace: loop-runtime-tenant-a-shop-canary-zero
+spec:
+  externalName: keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
+  type: ExternalName
