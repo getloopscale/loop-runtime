@@ -1,0 +1,28 @@
+# Overlay on values.yaml for the Traefik of a cell, the router of tenant apps (#1324).
+#
+# The cells' rate limit (middlewares.yaml, applied with the environment's trusted peers by
+# render-middlewares.sh, #393) is in front of every route of the websecure entry point. Traefik
+# puts an entry point's Middlewares at the head of each route's own and builds one chain per
+# route, so the limit counts each route's requests, per client and per pod, as when each route
+# named it. A route rendered before this still names traefik/rate-limit too and runs two
+# limiters of the same rate in a row, which refuse nothing to a client under the limit
+# (operators/internal/kindtest/ratelimit_test.go), until it is rendered again. A missing
+# Middleware makes Traefik drop every route, which is why infra/staging/cell-middlewares.sh
+# applies it before this release. The web entry point only redirects to websecure; the traefik,
+# metrics and routerapi entry points serve /ping, /metrics and /api, which the limit leaves
+# alone.
+#
+# allowExternalNameServices lets a route lead to an ExternalName Service. It comes before the
+# API renders the route of an app that scales to zero to a Service of its own namespace, named
+# interceptor, whose external name is the KEDA HTTP interceptor (#1324): a Traefik without it
+# would drop that route.
+#
+# Core keeps values.yaml alone: its routes are the platform's, not a tenant's.
+ports:
+  websecure:
+    http:
+      middlewares:
+        - traefik-rate-limit@kubernetescrd
+providers:
+  kubernetesCRD:
+    allowExternalNameServices: true

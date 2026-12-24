@@ -36,21 +36,26 @@ func domainRow(t *testing.T, super *pgxpool.Pool, name string) (status string, v
 	return status, verifiedAt
 }
 
-// The registration read, still in the status read, is marked verified with the time given.
+// The registration read, still in the status read, is marked verified with the time given:
+// a first verification from pending_verification, and a retry from failed (#1384).
 func TestDomainVerified_TheRegistrationReadIsVerified(t *testing.T) {
 	super := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	worker := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_WORKER_DATABASE_URL"))
-	name := seedDomainsForWork(t, super, "pending_verification")[0]
 	domains := &store.PostgresDomainStore{DB: &db.PgxAdapter{Pool: worker}}
-	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, from := range []string{"pending_verification", "failed"} {
+		t.Run(from, func(t *testing.T) {
+			name := seedDomainsForWork(t, super, from)[0]
+			at := time.Now().UTC().Truncate(time.Microsecond)
 
-	if err := domains.UpdateVerified(context.Background(), readDomain(t, super, name), at); err != nil {
-		t.Fatal(err)
-	}
+			if err := domains.UpdateVerified(context.Background(), readDomain(t, super, name), at); err != nil {
+				t.Fatal(err)
+			}
 
-	status, verifiedAt := domainRow(t, super, name)
-	if status != "verified" || verifiedAt == nil || !verifiedAt.Equal(at) {
-		t.Fatalf("row is %s verified at %v, want verified at %v", status, verifiedAt, at)
+			status, verifiedAt := domainRow(t, super, name)
+			if status != "verified" || verifiedAt == nil || !verifiedAt.Equal(at) {
+				t.Fatalf("row from %s is %s verified at %v, want verified at %v", from, status, verifiedAt, at)
+			}
+		})
 	}
 }
 
