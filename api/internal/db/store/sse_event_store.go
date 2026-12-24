@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
@@ -159,12 +160,12 @@ func (s *PostgresEventStore) ListBuildsWithoutLiveTimeline(ctx context.Context, 
 	return builds, rows.Err()
 }
 
-// DeployFailureReason returns the reason of the build's latest
-// deploy.sync_failed event, or "" when the build has none (#428).
+// DeployFailureReason returns the reason of the build's latest deploy failure
+// event (events.DeployFailureEvents), or "" when the build has none (#428).
 func (s *PostgresEventStore) DeployFailureReason(ctx context.Context, buildID string) (string, error) {
 	rows, err := s.queryDB.Query(ctx,
-		"SELECT COALESCE(data->>'reason', data->>'error', '') FROM sse_events WHERE build_id = $1 AND event_type = 'deploy.sync_failed' ORDER BY id DESC LIMIT 1",
-		buildID,
+		"SELECT COALESCE(data->>'reason', data->>'error', '') FROM sse_events WHERE build_id = $1 AND event_type = ANY($2::text[]) ORDER BY id DESC LIMIT 1",
+		buildID, events.DeployFailureEvents,
 	)
 	if err != nil {
 		return "", fmt.Errorf("event store: deploy failure reason: %w", err)

@@ -740,8 +740,27 @@ func TestPhaseACreateRelease_MultiApp_PrimaryOnly(t *testing.T) {
 	}
 }
 
-// AppendSideEffect — fix-all-platform-issues-plan T4.1 stub.
-func (f *fakeReleaseStoreContainer) AppendSideEffect(_ context.Context, _ db.DBTX, _ string, _ map[string]any) error {
+// AppendSideEffect merges patch into the release's side_effects, as the
+// store's jsonb || does.
+func (f *fakeReleaseStoreContainer) AppendSideEffect(_ context.Context, _ db.DBTX, id string, patch map[string]any) error {
+	release, ok := f.releases[id]
+	if !ok {
+		return nil
+	}
+	merged := map[string]any{}
+	if len(release.SideEffects) > 0 {
+		if err := json.Unmarshal(release.SideEffects, &merged); err != nil {
+			return err
+		}
+	}
+	for k, v := range patch {
+		merged[k] = v
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	release.SideEffects = raw
 	return nil
 }
 

@@ -311,3 +311,36 @@ func (c *capturingQuery) Query(_ context.Context, sql string, args ...any) (db.R
 }
 
 func (c *capturingQuery) QueryRow(context.Context, string, ...any) db.Row { return nil }
+
+type recordingQueryExecutor struct {
+	args []any
+}
+
+func (r *recordingQueryExecutor) Query(_ context.Context, _ string, args ...any) (db.Rows, error) {
+	r.args = args
+	return &fakeRows{}, nil
+}
+
+func (r *recordingQueryExecutor) QueryRow(_ context.Context, _ string, _ ...any) db.Row { return nil }
+
+// deploy_error read only deploy.sync_failed, so a deploy ended by a failed push or
+// by the reaper had no deploy_error.
+func TestTheDeployErrorReadsEveryDeployFailure(t *testing.T) {
+	q := &recordingQueryExecutor{}
+	if _, err := NewPostgresEventStore(q, nil).DeployFailureReason(context.Background(), "build-1"); err != nil {
+		t.Fatalf("DeployFailureReason: %v", err)
+	}
+	asked := map[string]bool{}
+	for _, arg := range q.args {
+		if types, ok := arg.([]string); ok {
+			for _, eventType := range types {
+				asked[eventType] = true
+			}
+		}
+	}
+	for _, eventType := range []string{"deploy.sync_failed", "deploy.delivery_failed", "deploy.git_push_failed", "deploy.failed"} {
+		if !asked[eventType] {
+			t.Errorf("deploy_error does not read %s (asked %v)", eventType, q.args)
+		}
+	}
+}
