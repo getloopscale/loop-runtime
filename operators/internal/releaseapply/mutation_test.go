@@ -297,6 +297,26 @@ var mutants = []mutationtest.Mutant{
 		{File: "effectlog.go", From: "\t\tif req.Body != nil {\n\t\t\t_ = req.Body.Close()\n\t\t}\n", To: "\n"}},
 		CaughtBy: []string{"TestARefusedWriteClosesItsBody"},
 		Cause:    "want it closed"},
+	{Name: "a root stored without its UID is created again", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase err == nil:\n\t\tif live.Spec != want.Spec {", To: "\tcase err == nil && false:\n\t\tif live.Spec != want.Spec {"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "the next pass over a root stored without its UID"},
+	{Name: "a root of another release is adopted", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif live.Spec != want.Spec {", To: "\t\tif live.Spec != want.Spec && false {"}},
+		CaughtBy: []string{"TestRootOfAnotherReleaseIsNotAdopted"},
+		Cause:    "the record adopted a root of another release"},
+	{Name: "an object of another owner is written", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()", To: "\treturn nil\n\t_ = fmt.Errorf(\"%w: %s %s/%s\", ErrNotOwned, live.GetKind()"}},
+		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
+		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "an object is applied with no check of its owner", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)", To: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects)\n\t\t_ = owned"}},
+		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
+		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "a root's object is applied before the root's UID is on record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif err := a.Roots.Ready(ctx, env, name, live.UID); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\treturn live, nil", To: "\t\treturn live, nil"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "want the stored root's"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
