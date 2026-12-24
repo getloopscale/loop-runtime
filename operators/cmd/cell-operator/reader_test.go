@@ -12,6 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -59,5 +60,44 @@ func TestStatusReaderBoundsEveryRequest(t *testing.T) {
 		}
 	case <-guard.C:
 		t.Fatal("a list from an API server that answers nothing is still waiting after a minute")
+	}
+}
+
+// The reporter the binary adds reads through the bounded reader, and the settings valid
+// before the reporter came (a backoff below the status interval) still build it.
+func TestAddDeliveryGivesTheReporterTheBoundedReader(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := loopruntimev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig([]string{
+		"--controller=delivery-agent", "--cell-id=cell-0", "--gateway-url=https://cells.example", "--credentials-dir=/var/run/cell",
+		"--poll-interval=5s", "--max-backoff=5s", "--request-timeout=200ms", "--health-probe-bind-address=0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := ctrl.NewManager(hungAPIServer(t), managerOptions(cfg, scheme))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reporter, err := addDelivery(mgr, cfg, newElectionGateway(func() bool { return true }))
+	if err != nil {
+		t.Fatalf("addDelivery = %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := reporter.Report(context.Background())
+		done <- err
+	}()
+	guard := time.NewTimer(time.Minute)
+	defer guard.Stop()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a report against an API server that answers nothing succeeded")
+		}
+	case <-guard.C:
+		t.Fatal("a report against an API server that answers nothing is still waiting after a minute")
 	}
 }
