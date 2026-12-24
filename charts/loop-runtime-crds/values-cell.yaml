@@ -32,3 +32,5 @@ crds:
     enabled: true
   environmentstatusrecords:
     enabled: true
+  ownershiproots:
+    enabled: true

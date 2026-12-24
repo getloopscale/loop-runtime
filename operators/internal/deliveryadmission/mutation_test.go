@@ -19,5 +19,11 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: releasePolicyTemplate, From: `"!variables.metadataChanged || variables.metadataBytes <= 32768"`, To: `"true"`}},
 			CaughtBy: []string{"TestAdmissionBindsNamespaceOwnerAndEpoch"},
 			Cause:    "agent writes labels and annotations one byte over the budget"},
+		{Name: "anyone with the right writes an ownership root", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes an ownership root."`, To: `- expression: "true"
+      message: "Only the cell operator writes an ownership root."`}},
+			CaughtBy: []string{"TestOwnershipRootsAreTheCellOperatorsAlone"},
+			Cause:    "did not refuse its probe"},
 	})
 }

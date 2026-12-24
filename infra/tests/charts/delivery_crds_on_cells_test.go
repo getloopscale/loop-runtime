@@ -19,6 +19,7 @@ var deliveryCRDs = []string{
 	"environmentregistrations.runtime.getloopscale.com",
 	"environmentreleases.runtime.getloopscale.com",
 	"environmentstatusrecords.runtime.getloopscale.com",
+	"ownershiproots.runtime.getloopscale.com",
 }
 
 var coreCRDs = []string{

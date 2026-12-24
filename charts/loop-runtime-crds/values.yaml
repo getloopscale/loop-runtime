@@ -28,5 +28,7 @@ crds:
     enabled: true
   environmentstatusrecords:
     enabled: true
+  ownershiproots:
+    enabled: true
 
 controllerGenVersion: "v0.17.2"
