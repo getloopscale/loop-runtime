@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // failure matches the line a failing test prints: its file and line, then the message.
@@ -98,6 +99,10 @@ type Config struct {
 	// this process's: for example, the address of a control plane the mutants share and the
 	// name that keeps each mutant's fixtures apart.
 	Env func(i int) []string
+	// MutantTimeout, when set, bounds the tests of each mutant (go test -timeout): a mutant
+	// that leaves its tests waiting fails alone, as hung, instead of running the package out
+	// of its own timeout and hiding the verdict of every mutant after it.
+	MutantTimeout time.Duration
 	// After, when set, runs once the tests of the i-th mutant have exited, however they
 	// exited: for example, to remove what the mutant left on a control plane the mutants
 	// share. An error fails the mutant.
@@ -154,7 +159,7 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 					}
 				}()
 			}
-			out, err := runMutant(t, dir, gobin, cfg.Tags, env, m)
+			out, err := runMutant(t, dir, gobin, cfg.Tags, env, cfg.MutantTimeout, m)
 			for _, problem := range Judge(m, out, err) {
 				t.Errorf("mutant %q: %s", m.Name, problem)
 			}
@@ -176,7 +181,7 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	}
 }
 
-func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) ([]byte, error) {
+func runMutant(t *testing.T, dir, gobin string, tags, env []string, timeout time.Duration, m Mutant) ([]byte, error) {
 	t.Helper()
 	mutated := map[string]string{}
 	for _, e := range m.Edits {
@@ -228,6 +233,9 @@ func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) ([
 	if len(tags) > 0 {
 		args = append(args, "-tags", strings.Join(tags, ","))
 	}
+	if timeout > 0 {
+		args = append(args, "-timeout", timeout.String())
+	}
 	cmd := exec.Command(gobin, append(args, ".")...) //nolint:gosec // G204: the go command found on PATH, run on the package under test
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), env...), FilesEnv+"="+string(filesJSON))
@@ -257,5 +265,11 @@ func Judge(m Mutant, out []byte, err error) []string {
 	if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
 		problems = append(problems, fmt.Sprintf("the tests failed, but with none of %q:\n%s", m.AnyCause, out))
 	}
+	if len(problems) > 0 && strings.Contains(string(out), hungMarker) {
+		problems = append([]string{"mutant hung: its tests ran past the mutant's timeout (Config.MutantTimeout), and a hung mutant is counted as killed only if its tests failed before it hung"}, problems...)
+	}
 	return problems
 }
+
+// hungMarker is how the go command's test binary reports a run past its -timeout.
+const hungMarker = "panic: test timed out after "
