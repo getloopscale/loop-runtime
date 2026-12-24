@@ -28,25 +28,29 @@ var testStanding = func() standing.Policy {
 }()
 
 // subscriptionRow is the row accountSubscriptionQuery returns: status, plan and
-// delinquent_since (nil for NULL).
+// delinquent_since (nil for NULL, and status and plan nil when the Account has no
+// subscription), and the database's clock.
 type subscriptionRow struct {
-	status, plan string
+	status, plan *string
 	since        *time.Time
+	dbNow        time.Time
 }
 
 func (r subscriptionRow) Scan(dest ...any) error {
-	*dest[0].(*string) = r.status
-	*dest[1].(*string) = r.plan
+	*dest[0].(**string) = r.status
+	*dest[1].(**string) = r.plan
 	*dest[2].(**time.Time) = r.since
+	*dest[3].(*time.Time) = r.dbNow
 	return nil
 }
+
+func text(s string) *string { return &s }
 
 // The plan every render and gate reads is the one the standing grants: a renewal in
 // Stripe's retries keeps its plan, and the standing says when its grace period ends.
 func TestPlanLimitsStoreReadsThePlanTheStandingGrants(t *testing.T) {
 	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: subscriptionRow{"past_due", "pro", &since}}, testStanding)
-	limits.Now = func() time.Time { return since.Add(24 * time.Hour) }
+	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: subscriptionRow{text("past_due"), text("pro"), &since, since.Add(24 * time.Hour)}}, testStanding)
 
 	plan, err := limits.GetAccountPlanByTenant(context.Background(), "tn-x")
 	if err != nil || plan != "pro" {
@@ -61,7 +65,7 @@ func TestPlanLimitsStoreReadsThePlanTheStandingGrants(t *testing.T) {
 // A row the mirror never holds is an error, never a plan: a guess would suspend a paying
 // customer or serve one who stopped paying.
 func TestPlanLimitsStoreRefusesARowTheMirrorNeverHolds(t *testing.T) {
-	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: subscriptionRow{"past_due", "pro", nil}}, testStanding)
+	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: subscriptionRow{text("past_due"), text("pro"), nil, time.Now()}}, testStanding)
 
 	if plan, err := limits.GetAccountPlanByTenant(context.Background(), "tn-x"); err == nil {
 		t.Fatalf("a past_due row without delinquent_since read as plan %q; want an error", plan)
@@ -82,13 +86,17 @@ func TestPlanLimitsStoreWithoutAPolicyAnswersNoPlan(t *testing.T) {
 // just signed up — not a platform fault. Measured 2026-08-18 (B-140): the
 // missing row surfaced as `503 PLATFORM_DEGRADED` on POST /api/v1/projects
 // until the store answered ("", nil), which ResolvePlanTier maps to Starter.
+// The query answers that tenant with a row of NULLs (accountSubscriptionQuery).
 func TestPlanLimitsStoreTenantWithoutSubscriptionIsNotAnError(t *testing.T) {
-	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{}, testStanding)
+	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: subscriptionRow{dbNow: time.Now()}}, testStanding)
 
 	plan, err := limits.GetTenantPlan(context.Background(), "tn-new")
-
 	if err != nil || plan != "" {
 		t.Fatalf("GetTenantPlan = %q, %v; want the empty plan and no error", plan, err)
+	}
+	st, err := limits.AccountStanding(context.Background(), "tn-new")
+	if err != nil || st.State != standing.Good || st.Plan != "starter" {
+		t.Fatalf("standing = %+v, %v; want good on starter", st, err)
 	}
 }
 
@@ -123,5 +131,23 @@ func TestPlanLimitsStoreMissingLimitRowIsTheDenySentinel(t *testing.T) {
 
 	if err != nil || hard != 0 || soft != 0 {
 		t.Fatalf("GetLimits = (%d, %d, %v); want (0, 0, nil)", hard, soft, err)
+	}
+}
+
+// The grace period is measured on the database's clock, the one that set delinquent_since:
+// two replicas whose clocks differ answer the same standing at the deadline. This row's
+// grace period ended years ago by the process clock and has a day left by the database's.
+func TestAccountStandingIsMeasuredOnTheDatabaseClock(t *testing.T) {
+	since := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	row := subscriptionRow{text("unpaid"), text("team"), &since, since.Add(13 * 24 * time.Hour)}
+	limits := NewPlanLimitsStore(&dbtest.FakeDBTX{QueryRowResult: row}, testStanding)
+
+	st, err := limits.AccountStanding(context.Background(), "tn-x")
+	if err != nil || st.State != standing.Grace {
+		t.Fatalf("standing = %+v, %v; want grace, by the database's clock", st, err)
+	}
+	tier, err := NewMeteringStore(nil, testStanding).planTier(row, "tn-x")
+	if err != nil || tier != "team" {
+		t.Fatalf("metered tier = %q, %v; want team", tier, err)
 	}
 }

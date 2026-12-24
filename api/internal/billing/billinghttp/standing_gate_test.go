@@ -104,3 +104,30 @@ func TestAccountSuspendedMessageWithARelativeBillingPath(t *testing.T) {
 		t.Fatalf("message = %q; want it to name the billing page and no relative path", msg)
 	}
 }
+
+// The 402 and GET /api/v1/billing/standing write the same instant the same way: a client
+// that compares the two, or keys a notice on the date, sees one deadline.
+func TestTheRefusalAndTheStandingWriteTheSameDeadline(t *testing.T) {
+	st := standing.Standing{State: standing.Suspended, Plan: "pro",
+		GraceEndsAt: time.Date(2026, 12, 15, 10, 0, 0, 987654000, time.UTC)}
+	rec, _ := serveStandingGate(t, gateStanding{st: st}, "/billing")
+	var refusal struct {
+		GraceEndedAt string `json:"grace_ended_at"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("refusal is not JSON: %v", err)
+	}
+	answer, err := json.Marshal(standingResponse(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		GraceEndsAt string `json:"grace_ends_at"`
+	}
+	if err := json.Unmarshal(answer, &read); err != nil {
+		t.Fatal(err)
+	}
+	if refusal.GraceEndedAt != read.GraceEndsAt {
+		t.Fatalf("the 402 says the grace period ended %q and the standing says it ends %q", refusal.GraceEndedAt, read.GraceEndsAt)
+	}
+}

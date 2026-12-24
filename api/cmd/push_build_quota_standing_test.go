@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/billinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
@@ -39,6 +40,14 @@ func TestPushBuildQuotaRefusesASuspendedAccount(t *testing.T) {
 	}
 	if !strings.Contains(result.Message, "suspended") || result.UpgradeURL != "https://app.example.test/billing" {
 		t.Fatalf("refusal %+v does not say the account is suspended and where to pay", result)
+	}
+	// The refusal is the commit status's description, which GitHub cuts at 140 characters:
+	// what to do has to fit before the cut.
+	if len(result.Message) > 140 || !strings.Contains(result.Message, "payment method") {
+		t.Fatalf("refusal %q (%d characters) does not say to update the payment method within GitHub's 140", result.Message, len(result.Message))
+	}
+	if result.Code != billinghttp.AccountSuspendedCode {
+		t.Fatalf("refusal code %q; want %s", result.Code, billinghttp.AccountSuspendedCode)
 	}
 	if counted {
 		t.Fatal("the build count was read for a suspended account")
