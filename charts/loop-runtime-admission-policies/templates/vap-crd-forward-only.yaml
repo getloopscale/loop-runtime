@@ -33,7 +33,8 @@
 #     a spec in the source raise it.
 #   - A CRD written before this policy existed has no annotation. An UPDATE of it is accepted
 #     without one, so the first upgrade adopts it, and the apiextensions finalizer can still
-#     remove a CRD being deleted. Adopting it with an unreadable value is refused.
+#     remove a CRD being deleted. Adopting it with an unreadable value is refused; an unreadable
+#     value it already had may stay.
 #
 # THE STATUS SUBRESOURCE IS MATCHED TOO
 #
@@ -80,6 +81,13 @@ spec:
       expression: "'runtime.getloopscale.com/schema-generation'"
     - name: present
       expression: has(object.metadata.annotations) && variables.key in object.metadata.annotations
+    # The write leaves the annotation as it was: an unreadable value from before the policy may
+    # stay, so the finalizer's status write can still remove a CRD that carries one.
+    - name: kept
+      expression: >-
+        variables.present && request.operation == 'UPDATE' && has(oldObject.metadata.annotations)
+        && variables.key in oldObject.metadata.annotations
+        && oldObject.metadata.annotations[variables.key] == object.metadata.annotations[variables.key]
     # 0 when the annotation is missing or is not a positive integer of at most 18 digits.
     - name: generation
       expression: >-
@@ -94,7 +102,7 @@ spec:
   validations:
     - expression: >-
         variables.generation > 0
-        || (request.operation == 'UPDATE' && variables.previous == 0 && !variables.present)
+        || (request.operation == 'UPDATE' && variables.previous == 0 && (!variables.present || variables.kept))
       messageExpression: >-
         'CRD ' + object.metadata.name + ' needs the annotation ' + variables.key
         + ' set to a positive integer: generate it from the operators/api types'
