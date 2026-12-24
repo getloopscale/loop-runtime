@@ -30,7 +30,8 @@ CONSTANTS
     FreshCheck,       \* a report counts only if made in this slot or the one before
     GapResets,        \* a slot counts only if the slot before had a fresh pair after the start
                       \* (so the first slot after the start or a gap is the reference)
-    ReportOnce        \* a report already used by an earlier slot does not make a slot fresh
+    ReportOnce,       \* a report already used by an earlier slot does not make a slot fresh
+    OneReportPerSlot  \* the agent sends one report per slot, so a stamp names one report
 
 VARIABLES
     slot,         \* the database's current slot
@@ -84,9 +85,12 @@ FlipResults ==
     /\ UNCHANGED <<slot, started, startSlot, cellUp, inflight, freshIn, used, resFresh, prevPair,
                    credit, expired, cellUpIn, credited, creditedBy>>
 
-\* The agent observes the run and sends a report stamped with the current slot.
+\* The agent observes the run and sends a report stamped with the current slot. A slot has one
+\* report, so a stamp names one report (in the implementation each report has an identity of
+\* its own; a second report of the same slot would add nothing the first one does not say).
 Report ==
     /\ cellUp /\ slot \notin inflight
+    /\ OneReportPerSlot => slot \notin freshIn
     /\ inflight' = inflight \cup {slot}
     /\ UNCHANGED <<slot, started, startSlot, cellUp, resUp, flips, freshIn, used, resFresh, prevPair,
                    credit, expired, cellUpIn, resUpIn, credited, creditedBy>>
@@ -147,6 +151,11 @@ CreditIsObserved ==
     \A s \in credited :
         /\ s - 1 >= startSlot
         /\ Observed(s) /\ Observed(s - 1)
+
+\* A stamp names one report: no report is sent with a stamp a delivered report already holds
+\* (the case of R01 in the third review, where a second report of a slot was taken for the
+\* first one and the deadline stopped counting).
+OneReportPerStamp == [][Report => slot \notin freshIn \cup used]_vars
 
 \* Each report counts for one slot at most.
 ReportCountsOnce == \A a, b \in creditedBy : a[2] = b[2] => a[1] = b[1]

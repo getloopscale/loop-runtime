@@ -32,8 +32,8 @@ invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound Ru
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
 ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
-NoStrandedIntent SealHolds FailedOnlyFromObservedFailure""".split()
-actions = "StopPreservesProof CancelChecksName".split()  # action properties, checked with the invariants
+NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline""".split()
+actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, off=(),
@@ -93,7 +93,7 @@ mutants = [
  ("without-cancel-needs-stop", ["CancelNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop."),
  ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "property:CancelChecksName", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
  ("without-cancel-needs-outcomes", ["CancelNeedsOutcomes"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False, dark=True), "Cancelled while an admitted pod's node is cut off."),
- ("without-cancel-needs-stop-bound", ["CancelNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, while a create is in flight and no Job UID is taken."),
+ ("without-cancel-needs-stop-bound", ["CancelNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, with no Job UID taken."),
  ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunStoppedOrBound), removed with CancelNeedsStop, the layer under it."),
  ("without-release-needs-no-job", ["ReleaseNeedsNoJob"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes with a released Job left."),
  ("without-release-needs-outcomes", ["ReleaseNeedsOutcomes"], "invariant:ReservationCoversPods", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod's node is cut off."),
@@ -101,7 +101,7 @@ mutants = [
  ("without-deadline-no-eligible", ["DeadlineNoEligible"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a recorded eligible output."),
  ("without-deadline-intents", ["DeadlineIntents"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores an output the store accepted and nobody recorded yet."),
  ("without-deadline-pods", ["DeadlinePods"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a producer whose success the API did not read yet."),
- ("without-deadline-pods-lost", ["DeadlinePods"], "invariant:FailedOnlyFromObservedFailure", dict(pods=P1, dark=True, outside=False), "The deadline fails a run whose producer was fenced before its outcome was reported, instead of holding it as Unknown."),
+ ("without-deadline-pods-lost", ["DeadlinePods"], "invariant:LostProducerCannotFailDeadline", dict(pods=P2, dark=True, outside=False), "The deadline fails a run whose producer was fenced before its outcome was reported, instead of holding it as Unknown."),
  ("without-resolve-outcomes", ["ResolveOutcomes"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution before an admitted pod's outcome."),
  ("without-resolve-intents", ["ResolveIntents"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution with an output accepted and not recorded."),
  ("without-resolve-cond", ["ResolveCond"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution while the Job's Complete can still be read."),
@@ -111,7 +111,7 @@ mutants = [
  ("without-retry-after-release", ["RetryAfterRelease"], "invariant:OneAttemptRuns", dict(pods=P1, attempts=2, outputs=False, dark=True), "A second attempt while the first one's node is cut off."),
  ("without-retry-after-terminal", ["RetryAfterTerminal", "RetryAfterRelease"], "invariant:RetryOnlyAfterTerminal", dict(pods=P1, attempts=2, outputs=False), "A second attempt before the first ended: release needs a terminal, so both layers go."),
  ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
- ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
+ ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
     kind, target = expected.split(":")
@@ -121,15 +121,19 @@ for name, off, expected, kw, comment in mutants:
     CHECKS.append(("quick", name, "WorkflowRun", expected, 10))
 
 # RunDeadline.tla.
-def dcfg(name, comment, fresh=True, gap=True, once=True, invs="TypeOK CreditIsObserved ExpiresOnCredit ReportCountsOnce"):
+def dcfg(name, comment, fresh=True, gap=True, once=True, per_slot=True,
+         invs="TypeOK CreditIsObserved ExpiresOnCredit ReportCountsOnce", props="OneReportPerStamp"):
     emit(name + ".cfg", "\n".join([
         f"\\* {comment}", "CONSTANTS", "  MaxSlot = 6", "  Deadline = 2", "  MaxFlips = 2",
         f"  FreshCheck = {'TRUE' if fresh else 'FALSE'}", f"  GapResets = {'TRUE' if gap else 'FALSE'}", f"  ReportOnce = {'TRUE' if once else 'FALSE'}",
-        "SPECIFICATION Spec", "INVARIANTS " + invs, "CHECK_DEADLOCK FALSE", ""]))
+        f"  OneReportPerSlot = {'TRUE' if per_slot else 'FALSE'}",
+        "SPECIFICATION Spec", "INVARIANTS " + invs] + (["PROPERTIES " + props] if props else [])
+        + ["CHECK_DEADLOCK FALSE", ""]))
 dcfg("runs-deadline", "The deadline clock, every guard on: two outages or recoveries of either service, late and repeated reports, skipped evaluations.")
-dcfg("deadline-without-fresh-check", "A report made before an outage and delivered after it counts.", fresh=False, invs="TypeOK CreditIsObserved")
-dcfg("deadline-without-gap-resets", "The first slot after a gap counts.", gap=False, invs="TypeOK CreditIsObserved")
-dcfg("deadline-without-report-once", "A report delivered twice counts for two slots.", once=False, invs="TypeOK ReportCountsOnce")
+dcfg("deadline-without-fresh-check", "A report made before an outage and delivered after it counts.", fresh=False, invs="TypeOK CreditIsObserved", props=None)
+dcfg("deadline-without-gap-resets", "The first slot after a gap counts.", gap=False, invs="TypeOK CreditIsObserved", props=None)
+dcfg("deadline-without-report-once", "A report delivered twice counts for two slots.", once=False, invs="TypeOK ReportCountsOnce", props=None)
+dcfg("deadline-without-one-report-per-slot", "A second report of a slot shares the first one's stamp and is taken for it.", per_slot=False, invs="TypeOK", props="OneReportPerStamp")
 
 # RunCommands.tla.
 cguards = ["ReplayRecheck", "DigestChecked", "RetryKeepsPlacement", "PlacementEpoch", "AheadReReported", "OutboxUntilAck", "StaleIgnored"]
@@ -162,6 +166,7 @@ CHECKS += [
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-report-once", "RunDeadline", "invariant:ReportCountsOnce", 10),
+    ("quick", "deadline-without-one-report-per-slot", "RunDeadline", "property:OneReportPerStamp", 10),
     ("quick", "runs-deadline", "RunDeadline", "pass", 10),
     ("quick", "commands-without-replay-recheck", "RunCommands", "invariant:OneRunPerIdentity", 10),
     ("quick", "commands-without-digest-checked", "RunCommands", "invariant:ReplayMatchesContent", 10),
