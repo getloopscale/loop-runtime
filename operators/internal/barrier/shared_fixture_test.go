@@ -7,16 +7,24 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
+
+// killRound numbers the runs of TestAKilledMutantLeavesTheOthersWriting in one process
+// (-count): each kills a fixture of its own.
+var killRound atomic.Int64
 
 // holdEnv makes TestSharedFixtureHoldsUntilKilled, in a process that joined the shared API
 // server, say it is ready and wait to be killed.
@@ -30,8 +38,9 @@ func TestSharedFixtureHoldsUntilKilled(t *testing.T) {
 		return
 	}
 	// TestMain registered this process's webhooks and saw them called before this test ran.
+	// Marked for cleanup: its finalize is one of the writes this process's webhooks select.
 	if err := admin.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureName("held"),
-		Labels: map[string]string{testLabel: fixtureID}}}); err != nil {
+		Labels: map[string]string{testLabel: fixtureID, barrier.CleanupLabel: fixtureID}}}); err != nil {
 		t.Fatal(err)
 	}
 	os.Stdout.WriteString("ready\n")
@@ -47,7 +56,8 @@ func TestAKilledMutantLeavesTheOthersWriting(t *testing.T) {
 		return // only the process that started the control plane runs it
 	}
 	ctx := context.Background()
-	const id = "k0"
+	round := killRound.Add(1)
+	id, otherID := fmt.Sprintf("k0r%d", round), fmt.Sprintf("k1r%d", round)
 	spec := shared
 	spec.FixtureID = id
 	b, err := json.Marshal(spec)
@@ -122,11 +132,11 @@ func TestAKilledMutantLeavesTheOthersWriting(t *testing.T) {
 	if _, err := writer(t, mine).Create(ctx, configMap(mine, "written")); err != nil {
 		t.Errorf("this process's write, with the killed process's webhooks registered: %v", err)
 	}
-	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "k1-other", Labels: map[string]string{testLabel: "k1"}}}
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherID + "-other", Labels: map[string]string{testLabel: otherID}}}
 	if err := admin.Create(ctx, other); err != nil {
 		t.Fatalf("another fixture's namespace, with the killed process's webhooks registered: %v", err)
 	}
-	t.Cleanup(func() { _ = removeFixture(context.Background(), "k1") })
+	t.Cleanup(func() { _ = removeFixture(context.Background(), otherID) })
 	if err := admin.Create(ctx, configMap(other.Name, "written")); err != nil {
 		t.Errorf("another fixture's write, with the killed process's webhooks registered: %v", err)
 	}

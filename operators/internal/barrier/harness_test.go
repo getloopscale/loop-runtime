@@ -194,7 +194,10 @@ func startControlPlane(ctx context.Context, dir string) (*envtest.Environment, e
 	env.ControlPlane.GetAPIServer().Configure().
 		Set("audit-policy-file", policy).
 		Set("audit-log-path", auditPath).
-		Set("audit-log-mode", "blocking")
+		Set("audit-log-mode", "blocking").
+		// One file for the whole run: the API server's log rotates at 100 MiB by default, and
+		// fixtureCollisions reads the current file only.
+		Set("audit-log-maxsize", "102400")
 	cfg, err := envtestguard.Start(env)
 	if err != nil {
 		return nil, fmt.Errorf("start envtest: %w", err)
@@ -665,18 +668,43 @@ func removeFixture(ctx context.Context, id string) error {
 		if !strings.HasPrefix(ns.Name, prefix) {
 			continue
 		}
-		if err := admin.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete namespace %s: %w", ns.Name, err)
+		// The API server picks the deletion of the configurations up asynchronously: until it
+		// does, the dead webhooks of the fixture refuse the writes they select, the finalize
+		// of a namespace marked for cleanup among them.
+		deadline := time.Now().Add(time.Minute)
+		for {
+			err := endNamespace(ctx, admin, ns.Name)
+			if err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				return err
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
-		if err := admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); apierrors.IsNotFound(err) {
-			continue
-		} else if err != nil {
-			return err
-		}
-		ns.Spec.Finalizers = nil
-		if err := admin.SubResource("finalize").Update(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("finalize namespace %s: %w", ns.Name, err)
-		}
+	}
+	return nil
+}
+
+// endNamespace deletes and finalizes a namespace.
+func endNamespace(ctx context.Context, c client.Client, name string) error {
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := c.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete namespace %s: %w", name, err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	ns.Spec.Finalizers = nil
+	if err := c.SubResource("finalize").Update(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("finalize namespace %s: %w", name, err)
 	}
 	return nil
 }
@@ -880,7 +908,43 @@ func verifier(t *testing.T) *barrier.Verifier {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &barrier.Verifier{Client: admin, Discovery: disc, Dynamic: dyn}
+	return &barrier.Verifier{Client: admin, Discovery: ownDiscovery{disc}, Dynamic: dyn}
+}
+
+// ownDiscovery leaves out the resources of the other processes on the shared API server: their
+// definitions come and go, and change the versions they serve, while this process lists. In a
+// cell there are no such processes.
+type ownDiscovery struct{ discovery.DiscoveryInterface }
+
+func foreignGroup(group string) bool {
+	return strings.HasSuffix(group, ".barrier.test") && group != widgetGroup()
+}
+
+func (d ownDiscovery) ServerPreferredNamespacedResources() ([]*metav1.APIResourceList, error) {
+	lists, err := d.DiscoveryInterface.ServerPreferredNamespacedResources()
+	var failed *discovery.ErrGroupDiscoveryFailed
+	if errors.As(err, &failed) {
+		own := map[schema.GroupVersion]error{}
+		for gv, e := range failed.Groups {
+			if !foreignGroup(gv.Group) {
+				own[gv] = e
+			}
+		}
+		if len(own) == 0 {
+			err = nil
+		} else {
+			err = &discovery.ErrGroupDiscoveryFailed{Groups: own}
+		}
+	}
+	out := make([]*metav1.APIResourceList, 0, len(lists))
+	for _, l := range lists {
+		gv, perr := schema.ParseGroupVersion(l.GroupVersion)
+		if perr == nil && foreignGroup(gv.Group) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out, err
 }
 
 // deleteEnvironment closes an environment, deletes its namespace and what it holds (playing

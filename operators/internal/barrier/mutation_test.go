@@ -368,11 +368,13 @@ func TestMutationsAreCaught(t *testing.T) {
 // wrote. A namespace is one fixture's, so two fixtures that write in one namespace collide
 // whatever the objects, a collection deleted at once included; in the platform namespace,
 // where every fixture keeps its records, and for cluster-scoped objects, the objects are
-// compared. Requests of no fixture, reads and refused writes are left out. The API server
-// keeps its whole audit log in one file (no --audit-log-maxsize).
+// compared, and a collection deleted there collides by itself. Requests of no fixture, reads
+// and refused writes are left out. The API server keeps the whole run in one file
+// (startControlPlane).
 func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error) {
 	writers := map[string]map[string]bool{}
 	seen := map[string]bool{}
+	var bulk []string
 	sc := bufio.NewScanner(log)
 	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for sc.Scan() {
@@ -396,8 +398,13 @@ func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error)
 		switch {
 		case r.Namespace != "" && r.Namespace != platformNamespace:
 			key = "namespace " + r.Namespace
+		case ev.Verb == "deletecollection":
+			// Every fixture's objects of the resource there: one fixture is enough.
+			bulk = append(bulk, fmt.Sprintf("every %s/%s in %q by [%s]", r.APIGroup, r.Resource, r.Namespace, id))
+			continue
 		case r.Name == "":
-			key = fmt.Sprintf("every %s/%s in %q", r.APIGroup, r.Resource, r.Namespace)
+			// A CREATE by generateName: the object takes a new name of its own.
+			continue
 		default:
 			key = fmt.Sprintf("%s/%s %s/%s", r.APIGroup, r.Resource, r.Namespace, r.Name)
 		}
@@ -409,7 +416,7 @@ func fixtureCollisions(log io.Reader) (collisions, fixtures []string, err error)
 	if err := sc.Err(); err != nil {
 		return nil, nil, err
 	}
-	var out []string
+	out := bulk
 	for key, ids := range writers {
 		if len(ids) > 1 {
 			out = append(out, fmt.Sprintf("%s by %v", key, slices.Sorted(maps.Keys(ids))))
