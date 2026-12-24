@@ -102,11 +102,11 @@ func TestOperatorReportsANewerStatusSchemaAsItsServiceAccount(t *testing.T) {
 // after 30s.
 func awaitRefusalEvent(t *testing.T, c *cell, namespace string, match func(eventsv1.Event) bool) eventsv1.Event {
 	t.Helper()
-	ctx := context.Background()
-	deadline := time.Now().Add(30 * time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	for {
 		events := &eventsv1.EventList{}
-		if err := c.admin.List(ctx, events, client.InNamespace(namespace)); err != nil {
+		if err := c.admin.List(ctx, events, client.InNamespace(namespace)); err != nil && ctx.Err() == nil {
 			t.Fatal(err)
 		}
 		var seen []eventsv1.Event
@@ -119,10 +119,13 @@ func awaitRefusalEvent(t *testing.T, c *cell, namespace string, match func(event
 			}
 			seen = append(seen, e)
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			t.Fatalf("no matching %s event in namespace %s within 30s (%d of that reason: %+v): the operator's ServiceAccount cannot record it",
 				releaseapply.ReasonNewerStatusSchema, namespace, len(seen), seen)
 		}
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 }
