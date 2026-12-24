@@ -22,7 +22,7 @@ import (
 // dashboard breaks at runtime — the same low-coupling guarantee the cli pair gives.
 //
 // The list in testdata is what the dashboard consumes; keeping it in step with the
-// dashboard's source is the consumer's side of the contract, in loop-console.
+// dashboard's source is the consumer's side of the contract, in loop-console (getloopscale/loop-console#922).
 
 const dashboardPathsFile = "testdata/dashboard-consumed-paths.txt"
 

@@ -1,9 +1,7 @@
-# Canonical /api/v1 paths the TS CLI (loop-runtime/cli/src) consumes, normalized to
+# Canonical /api/v1 paths the CLI (getloopscale/loop-cli, src/) consumes, normalized to
 # template form ({} = any path param). The engine spec (api/openapi/engine.yaml)
-# MUST cover every path here. Generated from `grep -rhoE '/api/v1/...' cli/src`
-# then normalized; kept in sync by the drift guard in cli_consumer_test.go.
-# NOTE: /api/v1/domains/{}/dns-records is a KNOWN GAP (CLI references a route the
-# engine does not register) — tracked as knownConsumerGaps in the test, NOT here.
+# MUST cover every path here (cli_consumer_test.go). Keeping this list in step with the
+# CLI's source belongs to the CLI's side (getloopscale/loop-cli#139).
 /api/v1/audit
 /api/v1/auth/team/switch
 /api/v1/auth/whoami
@@ -29,15 +27,13 @@
 /api/v1/projects/{}/rollback
 /api/v1/projects/{}/scale
 /api/v1/projects/{}/status
+/api/v1/project-deletions/{}
 /api/v1/secrets
 /api/v1/secrets/{}
 /api/v1/teams/members
 /api/v1/teams/members/{}
 /api/v1/health
 /api/v1/source/upload
-/api/v1/admin/tenants/evict
-/api/v1/admin/tenants/pin
-/api/v1/admin/releases/{}/inspect
 /api/v1/builds/{}/logs/stream
 /api/v1/builds/{}/stream
 /api/v1/projects/{}/logs/stream
