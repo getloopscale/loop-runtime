@@ -72,17 +72,20 @@ fi
 
 failures=0
 
-# check <config> <expected> <minutes> [module], where expected is "pass",
+# TLC's fingerprint function and seed are fixed (-fp 1 -seed 1), so a check on one worker
+# gives the same counterexample on every run.
+# check <config> <expected> <minutes> [module] [workers] [trace], where expected is "pass",
 # "invariant:<Name>" or "property:<Name>", and module defaults to WorkflowRun.
 check() {
-  local config=$1 expected=$2 minutes=$3 module=${4:-WorkflowRun}
+  local config=$1 expected=$2 minutes=$3 module=${4:-WorkflowRun} workers=${5:-auto} trace=${6:--}
+  [ "$workers" = auto ] && workers=${FORMAL_WORKERS:-auto}
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && sha256sum "${module}.tla" "${config}.cfg") > "$log"
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE -metadir "$work/${config}.states" \
+    -workers "$workers" -fp 1 -seed 1 -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") >> "$log" 2>&1 || status=$?
-  local took=$((SECONDS - started))
+  local took=$((SECONDS - started)) why
 
   local ok=false
   case "$expected" in
@@ -96,6 +99,11 @@ check() {
         grep -qE "^Error: (Action|Temporal) property ${expected#property:} (is|was) violated" "$log" &&
         ok=true ;;
   esac
+
+  if [ "$ok" = true ] && [ "$trace" != - ] && ! why=$("$here/trace-order.sh" "$log" "$trace"); then
+    ok=false
+    echo "FAIL  ${config}: ${why}"
+  fi
 
   if [ "$ok" = true ]; then
     if [ "$expected" = pass ]; then
@@ -118,11 +126,12 @@ check() {
 python3 "$here/configs.py" --check
 
 # Each line of runs-checks.txt: scope, CI group, configuration, module, expected result,
-# minutes. Quick runs the quick lines of FORMAL_GROUP (every group when it is empty); deep runs
+# minutes, TLC workers ("auto" takes FORMAL_WORKERS), and the steps the counterexample must
+# take in order ("-" for none; trace-order.sh). Quick runs the quick lines of FORMAL_GROUP (every group when it is empty); deep runs
 # the deep lines. FORMAL_LIST_GROUPS=true runs nothing and prints the group of every quick line,
 # for CI to compare with its jobs. A group that selects no check fails the run.
 ran=0
-while read -r scope in config module expected minutes; do
+while read -r scope in config module expected minutes workers trace; do
   case "$scope" in
     '#'* | '') continue ;;
   esac
@@ -132,7 +141,7 @@ while read -r scope in config module expected minutes; do
     continue
   fi
   if [ -z "$group" ] || [ "$group" = "$in" ]; then
-    check "$config" "$expected" "$minutes" "$module"
+    check "$config" "$expected" "$minutes" "$module" "$workers" "$trace"
     ran=$((ran + 1))
   fi
 done < "$here/runs-checks.txt"
