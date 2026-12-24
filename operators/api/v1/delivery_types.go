@@ -414,7 +414,8 @@ type ComponentStatus struct {
 //     IntentOf included when the field is part of the intent, and writes no value of its
 //     own otherwise. Its statuses require the previous schema, so the release before K
 //     keeps operating on them.
-//  2. Release K+1 writes the field.
+//  2. Release K+1, cut after a published release shipped schema K, raises
+//     EnvironmentReleaseStatusWritableSchemaVersion to K and writes the field.
 //
 // Rolling K+1 back to K keeps every field and K goes on operating, since K knows the
 // field. Rolling back past K stops the delivery of each release whose status holds the
@@ -432,6 +433,15 @@ type ComponentStatus struct {
 // own and keeps its CRDs on uninstall, but a rollback of that release would install the
 // older schema; it is not supported.
 const EnvironmentReleaseStatusSchemaVersion int64 = 1
+
+// EnvironmentReleaseStatusWritableSchemaVersion is the newest status schema whose fields
+// this build of the operator writes: the newest one a published release of the operator
+// already knows, so the release one back keeps operating on every status this one writes.
+// It is at most EnvironmentReleaseStatusSchemaVersion. The operator refuses, with no write,
+// a status that requires a newer schema (releaseapply.ErrUnreleasedStatusSchema), whatever
+// code built it. Schema 1 is the status an operator built before schemaVersion existed
+// writes, so it is writable from the start.
+const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1
 
 // EnvironmentReleaseStatus is the operator's report on a release.
 //

@@ -6,9 +6,12 @@ package releaseapply_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -178,5 +181,123 @@ func TestStatusRequiresTheLowestSchemaThatKnowsItsFields(t *testing.T) {
 		if _, err := releaseapply.RequiredSchema(since, status); !errors.Is(err, releaseapply.ErrUnknownStatusField) {
 			t.Errorf("status %v, with a field the table does not record: %v; want ErrUnknownStatusField", status, err)
 		}
+	}
+}
+
+// TestWritableStatusSchemaIsKnownToAPublishedRelease holds the second half of the two-step
+// rollout of a status field: the operator writes the fields of a schema only once a
+// published release of the operator knows that schema, so the release one back keeps
+// operating on every status it writes. A release that raises
+// EnvironmentReleaseStatusWritableSchemaVersion to the schema it introduces fails here.
+func TestWritableStatusSchemaIsKnownToAPublishedRelease(t *testing.T) {
+	writable := loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion
+	current := loopruntimev1.EnvironmentReleaseStatusSchemaVersion
+	if writable < 1 || writable > current {
+		t.Fatalf("EnvironmentReleaseStatusWritableSchemaVersion is %d, outside 1..%d (EnvironmentReleaseStatusSchemaVersion)", writable, current)
+	}
+	if writable == 1 {
+		// Schema 1 is the status an operator built before schemaVersion writes: every
+		// published release knows it.
+		return
+	}
+	out, err := exec.Command("git", "tag", "--list", "v*").Output()
+	if err != nil {
+		t.Fatalf("list the release tags: %v", err)
+	}
+	tags := strings.Fields(string(out))
+	if len(tags) == 0 {
+		t.Fatal("this clone has no release tags, and they are what proves a schema was published: fetch them (git fetch --tags)")
+	}
+	published, err := publishedStatusSchema(tags, func(tag string) ([]byte, bool, error) {
+		out, err := exec.Command("git", "show", tag+":./status_schema_fields.json").CombinedOutput()
+		if err != nil && (strings.Contains(string(out), "exists on disk, but not in") || strings.Contains(string(out), "does not exist in")) {
+			return nil, false, nil
+		}
+		if err != nil {
+			return nil, false, fmt.Errorf("%v: %s", err, out)
+		}
+		return out, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writable > published {
+		t.Fatalf("status schema %d is writable and the newest a published release of the operator knows is %d: a release that introduces a status schema does not write its fields; raise EnvironmentReleaseStatusWritableSchemaVersion in a release after one that ships schema %d",
+			writable, published, writable)
+	}
+}
+
+// releaseTag is the tag of a published release: a version with no prerelease part.
+var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// publishedStatusSchema is the newest status schema a published release knows, from the
+// schema table at each release tag. show returns the table at a tag, and false for a
+// release cut before the table existed, whose operator writes schema 1.
+func publishedStatusSchema(tags []string, show func(tag string) ([]byte, bool, error)) (int64, error) {
+	published := int64(0)
+	for _, tag := range tags {
+		if !releaseTag.MatchString(tag) {
+			continue
+		}
+		raw, ok, err := show(tag)
+		if err != nil {
+			return 0, fmt.Errorf("the status schema table of release %s: %w", tag, err)
+		}
+		if !ok {
+			published = max(published, 1)
+			continue
+		}
+		table := map[string][]string{}
+		if err := json.Unmarshal(raw, &table); err != nil {
+			return 0, fmt.Errorf("the status schema table of release %s: %w", tag, err)
+		}
+		for v := range table {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("the status schema table of release %s records schema %q: %w", tag, v, err)
+			}
+			published = max(published, n)
+		}
+	}
+	if published == 0 {
+		return 0, errors.New("no release tag among the tags: no status schema is published")
+	}
+	return published, nil
+}
+
+func TestPublishedStatusSchemaIsTheNewestAReleaseKnows(t *testing.T) {
+	tables := map[string]string{
+		"v0.5.0":      "",
+		"v0.6.0":      `{"1": ["intent"]}`,
+		"v0.7.0":      `{"1": ["intent"], "2": ["intent", "new"]}`,
+		"v0.8.0-rc.1": `{"1": [], "2": [], "3": []}`,
+		"sdk-v0.1.1":  `{"1": [], "2": [], "3": [], "4": []}`,
+	}
+	show := func(tag string) ([]byte, bool, error) {
+		table, ok := tables[tag]
+		if !ok {
+			return nil, false, fmt.Errorf("no tag %s", tag)
+		}
+		return []byte(table), table != "", nil
+	}
+	for _, tc := range []struct {
+		tags []string
+		want int64
+	}{
+		{[]string{"v0.5.0"}, 1},
+		{[]string{"v0.5.0", "v0.6.0"}, 1},
+		{[]string{"v0.7.0", "v0.5.0", "v0.6.0"}, 2},
+		{[]string{"v0.6.0", "v0.8.0-rc.1", "sdk-v0.1.1"}, 1},
+	} {
+		got, err := publishedStatusSchema(tc.tags, show)
+		if err != nil || got != tc.want {
+			t.Errorf("publishedStatusSchema(%q) = %d, %v; want %d: a prerelease or another component's tag publishes no operator schema", tc.tags, got, err, tc.want)
+		}
+	}
+	if _, err := publishedStatusSchema([]string{"v0.8.0-rc.1"}, show); err == nil {
+		t.Error("publishedStatusSchema with no release tag: nil error; want a failure, not schema 0")
+	}
+	if _, err := publishedStatusSchema([]string{"v9.9.9"}, show); err == nil {
+		t.Error("publishedStatusSchema with a tag whose table cannot be read: nil error; want the failure")
 	}
 }

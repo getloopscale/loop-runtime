@@ -65,6 +65,11 @@ var OperatorConditions = []string{loopruntimev1.TypeReady, loopruntimev1.TypeRec
 // loopruntimev1.EnvironmentReleaseStatusSchemaVersion).
 var ErrNewerStatusSchema = errors.New("the status was written by an operator with a newer status schema")
 
+// ErrUnreleasedStatusSchema is a status that holds a field newer than
+// EnvironmentReleaseStatusWritableSchemaVersion: a field no published release of the
+// operator knows yet, which the release one back would refuse to operate on.
+var ErrUnreleasedStatusSchema = errors.New("the status holds a field that no published release of the operator knows")
+
 // ReasonNewerStatusSchema is the reason of the Warning event the reconciler reports on a
 // release it refuses with ErrNewerStatusSchema.
 const ReasonNewerStatusSchema = "NewerStatusSchema"
@@ -75,9 +80,16 @@ const ReasonNewerStatusSchema = "NewerStatusSchema"
 // that knows every field it holds.
 // The write is a server-side apply conditional on the UID and resourceVersion of release,
 // so a status that a newer operator wrote after the read is refused too. It refuses, with
-// ErrNewerStatusSchema and no write, a release read with a newer status schema. Every
-// status write of the operator goes through it.
+// ErrNewerStatusSchema and no write, a release read with a newer status schema, and, with
+// ErrUnreleasedStatusSchema and no write, a status that holds a field newer than
+// EnvironmentReleaseStatusWritableSchemaVersion. Every status write of the operator goes
+// through it.
 func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
+	return recordStatus(ctx, c, release, status, fieldSince, loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion)
+}
+
+// recordStatus is RecordStatus with the schema table and the writable schema as arguments.
+func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus, since map[string]int64, writable int64) error {
 	if err := checkStatusSchema(release); err != nil {
 		return fmt.Errorf("record the status: %w", err)
 	}
@@ -90,9 +102,13 @@ func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
-	required, err := requiredSchema(fieldSince, st)
+	required, err := requiredSchema(since, st)
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	if required > writable {
+		return fmt.Errorf("status of release %s/%s requires status schema %d and this operator writes up to schema %d: %w",
+			release.Namespace, release.Name, required, writable, ErrUnreleasedStatusSchema)
 	}
 	st["schemaVersion"] = required
 	apply := &unstructured.Unstructured{Object: map[string]any{
