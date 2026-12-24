@@ -428,3 +428,40 @@ func TestALateUnavailableStatusOfAnEndedSessionChangesNothing(t *testing.T) {
 		t.Fatalf("progress = %+v: a late report of the ended session made the environment undecidable", p)
 	}
 }
+
+// An environment the cell never acknowledged is not the cell's: a report that it could
+// not be observed is refused as stale.
+func TestAnUnavailableStatusOfAnEnvironmentNotAcknowledgedIsStale(t *testing.T) {
+	f := newObservationFixture(t)
+	assigned := f.environment(t, doutTenant, "obs-unacked", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, assigned, uuid.NewString(), "assigned"))
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	st := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: assigned.UID, SessionID: s, ReportSeq: 1,
+		UnavailableReason: ports.DeliveryObservationReleaseMissing}
+	if _, err := f.agent.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("unavailable status of an environment the cell never acknowledged: %v, want ErrDeliveryStatusStale", err)
+	}
+}
+
+// The components are part of the status: a status whose components changed is accepted
+// and moves the version, and the same components again are unchanged.
+func TestAStatusWhoseComponentsChangedIsAccepted(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-components", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	st := f.status(t, env, "uid-1", f.version(t, env), 1, false)
+	st.SessionID, st.ReportSeq = s, 1
+	st.Components = []ports.DeliveryComponent{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 1, Generation: 1, State: "Ready", Reason: "Available"}}
+	for i, want := range []bool{true, false} {
+		if i == 1 {
+			st.Version = f.version(t, env)
+		}
+		changed, err := f.agent.ReportStatus(context.Background(), st)
+		if err != nil || changed != want {
+			t.Fatalf("status %d with the components: changed %v, %v; want changed %v", i, changed, err, want)
+		}
+	}
+}
