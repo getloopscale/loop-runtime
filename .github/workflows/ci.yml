@@ -612,6 +612,25 @@ jobs:
           set -euo pipefail
           go test ./tests/integration/ -count=1 -v
 
+      # The api packages whose tests need PostgreSQL ask servicetest for it; listing the
+      # service here makes a missing URL fail them rather than skip, and
+      # infra/tests/unit/test_skips_test.go fails when a package that asks for it is not
+      # in this list (#1368). LOOP_RUNTIME_E2E_DATABASE_URL is the worker: the store's
+      # fixtures write rows of arbitrary tenants, which only its cross-tenant policies admit.
+      - name: Database tests of the api packages (fail if the database vanishes, never skip)
+        env:
+          LOOP_RUNTIME_TEST_SERVICES: postgres
+          DATABASE_URL: postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_API_DATABASE_URL: postgres://loop_runtime_api:loop-runtime-api@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_WORKER_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_E2E_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_E2E_WORKER_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL: postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable
+        working-directory: loop-runtime/api
+        run: |
+          set -euo pipefail
+          go test -count=1 -p 1 ./internal/db/... ./internal/lock/...
+
   # ---------------------------------------------------------------------------
   # The gate an outside contributor meets. It uses no secret, by construction: of the
   # modules in go.work only `api` and `pkg` need the private contracts module, and the

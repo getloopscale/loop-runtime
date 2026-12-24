@@ -6,12 +6,12 @@ package lock
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
 // A unique-constraint violation must reach the caller as *db.UniqueViolationError
@@ -20,10 +20,7 @@ import (
 // because the lock path wrapped the tx in a second adapter that did not
 // translate it.
 func TestPoolEnvironmentLocker_UniqueViolationIsTyped(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set — real-PG environment lock test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {

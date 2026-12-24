@@ -29,10 +29,8 @@ package store
 //      (TestSecret_UpsertOnDuplicateEnvironment).
 //
 // Per D6 ADR of the plan, this is an integration test against a real
-// PostgreSQL instance via DATABASE_URL (default
-// postgres://postgres:postgres@localhost:5432/loop_runtime_test). Skips
-// gracefully when PG is unreachable so the wider unit suite is not
-// blocked by infra availability.
+// PostgreSQL instance, on the worker role of LOOP_RUNTIME_WORKER_DATABASE_URL
+// (fixtureDBURL, servicetest).
 
 import (
 	"context"
@@ -51,13 +49,13 @@ func secretPerEnvironmentPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, fixtureDBURL())
+	pool, err := pgxpool.New(ctx, fixtureDBURL(t))
 	if err != nil {
-		t.Skipf("L19 test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("L19 test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool
@@ -77,10 +75,10 @@ func requireSecretsTable(t *testing.T, pool *pgxpool.Pool) {
 			WHERE table_schema = 'public' AND table_name = 'secrets'
 		)`).Scan(&exists)
 	if err != nil {
-		t.Skipf("L19 test skipped: cannot query information_schema: %v", err)
+		t.Fatalf("cannot query information_schema: %v", err)
 	}
 	if !exists {
-		t.Skipf("L19 test skipped: secrets table missing (run `task db:migrate`)")
+		t.Fatalf("secrets table missing (run `task db:migrate`)")
 	}
 }
 

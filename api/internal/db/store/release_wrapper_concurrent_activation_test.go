@@ -81,19 +81,19 @@ func concurrentActivationPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, fixtureDBURL())
+	pool, err := pgxpool.New(ctx, fixtureDBURL(t))
 	if err != nil {
-		t.Skipf("CV-M-1 test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("CV-M-1 test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool
 }
 
-// requireActiveUniqueIndexAndReleaseStore skips when migration 000022
+// requireActiveUniqueIndexAndReleaseStore fails when migration 000022
 // hasn't been applied OR when the releases table doesn't have the
 // expected schema (state column, etc.).
 func requireActiveUniqueIndexAndReleaseStore(t *testing.T, pool *pgxpool.Pool) {
@@ -108,10 +108,10 @@ func requireActiveUniqueIndexAndReleaseStore(t *testing.T, pool *pgxpool.Pool) {
 			  AND indexname = 'idx_releases_active_unique'
 		)`).Scan(&exists)
 	if err != nil {
-		t.Skipf("CV-M-1 test skipped: cannot query pg_indexes: %v", err)
+		t.Fatalf("cannot query pg_indexes: %v", err)
 	}
 	if !exists {
-		t.Skipf("CV-M-1 test skipped: idx_releases_active_unique missing (run migration 000022)")
+		t.Fatalf("idx_releases_active_unique missing (run migration 000022)")
 	}
 }
 
@@ -131,12 +131,7 @@ func requireActiveUniqueIndexAndReleaseStore(t *testing.T, pool *pgxpool.Pool) {
 // partial-unique-index 23505 → isReleasesActiveUniqueViolation →
 // NewConcurrentActivation.
 //
-// Operator HARD STOP: the behavioral assertion needs live PG with migration
-// 000022 (no hermetic PG tier). concurrentActivationPool honest-skips at
-// pool-create BEFORE the store call, so the real-call path (constructing the
-// store, calling UpdateStatus, the typed assertion) is compiled + link-checked
-// every hermetic run while the 409 wire is proven on the operator live-PG tier
-// (per .claude/rules/cleanroom-up-live-test-mandate.md).
+// It runs against the database of ci.yml's tenant-isolation job (servicetest).
 func TestUpdateStatus_ConcurrentActivation_ReturnsTypedError(t *testing.T) {
 	pool := concurrentActivationPool(t)
 	requireActiveUniqueIndexAndReleaseStore(t, pool)

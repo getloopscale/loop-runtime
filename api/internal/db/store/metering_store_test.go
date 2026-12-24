@@ -9,32 +9,28 @@ package store
 
 import (
 	"context"
-	"os"
+	"errors"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/getloopscale/loop-runtime/api/internal/db"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// meteringPool opens a pgxpool on LOOP_RUNTIME_E2E_DATABASE_URL (owner — the happy-path
-// wrapper test proves tx-orchestration + delta-threading; the RLS-load-bearing
-// proof lives in the loop_runtime_worker-DSN negative twin). Skips when the harness is
-// not wired. The pool-owning MeteringStore commits its OWN tx, so the test can
+// meteringPool opens a pgxpool on LOOP_RUNTIME_E2E_DATABASE_URL, which ci.yml sets to the
+// loop_runtime_worker role the metering loop runs as (servicetest). The tenant-scope proof
+// runs on the API role (TestMeteringStore_TenantScopedRoleCannotMeterAnotherTenant). The pool-owning MeteringStore commits its OWN tx, so the test can
 // NOT use an outer BEGIN…ROLLBACK — teardown is FK-ordered DELETEs via t.Cleanup.
 func meteringPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	t.Helper()
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set — real-PG metering wrapper test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -126,10 +122,7 @@ func seedMeteringFixture(t *testing.T, ctx context.Context, tx pgx.Tx, tenantID,
 
 func meterTx(t *testing.T) (context.Context, pgx.Tx, func()) {
 	t.Helper()
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set — real-PG metering test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -1190,15 +1183,12 @@ func TestMeteringStore_MeterComputeSplit_ContinuesNotResets(t *testing.T) {
 }
 
 // meteringWorkerPool opens a pool as the GENUINE loop_runtime_worker role (RLS applies,
-// rolbypassrls=false) via LOOP_RUNTIME_E2E_WORKER_DATABASE_URL. Skips when unset. Fails
+// rolbypassrls=false) via LOOP_RUNTIME_E2E_WORKER_DATABASE_URL (servicetest). Fails
 // LOUD if the DSN resolves to a BYPASSRLS role — an owner connection would make
 // the RLS twin theatre (it bypasses the policy unconditionally). SEPA CRITICAL #1.
 func meteringWorkerPool(t *testing.T) (context.Context, *pgxpool.Pool) {
 	t.Helper()
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_WORKER_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_WORKER_DATABASE_URL not set — loop_runtime_worker RLS test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_WORKER_DATABASE_URL")
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -1248,46 +1238,80 @@ func TestMeteringStore_MeterCompute_UnderRealWorkerRLS(t *testing.T) {
 	}
 }
 
-// TestMeteringStore_WithoutRLSBypass_WritesZeroRows — the negative twin: on a
-// loop_runtime_worker connection carrying a LEAKED foreign app.tenant_id and WITHOUT the
-// wrapper's reset, the raw CTE's cost_counters write violates the RLS policy and
-// is rejected — NO counter row for the target tenant. Proves the wrapper's
-// SET LOCAL app.tenant_id=” is load-bearing against a leaked pooled setting.
-func TestMeteringStore_WithoutRLSBypass_WritesZeroRows(t *testing.T) {
-	wctx, workerPool := meteringWorkerPool(t)
-	octx, ownerPool := meteringPool(t)
-	const tenantID = "tn-ws-noby"
-	const cellID = "cell-ws-noby"
-	expected := seedMeteringFixtureCommitted(t, octx, ownerPool, tenantID, cellID, "now() - interval '10 seconds'")
+// meteringAPIPool opens a pool as loop_runtime_api, the role of the API's request path, whose
+// RLS policies admit only the rows of the tenant in app.tenant_id
+// (LOOP_RUNTIME_API_DATABASE_URL, servicetest).
+func meteringAPIPool(t *testing.T) (context.Context, *pgxpool.Pool) {
+	t.Helper()
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_API_DATABASE_URL")
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("api pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	var role string
+	var bypass bool
+	if err := pool.QueryRow(ctx, `SELECT current_user, rolbypassrls FROM pg_roles WHERE rolname=current_user`).Scan(&role, &bypass); err != nil {
+		t.Fatalf("check role: %v", err)
+	}
+	if role != "loop_runtime_api" || bypass {
+		t.Fatalf("LOOP_RUNTIME_API_DATABASE_URL connects as %s (bypassrls %v), want loop_runtime_api without BYPASSRLS", role, bypass)
+	}
+	return ctx, pool
+}
 
-	// Raw CTE on a loop_runtime_worker tx with a LEAKED foreign app.tenant_id and NO reset.
-	tx, err := workerPool.Begin(wctx)
+// meterComputeAs runs the raw MeterCompute CTE, without the wrapper's reset, in a transaction
+// of pool whose app.tenant_id is scope, and rolls it back.
+func meterComputeAs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, scope, tenantID, cellID string, expected time.Time) error {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(wctx)
-	if _, err := tx.Exec(wctx, `SET LOCAL app.tenant_id = 'some-other-tenant'`); err != nil {
-		t.Fatalf("set leaked tenant: %v", err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, scope); err != nil {
+		t.Fatalf("set app.tenant_id: %v", err)
 	}
-	_, err = generated.New().MeterCompute(wctx, tx, generated.MeterComputeParams{
+	_, err = generated.New().MeterCompute(ctx, tx, generated.MeterComputeParams{
 		ReqMillicore: 500, TenantID: tenantID, Metric: "cpu_core_seconds", CellID: cellID,
 		Expected: pgtype.Timestamptz{Time: expected, Valid: true},
 		Gen:      meteringGen, LoopName: meteringLoopName, LeaderCell: cellID,
 		MaxDelta: pgtype.Interval{Microseconds: 3600 * 1_000_000, Valid: true},
 		PlanTier: "starter",
 	})
-	if err == nil {
-		t.Error("raw write with a leaked foreign app.tenant_id succeeded — RLS not enforced (SET LOCAL='' IS load-bearing)")
-	}
-	_ = tx.Rollback(wctx)
+	return err
+}
 
-	// No counter row for the target tenant (the blocked write left nothing).
+// TestMeteringStore_TenantScopedRoleCannotMeterAnotherTenant: the API's role, carrying the
+// app.tenant_id of one tenant, cannot meter another tenant: it advances no cursor and writes
+// no cost counter.
+// The same write scoped to the tenant itself goes through, so the refusal is the tenant
+// policy and not a missing grant. The worker writes every tenant's counters through its
+// cross-tenant policy (000062), which is why the wrapper runs there and this check runs on
+// the API role.
+func TestMeteringStore_TenantScopedRoleCannotMeterAnotherTenant(t *testing.T) {
+	actx, apiPool := meteringAPIPool(t)
+	octx, workerPool := meteringPool(t)
+	const tenantID = "tn-ws-noby"
+	const cellID = "cell-ws-noby"
+	expected := seedMeteringFixtureCommitted(t, octx, workerPool, tenantID, cellID, "now() - interval '10 seconds'")
+
+	// Under another tenant's scope the policy hides the tenant's cursor, so the CTE advances
+	// nothing and returns no row.
+	if err := meterComputeAs(t, actx, apiPool, "some-other-tenant", tenantID, cellID, expected); !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("write under another tenant's scope: err = %v, want no row (the tenant policy hides the cursor)", err)
+	}
+	if err := meterComputeAs(t, actx, apiPool, tenantID, tenantID, cellID, expected); err != nil {
+		t.Errorf("write under the tenant's own scope: %v, want it admitted (the refusal above must come from the tenant policy)", err)
+	}
+
 	var rows int64
-	if err := ownerPool.QueryRow(octx, `SELECT count(*) FROM cost_counters WHERE tenant_id=$1`, tenantID).Scan(&rows); err != nil {
-		t.Fatalf("read counter rows (owner view): %v", err)
+	if err := workerPool.QueryRow(octx, `SELECT count(*) FROM cost_counters WHERE tenant_id=$1`, tenantID).Scan(&rows); err != nil {
+		t.Fatalf("read counter rows: %v", err)
 	}
 	if rows != 0 {
-		t.Errorf("cost_counters rows=%d, want 0 (leaked-setting write must be blocked by RLS)", rows)
+		t.Errorf("cost_counters rows=%d, want 0 (the refused write and the rolled back one leave nothing)", rows)
 	}
 }
 
