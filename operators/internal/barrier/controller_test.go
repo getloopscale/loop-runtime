@@ -57,11 +57,11 @@ func TestControllerWritesAreFencedInEnvironments(t *testing.T) {
 	if !ok {
 		t.Fatalf("the stored object does not end the controller's attempt %+v", a)
 	}
-	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Resolve(ctx, env, ev); err != nil {
+	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}).Resolve(ctx, env, ev); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Close(ctx, env); err != nil {
+	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}).Close(ctx, env); err != nil {
 		t.Fatal(err)
 	}
 	late := configMap(env, "late")
@@ -134,7 +134,7 @@ func TestControllerWriteThatAddsNoDependentPasses(t *testing.T) {
 	if !ok {
 		t.Fatal("the stored object does not end its CREATE")
 	}
-	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Resolve(ctx, env, ev); err != nil {
+	if err := (&barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}).Resolve(ctx, env, ev); err != nil {
 		t.Fatal(err)
 	}
 	owned.Data = map[string]string{"renewed": "true"}

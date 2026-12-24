@@ -262,6 +262,8 @@ type hold struct {
 	reached  chan struct{}
 	release  chan struct{}
 	reachOne sync.Once
+	// create tells whether the held write is a CREATE, set before reached is closed.
+	create bool
 }
 
 // holdCreate makes the holding webhook keep the operator's next write of name (a CREATE or
@@ -270,15 +272,61 @@ func holdCreate(t *testing.T, name string) (reached <-chan struct{}, release fun
 	t.Helper()
 	h := &hold{reached: make(chan struct{}), release: make(chan struct{})}
 	holds.Store(name, h)
+	decided := make(chan struct{})
+	cleanupDecisions.Store(name, decided)
 	var once sync.Once
 	release = func() { once.Do(func() { close(h.release) }) }
+	// The API server calls the validating webhooks in parallel: the cleanup admission reads
+	// the namespace of a CREATE, and a test that ends the namespace once the CREATE is held
+	// must wait for that read too, or the read finds no namespace and refuses the write. An
+	// update is not sent to the cleanup admission outside a namespace marked for cleanup.
+	both := make(chan struct{})
+	go func() {
+		select {
+		case <-h.reached:
+		case <-h.release:
+			return
+		}
+		if h.create {
+			select {
+			case <-decided:
+			case <-h.release:
+				return
+			}
+		}
+		close(both)
+	}()
 	t.Cleanup(func() {
+		cleanupDecisions.CompareAndDelete(name, decided)
 		release()
 		if v := holdExpired.Load(); v != nil && v.(string) == name {
 			t.Errorf("the hold of %s expired before the test released it", name)
 		}
 	})
-	return h.reached, release
+	return both, release
+}
+
+// cleanupDecisions holds, by object name, a channel closed once the cleanup admission has
+// answered the first CREATE of that name (holdCreate).
+var cleanupDecisions sync.Map
+
+func recordCleanupDecisions(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+		review := &admissionv1.AdmissionReview{}
+		if json.Unmarshal(body, review) == nil && review.Request != nil && review.Request.Operation == admissionv1.Create &&
+			review.Request.Resource.Resource != "namespaces" {
+			if v, ok := cleanupDecisions.LoadAndDelete(review.Request.Name); ok {
+				close(v.(chan struct{}))
+			}
+		}
+	})
 }
 
 func serveHold(w http.ResponseWriter, r *http.Request) {
@@ -294,7 +342,11 @@ func serveHold(w http.ResponseWriter, r *http.Request) {
 	if v, ok := holds.Load(obj.Metadata.Name); ok {
 		// Only the first CREATE of the name is held: a retry goes through at once.
 		h, first := v.(*hold), false
-		h.reachOne.Do(func() { close(h.reached); first = true })
+		h.reachOne.Do(func() {
+			h.create = review.Request.Operation == admissionv1.Create
+			close(h.reached)
+			first = true
+		})
 		if first {
 			select {
 			case <-h.release:
@@ -333,8 +385,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		Writer:      operatorName,
 		Controllers: []string{controllerName},
 		System:      []string{systemCreatorName},
-		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
-		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace}},
+		Record:      routedRecord{plain: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}},
+		Evidence:    routedEvidence{plain: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}},
 		// A namespace of the tests is its own environment, unless it is named as one of none.
 		Environment: func(_ context.Context, ns string) (string, bool, error) {
 			if strings.HasPrefix(ns, unknownEnvironmentPrefix) {
@@ -350,11 +402,11 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/hold", serveHold)
-	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace}, Namespaces: admin, Refused: countRefusal}.Handler()
+	cleanup, err := barrier.CleanupAdmission{Operator: operatorName, Record: &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}, Namespaces: namespaceReads{admin}, Refused: countRefusal}.Handler()
 	if err != nil {
 		return nil, err
 	}
-	mux.Handle("/cleanup", holdCleanupAnswer(cleanup))
+	mux.Handle("/cleanup", recordCleanupDecisions(holdCleanupAnswer(cleanup)))
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
@@ -418,7 +470,10 @@ func startWebhooks(ctx context.Context) (func(), error) {
 			systemCreates,
 		},
 	}
-	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM}, operatorName)...)
+	// The barrier's server runs in the platform namespace, as in a cell; cleanupExempt stands
+	// for a namespace a cell adds to the list.
+	cfg.Webhooks = append(cfg.Webhooks, barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &cleanupURL, CABundle: caPEM},
+		operatorName, harnessExempt())...)
 	if err := admin.Create(ctx, cfg); err != nil {
 		_ = srv.Close()
 		return nil, fmt.Errorf("webhook configuration: %w", err)
@@ -451,6 +506,15 @@ func startWebhooks(ctx context.Context) (func(), error) {
 
 var namespaceSeq atomic.Int64
 
+// harnessExempt is the one list of exempt namespaces of the harness: the cleanup admission's
+// registration and every record store take it.
+func harnessExempt() []string {
+	return barrier.ExemptNamespaces(platformNamespace, append(burstBaseline(), cleanupExempt)...)
+}
+
+// cleanupExempt is a namespace the cleanup admission is not sent CREATEs in.
+const cleanupExempt = "cleanup-exempt"
+
 // newNamespace creates a test namespace (the barrier fences it) and opens its record for
 // generation 1. The namespace is its own environment.
 func newNamespace(ctx context.Context, prefix string) (string, error) {
@@ -459,7 +523,7 @@ func newNamespace(ctx context.Context, prefix string) (string, error) {
 	if err := admin.Create(ctx, ns); err != nil {
 		return "", err
 	}
-	s := &barrier.Store{Client: admin, Namespace: platformNamespace}
+	s := &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}
 	return name, s.Open(ctx, name, 1, name)
 }
 
@@ -486,12 +550,12 @@ func writer(t *testing.T, env string) *barrier.Writer {
 		t.Fatal(err)
 	}
 	return &barrier.Writer{Client: operatorClient(t), Dynamic: reader, Environment: env, Generation: 1,
-		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace}, Audit: auditLog()}
+		Record: &barrier.Store{Client: operatorClient(t), Namespace: platformNamespace, Exempt: harnessExempt()}, Audit: auditLog()}
 }
 
 func record(t *testing.T, env string) barrier.Record {
 	t.Helper()
-	r, err := (&barrier.Store{Client: admin, Namespace: platformNamespace}).Get(context.Background(), env)
+	r, err := (&barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}).Get(context.Background(), env)
 	if err != nil {
 		t.Fatal(err)
 	}

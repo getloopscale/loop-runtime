@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -94,44 +93,6 @@ func TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup(t *testing.T) 
 	}
 	if len(refusedIn(normal.Name)) != 0 {
 		t.Errorf("refusals reported in a normal namespace: %v", refusedIn(normal.Name))
-	}
-}
-
-// The registration that sends the system creators' CREATEs is chosen by user, not by the
-// namespace the API server's cache sees, for both forms of the controller manager's user, and
-// answers within a few seconds or fails.
-func TestSystemCreatorsAreSentWhateverTheNamespaceCacheSees(t *testing.T) {
-	hooks := barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{}, operatorName)
-	i := slices.IndexFunc(hooks, func(h admissionregistrationv1.ValidatingWebhook) bool {
-		return h.Name == "system."+barrier.CleanupWebhookName
-	})
-	if i < 0 {
-		t.Fatal("no registration sends the system creators' CREATEs")
-	}
-	h := hooks[i]
-	if h.NamespaceSelector != nil || h.ObjectSelector != nil {
-		t.Errorf("the system creators' registration selects by %v and %v, which the API server reads from its cache", h.NamespaceSelector, h.ObjectSelector)
-	}
-	if h.FailurePolicy == nil || *h.FailurePolicy != admissionregistrationv1.Fail {
-		t.Errorf("the system creators' registration does not fail closed: %v", h.FailurePolicy)
-	}
-	if h.TimeoutSeconds == nil {
-		t.Error("the system creators' registration waits the default 10 seconds, want at most 3")
-	} else if *h.TimeoutSeconds > 3 {
-		t.Errorf("the system creators' registration waits %d seconds, want at most 3", *h.TimeoutSeconds)
-	}
-	if len(h.MatchConditions) != 1 {
-		t.Fatalf("the system creators' registration has %d match conditions, want 1", len(h.MatchConditions))
-	}
-	for _, user := range []string{"system:serviceaccount:kube-system:service-account-controller",
-		"system:serviceaccount:kube-system:root-ca-cert-publisher", "system:kube-controller-manager"} {
-		if !strings.Contains(h.MatchConditions[0].Expression, fmt.Sprintf("%q", user)) {
-			t.Errorf("the system creators' registration does not send %s", user)
-		}
-	}
-	if len(h.Rules) != 1 || !slices.Equal(h.Rules[0].Operations, []admissionregistrationv1.OperationType{admissionregistrationv1.Create}) ||
-		!slices.Equal(h.Rules[0].Resources, []string{"serviceaccounts", "configmaps"}) {
-		t.Errorf("the system creators' registration sends %v", h.Rules)
 	}
 }
 

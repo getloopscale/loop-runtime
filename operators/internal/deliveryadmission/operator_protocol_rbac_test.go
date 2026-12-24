@@ -4,11 +4,20 @@
 package deliveryadmission_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -19,6 +28,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+	"github.com/getloopscale/loop-runtime/operators/internal/webhooktest"
 )
 
 // The barrier and the retirement of roots run in the cell operator: it keeps the write record in
@@ -166,7 +176,7 @@ func TestOperatorKeepsTheWriteRecordInThePlatformNamespace(t *testing.T) {
 	c.waitForPolicies(t)
 	ctx := context.Background()
 	ns := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
-	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace}
+	record := &barrier.Store{Client: c.operator, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
 	expectAllowed(t, "the operator opens the record of an environment", record.Open(ctx, "shop-production-a", 1, ns.Name))
 	expectAllowed(t, "the operator closes the record of an environment", record.Close(ctx, "shop-production-a"))
 	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: "operator-notes"}}
@@ -275,7 +285,9 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	ctx := context.Background()
 	namespaceController := c.as("system:serviceaccount:kube-system:namespace-controller")
 	const name = "late-release"
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	c.serveCleanupWrites(t)
+	// An environment's namespace carries the environment's label from its creation.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{barrier.EnvironmentLabel: name}}}
 	mustCreate(t, c.admin, ns)
 	p := param(name, string(ns.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)
 	mustCreate(t, c.registry, p)
@@ -301,10 +313,71 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	// What the policies refuse in this namespace is not asserted here: the name was in use a
-	// moment ago, and until the API server's namespace cache sees it created again the policies
-	// read the namespace gone before (#1298). A fresh name is read from the API server, and
-	// TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup asserts the refusals there.
+	// The name was in use a moment ago, and the API server's namespace cache may still show
+	// the namespace gone before, with the environment's label: the policies then read that
+	// one. The cleanup admission is sent every CREATE by a registration that reads no label of
+	// the namespace, and refuses it on the namespace read from the API server (#1298).
+	expectCleanupRefusal(t, "the agent creates a release in a namespace marked for cleanup", c.agent.Create(ctx, release(name, "r2", tenantA, 1, 1)))
+	expectCleanupRefusal(t, "the admin creates a ConfigMap in a namespace marked for cleanup", c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "late"}}))
+}
+
+// expectCleanupRefusal wants the write refused because its namespace was created again for
+// cleanup: by the cells' admission policy, or by the barrier's cleanup admission.
+func expectCleanupRefusal(t *testing.T, what string, err error) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "created again for cleanup only") {
+		t.Errorf("%s: %v, want a refusal because the namespace was created again for cleanup only", what, err)
+	}
+}
+
+// serveCleanupWrites serves the barrier's cleanup admission and registers it as a cell does for
+// the writes in namespaces: every CREATE outside the exempt namespaces, and the UPDATEs in a
+// namespace marked for cleanup. It returns once the API server sends the admission a CREATE in
+// a namespace with the environment's label.
+func (c *cell) serveCleanupWrites(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	operator := celltest.ServiceAccount(operatorSA)
+	h, err := barrier.CleanupAdmission{Operator: operator, Record: &barrier.Store{Client: c.admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}, Namespaces: c.admin}.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const probeNamespace = "cleanup-probe"
+	var probed atomic.Bool
+	srv := webhooktest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var review admissionv1.AdmissionReview
+		if json.Unmarshal(body, &review) == nil && review.Request != nil && review.Request.Namespace == probeNamespace {
+			probed.Store(true)
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		h.ServeHTTP(w, r)
+	}))
+	cfg := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-writes"}}
+	for _, hook := range barrier.CleanupWebhooks(admissionregistrationv1.WebhookClientConfig{URL: &srv.Base, CABundle: srv.CA}, operator, barrier.ExemptNamespaces(platformNamespace)) {
+		// The operator's CREATE and DELETE of namespaces are checked against the record,
+		// which these tests do not keep.
+		if hook.Name == "objects."+barrier.CleanupWebhookName || hook.Name == "creates."+barrier.CleanupWebhookName {
+			cfg.Webhooks = append(cfg.Webhooks, hook)
+		}
+	}
+	if len(cfg.Webhooks) != 2 {
+		t.Fatalf("the cleanup admission registers %d of the writes' registrations, want 2", len(cfg.Webhooks))
+	}
+	mustCreate(t, c.admin, cfg)
+	mustCreate(t, c.admin, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: probeNamespace, Labels: map[string]string{barrier.EnvironmentLabel: probeNamespace}}})
+	deadline := time.Now().Add(propagationDeadline)
+	for i := 0; !probed.Load(); i++ {
+		err := c.admin.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probeNamespace, Name: fmt.Sprintf("probe-%d", i)}})
+		if time.Now().After(deadline) {
+			t.Fatalf("the API server sent the cleanup admission no CREATE within %s (last answer: %v)", propagationDeadline, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // leaveUnderName ends a namespace as the namespace controller does when something was stored
