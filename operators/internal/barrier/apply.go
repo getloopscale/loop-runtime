@@ -248,11 +248,6 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 		if err != nil || !found {
 			return err
 		}
-		if o.expect != nil {
-			if err := o.expect(live); err != nil {
-				return fmt.Errorf("hand back of %s: %w", obj.GetName(), err)
-			}
-		}
 		r, err := w.Record.Get(ctx, w.Environment)
 		if err != nil {
 			return err
@@ -273,6 +268,12 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 		}
 		if !held {
 			return nil
+		}
+		// On the read the hand back's update is conditional on.
+		if o.expect != nil {
+			if err := o.expect(live); err != nil {
+				return fmt.Errorf("hand back of %s: %w", obj.GetName(), err)
+			}
 		}
 		entries, err := renamed(live.GetManagedFields(), resolved, stable)
 		if err != nil {
