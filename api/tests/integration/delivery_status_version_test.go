@@ -19,7 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// Statuses ordered by the status version the outbox keeps (migration 000104, #1094;
+// Statuses ordered by the status version the outbox keeps (migration 000103, #1094;
 // formal/delivery/StatusVersion.tla) against a real PostgreSQL, on the roles production
 // uses. The agent gets the version, reads the release, and sends the status with the
 // version it got; the outbox takes it only at that version, for the acknowledged key and
@@ -377,7 +377,7 @@ func TestDeliveryStatusVersionsAreTheCellsInOrder(t *testing.T) {
 	}
 }
 
-// Migration 000104 rolls back only over a database where it recorded nothing, says why
+// Migration 000103 rolls back only over a database where it recorded nothing, says why
 // otherwise, and goes up again after its rollback. It carries over what 000099 recorded as
 // the acknowledged applies say: a cell state takes the UID its apply read back, even when
 // a rebind bound another one later, a state no apply acknowledged is dropped, the rebind
@@ -389,9 +389,9 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 	ctx := context.Background()
 
 	tx, _ := f.beginAdmin(t)
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000104_delivery_status_version.down.sql")); !isDeliverySQLState(err, "55000") ||
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000103_delivery_status_version.down.sql")); !isDeliverySQLState(err, "55000") ||
 		!strings.Contains(err.Error(), "000099 cannot express") {
-		t.Fatalf("roll back 000104 over an acknowledgement: %v, want it refused with its reason", err)
+		t.Fatalf("roll back 000103 over an acknowledgement: %v, want it refused with its reason", err)
 	}
 	_ = tx.Rollback(ctx)
 
@@ -401,8 +401,8 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 			t.Fatal(err)
 		}
 	}
-	if _, err := empty.Exec(ctx, migrationStatements(t, "000104_delivery_status_version.down.sql")); err != nil {
-		t.Fatalf("roll back 000104 with nothing recorded: %v", err)
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000103_delivery_status_version.down.sql")); err != nil {
+		t.Fatalf("roll back 000103 with nothing recorded: %v", err)
 	}
 	// What 000099 recorded. In cell-0 the apply of revision 1 read back uid-1, and an
 	// acknowledged rebind then bound uid-2 with the status it took; in cell-1 a binding
@@ -432,8 +432,8 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 			t.Fatal(err)
 		}
 	}
-	if _, err := empty.Exec(ctx, migrationStatements(t, "000104_delivery_status_version.up.sql")); err != nil {
-		t.Fatalf("000104 again after its rollback: %v", err)
+	if _, err := empty.Exec(ctx, migrationStatements(t, "000103_delivery_status_version.up.sql")); err != nil {
+		t.Fatalf("000103 again after its rollback: %v", err)
 	}
 	var commands, states, statuses, version, retired int
 	var acked string
@@ -447,14 +447,14 @@ func TestDeliveryStatusVersionMigrationRollsBackOnlyWithoutAcknowledgements(t *t
 		t.Fatal(err)
 	}
 	if commands != 1 || states != 1 || statuses != 0 || version != 1 || acked != "uid-1" || retired != 1 {
-		t.Fatalf("after 000104: %d commands, %d cell states, %d statuses, version %d, acknowledged %s, uid-1 retired %d times; "+
+		t.Fatalf("after 000103: %d commands, %d cell states, %d statuses, version %d, acknowledged %s, uid-1 retired %d times; "+
 			"want the apply alone, cell-0's state at the UID its apply read back with no status at version 1, cell-1's dropped, "+
 			"and uid-1 still retired", commands, states, statuses, version, acked, retired)
 	}
 	_ = empty.Rollback(ctx)
 }
 
-// The rollback of 000104 leaves every delivery function as 000099 installs it: the same
+// The rollback of 000103 leaves every delivery function as 000099 installs it: the same
 // signatures and the same bodies, compared as text with comments and spacing set aside.
 func TestDeliveryStatusVersionRollbackRestoresTheFunctionsOf000099(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
@@ -470,24 +470,24 @@ func TestDeliveryStatusVersionRollbackRestoresTheFunctionsOf000099(t *testing.T)
 	for _, q := range []string{`DELETE FROM delivery_retired_uids`, `DELETE FROM delivery_cell_states`, `DELETE FROM delivery_commands`} {
 		exec(q, q)
 	}
-	exec("roll back 000104", migrationStatements(t, "000104_delivery_status_version.down.sql"))
+	exec("roll back 000103", migrationStatements(t, "000103_delivery_status_version.down.sql"))
 	restored := deliveryFunctions(t, tx)
 	exec("roll back 000099", migrationStatements(t, "000099_delivery_status_binding.down.sql"))
 	exec("000099 again", migrationStatements(t, "000099_delivery_status_binding.up.sql"))
 	want := deliveryFunctions(t, tx)
 	for name, body := range want {
 		if got, ok := restored[name]; !ok {
-			t.Errorf("the rollback of 000104 left no %s", name)
+			t.Errorf("the rollback of 000103 left no %s", name)
 		} else if got != body {
-			t.Errorf("the rollback of 000104 restored %s unlike 000099:\n got %s\nwant %s", name, got, body)
+			t.Errorf("the rollback of 000103 restored %s unlike 000099:\n got %s\nwant %s", name, got, body)
 		}
 	}
 	for name := range restored {
 		if _, ok := want[name]; !ok {
-			t.Errorf("the rollback of 000104 left %s, which 000099 does not have", name)
+			t.Errorf("the rollback of 000103 left %s, which 000099 does not have", name)
 		}
 	}
-	exec("000104 again after its rollback", migrationStatements(t, "000104_delivery_status_version.up.sql"))
+	exec("000103 again after its rollback", migrationStatements(t, "000103_delivery_status_version.up.sql"))
 }
 
 // deliveryFunctions returns each delivery function of the schema by its signature, with
