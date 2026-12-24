@@ -62,6 +62,8 @@ const (
 	// The platform failed in a step no other code names: a read of its own records,
 	// or the processing of a completed build.
 	FailurePlatform FailureReason = "PLATFORM_ERROR"
+	// A user cancelled the operation before it became ACTIVE.
+	FailureCancelledByUser FailureReason = "CANCELLED_BY_USER"
 )
 
 // FailureReasons is every code, in a fixed order.
@@ -71,7 +73,7 @@ var FailureReasons = []FailureReason{
 	FailureReleaseTimeout, FailureAnalysis, FailurePodUnhealthy, FailureUserAborted,
 	FailureProgressDeadline, FailureBuild, FailureBuildTimeout, FailureSourceUnavailable,
 	FailureAppSpecInvalid, FailureBuildSubmit, FailureBuildLost, FailureImageSize,
-	FailureCellCapacity, FailureManifest, FailurePlatform,
+	FailureCellCapacity, FailureManifest, FailurePlatform, FailureCancelledByUser,
 }
 
 // Valid reports whether r is one of FailureReasons.
