@@ -33,28 +33,17 @@ func PreviewEnvName(prNumber int) string {
 // proxied by Caddy reverse-proxies cleanly to Traefik on the workload
 // cluster.
 //
-// Shape:
-//   - with entryApp: "{tenant}-{project}-{entryApp}-preview-pr-{N}"
-//   - without:       "{tenant}-{project}-preview-pr-{N}"
-//
-// RFC 1123 hostname label hard-cap: any output longer than 63 chars is
-// truncated then right-trimmed of trailing '-' so the label stays valid.
-// Truncation is an exceptional path (tenant_id + project_id together
-// would need to push past ~30 chars for a typical PR number) but the
-// cap is part of the contract.
-//
-// T2.5 of plan 2026-06-11-code-review-remediation v1.2 — extracted from
-// the in-line composition at api/internal/services/preview_service.go
-// (previewURL inner block) so the formula has one source of truth.
+// With an entry app it is AppSubdomain(tenant, project, entryApp, "preview-pr-{N}"),
+// the host the renderer gives that app. Without one it is
+// "{tenant}-{project}-preview-pr-{N}" cut to fit, then "-" and
+// IdentityHash(tenant, project, "preview-pr-{N}"): three parts, so it never equals
+// the name of an app (getloopscale/loop-runtime#1387).
 func PreviewSubdomain(tenantID, projectID, entryApp string, prNumber int) string {
 	envName := PreviewEnvName(prNumber)
-	var subdomain string
 	if entryApp != "" {
-		subdomain = fmt.Sprintf("%s-%s-%s-%s", tenantID, projectID, entryApp, envName)
-	} else {
-		subdomain = fmt.Sprintf("%s-%s-%s", tenantID, projectID, envName)
+		return AppSubdomain(tenantID, projectID, entryApp, envName)
 	}
-	return truncateLabel(subdomain, MaxKubernetesNameLength)
+	return IdentityName("", tenantID+"-"+projectID+"-"+envName, MaxKubernetesNameLength, tenantID, projectID, envName)
 }
 
 // PreviewURL composes the full public URL exposed to users for a

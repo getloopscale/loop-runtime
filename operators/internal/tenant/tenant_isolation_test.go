@@ -19,8 +19,6 @@
 package tenant_test
 
 import (
-	"fmt"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -65,7 +63,7 @@ func cleanupGoldenTenant(tenantName string, envNames []string) {
 	// Clean up Environment CRs.
 	for _, env := range envNames {
 		envCR := &loopruntimev1.Environment{}
-		envKey := types.NamespacedName{Name: tenantName + "-default-project-" + env, Namespace: "default"}
+		envKey := types.NamespacedName{Name: defaultProjectCR(tenantName, env), Namespace: "default"}
 		if err := k8sClient.Get(ctx, envKey, envCR); err == nil {
 			_ = operatortest.UpdateWithRetry(ctx, k8sClient, envCR, func() {
 				envCR.Finalizers = nil
@@ -146,7 +144,7 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 
 		It("should create loop-runtime-{tenant}-{env} namespace for each declared environment", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env)
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var ns corev1.Namespace
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &ns)).To(Succeed())
@@ -156,19 +154,19 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 
 		It("should set runtime.getloopscale.com/tenant label on every runtime namespace", func() {
 			for _, env := range []string{"production", "staging"} {
-				expectNamespaceLabel(fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env), "runtime.getloopscale.com/tenant", tenantName)
+				expectNamespaceLabel(defaultProjectNamespace(tenantName, env), "runtime.getloopscale.com/tenant", tenantName)
 			}
 		})
 
 		It("should set runtime.getloopscale.com/environment label on every runtime namespace", func() {
 			for _, env := range []string{"production", "staging"} {
-				expectNamespaceLabel(fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env), "runtime.getloopscale.com/environment", env)
+				expectNamespaceLabel(defaultProjectNamespace(tenantName, env), "runtime.getloopscale.com/environment", env)
 			}
 		})
 
 		It("should set runtime.getloopscale.com/managed-by=environment-controller on every runtime namespace", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env)
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var ns corev1.Namespace
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &ns)).To(Succeed())
@@ -210,8 +208,8 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 		})
 
 		It("should give each tenant a distinct namespace that the other cannot claim", func() {
-			nsA := fmt.Sprintf("loop-runtime-%s-default-project-production", tenantA)
-			nsB := fmt.Sprintf("loop-runtime-%s-default-project-production", tenantB)
+			nsA := defaultProjectNamespace(tenantA, "production")
+			nsB := defaultProjectNamespace(tenantB, "production")
 
 			Eventually(func(g Gomega) {
 				var a, b corev1.Namespace
@@ -341,7 +339,7 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 		})
 
 		It("should not duplicate the loop-runtime-deployer ServiceAccount after re-reconcile", func() {
-			nsName := fmt.Sprintf("loop-runtime-%s-default-project-production", tenantName)
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var saList corev1.ServiceAccountList
 				g.Expect(k8sClient.List(ctx, &saList, client.InNamespace(nsName))).To(Succeed())
@@ -381,11 +379,11 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 		})
 
 		It("should create loop-runtime-deployer ServiceAccount in the runtime namespace", func() {
-			expectServiceAccountExists("loop-runtime-deployer", fmt.Sprintf("loop-runtime-%s-default-project-production", tenantName))
+			expectServiceAccountExists("loop-runtime-deployer", defaultProjectNamespace(tenantName, "production"))
 		})
 
 		It("should create loop-runtime-deployer RoleBinding that binds the SA to a Role", func() {
-			expectDeployerRoleBinding(fmt.Sprintf("loop-runtime-%s-default-project-production", tenantName))
+			expectDeployerRoleBinding(defaultProjectNamespace(tenantName, "production"))
 		})
 
 		AfterAll(func() {
@@ -437,7 +435,7 @@ var _ = Describe("Golden: Tenant Isolation", Ordered, func() {
 			for _, env := range []string{"production", "staging"} {
 				envCRName, nerr := naming.EnvironmentCRName(tenantName, "default-project", env)
 				Expect(nerr).NotTo(HaveOccurred())
-				expectedNS := fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env)
+				expectedNS := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var envCR loopruntimev1.Environment
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{

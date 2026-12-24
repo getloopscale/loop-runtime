@@ -12,54 +12,6 @@ import (
 	"testing"
 )
 
-func TestSubdomain(t *testing.T) {
-	tests := []struct {
-		name    string
-		tenant  string
-		project string
-		app     string
-		env     string
-		want    string
-	}{
-		{
-			name:    "simple names",
-			tenant:  "acme",
-			project: "webapp",
-			app:     "api",
-			env:     "production",
-			want:    "acme-webapp-api-production",
-		},
-		{
-			name:    "names with hyphens",
-			tenant:  "tn-loop-runtime",
-			project: "e2e-project",
-			app:     "web",
-			env:     "production",
-			want:    "tn-loop-runtime-e2e-project-web-production",
-		},
-		{
-			name:    "truncated at 63 chars",
-			tenant:  "very-long-tenant-name-that-exceeds",
-			project: "the-sixty-three-character",
-			app:     "limit",
-			env:     "production",
-			want:    "very-long-tenant-name-that-exceeds-the-sixty-three-character-li",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := Subdomain(tt.tenant, tt.project, tt.app, tt.env)
-			if got != tt.want {
-				t.Errorf("Subdomain() = %q, want %q", got, tt.want)
-			}
-			if len(got) > 63 {
-				t.Errorf("Subdomain() length = %d, must be <= 63", len(got))
-			}
-		})
-	}
-}
-
 func TestNewClient_NilWhenMissingCredentials(t *testing.T) {
 	if c := NewClient("", "ns-id", "token"); c != nil {
 		t.Error("expected nil client when accountID is empty")

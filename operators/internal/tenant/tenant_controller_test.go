@@ -4,8 +4,6 @@
 package tenant_test
 
 import (
-	"fmt"
-
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -433,7 +431,7 @@ func deleteTenantNamespaces(tenantName string, environments ...string) {
 	}
 	nsNames := make([]string, 0, len(environments)+1)
 	for _, env := range environments {
-		nsNames = append(nsNames, "loop-runtime-"+tenantName+"-default-project-"+env)
+		nsNames = append(nsNames, defaultProjectNamespace(tenantName, env))
 	}
 	nsNames = append(nsNames, "build-"+tenantName)
 	for _, nsName := range nsNames {
@@ -575,7 +573,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 	Context("namespace creation", func() {
 		It("should create a namespace per environment", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := "loop-runtime-" + tenantName + "-default-project-" + env
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var ns corev1.Namespace
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &ns)).To(Succeed())
@@ -585,7 +583,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 
 		It("should set correct labels on namespaces", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := "loop-runtime-" + tenantName + "-default-project-" + env
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var ns corev1.Namespace
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &ns)).To(Succeed())
@@ -598,7 +596,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 
 		It("should create Environment CRs for each environment", func() {
 			for _, env := range []string{"production", "staging"} {
-				envCRName := tenantName + "-default-project-" + env
+				envCRName := defaultProjectCR(tenantName, env)
 				Eventually(func(g Gomega) {
 					var envCR loopruntimev1.Environment
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -606,7 +604,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 					}, &envCR)).To(Succeed())
 					g.Expect(envCR.Spec.TenantRef.Name).To(Equal(tenantName))
 					g.Expect(envCR.Spec.Environment).To(Equal(env))
-					g.Expect(envCR.Spec.Namespace.Name).To(Equal("loop-runtime-" + tenantName + "-default-project-" + env))
+					g.Expect(envCR.Spec.Namespace.Name).To(Equal(defaultProjectNamespace(tenantName, env)))
 					// Verify ownerReference to Tenant
 					g.Expect(envCR.OwnerReferences).To(HaveLen(1))
 					g.Expect(envCR.OwnerReferences[0].Kind).To(Equal("Tenant"))
@@ -617,7 +615,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 
 		It("should NOT set ownerReference on namespaces (cross-namespace limitation)", func() {
 			var ns corev1.Namespace
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loop-runtime-" + tenantName + "-default-project-production"}, &ns)).To(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaultProjectNamespace(tenantName, "production")}, &ns)).To(Succeed())
 			Expect(ns.OwnerReferences).To(BeEmpty())
 		})
 	})
@@ -625,7 +623,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 	Context("ResourceQuota", func() {
 		It("should create ResourceQuota in each namespace with spec.limits values", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := "loop-runtime-" + tenantName + "-default-project-" + env
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var quota corev1.ResourceQuota
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -643,7 +641,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 	Context("LimitRange", func() {
 		It("should create LimitRange with default container limits", func() {
 			for _, env := range []string{"production", "staging"} {
-				nsName := "loop-runtime-" + tenantName + "-default-project-" + env
+				nsName := defaultProjectNamespace(tenantName, env)
 				Eventually(func(g Gomega) {
 					var lr corev1.LimitRange
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -664,7 +662,7 @@ var _ = Describe("TenantController — Namespace Provisioning", Ordered, func() 
 		It("should set NamespaceReady on Environment CRs (not on Tenant)", func() {
 			// NamespacesReady is no longer on Tenant — it is now on Environment CRs
 			for _, env := range []string{"production", "staging"} {
-				envCRName := tenantName + "-default-project-" + env
+				envCRName := defaultProjectCR(tenantName, env)
 				Eventually(func(g Gomega) {
 					var envCR loopruntimev1.Environment
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -729,13 +727,13 @@ var _ = Describe("TenantController — RBAC", Ordered, func() {
 
 	Context("ServiceAccount", func() {
 		It("should create loop-runtime-deployer ServiceAccount in each namespace", func() {
-			expectServiceAccountExists("loop-runtime-deployer", "loop-runtime-"+tenantName+"-default-project-production")
+			expectServiceAccountExists("loop-runtime-deployer", defaultProjectNamespace(tenantName, "production"))
 		})
 	})
 
 	Context("Role for starter plan", func() {
 		It("should create Role with basic deploy permissions", func() {
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var role rbacv1.Role
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -758,13 +756,13 @@ var _ = Describe("TenantController — RBAC", Ordered, func() {
 
 	Context("RoleBinding", func() {
 		It("should bind loop-runtime-deployer SA to the Role", func() {
-			expectDeployerRoleBinding("loop-runtime-" + tenantName + "-default-project-production")
+			expectDeployerRoleBinding(defaultProjectNamespace(tenantName, "production"))
 		})
 	})
 
 	Context("RBACReady condition (on Environment CR)", func() {
 		It("should set RBACReady on Environment CR (not on Tenant)", func() {
-			expectEnvCondition(tenantName+"-default-project-production", conditions.TypeEnvRBACReady, metav1.ConditionTrue)
+			expectEnvCondition(defaultProjectCR(tenantName, "production"), conditions.TypeEnvRBACReady, metav1.ConditionTrue)
 		})
 	})
 
@@ -774,7 +772,7 @@ var _ = Describe("TenantController — RBAC", Ordered, func() {
 			entTenant := newTenant("rbac-ent", loopruntimev1.PlanEnterprise, []string{"production"})
 			Expect(k8sClient.Create(ctx, entTenant)).To(Succeed())
 
-			nsName := "loop-runtime-rbac-ent-default-project-production"
+			nsName := defaultProjectNamespace("rbac-ent", "production")
 			// Enterprise should have ingresses and networkpolicies
 			expectDeployerRoleHasResource(nsName, "ingresses")
 		})
@@ -791,7 +789,7 @@ var _ = Describe("TenantController — RBAC", Ordered, func() {
 			})).To(Succeed())
 
 			// Verify still single SA, Role, RoleBinding
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var saList corev1.ServiceAccountList
 				g.Expect(k8sClient.List(ctx, &saList, client.InNamespace(nsName))).To(Succeed())
@@ -842,7 +840,7 @@ var _ = Describe("TenantController — NetworkPolicy", Ordered, func() {
 
 	Context("NetworkPolicy creation", func() {
 		It("should create 3 NetworkPolicies per namespace (deny-all, allow-ingress, allow-egress)", func() {
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var policies networkingv1.NetworkPolicyList
 				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace(nsName))).To(Succeed())
@@ -851,7 +849,7 @@ var _ = Describe("TenantController — NetworkPolicy", Ordered, func() {
 		})
 
 		It("should create deny-all policy", func() {
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var np networkingv1.NetworkPolicy
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
@@ -865,7 +863,7 @@ var _ = Describe("TenantController — NetworkPolicy", Ordered, func() {
 		})
 
 		It("should reach the internet on TCP 80 and 443 only", func() {
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			Eventually(func(g Gomega) {
 				var policies networkingv1.NetworkPolicyList
 				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace(nsName))).To(Succeed())
@@ -876,13 +874,13 @@ var _ = Describe("TenantController — NetworkPolicy", Ordered, func() {
 
 	Context("NetworkPolicyReady condition (on Environment CR)", func() {
 		It("should set NetworkPolicyReady on Environment CR (not on Tenant)", func() {
-			expectEnvCondition(tenantName+"-default-project-production", conditions.TypeEnvNetworkPolicyReady, metav1.ConditionTrue)
+			expectEnvCondition(defaultProjectCR(tenantName, "production"), conditions.TypeEnvNetworkPolicyReady, metav1.ConditionTrue)
 		})
 	})
 
 	AfterAll(func() {
 		ns := &corev1.Namespace{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "loop-runtime-" + tenantName + "-default-project-production"}, ns); err == nil {
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: defaultProjectNamespace(tenantName, "production")}, ns); err == nil {
 			_ = k8sClient.Delete(ctx, ns)
 		}
 		deleteTenantWithFinalizer(tenantName)
@@ -1233,7 +1231,7 @@ var _ = Describe("TenantController — Gitea Repo Provisioning", Ordered, func()
 	})
 
 	AfterAll(func() {
-		for _, nsName := range []string{"build-" + tenantName, "loop-runtime-" + tenantName + "-default-project-production"} {
+		for _, nsName := range []string{"build-" + tenantName, defaultProjectNamespace(tenantName, "production")} {
 			ns := &corev1.Namespace{}
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, ns); err == nil {
 				_ = k8sClient.Delete(ctx, ns)
@@ -1273,7 +1271,7 @@ var _ = Describe("TenantController — Condition-Gated Reconciliation (Crash Rec
 
 			// Add a custom annotation to the namespace to detect if it gets re-reconciled
 			// (CreateOrUpdate preserves existing annotations, so the canary should persist)
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			var ns corev1.Namespace
 			// Phase=Active (asserted in BeforeAll) does not imply this namespace is
 			// already readable — it is created by the Environment reconcile, which
@@ -1446,7 +1444,7 @@ var _ = Describe("TenantController — Phase Transition + Deletion", Ordered, fu
 				t.Spec.Plan = loopruntimev1.PlanEnterprise
 			})).To(Succeed())
 
-			nsName := "loop-runtime-" + tenantName + "-default-project-production"
+			nsName := defaultProjectNamespace(tenantName, "production")
 			expectDeployerRoleHasResource(nsName, "ingresses")
 		})
 	})
@@ -1569,7 +1567,7 @@ var _ = Describe("TenantController — ArgoCD Application Provisioning", Ordered
 			for _, env := range []string{"production", "staging"} {
 				appName, nerr := naming.ArgoAppName(tenantName, "default-project", env)
 				Expect(nerr).NotTo(HaveOccurred())
-				expectedNS := fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env)
+				expectedNS := defaultProjectNamespace(tenantName, env)
 
 				fakeArgoCDProvider.Mu.Lock()
 				app := fakeArgoCDProvider.Applications[appName]
@@ -1796,7 +1794,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			for _, env := range []string{"production", "staging", "dev"} {
 				var envCR loopruntimev1.Environment
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-" + env, Namespace: "default",
+					Name: defaultProjectCR(tenantName, env), Namespace: "default",
 				}, &envCR)).To(Succeed())
 			}
 		}, timeout, interval).Should(Succeed())
@@ -1902,7 +1900,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			for _, env := range []string{"production", "staging"} {
 				var envCR loopruntimev1.Environment
 				Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-" + env, Namespace: "default",
+					Name: defaultProjectCR(tenantName, env), Namespace: "default",
 				}, &envCR)).To(Succeed())
 			}
 		})
@@ -1916,7 +1914,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			Eventually(func(g Gomega) {
 				var envCR loopruntimev1.Environment
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: "gc-env-other-default-project-staging", Namespace: "default",
+					Name: defaultProjectCR("gc-env-other", "staging"), Namespace: "default",
 				}, &envCR)).To(Succeed())
 			}, timeout, interval).Should(Succeed())
 
@@ -1934,7 +1932,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			Eventually(func(g Gomega) {
 				var envCR loopruntimev1.Environment
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-staging", Namespace: "default",
+					Name: defaultProjectCR(tenantName, "staging"), Namespace: "default",
 				}, &envCR)).To(Succeed())
 				g.Expect(envCR.DeletionTimestamp.IsZero()).To(BeFalse())
 			}, timeout, interval).Should(Succeed())
@@ -1943,7 +1941,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			Eventually(func(g Gomega) {
 				var envCR loopruntimev1.Environment
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-staging", Namespace: "default",
+					Name: defaultProjectCR(tenantName, "staging"), Namespace: "default",
 				}, &envCR)).To(Succeed())
 				var ns corev1.Namespace
 				if err := k8sClient.Get(ctx, types.NamespacedName{Name: envCR.Spec.Namespace.Name}, &ns); err == nil {
@@ -1959,7 +1957,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			Eventually(func(g Gomega) {
 				var envCR loopruntimev1.Environment
 				err := k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-staging", Namespace: "default",
+					Name: defaultProjectCR(tenantName, "staging"), Namespace: "default",
 				}, &envCR)
 				g.Expect(err).To(HaveOccurred())
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
@@ -1968,7 +1966,7 @@ var _ = Describe("TenantController — Environment CR Garbage Collection", Order
 			// Assert: other tenant's staging CR must still exist
 			var otherEnv loopruntimev1.Environment
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "gc-env-other-default-project-staging", Namespace: "default",
+				Name: defaultProjectCR("gc-env-other", "staging"), Namespace: "default",
 			}, &otherEnv)).To(Succeed())
 			Expect(otherEnv.OwnerReferences[0].Name).To(Equal("gc-env-other"))
 

@@ -52,9 +52,10 @@ func environmentTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
-// overflowEnv builds an Environment whose canonical M2 namespace
-// (`loop-runtime-<tenant>-<project>-<env>`) exceeds the 63-char limit (85 chars),
-// forcing the reconcile down the NameTooLong branch. The finalizer is
+// overflowEnv builds an Environment whose tenant id is too long to leave room for the
+// namespace hash within 63 characters, forcing the reconcile down the NameTooLong
+// branch. The project and environment text is cut to fit, so only the tenant can
+// overflow. The finalizer is
 // pre-seeded so EnsureFinalizer is a no-op and Generation stays stable.
 func overflowEnv() *loopruntimev1.Environment {
 	return &loopruntimev1.Environment{
@@ -65,7 +66,7 @@ func overflowEnv() *loopruntimev1.Environment {
 			Generation: 7,
 		},
 		Spec: loopruntimev1.EnvironmentCRSpec{
-			TenantRef:   loopruntimev1.TenantRef{Name: "tn-very-long-tenant-name-h"},
+			TenantRef:   loopruntimev1.TenantRef{Name: "tn-very-long-tenant-name-that-leaves-no-room"},
 			Project:     "production-data-pipeline-v2",
 			Environment: "staging-canary-experiment",
 			Namespace:   loopruntimev1.NamespaceSpec{Name: "unused-when-project-set"},

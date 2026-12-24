@@ -17,6 +17,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // Sprint 5 / T1.2 + T1.3 — PreviewController envtest specs covering
@@ -33,6 +34,13 @@ import (
 //   - TTL expiry transitions Active → Expiring
 //   - Finalizer added on creation, removed after namespace gone
 //   - bumpCleanupAttempts persists annotation across reconciles
+
+// previewNamespaceFor is the namespace pkg/naming composes for the preview of PR prNumber.
+func previewNamespaceFor(tenant, project string, prNumber int) string {
+	ns, err := naming.Namespace(tenant, project, naming.PreviewEnvName(prNumber))
+	Expect(err).ToNot(HaveOccurred())
+	return ns
+}
 
 func newPreviewCR(name, tenantSlug, projectSlug string, prNumber int, ttl time.Duration) *loopruntimev1.PreviewEnvironment {
 	expires := metav1.NewTime(time.Now().Add(ttl))
@@ -70,13 +78,10 @@ var _ = Describe("PreviewController", Ordered, func() {
 			tenantSlug  = "acme"
 			projectSlug = "api"
 			prNumber    = 101
-			// J-23 canonical namespace formula 2026-06-07 (the sponsor
-			// asked for every environment, previews included, to be
-			// separated by project rather than special-cased): uniformly
-			// `loop-runtime-<tenant>-<project>-<env>` for all envs including
-			// preview-pr-N (was `<tenant>-<project>-pr-N` pre-refactor).
-			expectedNS = "loop-runtime-acme-api-preview-pr-101"
 		)
+		// A preview's namespace is the one pkg/naming composes for its preview-pr-N
+		// environment, like every other environment of the project.
+		expectedNS := previewNamespaceFor(tenantSlug, projectSlug, prNumber)
 
 		BeforeAll(func() {
 			pe := newPreviewCR(crName, tenantSlug, projectSlug, prNumber, 24*time.Hour)
@@ -272,9 +277,8 @@ var _ = Describe("PreviewController", Ordered, func() {
 			tenantSlug  = "acme"
 			projectSlug = "api"
 			prNumber    = 303
-			// J-23 canonical namespace 2026-06-07.
-			expectedNS = "loop-runtime-acme-api-preview-pr-303"
 		)
+		expectedNS := previewNamespaceFor(tenantSlug, projectSlug, prNumber)
 
 		BeforeAll(func() {
 			pe := newPreviewCR(crName, tenantSlug, projectSlug, prNumber, 24*time.Hour)

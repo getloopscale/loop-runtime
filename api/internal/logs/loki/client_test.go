@@ -6,6 +6,7 @@ package loki
 import (
 	"strings"
 	"testing"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // TestBuildRuntimeLogQL_M2CanonicalAndLegacyMatched — T2.2 of plan
@@ -27,7 +28,7 @@ func TestBuildRuntimeLogQL_M2CanonicalAndLegacyMatched(t *testing.T) {
 	}
 	// Anchored regex `^(M2|legacy)$` avoids prefix collisions with other
 	// namespaces (e.g. `loop-runtime-tn-acme-production-canary`).
-	want := `{namespace="loop-runtime-tn-acme-my-project-production", container=~".+"}`
+	want := `{namespace="` + mustNamespace(t, "tn-acme", "my-project", "production") + `", container=~".+"}`
 	if got != want {
 		t.Errorf("LogQL drift (T2.2 + T2.2.a):\n  got:  %q\n  want: %q", got, want)
 	}
@@ -41,7 +42,7 @@ func TestBuildRuntimeLogQL_FiveSegmentFormWithApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("5-segment form rejected: %v", err)
 	}
-	want := `{namespace="loop-runtime-tn-acme-my-project-production", app="web", container=~".+"}`
+	want := `{namespace="` + mustNamespace(t, "tn-acme", "my-project", "production") + `", app="web", container=~".+"}`
 	if got != want {
 		t.Errorf("5-segment LogQL drift:\n  got:  %q\n  want: %q", got, want)
 	}
@@ -60,7 +61,7 @@ func TestBuildRuntimeLogQL_FiveSegmentFormWithEmptyApp(t *testing.T) {
 	if strings.Contains(got, `app=""`) {
 		t.Errorf("empty app must not produce an empty filter clause: %q", got)
 	}
-	want := `{namespace="loop-runtime-tn-acme-my-project-production", container=~".+"}`
+	want := `{namespace="` + mustNamespace(t, "tn-acme", "my-project", "production") + `", container=~".+"}`
 	if got != want {
 		t.Errorf("empty-app LogQL drift:\n  got:  %q\n  want: %q", got, want)
 	}
@@ -77,7 +78,7 @@ func TestBuildRuntimeLogQL_M2CanonicalShapeIsCorrect_T22(t *testing.T) {
 		t.Fatalf("regression: %v", err)
 	}
 	// Canonical M2 namespace must be the FIRST alternative.
-	expectedM2 := "loop-runtime-tn-x-my-frontend-staging-eu-1"
+	expectedM2 := mustNamespace(t, "tn-x", "my-frontend", "staging-eu-1")
 	if !strings.Contains(got, expectedM2) {
 		t.Errorf("expected M2 namespace %q in LogQL: got %q", expectedM2, got)
 	}
@@ -127,4 +128,13 @@ func TestBuildRuntimeLogQL_RejectsShortKey(t *testing.T) {
 			t.Errorf("expected rejection of short key %q", key)
 		}
 	}
+}
+
+func mustNamespace(t *testing.T, tenant, project, env string) string {
+	t.Helper()
+	ns, err := naming.Namespace(tenant, project, env)
+	if err != nil {
+		t.Fatalf("naming.Namespace: %v", err)
+	}
+	return ns
 }

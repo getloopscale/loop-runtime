@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // fakeWorkloadDiagnostics answers what kubelet reported for the release's pods.
@@ -133,7 +134,7 @@ func TestSyncTimeoutNamesTheProbeAndTheStatusItGot(t *testing.T) {
 		"readiness probe GET :3000/ready answered 404",
 		"container web, 12 failures",
 		"set services.json healthcheck to a path your server answers with 200")
-	if diagnostics.appName != "tn-1-proj-1-production" {
+	if want, _ := naming.ArgoAppName("tn-1", "proj-1", "production"); diagnostics.appName != want {
 		t.Errorf("diagnostics read application %q, want tn-1-proj-1-production", diagnostics.appName)
 	}
 	if len(diagnostics.workloads) != 1 || diagnostics.workloads[0] != "proj-1-web" {

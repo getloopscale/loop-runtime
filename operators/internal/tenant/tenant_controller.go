@@ -12,6 +12,7 @@ package tenant
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"time"
 
@@ -317,6 +318,16 @@ func (r *TenantReconciler) requiredProvisioningConditions() []string {
 // reconcileEnvironmentCRs creates/updates Environment CRs for each spec.environments[],
 // then garbage-collects orphaned Environment CRs that are no longer in the spec.
 // Each Environment CR is owned by the Tenant CR (cascade delete).
+// errEnvironmentCROfAnotherEntry is returned when the Environment CR an entry composes
+// already exists for another tenant, project or environment.
+var errEnvironmentCROfAnotherEntry = stderrors.New("the environment CR exists and belongs to another environment")
+
+// environmentCRIsFor reports whether the Environment CR was written for this tenant,
+// project and environment.
+func environmentCRIsFor(envCR *loopruntimev1.Environment, tenant, project, env string) bool {
+	return envCR.Spec.TenantRef.Name == tenant && envCR.Spec.Project == project && envCR.Spec.Environment == env
+}
+
 // buildEnvironmentCRNames returns the set of Environment CR names this tenant should have,
 // one per (project, environment) entry in the spec.
 //
@@ -381,6 +392,13 @@ func (r *TenantReconciler) reconcileEnvironmentCRs(ctx context.Context, tenant *
 			},
 		}
 		_, err = controllerutil.CreateOrUpdate(ctx, r.Client, envCR, func() error {
+			// An existing CR is adopted only when it was written for this very entry. A
+			// name two entries share must fail here, loudly, and not rewrite the other
+			// entry's CR, which moves its namespace (#1387).
+			if envCR.ResourceVersion != "" && !environmentCRIsFor(envCR, tenant.Name, env.Project, env.Name) {
+				return fmt.Errorf("%w: it holds tenant %q, project %q, environment %q",
+					errEnvironmentCROfAnotherEntry, envCR.Spec.TenantRef.Name, envCR.Spec.Project, envCR.Spec.Environment)
+			}
 			envCR.Spec.TenantRef.Name = tenant.Name
 			envCR.Spec.Environment = env.Name
 			// T3.1 of plan 2026-06-09-m2-operator-canonical-fix v1.4:

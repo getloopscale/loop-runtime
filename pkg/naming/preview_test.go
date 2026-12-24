@@ -30,7 +30,7 @@ func TestPreviewEnvName(t *testing.T) {
 
 func TestPreviewSubdomain_WithEntryApp(t *testing.T) {
 	got := PreviewSubdomain("tn-acme", "my-api", "web", 42)
-	want := "tn-acme-my-api-web-preview-pr-42"
+	want := "tn-acme-my-api-web-preview-pr-42-" + IdentityHash("tn-acme", "my-api", "web", "preview-pr-42")
 	if got != want {
 		t.Errorf("PreviewSubdomain with entryApp: got %q; want %q", got, want)
 	}
@@ -38,7 +38,7 @@ func TestPreviewSubdomain_WithEntryApp(t *testing.T) {
 
 func TestPreviewSubdomain_WithoutEntryApp(t *testing.T) {
 	got := PreviewSubdomain("tn-acme", "my-api", "", 42)
-	want := "tn-acme-my-api-preview-pr-42"
+	want := "tn-acme-my-api-preview-pr-42-" + IdentityHash("tn-acme", "my-api", "preview-pr-42")
 	if got != want {
 		t.Errorf("PreviewSubdomain without entryApp: got %q; want %q", got, want)
 	}
@@ -60,7 +60,7 @@ func TestPreviewSubdomain_TruncatesAtRFC1123Cap(t *testing.T) {
 
 func TestPreviewURL_HappyPath(t *testing.T) {
 	got := PreviewURL("tn-acme", "my-api", "web", "preview-dev.getloopscale.app", 42)
-	want := "https://tn-acme-my-api-web-preview-pr-42.preview-dev.getloopscale.app"
+	want := "https://tn-acme-my-api-web-preview-pr-42-" + IdentityHash("tn-acme", "my-api", "web", "preview-pr-42") + ".preview-dev.getloopscale.app"
 	if got != want {
 		t.Errorf("PreviewURL drift:\n  got:  %q\n  want: %q", got, want)
 	}
@@ -77,21 +77,22 @@ func TestPreviewURL_EmptyDomainReturnsEmpty(t *testing.T) {
 
 func TestPreviewURL_WithoutEntryApp(t *testing.T) {
 	got := PreviewURL("tn-acme", "my-api", "", "preview-dev.getloopscale.app", 42)
-	want := "https://tn-acme-my-api-preview-pr-42.preview-dev.getloopscale.app"
+	want := "https://tn-acme-my-api-preview-pr-42-" + IdentityHash("tn-acme", "my-api", "preview-pr-42") + ".preview-dev.getloopscale.app"
 	if got != want {
 		t.Errorf("PreviewURL without app: got %q; want %q", got, want)
 	}
 }
 
-// A label cut at the cap on a hyphen boundary must not end with a hyphen.
+// A readable part cut on a hyphen boundary must not leave that hyphen before the
+// identity hash.
 func TestPreviewSubdomain_TruncationNeverEndsWithAHyphen(t *testing.T) {
-	tenant := strings.Repeat("t", 40)
-	project := strings.Repeat("p", 21) // cut lands right after "{tenant}-{project}-"
+	tenant := strings.Repeat("t", 49) // the cut lands right after "{tenant}-"
+	project := strings.Repeat("p", 21)
 	got := PreviewSubdomain(tenant, project, "", 1)
 	if len(got) > MaxKubernetesNameLength || strings.HasSuffix(got, "-") {
 		t.Fatalf("got %q (%d chars)", got, len(got))
 	}
-	if want := tenant + "-" + project; got != want {
+	if want := tenant + "-" + IdentityHash(tenant, project, "preview-pr-1"); got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }

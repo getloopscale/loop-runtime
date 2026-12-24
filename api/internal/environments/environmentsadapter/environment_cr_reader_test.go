@@ -12,58 +12,29 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
-// TestEnvCRName_CanonicalAndLegacy asserts the M2 v1.2 naming formula:
-//   - canonical: "<tenant>-<project>-<env>" when project is non-empty
-//   - legacy:    "<tenant>-<env>" when project is empty (ADR D2)
-//
-// The formula is the single bridge between EnvironmentCRReader and the
-// operator-side tenant_gitops.go emitter — drift here resurfaces as
-// "CR not found" loops in EnsureEnvironment.
-func TestEnvCRName_CanonicalAndLegacy(t *testing.T) {
-	tests := []struct {
-		name    string
-		tenant  string
-		project string
-		env     string
-		want    string
-	}{
-		{
-			name:    "canonical 3-segment",
-			tenant:  "tn-08fa",
-			project: "web",
-			env:     "staging",
-			want:    "tn-08fa-web-staging",
-		},
-		{
-			name:    "legacy production no project",
-			tenant:  "tn-08fa",
-			project: "",
-			env:     "production",
-			want:    "tn-08fa-production",
-		},
-		{
-			name:    "canonical preview-pr-N",
-			tenant:  "tn-x",
-			project: "api",
-			env:     "preview-pr-7",
-			want:    "tn-x-api-preview-pr-7",
-		},
+// crName is the Environment CR name the tenant operator creates for the triple.
+func crName(t *testing.T, tenant, project, env string) string {
+	t.Helper()
+	name, err := naming.EnvironmentCRName(tenant, project, env)
+	if err != nil {
+		t.Fatalf("EnvironmentCRName: %v", err)
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got := envCRName(tc.tenant, tc.project, tc.env)
-			if got != tc.want {
-				t.Errorf("envCRName(%q, %q, %q) = %q; want %q",
-					tc.tenant, tc.project, tc.env, got, tc.want)
-			}
-		})
-	}
+	return name
 }
 
-// makeReadyEnvCR builds a fake Environment CR with status.phase=Active.
-func makeReadyEnvCR(name, namespace string) *unstructured.Unstructured {
+// makeReadyEnvCR builds a fake Environment CR of (tenant, project, env), under the name
+// pkg/naming composes for it, with status.phase=Active.
+func makeReadyEnvCR(t *testing.T, tenant, project, env, namespace string) *unstructured.Unstructured {
+	t.Helper()
+	return readyEnvCRNamed(crName(t, tenant, project, env), tenant, project, env, namespace)
+}
+
+// readyEnvCRNamed builds an Active Environment CR of (tenant, project, env) under name.
+func readyEnvCRNamed(name, tenant, project, env, namespace string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
 			"apiVersion": "runtime.getloopscale.com/v1",
@@ -71,6 +42,11 @@ func makeReadyEnvCR(name, namespace string) *unstructured.Unstructured {
 			"metadata": map[string]interface{}{
 				"name":      name,
 				"namespace": namespace,
+			},
+			"spec": map[string]interface{}{
+				"tenantRef":   map[string]interface{}{"name": tenant},
+				"project":     project,
+				"environment": env,
 			},
 			"status": map[string]interface{}{
 				"phase": "Active",
@@ -94,7 +70,7 @@ func TestEnvironmentCRReader_IsReady_UsesCanonicalNamespace(t *testing.T) {
 	scheme := runtime.NewScheme()
 	// Pre-create the canonical CR. The fake client returns it when
 	// the lookup name matches.
-	canonical := makeReadyEnvCR("tn-x-web-staging", "loop-runtime-system")
+	canonical := makeReadyEnvCR(t, "tn-x", "web", "staging", "loop-runtime-system")
 	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
 		scheme, envCRGvrToListKind(), canonical,
 	)
@@ -118,24 +94,51 @@ func TestEnvironmentCRReader_IsReady_UsesCanonicalNamespace(t *testing.T) {
 	}
 }
 
-// TestEnvironmentCRReader_IsReady_FallsBackLegacyWhenProjectEmpty
-// asserts the backward-compat path: when project is empty, the lookup
-// targets `<tenant>-<env>` for production-legacy entries (ADR D2).
-func TestEnvironmentCRReader_IsReady_FallsBackLegacyWhenProjectEmpty(t *testing.T) {
+// The reader looks up the CR by naming.EnvironmentCRName, so the CR of
+// (shop-staging, validate) does not answer for (shop, staging-validate)
+// (getloopscale/loop-runtime#1387).
+func TestEnvironmentCRReader_IsReady_DoesNotReadTheCROfAProjectSplitAtAnotherHyphen(t *testing.T) {
 	scheme := runtime.NewScheme()
-	// Legacy production CR — no project segment.
-	legacy := makeReadyEnvCR("tn-x-production", "loop-runtime-system")
-	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
-		scheme, envCRGvrToListKind(), legacy,
-	)
+	other := makeReadyEnvCR(t, "tn-x", "shop-staging", "validate", "loop-runtime-system")
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, envCRGvrToListKind(), other)
 	r := NewEnvironmentCRReader(client, "loop-runtime-system")
 
-	ready, err := r.IsReady(context.Background(), "tn-x", "", "production")
+	ready, err := r.IsReady(context.Background(), "tn-x", "shop", "staging-validate")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !ready {
-		t.Errorf("expected ready=true for legacy production CR with phase=Active")
+	if ready {
+		t.Errorf("(shop, staging-validate) read the Active CR of (shop-staging, validate)")
+	}
+}
+
+// An Active CR under the composed name that holds another (tenant, project, environment)
+// is not this environment's: the tenant controller refuses to adopt it, so it never
+// becomes ready for this one (#1387).
+func TestEnvironmentCRReader_IsReady_DoesNotTakeTheCROfAnotherEnvironmentUnderItsName(t *testing.T) {
+	scheme := runtime.NewScheme()
+	foreign := readyEnvCRNamed(crName(t, "tn-x", "shop", "staging-validate"), "tn-x", "shop-staging", "validate", "loop-runtime-system")
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, envCRGvrToListKind(), foreign)
+	r := NewEnvironmentCRReader(client, "loop-runtime-system")
+
+	ready, err := r.IsReady(context.Background(), "tn-x", "shop", "staging-validate")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ready {
+		t.Error("(shop, staging-validate) took as its own an Active CR that holds (shop-staging, validate)")
+	}
+}
+
+// An empty project has no Environment CR: the operator never writes one without a
+// project, so the lookup is refused instead of guessing a name.
+func TestEnvironmentCRReader_IsReady_RefusesAnEmptyProject(t *testing.T) {
+	scheme := runtime.NewScheme()
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, envCRGvrToListKind())
+	r := NewEnvironmentCRReader(client, "loop-runtime-system")
+
+	if _, err := r.IsReady(context.Background(), "tn-x", "", "production"); err == nil {
+		t.Error("IsReady with an empty project = nil error, want an error")
 	}
 }
 

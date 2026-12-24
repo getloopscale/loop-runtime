@@ -12,6 +12,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // T0.2 / D6: validate that the controller's namespace naming uses
@@ -46,7 +47,7 @@ func TestPreviewReconciler_NamespaceName_Canonical(t *testing.T) {
 					PRNumber:  42,
 				},
 			},
-			want: "loop-runtime-acme-api-preview-pr-42",
+			want: "loop-runtime-acme-api-preview-pr-42-" + naming.IdentityHash("acme", "api", "preview-pr-42"),
 		},
 		{
 			name: "single-character slugs are RFC 1123 valid",
@@ -57,7 +58,7 @@ func TestPreviewReconciler_NamespaceName_Canonical(t *testing.T) {
 					PRNumber:  1,
 				},
 			},
-			want: "loop-runtime-a-b-preview-pr-1",
+			want: "loop-runtime-a-b-preview-pr-1-" + naming.IdentityHash("a", "b", "preview-pr-1"),
 		},
 		{
 			name: "empty tenant slug returns error",
@@ -427,7 +428,10 @@ func TestPreviewNamespaceName_IsTheCanonicalFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("previewNamespaceName: %v", err)
 	}
-	want := "loop-runtime-tn-acme-sample-preview-pr-3"
+	want, err := naming.Namespace("tn-acme", "sample", "preview-pr-3")
+	if err != nil {
+		t.Fatalf("naming.Namespace: %v", err)
+	}
 	if got != want {
 		t.Errorf("previewNamespaceName = %q, want %q — the legacy format matches "+
 			"no namespace on any cluster", got, want)

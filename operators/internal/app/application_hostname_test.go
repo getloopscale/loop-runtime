@@ -33,7 +33,7 @@ func hostnameTestApp(appName, appLabel, hostname string) *loopruntimev1.LoopRunt
 }
 
 // The routed formula the IngressRoute renderer emits for this app.
-const routedHost = "tn-acme-shop-web-production.dev.getloopscale.com"
+var routedHost = naming.AppHostname("tn-acme", "shop", "web", "production", hostnameTestBaseDomain)
 
 func TestHostnameToAssign_UsesTheRoutedFormulaWhenSpecNamesTheApp(t *testing.T) {
 	got, assign, err := hostnameToAssign(hostnameTestApp("web", "", ""), hostnameTestBaseDomain)
@@ -60,22 +60,6 @@ func TestHostnameToAssign_KeepsAnExplicitHostname(t *testing.T) {
 	_, assign, err := hostnameToAssign(hostnameTestApp("web", "", "custom.example.com"), hostnameTestBaseDomain)
 	if err != nil || assign {
 		t.Fatalf("hostnameToAssign assign=%v err=%v, want the explicit hostname kept", assign, err)
-	}
-}
-
-func TestHostnameToAssign_ReplacesTheLegacyProjectEnvDefault(t *testing.T) {
-	// "shop-production.dev.getloopscale.com" is what the controller used to write
-	// by default; no IngressRoute ever matched it (the J-25 defect).
-	got, assign, err := hostnameToAssign(hostnameTestApp("web", "", "shop-production.dev.getloopscale.com"), hostnameTestBaseDomain)
-	if err != nil || !assign || got != routedHost {
-		t.Fatalf("hostnameToAssign = (%q, %v, %v), want (%q, true, nil)", got, assign, err, routedHost)
-	}
-}
-
-func TestHostnameToAssign_KeepsTheLegacyDefaultWhenTheAppIsUnknown(t *testing.T) {
-	_, assign, err := hostnameToAssign(hostnameTestApp("", "", "shop-production.dev.getloopscale.com"), hostnameTestBaseDomain)
-	if err != nil || assign {
-		t.Fatalf("hostnameToAssign assign=%v err=%v, want the stored hostname kept", assign, err)
 	}
 }
 

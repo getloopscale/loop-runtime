@@ -21,11 +21,19 @@ import (
 )
 
 const (
-	shopTenant    = "tn-1"
-	shopProject   = "shop"
-	shopEnv       = "production"
-	shopNamespace = "loop-runtime-tn-1-shop-production"
+	shopTenant  = "tn-1"
+	shopProject = "shop"
+	shopEnv     = "production"
 )
+
+// shopNamespace is the namespace pkg/naming composes for the shop environment.
+var shopNamespace = func() string {
+	ns, err := naming.Namespace(shopTenant, shopProject, shopEnv)
+	if err != nil {
+		panic(err)
+	}
+	return ns
+}()
 
 func shopSecret(app, name string) ports.SecretRef {
 	return ports.SecretRef{TenantID: shopTenant, Project: shopProject, Environment: shopEnv, App: app, Name: name}

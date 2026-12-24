@@ -5,6 +5,7 @@ package environment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,7 +19,12 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/reconcileloop"
 	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
+
+// errNamespaceOfAnotherEnvironment is returned when the namespace this environment
+// composes already exists with the labels of another tenant, project or environment.
+var errNamespaceOfAnotherEnvironment = errors.New("the namespace exists and belongs to another environment")
 
 // reconcileNamespace ensures the namespace exists via CreateOrUpdate.
 // fix-all-platform-issues-plan T1.1 — writes through the cell client Reconcile resolved.
@@ -30,11 +36,19 @@ func (r *EnvironmentReconciler) reconcileNamespace(ctx context.Context, runtimeC
 			Name: nsName,
 		},
 	}
+	owner := naming.StandardLabels{Tenant: tenantName, Project: env.Spec.Project, Environment: env.Spec.Environment}
 	result, err := controllerutil.CreateOrUpdate(ctx, runtimeClient, ns, func() error {
+		// An existing namespace is adopted only when it was made for this very
+		// environment. A name two environments share must fail here, loudly, and not
+		// relabel the other environment's namespace as this one's (#1387).
+		if ns.ResourceVersion != "" && !madeForEnvironment(ns.Labels, owner) {
+			return fmt.Errorf("%w: labels %v", errNamespaceOfAnotherEnvironment, ns.Labels)
+		}
 		if ns.Labels == nil {
 			ns.Labels = make(map[string]string)
 		}
 		ns.Labels[constants.LabelTenant] = tenantName
+		ns.Labels[constants.LabelProject] = env.Spec.Project
 		ns.Labels[constants.LabelEnvironment] = env.Spec.Environment
 		ns.Labels[constants.LabelManagedBy] = constants.ManagedByEnvironmentController
 		// Task 7.2: PodSecurity Admission — enforce restricted profile on all tenant namespaces.

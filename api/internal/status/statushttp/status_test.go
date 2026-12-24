@@ -14,6 +14,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // --- Fake StatusBuildStore ---
@@ -121,7 +122,7 @@ func TestStatus_Get_HappyPath(t *testing.T) {
 	// the IngressRoute Host emitted by appHostname() so Traefik routes
 	// the dashboard "Visit" click cleanly (J-25 sponsor walkthrough fix
 	// 2026-06-12 catches #21+#22).
-	if resp.URL != "https://tn-test-123-my-api-web-production.dev.getloopscale.com" {
+	if resp.URL != naming.AppURL("tn-test-123", "my-api", "web", "production", "dev.getloopscale.com") {
 		t.Fatalf("want canonical URL <tenant>-<project>-<entryApp>-<env>.<publicDomain>, got %s", resp.URL)
 	}
 }

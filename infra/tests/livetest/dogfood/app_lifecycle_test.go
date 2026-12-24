@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -481,8 +482,12 @@ func TestRolloutReplicas_FailsWhenNoCellHasTheRollout(t *testing.T) {
 }
 
 func TestTenantNamespace_IsTheEnvironmentsNamespaceOnTheCell(t *testing.T) {
-	if got := TenantNamespace("tn-550e0845313d5feb", "loop-app", "production"); got != "loop-runtime-tn-550e0845313d5feb-loop-app-production" {
-		t.Errorf("TenantNamespace = %s", got)
+	want, err := naming.Namespace("tn-550e0845313d5feb", "loop-app", "production")
+	if err != nil {
+		t.Fatalf("naming.Namespace: %v", err)
+	}
+	if got := TenantNamespace("tn-550e0845313d5feb", "loop-app", "production"); got != want {
+		t.Errorf("TenantNamespace = %s, want %s", got, want)
 	}
 }
 
@@ -620,6 +625,55 @@ func TestEngine_DeleteProjectReportsARefusal(t *testing.T) {
 	var refusal *EngineRefusal
 	if !errors.As(err, &refusal) || refusal.Status != 500 {
 		t.Fatalf("DeleteProject = %v, want the refusal with HTTP 500", err)
+	}
+}
+
+// CreateEnvironment names the project in the body, takes an environment an earlier run left
+// as created, and returns any other refusal.
+func TestEngine_CreateEnvironmentSendsTheProjectAndTakesAConflictAsCreated(t *testing.T) {
+	stub, env := newEngineStub(t)
+	key := "POST /engine/api/v1/environments"
+	stub.answers[key] = stubAnswer{201, `{}`}
+	engine := NewEngine(env, "token-1")
+
+	if err := engine.CreateEnvironment(context.Background(), "split", "x-y"); err != nil {
+		t.Fatalf("CreateEnvironment: %v", err)
+	}
+	if body := stub.bodies[key]; body["project"] != "split" || body["name"] != "x-y" {
+		t.Errorf("body = %v, want project split and name x-y", body)
+	}
+	if stub.headers[key].Get("Idempotency-Key") == "" {
+		t.Error("the create was sent without an Idempotency-Key")
+	}
+
+	stub.answers[key] = stubAnswer{409, `{"code":"CONFLICT"}`}
+	if err := engine.CreateEnvironment(context.Background(), "split", "x-y"); err != nil {
+		t.Errorf("an environment that already exists counts as created: %v", err)
+	}
+
+	stub.answers[key] = stubAnswer{402, `{"code":"environments-exceed-plan"}`}
+	var refusal *EngineRefusal
+	if err := engine.CreateEnvironment(context.Background(), "split", "x-y"); !errors.As(err, &refusal) || refusal.Status != 402 {
+		t.Errorf("CreateEnvironment over the plan = %v, want the 402", err)
+	}
+}
+
+// DeleteEnvironment names the project in the query and takes an environment that is already
+// gone as deleted.
+func TestEngine_DeleteEnvironmentNamesTheProjectAndTakesAGoneOneAsDeleted(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["DELETE /engine/api/v1/environments/x-y?project=split"] = stubAnswer{200, `{"deleted":"x-y"}`}
+	engine := NewEngine(env, "token-1")
+
+	if err := engine.DeleteEnvironment(context.Background(), "split", "x-y"); err != nil {
+		t.Fatalf("DeleteEnvironment: %v", err)
+	}
+	// Not stubbed: the stub answers 404, an environment that is already gone.
+	if err := engine.DeleteEnvironment(context.Background(), "split-x", "y"); err != nil {
+		t.Errorf("an environment that is already gone counts as deleted: %v", err)
+	}
+	if got := stub.requests; len(got) != 2 || got[1] != "DELETE /engine/api/v1/environments/y?project=split-x" {
+		t.Errorf("requests = %v, want the second to name project split-x", got)
 	}
 }
 

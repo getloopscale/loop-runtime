@@ -4,10 +4,11 @@
 package environmentshttp
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -30,51 +31,48 @@ func (m *countingEnvMgr) AddEnvironment(ctx context.Context, tenantID, project, 
 	return m.fakeEnvMgr.AddEnvironment(ctx, tenantID, project, name)
 }
 
-// getloopscale/loop-runtime#434: the namespace is loop-runtime-<tenant>-<project>-<environment>
-// and Kubernetes caps it at 63 characters. A name that passed the 63-character rule for the
-// name alone reached AddEnvironment, failed there and answered 500 INTERNAL_ERROR.
-func TestCreateRefusesAnEnvironmentNameWhoseNamespaceWouldPass63Characters(t *testing.T) {
-	tenant := routestest.DefaultUserContext().TenantID
-	project := "staging-validate"
-	// loop-runtime- + tenant + - + project + - + environment = 63.
-	longest := 63 - len("loop-runtime-") - len(tenant) - len(project) - 2
-	tooLong := "e" + strings.Repeat("x", longest)
+// The namespace cuts the project and environment text and keeps them apart by a hash
+// (getloopscale/loop-runtime#1387), so the longest environment name the name rule allows
+// is created even in a long project. Before, the namespace had to hold all of
+// loop-runtime-<tenant>-<project>-<environment>, and this name was refused (#434).
+func TestCreateAcceptsALongEnvironmentNameInALongProject(t *testing.T) {
+	name := "e" + strings.Repeat("x", 62)
+	project := strings.Repeat("p", 40)
 
 	mgr := &countingEnvMgr{}
-	preparer := &recordingPathPreparer{}
-	h := NewEnvironmentHandler(mgr).WithGitOpsPathPreparer(preparer)
-
-	w := createEnvironment(h, `{"name":"`+tooLong+`","project":"`+project+`"}`)
-
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
-	}
-	raw := w.Body.String()
-	if !strings.Contains(raw, "INVALID_NAME") {
-		t.Errorf("body = %s, want code INVALID_NAME", raw)
-	}
-	if want := "at most " + strconv.Itoa(longest) + " characters"; !strings.Contains(raw, want) {
-		t.Errorf("body = %s, want it to name the limit (%q)", raw, want)
-	}
-	if mgr.adds != 0 {
-		t.Errorf("AddEnvironment called %d times, want 0", mgr.adds)
-	}
-	if len(preparer.calls) != 0 {
-		t.Errorf("GitOps path prepared for a refused name: %v", preparer.calls)
-	}
-}
-
-// The longest name that fits is still created.
-func TestCreateAcceptsTheLongestEnvironmentNameThatFitsTheNamespace(t *testing.T) {
-	tenant := routestest.DefaultUserContext().TenantID
-	project := "staging-validate"
-	longest := 63 - len("loop-runtime-") - len(tenant) - len(project) - 2
-	name := "e" + strings.Repeat("x", longest-1)
-
-	h := NewEnvironmentHandler(&countingEnvMgr{})
+	h := NewEnvironmentHandler(mgr)
 	w := createEnvironment(h, `{"name":"`+name+`","project":"`+project+`"}`)
 
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", w.Code, w.Body.String())
+	}
+	if mgr.adds != 1 {
+		t.Errorf("AddEnvironment called %d times, want 1", mgr.adds)
+	}
+}
+
+// A tenant id too long to leave room for the namespace hash is refused with 400 before
+// the GitOps path or the Tenant CR is touched, not with the 500 of a failed
+// AddEnvironment.
+func TestCreateRefusesAnEnvironmentWhoseTenantLeavesNoRoomForTheNamespace(t *testing.T) {
+	uc := routestest.DefaultUserContext()
+	uc.TenantID = "tn-" + strings.Repeat("a", 40)
+
+	mgr := &countingEnvMgr{}
+	preparer := &recordingPathPreparer{}
+	h := NewEnvironmentHandler(mgr).WithGitOpsPathPreparer(preparer)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/environments", bytes.NewBufferString(`{"name":"qa","project":"web"}`))
+	req = routestest.WithAuth(req, uc)
+	w := httptest.NewRecorder()
+	h.Create(w, req)
+
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "INVALID_NAME") {
+		t.Errorf("body = %s, want code INVALID_NAME", w.Body.String())
+	}
+	if mgr.adds != 0 || len(preparer.calls) != 0 {
+		t.Errorf("AddEnvironment calls = %d, GitOps paths = %v, want none", mgr.adds, preparer.calls)
 	}
 }

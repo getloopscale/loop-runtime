@@ -13,7 +13,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   minReadySeconds: 10
   progressDeadlineSeconds: 210
@@ -129,7 +129,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-pdb
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   maxUnavailable: 1
   selector:
@@ -151,7 +151,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   ports:
   - port: 8080
@@ -172,10 +172,10 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   dnsNames:
-  - tenant-a-shop-api-direct-zero.apps.example.com
+  - tenant-a-shop-api-direct-zero-hzeijedlpm4r.apps.example.com
   issuerRef:
     kind: ClusterIssuer
     name: letsencrypt
@@ -193,7 +193,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-body-limit
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   buffering:
     disableResponseBuffer: true
@@ -211,11 +211,11 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-route
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   headers:
     customRequestHeaders:
-      X-LoopScale-Route: loop-runtime-tenant-a-shop-direct-zero/shop-api
+      X-LoopScale-Route: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd/shop-api
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -229,19 +229,19 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   entryPoints:
   - web
   - websecure
   routes:
   - kind: Rule
-    match: Host(`tenant-a-shop-api-direct-zero.apps.example.com`)
+    match: Host(`tenant-a-shop-api-direct-zero-hzeijedlpm4r.apps.example.com`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-direct-zero
+      namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
     - name: shop-api-route
-      namespace: loop-runtime-tenant-a-shop-direct-zero
+      namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
     services:
     - name: interceptor
       port: 8080
@@ -262,7 +262,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   dnsNames:
   - api.example.org
@@ -285,7 +285,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   entryPoints:
   - web
@@ -295,9 +295,9 @@ spec:
     match: Host(`api.example.org`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-direct-zero
+      namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
     - name: shop-api-route
-      namespace: loop-runtime-tenant-a-shop-direct-zero
+      namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
     services:
     - name: interceptor
       port: 8080
@@ -316,7 +316,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-scaledobject
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   cooldownPeriod: 300
   maxReplicaCount: 3
@@ -346,7 +346,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   coldStart:
     maxPendingRequests: 500
@@ -354,7 +354,7 @@ spec:
   rules:
   - headers:
     - name: X-LoopScale-Route
-      value: loop-runtime-tenant-a-shop-direct-zero/shop-api
+      value: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd/shop-api
   scalingMetric:
     concurrency:
       targetValue: 100

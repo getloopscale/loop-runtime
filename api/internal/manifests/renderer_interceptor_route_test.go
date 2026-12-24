@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -204,7 +205,7 @@ func TestEveryRouteOfAnAppAtZeroWritesItsRouteHeader(t *testing.T) {
 			routed[r.Match] = true
 		}
 	}
-	for _, host := range []string{"acme-webapp-api-production.getloopscale.app.com", "api.mycompany.com", "shop.mycompany.com"} {
+	for _, host := range []string{naming.AppHostname("acme", "webapp", "api", "production", "getloopscale.app.com"), "api.mycompany.com", "shop.mycompany.com"} {
 		if !routed["Host(`"+host+"`)"] {
 			t.Errorf("no route for %s to the interceptor; routed %v", host, routed)
 		}

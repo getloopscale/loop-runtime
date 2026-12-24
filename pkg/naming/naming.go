@@ -103,34 +103,23 @@ func TenantNamespace(tenantName string) (string, error) {
 	return composeName("tenant namespace", "loop-runtime-%s", namePart{"tenant name", tenantName})
 }
 
-// Namespace is the CANONICAL helper for ALL LoopRuntime workload namespaces.
-// Format: "loop-runtime-{tenant}-{project}-{env}". One formula for every env
-// type (production, staging, preview-pr-N, ...).
+// Namespace is the CANONICAL helper for ALL LoopRuntime workload namespaces, one
+// formula for every env type (production, staging, preview-pr-N, ...).
 //
-// The (tenant, project, env) triple is the real isolation boundary
-// in LoopRuntime, so the namespace reflects it uniformly. Sponsor-directed
-// canonical refactor 2026-06-07 (verbatim "TUDO DEVERIA esta separado
-// por projeto"): no special-case branches for previews vs envs.
+// Format: "loop-runtime-{tenant}-{project}-{env}-{hash}", where the project and env
+// text is cut to what fits in 63 characters and {hash} is IdentityHash(tenant,
+// project, env). The text is only for people; the hash is what keeps two triples
+// apart. Joined with hyphens alone, (shop, staging-validate) and (shop-staging,
+// validate) shared a namespace, so a delete in one environment removed the other's
+// workloads (getloopscale/loop-runtime#1387). The tenant stays whole after
+// "loop-runtime-", because dashboards and alerts select tenant namespaces by that
+// prefix.
 func Namespace(tenantSlug, projectSlug, envName string) (string, error) {
-	return composeName("namespace", namespacePrefix+"%s-%s-%s", namePart{"tenant slug", tenantSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
+	return composeTenantScopedName("namespace", namespacePrefix, namePart{"tenant slug", tenantSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
 }
 
 // namespacePrefix starts every workload namespace built by Namespace.
 const namespacePrefix = "loop-runtime-"
-
-// MaxEnvNameLength returns the longest environment name for which Namespace(tenantSlug,
-// projectSlug, envName) still fits MaxKubernetesNameLength. A result below 1 means the
-// tenant and project already leave no room for any environment name.
-//
-// Namespace is the longest name built from (tenant, project, environment): the Environment
-// CR and the Argo CD Application use the same three parts without the prefix. A caller that
-// accepts environment names checks this bound before it creates anything, so a name that
-// cannot fit is refused with the limit instead of failing deep in the create path
-// (getloopscale/loop-runtime#434).
-func MaxEnvNameLength(tenantSlug, projectSlug string) int {
-	const separators = 2 // between tenant, project and environment
-	return MaxKubernetesNameLength - len(namespacePrefix) - len(tenantSlug) - len(projectSlug) - separators
-}
 
 // IsPreviewEnv reports whether an env name is a preview-flavor environment.
 // Used by the build complete path to decide between SetDesired
@@ -166,33 +155,22 @@ func BuildNamespace(tenantSlug string) (string, error) {
 	return composeName("build namespace", "build-%s", namePart{"tenant slug", tenantSlug})
 }
 
-// RepoName returns the source code repository name.
-// Format: "{teamSlug}-{projectSlug}"
-func RepoName(teamSlug, projectSlug string) (string, error) {
-	return composeName("repo name", "%s-%s", namePart{"team slug", teamSlug}, namePart{"project slug", projectSlug})
-}
-
-// GitOpsRepoName returns the GitOps repository name for a specific environment.
-// Format: "{teamSlug}-{projectSlug}-{envName}"
-func GitOpsRepoName(teamSlug, projectSlug, envName string) (string, error) {
-	return composeName("gitops repo name", "%s-%s-%s", namePart{"team slug", teamSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
-}
-
 // ArgoAppName returns the ArgoCD Application resource name.
-// Format: "{teamSlug}-{projectSlug}-{envName}"
+// Format: "{tenant}-{project}-{env}-{hash}", built like Namespace.
 func ArgoAppName(teamSlug, projectSlug, envName string) (string, error) {
-	return composeName("argo app name", "%s-%s-%s", namePart{"team slug", teamSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
+	return composeTenantScopedName("argo app name", "", namePart{"team slug", teamSlug}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
 }
 
 // EnvironmentCRName returns the Environment CR resource name.
-// Format: "{tenantName}-{projectSlug}-{envName}"
+// Format: "{tenant}-{project}-{env}-{hash}", built like Namespace.
 //
 // The project belongs in the identity because the CR's content already depends on it:
 // spec.project and spec.namespace.name are both project-scoped. While the name omitted
 // it, two projects of one tenant sharing an env name collapsed onto a single CR, and the
-// loser silently received no namespace, RBAC or NetworkPolicy at all (issue #273).
+// loser silently received no namespace, RBAC or NetworkPolicy at all (issue #273). The
+// hash keeps a project and env split at another hyphen apart (#1387).
 func EnvironmentCRName(tenantName, projectSlug, envName string) (string, error) {
-	return composeName("environment CR name", "%s-%s-%s", namePart{"tenant name", tenantName}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
+	return composeTenantScopedName("environment CR name", "", namePart{"tenant name", tenantName}, namePart{"project slug", projectSlug}, namePart{"env name", envName})
 }
 
 // AppCertSecretName returns the TLS certificate secret name for one app of one project.
@@ -226,12 +204,6 @@ func CertSecretName(hostname string) (string, error) {
 		return "", fmt.Errorf("cert secret name is empty after sanitizing hostname %q", hostname)
 	}
 	return truncateLabel(sanitized, maxBase) + suffix, nil
-}
-
-// GitRepoBindingName returns the GitRepositoryBinding CR name for a tenant's environment.
-// Format: "{tenantName}-{envName}"
-func GitRepoBindingName(tenantName, envName string) (string, error) {
-	return composeName("git repo binding name", "%s-%s", namePart{"tenant name", tenantName}, namePart{"env name", envName})
 }
 
 // ArgoRepoSecretName returns the ArgoCD repository Secret name for a tenant.
@@ -289,6 +261,16 @@ func (l StandardLabels) AsMap() map[string]string {
 		LabelEnvironment: l.Environment,
 		LabelManagedBy:   ManagedByValue,
 	}
+}
+
+// Owns reports whether labels name exactly this tenant, project and environment. A
+// controller that finds an object under a composed name checks it before adopting the
+// object, so a name shared by two triples fails loudly instead of handing one
+// environment's object to the other (getloopscale/loop-runtime#1387).
+func (l StandardLabels) Owns(labels map[string]string) bool {
+	return labels[LabelTenant] == l.Tenant &&
+		labels[LabelProject] == l.Project &&
+		labels[LabelEnvironment] == l.Environment
 }
 
 // ImageTag returns the container image reference for a built app.

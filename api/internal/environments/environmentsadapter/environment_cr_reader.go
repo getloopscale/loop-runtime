@@ -34,6 +34,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // environmentCRGVR — same Group/Version as Tenant CR, different Resource.
@@ -63,21 +64,16 @@ func NewEnvironmentCRReader(client dynamic.Interface, namespace string) *Environ
 	return &EnvironmentCRReader{Client: client, Namespace: namespace}
 }
 
-// IsReady returns (true, nil) if the Environment CR
-// `<tenantID>[-<project>]-<envName>` exists in mgmt namespace AND has
-// `status.phase == "Active"`. Returns (false, nil) if the CR is absent
-// or has any other phase (Pending, Failed, "", etc). Errors are returned
-// for transient API errors (network, RBAC); the caller's poll loop should
-// continue.
+// IsReady returns (true, nil) if the Environment CR named
+// naming.EnvironmentCRName(tenantID, project, envName) exists in the mgmt namespace, holds
+// this tenant, project and environment, AND has `status.phase == "Active"`. Returns (false, nil) if the CR is absent or has any
+// other phase (Pending, Failed, "", etc). Errors are returned for transient API errors
+// (network, RBAC) and for a name that cannot be composed; the caller's poll loop should
+// continue on the former.
 //
-// CR naming convention (M2 v1.2, 2026-06-07):
-//   - canonical (post-M2): `<tenantID>-<project>-<envName>` — when
-//     project is non-empty. Per `pkg/naming.Namespace` semantics, this
-//     matches the cell-0-cluster namespace `loop-runtime-<tenant>-<project>-<env>`
-//     once the `loop-runtime-` prefix is stripped (CR names live in mgmt, no prefix).
-//   - legacy (pre-M2 / production): `<tenantID>-<envName>` — when
-//     project is empty (ADR D2 — backward compatibility for tenants whose
-//     production env was provisioned before the M2 migration).
+// The name comes from pkg/naming, the function the tenant operator creates the CR with.
+// It was rebuilt here by hand as "<tenant>-<project>-<env>", which collided for a project
+// and environment split at another hyphen (getloopscale/loop-runtime#1387).
 func (r *EnvironmentCRReader) IsReady(ctx context.Context, tenantID, project, envName string) (bool, error) {
 	if r == nil || r.Client == nil {
 		// Defensive: nil reader means "skip the extra check" (legacy behavior).
@@ -86,7 +82,10 @@ func (r *EnvironmentCRReader) IsReady(ctx context.Context, tenantID, project, en
 	if tenantID == "" || envName == "" {
 		return false, fmt.Errorf("env cr reader: tenantID and envName are required")
 	}
-	crName := envCRName(tenantID, project, envName)
+	crName, err := naming.EnvironmentCRName(tenantID, project, envName)
+	if err != nil {
+		return false, fmt.Errorf("env cr reader: %w", err)
+	}
 
 	// Bounded read timeout — environment-controller reconcile typically
 	// completes in <2s; 5s tolerates transient API server slowness.
@@ -103,6 +102,25 @@ func (r *EnvironmentCRReader) IsReady(ctx context.Context, tenantID, project, en
 		return false, fmt.Errorf("env cr reader: get %s/%s: %w", r.Namespace, crName, err)
 	}
 
+	// The CR under the composed name is this environment's only when it holds this
+	// environment: the tenant controller refuses to adopt one of another pair (#1387).
+	for _, field := range []struct {
+		path []string
+		want string
+	}{
+		{[]string{"spec", "tenantRef", "name"}, tenantID},
+		{[]string{"spec", "project"}, project},
+		{[]string{"spec", "environment"}, envName},
+	} {
+		got, _, err := unstructuredString(obj.Object, field.path...)
+		if err != nil {
+			return false, fmt.Errorf("env cr reader: extract %v: %w", field.path, err)
+		}
+		if got != field.want {
+			return false, nil
+		}
+	}
+
 	phase, found, err := unstructuredString(obj.Object, "status", "phase")
 	if err != nil {
 		return false, fmt.Errorf("env cr reader: extract status.phase: %w", err)
@@ -112,23 +130,6 @@ func (r *EnvironmentCRReader) IsReady(ctx context.Context, tenantID, project, en
 		return false, nil
 	}
 	return phase == "Active", nil
-}
-
-// envCRName builds the Environment CR `metadata.name` for the given
-// (tenant, project, env) tuple. M2 v1.2 helper consumed by IsReady (and
-// any future direct-lookup callers).
-//
-//   - canonical (project != ""): "<tenant>-<project>-<env>"
-//   - legacy   (project == ""): "<tenant>-<env>"
-//
-// The legacy form preserves the pre-M2 naming so production envs that
-// landed on the cluster before the M2 migration continue to resolve
-// (ADR D2 — backward compatibility for the production-legacy entry).
-func envCRName(tenantID, project, envName string) string {
-	if project == "" {
-		return fmt.Sprintf("%s-%s", tenantID, envName)
-	}
-	return fmt.Sprintf("%s-%s-%s", tenantID, project, envName)
 }
 
 // unstructuredString reads a string field from a nested map[string]interface{}

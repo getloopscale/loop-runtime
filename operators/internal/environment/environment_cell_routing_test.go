@@ -21,6 +21,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // cellFactory routes each cellID to its own client, the way the production
@@ -41,7 +42,14 @@ func (f cellFactory) For(_ context.Context, cellID string) (client.Client, error
 	return c, nil
 }
 
-const routedNamespace = "loop-runtime-tn-cell-loja-production"
+// routedNamespace is the namespace pkg/naming composes for (tn-cell, loja, production).
+var routedNamespace = func() string {
+	ns, err := naming.Namespace("tn-cell", "loja", "production")
+	if err != nil {
+		panic(err)
+	}
+	return ns
+}()
 
 func routedTenant(cellID string) *loopruntimev1.Tenant {
 	return &loopruntimev1.Tenant{
@@ -80,8 +88,9 @@ func deletingRoutedEnvironment(recordedCell, provisionedNamespace string) *loopr
 
 func tenantNamespace(labelTenant string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   routedNamespace,
-		Labels: map[string]string{constants.LabelTenant: labelTenant},
+		Name: routedNamespace,
+		Labels: map[string]string{constants.LabelTenant: labelTenant, constants.LabelProject: "loja", constants.LabelEnvironment: "production",
+			constants.LabelManagedBy: constants.ManagedByEnvironmentController},
 	}}
 }
 

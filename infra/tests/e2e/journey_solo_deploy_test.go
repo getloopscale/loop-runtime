@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/getloopscale/loop-runtime/infra/scripts/seed"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 var _ = Describe("Journey 01: Solo Deploy", Ordered, Label("journey", "smoke"), func() {
@@ -36,7 +37,7 @@ var _ = Describe("Journey 01: Solo Deploy", Ordered, Label("journey", "smoke"), 
 		skipIfNotE2E()
 		seedE2E()
 
-		host = seed.TenantID + "-" + project + "-" + app + "-" + env + "." + e2eBaseDomain()
+		host = naming.AppHostname(seed.TenantID, project, app, env, e2eBaseDomain())
 
 		// Idempotent cleanup from previous runs.
 		ensureProjectDeleted(project)

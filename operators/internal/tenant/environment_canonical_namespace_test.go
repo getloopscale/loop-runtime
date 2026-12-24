@@ -5,12 +5,12 @@
 // namespace contract (plan 2026-06-09-m2-operator-canonical-fix v1.4, T3.1):
 //
 //   - An Environment CR with Project=sample and Environment=production makes
-//     the controller create namespace `loop-runtime-tn-X-sample-production` (the
-//     three-segment canonical form), never the two-segment legacy form.
-//   - An Environment CR whose Project and Environment combine into a name
-//     longer than 63 characters gets NamespaceReady=False Reason=NameTooLong
-//     and is not requeued (which would hammer the API server with invalid
-//     Creates).
+//     the controller create the namespace pkg/naming.Namespace composes, never
+//     the two-segment legacy form.
+//   - An Environment CR whose tenant leaves no room for the namespace's hash
+//     gets NamespaceReady=False Reason=NameTooLong and is not requeued (which
+//     would hammer the API server with invalid Creates). The project and
+//     environment text is cut to fit (#1387), so only the tenant can overflow.
 //
 // Each spec creates an Environment CR, waits for the reconcile to settle,
 // then asserts on the created Namespace or the status condition.
@@ -31,7 +31,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
+
+// overflowTenant is a tenant id too long to leave room for the namespace's hash.
+const overflowTenant = "tn-very-long-tenant-name-that-leaves-no-room"
 
 // canonicalNamespaceEnvironment constructs an Environment CR in the `default`
 // namespace with the (project, env, tenant) tuple under test.
@@ -39,7 +43,7 @@ func canonicalNamespaceEnvironment(project, envName, tenantName string) *looprun
 	return &loopruntimev1.Environment{
 		ObjectMeta: metav1.ObjectMeta{
 			// #273: the Environment CR identity includes the project.
-			Name:      tenantName + "-" + project + "-" + envName,
+			Name:      composedName(naming.EnvironmentCRName(tenantName, project, envName)),
 			Namespace: "default",
 		},
 		Spec: loopruntimev1.EnvironmentCRSpec{
@@ -61,7 +65,7 @@ func canonicalNamespaceEnvironment(project, envName, tenantName string) *looprun
 var _ = Describe("EnvironmentController canonical namespace and 63-char overflow", Ordered, func() {
 
 	Context("canonical three-segment namespace", func() {
-		It("creates namespace `loop-runtime-tn-X-sample-production` when Project=sample + Environment=production", func() {
+		It("creates the composed namespace when Project=sample + Environment=production", func() {
 			env := canonicalNamespaceEnvironment("sample", "production", "tn-canon")
 			// Spec.Namespace.Name is filtered out by the CRD's `Optional`
 			// validation but the controller recomputes from Project regardless.
@@ -71,7 +75,7 @@ var _ = Describe("EnvironmentController canonical namespace and 63-char overflow
 			Eventually(func(g Gomega) {
 				var ns corev1.Namespace
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: "loop-runtime-tn-canon-sample-production",
+					Name: composedName(naming.Namespace("tn-canon", "sample", "production")),
 				}, &ns)).To(Succeed())
 			}, timeout, interval).Should(Succeed())
 		})
@@ -79,12 +83,12 @@ var _ = Describe("EnvironmentController canonical namespace and 63-char overflow
 		AfterAll(func() {
 			// Best-effort cleanup so re-runs (or sister describes) start clean.
 			_ = k8sClient.Delete(ctx, &loopruntimev1.Environment{
-				ObjectMeta: metav1.ObjectMeta{Name: "tn-canon-sample-production", Namespace: "default"},
+				ObjectMeta: metav1.ObjectMeta{Name: composedName(naming.EnvironmentCRName("tn-canon", "sample", "production")), Namespace: "default"},
 			})
 		})
 	})
 
-	Context("names longer than 63 characters", func() {
+	Context("a tenant that leaves no room for the namespace", func() {
 		// Fixed by MEET-2026-07-02-002. The former ~50% flake was a
 		// status-write concurrency bug: the environment reconcile persisted the
 		// NameTooLong condition via a refetch-then-restore Status().Update that
@@ -96,13 +100,12 @@ var _ = Describe("EnvironmentController canonical namespace and 63-char overflow
 		// in operators/internal/environment/environment_controller_conflict_test.go
 		// (fake-client conflict injection) — this envtest spec is now the
 		// end-to-end corroboration, no longer quarantined.
-		It("sets Status condition NameTooLong without requeue when computed name >63 chars", func() {
-			// Compose tenant + project + env so the canonical name exceeds
-			// 63 chars: `loop-runtime-<26>-<27>-<25>` = 4 + 26 + 1 + 27 + 1 + 25 = 84 chars.
+		It("sets Status condition NameTooLong without requeue when the namespace cannot fit", func() {
+			// `loop-runtime-` (13) + the tenant (44) + `-` + the 12-character hash = 70 > 63.
 			env := canonicalNamespaceEnvironment(
-				"production-data-pipeline-v2", // 27 chars
-				"staging-canary-experiment",   // 25 chars
-				"tn-very-long-tenant-name-h",  // 26 chars (rest RFC-1123 — leading lowercase + hyphens)
+				"production-data-pipeline-v2",
+				"staging-canary-experiment",
+				overflowTenant,
 			)
 			env.Name = "tn-overflow-staging-canary-experiment"
 			Expect(k8sClient.Create(ctx, env)).To(Succeed())
@@ -125,12 +128,12 @@ var _ = Describe("EnvironmentController canonical namespace and 63-char overflow
 					fetched.Status.Conditions)
 			}, timeout, interval).Should(Succeed())
 
-			// Sanity: no namespace was actually created at the M2 or any other form.
-			var ns corev1.Namespace
-			err := k8sClient.Get(ctx, types.NamespacedName{
-				Name: "loop-runtime-tn-very-long-tenant-name-h-production-data-pipeline-v2-staging-canary-experiment",
-			}, &ns)
-			Expect(err).To(HaveOccurred(), "63-char overflow must NOT create any namespace")
+			// Sanity: no namespace of the tenant was created in any form.
+			var namespaces corev1.NamespaceList
+			Expect(k8sClient.List(ctx, &namespaces)).To(Succeed())
+			for _, ns := range namespaces.Items {
+				Expect(ns.Name).ToNot(ContainSubstring(overflowTenant), "an overflowing tenant must NOT get a namespace")
+			}
 		})
 
 		AfterAll(func() {
@@ -140,3 +143,20 @@ var _ = Describe("EnvironmentController canonical namespace and 63-char overflow
 		})
 	})
 })
+
+// composedName is the name a pkg/naming composer returned, failing the spec on its error.
+func composedName(name string, err error) string {
+	Expect(err).ToNot(HaveOccurred())
+	return name
+}
+
+// defaultProjectNamespace is the namespace pkg/naming composes for env of tenant's default-project, the
+// project the suite's tenants declare.
+func defaultProjectNamespace(tenant, env string) string {
+	return composedName(naming.Namespace(tenant, "default-project", env))
+}
+
+// defaultProjectCR is the Environment CR name pkg/naming composes for env of tenant's default-project.
+func defaultProjectCR(tenant, env string) string {
+	return composedName(naming.EnvironmentCRName(tenant, "default-project", env))
+}

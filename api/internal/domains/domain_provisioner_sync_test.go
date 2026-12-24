@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // recordingSync stands for the Argo CD sync client. Unless notApplied or unhealthy is set,
@@ -86,7 +87,8 @@ func TestDomainProvisioner_SyncsTheEnvironmentAfterThePush(t *testing.T) {
 			if !gitops.pushCalled {
 				t.Fatal("expected a push")
 			}
-			if len(sync.apps) != 1 || sync.apps[0] != "tn-1-my-app-production" {
+			argoApp, _ := naming.ArgoAppName("tn-1", "my-app", "production")
+			if len(sync.apps) != 1 || sync.apps[0] != argoApp {
 				t.Fatalf("synced %v; want the environment's Application once", sync.apps)
 			}
 		})

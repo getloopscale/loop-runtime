@@ -109,6 +109,100 @@ func e() {}
 	}
 }
 
+// #1387: a namespace rebuilt by hand names one no deploy creates, and two (project, env)
+// pairs split at another hyphen share it. The shapes are the ones the repository had.
+func TestDetectsAHandBuiltNamespace(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "infra/tests/livetest/dogfood/app_lifecycle.go", `package dogfood
+func TenantNamespace(tenantID, project, environment string) string {
+	return "loop-runtime-" + tenantID + "-" + project + "-" + environment
+}
+`)
+	write(t, root, "api/internal/logs/loki/client.go", `package loki
+func ns() string { return fmt.Sprintf("loop-runtime-%s-%s-%s", tenant, project, env) }
+`)
+	rep, err := Check(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 2 {
+		t.Fatalf("both hand-built namespaces must be found; got %+v", rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if f.Kind != kindNamespace {
+			t.Errorf("%s:%d kind = %q, want %q", f.File, f.Line, f.Kind, kindNamespace)
+		}
+	}
+}
+
+// #1387: the load harness built the app URL as tenant-project-app-env, the shape
+// pkg/naming.AppHostname replaced.
+func TestDetectsAHandBuiltHostname(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "infra/tests/performance/load/real_deploy_harness.go", `package load
+func u() string {
+	return fmt.Sprintf("https://%s-%s-%s-production.%s", t.TenantID, t.ProjectName, appName, h.appDomain)
+}
+func v() string { return fmt.Sprintf("%s-%s-%s-%s.%s", tn, p, a, e, base) }
+`)
+	rep, _ := Check(root)
+	if len(rep.Findings) != 2 {
+		t.Fatalf("both four-part hostnames must be found; got %+v", rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if f.Kind != kindHostname {
+			t.Errorf("%s:%d kind = %q, want %q", f.File, f.Line, f.Kind, kindHostname)
+		}
+	}
+}
+
+// The e2e journeys send requests to the hostname they compose, so their tests are
+// scanned, and a hostname assembled by concatenation is found as the Sprintf one is.
+func TestDetectsAConcatenatedHostnameInAnE2EJourney(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "infra/tests/e2e/journey_solo_deploy_test.go", `package e2e
+var _ = func() {
+	host = seed.TenantID + "-" + project + "-" + app + "-" + env + "." + e2eBaseDomain()
+	apiHost = seed.TenantID + "-" + project + "-api-" + env + "." + e2eBaseDomain()
+	prodHost = seed.TenantID + "-" + project + "-" + app + "-production." + e2eBaseDomain()
+	fixedHost = seed.TenantID + "-" + project + "-" + app + "-" + env + ".example.test"
+}
+`)
+	write(t, root, "pkg/domain/env_ref.go", `package domain
+func (e EnvRef) ns() string { return "loop-runtime-" + e.TenantID + "-" + e.Project + "-" + e.EnvName }
+`)
+	rep, err := Check(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, f := range rep.Findings {
+		kinds[f.Kind]++
+	}
+	if kinds[kindHostname] != 4 || kinds[kindNamespace] != 1 {
+		t.Fatalf("findings = %+v, want the four hostnames of the journey and the namespace of pkg/domain", rep.Findings)
+	}
+}
+
+// The AppProject is named after the tenant alone, a test may pin a literal, and
+// pkg/naming is where the composition lives: none of them is a finding.
+func TestDoesNotFlagTheAppProjectTestsOrPkgNaming(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "cmd/loop-runtime-ops/internal/seed/tenant_fixture.go", `package seed
+func p() { project.SetName("loop-runtime-" + tenantID) }
+`)
+	write(t, root, "api/internal/logs/loki/client_test.go", `package loki
+var ns = "loop-runtime-" + tenant + "-" + project + "-" + env
+`)
+	write(t, root, "pkg/naming/naming.go", `package naming
+var ns = fmt.Sprintf("loop-runtime-%s-%s-%s", tenant, project, env)
+`)
+	rep, _ := Check(root)
+	if !rep.OK() {
+		t.Errorf("findings = %+v, want none", rep.Findings)
+	}
+}
+
 // TestRealRepositoryPasses is the assertion that the fix actually landed.
 func TestRealRepositoryPasses(t *testing.T) {
 	dir, err := os.Getwd()

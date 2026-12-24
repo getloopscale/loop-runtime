@@ -18,6 +18,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/operatortest"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 func newExposedRouteCR(name, appRef, hostname, serviceName string, servicePort int32, tlsEnabled bool) *loopruntimev1.ExposedRoute {
@@ -149,15 +150,16 @@ var _ = Describe("ExposureController", Ordered, func() {
 			}
 			Expect(k8sClient.Create(ctx, loopRuntimeApp)).To(Succeed())
 
+			certNamespace := mustNamespace("tn-cert", "certproj", "production")
 			certNS := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: "loop-runtime-tn-cert-certproj-production"},
+				ObjectMeta: metav1.ObjectMeta{Name: certNamespace},
 			}
 			_ = k8sClient.Create(ctx, certNS) // idempotent across suite runs
 
 			secret := &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "tls-certproj-" + serviceName,
-					Namespace: "loop-runtime-tn-cert-certproj-production",
+					Namespace: certNamespace,
 				},
 				Type: corev1.SecretTypeTLS,
 				Data: map[string][]byte{
@@ -189,7 +191,7 @@ var _ = Describe("ExposureController", Ordered, func() {
 			deleteRouteWithFinalizer(routeName)
 			secret := &corev1.Secret{}
 			if err := k8sClient.Get(ctx, types.NamespacedName{
-				Name: "tls-certproj-" + serviceName, Namespace: "loop-runtime-tn-cert-certproj-production",
+				Name: "tls-certproj-" + serviceName, Namespace: mustNamespace("tn-cert", "certproj", "production"),
 			}, secret); err == nil {
 				_ = k8sClient.Delete(ctx, secret)
 			}
@@ -357,3 +359,10 @@ var _ = Describe("ExposureController", Ordered, func() {
 		})
 	})
 })
+
+// mustNamespace is the namespace pkg/naming composes for the triple, failing the spec on its error.
+func mustNamespace(tenant, project, env string) string {
+	ns, err := naming.Namespace(tenant, project, env)
+	Expect(err).ToNot(HaveOccurred())
+	return ns
+}

@@ -34,6 +34,14 @@
 // 5 of 9 declared (project, environment) tuples had no Environment CR. Deleting one of
 // those CRs deletes the tenant's namespace, so its `desired` set is a delete path too.
 //
+// The namespace and the app hostname had a second flaw (#1387): joining the parts with
+// hyphens made `shop/staging-validate` and `shop-staging/validate` one namespace, one
+// Environment CR, one Application and one hostname. pkg/naming now appends a hash of
+// the parts, so a name rebuilt by hand anywhere else names an object no deploy creates.
+// The gate therefore also flags `"loop-runtime-" + tenant + "-" + ...`,
+// `Sprintf("loop-runtime-%s-%s...")` and a four-part `%s-%s-%s-<env>` hostname in every
+// Go tree that is not pkg/naming.
+//
 // # LIMITS, STATED HONESTLY
 //
 // This is textual matching, not AST analysis. A caller that assembles the name in two
@@ -57,6 +65,43 @@ var scanRoots = []string{
 	"api/internal/release",
 }
 
+// compositionRoots are the trees scanned for a namespace or a hostname rebuilt by hand.
+// Non-test files only, since a test may spell a literal to pin the formula, except in
+// compositionTestRoots. pkg/naming, where the composition lives, is never scanned.
+var compositionRoots = []string{
+	"api",
+	"operators",
+	"cmd",
+	"pkg",
+	"infra/tests",
+	"infra/scripts",
+}
+
+// compositionTestRoots are the trees whose tests are scanned too: the e2e journeys send
+// requests to the hostname they compose, so a hand-built one reaches no route.
+var compositionTestRoots = []string{"infra/tests/e2e"}
+
+// compositionHome is where the names are composed.
+const compositionHome = "pkg/naming"
+
+// handNamespaceRe matches a tenant namespace assembled from more than the tenant: the
+// concatenation `"loop-runtime-" + x + "-"` or a format with two or more verbs after the
+// prefix. The AppProject name `"loop-runtime-" + tenantID` has one part and passes.
+var handNamespaceRe = regexp.MustCompile(
+	`"loop-runtime-"\s*\+\s*[^+]+\+\s*"-"|"loop-runtime-%[sv]-%[sv]`)
+
+// handHostnameRe matches a four-part `%s-%s-%s-<env>` label followed by a domain, with or
+// without the scheme, where the environment is a verb or a literal such as `production`:
+// the hostname shape pkg/naming.AppHostname replaced.
+var handHostnameRe = regexp.MustCompile(`"(https?://)?%[sv]-%[sv]-%[sv]-(%[sv]|[a-z0-9]+)\.`)
+
+// handHostnameConcatRe matches the same hostname assembled by concatenation: two or
+// more hyphen joins and then the dot before the domain, as in
+// `tenant + "-" + project + "-" + app + "-" + env + "." + domain` or
+// `tenant + "-" + project + "-api-" + env + "." + domain`. The dot may also open a literal
+// domain, as in `env + ".example.test"`.
+var handHostnameConcatRe = regexp.MustCompile(`(\+\s*"-[a-z0-9-]*"\s*\+[^+]+){2,}\+\s*"\.[^"]*"|(\+\s*"-[a-z0-9-]*"\s*\+[^+]+){2,}\+\s*"-[a-z0-9-]+\."`)
+
 // adHocRe matches `fmt.Sprintf("%s-%s", <x>.TenantID|<x>.Name, <y>)` — the shape that
 // drops the project. The tenant term is what makes it an Application name rather than
 // any other two-part identifier.
@@ -75,6 +120,8 @@ var envCRRe = regexp.MustCompile(`(?i)(\benvcrname\b|\bdesired\[)`)
 const (
 	kindApplication   = "application"
 	kindEnvironmentCR = "environment-cr"
+	kindNamespace     = "namespace"
+	kindHostname      = "hostname"
 )
 
 // Finding is one gate violation.
@@ -84,7 +131,7 @@ type Finding struct {
 	Snippet string
 	// Kind selects the remediation, because pointing at the wrong canonical function
 	// would just get the same defect rewritten a different way.
-	Kind string // "application" | "environment-cr"
+	Kind string // "application" | "environment-cr" | "namespace" | "hostname"
 }
 
 // Report is the gate result.
@@ -101,6 +148,18 @@ func (r Report) Verdict() verdict.Verdict { return verdict.Of(r.Findings) }
 
 // Message renders the remediation hint for a finding.
 func (f Finding) Message() string {
+	switch f.Kind {
+	case kindNamespace:
+		return fmt.Sprintf("%s:%d rebuilds a tenant namespace by hand: %s\n"+
+			"    use naming.Namespace(tenant, project, env): the hyphen-joined form names a "+
+			"namespace no deploy creates and lets two (project, env) pairs share one (#1387)",
+			f.File, f.Line, f.Snippet)
+	case kindHostname:
+		return fmt.Sprintf("%s:%d rebuilds an app hostname by hand: %s\n"+
+			"    use naming.AppHostname or naming.AppURL: the hyphen-joined form is not the "+
+			"hostname the platform routes and lets two apps share one (#1387)",
+			f.File, f.Line, f.Snippet)
+	}
 	fn, consequence, issue := "naming.ArgoAppName",
 		"two projects of one tenant collide on a single Application with conflicting destinations",
 		"#271"
@@ -118,26 +177,102 @@ func (f Finding) Message() string {
 // Check runs the gate against repoRoot.
 func Check(repoRoot string) (Report, error) {
 	var rep Report
+	if err := checkIdentities(repoRoot, &rep); err != nil {
+		return rep, err
+	}
+	if err := checkCompositions(repoRoot, &rep); err != nil {
+		return rep, err
+	}
+	return rep, nil
+}
 
+// checkCompositions flags a namespace or an app hostname rebuilt outside pkg/naming.
+func checkCompositions(repoRoot string, rep *Report) error {
+	for _, root := range compositionRoots {
+		dir := filepath.Join(repoRoot, root)
+		if _, err := os.Stat(dir); err != nil {
+			continue // tree absent in this checkout
+		}
+		scansTestsOf := func(path string) bool {
+			rel, _ := filepath.Rel(repoRoot, path)
+			for _, r := range compositionTestRoots {
+				if isUnder(rel, r) {
+					return true
+				}
+			}
+			return false
+		}
+		err := walkGoFiles(dir, scansTestsOf, func(path string, lines []string) {
+			rel, _ := filepath.Rel(repoRoot, path)
+			if isUnder(rel, compositionHome) {
+				return
+			}
+			rep.Scanned++
+			for i, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "//") {
+					continue
+				}
+				kind := ""
+				switch {
+				case handNamespaceRe.MatchString(line):
+					kind = kindNamespace
+				case handHostnameRe.MatchString(line), handHostnameConcatRe.MatchString(line):
+					kind = kindHostname
+				}
+				if kind != "" {
+					rep.Findings = append(rep.Findings, Finding{File: rel, Line: i + 1, Snippet: trimmed, Kind: kind})
+				}
+			}
+		})
+		if err != nil {
+			return fmt.Errorf("walk %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// isUnder reports whether the slash-separated relative path rel is dir or inside it.
+func isUnder(rel, dir string) bool {
+	rel = filepath.ToSlash(rel)
+	return rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// walkGoSources calls visit with the lines of every non-test Go file under dir.
+func walkGoSources(dir string, visit func(path string, lines []string)) error {
+	return walkGoFiles(dir, func(string) bool { return false }, visit)
+}
+
+// walkGoFiles calls visit with the lines of every Go file under dir, a test file only
+// when withTests says so for its path.
+func walkGoFiles(dir string, withTests func(path string) bool, visit func(path string, lines []string)) error {
+	return filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".go") || (strings.HasSuffix(path, "_test.go") && !withTests(path)) {
+			return nil
+		}
+		raw, err := os.ReadFile(path) //nolint:gosec // repo-relative walk
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		visit(path, strings.Split(string(raw), "\n"))
+		return nil
+	})
+}
+
+// checkIdentities flags an Application or Environment CR name that drops the project.
+func checkIdentities(repoRoot string, rep *Report) error {
 	for _, root := range scanRoots {
 		dir := filepath.Join(repoRoot, root)
 		if _, err := os.Stat(dir); err != nil {
 			continue // tree absent in this checkout — not this gate's business
 		}
-		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			raw, err := os.ReadFile(path) //nolint:gosec // repo-relative walk
-			if err != nil {
-				return fmt.Errorf("%s: %w", path, err)
-			}
+		err := walkGoSources(dir, func(path string, lines []string) {
 			rep.Scanned++
 			rel, _ := filepath.Rel(repoRoot, path)
-			for i, line := range strings.Split(string(raw), "\n") {
+			for i, line := range lines {
 				trimmed := strings.TrimSpace(line)
 				// A comment naming the old shape is history, not a code path. Flagging it
 				// would train people to delete the record of why something changed.
@@ -154,11 +289,10 @@ func Check(repoRoot string) (Report, error) {
 					})
 				}
 			}
-			return nil
 		})
 		if err != nil {
-			return rep, fmt.Errorf("walk %s: %w", dir, err)
+			return fmt.Errorf("walk %s: %w", dir, err)
 		}
 	}
-	return rep, nil
+	return nil
 }

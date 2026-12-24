@@ -525,12 +525,13 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// getloopscale/loop-runtime#434: the namespace loop-runtime-<tenant>-<project>-<env> is
-	// capped at 63 characters, so how long the name may be depends on the tenant and the
-	// project. Refused here, before the GitOps path or the Tenant CR is touched; AddEnvironment
-	// used to refuse it after that and the route answered 500.
-	if longest := naming.MaxEnvNameLength(uc.TenantID, req.Project); len(req.Name) > longest {
-		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(envNameTooLongMessage(req.Name, req.Project, longest)))
+	// The namespace cuts the project and environment text to fit 63 characters and
+	// keeps them apart by a hash (getloopscale/loop-runtime#1387), so any valid name
+	// fits. What can still fail is a tenant id too long to leave room for the hash.
+	// Refused here, before the GitOps path or the Tenant CR is touched, so the route
+	// answers 400 and not the 500 of a failed AddEnvironment (#434).
+	if _, err := naming.Namespace(uc.TenantID, req.Project, req.Name); err != nil {
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInvalidName.Wrap(err.Error()))
 		return
 	}
 
@@ -710,17 +711,4 @@ func (h *EnvironmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		resp["warnings"] = warnings
 	}
 	httpio.WriteJSON(w, http.StatusOK, resp)
-}
-
-// envNameTooLongMessage tells the caller how long an environment name may be in this
-// project, or that the project name leaves no room for one.
-func envNameTooLongMessage(name, project string, longest int) string {
-	if longest < 1 {
-		return fmt.Sprintf("project %q leaves no room for an environment name: the namespace "+
-			"loop-runtime-<tenant>-<project>-<environment> may have at most %d characters",
-			project, naming.MaxKubernetesNameLength)
-	}
-	return fmt.Sprintf("environment name %q has %d characters; in project %q it may have at most %d characters, "+
-		"because the namespace loop-runtime-<tenant>-<project>-<environment> may have at most %d",
-		name, len(name), project, longest, naming.MaxKubernetesNameLength)
 }

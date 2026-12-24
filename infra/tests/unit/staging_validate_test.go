@@ -535,6 +535,34 @@ func TestStagingValidateSelectsTheEarlyAccessWavesJourney(t *testing.T) {
 	}
 }
 
+// #1387: two (project, environment) pairs that read the same once joined with hyphens get
+// a namespace each. The journey creates two projects, so it runs after gitops-pair on that
+// identity, which frees the slots it needs.
+func TestStagingValidateSelectsTheEnvironmentNameSplitJourney(t *testing.T) {
+	groups, journeys := journeyGroupFilters(t)
+	if !slices.Contains(journeys, "env-name-split") {
+		t.Errorf("JOURNEYS %v does not select env-name-split", journeys)
+	}
+	for _, g := range groups {
+		if slices.Contains(g.labels, "env-name-split") && !slices.Contains(g.labels, "gitops-pair") {
+			t.Errorf("env-name-split runs in group %v, side by side with gitops-pair on its project slots", g.labels)
+		}
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_environment_name_split_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the environment name split journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"env-name-split"`).Match(spec) {
+		t.Error("journey_environment_name_split_live_test.go carries no env-name-split label: the filter would select nothing of it")
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_environment_name_split_live_test.go is not gated by the live build tag")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the environment name split journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
 // journeyGroup is one line of JOURNEY_GROUPS: the identity it acts as and its labels.
 type journeyGroup struct {
 	identity string

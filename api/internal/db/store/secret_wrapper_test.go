@@ -148,10 +148,9 @@ func TestSecret_PKIncludesEnvironment(t *testing.T) {
 	if len(ids) != len(envs) {
 		t.Fatalf("expected %d rows (one per env), got %d: %v", len(envs), len(ids), ids)
 	}
-	// Each PK must contain its env so we can prove the fix produced
-	// the documented "sec-<tenant>-<project>-<env>-<app>-<name>" shape.
+	// Each PK is derived from its own tuple, environment included.
 	for env, id := range ids {
-		want := fmt.Sprintf("sec-%s-%s-%s-%s-%s", tenantID, projectID, env, appName, secretName)
+		want := secretRowID(tenantID, projectID, env, appName, secretName)
 		if id != want {
 			t.Errorf("env=%q PK mismatch: got %q, want %q (L19 PK template drift)", env, id, want)
 		}
@@ -165,6 +164,43 @@ func TestSecret_PKIncludesEnvironment(t *testing.T) {
 			t.Errorf("PK collision across envs %q and %q: both = %q (L19 regression)", env, prev, id)
 		}
 		seen[id] = env
+	}
+}
+
+// getloopscale/loop-runtime#1387: the PK joined its columns with hyphens, so a secret of
+// (shop, staging-validate) and one of (shop-staging, validate) with the same app and name
+// shared "sec-<tenant>-shop-staging-validate-<app>-<name>", and the second Set failed on
+// secrets_pkey.
+func TestSecretRowIDsOfAProjectAndEnvironmentSplitAtAnotherHyphenDiffer(t *testing.T) {
+	a := secretRowID("tn-0123456789abcdef", "shop", "staging-validate", "web", "API_KEY")
+	b := secretRowID("tn-0123456789abcdef", "shop-staging", "validate", "web", "API_KEY")
+	if a == b {
+		t.Fatalf("both tuples have the PK %q", a)
+	}
+}
+
+// The same pair against PostgreSQL: both rows are created.
+func TestSecret_SetCreatesBothRowsOfAHyphenSplitPair(t *testing.T) {
+	pool := secretPerEnvironmentPool(t)
+	requireSecretsTable(t, pool)
+	ctx := context.Background()
+
+	tenantID := fmt.Sprintf("tn-split-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DELETE FROM secrets WHERE tenant_id = $1", tenantID)
+	})
+	store, err := NewPostgresSecretStoreWithVault(&db.PgxAdapter{Pool: pool}, echoTransit{}, nil)
+	if err != nil {
+		t.Fatalf("NewPostgresSecretStore: %v", err)
+	}
+	for _, pair := range [][2]string{{"shop", "staging-validate"}, {"shop-staging", "validate"}} {
+		created, err := store.Set(ctx, tenantID, pair[0], pair[1], "web", "API_KEY", []byte("v-"+pair[0]))
+		if err != nil {
+			t.Fatalf("Set(project=%q, env=%q): %v", pair[0], pair[1], err)
+		}
+		if !created {
+			t.Errorf("Set(project=%q, env=%q) created=false, want a new row", pair[0], pair[1])
+		}
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // =============================================================================
@@ -400,7 +401,7 @@ func TestPreviewURL_CanonicalWildcardConvention(t *testing.T) {
 			project:  "sample",
 			entry:    "api",
 			prNumber: 1,
-			want:     "https://tn-08fa2ecedc3c7e77-sample-api-preview-pr-1.preview-dev.getloopscale.app",
+			want:     naming.PreviewURL("tn-08fa2ecedc3c7e77", "sample", "api", "preview-dev.getloopscale.app", 1),
 		},
 		{
 			name:     "public empty → falls back to base domain (legacy local)",
@@ -409,7 +410,7 @@ func TestPreviewURL_CanonicalWildcardConvention(t *testing.T) {
 			project:  "webapp",
 			entry:    "web",
 			prNumber: 42,
-			want:     "https://acme-webapp-web-preview-pr-42.loop-runtime.local",
+			want:     naming.PreviewURL("acme", "webapp", "web", "loop-runtime.local", 42),
 		},
 		{
 			name:     "no entry app — URL omits app segment (structurally valid, won't match IngressRoute)",
@@ -418,7 +419,7 @@ func TestPreviewURL_CanonicalWildcardConvention(t *testing.T) {
 			project:  "webapp",
 			entry:    "",
 			prNumber: 7,
-			want:     "https://acme-webapp-preview-pr-7.preview-dev.getloopscale.app",
+			want:     naming.PreviewURL("acme", "webapp", "", "preview-dev.getloopscale.app", 7),
 		},
 		{
 			name:     "both domains empty — empty URL (no surface)",

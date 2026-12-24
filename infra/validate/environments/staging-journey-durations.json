@@ -13,9 +13,9 @@
       "seconds": 886,
       "measured_on": "32ce93b (rounds compared: 2fa0db1, d9870df, 8298630, bc38e77, 32ce93b)"
     },
-    "pair: gitops-pair": {
+    "pair: gitops-pair || env-name-split": {
       "seconds": 427,
-      "measured_on": "8298630 (rounds compared: 09ff36b, 3179067, 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b)"
+      "measured_on": "8298630 (rounds compared: 09ff36b, 3179067, 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b); env-name-split joined the group after these rounds and is not in this value yet"
     },
     "validate: app-lifecycle || j10 || j11 || j14": {
       "seconds": 919,
