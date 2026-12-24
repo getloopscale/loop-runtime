@@ -131,9 +131,16 @@ func (in *Injector) Writes() int {
 func (in *Injector) Operator(cfg *rest.Config) *rest.Config {
 	out := rest.CopyConfig(cfg)
 	op := &operator{}
-	out.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-		return &operatorTransport{in: in, op: op, next: rt}
-	})
+	// Innermost, next to the connection: the wrappers cfg already has (the barrier's Audit-ID
+	// among them) see the faults as the network's, and the injector sees their headers.
+	previous := out.WrapTransport
+	out.WrapTransport = func(rt http.RoundTripper) http.RoundTripper {
+		var next http.RoundTripper = &operatorTransport{in: in, op: op, next: rt}
+		if previous != nil {
+			next = previous(next)
+		}
+		return next
+	}
 	return out
 }
 

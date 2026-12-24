@@ -95,6 +95,26 @@ var mutants = []mutationtest.Mutant{
 		{File: "harness_test.go", From: `barrier.ControllerWebhook(url("/barrier"), fencedControllers)`, To: `barrier.ControllerWebhook(url("/barrier"), []string{certManagerUser})`}},
 		CaughtBy: []string{"TestExternalSecretsCannotWriteAfterTheBarrierCloses"},
 		Cause:    "again after the barrier closed"},
+	// The release sequence oracle catches each break of the property in the stand-in operator.
+	{Name: "the stand-in never retires a root", Edits: []mutationtest.Edit{
+		{File: "release_sequence_driver_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
+		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
+		Cause:    "orphan: "},
+	{Name: "the stand-in applies over an object it does not own", Edits: []mutationtest.Edit{
+		{File: "release_sequence_driver_test.go", From: "if ref := metav1.GetControllerOf(live); ref == nil || ref.UID != rootUID {",
+			To: "if ref := metav1.GetControllerOf(live); ref != nil && false {"}},
+		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
+		Cause:    "adopted: "},
+	{Name: "the stand-in sweeps the ConfigMaps no root owns", Edits: []mutationtest.Edit{
+		{File: "release_sequence_driver_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
+			To: "\tcms := d.dyn.Resource(schema.GroupVersionResource{Version: \"v1\", Resource: \"configmaps\"}).Namespace(d.ns)\n" +
+				"\tif list, err := cms.List(ctx, metav1.ListOptions{}); err == nil {\n" +
+				"\t\tfor _, cm := range list.Items {\n" +
+				"\t\t\tif len(cm.GetOwnerReferences()) == 0 && cm.GetName() != \"kube-root-ca.crt\" {\n" +
+				"\t\t\t\t_ = cms.Delete(ctx, cm.GetName(), metav1.DeleteOptions{})\n" +
+				"\t\t\t}\n\t\t}\n\t}\n\treturn true, nil\n}\n\n// activeRoots"}},
+		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
+		AnyCause: []string{"foreign-deleted: ", "foreign-write: "}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

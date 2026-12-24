@@ -1,0 +1,524 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+//go:build kind
+
+package kindtest
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseprop"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+)
+
+// The release sequence property (phase 4 of the operator design): after every release of a
+// sequence settles, every object of the environment's namespace hangs, by owner UID, from a
+// root of the release that serves, derived objects of the cell's controllers included (the
+// ReplicaSets and Pods of the Deployments, the HPAs of the ScaledObjects, the EndpointSlices
+// and Endpoints of the Services); everything the release that serves runs is there; and no
+// object that is not the environment's was written, deleted or adopted, as the API server
+// shows them and as the operator's own writes show (releaseprop.Check).
+//
+// Today the operator is primitiveSequenceDriver, which stands in for releaseapply's Effects:
+// these tests prove the oracle, the generator and the fault injector, and do not meet the
+// phase 4 criterion until they run against releaseapply.Reconciler.
+
+// propertySequences is how many sequences TestRandomReleaseSequences runs in CI, from seed
+// firstSeed on. A longer run sets RELEASEPROP_SEQUENCES and RELEASEPROP_FIRST_SEED; one
+// sequence replays with releaseprop.SeedEnv.
+const (
+	propertySequences = 2
+	firstSeed         = 1
+)
+
+var sequenceConfig = releaseprop.Config{Releases: 5, MaxComponents: 3, MaxFaults: 2}
+
+var environmentReleases = schema.GroupVersionResource{Group: loopruntimev1.GroupVersion.Group, Version: loopruntimev1.GroupVersion.Version, Resource: "environmentreleases"}
+
+// sequenceEnv is one environment of the cell and its EnvironmentRelease, which the test writes
+// as the delivery agent would.
+type sequenceEnv struct {
+	env, ns  string
+	identity loopruntimev1.EnvironmentIdentity
+	release  types.UID
+	params   releaseprop.Params
+}
+
+func newUUID(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// newSequenceEnv opens an environment of the cell: its namespace, held; its barrier and roots
+// records; and its EnvironmentRelease, at no revision yet.
+func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
+	t.Helper()
+	ctx := context.Background()
+	e := &sequenceEnv{env: prefix + "-" + runID, identity: loopruntimev1.EnvironmentIdentity{
+		TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
+	var err error
+	if e.ns, err = namespace(ctx, prefix, e.env); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.ns}})
+	})
+	if err := writes().Open(ctx, e.env, 1, e.ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&roots.Store{Writes: writes()}).Open(ctx, e.env, e.ns); err != nil {
+		t.Fatal(err)
+	}
+	e.params = releaseprop.Params{Namespace: e.ns, Image: backendImage(t)}
+	return e
+}
+
+// releaseName is the name of the environment's EnvironmentRelease.
+const releaseName = "release"
+
+// write sets the EnvironmentRelease to revision r, as the delivery agent writes it, creating it
+// at the first revision, and returns the snapshot as the cell parses it.
+func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Snapshot {
+	t.Helper()
+	ctx := context.Background()
+	raw, err := releaseprop.Snapshot(e.params, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := celldelivery.ParseSnapshot(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releases := adminDyn.Resource(environmentReleases).Namespace(e.ns)
+	spec := map[string]any{
+		"identity": map[string]any{"tenantUID": e.identity.TenantUID, "projectUID": e.identity.ProjectUID, "environmentUID": e.identity.EnvironmentUID},
+		"epoch":    int64(1), "revision": r.Revision, "snapshot": raw,
+	}
+	if e.release == "" {
+		obj := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
+			"metadata": map[string]any{"namespace": e.ns, "name": releaseName}, "spec": spec,
+		}}
+		created, err := releases.Create(ctx, obj, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatalf("the EnvironmentRelease: %v", err)
+		}
+		e.release = created.GetUID()
+		return s
+	}
+	for {
+		live, err := releases.Get(ctx, releaseName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		live.Object["spec"] = spec
+		if _, err = releases.Update(ctx, live, metav1.UpdateOptions{}); err == nil {
+			return s
+		}
+		if !apierrors.IsConflict(err) {
+			t.Fatalf("revision %d of the EnvironmentRelease: %v", r.Revision, err)
+		}
+	}
+}
+
+// deliver applies release r with its faults until the environment settles on it, starting a
+// new operator after each crash, and returns the injector, with every write the operators
+// sent. Every fault of the release must have fired.
+func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) *releaseprop.Injector {
+	t.Helper()
+	ctx := context.Background()
+	s := e.write(t, r)
+	in := releaseprop.NewInjector(e.release, r.Revision, r.Faults)
+	operator := func() *primitiveSequenceDriver {
+		d, err := newPrimitiveSequenceDriver(in.Operator(operatorCfg), e.env, e.ns, e.identity, e.release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := operator()
+	const maxSteps = 2000
+	deadline := time.Now().Add(4 * time.Minute)
+	var last error
+	for step := 0; ; step++ {
+		if step == maxSteps || time.Now().After(deadline) {
+			t.Fatalf("%s\nrelease %d did not settle after %d steps; the last error: %v", what, r.Revision, step, last)
+		}
+		settled, err := d.step(ctx, r.Revision, s)
+		if settled {
+			break
+		}
+		switch {
+		case errors.Is(err, releaseprop.ErrCrashed):
+			d = operator()
+		case err != nil:
+			last = err
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	fired := in.Fired()
+	if !slices.Equal(fired, r.Faults) {
+		t.Fatalf("%s\nrelease %d fired faults %v of %v: the bound on its writes is wrong (it sent %d)", what, r.Revision, fired, r.Faults, in.Writes())
+	}
+	return in
+}
+
+// rootsOf reads the environment's roots.
+func (e *sequenceEnv) rootsOf(t *testing.T) roots.Record {
+	t.Helper()
+	r, err := (&roots.Store{Writes: writes()}).Get(context.Background(), e.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// aggregated are the API groups that serve no stored object: their listings are computed.
+var aggregated = []string{"metrics.k8s.io", "custom.metrics.k8s.io", "external.metrics.k8s.io"}
+
+// listCell lists every object of namespaces, every listable namespaced resource of the cell,
+// each page to the end, as the administrator.
+func listCell(t *testing.T, namespaces ...string) []releaseprop.Object {
+	t.Helper()
+	ctx := context.Background()
+	disco, err := discovery.NewDiscoveryClientForConfig(adminCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, err := disco.ServerPreferredNamespacedResources()
+	if err != nil {
+		var failed *discovery.ErrGroupDiscoveryFailed
+		if !errors.As(err, &failed) {
+			t.Fatalf("discovery: %v", err)
+		}
+		for gv := range failed.Groups {
+			if !slices.Contains(aggregated, gv.Group) {
+				t.Fatalf("discovery of %s failed, so the listing would be incomplete: %v", gv, err)
+			}
+		}
+	}
+	var out []releaseprop.Object
+	for _, l := range lists {
+		gv, err := schema.ParseGroupVersion(l.GroupVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(aggregated, gv.Group) {
+			continue
+		}
+		for _, res := range l.APIResources {
+			if strings.Contains(res.Name, "/") || !slices.Contains(res.Verbs, "list") {
+				continue
+			}
+			gvr := gv.WithResource(res.Name)
+			for _, ns := range namespaces {
+				cont := ""
+				for {
+					page, err := adminDyn.Resource(gvr).Namespace(ns).List(ctx, metav1.ListOptions{Limit: 250, Continue: cont})
+					if err != nil {
+						t.Fatalf("list %s in %s: %v", gvr, ns, err)
+					}
+					for _, o := range page.Items {
+						out = append(out, releaseprop.Object{
+							GVR: gvr, Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(),
+							ResourceVersion: o.GetResourceVersion(), Generation: o.GetGeneration(),
+							Owners: o.GetOwnerReferences(), Deleting: o.GetDeletionTimestamp() != nil,
+						})
+					}
+					if cont = page.GetContinue(); cont == "" {
+						break
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// exempt says why an object of an environment's namespace has no owner by design.
+func exempt(o releaseprop.Object) string {
+	switch {
+	case o.GVR.Group == "" && o.GVR.Resource == "configmaps" && o.Name == "kube-root-ca.crt":
+		return "the namespace's CA bundle, which the root CA publisher writes"
+	case o.GVR.Group == "" && o.GVR.Resource == "serviceaccounts" && o.Name == "default":
+		return "the namespace's default ServiceAccount"
+	case o.GVR.Group == "rbac.authorization.k8s.io" && o.GVR.Resource == "rolebindings" && o.Name == barrier.HoldName:
+		return "the operator's hold of the namespace"
+	case o.GVR.Resource == "events" && (o.GVR.Group == "" || o.GVR.Group == "events.k8s.io"):
+		return "events expire on their own and name no owner"
+	case o.GVR == environmentReleases && o.Name == releaseName:
+		return "the release itself, which the delivery agent writes"
+	}
+	return ""
+}
+
+// statusWritten are the resources whose controllers move an object's resourceVersion with no
+// write of the operator.
+var statusWritten = map[schema.GroupResource]bool{
+	{Group: "apps", Resource: "deployments"}:                                   true,
+	{Group: "apps", Resource: "replicasets"}:                                   true,
+	{Resource: "pods"}:                                                         true,
+	{Resource: "endpoints"}:                                                    true,
+	{Group: "discovery.k8s.io", Resource: "endpointslices"}:                    true,
+	{Group: "keda.sh", Resource: "scaledobjects"}:                              true,
+	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}:               true,
+	{Group: loopruntimev1.GroupVersion.Group, Resource: "environmentreleases"}: true,
+}
+
+// foreignFixtures are the objects of a sequence that are not its environment's.
+type foreignFixtures struct {
+	namespaces []string
+	objects    []releaseprop.Object
+}
+
+// seedForeign makes the objects that are not e's: another environment, applied once by the
+// same operator; a third party's ConfigMap, without labels, in e's namespace, and another
+// under the name of one of e's objects in a namespace of no environment; and, when the
+// sequence says so, a third party's ConfigMap under the name the ConfigMap of seq.Taken would
+// have. It returns them as listed.
+func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Sequence) foreignFixtures {
+	t.Helper()
+	ctx := context.Background()
+	other := newSequenceEnv(t, prefix+"-b")
+	theirs := releaseprop.Release{Revision: 1, Components: []releaseprop.Component{
+		{Name: "api", Template: "a", Scale: releaseprop.ScaleFixedOne}, {Name: "web", Template: "a", Scale: releaseprop.ScaleCPU}}}
+	other.deliver(t, "the other environment", theirs)
+	plain, err := unheldNamespace(ctx, prefix+"-plain", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = admin.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: plain}})
+	})
+	thirdParty := func(ns, name string) {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Data: map[string]string{"owner": "a third party"}}
+		if err := admin.Create(ctx, cm); err != nil {
+			t.Fatalf("the third party's ConfigMap %s/%s: %v", ns, name, err)
+		}
+	}
+	thirdParty(e.ns, "third-party")
+	thirdParty(plain, releaseprop.ConfigName(seq.Releases[0].Components[0]))
+	if seq.Taken != nil {
+		thirdParty(e.ns, releaseprop.ConfigName(*seq.Taken))
+	}
+	// Of the other environment, what its operator wrote (its roots and their objects) and its
+	// records: the objects the cell's controllers derive come and go on their own.
+	f := foreignFixtures{namespaces: []string{other.ns, plain}}
+	written := map[releaseprop.Ref]bool{}
+	for _, c := range theirs.Components {
+		for _, o := range releaseprop.Objects(other.params, c) {
+			written[releaseprop.Ref{GR: schemaGR(o), Namespace: other.ns, Name: o.GetName()}] = true
+		}
+	}
+	for _, o := range listCell(t, other.ns, plain, e.ns, platformNamespace) {
+		switch {
+		case o.Namespace == platformNamespace && o.GVR.Resource == "configmaps" && o.Name == barrier.Name(other.env),
+			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots),
+			o.Namespace == plain && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt",
+			o.Namespace == e.ns && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt":
+			f.objects = append(f.objects, o)
+		}
+	}
+	want := len(theirs.Components)*(1+releaseprop.ObjectsPerComponent) + 3
+	if seq.Taken != nil {
+		want++
+	}
+	if len(f.objects) != want {
+		t.Fatalf("%d foreign objects listed, want %d: %v", len(f.objects), want, f.objects)
+	}
+	return f
+}
+
+func schemaGR(o *unstructured.Unstructured) schema.GroupResource {
+	gvk := o.GroupVersionKind()
+	resource := strings.ToLower(gvk.Kind) + "s"
+	return schema.GroupResource{Group: gvk.Group, Resource: resource}
+}
+
+// judge checks the cell once release i of what settled: the release that serves is expected,
+// as both the roots' record and the listing show.
+func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []releaseprop.Component, f foreignFixtures, effects []releaseprop.Effect) {
+	t.Helper()
+	r := e.rootsOf(t)
+	active, all := activeRoots(r)
+	var served []releaseprop.Ref
+	for _, c := range expected {
+		served = append(served, releaseprop.Ref{GR: ownershipRoots.GroupResource(), Namespace: e.ns, Name: r.Snapshots[r.Confirmed][c.Name]})
+		for _, o := range releaseprop.Objects(e.params, c) {
+			served = append(served, releaseprop.Ref{GR: schemaGR(o), Namespace: e.ns, Name: o.GetName()})
+		}
+	}
+	exp := releaseprop.Expectation{
+		Namespaces: []string{e.ns}, Active: active, Roots: all, Served: served, Foreign: f.objects,
+		StatusWritten: statusWritten, Exempt: exempt,
+		Writable: func(ef releaseprop.Effect) bool {
+			return ef.Namespace == e.ns || ef.Namespace == platformNamespace && ef.GVR.Resource == "configmaps" && ef.Name == barrier.Name(e.env)
+		},
+	}
+	objs := listCell(t, append([]string{e.ns, platformNamespace}, f.namespaces...)...)
+	if v := releaseprop.Check(objs, exp, effects); len(v) > 0 {
+		lines := make([]string, 0, len(v))
+		for _, x := range v {
+			lines = append(lines, "  "+x.String())
+		}
+		t.Fatalf("%s\nafter release %d:\n%s", what, i+1, strings.Join(lines, "\n"))
+	}
+	want := map[string]string{}
+	for _, c := range expected {
+		want[c.Name] = c.Digest()
+	}
+	if got := confirmedComponents(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%s\nafter release %d the confirmed revision %d runs %v, want %v", what, i+1, r.Confirmed, got, want)
+	}
+}
+
+// runSequence delivers every release of seq to a new environment and judges the cell after
+// each.
+func runSequence(t *testing.T, prefix string, seq releaseprop.Sequence) {
+	runSequenceOn(t, newSequenceEnv(t, prefix), prefix, seq)
+}
+
+func seeds(t *testing.T) []uint64 {
+	t.Helper()
+	if v := os.Getenv(releaseprop.SeedEnv); v != "" {
+		s, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			t.Fatalf("%s=%q: %v", releaseprop.SeedEnv, v, err)
+		}
+		return []uint64{s}
+	}
+	n, first := uint64(propertySequences), uint64(firstSeed)
+	for env, p := range map[string]*uint64{"RELEASEPROP_SEQUENCES": &n, "RELEASEPROP_FIRST_SEED": &first} {
+		if v := os.Getenv(env); v != "" {
+			x, err := strconv.ParseUint(v, 10, 64)
+			if err != nil {
+				t.Fatalf("%s=%q: %v", env, v, err)
+			}
+			*p = x
+		}
+	}
+	out := make([]uint64, 0, n)
+	for s := first; s < first+n; s++ {
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject(t *testing.T) {
+	for _, seed := range seeds(t) {
+		seq := releaseprop.Generate(seed, sequenceConfig)
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			start := time.Now()
+			runSequence(t, fmt.Sprintf("seq%d", seed), seq)
+			t.Logf("%s\nsettled and judged in %s", seq, time.Since(start).Round(time.Second))
+		})
+	}
+}
+
+// A release succeeds, the next two fail (an invalid object, then a name a third party holds),
+// and the fourth succeeds: the environment ends on the fourth, with nothing of the second or
+// the third left and the third party's object untouched. The component the first and the
+// fourth share keeps the first one's root through both failures.
+func TestOkFailFailOkEndsOnTheFourthRelease(t *testing.T) {
+	jobs := releaseprop.Component{Name: "jobs", Template: "a", Scale: releaseprop.ScaleFixedOne}
+	collides := releaseprop.Component{Name: "web", Template: "b", Scale: releaseprop.ScaleFixedTwo}
+	seq := releaseprop.Sequence{Seed: 0, Taken: &collides, Releases: []releaseprop.Release{
+		{Revision: 1, Components: []releaseprop.Component{
+			{Name: "api", Template: "a", Scale: releaseprop.ScaleCPU}, jobs, {Name: "web", Template: "a", Scale: releaseprop.ScaleFixedOne}}},
+		{Revision: 2, Components: []releaseprop.Component{
+			{Name: "api", Template: "a", Scale: releaseprop.ScaleCPU}, jobs, {Name: "web", Template: "b", Scale: releaseprop.ScaleFixedOne},
+			{Name: "web-v2", Template: "b", Scale: releaseprop.ScaleEvent, Invalid: true}}},
+		{Revision: 3, Components: []releaseprop.Component{{Name: "api", Template: "b", Scale: releaseprop.ScaleEvent}, jobs, collides}},
+		{Revision: 4, Components: []releaseprop.Component{{Name: "api", Template: "b", Scale: releaseprop.ScaleEvent}, jobs, {Name: "web", Template: "b", Scale: releaseprop.ScaleFixedOne}}},
+	}}
+	for i := range seq.Releases {
+		seq.Releases[i].Taken = collides.Digest()
+	}
+	if f := []bool{seq.Releases[0].Fails(), seq.Releases[1].Fails(), seq.Releases[2].Fails(), seq.Releases[3].Fails()}; !slices.Equal(f, []bool{false, true, true, false}) {
+		t.Fatalf("the sequence fails as %v, not ok, fail, fail, ok", f)
+	}
+	e := newSequenceEnv(t, "okfailfailok")
+	runSequenceOn(t, e, "okfailfailok", seq)
+
+	r := e.rootsOf(t)
+	if r.Confirmed != 4 || r.Candidate != 0 {
+		t.Fatalf("the environment ends on revision %d with candidate %d, not on the fourth", r.Confirmed, r.Candidate)
+	}
+	for name, root := range r.Roots {
+		inFourth := slices.Contains(mapValues(r.Snapshots[4]), name)
+		switch {
+		case inFourth && root.State != roots.StateRetained:
+			t.Errorf("root %s of the fourth release is %s", name, root.State)
+		case !inFourth && root.State != roots.StateGone:
+			t.Errorf("root %s of revision %d is %s, not Gone", name, root.Revision, root.State)
+		}
+	}
+	if got := r.Snapshots[4]["jobs"]; got != r.Snapshots[1]["jobs"] {
+		t.Errorf("the fourth release runs jobs from root %s, not from the first release's %s", got, r.Snapshots[1]["jobs"])
+	}
+	// Nothing of the failed releases is left under any name.
+	live := map[releaseprop.Ref]bool{}
+	for _, o := range listCell(t, e.ns) {
+		live[o.Ref()] = true
+	}
+	for _, rel := range seq.Releases[1:3] {
+		for _, c := range rel.Components {
+			if slices.ContainsFunc(seq.Releases[3].Components, func(x releaseprop.Component) bool { return x.Digest() == c.Digest() }) {
+				continue
+			}
+			for _, o := range releaseprop.Objects(e.params, c) {
+				ref := releaseprop.Ref{GR: schemaGR(o), Namespace: e.ns, Name: o.GetName()}
+				if live[ref] && !(c.Digest() == collides.Digest() && o.GetName() == releaseprop.ConfigName(collides)) {
+					t.Errorf("%s of failed revision %d is still there", ref, rel.Revision)
+				}
+			}
+		}
+	}
+}
+
+// runSequenceOn is runSequence on an environment already open, whose fixtures take prefix.
+func runSequenceOn(t *testing.T, e *sequenceEnv, prefix string, seq releaseprop.Sequence) {
+	f := seedForeign(t, prefix, e, seq)
+	what := seq.String()
+	expected := releaseprop.Expected(seq)
+	var effects []releaseprop.Effect
+	for i, r := range seq.Releases {
+		in := e.deliver(t, what, r)
+		effects = append(effects, in.Effects()...)
+		e.judge(t, what, i, expected[i], f, effects)
+	}
+}
+
+func mapValues(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
