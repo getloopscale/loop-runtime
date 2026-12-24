@@ -119,43 +119,63 @@ func requiredSchema(since map[string]int64, status map[string]any) (int64, error
 	return required, nil
 }
 
-// statusPaths is the path of every field, object and list present in status, an
-// unstructured status, a list element written as [].
-func statusPaths(status map[string]any) map[string]bool {
-	paths := map[string]bool{}
-	var walk func(path string, v any)
-	walk = func(path string, v any) {
+// statusPaths maps the path of every field, object and list present in status, an
+// unstructured status, to its path in the schema table. A list element is written by its
+// key, [name=web] or [type=Ready], the listMapKey of both lists of the status, or by its
+// index for an element with neither: the same field of another element is another field.
+// The table writes every element as [].
+func statusPaths(status map[string]any) map[string]string {
+	paths := map[string]string{}
+	var walk func(path, schemaPath string, v any)
+	walk = func(path, schemaPath string, v any) {
 		if path != "" {
-			paths[path] = true
+			paths[path] = schemaPath
 		}
 		switch v := v.(type) {
 		case map[string]any:
 			for k, child := range v {
-				p := k
+				p, sp := k, k
 				if path != "" {
-					p = path + "." + k
+					p, sp = path+"."+k, schemaPath+"."+k
 				}
-				walk(p, child)
+				walk(p, sp, child)
 			}
 		case []any:
-			for _, child := range v {
-				walk(path+"[]", child)
+			for i, child := range v {
+				walk(path+"["+elementKey(child, i)+"]", schemaPath+"[]", child)
 			}
 		}
 	}
-	walk("", status)
+	walk("", "", status)
 	return paths
 }
 
+// elementKey is the key of a list element of the status: its name or its type, or its
+// index for an element with neither.
+func elementKey(element any, index int) string {
+	if m, ok := element.(map[string]any); ok {
+		for _, key := range []string{"name", "type"} {
+			if v, ok := m[key].(string); ok {
+				return key + "=" + v
+			}
+		}
+	}
+	return strconv.Itoa(index)
+}
+
 // unwrittenField is a field of status newer than writable that read, the status as the
-// operator read it, does not hold: a field this build would be the first to write. The
-// fields a newer operator wrote are in read, and the operator one release back writes
-// them back. It returns "" when there is none.
+// operator read it with only the operator's conditions, does not hold on the same list
+// element: a field this build would be the first to write. The fields a newer operator
+// wrote are in read, and the operator one release back writes them back. It returns ""
+// when there is none.
 func unwrittenField(since map[string]int64, status, read map[string]any, writable int64) (string, int64) {
 	held := statusPaths(read)
-	for _, p := range slices.Sorted(maps.Keys(statusPaths(status))) {
-		if since[p] > writable && !held[p] {
-			return p, since[p]
+	paths := statusPaths(status)
+	for _, p := range slices.Sorted(maps.Keys(paths)) {
+		if s := since[paths[p]]; s > writable {
+			if _, ok := held[p]; !ok {
+				return p, s
+			}
 		}
 	}
 	return "", 0

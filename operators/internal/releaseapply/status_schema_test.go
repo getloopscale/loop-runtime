@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -441,12 +442,24 @@ func TestRecordStatusRefusesAFieldNoPublishedReleaseKnows(t *testing.T) {
 	since := maps.Clone(releaseapply.FieldSince)
 	since["components[].diagnosis.pod"] = 2
 	since["components[].diagnosis.container"] = 2
+	since["conditions[].observedGeneration"] = 2
 	diagnosed := func(d loopruntimev1.PodDiagnosis) loopruntimev1.EnvironmentReleaseStatus {
 		return loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{{Name: "web", Diagnosis: &d}}}
 	}
 	withPod := diagnosed(loopruntimev1.PodDiagnosis{Pod: "web-0"})
 	withPodAndContainer := diagnosed(loopruntimev1.PodDiagnosis{Pod: "web-0", Container: "app"})
 	withoutField := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{{Name: "web"}}}
+	// The same field on another element of a list is another field: web's pod does not let
+	// the operator write worker's.
+	webPod := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{
+		{Name: "web", Diagnosis: &loopruntimev1.PodDiagnosis{Pod: "web-0"}}, {Name: "worker"}}}
+	webAndWorkerPod := loopruntimev1.EnvironmentReleaseStatus{Components: []loopruntimev1.ComponentStatus{
+		{Name: "web", Diagnosis: &loopruntimev1.PodDiagnosis{Pod: "web-0"}}, {Name: "worker", Diagnosis: &loopruntimev1.PodDiagnosis{Pod: "worker-0"}}}}
+	condition := func(conditionType string) loopruntimev1.EnvironmentReleaseStatus {
+		return loopruntimev1.EnvironmentReleaseStatus{Conditions: []metav1.Condition{{
+			Type: conditionType, Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 1,
+			LastTransitionTime: metav1.NewTime(time.Unix(0, 0))}}}
+	}
 	for _, tc := range []struct {
 		name     string
 		read     loopruntimev1.EnvironmentReleaseStatus
@@ -454,11 +467,14 @@ func TestRecordStatusRefusesAFieldNoPublishedReleaseKnows(t *testing.T) {
 		writable int64
 		refused  string
 	}{
-		{"a field of schema 2 with schema 1 writable", withoutField, withPod, 1, "components[].diagnosis.pod"},
+		{"a field of schema 2 with schema 1 writable", withoutField, withPod, 1, "components[name=web].diagnosis.pod"},
 		{"a field of schema 2 with schema 2 writable", withoutField, withPod, 2, ""},
 		{"fields of schema 1 with schema 1 writable", withoutField, withoutField, 1, ""},
 		{"a field of schema 2 the status read holds, with schema 1 writable", withPod, withPod, 1, ""},
-		{"a field of schema 2 next to one the status read holds", withPod, withPodAndContainer, 1, "components[].diagnosis.container"},
+		{"a field of schema 2 next to one the status read holds", withPod, withPodAndContainer, 1, "components[name=web].diagnosis.container"},
+		{"a field of schema 2 the status read holds on another component", webPod, webAndWorkerPod, 1, "components[name=worker].diagnosis.pod"},
+		{"a field of schema 2 the status read holds on its own condition", condition("Ready"), condition("Ready"), 1, ""},
+		{"a field of schema 2 the status read holds only on another writer's condition", condition("External"), condition("Ready"), 1, "conditions[type=Ready].observedGeneration"},
 	} {
 		release := &loopruntimev1.EnvironmentRelease{Status: *tc.read.DeepCopy()}
 		release.Name, release.Namespace = "environment", "app"

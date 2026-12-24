@@ -180,19 +180,23 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a status with a field no published release knows is written", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required > writable && false {\n"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "want ErrUnreleasedStatusSchema for components[].diagnosis.pod before any"},
+		Cause:    "want ErrUnreleasedStatusSchema for components[name=web].diagnosis.pod before any"},
 	{Name: "a status of the writable schema is refused", Edits: []mutationtest.Edit{
-		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] >= writable && !held[p] {"}},
+		{File: "schema.go", From: "if s := since[paths[p]]; s > writable {", To: "if s := since[paths[p]]; s >= writable {"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
 		Cause:    "a field of schema 2 with schema 2 writable"},
 	{Name: "a field the status read holds is refused", Edits: []mutationtest.Edit{
-		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] > writable {"}},
+		{File: "schema.go", From: "\t\t\tif _, ok := held[p]; !ok {\n", To: "\t\t\tif _, ok := held[p]; !ok || ok {\n"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "a field of schema 2 the status read holds"},
-	{Name: "a status the read holds a field of lets every field through", Edits: []mutationtest.Edit{
-		{File: "schema.go", From: "if since[p] > writable && !held[p] {", To: "if since[p] > writable && len(held) == 0 {"}},
+		Cause:    "a field of schema 2 the status read holds, with schema 1 writable"},
+	{Name: "a list element is not told apart by its key", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "walk(path+\"[\"+elementKey(child, i)+\"]\", schemaPath+\"[]\", child)", To: "walk(path+\"[\"+elementKey(nil, 0)+\"]\", schemaPath+\"[]\", child)"}},
 		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
-		Cause:    "want ErrUnreleasedStatusSchema for components[].diagnosis.container"},
+		Cause:    "a field of schema 2 the status read holds on another component"},
+	{Name: "another writer's condition holds fields for the operator", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\theld.Conditions = slices.DeleteFunc(held.Conditions, func(c metav1.Condition) bool {\n\t\t\treturn !slices.Contains(OperatorConditions, c.Type)", To: "\t\theld.Conditions = slices.DeleteFunc(held.Conditions, func(c metav1.Condition) bool {\n\t\t\treturn false && !slices.Contains(OperatorConditions, c.Type)"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "only on another writer's condition"},
 	{Name: "a schema version with a leading zero is read", Edits: []mutationtest.Edit{
 		{File: "schema.go", From: " || strconv.FormatInt(v, 10) != key {", To: " {"}},
 		CaughtBy: []string{"TestParseFieldSinceRefusesANonCanonicalVersion"},
