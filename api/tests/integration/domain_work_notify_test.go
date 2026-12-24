@@ -16,12 +16,12 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
-	"github.com/getloopscale/loop-runtime/api/internal/domains/domainsadapter"
+	"github.com/getloopscale/loop-runtime/api/internal/domains/domainwork"
 )
 
 // The domain provisioner runs on the leader, and the DELETE or verification that marks a
 // domain may be served by another replica. Migration 000101 makes every commit that moves
-// a domain into verified or removing notify domainsadapter.DomainWorkChannel, so the
+// a domain into verified or removing notify domainwork.DomainWorkChannel, so the
 // provisioner scans at once instead of up to 30 seconds later (#1352).
 
 // seedDomainsForWork inserts one domain per status, for a tenant of its own, and deletes
@@ -60,7 +60,7 @@ func nextWorkFor(t *testing.T, conn *pgx.Conn, mine map[string]bool) string {
 		n, err := conn.WaitForNotification(waitCtx)
 		cancel()
 		if err != nil {
-			t.Fatalf("no notification on %s: %v", domainsadapter.DomainWorkChannel, err)
+			t.Fatalf("no notification on %s: %v", domainwork.DomainWorkChannel, err)
 		}
 		if mine[n.Payload] {
 			return n.Payload
@@ -86,7 +86,7 @@ func TestDomainWork_TheStatusesTheProvisionerActsOnNotifyAndNothingElse(t *testi
 	}
 	conn := listener.Hijack()
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "LISTEN "+domainsadapter.DomainWorkChannel); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN "+domainwork.DomainWorkChannel); err != nil {
 		t.Fatal(err)
 	}
 	domains := &store.PostgresDomainStore{DB: &db.PgxAdapter{Pool: worker}}
@@ -137,7 +137,7 @@ func TestDomainWork_TheListenerWakesOnAMarkFromAnotherConnection(t *testing.T) {
 	names := seedDomainsForWork(t, super, "active")
 
 	woken := make(chan struct{}, 16)
-	l := domainsadapter.NewWorkListener(worker, func() { woken <- struct{}{} }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	l := domainwork.NewWorkListener(worker, func() { woken <- struct{}{} }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); l.Start(ctx) }()

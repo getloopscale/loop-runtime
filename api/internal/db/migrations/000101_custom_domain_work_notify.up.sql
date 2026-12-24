@@ -8,7 +8,7 @@
 -- controller binary). Without a signal a removal waited up to 30 seconds for the scan
 -- before anything was pushed. Every commit that moves a domain into verified or removing
 -- now sends a notification on loop_runtime_domain_work, with the domain as its payload;
--- the provisioner LISTENs on it (domainsadapter.WorkListener) and scans at once. The
+-- the provisioner LISTENs on it (domainwork.WorkListener) and scans at once. The
 -- notification is sent on commit, so the provisioner never reads a row before it exists.
 --
 -- A trigger, not the store, so that every writer is covered: the DELETE handler, the

@@ -19,6 +19,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/domains"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/cfzone"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/domainsadapter"
+	"github.com/getloopscale/loop-runtime/api/internal/domains/domainwork"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/gitops"
@@ -131,7 +132,7 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	// connection of its own, outside the pool's count, for as long as it listens.
 	if d.WorkerPool != nil && d.WorkerPool.Pool != nil {
 		loops = append(loops, Loop{"domain-work-listener",
-			domainsadapter.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
+			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{
