@@ -15,27 +15,20 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
-// These tests run against real Gitea.
-// Set GITEA_TEST_URL and GITEA_TEST_TOKEN to enable.
-
-func skipIfNoGitea(t *testing.T) (string, string) {
+// The tests that push run against a real Gitea: GITEA_TEST_URL and GITEA_TEST_TOKEN, a token
+// that can create repositories in the organization loop-runtime (servicetest; ci.yml's
+// tenant-isolation job starts one).
+func giteaUnderTest(t *testing.T) (string, string) {
 	t.Helper()
-	url := os.Getenv("GITEA_TEST_URL")
-	if url == "" {
-		t.Skip("GITEA_TEST_URL not set — skipping Gitea integration test")
-	}
-	token := os.Getenv("GITEA_TEST_TOKEN")
-	if token == "" {
-		t.Skip("GITEA_TEST_TOKEN not set — skipping Gitea integration test")
-	}
-	return url, token
+	return servicetest.Address(t, servicetest.Gitea, "GITEA_TEST_URL"), servicetest.Address(t, servicetest.Gitea, "GITEA_TEST_TOKEN")
 }
 
 func newTestPusher(t *testing.T) *GiteaGitOpsPusher {
 	t.Helper()
-	url, token := skipIfNoGitea(t)
+	url, token := giteaUnderTest(t)
 	return NewGiteaGitOpsPusher(GiteaGitOpsPusherConfig{
 		BaseURL: url,
 		Token:   token,
@@ -98,7 +91,7 @@ func TestGiteaGitOpsPusher_PushManifests(t *testing.T) {
 func TestGiteaGitOpsPusher_PushCreatesCorrectPath(t *testing.T) {
 	pusher := newTestPusher(t)
 	ctx := context.Background()
-	url, token := skipIfNoGitea(t)
+	url, token := giteaUnderTest(t)
 
 	_, err := pusher.Push(ctx, deploycontracts.GitOpsPushOpts{
 		TenantID:      "acme",
@@ -135,7 +128,7 @@ func TestGiteaGitOpsPusher_PushCreatesCorrectPath(t *testing.T) {
 func TestGiteaGitOpsPusher_PushHasGitTrailers(t *testing.T) {
 	pusher := newTestPusher(t)
 	ctx := context.Background()
-	url, token := skipIfNoGitea(t)
+	url, token := giteaUnderTest(t)
 
 	_, err := pusher.Push(ctx, deploycontracts.GitOpsPushOpts{
 		TenantID:      "acme",
@@ -194,10 +187,11 @@ func TestGiteaGitOpsPusher_PushIdempotent_SameContent(t *testing.T) {
 		t.Fatalf("second push (idempotent) failed: %v", err)
 	}
 
-	// Different SHAs expected because trailers include release-id (same here)
-	// but the commit message is identical, so git may produce the same tree
-	// Either way, both should succeed without error
-	t.Logf("sha1=%s sha2=%s", sha1, sha2)
+	// The same manifests stage nothing, so the second push makes no commit and answers the
+	// head the first one left.
+	if sha2 != sha1 {
+		t.Errorf("second push of the same manifests = %s, want the first push's commit %s", sha2, sha1)
+	}
 }
 
 func TestGiteaGitOpsPusher_EmptyManifests(t *testing.T) {
