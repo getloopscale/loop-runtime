@@ -68,6 +68,9 @@ func (g *commandGateway) Fail(_ context.Context, _ string, f cellapi.Failure) er
 	g.failed = append(g.failed, f.Reason)
 	return nil
 }
+func (g *commandGateway) Observe(context.Context, cellapi.Observation) (string, error) {
+	return cellapi.OutcomeTaken, nil
+}
 func (g *commandGateway) ReportStatus(context.Context, cellapi.Status) (bool, error) {
 	return false, nil
 }

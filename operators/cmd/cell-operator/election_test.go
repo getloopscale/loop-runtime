@@ -43,6 +43,9 @@ func (g *electionGateway) Acknowledge(context.Context, string, cellapi.Acknowled
 }
 func (g *electionGateway) Defer(context.Context, string, cellapi.Deferral) error { return nil }
 func (g *electionGateway) Fail(context.Context, string, cellapi.Failure) error   { return nil }
+func (g *electionGateway) Observe(context.Context, cellapi.Observation) (string, error) {
+	return cellapi.OutcomeTaken, nil
+}
 func (g *electionGateway) ReportStatus(context.Context, cellapi.Status) (bool, error) {
 	return false, nil
 }

@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +39,26 @@ type statusGateway struct {
 	reportErr   map[string]error
 	asked       [][]string
 	reports     []cellapi.Status
+	// observeOutcome answers every Observe (taken when empty), unless observeErr.
+	observeOutcome string
+	observeErr     error
+	observations   []cellapi.Observation
+	// order is "observe" or the environment of each status, in the order asked.
+	order []string
+}
+
+func (g *statusGateway) Observe(_ context.Context, o cellapi.Observation) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.observations = append(g.observations, o)
+	g.order = append(g.order, "observe")
+	if g.observeErr != nil {
+		return "", g.observeErr
+	}
+	if g.observeOutcome == "" {
+		return cellapi.OutcomeTaken, nil
+	}
+	return g.observeOutcome, nil
 }
 
 func (g *statusGateway) StatusVersions(_ context.Context, uids []string) ([]int64, error) {
@@ -65,6 +87,7 @@ func (g *statusGateway) ReportStatus(_ context.Context, s cellapi.Status) (bool,
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.reports = append(g.reports, s)
+	g.order = append(g.order, s.EnvironmentUID)
 	return true, g.reportErr[s.EnvironmentUID]
 }
 
@@ -137,6 +160,16 @@ func ready(status metav1.ConditionStatus, observedGeneration int64) metav1.Condi
 	return metav1.Condition{Type: loopruntimev1.TypeReady, Status: status, ObservedGeneration: observedGeneration}
 }
 
+// onlyUnavailable wants the one report of uid to say it could not be observed, and why.
+func onlyUnavailable(t *testing.T, g *statusGateway, uid, reason string) {
+	t.Helper()
+	got := onlyReport(t, g, uid)
+	want := cellapi.Status{EnvironmentUID: uid, SessionID: got.SessionID, ReportSeq: got.ReportSeq, UnavailableReason: reason}
+	if got.SessionID == "" || got.ReportSeq < 1 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("report of %s %+v, want only that it is unavailable: %s", uid, got, reason)
+	}
+}
+
 func onlyReport(t *testing.T, g *statusGateway, uid string) cellapi.Status {
 	t.Helper()
 	got := g.reportsOf(uid)
@@ -153,11 +186,14 @@ func TestReporterReportsTheReleaseAtTheVersionItGot(t *testing.T) {
 	e.setConditions(t, ready(metav1.ConditionTrue, r.Generation))
 	g := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 5}}
 	report(t, newReporter(t, g, nil))
+	got := onlyReport(t, g, e.id.EnvironmentUID)
 	want := cellapi.Status{
-		EnvironmentUID: e.id.EnvironmentUID, Version: 5, ResourceUID: string(r.UID), PlacementEpoch: 1, Revision: 1,
+		EnvironmentUID: e.id.EnvironmentUID, SessionID: g.observations[0].SessionID, ReportSeq: 1,
+		Version: 5, ResourceUID: string(r.UID), PlacementEpoch: 1, Revision: 1,
 		Generation: r.Generation, ObservedGeneration: r.Generation, Ready: true, SnapshotDigest: digest([]byte("snapshot one")),
+		Components: []cellapi.Component{},
 	}
-	if got := onlyReport(t, g, e.id.EnvironmentUID); got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report %+v, want %+v", got, want)
 	}
 }
@@ -191,7 +227,14 @@ func TestReporterSendsEveryObservationAgainAtTheVersionItGetsAgain(t *testing.T)
 	if len(got) != 3 {
 		t.Fatalf("reports %+v, want one per report", got)
 	}
-	if got[0] != got[1] {
+	for i, s := range got {
+		if s.SessionID != got[0].SessionID || s.ReportSeq != int64(i+1) {
+			t.Fatalf("report %d in session %s at %d, want session %s at %d", i, s.SessionID, s.ReportSeq, got[0].SessionID, i+1)
+		}
+	}
+	again := got[1]
+	again.ReportSeq = got[0].ReportSeq
+	if !reflect.DeepEqual(got[0], again) {
 		t.Fatalf("reports %+v and %+v, want the same observation sent again", got[0], got[1])
 	}
 	if got[2].Version != 9 {
@@ -199,20 +242,22 @@ func TestReporterSendsEveryObservationAgainAtTheVersionItGetsAgain(t *testing.T)
 	}
 }
 
-// Version 0 is an environment the outbox holds no acknowledged apply of, and a registered
-// environment with no release has nothing to observe: neither is reported.
-func TestReporterReportsOnlyWhatItCanObserveAtAVersion(t *testing.T) {
+// Version 0 is an environment the outbox holds no acknowledged apply of: it is not the
+// cell's yet, and nothing is reported of it. A registered environment at a version with
+// no release is reported as unavailable: RELEASE_MISSING.
+func TestReporterReportsAnEnvironmentWithoutAReleaseAsUnavailable(t *testing.T) {
 	unacked := delivered(t, "not acknowledged")
 	bare := newEnv(t, 1)
 	g := &statusGateway{versions: map[string]int64{unacked.id.EnvironmentUID: 0, bare.id.EnvironmentUID: 2}}
 	report(t, newReporter(t, g, nil))
-	if got := append(g.reportsOf(unacked.id.EnvironmentUID), g.reportsOf(bare.id.EnvironmentUID)...); len(got) != 0 {
-		t.Fatalf("reports %+v, want none", got)
+	if got := g.reportsOf(unacked.id.EnvironmentUID); len(got) != 0 {
+		t.Fatalf("reports %+v of an environment at version 0, want none", got)
 	}
+	onlyUnavailable(t, g, bare.id.EnvironmentUID, cellapi.UnavailableReleaseMissing)
 }
 
 // A release in the environment's namespace that names another environment is not this
-// environment's to report.
+// environment's to report: the environment's release is missing.
 func TestReporterReportsOnlyTheEnvironmentsRelease(t *testing.T) {
 	e := delivered(t, "foreign")
 	g := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 2}}
@@ -220,9 +265,10 @@ func TestReporterReportsOnlyTheEnvironmentsRelease(t *testing.T) {
 	report(t, newReporter(t, g, func(c *deliveryagent.ReporterConfig) {
 		c.Reader = foreignReader{Reader: agent, environmentUID: other}
 	}))
-	if got := append(g.reportsOf(e.id.EnvironmentUID), g.reportsOf(other)...); len(got) != 0 {
-		t.Fatalf("reports %+v, want none", got)
+	if got := g.reportsOf(other); len(got) != 0 {
+		t.Fatalf("reports %+v of the other environment, want none", got)
 	}
+	onlyUnavailable(t, g, e.id.EnvironmentUID, cellapi.UnavailableReleaseMissing)
 }
 
 // Readiness and its generation come from the Ready condition alone: a Ready condition of
@@ -289,7 +335,9 @@ func registration(uid, cell string, namespaces ...string) loopruntimev1.Environm
 
 // The versions are asked for at most cellapi.MaxVersionsBatch environments at a time, and
 // each answer is taken in the order asked. Only environments of this cell with one
-// registration and one App namespace are asked for.
+// registration and one App namespace are asked for; one registered twice, or with no App
+// namespace or two, is reported as unavailable with the reason, and another cell's is not
+// reported at all.
 func TestReporterAsksForTheCellsVersionsInBatches(t *testing.T) {
 	a := delivered(t, "batch a")
 	b := delivered(t, "batch b")
@@ -333,6 +381,12 @@ func TestReporterAsksForTheCellsVersionsInBatches(t *testing.T) {
 	if len(g.asked) < 2 {
 		t.Fatalf("%d versions requests for more than %d environments", len(g.asked), cellapi.MaxVersionsBatch)
 	}
+	if got := g.reportsOf(uuidFor(0x0d, 0)); len(got) != 0 {
+		t.Fatalf("reports %+v of another cell's environment", got)
+	}
+	onlyUnavailable(t, g, twice, cellapi.UnavailableDuplicateRegistration)
+	onlyUnavailable(t, g, uuidFor(0x0d, 2), cellapi.UnavailableAppNamespaceAmbiguous)
+	onlyUnavailable(t, g, uuidFor(0x0d, 3), cellapi.UnavailableAppNamespaceAmbiguous)
 	if got := onlyReport(t, g, a.id.EnvironmentUID); got.Version != 7 {
 		t.Fatalf("report of a at version %d, want 7", got.Version)
 	}
@@ -493,8 +547,8 @@ func (r failingReader) List(ctx context.Context, list client.ObjectList, opts ..
 	return r.Reader.List(ctx, list, opts...)
 }
 
-// A read of the API server that fails costs one environment its report, not the
-// environments after it; a list that fails is the report's failure.
+// A read of the API server that fails costs one environment its report, which says so,
+// not the environments after it; a list that fails is the report's failure.
 func TestReporterReportsTheOthersAfterAFailedRead(t *testing.T) {
 	a := delivered(t, "failed a")
 	b := delivered(t, "failed b")
@@ -505,9 +559,7 @@ func TestReporterReportsTheOthersAfterAFailedRead(t *testing.T) {
 	}
 	failing := failingReader{Reader: agent, failing: map[string]bool{first.namespace: true}}
 	report(t, newReporter(t, g, func(c *deliveryagent.ReporterConfig) { c.Reader = failing }))
-	if got := g.reportsOf(first.id.EnvironmentUID); len(got) != 0 {
-		t.Fatalf("reports of the environment whose read failed: %+v", got)
-	}
+	onlyUnavailable(t, g, first.id.EnvironmentUID, cellapi.UnavailableReadFailed)
 	onlyReport(t, g, second.id.EnvironmentUID)
 
 	failing.list = true
@@ -544,10 +596,110 @@ func TestReporterReadsARecreatedReleaseAgain(t *testing.T) {
 		t.Fatalf("reports %+v, want two", got)
 	}
 	want := cellapi.Status{
-		EnvironmentUID: uid, Version: 5, ResourceUID: string(recreated.UID), PlacementEpoch: 1, Revision: 1,
-		Generation: recreated.Generation, SnapshotDigest: digest([]byte("recreated")),
+		EnvironmentUID: uid, SessionID: got[0].SessionID, ReportSeq: 2,
+		Version: 5, ResourceUID: string(recreated.UID), PlacementEpoch: 1, Revision: 1,
+		Generation: recreated.Generation, SnapshotDigest: digest([]byte("recreated")), Components: []cellapi.Component{},
 	}
-	if got[1] != want {
+	if !reflect.DeepEqual(got[1], want) {
 		t.Fatalf("report after the recreation %+v, want %+v", got[1], want)
+	}
+}
+
+// CellDeadlines' Connect and Send: each report opens the next report of the reporter's
+// session before any status, and every status names that session and report. A new
+// reporter, and every Start, is a new session counted from 1.
+func TestReporterOpensEachReportOfItsSessionBeforeItsStatuses(t *testing.T) {
+	e := delivered(t, "session")
+	uid := e.id.EnvironmentUID
+	g := &statusGateway{versions: map[string]int64{uid: 3}}
+	r := newReporter(t, g, nil)
+	report(t, r)
+	report(t, r)
+	session := g.observations[0].SessionID
+	if want := []cellapi.Observation{{SessionID: session, ReportSeq: 1}, {SessionID: session, ReportSeq: 2}}; session == "" ||
+		!reflect.DeepEqual(g.observations, want) {
+		t.Fatalf("observations %+v, want reports 1 and 2 of one session", g.observations)
+	}
+	if want := []string{"observe", uid, "observe", uid}; !reflect.DeepEqual(g.order, want) {
+		t.Fatalf("requests %v, want each report opened before its status", g.order)
+	}
+	for i, s := range g.reportsOf(uid) {
+		if s.SessionID != session || s.ReportSeq != int64(i+1) {
+			t.Fatalf("status %d in session %s at report %d, want session %s at report %d", i, s.SessionID, s.ReportSeq, session, i+1)
+		}
+	}
+
+	report(t, newReporter(t, g, nil))
+	if other := g.observations[2]; other.SessionID == session || other.ReportSeq != 1 {
+		t.Fatalf("a new reporter opened %+v, want report 1 of a new session", other)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	started := newReporter(t, g, func(c *deliveryagent.ReporterConfig) {
+		c.Sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
+	})
+	report(t, started)
+	before := g.observations[len(g.observations)-1]
+	if err := started.Start(ctx); err != nil {
+		t.Fatalf("Start = %v", err)
+	}
+	if after := g.observations[len(g.observations)-1]; after.SessionID == before.SessionID || after.ReportSeq != 1 {
+		t.Fatalf("Start opened %+v after %+v, want report 1 of a new session", after, before)
+	}
+}
+
+// A report whose opening is refused sends nothing: a session another agent replaced is
+// ErrSessionReplaced, a refusal of the cell is ErrNotServed, and a lost answer is the
+// report's failure.
+func TestReporterSendsNothingInAReportItCouldNotOpen(t *testing.T) {
+	e := delivered(t, "not opened")
+	uid := e.id.EnvironmentUID
+	forbidden := &cellapi.RefusalError{StatusCode: 403, Code: cellapi.CodeForbidden, Message: "not admitted"}
+	for name, tc := range map[string]struct {
+		g    *statusGateway
+		want error
+	}{
+		"replaced":  {&statusGateway{versions: map[string]int64{uid: 2}, observeOutcome: cellapi.OutcomeStale}, deliveryagent.ErrSessionReplaced},
+		"forbidden": {&statusGateway{versions: map[string]int64{uid: 2}, observeErr: forbidden}, deliveryagent.ErrNotServed},
+		"lost":      {&statusGateway{versions: map[string]int64{uid: 2}, observeErr: errLost}, cellapi.ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := newReporter(t, tc.g, nil).Report(context.Background()); !errors.Is(err, tc.want) {
+				t.Fatalf("Report = %v, want %v", err, tc.want)
+			}
+			if len(tc.g.asked) != 0 || len(tc.g.reports) != 0 {
+				t.Fatalf("asked %v and reported %+v in a report that was not opened", tc.g.asked, tc.g.reports)
+			}
+		})
+	}
+}
+
+// The status carries the release's components as the cell operator wrote them, so the
+// API can tell which components of the intent are healthy.
+func TestReporterReportsTheReleasesComponents(t *testing.T) {
+	e := delivered(t, "components")
+	operator := cell.As(t, celltest.ServiceAccount(celltest.OperatorSA))
+	rel := e.release(t)
+	rel.Status.Components = []loopruntimev1.ComponentStatus{
+		{Name: "web", Role: "server-direct", Epoch: 1, Revision: 1, Generation: rel.Generation, State: loopruntimev1.ComponentReady, Reason: "Available", Message: "not reported"},
+		{Name: "jobs", Role: "worker-replicas", Epoch: 1, Revision: 1, Generation: rel.Generation, State: loopruntimev1.ComponentProgressing, Reason: "RolloutInProgress"},
+	}
+	if err := operator.Status().Update(context.Background(), rel); err != nil {
+		t.Fatalf("update the release's components: %v", err)
+	}
+	g := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 2}}
+	report(t, newReporter(t, g, nil))
+	want := []cellapi.Component{
+		{Name: "web", Role: "server-direct", Epoch: 1, Revision: 1, Generation: rel.Generation, State: "Ready", Reason: "Available"},
+		{Name: "jobs", Role: "worker-replicas", Epoch: 1, Revision: 1, Generation: rel.Generation, State: "Progressing", Reason: "RolloutInProgress"},
+	}
+	got := onlyReport(t, g, e.id.EnvironmentUID).Components
+	sortComponents := func(cs []cellapi.Component) {
+		sort.Slice(cs, func(i, j int) bool { return cs[i].Name < cs[j].Name })
+	}
+	sortComponents(got)
+	sortComponents(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("components %+v, want %+v", got, want)
 	}
 }
