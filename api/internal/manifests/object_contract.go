@@ -104,6 +104,9 @@ const (
 	ProducerKEDA                  Producer = "keda"
 	ProducerCertManager           Producer = "cert-manager"
 	ProducerExternalSecrets       Producer = "external-secrets"
+	// ProducerCellOperator: the cell operator creates it from the release's
+	// protocol, not from a rendered document (the AnalysisRun of a promotion).
+	ProducerCellOperator Producer = "cell-operator"
 )
 
 // ObjectOrigin says who writes, checks and cleans up an object.
@@ -119,6 +122,10 @@ const (
 	// OriginDerived: a controller derives it from another object; the cell
 	// operator never writes it.
 	OriginDerived ObjectOrigin = "derived"
+	// OriginOperator: the cell operator creates it as a step of its protocol
+	// (a promotion's AnalysisRun, plan §6.2), and another controller writes
+	// its status.
+	OriginOperator ObjectOrigin = "operator"
 )
 
 // ApplyPolicy is how the cell operator writes an object.
@@ -280,12 +287,7 @@ const (
 	DeleteBackground       DeletionRule = "background"         // DELETE with background propagation, then confirm absence
 	DeleteForegroundNoPods DeletionRule = "foreground-no-pods" // foreground propagation, owner checked, no pod left
 	DeleteByOwner          DeletionRule = "by-owner"           // garbage collected through its controller owner reference
-	// DeleteAfterCertificate: the operator deletes the Secret a Certificate
-	// names in spec.secretName after the Certificate is gone. cert-manager
-	// v1.21.4 sets no owner reference on it by default
-	// (enableCertificateOwnerRef: false) and the cell install keeps the default.
-	DeleteAfterCertificate DeletionRule = "after-certificate"
-	DeleteNever            DeletionRule = "never" // the operator never deletes it
+	DeleteNever            DeletionRule = "never"              // the operator never deletes it
 )
 
 // ObjectContract is what the cell operator does with an object of one kind
@@ -304,6 +306,13 @@ type ObjectContract struct {
 	// RecreateOnImmutableChange allows a delete and create when an apply is
 	// refused for an immutable field.
 	RecreateOnImmutableChange bool
+	// UpdatesAfterCreate: under ApplyCreateOnly, the operator later writes the
+	// fields its protocol names (a run's Job: suspension and cancellation).
+	UpdatesAfterCreate bool
+	// Watched: the operator reads the objects of a kind it does not write across the cell,
+	// for the health and diagnostics of what it applies. A kind it writes is always read.
+	// The cell operator's ClusterRole grants what OperatorAccess derives from this.
+	Watched bool
 }
 
 // FieldsExcludedFromApply returns the fields the operator leaves out of its
@@ -371,7 +380,7 @@ var objectContracts = []ObjectContract{
 		Health: HealthExists, Deletion: DeleteBackground},
 	{Group: "batch", Kind: "Job", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyCreateOnly,
 		Fields: []FieldOwnership{{Path: "status", When: ModalityAlways, Manager: ownerJobController, Write: WriteNever}},
-		Health: HealthJobTerminal, Deletion: DeleteForegroundNoPods},
+		Health: HealthJobTerminal, Deletion: DeleteForegroundNoPods, UpdatesAfterCreate: true},
 
 	{Group: "networking.k8s.io", Kind: "NetworkPolicy", Producer: ProducerEnvironmentController, Origin: OriginPlatformController, Apply: ApplyNone,
 		Health: HealthNotChecked, Deletion: DeleteNever},
@@ -383,18 +392,28 @@ var objectContracts = []ObjectContract{
 	// Derived by controllers from other objects. The operator never writes
 	// them; it resolves their producer from a verified controller owner
 	// reference (ResolveProducer).
-	{Group: "apps", Kind: "ReplicaSet", Producer: ProducerKubernetes, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	{Group: "apps", Kind: "ReplicaSet", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	{Group: "", Kind: "Pod", Producer: ProducerKubernetes, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	{Group: "argoproj.io", Kind: "AnalysisRun", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
+	{Group: "apps", Kind: "ReplicaSet", Producer: ProducerKubernetes, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner, Watched: true},
+	{Group: "apps", Kind: "ReplicaSet", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner, Watched: true},
+	{Group: "", Kind: "Pod", Producer: ProducerKubernetes, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner, Watched: true},
+	{Group: "argoproj.io", Kind: "AnalysisRun", Producer: ProducerRollouts, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner, Watched: true},
 	// KEDA 2.21.2 creates the HPA of a ScaledObject with a controller
 	// reference to it (controllers/keda/hpa.go).
 	{Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Producer: ProducerKEDA, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
 	// The secret sync writes ExternalSecrets with creationPolicy: Owner
 	// (api/internal/k8s/secretsync/secret_k8s_manager.go).
 	{Group: "", Kind: "Secret", Producer: ProducerExternalSecrets, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
-	{Group: "", Kind: "Secret", Producer: ProducerCertManager, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteAfterCertificate},
+	// cert-manager v1.21.4 sets a controller reference to the Certificate on
+	// its Secret with enableCertificateOwnerRef, which the cells' install turns
+	// on (infra/helm/cert-manager/values.yaml).
+	{Group: "", Kind: "Secret", Producer: ProducerCertManager, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
 	{Group: "cert-manager.io", Kind: "CertificateRequest", Producer: ProducerCertManager, Origin: OriginDerived, Apply: ApplyNone, Health: HealthNotChecked, Deletion: DeleteByOwner},
+
+	// The AnalysisRun of a promotion: the operator creates it and sets its
+	// spec, and the Argo analysis controller runs it and writes its status
+	// (plan §6.2). It hangs from its revision's ownership root.
+	{Group: "argoproj.io", Kind: "AnalysisRun", Producer: ProducerCellOperator, Origin: OriginOperator, Apply: ApplyCreateOnly,
+		Fields: []FieldOwnership{{Path: "status", When: ModalityAlways, Manager: "argo-rollouts analysis controller", Write: WriteNever}},
+		Health: HealthNotChecked, Deletion: DeleteByOwner},
 }
 
 // ContractFor returns what the operator does with a kind from a producer.

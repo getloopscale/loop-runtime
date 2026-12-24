@@ -36,11 +36,13 @@ type typeMatrixContract struct {
 }
 
 // TypeMatrixJSON is the type matrix as the operators module reads it: every kind of
-// kindRegistry and every contract of objectContracts, in their order, as indented JSON.
+// kindRegistry and every contract of objectContracts, in their order, and what the cell
+// operator's ClusterRole grants on them (OperatorAccess), as indented JSON.
 func TypeMatrixJSON() ([]byte, error) {
 	file := struct {
-		Kinds     []typeMatrixKind     `json:"kinds"`
-		Contracts []typeMatrixContract `json:"contracts"`
+		Kinds          []typeMatrixKind     `json:"kinds"`
+		Contracts      []typeMatrixContract `json:"contracts"`
+		OperatorAccess []ResourceAccess     `json:"operatorAccess"`
 	}{Kinds: []typeMatrixKind{}, Contracts: []typeMatrixContract{}}
 	for _, k := range kindRegistry {
 		file.Kinds = append(file.Kinds, typeMatrixKind{Group: k.Group, Kind: k.Kind, Resource: k.Resource, Version: k.Version, Namespaced: k.Namespaced})
@@ -49,6 +51,11 @@ func TypeMatrixJSON() ([]byte, error) {
 		file.Contracts = append(file.Contracts, typeMatrixContract{Group: c.Group, Kind: c.Kind, Producer: c.Producer, Origin: c.Origin,
 			Apply: c.Apply, Deletion: c.Deletion, Health: c.Health})
 	}
+	access, err := OperatorAccess()
+	if err != nil {
+		return nil, err
+	}
+	file.OperatorAccess = access
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetIndent("", "  ")
