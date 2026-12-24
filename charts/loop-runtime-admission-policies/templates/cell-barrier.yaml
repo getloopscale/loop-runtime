@@ -1,6 +1,9 @@
 {{- if .Values.cellBarrier.enabled }}
 {{- $b := .Values.cellBarrier }}
 {{- $ns := "loop-runtime-system" }}
+{{- if not (has .Release.Namespace (list "cosign-system" $ns)) }}
+{{- fail (printf "cellBarrier: the release keeps its Helm revisions in %s, which the barrier's registrations do not exempt (--startup-namespaces): a repair of a barrier that is down could not be installed" .Release.Namespace) }}
+{{- end }}
 {{- if ne .Values.cellDelivery.operatorServiceAccount "loop-runtime-delivery-operator" }}
 {{- fail "cellBarrier: files/cell-barrier-registrations.yaml fences loop-runtime-delivery-operator; regenerate it (TestChartRegistersWhatTheServerAnswers) for another operator" }}
 {{- end }}
@@ -170,6 +173,28 @@ spec:
       port: 443
       targetPort: webhook
 ---
+# The API server calls the webhook from outside the cluster's pods (on EKS, from the control
+# plane's network interfaces in the VPC), so no pod or namespace selector names it. The
+# namespace denies all ingress by default (infra/helm/network-policies).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-loop-runtime-barrier
+  namespace: {{ $ns }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-barrier
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: webhook
+          protocol: TCP
+        - port: health
+          protocol: TCP
+---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -223,9 +248,12 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       topologySpreadConstraints:
+        # A node the pods do not tolerate (a dedicated sandbox node) counts for no skew, so
+        # the surge pod of a rollout finds a place on three nodes.
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
           whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
           labelSelector:
             matchLabels:
               app.kubernetes.io/name: loop-runtime-barrier
@@ -248,8 +276,11 @@ spec:
             - --controller=barrier-server
             - --operator=system:serviceaccount:{{ $ns }}:loop-runtime-delivery-operator
             - --fenced-controllers=system:serviceaccount:cert-manager:cert-manager,system:serviceaccount:external-secrets:external-secrets
-            - --exclusion-system={{ join "," $b.exclusionSystem }}
-            - --startup-namespaces=cert-manager
+            - --exclusion-system={{ join "," (concat $b.exclusionSystem (list (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.agentServiceAccount) (printf "system:serviceaccount:%s:%s" $ns .Values.cellDelivery.registryWriterServiceAccount))) }}
+            # cert-manager renews the server's key pair, and the cell helmfile keeps this
+            # release's Helm revisions in cosign-system: a repair of the barrier creates one
+            # there.
+            - --startup-namespaces=cert-manager,cosign-system
             - --platform-namespace={{ $ns }}
             - --tls-dir=/var/run/loop-runtime/tls
             - --webhook-bind-address=:9443

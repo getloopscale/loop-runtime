@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrierserver"
 )
@@ -108,6 +109,16 @@ func fakeAPIServer(t *testing.T) *httptest.Server {
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// liveClient is a client of fakeAPIServer.
+func liveClient(t *testing.T) client.Client {
+	t.Helper()
+	c, err := barrierserver.NewLiveClient(&rest.Config{Host: fakeAPIServer(t).URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func freeAddress(t *testing.T) string {
