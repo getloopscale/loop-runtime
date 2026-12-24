@@ -5,6 +5,7 @@ package releaseprop
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -35,6 +36,7 @@ type Injector struct {
 	// lost are the Audit-IDs of the writes whose answer the injector took away.
 	lost   []string
 	writes int
+	sent   []string
 }
 
 // NewInjector injects faults into the writes of the operators that apply one release.
@@ -51,6 +53,14 @@ func (in *Injector) Fired() []Fault {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return append([]Fault(nil), in.fired...)
+}
+
+// Trace returns the writes the injector counted, numbered as the faults count them, each with
+// the fault that hit it: what a failure needs to be read without a replay.
+func (in *Injector) Trace() []string {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return append([]string(nil), in.sent...)
 }
 
 // Lost returns the Audit-IDs of the writes the injector sent and whose answer it took away:
@@ -122,9 +132,12 @@ func (t *operatorTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	in.writes++
 	n := in.writes
 	kind, hit := in.faults[n]
+	line := fmt.Sprintf("%d. %s %s", n, req.Method, req.URL.Path)
 	if hit {
 		in.fired = append(in.fired, Fault{Write: n, Kind: kind})
+		line += " <- " + string(kind)
 	}
+	in.sent = append(in.sent, line)
 	in.mu.Unlock()
 	if !hit {
 		return t.next.RoundTrip(req)
