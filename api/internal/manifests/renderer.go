@@ -192,22 +192,39 @@ type RenderInput struct {
 // B14 (MEET-2026-04-23-058): ClusterIssuerName is required. Callers MUST
 // populate it from Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER).
 func RenderDocs(input RenderInput) ([]K8sDoc, error) {
+	perApp, shared, err := renderAppDocs(input)
+	if err != nil {
+		return nil, err
+	}
+	var docs []K8sDoc
+	for _, d := range perApp {
+		docs = append(docs, d...)
+	}
+	return append(docs, shared...), nil
+}
+
+// renderAppDocs renders every app of the input, the documents of each app apart, and the
+// documents the environment's apps share (the interceptor's Service), in the order
+// RenderDocs emits them. A render that names one object twice, within an app or across two,
+// is refused before anything is written.
+func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
 	if input.ClusterIssuerName == "" {
-		return nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
+		return nil, nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
 	}
 	if input.Plan == "" {
-		return nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
+		return nil, nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
 	}
 	for _, app := range input.Apps {
 		if app.Type != ServiceTypeWorker && input.AppRequestBodyLimit == 0 {
-			return nil, fmt.Errorf("manifests.Render: AppRequestBodyLimit is required for the route of app %q: resolve it with ResolveTenantPlan (#678)", app.Name)
+			return nil, nil, fmt.Errorf("manifests.Render: AppRequestBodyLimit is required for the route of app %q: resolve it with ResolveTenantPlan (#678)", app.Name)
 		}
 	}
 	scope, err := newRenderScope(input)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var raw []string
+	perApp := make([][]K8sDoc, 0, len(input.Apps))
+	var all []K8sDoc
 	for _, app := range input.Apps {
 		// T3.3 (plan simplify-deploy-loopzerokit-only v2.0): frontend/static delivery
 		// removed — the fixed stack is server|worker only (D5). Unknown/empty
@@ -216,31 +233,40 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 		if app.Type == ServiceTypeWorker {
 			render = renderWorkerApp
 		}
-		docs, err := render(scope, app)
+		raw, err := render(scope, app)
 		if err != nil {
-			return nil, fmt.Errorf("manifests: app %q: %w", app.Name, err)
+			return nil, nil, fmt.Errorf("manifests: app %q: %w", app.Name, err)
 		}
-		raw = append(raw, docs...)
+		docs := make([]K8sDoc, 0, len(raw))
+		for _, body := range raw {
+			docs = append(docs, K8sDoc{YAML: body})
+		}
+		perApp = append(perApp, docs)
+		all = append(all, docs...)
 	}
-	shared, err := buildEnvironmentRouting(scope)
+	sharedRaw, err := buildEnvironmentRouting(scope)
 	if err != nil {
-		return nil, fmt.Errorf("manifests: environment routing: %w", err)
+		return nil, nil, fmt.Errorf("manifests: environment routing: %w", err)
 	}
-	raw = append(raw, shared...)
-	docs := make([]K8sDoc, 0, len(raw))
-	for _, body := range raw {
-		docs = append(docs, K8sDoc{YAML: body})
+	shared := make([]K8sDoc, 0, len(sharedRaw))
+	for _, body := range sharedRaw {
+		shared = append(shared, K8sDoc{YAML: body})
 	}
+	all = append(all, shared...)
 	// Identity comes from each document's structured fields, and a render
 	// that names one object twice is refused before anything is written.
-	ids, err := CheckUniqueObjects(docs)
+	ids, err := CheckUniqueObjects(all)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for i, id := range ids {
-		docs[i].Kind, docs[i].Name, docs[i].Namespace = id.Kind, id.Name, id.Namespace
+	i := 0
+	for _, docs := range append(perApp, shared) {
+		for j := range docs {
+			docs[j].Kind, docs[j].Name, docs[j].Namespace = ids[i].Kind, ids[i].Name, ids[i].Namespace
+			i++
+		}
 	}
-	return docs, nil
+	return perApp, shared, nil
 }
 
 // Render generates Kubernetes manifests (Deployment, Service, IngressRoute)
