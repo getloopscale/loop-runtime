@@ -341,3 +341,73 @@ func TestCheck_LIVE_PlatformChartsGrantNoClusterWideSecrets(t *testing.T) {
 		}
 	}
 }
+
+// Both branches of a conditional that switches a rule's resources are audited: the
+// else branch is the one a values file renders.
+func TestCheck_ResourcesSwitchedByAConditional_FAIL(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "switched", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: [""]
+    {{- if .Values.pods }}
+    resources: ["pods"]
+    {{- else }}
+    resources: ["configmaps"]
+    {{- end }}
+    verbs: ["get"]
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Pass || len(out.Hits) != 1 || out.Hits[0].Resources != "configmaps" {
+		t.Fatalf("want 1 configmaps hit from the else branch, got pass=%v hits=%+v", out.Pass, out.Hits)
+	}
+}
+
+// A template action that writes YAML (toYaml, include, tpl) inside rules writes rules the
+// file does not show: fail closed, even when the rules around it parse.
+func TestCheck_RulesWrittenByAnAction_FailsClosed(t *testing.T) {
+	for name, line := range map[string]string{
+		"toYaml at the list's indentation": `  {{- toYaml .Values.extraRules | nindent 2 }}`,
+		"include inside a rule":            `    {{- include "extra.resources" . | nindent 4 }}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeChart(t, tmp, "extra", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+`+line+"\n")
+			if out, err := Check(Config{RepoRoot: tmp}); err == nil {
+				t.Fatalf("want an error for rules an action writes, got nil (fail-open): %+v", out)
+			}
+		})
+	}
+}
+
+// The labels every chart writes with include stay readable: an action that writes YAML
+// outside rules is not a rule.
+func TestCheck_IncludedLabels_PASS(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "labels", `{{- if .Values.rbac.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: x
+  labels:
+    {{- include "x.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+{{- end }}
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil || !out.Pass {
+		t.Fatalf("want PASS, got pass=%v err=%v hits=%+v", out.Pass, err, out.Hits)
+	}
+}

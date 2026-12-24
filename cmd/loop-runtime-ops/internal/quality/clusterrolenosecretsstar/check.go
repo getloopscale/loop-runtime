@@ -21,8 +21,11 @@
 //
 // Template action lines are blanked and template expressions inside a line
 // are replaced by a placeholder, so the file parses as YAML with its own line
-// numbers. A rule the template produces from values cannot be audited from
-// the file, and is an error, never a clean result.
+// numbers. Every occurrence of a key is read, so both branches of a
+// conditional are audited. An action alone on a line that writes YAML
+// (toYaml, include) leaves a marker key: a rule, a rules list or a document it
+// lands in cannot be audited from the file, and is an error, never a clean
+// result.
 package clusterrolenosecretsstar
 
 import (
@@ -34,6 +37,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -69,6 +73,21 @@ var scanDirs = []string{"charts", "infra/helm"}
 // actionLineRe matches a line that holds template actions only, such as
 // `{{- if .Values.x }}` or `{{- include "x" . | nindent 4 }}`.
 var actionLineRe = regexp.MustCompile(`^\s*(\{\{.*?\}\}\s*)+$`)
+
+// controlActionRe matches an action that writes nothing: a conditional, a loop,
+// a scope, a definition, a comment, a variable or a failure. Any other action
+// alone on a line writes YAML the file does not show.
+var controlActionRe = regexp.MustCompile(`^\{\{-?\s*(if\b|else\b|end\b|range\b|with\b|define\b|/\*|\$[A-Za-z_][A-Za-z0-9_]*\s*:?=|fail\b)`)
+
+// actionRe matches one template action.
+var actionRe = regexp.MustCompile(`\{\{.*?\}\}`)
+
+// indentRe reads the indentation an action asks for with nindent or indent.
+var indentRe = regexp.MustCompile(`\bn?indent\s+(\d+)`)
+
+// writtenKeyPrefix names the key that stands in for YAML an action writes. A
+// rule or a document holding one cannot be audited.
+const writtenKeyPrefix = "TEMPLATE_WRITES_HERE_"
 
 // expressionRe matches one template expression inside a line.
 var expressionRe = regexp.MustCompile(`\{\{.*?\}\}`)
@@ -149,6 +168,20 @@ func untemplate(raw []byte) []byte {
 	for i, line := range lines {
 		if actionLineRe.MatchString(line) {
 			lines[i] = ""
+			for _, action := range actionRe.FindAllString(line, -1) {
+				if controlActionRe.MatchString(action) {
+					continue
+				}
+				// The action writes YAML. A key in its place keeps the file
+				// parsing where the output is a mapping entry (labels), and
+				// makes the rule or the rules list it lands in unreadable.
+				indent := len(line) - len(strings.TrimLeft(line, " "))
+				if m := indentRe.FindStringSubmatch(action); m != nil {
+					indent, _ = strconv.Atoi(m[1])
+				}
+				lines[i] = fmt.Sprintf("%s%s%d: x", strings.Repeat(" ", indent), writtenKeyPrefix, i+1)
+				break
+			}
 			continue
 		}
 		lines[i] = expressionRe.ReplaceAllString(line, templatedPlaceholder)
@@ -167,59 +200,102 @@ func scanDocument(doc *yaml.Node, relPath string) ([]Hit, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, nil
 	}
-	if kind := mappingValue(root, "kind"); kind != nil && kind.Value != "ClusterRole" {
-		return nil, nil
+	for _, kind := range mappingValues(root, "kind") {
+		if kind.Value != "ClusterRole" {
+			return nil, nil
+		}
 	}
-	rules := mappingValue(root, "rules")
-	if rules == nil {
-		return nil, nil
+	if line := writtenKey(root); line != 0 {
+		return nil, fmt.Errorf("line %d: the template writes this ClusterRole's top level, which cannot be audited", line)
 	}
-	if rules.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("line %d: rules is not a list the gate can read", rules.Line)
+	var hits []Hit
+	// Every occurrence of a key is read: the branches of a conditional leave one
+	// each, and any of them can be the one that renders.
+	for _, rules := range mappingValues(root, "rules") {
+		if rules.Kind != yaml.SequenceNode {
+			return nil, fmt.Errorf("line %d: rules is not a list the gate can read", rules.Line)
+		}
+		ruleHits, err := scanRules(rules, relPath)
+		if err != nil {
+			return nil, err
+		}
+		hits = append(hits, ruleHits...)
 	}
+	return hits, nil
+}
+
+// scanRules audits one rules list.
+func scanRules(rules *yaml.Node, relPath string) ([]Hit, error) {
 	var hits []Hit
 	for _, rule := range rules.Content {
 		if rule.Kind != yaml.MappingNode {
 			return nil, fmt.Errorf("line %d: a rule is produced by the template and cannot be audited", rule.Line)
 		}
-		groups, err := stringList(mappingValue(rule, "apiGroups"))
-		if err != nil {
-			return nil, fmt.Errorf("line %d: apiGroups: %w", rule.Line, err)
+		if line := writtenKey(rule); line != 0 {
+			return nil, fmt.Errorf("line %d: the template writes part of this rule, which cannot be audited", line)
+		}
+		var groups []string
+		for _, node := range mappingValues(rule, "apiGroups") {
+			list, err := stringList(node)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: apiGroups: %w", rule.Line, err)
+			}
+			groups = append(groups, list...)
 		}
 		if !slices.Contains(groups, "") && !slices.Contains(groups, "*") {
 			continue
 		}
-		resourcesNode := mappingValue(rule, "resources")
-		resources, err := stringList(resourcesNode)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: resources: %w", rule.Line, err)
-		}
-		for _, res := range resources {
-			if !slices.Contains(guardedResources, res) {
-				continue
+		for _, resourcesNode := range mappingValues(rule, "resources") {
+			resources, err := stringList(resourcesNode)
+			if err != nil {
+				return nil, fmt.Errorf("line %d: resources: %w", rule.Line, err)
 			}
-			hits = append(hits, Hit{
-				File:      relPath,
-				Line:      resourcesNode.Line,
-				Resources: res,
-				Reason: fmt.Sprintf(
-					"ClusterRole grants %s in the core group cluster-wide, which reads or writes every credential on the cluster (deep review finding #1, #1374)",
-					res),
-				Suggestion: "grant the Secrets the code uses in a namespaced Role in the namespace that holds them, with resourceNames where the names are fixed",
-			})
+			hits = append(hits, guardedHits(resources, resourcesNode.Line, relPath)...)
 		}
 	}
 	return hits, nil
 }
 
-// mappingValue returns the value node of key in a mapping, or nil.
-func mappingValue(m *yaml.Node, key string) *yaml.Node {
+// guardedHits reports each guarded resource of one resources list.
+func guardedHits(resources []string, line int, relPath string) []Hit {
+	var hits []Hit
+	for _, res := range resources {
+		if !slices.Contains(guardedResources, res) {
+			continue
+		}
+		hits = append(hits, Hit{
+			File:      relPath,
+			Line:      line,
+			Resources: res,
+			Reason: fmt.Sprintf(
+				"ClusterRole grants %s in the core group cluster-wide, which reads or writes every credential on the cluster (deep review finding #1, #1374)",
+				res),
+			Suggestion: "grant the Secrets the code uses in a namespaced Role in the namespace that holds them, with resourceNames where the names are fixed",
+		})
+	}
+	return hits
+}
+
+// mappingValues returns the value node of every occurrence of key in a mapping.
+func mappingValues(m *yaml.Node, key string) []*yaml.Node {
+	var out []*yaml.Node
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
-			return m.Content[i+1]
+			out = append(out, m.Content[i+1])
 		}
 	}
-	return nil
+	return out
+}
+
+// writtenKey returns the line of a key that stands in for YAML a template
+// action writes into this mapping, or 0.
+func writtenKey(m *yaml.Node) int {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if strings.HasPrefix(m.Content[i].Value, writtenKeyPrefix) {
+			return m.Content[i].Line
+		}
+	}
+	return 0
 }
 
 // stringList reads a list of scalars. A missing list is empty; a templated
