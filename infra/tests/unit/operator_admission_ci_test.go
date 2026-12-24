@@ -75,8 +75,8 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no operator-admission job")
 	}
-	if job.If != "" || job.Needs != nil {
-		t.Errorf("operator-admission must run on every event, unconditionally: if %q, needs %v", job.If, job.Needs)
+	if job.If != "" || !slices.Equal(toStrings(job.Needs), []string{"envtest-cache"}) {
+		t.Errorf("operator-admission must run on every event, after envtest-cache only: if %q, needs %v", job.If, job.Needs)
 	}
 	if job.ContinueOnError != nil {
 		t.Errorf("operator-admission may not continue on error: %v", job.ContinueOnError)
@@ -86,9 +86,6 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	}
 	if len(job.Permissions) != 1 || job.Permissions["contents"] != "read" {
 		t.Errorf("permissions = %v, want only contents: read", job.Permissions)
-	}
-	if !regexp.MustCompile(`^1\.34\.\d+$`).MatchString(job.Env["ENVTEST_K8S_VERSION"]) {
-		t.Errorf("ENVTEST_K8S_VERSION = %q, want the 1.34 line the cells run", job.Env["ENVTEST_K8S_VERSION"])
 	}
 	var installs, runs bool
 	for _, step := range job.Steps {

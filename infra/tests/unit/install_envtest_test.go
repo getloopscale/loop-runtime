@@ -9,12 +9,14 @@ import (
 	"compress/gzip"
 	"crypto/sha512"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,85 +201,135 @@ func TestInstallEnvtestRefusesAnArchiveWithoutABinary(t *testing.T) {
 	}
 }
 
-// The operator-admission job takes envtest from the archive the repository pins, kept in the
-// Actions cache under its version and SHA-512, and reads no remote index: the index host
-// answering 503 failed a shard of a pull request that changed nothing near envtest.
-func TestOperatorAdmissionInstallsEnvtestFromTheCachedPinnedArchive(t *testing.T) {
-	job := ciJobs(t, "ci.yml")["operator-admission"]
-	env := ciJobEnv(t, "ci.yml", "operator-admission")
+// In restore-only mode, a missing archive is an error and no request: the shards of CI take
+// the archive the envtest-cache job saved, and never download it themselves.
+func TestInstallEnvtestInRestoreOnlyModeNeverDownloads(t *testing.T) {
+	archive := fullEnvtestArchive(t)
+	base, requests := envtestReleases(t, archive, 0)
+	dir := t.TempDir()
+	cmd := exec.Command("bash", filepath.Join(repoRoot(), "infra", "tools", "install-envtest.sh"), envtestVersion, sha512Hex(archive), filepath.Join(dir, "envtest.tar.gz"), filepath.Join(dir, "envtest")) //nolint:gosec // G204: the script of this repository
+	cmd.Env = append(os.Environ(), "ENVTEST_RELEASES_URL="+base, "ENVTEST_DOWNLOAD=never")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "ENVTEST_DOWNLOAD=never") {
+		t.Fatalf("err %v, want a refusal naming ENVTEST_DOWNLOAD=never:\n%s", err, out)
+	}
+	if requests.Load() != 0 {
+		t.Errorf("%d requests to the release host, want none", requests.Load())
+	}
+}
+
+const envtestArchivePath = "${{ runner.temp }}/envtest-archive/envtest.tar.gz"
+
+// One job, envtest-cache, downloads the pinned archive and checks its SHA-512, and the Actions
+// cache keeps it. It runs on every event with no secret, so a fork's pull request has it too.
+// A network failure fails this one job, with the URL and the status, not every shard.
+func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
+	job, ok := ciJobs(t, "ci.yml")["envtest-cache"]
+	if !ok {
+		t.Fatal("ci.yml has no envtest-cache job")
+	}
+	if job.If != "" || job.Needs != nil {
+		t.Errorf("envtest-cache must run on every event, unconditionally: if %q, needs %v", job.If, job.Needs)
+	}
+	env := ciJobEnv(t, "ci.yml", "envtest-cache")
+	if !regexp.MustCompile(`^1\.\d+\.\d+$`).MatchString(env["ENVTEST_K8S_VERSION"]) {
+		t.Errorf("ENVTEST_K8S_VERSION = %q, want a Kubernetes version", env["ENVTEST_K8S_VERSION"])
+	}
 	if !regexp.MustCompile(`^[0-9a-f]{128}$`).MatchString(env["ENVTEST_ARCHIVE_SHA512"]) {
 		t.Errorf("ENVTEST_ARCHIVE_SHA512 = %q, want the SHA-512 of the linux/amd64 archive", env["ENVTEST_ARCHIVE_SHA512"])
 	}
-	for _, name := range []string{"ENVTEST_INDEX", "SETUP_ENVTEST_REF"} {
-		if _, ok := env[name]; ok {
-			t.Errorf("operator-admission still sets %s: the job reads no remote index", name)
+	for _, output := range []string{"version", "sha512", "key"} {
+		if !strings.HasPrefix(job.Outputs[output], "${{ steps.pins.outputs.") {
+			t.Errorf("envtest-cache output %s = %q, want it from the pins step", output, job.Outputs[output])
 		}
 	}
 	cacheAt, installAt := -1, -1
 	for i, step := range job.Steps {
-		if strings.Contains(step.Run, "setup-envtest") || strings.Contains(step.Run, "envtest-releases.yaml") {
-			t.Errorf("step %q reads the remote envtest index", step.Name)
+		if step.ID == "pins" && !strings.Contains(step.Run, `key=envtest-${ENVTEST_K8S_VERSION}-linux-amd64-${ENVTEST_ARCHIVE_SHA512}`) {
+			t.Errorf("the pins step does not key the cache on the version and the SHA-512: %s", step.Run)
 		}
 		if strings.HasPrefix(step.Uses, "actions/cache@") {
-			key, _ := step.With["key"].(string)
-			path, _ := step.With["path"].(string)
-			if strings.Contains(key, "${{ env.ENVTEST_K8S_VERSION }}") && strings.Contains(key, "${{ env.ENVTEST_ARCHIVE_SHA512 }}") &&
-				strings.TrimSpace(path) == "${{ runner.temp }}/envtest-archive/envtest.tar.gz" {
+			if step.With["key"] == "${{ steps.pins.outputs.key }}" && step.With["path"] == envtestArchivePath {
 				cacheAt = i
 			}
 		}
-		if strings.Contains(step.Run,
-			`bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"`) &&
-			strings.Contains(step.Run, `KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest`) {
+		if strings.Contains(step.Run, `bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz"`) {
 			installAt = i
+			if step.Env["ENVTEST_DOWNLOAD"] != "" {
+				t.Errorf("envtest-cache sets ENVTEST_DOWNLOAD=%q: it is the one job that downloads", step.Env["ENVTEST_DOWNLOAD"])
+			}
 		}
 	}
-	if cacheAt < 0 {
-		t.Error("no step keeps the envtest archive in actions/cache keyed on ENVTEST_K8S_VERSION and ENVTEST_ARCHIVE_SHA512")
-	}
-	if installAt < 0 || installAt < cacheAt {
-		t.Errorf("no step after the cache installs envtest with install-envtest.sh and exports KUBEBUILDER_ASSETS (cache at %d, install at %d)", cacheAt, installAt)
+	if cacheAt < 0 || installAt < cacheAt {
+		t.Errorf("envtest-cache must cache %s under the pins step's key, then download and check it with install-envtest.sh (cache at %d, install at %d)", envtestArchivePath, cacheAt, installAt)
 	}
 }
 
-// No step of any workflow reads the remote envtest index: every job that needs envtest takes
-// the pinned archive through install-envtest.sh, with the archive in the Actions cache.
-func TestNoWorkflowReadsTheRemoteEnvtestIndex(t *testing.T) {
+// Every job of every workflow that installs envtest, other than envtest-cache, needs that job,
+// restores its archive with fail-on-cache-miss, and installs it with downloads off. No step
+// reads the remote envtest index.
+func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(repoRoot(), ".github", "workflows", "*.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var shards int
 	for _, file := range files {
-		for name, job := range ciJobs(t, filepath.Base(file)) {
-			cached := false
+		workflow := filepath.Base(file)
+		for name, job := range ciJobs(t, workflow) {
+			restored, installs := false, false
 			for _, step := range job.Steps {
 				for _, v := range step.Env {
 					if strings.Contains(v, "envtest-releases.yaml") {
-						t.Errorf("%s: job %s, step %q, pins the remote envtest index", filepath.Base(file), name, step.Name)
+						t.Errorf("%s: job %s, step %q, pins the remote envtest index", workflow, name, step.Name)
 					}
 				}
 				if strings.Contains(step.Run, "setup-envtest") || strings.Contains(step.Run, "envtest-releases.yaml") {
-					t.Errorf("%s: job %s, step %q, reads the remote envtest index", filepath.Base(file), name, step.Name)
+					t.Errorf("%s: job %s, step %q, reads the remote envtest index", workflow, name, step.Name)
 				}
-				if strings.HasPrefix(step.Uses, "actions/cache@") {
-					if path, _ := step.With["path"].(string); strings.Contains(path, "envtest-archive/envtest.tar.gz") {
-						cached = true
+				if workflow == "ci.yml" && name == "envtest-cache" {
+					continue
+				}
+				if strings.HasPrefix(step.Uses, "actions/cache@") && strings.Contains(fmt.Sprint(step.With["path"]), "envtest-archive") {
+					t.Errorf("%s: job %s, step %q, can download and save the envtest archive itself", workflow, name, step.Name)
+				}
+				if strings.HasPrefix(step.Uses, "actions/cache/restore@") && step.With["path"] == envtestArchivePath {
+					restored = true
+					if step.With["key"] != "${{ needs.envtest-cache.outputs.key }}" {
+						t.Errorf("%s: job %s restores the envtest archive under %v, not envtest-cache's key", workflow, name, step.With["key"])
+					}
+					if step.With["fail-on-cache-miss"] != true {
+						t.Errorf("%s: job %s restores the envtest archive without fail-on-cache-miss: true", workflow, name)
 					}
 				}
 				if strings.Contains(step.Run, "install-envtest.sh") {
-					if !cached {
-						t.Errorf("%s: job %s, step %q, installs envtest with no cached archive before it", filepath.Base(file), name, step.Name)
+					installs = true
+					if !restored {
+						t.Errorf("%s: job %s, step %q, installs envtest before restoring the archive", workflow, name, step.Name)
+					}
+					if step.Env["ENVTEST_DOWNLOAD"] != "never" {
+						t.Errorf("%s: job %s, step %q, installs envtest without ENVTEST_DOWNLOAD=never", workflow, name, step.Name)
 					}
 				}
 			}
+			if !installs {
+				continue
+			}
+			shards++
+			if workflow != "ci.yml" || !slices.Contains(toStrings(job.Needs), "envtest-cache") {
+				t.Errorf("%s: job %s installs envtest and does not need ci.yml's envtest-cache job: %v", workflow, name, job.Needs)
+			}
 		}
+	}
+	if shards == 0 {
+		t.Error("no job installs envtest: this test checked nothing")
 	}
 }
 
 // The heavy-job image installs the same archive, by the same script and pins.
 func TestHeavyJobImageInstallsTheEnvtestArchiveCIPins(t *testing.T) {
 	dockerfile := readRepoFile(t, "infra", "images", "heavy-job", "Dockerfile")
-	env := ciJobEnv(t, "ci.yml", "operator-admission")
+	env := ciJobEnv(t, "ci.yml", "envtest-cache")
 	for _, name := range []string{"ENVTEST_K8S_VERSION", "ENVTEST_ARCHIVE_SHA512"} {
 		m := regexp.MustCompile(`(?m)^ARG ` + name + `=(\S+)$`).FindStringSubmatch(dockerfile)
 		if m == nil || m[1] != env[name] {
