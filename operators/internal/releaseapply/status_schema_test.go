@@ -14,7 +14,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,7 +32,10 @@ const futureField = "futureField"
 // newerSchemaVersion is the status schema of the newer operator the tests simulate.
 const newerSchemaVersion = loopruntimev1.EnvironmentReleaseStatusSchemaVersion + 1
 
-var newerSchemaOnce sync.Once
+var (
+	newerSchemaOnce sync.Once
+	newerSchemaErr  error
+)
 
 // installNewerSchema gives the EnvironmentRelease CRD the schema of a newer operator: the
 // same as this binary's, plus futureField at the root of the status, inside the intent and
@@ -41,10 +46,9 @@ var newerSchemaOnce sync.Once
 func installNewerSchema(t *testing.T) {
 	t.Helper()
 	cluster(t)
-	var installErr error
-	newerSchemaOnce.Do(func() { installErr = addFutureFields(context.Background()) })
-	if installErr != nil {
-		t.Fatal(installErr)
+	newerSchemaOnce.Do(func() { newerSchemaErr = addFutureFields(context.Background()) })
+	if newerSchemaErr != nil {
+		t.Fatal(newerSchemaErr)
 	}
 }
 
@@ -147,31 +151,35 @@ func releaseWithIntent(t *testing.T) types.NamespacedName {
 	return key
 }
 
-// requireNewerFieldsKept fails unless the release still holds every field the newer
-// operator wrote.
-func requireNewerFieldsKept(t *testing.T, key types.NamespacedName, intentDigest string, writeErr error) {
+// stored is the release as the API server holds it, unstructured, so it shows the fields
+// this binary does not know.
+func stored(t *testing.T, key types.NamespacedName) *unstructured.Unstructured {
 	t.Helper()
-	after := &unstructured.Unstructured{}
-	after.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
-	if err := admin.Get(context.Background(), key, after); err != nil {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
+	if err := admin.Get(context.Background(), key, u); err != nil {
 		t.Fatal(err)
+	}
+	return u
+}
+
+// requireUnchanged fails unless the release holds exactly the status of before, every
+// field of the newer operator with its value, and was not written since.
+func requireUnchanged(t *testing.T, key types.NamespacedName, before *unstructured.Unstructured, writeErr error) {
+	t.Helper()
+	after := stored(t, key)
+	if after.GetResourceVersion() != before.GetResourceVersion() {
+		t.Errorf("the release was written (resourceVersion %s, then %s; write error: %v); want no write",
+			before.GetResourceVersion(), after.GetResourceVersion(), writeErr)
+	}
+	if !equality.Semantic.DeepEqual(after.Object["status"], before.Object["status"]) {
+		t.Errorf("status %v after the older operator's write (write error: %v); want the newer operator's %v kept as it was",
+			after.Object["status"], writeErr, before.Object["status"])
 	}
 	for _, path := range [][]string{{"status", futureField}, {"status", "intent", futureField}} {
 		if _, found, _ := unstructured.NestedString(after.Object, path...); !found {
-			t.Errorf("%s is gone after the older operator wrote the status (write error: %v); want every field of the newer operator kept",
-				strings.Join(path, "."), writeErr)
+			t.Errorf("%s is gone (write error: %v); want every field of the newer operator kept", strings.Join(path, "."), writeErr)
 		}
-	}
-	components, _, _ := unstructured.NestedSlice(after.Object, "status", "components")
-	if len(components) != 1 || components[0].(map[string]any)[futureField] == nil {
-		t.Errorf("components %v after the older operator wrote the status (write error: %v); want the observation and its %s kept",
-			components, writeErr, futureField)
-	}
-	if v, _, _ := unstructured.NestedInt64(after.Object, "status", "schemaVersion"); v != newerSchemaVersion {
-		t.Errorf("status.schemaVersion %d; want the newer operator's %d kept", v, newerSchemaVersion)
-	}
-	if intent, found, _ := unstructured.NestedMap(after.Object, "status", "intent"); !found || intent["snapshotDigest"] != intentDigest {
-		t.Errorf("intent %v; want the intent kept", intent)
 	}
 }
 
@@ -188,11 +196,12 @@ func TestOlderOperatorKeepsTheStatusANewerOneWrote(t *testing.T) {
 	held := read(t, key)
 	status := *held.Status.DeepCopy()
 	status.Components[0].State = loopruntimev1.ComponentReady
+	before := stored(t, key)
 	writeErr := releaseapply.RecordStatus(context.Background(), admin, held, status)
 	if !errors.Is(writeErr, releaseapply.ErrNewerStatusSchema) {
 		t.Errorf("RecordStatus on a status of schema %d: %v; want ErrNewerStatusSchema before any write", newerSchemaVersion, writeErr)
 	}
-	requireNewerFieldsKept(t, key, held.Status.Intent.SnapshotDigest, writeErr)
+	requireUnchanged(t, key, before, writeErr)
 }
 
 // refusals reads the counter of reconciles refused for a newer status schema.
@@ -222,7 +231,7 @@ func TestOlderOperatorRefusesVisiblyAndStartsNoEffect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := refusals(t)
+	before, held := refusals(t), stored(t, key)
 	stepErr := step(t, rec, key)
 	if !errors.Is(stepErr, releaseapply.ErrNewerStatusSchema) {
 		t.Errorf("reconcile of a status of schema %d: %v; want ErrNewerStatusSchema", newerSchemaVersion, stepErr)
@@ -241,23 +250,41 @@ func TestOlderOperatorRefusesVisiblyAndStartsNoEffect(t *testing.T) {
 	if got := refusals(t) - before; got != 1 {
 		t.Errorf("the refusal counter grew by %v; want 1", got)
 	}
-	requireNewerFieldsKept(t, key, read(t, key).Status.Intent.SnapshotDigest, stepErr)
+	requireUnchanged(t, key, held, stepErr)
 }
 
 func TestOperatorWithoutTheSchemaFenceIsRefusedByTheAPIServer(t *testing.T) {
 	key := releaseWithIntent(t)
 	installNewerSchema(t)
 	applyAsNewerOperator(t, key)
+	ctx := context.Background()
+	const refusal = "status.schemaVersion stays once set"
 
 	// An operator built before the schema fence sends the status it knows and no
 	// schemaVersion, under the same field manager.
-	held := read(t, key)
-	err := admin.Status().Apply(context.Background(), client.ApplyConfigurationFromUnstructured(statusApply(key, knownStatus(held, 0))),
+	before := stored(t, key)
+	err := admin.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(statusApply(key, knownStatus(read(t, key), 0))),
 		client.FieldOwner(releaseapply.FieldManagerStatus))
-	if err == nil || !strings.Contains(err.Error(), "status.schemaVersion never goes back or away") {
+	if err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Errorf("status apply without schemaVersion over schema %d: %v; want the CRD to refuse it", newerSchemaVersion, err)
 	}
-	requireNewerFieldsKept(t, key, held.Status.Intent.SnapshotDigest, err)
+	requireUnchanged(t, key, before, err)
+
+	// A status update that leaves the status out removes all of it.
+	whole := stored(t, key)
+	delete(whole.Object, "status")
+	err = admin.Status().Update(ctx, whole)
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("status update without a status over schema %d: %v; want the CRD to refuse it", newerSchemaVersion, err)
+	}
+	requireUnchanged(t, key, before, err)
+
+	// So does a merge patch of the status to null.
+	err = admin.Status().Patch(ctx, stored(t, key), client.RawPatch(types.MergePatchType, []byte(`{"status":null}`)))
+	if err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Errorf("status merge patch to null over schema %d: %v; want the CRD to refuse it", newerSchemaVersion, err)
+	}
+	requireUnchanged(t, key, before, err)
 }
 
 func TestOperatorKeepsOperatingOnTheStatusOfItsOwnSchema(t *testing.T) {
@@ -280,6 +307,11 @@ func TestOperatorKeepsOperatingOnTheStatusOfItsOwnSchema(t *testing.T) {
 	if len(after.Status.Components) != 1 || after.Status.Components[0].State != loopruntimev1.ComponentReady || after.Status.Intent == nil ||
 		*after.Status.Intent != *held.Status.Intent {
 		t.Errorf("components %+v, intent %+v; want the observation Ready and the intent kept", after.Status.Components, after.Status.Intent)
+	}
+	// The reconciler goes on to the revision's effects too.
+	effects := &recorder{}
+	if err := step(t, reconciler(t, admin, admin, effects), key); err != nil || effects.count() != 1 {
+		t.Errorf("reconcile of a status of this operator's schema: %v, %d effects; want the effects started once", err, effects.count())
 	}
 }
 
@@ -304,5 +336,49 @@ func TestUnknownStatusFieldIsRefusedNotPruned(t *testing.T) {
 	}
 	if keep, _, _ := unstructured.NestedBool(crd.Object, "spec", "preserveUnknownFields"); keep {
 		t.Error("the CRD preserves unknown fields; want a structural schema that refuses them on apply")
+	}
+}
+
+// writeCounter is a client that counts the status writes it is asked for, and makes none.
+type writeCounter struct {
+	client.Client
+	writes int
+}
+
+func (c *writeCounter) Status() client.SubResourceWriter { return statusWriteCounter{c} }
+
+type statusWriteCounter struct {
+	*writeCounter
+}
+
+func (w statusWriteCounter) Create(context.Context, client.Object, client.Object, ...client.SubResourceCreateOption) error {
+	w.writes++
+	return errors.New("status create attempted")
+}
+
+func (w statusWriteCounter) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
+	w.writes++
+	return errors.New("status update attempted")
+}
+
+func (w statusWriteCounter) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	w.writes++
+	return errors.New("status patch attempted")
+}
+
+func (w statusWriteCounter) Apply(context.Context, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+	w.writes++
+	return errors.New("status apply attempted")
+}
+
+func TestRecordStatusRefusesANewerSchemaBeforeAnyRequest(t *testing.T) {
+	for _, v := range []int64{loopruntimev1.EnvironmentReleaseStatusSchemaVersion + 1, loopruntimev1.EnvironmentReleaseStatusSchemaVersion + 2} {
+		release := &loopruntimev1.EnvironmentRelease{}
+		release.Name, release.Namespace, release.Status.SchemaVersion = "environment", "app", v
+		c := &writeCounter{}
+		err := releaseapply.RecordStatus(context.Background(), c, release, release.Status)
+		if !errors.Is(err, releaseapply.ErrNewerStatusSchema) || c.writes != 0 {
+			t.Errorf("RecordStatus on a status of schema %d: %v after %d status writes; want ErrNewerStatusSchema before any", v, err, c.writes)
+		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -469,7 +470,7 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 	held = read(t, key)
 	intent := releaseapply.IntentOf(held)
 	held.Status = loopruntimev1.EnvironmentReleaseStatus{ObservedGeneration: held.Generation, ObservedRevision: 1, Intent: &intent,
-		Phase: loopruntimev1.ReleaseCompensating}
+		Phase: loopruntimev1.ReleaseCompensating, SchemaVersion: math.MaxInt64}
 	for i := range loopruntimev1.MaxReleaseConditions {
 		typ := fmt.Sprintf("example.com/%s%02d", strings.Repeat("T", 300), i)
 		if i < 3 {

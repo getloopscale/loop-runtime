@@ -135,16 +135,32 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "effects started on a release a newer operator wrote"},
 	{Name: "the status is recorded over a newer status schema", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)"}},
-		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote"},
-		Cause:    "want ErrNewerStatusSchema before any write"},
+		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote", "TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
+		Cause:    "want ErrNewerStatusSchema before any"},
 	{Name: "the operator refuses the status of its own schema", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v >= loopruntimev1.EnvironmentReleaseStatusSchemaVersion {"}},
+		{File: "schema.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v >= loopruntimev1.EnvironmentReleaseStatusSchemaVersion {"}},
 		CaughtBy: []string{"TestOperatorKeepsOperatingOnTheStatusOfItsOwnSchema"},
 		Cause:    "RecordStatus on a status of this operator's schema"},
-	{Name: "the status is written without the operator's schema version", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\tstatus.SchemaVersion = loopruntimev1.EnvironmentReleaseStatusSchemaVersion\n", To: "\n"}},
+	{Name: "the operator refuses only the schema right above its own", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v == loopruntimev1.EnvironmentReleaseStatusSchemaVersion+1 {"}},
+		CaughtBy: []string{"TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
+		Cause:    "RecordStatus on a status of schema 3"},
+	{Name: "the status is written without its schema version", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tst[\"schemaVersion\"] = required\n", To: "\n"}},
 		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote"},
 		Cause:    "want this operator's schema"},
+	{Name: "the status requires the newest schema its writer knows", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "required := int64(1)", To: "required := knownSchema(since)"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "want 1"},
+	{Name: "the fields of list elements are not counted", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\tcase []any:\n\t\t\tfor _, child := range v {", To: "\t\tcase []any:\n\t\t\tfor _, child := range v[:0] {"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "a_field_of_schema_2_in_one_list_element"},
+	{Name: "a status field the table does not record is written", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\tif !ok {\n\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)", To: "\t\tif false {\n\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "want ErrUnknownStatusField"},
 	{Name: "a refused release gets no event", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Events.Eventf(release, nil, corev1.EventTypeWarning,", To: "_ = fmt.Sprint(release, nil, corev1.EventTypeWarning,"}},
 		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
@@ -153,8 +169,8 @@ var mutants = []mutationtest.Mutant{
 		{File: "reconciler.go", From: "\t\tnewerStatusSchemaRefusals.Inc()\n", To: "\n"}},
 		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
 		Cause:    "the refusal counter grew by 0"},
-	{Name: "the CRD lets a status write lower or drop the schema version", Edits: []mutationtest.Edit{
-		{File: "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml", From: "rule: '!has(oldSelf.schemaVersion) ||", To: "rule: 'true ||"}},
+	{Name: "the CRD lets a status write drop the schema version or the status", Edits: []mutationtest.Edit{
+		{File: "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml", From: "rule: '!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) ||", To: "rule: 'true ||"}},
 		CaughtBy: []string{"TestOperatorWithoutTheSchemaFenceIsRefusedByTheAPIServer"},
 		Cause:    "want the CRD to refuse it"},
 }

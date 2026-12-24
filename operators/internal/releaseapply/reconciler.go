@@ -69,19 +69,10 @@ var ErrNewerStatusSchema = errors.New("the status was written by an operator wit
 // release it refuses with ErrNewerStatusSchema.
 const ReasonNewerStatusSchema = "NewerStatusSchema"
 
-// checkStatusSchema refuses a release whose status this operator cannot write back without
-// loss.
-func checkStatusSchema(release *loopruntimev1.EnvironmentRelease) error {
-	if v := release.Status.SchemaVersion; v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {
-		return fmt.Errorf("release %s/%s has status schema %d and this operator knows schema %d: %w",
-			release.Namespace, release.Name, v, loopruntimev1.EnvironmentReleaseStatusSchemaVersion, ErrNewerStatusSchema)
-	}
-	return nil
-}
-
 // RecordStatus writes what the operator's status field manager owns on the release: every
 // field of status but the conditions of other writers, which it leaves out of the apply so
-// it never shares or takes their ownership, with this operator's status schema version.
+// it never shares or takes their ownership, stamped with the lowest status schema version
+// that knows every field it holds.
 // The write is a server-side apply conditional on the UID and resourceVersion of release,
 // so a status that a newer operator wrote after the read is refused too. It refuses, with
 // ErrNewerStatusSchema and no write, a release read with a newer status schema. Every
@@ -91,7 +82,7 @@ func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 		return fmt.Errorf("record the status: %w", err)
 	}
 	status = *status.DeepCopy()
-	status.SchemaVersion = loopruntimev1.EnvironmentReleaseStatusSchemaVersion
+	status.SchemaVersion = 0
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c metav1.Condition) bool {
 		return !slices.Contains(OperatorConditions, c.Type)
 	})
@@ -99,6 +90,11 @@ func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 	if err != nil {
 		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
+	required, err := requiredSchema(fieldSince, st)
+	if err != nil {
+		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	st["schemaVersion"] = required
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,
