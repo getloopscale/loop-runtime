@@ -78,11 +78,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "a declared component not observed: Ready"},
 	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
+		{File: "state.go", From: "if !seen[name] {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "an_observed_component_the_revision_does_not_declare"},
 	{Name: "a revision without components certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if len(declared) == 0 {", To: "if false {"}},
+		{File: "state.go", From: "if len(declared) == 0 {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
 		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
 		Cause:    "no_component_declared"},
 	{Name: "a message is bound in characters", Edits: []mutationtest.Edit{
@@ -114,7 +114,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
 		Cause:    "observed revision 1 certified revision 3"},
 	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
-		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false {"}},
+		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
 		CaughtBy: []string{"TestDeletingReleaseIsNeverReady"},
 		Cause:    "certified: Ready"},
 	{Name: "a certified release stays Reconciling", Edits: []mutationtest.Edit{
@@ -214,7 +214,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "update a: precondition"},
 	{Name: "a protobuf body is not read", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "if strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {", To: "if false {"}},
+		{File: "effectlog.go", From: "if strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {", To: "if false && strings.HasPrefix(contentType, runtime.ContentTypeProtobuf) {"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "creates of a"},
 	{Name: "an apply is recorded as a patch", Edits: []mutationtest.Edit{
@@ -222,17 +222,17 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "effects apply b"},
 	{Name: "an effect does not name its attempt", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "\te.Attempt, _ = barrier.AttemptIDOf(req.Context())\n", To: "\n"}},
+		{File: "effectlog.go", From: "\te.Attempt, _ = barrier.AttemptIDOf(req.Context())\n", To: "\t_, _ = barrier.AttemptIDOf(req.Context())\n"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "create c: attempt"},
 	{Name: "an effect does not name its release", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "\t\te.ReleaseUID, e.Revision = r.uid, r.revision\n", To: "\n"}},
+		{File: "effectlog.go", From: "\t\te.ReleaseUID, e.Revision = r.uid, r.revision\n", To: "\t\t_ = r\n"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "creates of a"},
 	{Name: "an effect takes another controller's reference for its root", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "ref.APIVersion == loopruntimev1.GroupVersion.String() && ref.Kind == \"OwnershipRoot\"", To: "ref.APIVersion != \"\""}},
 		CaughtBy: []string{"TestAForeignControllerIsNoRoot"},
-		Cause:    "want no root"},
+		Cause:    "want one with no root"},
 	{Name: "a 5xx is a refused effect", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400:"}},
 		CaughtBy: []string{"TestAWriteWithoutADefiniteAnswerIsIndeterminate"},
