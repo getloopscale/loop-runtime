@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,10 +76,11 @@ func TestPlanLimitsStoreRefusesARowTheMirrorNeverHolds(t *testing.T) {
 // A store built without a policy answers no plan at all, even for an Account without a
 // subscription, so a wiring that forgot the policy fails at the first read.
 func TestPlanLimitsStoreWithoutAPolicyAnswersNoPlan(t *testing.T) {
-	limits := &PlanLimitsStore{DB: &dbtest.FakeDBTX{}}
+	limits := &PlanLimitsStore{DB: &dbtest.FakeDBTX{QueryRowResult: subscriptionRow{dbNow: time.Now()}}}
 
-	if plan, err := limits.GetAccountPlanByTenant(context.Background(), "tn-new"); err == nil {
-		t.Fatalf("a store without a policy read plan %q; want an error", plan)
+	plan, err := limits.GetAccountPlanByTenant(context.Background(), "tn-new")
+	if err == nil || !strings.Contains(err.Error(), "no grace period") {
+		t.Fatalf("a store without a policy read plan %q, %v; want the policy's refusal", plan, err)
 	}
 }
 
