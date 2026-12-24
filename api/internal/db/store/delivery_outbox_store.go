@@ -114,6 +114,9 @@ func refusesTheArgumentsForGood(code string) bool {
 // RegisterEnvironment gives the environment its UUID, or returns the live environment
 // with the same name. cellID places a new environment; a live one keeps its cell.
 func (o *PostgresDeliveryOutbox) RegisterEnvironment(ctx context.Context, tenantID, projectID, environment, cellID string) (ports.DeliveryEnvironment, error) {
+	if err := validateDeliveryIdentity(tenantID, projectID); err != nil {
+		return ports.DeliveryEnvironment{}, fmt.Errorf("register environment %s/%s: %w", projectID, environment, err)
+	}
 	row, err := generated.New().RegisterDeliveryEnvironment(ctx, db.Generated(o.DB), generated.RegisterDeliveryEnvironmentParams{
 		TenantID: tenantID, ProjectID: projectID, Environment: environment, CellID: cellID,
 	})
@@ -307,6 +310,27 @@ func (o *PostgresDeliveryOutbox) ownPool(what string) (*pgxpool.Pool, error) {
 func SnapshotDigest(snapshot []byte) string {
 	sum := sha256.Sum256(snapshot)
 	return hex.EncodeToString(sum[:])
+}
+
+// The shapes of the IDs the cell holds, as the CRDs' spec.identity validates them and as
+// the cell writes them into label values (at most 63 characters): a tenant is named as
+// tenant provisioning names it, and a project as a lower case DNS label. Change them
+// together with operators/api/v1/delivery_types.go.
+var (
+	deliveryTenantID  = regexp.MustCompile(`^tn-[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$`)
+	deliveryProjectID = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+// validateDeliveryIdentity refuses a tenant or project ID the cell's API server would
+// refuse, so no command is recorded that no cell can hold.
+func validateDeliveryIdentity(tenantID, projectID string) error {
+	switch {
+	case !deliveryTenantID.MatchString(tenantID):
+		return fmt.Errorf("delivery outbox: tenant ID %q is not one a cell can hold: %w", tenantID, ports.ErrDeliveryInvalidRequest)
+	case !deliveryProjectID.MatchString(projectID):
+		return fmt.Errorf("delivery outbox: project ID %q is not one a cell can hold: %w", projectID, ports.ErrDeliveryInvalidRequest)
+	}
+	return nil
 }
 
 func validateRevisionRequest(in ports.DeliveryRevisionRequest) (envUID, opID pgtype.UUID, err error) {
