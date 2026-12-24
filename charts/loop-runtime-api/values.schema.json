@@ -184,18 +184,12 @@
         "create": {
           "type": "boolean"
         },
-        "legacyClusterWideSecrets": {
-          "type": "boolean"
-        },
         "argocdApplications": {
           "type": "boolean",
           "description": "Grant get/list/watch/patch/delete on argoproj.io applications (release attribution, tenant eviction). Off by default."
-        },
-        "controlPlaneSecrets": {
-          "type": "boolean",
-          "description": "Role in the release namespace granting secrets get/create/update/delete (secret-sync broker, ArgoCD token provider). Off by default."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "config": {
       "type": "object",

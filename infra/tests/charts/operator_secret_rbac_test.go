@@ -115,27 +115,17 @@ func TestOperatorCharts_GrantSecretAccessOnlyWhereTheOperatorUsesIt(t *testing.T
 	}
 }
 
-// TestOperatorCharts_LegacyClusterWideSecretsIsAnOptInReadGrant — the cutover
-// escape hatch restores cluster-wide Secret READ for an operator image that
-// predates the scoped Secret cache, and nothing more. It is off unless set.
-func TestOperatorCharts_LegacyClusterWideSecretsIsAnOptInReadGrant(t *testing.T) {
+// TestOperatorCharts_RefuseTheRemovedClusterWideSecretsSwitch: rbac.legacyClusterWideSecrets
+// added cluster-wide Secret read to the operator ClusterRole for an image that predated the
+// scoped Secret cache (#1374). The switch is gone, and an install that still sets it fails at
+// the schema instead of silently rendering without the grant it asked for.
+func TestOperatorCharts_RefuseTheRemovedClusterWideSecretsSwitch(t *testing.T) {
 	for _, tc := range operatorSecretAccessTable {
 		t.Run(tc.chart, func(t *testing.T) {
-			docs := renderRBAC(t, tc.chart, map[string]string{"rbac.legacyClusterWideSecrets": "true"})
-			var verbs []string
-			for _, cr := range docs.clusterRoles {
-				for _, rule := range cr.Rules {
-					if grantsCoreResource(rule, "configmaps") {
-						t.Errorf("ClusterRole %s grants configmaps under the legacy flag; no operator image reads ConfigMaps", cr.Name)
-					}
-					if grantsCoreResource(rule, "secrets") {
-						verbs = append(verbs, rule.Verbs...)
-					}
-				}
-			}
-			sort.Strings(verbs)
-			if want := []string{"get", "list", "watch"}; !slices.Equal(verbs, want) {
-				t.Errorf("legacy cluster-wide Secret verbs = %v, want %v", verbs, want)
+			_, err := renderChartE(t, uniqueChart(t, tc.chart), "rbac-check",
+				map[string]string{"rbac.legacyClusterWideSecrets": "true"})
+			if err == nil {
+				t.Fatal("helm rendered with rbac.legacyClusterWideSecrets set; the values schema must refuse the removed key")
 			}
 		})
 	}
@@ -149,9 +139,9 @@ type renderedRBAC struct {
 }
 
 // renderRBAC renders chart and decodes its ServiceAccount and RBAC documents.
-func renderRBAC(t *testing.T, chart string, set map[string]string) renderedRBAC {
+func renderRBAC(t *testing.T, chart string, set map[string]string, valuesFiles ...string) renderedRBAC {
 	t.Helper()
-	out := renderChart(t, uniqueChart(t, chart), "rbac-check", set)
+	out := renderChart(t, uniqueChart(t, chart), "rbac-check", set, valuesFiles...)
 	var r renderedRBAC
 	for _, doc := range strings.Split(out, "\n---") {
 		var meta struct {

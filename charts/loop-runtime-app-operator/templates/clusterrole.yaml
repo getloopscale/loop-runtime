@@ -42,14 +42,6 @@ rules:
   # is the namespaced Role in role-secret-access.yaml. The TLS Secret the
   # ExposureController checks lives in the workload's cell and is read with the
   # cell's own identity, not this chart's.
-  {{- if .Values.rbac.legacyClusterWideSecrets }}
-  # Cutover escape hatch (values.yaml rbac.legacyClusterWideSecrets): an
-  # operator image that predates the scoped Secret cache lists Secrets in
-  # every namespace. Read only; off by default.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  {{- end }}
 
   # --- Services: read-only ---
   - apiGroups: [""]
