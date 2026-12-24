@@ -367,6 +367,19 @@ var _ = Describe("App lifecycle", Ordered, Label("live", "dogfood", "app-lifecyc
 			must("step 2: set the secret "+name, engine.SetSecret(ctx, target.Name, ProbeEnvironment, ProbeApp, name, value))
 		}
 
+		// The cell resolves each value through the broker webhook from the API's store, so
+		// setting a secret leaves no copy of it on core (#1402). Names only: no value is read.
+		names, err := HostKubectl(ctx, "--context", "core", "-n", "loop-runtime-system", "get", "secrets", "-o", "name")
+		must("step 2: list the Secret names of loop-runtime-system on core", err)
+		copyPrefix := "secret/secret-" + strings.ToLower(target.TenantID) + "-"
+		var copies []string
+		for _, line := range strings.Fields(names) {
+			if strings.HasPrefix(line, copyPrefix) {
+				copies = append(copies, line)
+			}
+		}
+		Expect(copies).To(BeEmpty(), "setting a secret wrote a copy of its value on core")
+
 		// The source did not change, so this build reuses the image: the pods
 		// roll only because the release does.
 		deploy("step 2", map[string]any{"redeploy_of": buildID})
