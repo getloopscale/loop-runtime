@@ -391,7 +391,9 @@ func namespaceWith(t *testing.T, prefix string, labels map[string]string) string
 	return ns
 }
 
-func writes() *barrier.Store { return &barrier.Store{Client: admin, Namespace: platformNamespace} }
+func writes() *barrier.Store {
+	return &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
+}
 
 func writer(t *testing.T, env string) *barrier.Writer {
 	t.Helper()

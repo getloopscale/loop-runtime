@@ -34,7 +34,7 @@ func systemClient(t *testing.T) client.Client {
 func TestSystemCreatorWritesAreFencedInEnvironments(t *testing.T) {
 	env := environment(t, "system")
 	ctx := context.Background()
-	store := &barrier.Store{Client: admin, Namespace: platformNamespace}
+	store := &barrier.Store{Client: admin, Namespace: platformNamespace, Exempt: harnessExempt()}
 	ca := configMap(env, "kube-root-ca.crt")
 	if err := systemClient(t).Create(ctx, ca); err != nil {
 		t.Fatalf("the system creator's write in an open environment: %v", err)
@@ -132,7 +132,7 @@ func TestHandlerRefusesAUserThatIsBothControllerAndSystem(t *testing.T) {
 		Writer:      operatorName,
 		Controllers: []string{controllerName, systemCreatorName},
 		System:      []string{systemCreatorName},
-		Record:      &barrier.Store{Client: nil, Namespace: platformNamespace},
+		Record:      &barrier.Store{Client: nil, Namespace: platformNamespace, Exempt: harnessExempt()},
 		Environment: func(context.Context, string) (string, bool, error) { return "", false, nil },
 	})
 	if err == nil || !strings.Contains(err.Error(), systemCreatorName) {

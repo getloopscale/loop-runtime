@@ -234,6 +234,10 @@ type Store struct {
 	// the record that update read: an error refuses the attempt. The roots of the environment
 	// refuse here a dependent of a root that is no longer live.
 	Admissible func(r Record, a Attempt) error
+	// Exempt are the namespaces the cleanup admission is not sent CREATEs in, the list given
+	// to CleanupWebhooks (ExemptNamespaces): no environment owns one, or a CREATE there in a
+	// namespace created again for cleanup would go undecided. Open refuses to run without it.
+	Exempt []string
 }
 
 // Name is the ConfigMap that holds the record of an environment.
@@ -246,6 +250,14 @@ func (s *Store) Open(ctx context.Context, environment string, generation int64, 
 	// an environment there would write past the barrier.
 	if slices.Contains(namespaces, s.Namespace) {
 		return fmt.Errorf("%w: %q holds the records and is not a namespace of %s", ErrOutsideEnvironment, s.Namespace, environment)
+	}
+	if len(s.Exempt) == 0 {
+		return fmt.Errorf("barrier: the store opens no record without the exempt namespaces (ExemptNamespaces)")
+	}
+	for _, ns := range namespaces {
+		if slices.Contains(s.Exempt, ns) {
+			return fmt.Errorf("%w: the cleanup admission is not sent CREATEs in %q, which is no namespace of %s", ErrOutsideEnvironment, ns, environment)
+		}
 	}
 	ns, err := json.Marshal(append([]string{}, namespaces...))
 	if err != nil {
