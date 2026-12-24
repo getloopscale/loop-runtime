@@ -15,43 +15,58 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import inventory  # noqa: E402
 
 ACCOUNT = "111122223333"
+# The operations boto3 has no paginator for, by service, called by name.
+UNPAGINATED = {("ec2", "describe_key_pairs"), ("ec2", "describe_addresses"), ("iam", "list_open_id_connect_providers"),
+               ("route53", "get_hosted_zone"), ("cloudfront", "list_functions")}
 
 
 class FakeClient:
-    """Answers each operation with its pages; an operation it does not know answers no items."""
+    """Answers each operation with its pages, or with what a function of the arguments returns; an
+    operation it does not know answers no items. Every call is recorded with its arguments."""
 
-    def __init__(self, pages=None, calls=None, fail=None, keys=None):
-        self.pages, self.calls, self.fail, self.keys = pages or {}, calls, fail, keys or {}
+    def __init__(self, service, pages, calls, fail):
+        self.service, self.pages, self.calls, self.fail = service, pages, calls, fail
+
+    def _answer(self, operation, kwargs):
+        self.calls.append((self.service, operation, kwargs))
+        if operation == self.fail:
+            raise RuntimeError(f"AccessDenied: {operation}")
+        answer = self.pages.get(operation, [{}])
+        return answer(kwargs) if callable(answer) else answer
 
     def can_paginate(self, operation):
-        return True
+        return (self.service, operation) not in UNPAGINATED
 
     def get_paginator(self, operation):
         client = self
 
         class Paginator:
             def paginate(self, **kwargs):
-                if client.calls is not None:
-                    client.calls.append((operation, kwargs))
-                if operation == client.fail:
-                    raise RuntimeError(f"AccessDenied: {operation}")
-                return client.pages.get(operation, [{}])
+                return client._answer(operation, kwargs)
 
         return Paginator()
 
     def get_caller_identity(self):
         return {"Account": ACCOUNT}
 
-    def describe_key(self, KeyId):
-        return {"KeyMetadata": self.keys.get(KeyId, {"KeyManager": "CUSTOMER", "KeyState": "Enabled"})}
+    def __getattr__(self, operation):
+        if operation.startswith("_"):
+            raise AttributeError(operation)
+
+        def call(**kwargs):
+            pages = self._answer(operation, kwargs)
+            return pages[0] if isinstance(pages, list) else pages
+
+        return call
 
 
-def clients(by_service, calls=None, fail=None, keys=None):
+def clients(by_service, calls=None, fail=None):
+    calls = [] if calls is None else calls
     made = {}
 
     def client_for(service, region):
         if service not in made:
-            made[service] = FakeClient(by_service.get(service), calls, fail if service != "sts" else None, keys if service == "kms" else None)
+            made[service] = FakeClient(service, by_service.get(service, {}), calls, fail if service != "sts" else None)
         return made[service]
 
     return client_for
@@ -61,58 +76,141 @@ def at():
     return datetime.datetime(2026, 12, 24, 12, 0, tzinfo=datetime.timezone.utc)
 
 
+def take(by_service, calls=None):
+    return inventory.snapshot(clients(by_service, calls), ACCOUNT, clock=at)
+
+
+def key_metadata(kw):
+    return {"KeyMetadata": {
+        "arn:key/b": {"KeyManager": "CUSTOMER", "KeyState": "PendingDeletion"},
+        "arn:key/c": {"KeyManager": "AWS", "KeyState": "Enabled"},
+        "arn:key/d": {"KeyManager": "CUSTOMER", "KeyState": "PendingReplicaDeletion"},
+    }.get(kw["KeyId"], {"KeyManager": "CUSTOMER", "KeyState": "Enabled"})}
+
+
+def functions(kw):
+    if kw.get("Marker") == "m":
+        return {"FunctionList": {"Items": [{"FunctionMetadata": {"FunctionARN": "arn:fn/2"}}]}}
+    return {"FunctionList": {"Items": [{"FunctionMetadata": {"FunctionARN": "arn:fn/1"}}], "NextMarker": "m"}}
+
+
+def records(kw):
+    if kw["HostedZoneId"] == "/hostedzone/ZPRIV":
+        return [{"ResourceRecordSets": [{"Name": "db.example.", "Type": "A"}, {"Name": "w.example.", "Type": "A", "SetIdentifier": "blue"}]}]
+    return [{"ResourceRecordSets": [{"Name": "example.", "Type": "NS"}]}]
+
+
+ACCOUNT_PAGES = {
+    "ec2": {
+        "describe_instances": [{"Reservations": [{"Instances": [
+            {"InstanceId": "i-1", "State": {"Name": "running"}},
+            {"InstanceId": "i-2", "State": {"Name": "terminated"}},
+        ]}]}],
+        "describe_nat_gateways": [{"NatGateways": [{"NatGatewayId": "nat-1", "State": "available"}, {"NatGatewayId": "nat-2", "State": "deleted"}]}],
+        "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-2"}]}, {"Vpcs": [{"VpcId": "vpc-1"}]}],
+        "describe_key_pairs": [{"KeyPairs": [{"KeyPairId": "key-1"}]}],
+    },
+    "eks": {
+        "list_clusters": [{"clusters": ["core"]}],
+        "list_nodegroups": [{"nodegroups": ["system"]}],
+        "list_addons": [{"addons": ["vpc-cni"]}],
+    },
+    "kms": {
+        "list_keys": [{"Keys": [{"KeyArn": "arn:key/a"}, {"KeyArn": "arn:key/b"}, {"KeyArn": "arn:key/c"}, {"KeyArn": "arn:key/d"}]}],
+        "list_aliases": [{"Aliases": [{"AliasArn": "arn:alias/aws/ebs", "AliasName": "alias/aws/ebs"}, {"AliasArn": "arn:alias/mine", "AliasName": "alias/mine"}]}],
+        "describe_key": key_metadata,
+    },
+    "secretsmanager": {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}, {"ARN": "arn:secret/b", "DeletedDate": "2026-12-24"}]}]},
+    "iam": {"list_roles": [{"Roles": [
+        {"Arn": "arn:role/eks", "RoleId": "AROA1", "Path": "/aws-service-role/eks.amazonaws.com/"},
+        {"Arn": "arn:role/node", "RoleId": "AROA2", "Path": "/"},
+    ]}]},
+    "rds": {"describe_db_instances": [{"DBInstances": [{"DBInstanceArn": "arn:db/x", "DbiResourceId": "db-ABC"}]}]},
+    "cloudfront": {
+        "list_distributions": [{"DistributionList": {"Items": [{"ARN": "arn:cf/1"}]}}],
+        "list_functions": functions,
+        "list_key_value_stores": [{"KeyValueStoreList": {"Items": [{"ARN": "arn:kvs/1"}]}}],
+    },
+    "cloudformation": {"list_stacks": [{"StackSummaries": [{"StackId": "s-1", "StackStatus": "CREATE_COMPLETE"}, {"StackId": "s-2", "StackStatus": "DELETE_COMPLETE"}]}]},
+    "elasticache": {"describe_cache_parameter_groups": [{"CacheParameterGroups": [
+        {"ARN": "arn:pg/default", "CacheParameterGroupName": "default.valkey8"},
+        {"ARN": "arn:pg/mine", "CacheParameterGroupName": "loop-runtime-preprod"},
+    ]}]},
+    "scheduler": {
+        "list_schedules": [{"Schedules": [{"GroupName": "loopscale-preprod", "Name": "cost-guard"}]}],
+        "list_schedule_groups": [{"ScheduleGroups": [{"Name": "default"}, {"Name": "loopscale-preprod"}]}],
+    },
+    "route53": {
+        "list_hosted_zones": [{"HostedZones": [
+            {"Id": "/hostedzone/ZPRIV", "Config": {"PrivateZone": True}},
+            {"Id": "/hostedzone/ZPUB", "Config": {"PrivateZone": False}},
+        ]}],
+        "list_resource_record_sets": records,
+        "get_hosted_zone": [{"VPCs": [{"VPCRegion": "us-east-1", "VPCId": "vpc-1"}]}],
+    },
+    "budgets": {"describe_budgets": [{"Budgets": [{"BudgetName": "loopscale-preprod-daily"}]}]},
+    "cloudwatch": {"describe_alarms": [{"MetricAlarms": [{"AlarmArn": "arn:alarm/m"}], "CompositeAlarms": [{"AlarmArn": "arn:alarm/c"}]}]},
+    "resourcegroupstaggingapi": {"get_resources": [{"ResourceTagMappingList": [
+        {"ResourceARN": "arn:aws:apigateway:us-east-1::/restapis/abc"},
+        # Deleted, and still in the Tagging API: ec2:instance answers for it.
+        {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-2"},
+        {"ResourceARN": "arn:aws:sns:us-east-1:111122223333:topic"},
+    ]}]},
+}
+
+
 class SnapshotTest(unittest.TestCase):
     def test_lists_each_kind_and_leaves_out_what_is_gone(self):
         calls = []
-        snap = inventory.snapshot(clients({
-            "ec2": {
-                "describe_instances": [{"Reservations": [{"Instances": [
-                    {"InstanceId": "i-1", "State": {"Name": "running"}},
-                    {"InstanceId": "i-2", "State": {"Name": "terminated"}},
-                ]}]}],
-                "describe_nat_gateways": [{"NatGateways": [{"NatGatewayId": "nat-1", "State": "available"}, {"NatGatewayId": "nat-2", "State": "deleted"}]}],
-                "describe_vpcs": [{"Vpcs": [{"VpcId": "vpc-2"}]}, {"Vpcs": [{"VpcId": "vpc-1"}]}],
-            },
-            "eks": {
-                "list_clusters": [{"clusters": ["core"]}],
-                "list_nodegroups": [{"nodegroups": ["system"]}],
-                "list_addons": [{"addons": ["vpc-cni"]}],
-            },
-            "kms": {
-                "list_keys": [{"Keys": [{"KeyArn": "arn:key/a"}, {"KeyArn": "arn:key/b"}, {"KeyArn": "arn:key/c"}]}],
-                "list_aliases": [{"Aliases": [{"AliasArn": "arn:alias/aws/ebs", "AliasName": "alias/aws/ebs"}, {"AliasArn": "arn:alias/mine", "AliasName": "alias/mine"}]}],
-            },
-            "secretsmanager": {"list_secrets": [{"SecretList": [{"ARN": "arn:secret/a"}, {"ARN": "arn:secret/b", "DeletedDate": "2026-12-24"}]}]},
-            "iam": {"list_roles": [{"Roles": [{"Arn": "arn:role/eks", "Path": "/aws-service-role/eks.amazonaws.com/"}, {"Arn": "arn:role/node", "Path": "/"}]}]},
-            "cloudfront": {"list_distributions": [{"DistributionList": {"Items": [{"ARN": "arn:cf/1"}]}}]},
-            "cloudformation": {"list_stacks": [{"StackSummaries": [{"StackId": "s-1", "StackStatus": "CREATE_COMPLETE"}, {"StackId": "s-2", "StackStatus": "DELETE_COMPLETE"}]}]},
-            "resourcegroupstaggingapi": {"get_resources": [{"ResourceTagMappingList": [{"ResourceARN": "arn:tagged/1"}]}]},
-        }, calls=calls, keys={"arn:key/b": {"KeyManager": "CUSTOMER", "KeyState": "PendingDeletion"}, "arn:key/c": {"KeyManager": "AWS"}}),
-            ACCOUNT, clock=at)
-
-        r = snap["resources"]
+        r = take(ACCOUNT_PAGES, calls)["resources"]
         self.assertEqual(r["ec2:instance"], ["i-1"])
         self.assertEqual(r["ec2:nat-gateway"], ["nat-1"])
         self.assertEqual(r["ec2:vpc"], ["vpc-1", "vpc-2"])
-        self.assertEqual(r["eks:cluster"], ["core"])
+        self.assertEqual(r["ec2:key-pair"], ["key-1"])
         self.assertEqual(r["eks:nodegroup"], ["core/system"])
         self.assertEqual(r["eks:addon"], ["core/vpc-cni"])
         self.assertEqual(r["kms:alias"], ["arn:alias/mine"])
+        self.assertEqual(r["iam:role"], ["arn:role/eks#AROA1", "arn:role/node#AROA2"])
+        self.assertEqual(r["rds:instance"], ["arn:db/x#db-ABC"])
         self.assertEqual(r["cloudfront:distribution"], ["arn:cf/1"])
+        self.assertEqual(r["cloudfront:function"], ["arn:fn/1", "arn:fn/2"])
+        self.assertEqual(r["cloudfront:key-value-store"], ["arn:kvs/1"])
         self.assertEqual(r["cloudformation:stack"], ["s-1"])
-        self.assertEqual(r["tagged:us-east-1"], ["arn:tagged/1"])
-        self.assertEqual(snap["draining"], {
-            "iam:role arn:role/eks": "a service-linked role",
-            "kms:key arn:key/b": "pending deletion",
-            "kms:key arn:key/c": "an AWS managed key",
-            "secretsmanager:secret arn:secret/b": "scheduled for deletion",
+        self.assertEqual(r["elasticache:parameter-group"], ["arn:pg/mine"])
+        self.assertEqual(r["scheduler:schedule"], ["loopscale-preprod/cost-guard"])
+        self.assertEqual(r["scheduler:schedule-group"], ["loopscale-preprod"])
+        self.assertEqual(r["route53:record"], ["/hostedzone/ZPRIV db.example. A", "/hostedzone/ZPRIV w.example. A blue",
+                                               "/hostedzone/ZPUB example. NS"])
+        self.assertEqual(r["route53:vpc-association"], ["/hostedzone/ZPRIV us-east-1 vpc-1"])
+        self.assertEqual(r["budgets:budget"], ["loopscale-preprod-daily"])
+        self.assertEqual(r["cloudwatch:alarm"], ["arn:alarm/c", "arn:alarm/m"])
+        self.assertEqual(r["tagged:us-east-1"], ["arn:aws:apigateway:us-east-1::/restapis/abc"])
+
+    def test_names_what_is_on_its_way_out_and_what_aws_owns(self):
+        self.assertEqual(take(ACCOUNT_PAGES)["states"], {
+            "iam:role arn:role/eks#AROA1": {"state": "exempt", "why": "a service-linked role"},
+            "kms:key arn:key/b": {"state": "draining", "why": "pending deletion"},
+            "kms:key arn:key/c": {"state": "exempt", "why": "an AWS managed key"},
+            # arn:key/d waits in PendingReplicaDeletion for as long as its replicas live: live.
+            "secretsmanager:secret arn:secret/b": {"state": "draining", "why": "scheduled for deletion"},
         })
+
+    def test_asks_each_service_for_everything_it_holds(self):
+        calls = []
+        snap = take(ACCOUNT_PAGES, calls)
         self.assertEqual(snap["taken_at"], "2026-12-24T12:00:00Z")
-        self.assertIn(("describe_snapshots", {"OwnerIds": ["self"]}), calls)
-        self.assertIn(("list_policies", {"Scope": "Local"}), calls)
-        self.assertIn(("list_secrets", {"IncludePlannedDeletion": True}), calls)
+        asked = {(service, op): kw for service, op, kw in calls}
+        self.assertEqual(asked[("ec2", "describe_snapshots")], {"OwnerIds": ["self"]})
+        self.assertEqual(asked[("iam", "list_policies")], {"Scope": "Local"})
+        self.assertEqual(asked[("secretsmanager", "list_secrets")], {"IncludePlannedDeletion": True})
+        self.assertEqual(asked[("sqs", "list_queues")], {"MaxResults": 1000})
+        self.assertEqual(asked[("acm", "list_certificates")]["Includes"]["keyTypes"], inventory.ACM_KEY_TYPES)
+        self.assertEqual(set(asked[("cloudwatch", "describe_alarms")]["AlarmTypes"]), {"MetricAlarm", "CompositeAlarm", "LogAlarm"})
+        self.assertEqual(asked[("budgets", "describe_budgets")], {"AccountId": ACCOUNT})
+        self.assertIn(("route53", "get_hosted_zone", {"Id": "/hostedzone/ZPRIV"}), calls)
+        self.assertNotIn(("route53", "get_hosted_zone", {"Id": "/hostedzone/ZPUB"}), calls)
         # Only metadata is asked of Secrets Manager.
-        self.assertFalse([op for op, _ in calls if "secret_value" in op])
+        self.assertFalse([op for _, op, _ in calls if "secret_value" in op])
 
     def test_a_failed_call_fails_the_snapshot(self):
         with self.assertRaisesRegex(RuntimeError, "AccessDenied: describe_volumes"):
@@ -123,46 +221,59 @@ class SnapshotTest(unittest.TestCase):
             inventory.snapshot(clients({}), "999999999999")
 
 
-def snap(resources, draining=None, taken="2026-12-24T10:00:00Z", account=ACCOUNT):
-    kinds = {kind: [] for kind in ("ec2:vpc", "iam:role", "kms:key")}
+def snap(resources, states=None, taken="2026-12-24T10:00:00Z", account=ACCOUNT):
+    kinds = {kind: [] for kind in ("ec2:vpc", "iam:role", "kms:key", "tagged:us-east-1")}
     kinds.update(resources)
-    return {"version": 1, "account": account, "taken_at": taken, "resources": kinds, "draining": draining or {}}
+    return {"version": 2, "account": account, "taken_at": taken, "resources": kinds,
+            "states": {k: {"state": s, "why": w} for k, (s, w) in (states or {}).items()}}
+
+
+PENDING = ("draining", "pending deletion")
 
 
 class DiffTest(unittest.TestCase):
     def test_the_same_account_passes(self):
-        before = snap({"ec2:vpc": ["vpc-default"]})
-        self.assertEqual(inventory.diff(before, snap({"ec2:vpc": ["vpc-default"]})), ([], [], []))
+        self.assertEqual(inventory.diff(snap({"ec2:vpc": ["vpc-default"]}), snap({"ec2:vpc": ["vpc-default"]})), ([], [], []))
 
     def test_a_resource_the_run_left_fails(self):
         left, removed, _ = inventory.diff(snap({"ec2:vpc": ["vpc-default"]}), snap({"ec2:vpc": ["vpc-default", "vpc-run"]}))
-        self.assertEqual(left, ["ec2:vpc vpc-run"])
-        self.assertEqual(removed, [])
+        self.assertEqual((left, removed), (["ec2:vpc vpc-run"], []))
 
     def test_a_pre_existing_resource_the_destroy_removed_fails(self):
         left, removed, _ = inventory.diff(snap({"ec2:vpc": ["vpc-default"]}), snap({}))
-        self.assertEqual(removed, ["ec2:vpc vpc-default"])
-        self.assertEqual(left, [])
+        self.assertEqual((left, removed), ([], ["ec2:vpc vpc-default"]))
 
-    def test_what_is_on_its_way_out_is_named_and_not_counted(self):
-        after = snap({"kms:key": ["arn:key/run"], "iam:role": ["arn:role/slr"]},
-                     draining={"kms:key arn:key/run": "pending deletion", "iam:role arn:role/slr": "a service-linked role"})
-        left, removed, tolerated = inventory.diff(snap({}), after)
-        self.assertEqual((left, removed), ([], []))
-        self.assertEqual(tolerated, ["iam:role arn:role/slr (a service-linked role)", "kms:key arn:key/run (pending deletion)"])
+    def test_a_pre_existing_resource_scheduled_for_deletion_fails(self):
+        before = snap({"kms:key": ["arn:key/original"]})
+        after = snap({"kms:key": ["arn:key/original"]}, {"kms:key arn:key/original": PENDING})
+        self.assertEqual(inventory.diff(before, after)[1], ["kms:key arn:key/original (pending deletion since the install)"])
 
-    def test_the_tagged_arn_of_what_is_on_its_way_out_is_not_counted(self):
-        after = snap({"kms:key": ["arn:key/run"], "tagged:us-east-1": ["arn:key/run"]},
-                     draining={"kms:key arn:key/run": "pending deletion"})
-        before = snap({"tagged:us-east-1": []})
-        left, removed, tolerated = inventory.diff(before, after)
-        self.assertEqual((left, removed), ([], []))
-        self.assertEqual(tolerated, ["kms:key arn:key/run (pending deletion)", "tagged:us-east-1 arn:key/run (pending deletion)"])
+    def test_a_deletion_cancelled_during_the_run_fails(self):
+        before = snap({"kms:key": ["arn:key/old"]}, {"kms:key arn:key/old": PENDING})
+        self.assertEqual(inventory.diff(before, snap({"kms:key": ["arn:key/old"]}))[0], ["kms:key arn:key/old (its deletion was cancelled)"])
 
-    def test_draining_in_the_first_snapshot_does_not_excuse_the_second(self):
-        before = snap({}, draining={"kms:key arn:key/run": "pending deletion"})
-        left, _, _ = inventory.diff(before, snap({"kms:key": ["arn:key/run"]}))
-        self.assertEqual(left, ["kms:key arn:key/run"])
+    def test_a_role_replaced_under_the_same_name_fails(self):
+        left, removed, _ = inventory.diff(snap({"iam:role": ["arn:role/db#OLD"]}), snap({"iam:role": ["arn:role/db#NEW"]}))
+        self.assertEqual((left, removed), (["iam:role arn:role/db#NEW"], ["iam:role arn:role/db#OLD"]))
+
+    def test_a_new_resource_on_its_way_out_is_named_and_not_counted(self):
+        after = snap({"kms:key": ["arn:key/run"]}, {"kms:key arn:key/run": PENDING})
+        self.assertEqual(inventory.diff(snap({}), after), ([], [], ["kms:key arn:key/run (pending deletion)"]))
+
+    def test_an_earlier_deletion_that_finished_is_not_counted(self):
+        before = snap({"kms:key": ["arn:key/old"]}, {"kms:key arn:key/old": PENDING})
+        self.assertEqual(inventory.diff(before, snap({})), ([], [], ["kms:key arn:key/old (its deletion finished)"]))
+
+    def test_exempt_resources_never_count(self):
+        slr = {"iam:role arn:role/slr#X": ("exempt", "a service-linked role")}
+        self.assertEqual(inventory.diff(snap({}), snap({"iam:role": ["arn:role/slr#X"]}, slr)),
+                         ([], [], ["iam:role arn:role/slr#X (a service-linked role)"]))
+        self.assertEqual(inventory.diff(snap({"iam:role": ["arn:role/slr#X"]}, slr), snap({})),
+                         ([], [], ["iam:role arn:role/slr#X (a service-linked role)"]))
+
+    def test_draining_in_the_first_snapshot_does_not_excuse_a_live_resource_in_the_second(self):
+        before = snap({}, {"kms:key arn:key/run": PENDING})
+        self.assertEqual(inventory.diff(before, snap({"kms:key": ["arn:key/run"]}))[0], ["kms:key arn:key/run"])
 
     def test_snapshots_that_cannot_be_compared_are_refused(self):
         with self.assertRaisesRegex(ValueError, "accounts"):
@@ -172,9 +283,28 @@ class DiffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same kinds"):
             inventory.diff(snap({}), other)
         old = snap({})
-        old["version"] = 0
+        old["version"] = 1
         with self.assertRaisesRegex(ValueError, "version"):
             inventory.diff(old, snap({}))
+
+
+class TaggedTest(unittest.TestCase):
+    def test_only_types_no_kind_lists_stay_in_the_tagged_list(self):
+        listed = [
+            "arn:aws:ec2:us-east-1:111122223333:instance/i-1",
+            "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/x/1",
+            "arn:aws:autoscaling:us-east-1:111122223333:autoScalingGroup:uuid:autoScalingGroupName/g",
+            "arn:aws:logs:us-east-1:111122223333:log-group:/aws/eks/x",
+            "arn:aws:sns:us-east-1:111122223333:topic",
+            "arn:aws:s3:::bucket",
+            "arn:aws:kms:us-east-1:111122223333:key/k",
+            "arn:aws:scheduler:us-east-1:111122223333:schedule-group/loopscale-preprod",
+        ]
+        for arn in listed:
+            self.assertTrue(inventory._listed_by_a_kind(arn), arn)
+        for arn in ("arn:aws:apigateway:us-east-1::/restapis/abc", "arn:aws:ec2:us-east-1:111122223333:transit-gateway/tgw-1",
+                    "arn:aws:wafv2:us-east-1:111122223333:regional/webacl/x/1"):
+            self.assertFalse(inventory._listed_by_a_kind(arn), arn)
 
 
 class MainTest(unittest.TestCase):

@@ -6,18 +6,24 @@
     inventory.py snapshot --account <id> --out <file>
     inventory.py diff <before> <after>
 
-`snapshot` lists, read only, every resource the preprod stack can create in the account: the
-regional ones in us-east-1 (the only region the account's SCPs allow) and the global ones (IAM,
-S3, CloudFront, Route 53). It also lists every tagged ARN the Resource Groups Tagging API
-returns, so a service missing from the table below still shows up when it carries a tag. A
-call that fails, for example on a denied permission, fails the snapshot: a partial inventory
-cannot prove that nothing was left.
+`snapshot` lists, read only, every resource the preprod stack and its pipelines can create in
+the account: the regional ones in us-east-1 (the only region the account's SCPs allow) and the
+global ones (IAM, S3, CloudFront, Route 53, Budgets). It also lists every tagged ARN the Resource
+Groups Tagging API returns whose type the kinds below do not list, so a tagged resource of a
+service missing here still shows up. A call that fails, for example on a denied permission,
+fails the snapshot: a partial inventory cannot prove that nothing was left.
 
-`diff` exits 1 when the second snapshot holds a resource the first did not (left by the run)
-or lacks one the first held (a pre-existing resource the destroy removed). A resource on its
-way out (a KMS key pending deletion, a secret scheduled for deletion) is named but does not
-fail, and neither is a role AWS made for one of its services (path /aws-service-role/), which
-the first use of a service creates and no destroy removes, nor a key AWS manages for one.
+Each resource has a state. It is live, draining (a KMS key pending deletion, a secret scheduled
+for deletion: AWS deletes it later by itself) or exempt (a role AWS made for one of its
+services, a key AWS manages: AWS creates them on first use and no destroy removes them). An
+identifier holds the resource's immutable id where its service has one (an IAM role's RoleId, an
+RDS instance's DbiResourceId), so a resource replaced under the same name counts as a change.
+
+`diff` exits 1 when the second snapshot holds a live resource the first did not (left by the
+run), lacks a live resource the first held, holds as draining a resource the first held as live
+(both removed by the run), or holds as live one the first held as draining (its deletion was
+cancelled). A new draining resource is named and does not fail, and neither does a draining
+resource that is gone; exempt resources are named and never fail.
 
 It needs boto3 and credentials that may read the account. It never reads a secret's value.
 """
@@ -28,143 +34,267 @@ import json
 import sys
 
 REGION = "us-east-1"
-SNAPSHOT_VERSION = 1
+SNAPSHOT_VERSION = 2
+LIVE, DRAINING, EXEMPT = "live", "draining", "exempt"
+
+# ACM lists RSA 2048 certificates alone unless it is asked for every key type.
+ACM_KEY_TYPES = ["RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"]
+# CloudWatch lists metric alarms alone unless it is asked for every alarm type.
+CLOUDWATCH_ALARM_TYPES = ["MetricAlarm", "CompositeAlarm", "LogAlarm"]
+
+# The ARN types the kinds below list through their own service, by service and resource type
+# ("" for an ARN with no type, like an SNS topic's). The Tagging API keeps a deleted resource's
+# ARN for a while; for these types the service's own answer is the one that counts.
+LISTED_ARN_TYPES = {
+    "ec2": {"instance", "volume", "network-interface", "elastic-ip", "natgateway", "vpc", "subnet", "security-group",
+            "route-table", "internet-gateway", "vpc-endpoint", "launch-template", "key-pair", "snapshot", "image",
+            "vpc-flow-log"},
+    "elasticloadbalancing": {"loadbalancer", "targetgroup"},
+    "eks": {"cluster", "nodegroup", "addon", "fargateprofile"},
+    "autoscaling": {"autoScalingGroup"},
+    "rds": {"db", "cluster", "subgrp", "snapshot", "cluster-snapshot"},
+    "elasticache": {"replicationgroup", "cluster", "subnetgroup", "parametergroup"},
+    "elasticfilesystem": {"file-system"},
+    "kms": {"key", "alias"},
+    "logs": {"log-group"},
+    "ecr": {"repository"},
+    "secretsmanager": {"secret"},
+    "sqs": {""},
+    "sns": {""},
+    "dynamodb": {"table"},
+    "lambda": {"function"},
+    "cloudwatch": {"alarm"},
+    "events": {"rule"},
+    "acm": {"certificate"},
+    "ssm": {"parameter"},
+    "cloudformation": {"stack"},
+    "scheduler": {"schedule", "schedule-group"},
+    "s3": {""},
+    "cloudfront": {"distribution", "function", "key-value-store"},
+    "route53": {"hostedzone"},
+    "budgets": {"budget"},
+    "iam": {"role", "policy", "instance-profile", "oidc-provider", "user"},
+}
+
+
+def _call(client, operation, kwargs):
+    """A call by its name, for the operations that have no paginator."""
+    return getattr(client, operation)(**kwargs)
+
+
+def _pages(client, operation, **kwargs):
+    """Every page of a List or Describe call, through its paginator when it has one."""
+    if client.can_paginate(operation):
+        yield from client.get_paginator(operation).paginate(**kwargs)
+    else:
+        yield _call(client, operation, kwargs)
 
 
 def _paged(client, operation, result_key, **kwargs):
-    """Every item of a paginated List or Describe call."""
-    if client.can_paginate(operation):
-        for page in client.get_paginator(operation).paginate(**kwargs):
-            yield from page.get(result_key, [])
-    else:
-        yield from getattr(client, operation)(**kwargs).get(result_key, [])
+    for page in _pages(client, operation, **kwargs):
+        yield from page.get(result_key) or []
 
 
-# (kind, service, region or None for a global service, operation, result key, arguments,
-#  the identifier of an item, a filter that keeps an item, and the state that marks it as
-#  on its way out, or None). Each identifier is what the service names the resource by.
-def _sources():
-    return [
-        ("ec2:instance", "ec2", REGION, "describe_instances", "Reservations", {},
-         None, None, None),
-        ("ec2:volume", "ec2", REGION, "describe_volumes", "Volumes", {}, lambda v: v["VolumeId"], None, None),
-        ("ec2:network-interface", "ec2", REGION, "describe_network_interfaces", "NetworkInterfaces", {},
-         lambda n: n["NetworkInterfaceId"], None, None),
-        ("ec2:elastic-ip", "ec2", REGION, "describe_addresses", "Addresses", {}, lambda a: a["AllocationId"], None, None),
-        ("ec2:nat-gateway", "ec2", REGION, "describe_nat_gateways", "NatGateways", {},
-         lambda n: n["NatGatewayId"], lambda n: n["State"] != "deleted", None),
-        ("ec2:vpc", "ec2", REGION, "describe_vpcs", "Vpcs", {}, lambda v: v["VpcId"], None, None),
-        ("ec2:subnet", "ec2", REGION, "describe_subnets", "Subnets", {}, lambda s: s["SubnetId"], None, None),
-        ("ec2:security-group", "ec2", REGION, "describe_security_groups", "SecurityGroups", {}, lambda g: g["GroupId"], None, None),
-        ("ec2:route-table", "ec2", REGION, "describe_route_tables", "RouteTables", {}, lambda r: r["RouteTableId"], None, None),
-        ("ec2:internet-gateway", "ec2", REGION, "describe_internet_gateways", "InternetGateways", {},
-         lambda g: g["InternetGatewayId"], None, None),
-        ("ec2:vpc-endpoint", "ec2", REGION, "describe_vpc_endpoints", "VpcEndpoints", {},
-         lambda e: e["VpcEndpointId"], lambda e: e["State"].lower() not in ("deleted", "deleting"), None),
-        ("ec2:launch-template", "ec2", REGION, "describe_launch_templates", "LaunchTemplates", {},
-         lambda t: t["LaunchTemplateId"], None, None),
-        ("ec2:key-pair", "ec2", REGION, "describe_key_pairs", "KeyPairs", {}, lambda k: k["KeyPairId"], None, None),
-        ("ec2:snapshot", "ec2", REGION, "describe_snapshots", "Snapshots", {"OwnerIds": ["self"]}, lambda s: s["SnapshotId"], None, None),
-        ("ec2:image", "ec2", REGION, "describe_images", "Images", {"Owners": ["self"]}, lambda i: i["ImageId"], None, None),
-        ("ec2:flow-log", "ec2", REGION, "describe_flow_logs", "FlowLogs", {}, lambda f: f["FlowLogId"], None, None),
-        ("elbv2:load-balancer", "elbv2", REGION, "describe_load_balancers", "LoadBalancers", {}, lambda b: b["LoadBalancerArn"], None, None),
-        ("elbv2:target-group", "elbv2", REGION, "describe_target_groups", "TargetGroups", {}, lambda g: g["TargetGroupArn"], None, None),
-        ("elb:load-balancer", "elb", REGION, "describe_load_balancers", "LoadBalancerDescriptions", {},
-         lambda b: b["LoadBalancerName"], None, None),
-        ("eks:cluster", "eks", REGION, "list_clusters", "clusters", {}, lambda c: c, None, None),
-        ("autoscaling:group", "autoscaling", REGION, "describe_auto_scaling_groups", "AutoScalingGroups", {},
-         lambda g: g["AutoScalingGroupARN"], None, None),
-        ("rds:instance", "rds", REGION, "describe_db_instances", "DBInstances", {}, lambda d: d["DBInstanceArn"], None, None),
-        ("rds:cluster", "rds", REGION, "describe_db_clusters", "DBClusters", {}, lambda d: d["DBClusterArn"], None, None),
-        ("rds:subnet-group", "rds", REGION, "describe_db_subnet_groups", "DBSubnetGroups", {}, lambda g: g["DBSubnetGroupArn"], None, None),
-        ("rds:snapshot", "rds", REGION, "describe_db_snapshots", "DBSnapshots", {"SnapshotType": "manual"},
-         lambda s: s["DBSnapshotArn"], None, None),
-        ("rds:cluster-snapshot", "rds", REGION, "describe_db_cluster_snapshots", "DBClusterSnapshots", {"SnapshotType": "manual"},
-         lambda s: s["DBClusterSnapshotArn"], None, None),
-        ("elasticache:replication-group", "elasticache", REGION, "describe_replication_groups", "ReplicationGroups", {},
-         lambda g: g["ARN"], None, None),
-        ("elasticache:cluster", "elasticache", REGION, "describe_cache_clusters", "CacheClusters", {}, lambda c: c["ARN"], None, None),
-        ("efs:file-system", "efs", REGION, "describe_file_systems", "FileSystems", {}, lambda f: f["FileSystemArn"], None, None),
-        ("kms:key", "kms", REGION, "list_keys", "Keys", {}, lambda k: k["KeyArn"], None, None),
-        ("kms:alias", "kms", REGION, "list_aliases", "Aliases", {}, lambda a: a["AliasArn"],
-         lambda a: not a["AliasName"].startswith("alias/aws/"), None),
-        ("logs:log-group", "logs", REGION, "describe_log_groups", "logGroups", {}, lambda g: g["logGroupName"], None, None),
-        ("ecr:repository", "ecr", REGION, "describe_repositories", "repositories", {}, lambda r: r["repositoryArn"], None, None),
-        ("secretsmanager:secret", "secretsmanager", REGION, "list_secrets", "SecretList", {"IncludePlannedDeletion": True},
-         lambda s: s["ARN"], None, lambda s: "scheduled for deletion" if s.get("DeletedDate") else None),
-        ("sqs:queue", "sqs", REGION, "list_queues", "QueueUrls", {}, lambda q: q, None, None),
-        ("sns:topic", "sns", REGION, "list_topics", "Topics", {}, lambda t: t["TopicArn"], None, None),
-        ("dynamodb:table", "dynamodb", REGION, "list_tables", "TableNames", {}, lambda t: t, None, None),
-        ("lambda:function", "lambda", REGION, "list_functions", "Functions", {}, lambda f: f["FunctionArn"], None, None),
-        ("cloudwatch:alarm", "cloudwatch", REGION, "describe_alarms", "MetricAlarms", {}, lambda a: a["AlarmArn"], None, None),
-        ("events:rule", "events", REGION, "list_rules", "Rules", {}, lambda r: r["Arn"], None, None),
-        ("acm:certificate", "acm", REGION, "list_certificates", "CertificateSummaryList", {}, lambda c: c["CertificateArn"], None, None),
-        ("ssm:parameter", "ssm", REGION, "describe_parameters", "Parameters", {}, lambda p: p["Name"], None, None),
-        ("cloudformation:stack", "cloudformation", REGION, "list_stacks", "StackSummaries", {},
-         lambda s: s["StackId"], lambda s: s["StackStatus"] != "DELETE_COMPLETE", None),
-        ("iam:role", "iam", None, "list_roles", "Roles", {}, lambda r: r["Arn"], None,
-         lambda r: "a service-linked role" if r.get("Path", "").startswith("/aws-service-role/") else None),
-        ("iam:policy", "iam", None, "list_policies", "Policies", {"Scope": "Local"}, lambda p: p["Arn"], None, None),
-        ("iam:instance-profile", "iam", None, "list_instance_profiles", "InstanceProfiles", {}, lambda p: p["Arn"], None, None),
-        ("iam:oidc-provider", "iam", None, "list_open_id_connect_providers", "OpenIDConnectProviderList", {}, lambda p: p["Arn"], None, None),
-        ("iam:user", "iam", None, "list_users", "Users", {}, lambda u: u["Arn"], None, None),
-        ("s3:bucket", "s3", None, "list_buckets", "Buckets", {}, lambda b: b["Name"], None, None),
-        ("cloudfront:distribution", "cloudfront", None, "list_distributions", "DistributionList", {}, None, None, None),
-        ("route53:hosted-zone", "route53", None, "list_hosted_zones", "HostedZones", {}, lambda z: z["Id"], None, None),
-    ]
+def _simple(service, region, operation, result_key, ident, kwargs=None, keep=None, state=None):
+    """A kind listed by one call. ident names an item, keep drops one, and state says why it is
+    draining or exempt, or None for live."""
+    def lister(client_for, account):
+        client = client_for(service, region)
+        return [(ident(item), state(item) if state else None)
+                for item in _paged(client, operation, result_key, **(kwargs or {}))
+                if keep is None or keep(item)]
+    return lister
 
 
-def _items(client, kind, operation, result_key, kwargs):
-    if kind == "ec2:instance":
-        for reservation in _paged(client, operation, result_key, **kwargs):
-            yield from reservation.get("Instances", [])
-        return
-    if kind == "cloudfront:distribution":
-        if client.can_paginate(operation):
-            pages = client.get_paginator(operation).paginate(**kwargs)
-        else:
-            pages = [getattr(client, operation)(**kwargs)]
-        for page in pages:
-            yield from (page.get(result_key) or {}).get("Items", [])
-        return
-    yield from _paged(client, operation, result_key, **kwargs)
+def _ec2_instances(client_for, account):
+    client = client_for("ec2", REGION)
+    return [(i["InstanceId"], None)
+            for r in _paged(client, "describe_instances", "Reservations")
+            for i in r.get("Instances", [])
+            if i["State"]["Name"] not in ("terminated", "shutting-down")]
 
 
-def _identifier(kind, item, pick):
-    if kind == "ec2:instance":
-        return item["InstanceId"]
-    if kind == "cloudfront:distribution":
-        return item["ARN"]
-    return pick(item)
-
-
-def _keep(kind, item, keep):
-    if kind == "ec2:instance":
-        return item["State"]["Name"] not in ("terminated", "shutting-down")
-    return keep is None or keep(item)
-
-
-def _kms_draining(client, arns):
-    """The KMS keys of arns pending deletion, with their state."""
-    draining = {}
-    for arn in arns:
-        metadata = client.describe_key(KeyId=arn)["KeyMetadata"]
+def _kms_keys(client_for, account):
+    client = client_for("kms", REGION)
+    out = []
+    for key in _paged(client, "list_keys", "Keys"):
+        metadata = client.describe_key(KeyId=key["KeyArn"])["KeyMetadata"]
         if metadata.get("KeyManager") == "AWS":
-            draining[arn] = "an AWS managed key"
-        elif metadata.get("KeyState") in ("PendingDeletion", "PendingReplicaDeletion"):
-            draining[arn] = "pending deletion"
-    return draining
+            state = (EXEMPT, "an AWS managed key")
+        elif metadata.get("KeyState") == "PendingDeletion":
+            # Not PendingReplicaDeletion: a primary key waits there for as long as its replicas
+            # live, and its countdown has not started.
+            state = (DRAINING, "pending deletion")
+        else:
+            state = None
+        out.append((key["KeyArn"], state))
+    return out
 
 
-def _eks_children(client, clusters):
-    """The node groups, Fargate profiles and add-ons of each EKS cluster."""
-    children = {"eks:nodegroup": [], "eks:fargate-profile": [], "eks:addon": []}
-    for cluster in clusters:
-        for kind, operation, key in (("eks:nodegroup", "list_nodegroups", "nodegroups"),
-                                     ("eks:fargate-profile", "list_fargate_profiles", "fargateProfileNames"),
-                                     ("eks:addon", "list_addons", "addons")):
-            children[kind] += [f"{cluster}/{name}" for name in _paged(client, operation, key, clusterName=cluster)]
-    return children
+def _alarms(client_for, account):
+    client = client_for("cloudwatch", REGION)
+    return [(a["AlarmArn"], None)
+            for page in _pages(client, "describe_alarms", AlarmTypes=CLOUDWATCH_ALARM_TYPES)
+            for key in ("MetricAlarms", "CompositeAlarms", "LogAlarms")
+            for a in page.get(key) or []]
+
+
+def _cloudfront_functions(client_for, account):
+    # ListFunctions has no paginator: its Marker is followed here.
+    client = client_for("cloudfront", None)
+    out, marker = [], None
+    while True:
+        page = _call(client, "list_functions", {"Marker": marker} if marker else {}).get("FunctionList") or {}
+        out += [(f["FunctionMetadata"]["FunctionARN"], None) for f in page.get("Items") or []]
+        marker = page.get("NextMarker")
+        if not marker:
+            return out
+
+
+def _cloudfront_list(operation, result_key):
+    def lister(client_for, account):
+        client = client_for("cloudfront", None)
+        return [(item["ARN"], None) for page in _pages(client, operation)
+                for item in (page.get(result_key) or {}).get("Items") or []]
+    return lister
+
+
+def _hosted_zones(client_for):
+    return list(_paged(client_for("route53", None), "list_hosted_zones", "HostedZones"))
+
+
+def _zone_records(client_for, account):
+    client = client_for("route53", None)
+    out = []
+    for zone in _hosted_zones(client_for):
+        for record in _paged(client, "list_resource_record_sets", "ResourceRecordSets", HostedZoneId=zone["Id"]):
+            name = f"{zone['Id']} {record['Name']} {record['Type']}"
+            if record.get("SetIdentifier"):
+                name += f" {record['SetIdentifier']}"
+            out.append((name, None))
+    return out
+
+
+def _zone_vpcs(client_for, account):
+    client = client_for("route53", None)
+    return [(f"{zone['Id']} {vpc['VPCRegion']} {vpc['VPCId']}", None)
+            for zone in _hosted_zones(client_for) if zone.get("Config", {}).get("PrivateZone")
+            for vpc in client.get_hosted_zone(Id=zone["Id"]).get("VPCs") or []]
+
+
+def _budgets(client_for, account):
+    client = client_for("budgets", None)
+    return [(b["BudgetName"], None) for b in _paged(client, "describe_budgets", "Budgets", AccountId=account)]
+
+
+def _eks_children(operation, result_key):
+    def lister(client_for, account):
+        client = client_for("eks", REGION)
+        return [(f"{cluster}/{name}", None)
+                for cluster in _paged(client, "list_clusters", "clusters")
+                for name in _paged(client, operation, result_key, clusterName=cluster)]
+    return lister
+
+
+def _service_linked(role):
+    return (EXEMPT, "a service-linked role") if role.get("Path", "").startswith("/aws-service-role/") else None
+
+
+def _sources():
+    """Every kind, by name, with the function that lists its (identifier, state) pairs."""
+    r, g = REGION, None
+    return {
+        "ec2:instance": _ec2_instances,
+        "ec2:volume": _simple("ec2", r, "describe_volumes", "Volumes", lambda v: v["VolumeId"]),
+        "ec2:network-interface": _simple("ec2", r, "describe_network_interfaces", "NetworkInterfaces", lambda n: n["NetworkInterfaceId"]),
+        "ec2:elastic-ip": _simple("ec2", r, "describe_addresses", "Addresses", lambda a: a["AllocationId"]),
+        "ec2:nat-gateway": _simple("ec2", r, "describe_nat_gateways", "NatGateways", lambda n: n["NatGatewayId"],
+                                   keep=lambda n: n["State"] != "deleted"),
+        "ec2:vpc": _simple("ec2", r, "describe_vpcs", "Vpcs", lambda v: v["VpcId"]),
+        "ec2:subnet": _simple("ec2", r, "describe_subnets", "Subnets", lambda s: s["SubnetId"]),
+        "ec2:security-group": _simple("ec2", r, "describe_security_groups", "SecurityGroups", lambda s: s["GroupId"]),
+        "ec2:route-table": _simple("ec2", r, "describe_route_tables", "RouteTables", lambda t: t["RouteTableId"]),
+        "ec2:internet-gateway": _simple("ec2", r, "describe_internet_gateways", "InternetGateways", lambda i: i["InternetGatewayId"]),
+        "ec2:vpc-endpoint": _simple("ec2", r, "describe_vpc_endpoints", "VpcEndpoints", lambda e: e["VpcEndpointId"],
+                                    keep=lambda e: e["State"].lower() not in ("deleted", "deleting")),
+        "ec2:launch-template": _simple("ec2", r, "describe_launch_templates", "LaunchTemplates", lambda t: t["LaunchTemplateId"]),
+        "ec2:key-pair": _simple("ec2", r, "describe_key_pairs", "KeyPairs", lambda k: k["KeyPairId"]),
+        "ec2:snapshot": _simple("ec2", r, "describe_snapshots", "Snapshots", lambda s: s["SnapshotId"], {"OwnerIds": ["self"]}),
+        "ec2:image": _simple("ec2", r, "describe_images", "Images", lambda i: i["ImageId"], {"Owners": ["self"]}),
+        "ec2:flow-log": _simple("ec2", r, "describe_flow_logs", "FlowLogs", lambda f: f["FlowLogId"]),
+        "elbv2:load-balancer": _simple("elbv2", r, "describe_load_balancers", "LoadBalancers", lambda b: b["LoadBalancerArn"]),
+        "elbv2:target-group": _simple("elbv2", r, "describe_target_groups", "TargetGroups", lambda t: t["TargetGroupArn"]),
+        "elb:load-balancer": _simple("elb", r, "describe_load_balancers", "LoadBalancerDescriptions", lambda b: b["LoadBalancerName"]),
+        "eks:cluster": _simple("eks", r, "list_clusters", "clusters", lambda c: c),
+        "eks:nodegroup": _eks_children("list_nodegroups", "nodegroups"),
+        "eks:fargate-profile": _eks_children("list_fargate_profiles", "fargateProfileNames"),
+        "eks:addon": _eks_children("list_addons", "addons"),
+        "autoscaling:group": _simple("autoscaling", r, "describe_auto_scaling_groups", "AutoScalingGroups", lambda a: a["AutoScalingGroupARN"]),
+        "rds:instance": _simple("rds", r, "describe_db_instances", "DBInstances", lambda d: f"{d['DBInstanceArn']}#{d['DbiResourceId']}"),
+        "rds:cluster": _simple("rds", r, "describe_db_clusters", "DBClusters", lambda d: f"{d['DBClusterArn']}#{d['DbClusterResourceId']}"),
+        "rds:subnet-group": _simple("rds", r, "describe_db_subnet_groups", "DBSubnetGroups", lambda s: s["DBSubnetGroupArn"]),
+        "rds:snapshot": _simple("rds", r, "describe_db_snapshots", "DBSnapshots", lambda s: s["DBSnapshotArn"], {"SnapshotType": "manual"}),
+        "rds:cluster-snapshot": _simple("rds", r, "describe_db_cluster_snapshots", "DBClusterSnapshots", lambda s: s["DBClusterSnapshotArn"],
+                                        {"SnapshotType": "manual"}),
+        "elasticache:replication-group": _simple("elasticache", r, "describe_replication_groups", "ReplicationGroups", lambda e: e["ARN"]),
+        "elasticache:cluster": _simple("elasticache", r, "describe_cache_clusters", "CacheClusters", lambda e: e["ARN"]),
+        "elasticache:subnet-group": _simple("elasticache", r, "describe_cache_subnet_groups", "CacheSubnetGroups", lambda e: e["ARN"]),
+        "elasticache:parameter-group": _simple("elasticache", r, "describe_cache_parameter_groups", "CacheParameterGroups", lambda e: e["ARN"],
+                                               keep=lambda e: not e["CacheParameterGroupName"].startswith("default.")),
+        "efs:file-system": _simple("efs", r, "describe_file_systems", "FileSystems", lambda f: f["FileSystemArn"]),
+        "kms:key": _kms_keys,
+        "kms:alias": _simple("kms", r, "list_aliases", "Aliases", lambda a: a["AliasArn"],
+                             keep=lambda a: not a["AliasName"].startswith("alias/aws/")),
+        "logs:log-group": _simple("logs", r, "describe_log_groups", "logGroups", lambda lg: lg["logGroupName"]),
+        "ecr:repository": _simple("ecr", r, "describe_repositories", "repositories", lambda e: e["repositoryArn"]),
+        "ecr:creation-template": _simple("ecr", r, "describe_repository_creation_templates", "repositoryCreationTemplates", lambda t: t["prefix"]),
+        "secretsmanager:secret": _simple("secretsmanager", r, "list_secrets", "SecretList", lambda s: s["ARN"], {"IncludePlannedDeletion": True},
+                                         state=lambda s: (DRAINING, "scheduled for deletion") if s.get("DeletedDate") else None),
+        # Without MaxResults, SQS returns its first 1000 queues and no NextToken.
+        "sqs:queue": _simple("sqs", r, "list_queues", "QueueUrls", lambda q: q, {"MaxResults": 1000}),
+        "sns:topic": _simple("sns", r, "list_topics", "Topics", lambda t: t["TopicArn"]),
+        "dynamodb:table": _simple("dynamodb", r, "list_tables", "TableNames", lambda t: t),
+        "lambda:function": _simple("lambda", r, "list_functions", "Functions", lambda f: f["FunctionArn"]),
+        "cloudwatch:alarm": _alarms,
+        "events:rule": _simple("events", r, "list_rules", "Rules", lambda e: e["Arn"]),
+        "scheduler:schedule": _simple("scheduler", r, "list_schedules", "Schedules", lambda s: f"{s['GroupName']}/{s['Name']}"),
+        "scheduler:schedule-group": _simple("scheduler", r, "list_schedule_groups", "ScheduleGroups", lambda s: s["Name"],
+                                            keep=lambda s: s["Name"] != "default"),
+        "acm:certificate": _simple("acm", r, "list_certificates", "CertificateSummaryList", lambda c: c["CertificateArn"],
+                                   {"Includes": {"keyTypes": ACM_KEY_TYPES}}),
+        "ssm:parameter": _simple("ssm", r, "describe_parameters", "Parameters", lambda p: p["Name"]),
+        "cloudformation:stack": _simple("cloudformation", r, "list_stacks", "StackSummaries", lambda s: s["StackId"],
+                                        keep=lambda s: s["StackStatus"] != "DELETE_COMPLETE"),
+        "iam:role": _simple("iam", g, "list_roles", "Roles", lambda x: f"{x['Arn']}#{x['RoleId']}", state=_service_linked),
+        "iam:policy": _simple("iam", g, "list_policies", "Policies", lambda x: f"{x['Arn']}#{x['PolicyId']}", {"Scope": "Local"}),
+        "iam:instance-profile": _simple("iam", g, "list_instance_profiles", "InstanceProfiles", lambda x: f"{x['Arn']}#{x['InstanceProfileId']}"),
+        "iam:oidc-provider": _simple("iam", g, "list_open_id_connect_providers", "OpenIDConnectProviderList", lambda x: x["Arn"]),
+        "iam:user": _simple("iam", g, "list_users", "Users", lambda x: f"{x['Arn']}#{x['UserId']}"),
+        "s3:bucket": _simple("s3", g, "list_buckets", "Buckets", lambda b: b["Name"]),
+        "cloudfront:distribution": _cloudfront_list("list_distributions", "DistributionList"),
+        "cloudfront:function": _cloudfront_functions,
+        "cloudfront:key-value-store": _cloudfront_list("list_key_value_stores", "KeyValueStoreList"),
+        "route53:hosted-zone": _simple("route53", g, "list_hosted_zones", "HostedZones", lambda z: z["Id"]),
+        "route53:record": _zone_records,
+        "route53:vpc-association": _zone_vpcs,
+        "budgets:budget": _budgets,
+    }
+
+
+def _listed_by_a_kind(arn):
+    """Whether a kind above lists the resource of this ARN through its own service."""
+    parts = arn.split(":", 5)
+    if len(parts) < 6:
+        return False
+    service, resource = parts[2], parts[5]
+    cut = min([i for i in (resource.find("/"), resource.find(":")) if i >= 0], default=-1)
+    return (resource[:cut] if cut >= 0 else "") in LISTED_ARN_TYPES.get(service, set())
+
+
+def _tagged(client_for, account):
+    tagging = client_for("resourcegroupstaggingapi", REGION)
+    return [(m["ResourceARN"], None) for m in _paged(tagging, "get_resources", "ResourceTagMappingList")
+            if not _listed_by_a_kind(m["ResourceARN"])]
 
 
 def snapshot(client_for, account, clock=None):
@@ -173,23 +303,15 @@ def snapshot(client_for, account, clock=None):
     identity = client_for("sts", REGION).get_caller_identity()
     if identity["Account"] != account:
         raise RuntimeError(f"the credentials are of account {identity['Account']}, not {account}")
-    resources, draining = {}, {}
-    for kind, service, region, operation, result_key, kwargs, pick, keep, leaving in _sources():
-        client = client_for(service, region)
-        ids = []
-        for item in _items(client, kind, operation, result_key, kwargs):
-            if not _keep(kind, item, keep):
-                continue
-            ident = _identifier(kind, item, pick)
-            ids.append(ident)
-            if leaving is not None and (why := leaving(item)):
-                draining[f"{kind} {ident}"] = why
-        resources[kind] = sorted(set(ids))
-    for key, why in _kms_draining(client_for("kms", REGION), resources["kms:key"]).items():
-        draining[f"kms:key {key}"] = why
-    resources.update({k: sorted(v) for k, v in _eks_children(client_for("eks", REGION), resources["eks:cluster"]).items()})
-    tagging = client_for("resourcegroupstaggingapi", REGION)
-    resources["tagged:us-east-1"] = sorted({r["ResourceARN"] for r in _paged(tagging, "get_resources", "ResourceTagMappingList")})
+    sources = _sources()
+    sources["tagged:us-east-1"] = _tagged
+    resources, states = {}, {}
+    for kind, lister in sources.items():
+        found = dict(lister(client_for, account))
+        resources[kind] = sorted(found)
+        for ident, state in found.items():
+            if state is not None:
+                states[f"{kind} {ident}"] = {"state": state[0], "why": state[1]}
     now = (clock or (lambda: datetime.datetime.now(datetime.timezone.utc)))()
     return {
         "version": SNAPSHOT_VERSION,
@@ -197,13 +319,18 @@ def snapshot(client_for, account, clock=None):
         "region": REGION,
         "taken_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "resources": resources,
-        "draining": dict(sorted(draining.items())),
+        "states": dict(sorted(states.items())),
     }
 
 
+def _state(snap, key):
+    entry = snap.get("states", {}).get(key)
+    return (entry["state"], entry["why"]) if entry else (LIVE, "")
+
+
 def diff(before, after):
-    """What the run left and what it removed, as two lists of "kind id", and what of the left
-    is on its way out and does not count."""
+    """What the run left, what it removed, and what changed without counting, each a list of
+    "kind id" lines with the reason where there is one."""
     for name, snap in (("the first", before), ("the second", after)):
         if snap.get("version") != SNAPSHOT_VERSION:
             raise ValueError(f"{name} snapshot is not of version {SNAPSHOT_VERSION}")
@@ -212,21 +339,31 @@ def diff(before, after):
     missing = sorted(set(before["resources"]) ^ set(after["resources"]))
     if missing:
         raise ValueError(f"the snapshots do not list the same kinds of resource: {', '.join(missing)}")
-    draining = after.get("draining", {})
-    # The Tagging API lists a resource by its ARN as well, so an ARN that is on its way out
-    # under its own kind is on its way out there too.
-    draining_arns = {key.split(" ", 1)[1]: why for key, why in draining.items()}
     left, removed, tolerated = [], [], []
     for kind in sorted(before["resources"]):
         was, now = set(before["resources"][kind]), set(after["resources"][kind])
-        for ident in sorted(now - was):
+        for ident in sorted(was | now):
             key = f"{kind} {ident}"
-            why = draining.get(key) or (draining_arns.get(ident) if kind.startswith("tagged:") else None)
-            if why:
-                tolerated.append(f"{key} ({why})")
+            old, old_why = _state(before, key) if ident in was else (None, "")
+            new, new_why = _state(after, key) if ident in now else (None, "")
+            if old == new:
+                continue
+            if EXEMPT in (old, new):
+                tolerated.append(f"{key} ({new_why or old_why})")
+            elif old is None:
+                if new == DRAINING:
+                    tolerated.append(f"{key} ({new_why})")
+                else:
+                    left.append(key)
+            elif new is None:
+                if old == DRAINING:
+                    tolerated.append(f"{key} (its deletion finished)")
+                else:
+                    removed.append(key)
+            elif old == LIVE:
+                removed.append(f"{key} ({new_why} since the install)")
             else:
-                left.append(key)
-        removed += [f"{kind} {ident}" for ident in sorted(was - now)]
+                left.append(f"{key} (its deletion was cancelled)")
     return left, removed, tolerated
 
 
@@ -271,7 +408,7 @@ def main(argv=None, client_for=None, out=sys.stdout, err=sys.stderr):
         after = json.load(f)
     left, removed, tolerated = diff(before, after)
     for line in tolerated:
-        print(f"on its way out, not counted: {line}", file=out)
+        print(f"not counted: {line}", file=out)
     for line in left:
         print(f"left by the run: {line}", file=err)
     for line in removed:
