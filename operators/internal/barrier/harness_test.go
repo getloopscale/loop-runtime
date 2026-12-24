@@ -617,6 +617,47 @@ func startWebhooks(ctx context.Context) (func(), error) {
 
 var namespaceSeq atomic.Int64
 
+// removeFixture removes what the process with fixture ID id left on the shared API server,
+// however it ended: its webhook configurations, which name a server that is gone and fail
+// closed, and its namespaces, deleted and finalized (envtest runs no namespace controller).
+func removeFixture(ctx context.Context, id string) error {
+	prefix := id + "-"
+	hooks := &admissionregistrationv1.ValidatingWebhookConfigurationList{}
+	if err := admin.List(ctx, hooks); err != nil {
+		return err
+	}
+	for i := range hooks.Items {
+		if h := &hooks.Items[i]; strings.HasPrefix(h.Name, prefix) {
+			if err := admin.Delete(ctx, h); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("delete webhook configuration %s: %w", h.Name, err)
+			}
+		}
+	}
+	nss := &corev1.NamespaceList{}
+	if err := admin.List(ctx, nss); err != nil {
+		return err
+	}
+	for i := range nss.Items {
+		ns := &nss.Items[i]
+		if !strings.HasPrefix(ns.Name, prefix) {
+			continue
+		}
+		if err := admin.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete namespace %s: %w", ns.Name, err)
+		}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(ns), ns); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		ns.Spec.Finalizers = nil
+		if err := admin.SubResource("finalize").Update(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("finalize namespace %s: %w", ns.Name, err)
+		}
+	}
+	return nil
+}
+
 // ownFixtures is the match condition that keeps a cleanup registration to this process's
 // fixtures: by the name of a namespace written, or by the namespace of an object. It reads no
 // label, so the registration's choice still reads nothing from the namespace cache.

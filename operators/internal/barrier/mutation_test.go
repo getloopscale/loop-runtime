@@ -5,6 +5,7 @@ package barrier_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -318,7 +319,7 @@ func TestMutationsAreCaught(t *testing.T) {
 			t.Fatal(err)
 		}
 		return []string{sharedEnv + "=" + string(b)}
-	}}
+	}, After: func(i int) error { return removeFixture(context.Background(), fmt.Sprintf("m%d", i)) }}
 	t.Run("mutants", func(t *testing.T) { mutationtest.RunWith(t, cfg, ms) })
 	f, err := os.Open(auditPath)
 	if err != nil {

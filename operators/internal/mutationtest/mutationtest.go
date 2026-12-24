@@ -72,6 +72,10 @@ type Config struct {
 	// this process's: for example, the address of a control plane the mutants share and the
 	// name that keeps each mutant's fixtures apart.
 	Env func(i int) []string
+	// After, when set, runs once the tests of the i-th mutant have exited, however they
+	// exited: for example, to remove what the mutant left on a control plane the mutants
+	// share. An error fails the mutant.
+	After func(i int) error
 }
 
 // Run runs every mutant against the package in the current directory, four at a time. Lines
@@ -107,6 +111,13 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 			t.Parallel()
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			if cfg.After != nil {
+				defer func() {
+					if err := cfg.After(i); err != nil {
+						t.Errorf("mutant %q: clean up after it: %v", m.Name, err)
+					}
+				}()
+			}
 			out := runMutant(t, dir, gobin, cfg.Tags, env, m)
 			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
 				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
