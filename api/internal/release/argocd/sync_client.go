@@ -5,6 +5,7 @@
 package argocd
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -370,6 +371,11 @@ const syncClockSkew = 2 * time.Second
 // SyncAppliedSince reports whether the Application's last operation started at since or
 // later and succeeded: the sync the caller started then has applied. A sync started then
 // that failed is an error with Argo CD's message. Read-only.
+//
+// While the Application holds an operation (the API server sets it when it accepts a sync,
+// and the controller clears it when the sync ends), the state it shows is the one before:
+// a sync that ended within syncClockSkew before the request would pass for the requested
+// one, so nothing is applied yet (#1352).
 func (c *SyncClient) SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error) {
 	resp, err := c.getApplication(ctx, "sync applied", appName)
 	if err != nil {
@@ -377,7 +383,8 @@ func (c *SyncClient) SyncAppliedSince(ctx context.Context, appName string, since
 	}
 	defer drainAndClose(resp)
 	var app struct {
-		Status struct {
+		Operation json.RawMessage `json:"operation"`
+		Status    struct {
 			OperationState *struct {
 				Phase     string    `json:"phase"`
 				Message   string    `json:"message"`
@@ -387,6 +394,9 @@ func (c *SyncClient) SyncAppliedSince(ctx context.Context, appName string, since
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
 		return false, fmt.Errorf("sync applied: decode %q: %w", appName, err)
+	}
+	if pending := bytes.TrimSpace(app.Operation); len(pending) > 0 && !bytes.Equal(pending, []byte("null")) {
+		return false, nil
 	}
 	op := app.Status.OperationState
 	if op == nil || op.StartedAt.IsZero() || op.StartedAt.Before(since.Add(-syncClockSkew)) {
