@@ -322,6 +322,9 @@ var mutants = []mutant{
 		{"webhook.go", "a.ID, a.Generation = id, gen", "a.Generation, _, _ = 1, id, gen"},
 		{"webhook.go", "Writer: req.UserInfo.Username,", `Writer: req.UserInfo.Username, ID: obj.Metadata.Annotations["runtime.getloopscale.com/attempt"],`}},
 		[]string{"TestAttemptIdentityComesFromTheRequest"}},
+	{"the operator's events are fenced", []edit{{"webhook.go",
+		"}, {Name: \"not-an-event\", Expression: notAnEventCEL}},", "}},"}},
+		[]string{"TestTheOperatorsEventsPassTheFence"}},
 	{"a write outside the environment's namespaces is admitted", []edit{{"record.go", "if !slices.Contains(r.Namespaces, a.Namespace) {", "if false {"}},
 		[]string{"TestAttemptOutsideTheEnvironmentIsRefused"}},
 	{"the deletion takes a proof of an older record", []edit{{"record.go", "if r.version != proof.version {", "if false {"}},
@@ -365,6 +368,7 @@ var mutants = []mutant{
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
 // run: the message of the assertion that guards it.
 var causes = map[string]string{
+	"the operator's events are fenced":                             "event without an attempt",
 	"the apply does not hand its attempt's entry back":             "of a barrier attempt is left on cm",
 	"the rename leaves the stable entry where it is":               "want a kept and b released",
 	"the apply is not conditional on the rename":                   "apply after a write between the rename and the apply",

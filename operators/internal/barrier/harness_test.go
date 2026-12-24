@@ -368,6 +368,9 @@ func awaitCRD(get func(*apiextensionsv1.CustomResourceDefinition) error, mapper 
 	}
 }
 
+// barrierClient reaches the barrier's handler this process serves.
+var barrierClient admissionregistrationv1.WebhookClientConfig
+
 // operatorClient is a client authenticated as the operator.
 func operatorClient(t *testing.T) client.Client {
 	t.Helper()
@@ -558,6 +561,8 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	barrierURL := fmt.Sprintf("https://%s/barrier", ln.Addr())
+	barrierClient = admissionregistrationv1.WebhookClientConfig{URL: &barrierURL, CABundle: caPEM}
 
 	ops := []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update}
 	rules := []admissionregistrationv1.RuleWithOperations{

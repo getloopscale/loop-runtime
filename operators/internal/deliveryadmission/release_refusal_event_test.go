@@ -104,20 +104,25 @@ func awaitRefusalEvent(t *testing.T, c *cell, namespace string, match func(event
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// What the last listing that answered held: a listing cut by the deadline holds nothing.
+	var seen []eventsv1.Event
 	for {
 		events := &eventsv1.EventList{}
-		if err := c.admin.List(ctx, events, client.InNamespace(namespace)); err != nil && ctx.Err() == nil {
+		err := c.admin.List(ctx, events, client.InNamespace(namespace))
+		if err != nil && ctx.Err() == nil {
 			t.Fatal(err)
 		}
-		var seen []eventsv1.Event
-		for _, e := range events.Items {
-			if e.Reason != releaseapply.ReasonNewerStatusSchema {
-				continue
+		if err == nil {
+			seen = seen[:0]
+			for _, e := range events.Items {
+				if e.Reason != releaseapply.ReasonNewerStatusSchema {
+					continue
+				}
+				if match(e) {
+					return e
+				}
+				seen = append(seen, e)
 			}
-			if match(e) {
-				return e
-			}
-			seen = append(seen, e)
 		}
 		if ctx.Err() != nil {
 			t.Fatalf("no matching %s event in namespace %s within 30s (%d of that reason: %+v): the operator's ServiceAccount cannot record it",
