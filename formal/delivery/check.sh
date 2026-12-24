@@ -30,9 +30,13 @@
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
-# success). TLC is downloaded at a pinned version and checked against its SHA-256.
+# success). TLC is the jar in formal/tools, checked against its SHA-256 (see formal/tools/NOTICE).
 set -euo pipefail
 
+# TLC is formal/tools/tla2tools.jar, a build of tlaplus master at 7c00e6c that the
+# tlaplus v1.8.0 release served until 2026-12-24. That release replaces its assets,
+# so the jar lives here; formal/tools/NOTICE has its origin and license, and how to
+# move to another TLC.
 TLA_VERSION=v1.8.0
 TLA_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
 
@@ -75,12 +79,8 @@ group_of() {
   esac
 }
 
-jar="$work/tla2tools.jar"
+jar="$here/../tools/tla2tools.jar"
 if [ "$listing" != true ]; then
-curl --fail --silent --show-error --location --retry 3 \
-  --connect-timeout 20 --max-time 300 \
-  --output "$jar" \
-  "https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 java -version 2>&1 | head -1
