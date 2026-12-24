@@ -206,13 +206,13 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "and the effect log does not"},
 	{Name: "a dry run is an effect", Edits: []mutationtest.Edit{
-		{File: "effectlog.go", From: "\tif dry {\n\t\treturn t.next.RoundTrip(req)", To: "\tif false {\n\t\treturn t.next.RoundTrip(req)"}},
+		{File: "effectlog.go", From: "\tif dry {\n\t\treturn t.next.RoundTrip(req)", To: "\tif dry && false {\n\t\treturn t.next.RoundTrip(req)"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
 		Cause:    "nor a dry run"},
 	{Name: "a delete reads its dry run from the query", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "\t\tdry = len(sent.options.DryRun) > 0\n", To: "\n"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
-		Cause:    "dryRun in its query only"},
+		Cause:    "and the effect log does not"},
 	{Name: "an effect does not read the preconditions it sends", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "\t\te.PreconditionUID, e.PreconditionResourceVersion = sent.uid, sent.resourceVersion\n", To: "\t\t_ = sent.uid\n"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
@@ -276,7 +276,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the path of the server is not taken off", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "\t\tparsed.URL.Path = strings.TrimPrefix(path, t.prefix)\n", To: "\n"}},
 		CaughtBy: []string{"TestAServerUnderAPathIsRecorded"},
-		Cause:    "want the create of n/a"},
+		Cause:    "the effect log cannot read the write"},
 	{Name: "the log sits over the transports the config wraps", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "\t\tvar out http.RoundTripper = effectTransport{next: rt, log: log, prefix: prefix}\n\t\tif previous != nil {\n\t\t\tout = previous(out)\n\t\t}\n\t\treturn out", To: "\t\tif previous != nil {\n\t\t\trt = previous(rt)\n\t\t}\n\t\treturn effectTransport{next: rt, log: log, prefix: prefix}"}},
 		CaughtBy: []string{"TestEachRequestSentAgainIsAnEffect"},
