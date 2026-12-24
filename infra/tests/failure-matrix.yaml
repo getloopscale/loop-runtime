@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# The failure matrix of the cell operator: each failure to inject, the result it must have,
+# and the automated tests that prove that result in the environment of each phase that owns it.
+# infra/tests/unit/failure_matrix_test.go reads this file. A proof either names its tests or is
+# pending on an open issue; LOOP_RUNTIME_PROOF=complete makes the test fail while any proof is
+# pending. Phase 10 repeats every row on preprod (#1427).
+
+rows:
+  - id: api-and-core-down-one-hour
+    failure: "The API and core are down for one hour"
+    result: "Apps keep serving; a node is removed and its pod starts on another node without the image cached, with the registry read identity renewed in the window, and serves again on the external route; drift is corrected; nothing is deleted; no false timeout when the API comes back"
+    proofs:
+      - phase: "4"
+        environments: [kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: cell-api-server-throttles
+    failure: "The cell's API server answers 429, 503 or times out"
+    result: "Backoff with jitter, bounded concurrency, recoverable queue; the other cells stay within their SLO"
+    proofs:
+      - phase: "5"
+        environments: [kwok, postgres, two-cells]
+        pending: 1094
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: accepted-write-lost-response
+    failure: "A write is accepted and its response is lost"
+    result: "A replay creates no new delivery and does not regress the revision"
+    proofs:
+      - phase: "5"
+        environments: [kind, postgres]
+        pending: 1094
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: operator-crashes-after-each-write
+    failure: "The operator crashes after each single write"
+    result: "The inventory is rebuilt and the reconcile resumes with no object forgotten"
+    proofs:
+      - phase: "4"
+        environments: [kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: every-operator-replica-crash-loops
+    failure: "Every operator replica is in a crash loop"
+    result: "Existing apps stay up; new releases stay pending; an alert fires; rolling back to the previous version works"
+    proofs:
+      - phase: "4"
+        environments: [kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: old-leader-returns
+    failure: "An old leader comes back after losing the election"
+    result: "Its late write neither overwrites the current revision nor deletes its children"
+    proofs:
+      - phase: "4"
+        environments: [envtest, kind]
+        pending: 1247
+      - phase: "5"
+        environments: [envtest, kind]
+        pending: 1094
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: late-cancel-after-newer-deploy
+    failure: "A cancel arrives after a newer deploy"
+    result: "Nothing changes; the answer says the cancel came late"
+    proofs:
+      - phase: "6"
+        environments: [postgres, kind]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: pause-and-resume
+    failure: "Pause and resume with fixed replicas, HPA and KEDA"
+    result: "Scale returns to the persisted value through the same scale chain, never dropping to one replica; a late KEDA write does not wake the paused workload"
+    proofs:
+      - phase: "4"
+        environments: [kind, hpa, keda]
+        pending: 1247
+      - phase: "6"
+        environments: [kind, hpa, keda]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: scale-mode-change-interrupted
+    failure: "A scale mode change is interrupted at each step"
+    result: "One authorized chain per target and the required capacity kept, also from fixed scale to HTTP at zero with the workload reused"
+    proofs:
+      - phase: "3"
+        environments: [kind, keda]
+        pending: 1071
+      - phase: "4"
+        environments: [kind, keda]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: component-fails-before-promotion
+    failure: "A component fails before its promotion"
+    result: "Candidates are discarded; production never left the confirmed Deployment; traffic is measured"
+    proofs:
+      - phase: "3"
+        environments: [kind, measured-traffic]
+        pending: 1071
+      - phase: "4"
+        environments: [kind, measured-traffic]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: stale-duplicate-or-foreign-status
+    failure: "A stale, duplicate or other cell's status arrives"
+    result: "No activation, also with the resource recreated under the same name and generation"
+    proofs:
+      - phase: "5"
+        environments: [postgres, two-cells]
+        pending: 1094
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: three-components-one-fails
+    failure: "A release of three components has one failing"
+    result: "It does not activate; the previous version is kept"
+    proofs:
+      - phase: "6"
+        environments: [postgres, kind]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: hpa-scales-during-server-canary
+    failure: "An HPA scales a server with a positive minimum during its canary"
+    result: "The server's KEDA chain scales; the operator keeps the distribution of the certified step; observed traffic follows the canary steps"
+    proofs:
+      - phase: "3"
+        environments: [kind, keda, argo-analysis, traefik]
+        pending: 1071
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: weighted-object-deleted-during-canary
+    failure: "The weighted Traefik object is deleted from outside during the canary, also twice"
+    result: "Zero traffic lost on the stable route; the recovery certifies exactly the last safe step before advancing; the second loss opens another recovery generation"
+    proofs:
+      - phase: "3"
+        environments: [kind, traefik-replicas, measured-traffic]
+        tests:
+          - module: operators
+            file: operators/internal/kindtest/canary_test.go
+            name: TestCanaryRecoversFromMissingWeightedService
+      - phase: "4"
+        environments: [kind, traefik-replicas, measured-traffic]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: worker-keda-scales-during-server-canary
+    failure: "A worker with KEDA scales in the same environment during a server's canary"
+    result: "The server's canary is not disturbed"
+    proofs:
+      - phase: "4"
+        environments: [kind, keda, argo-analysis, traefik]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: object-loses-label-or-other-owner
+    failure: "An object loses its label or is recreated by another owner"
+    result: "No adoption, change or deletion of a foreign object; drift is detected outside the cache selector"
+    proofs:
+      - phase: "4"
+        environments: [envtest, kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: delete-refused-or-finalizer-stuck
+    failure: "A DELETE is refused or a finalizer is stuck"
+    result: "The object stays in the inventory; the deletion is pending; an alert names the cause"
+    proofs:
+      - phase: "4"
+        environments: [kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: resource-near-size-limit
+    failure: "A resource is near the size limit"
+    result: "Apply, status, prune and deletion go on; the excess is refused before any partial effect"
+    proofs:
+      - phase: "2"
+        environments: [kind]
+        pending: 1066
+      - phase: "4"
+        environments: [kind]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: operator-upgrade-during-rollout
+    failure: "The operator is upgraded during a rollout"
+    result: "The snapshot is unchanged, the canary does not restart, the inventory is kept"
+    proofs:
+      - phase: "8"
+        environments: [kind]
+        pending: 1309
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: old-postgres-backup-restored
+    failure: "An old Postgres backup is restored"
+    result: "Core does not overwrite newer cell revisions; deletions and terminal runs are kept; without evidence the environment stays in RecoveryRequired"
+    proofs:
+      - phase: "8"
+        environments: [restored-postgres, two-cells]
+        pending: 1309
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: cell-lost-and-rebuilt
+    failure: "A cell is lost and rebuilt"
+    result: "The API rebuilds the last valid intent with a new placementEpoch, without resurrecting what was deleted"
+    proofs:
+      - phase: "8"
+        environments: [postgres, reinstalled-cell]
+        pending: 1309
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: build-without-git-gitea-argocd
+    failure: "Git is absent from the platform's runners, Gitea and Argo CD are uninstalled"
+    result: "Upload, build, reuse, autodeploy, preview and recovery work on the clean install; a wrong size or digest stops the build"
+    proofs:
+      - phase: "7"
+        environments: [build-pipeline]
+        tests:
+          - module: api
+            file: api/internal/sourcearchive/build_without_git_test.go
+            name: TestBuildConsumesVerifiedSourceWithoutGit
+      - phase: "9"
+        environments: [clean-install]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: tenant-move-interrupted
+    failure: "A tenant move is interrupted after each persisted transition"
+    result: "Placement stays on the source while no destination is ready; after recovery every environment is on the destination, with no capacity released early"
+    proofs:
+      - phase: "5"
+        environments: [postgres, two-cells]
+        pending: 1094
+      - phase: "6"
+        environments: [postgres, two-cells]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: edge-publication-partial
+    failure: "Partial edge publication, publisher restarted, old version reapplied"
+    result: "The origin stays available until the last confirmation and drain; repeating A, B, A holds"
+    proofs:
+      - phase: "5"
+        environments: [postgres, two-cells, loop-edge]
+        pending: 1094
+      - phase: "6"
+        environments: [postgres, two-cells, loop-edge]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: run-job-lost
+    failure: "The Job of a run disappears after its release"
+    result: "Unknown with JobLost; no new Job for the same runID"
+    proofs:
+      - phase: "6.1"
+        environments: [kind]
+        pending: 1301
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: cancel-between-run-upload-and-commit
+    failure: "A cancel lands between the upload and the commit of a run's output"
+    result: "No successor when the cancel wins"
+    proofs:
+      - phase: "6.1"
+        environments: [kind, postgres, object-store]
+        pending: 1301
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: failure-before-success-event-commit
+    failure: "A failure between preparing the success event and its commit"
+    result: "No SSE, callback or success metric; one logical emission after recovery"
+    proofs:
+      - phase: "6"
+        environments: [postgres, consumers]
+        pending: 1062
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
+  - id: create-held-during-deletion
+    failure: "A CREATE is admitted and held during the deletion"
+    result: "The deletion stays pending until evidence of completion; with no evidence available the operation stays in EvidenceUnavailable and the deletion in DeletionPending, with no ACK and the reservation kept"
+    proofs:
+      - phase: "3"
+        environments: [kind, admission-webhook, deletion-evidence]
+        pending: 1071
+      - phase: "4"
+        environments: [kind, admission-webhook, deletion-evidence]
+        pending: 1247
+      - phase: "10"
+        environments: [preprod]
+        pending: 1427
