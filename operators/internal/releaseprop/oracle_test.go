@@ -51,7 +51,7 @@ func served() ([]Object, Expectation) {
 		Namespaces:    []string{"env"},
 		Active:        map[types.UID]bool{"root": true},
 		Roots:         map[types.UID]bool{"root": true, "old-root": true},
-		Served:        []Ref{{GR: deploymentsGVR.GroupResource(), Namespace: "env", Name: "web"}},
+		Served:        []Served{{Ref: Ref{GR: deploymentsGVR.GroupResource(), Namespace: "env", Name: "web"}, Root: "root"}},
 		Foreign:       []Object{obj(configMapsGVR, "other", "web", "theirs")},
 		StatusWritten: map[schema.GroupResource]bool{deploymentsGVR.GroupResource(): true},
 		Exempt: func(o Object) string {
@@ -143,6 +143,39 @@ func TestCheckFindsEachViolation(t *testing.T) {
 			theirs.ResourceVersion, theirs.Finalizers = "9", []string{"example.com/hold"}
 			return append(objs, theirs), nil
 		}, ForeignChanged, "finalizers"},
+		{"a served object under another component's root", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			exp.Active["api-root"] = true
+			objs = append(objs, obj(rootsGVR, "env", "api-r1", "api-root"))
+			exp.Served = append(exp.Served, Served{Ref: Ref{GR: servicesGVR.GroupResource(), Namespace: "env", Name: "web"}, Root: "api-root"})
+			return objs, nil
+		}, Missing, "under root api-root"},
+		{"an active root gone", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			exp.Active["gone-root"] = true
+			return objs, nil
+		}, Missing, "gone-root"},
+		{"a foreign owner reference that stopped blocking its owner's deletion", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			yes := true
+			theirs := obj(deploymentsGVR, "other", "api", "their-dep")
+			theirs.Owners = []metav1.OwnerReference{{UID: "their-root", Name: "api-r1", BlockOwnerDeletion: &yes}}
+			exp.Foreign = append(exp.Foreign, theirs)
+			now := theirs
+			now.ResourceVersion, now.Owners = "9", []metav1.OwnerReference{{UID: "their-root", Name: "api-r1"}}
+			return append(objs, now), nil
+		}, ForeignChanged, "owners"},
+		{"a label under the key of a controller's annotation", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			exp.ControllerMetadata = func(_ schema.GroupResource, field MetadataField, key string) bool {
+				return field == FieldAnnotation && key == "deployment.kubernetes.io/revision"
+			}
+			theirs := obj(deploymentsGVR, "other", "api", "their-dep")
+			exp.Foreign = append(exp.Foreign, theirs)
+			theirs.ResourceVersion, theirs.Labels = "9", map[string]string{"deployment.kubernetes.io/revision": "x"}
+			return append(objs, theirs), nil
+		}, ForeignChanged, "label deployment.kubernetes.io/revision"},
+		{"a refused collection delete over a foreign object", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			theirs := obj(budgetsGVR, "env", "their-budget", "their-pdb")
+			exp.Foreign = append(exp.Foreign, theirs)
+			return append(objs, theirs), []releaseapply.Effect{{Verb: releaseapply.VerbDeleteCollection, Resource: budgetsGVR, Namespace: "env", Outcome: releaseapply.OutcomeRefused, Code: 403}}
+		}, ForeignWrite, "their-pdb"},
 		{"a refused write to a foreign object", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return objs, []releaseapply.Effect{{Verb: "patch", Resource: configMapsGVR, Namespace: "other", Name: "web", Outcome: releaseapply.OutcomeRefused, Code: 409}}
 		}, ForeignWrite, "theirs"},
@@ -183,7 +216,9 @@ func TestCheckLeavesOutWhatTheControllerSets(t *testing.T) {
 	objs, exp := served()
 	theirs := obj(deploymentsGVR, "other", "api", "their-dep")
 	exp.Foreign = append(exp.Foreign, theirs)
-	exp.ControllerMetadata = func(_ schema.GroupResource, key string) bool { return key == "deployment.kubernetes.io/revision" }
+	exp.ControllerMetadata = func(_ schema.GroupResource, field MetadataField, key string) bool {
+		return field == FieldAnnotation && key == "deployment.kubernetes.io/revision"
+	}
 	theirs.ResourceVersion, theirs.Annotations = "9", map[string]string{"deployment.kubernetes.io/revision": "1"}
 	if v := Check(append(objs, theirs), exp, nil); len(v) != 0 {
 		t.Fatal(v)

@@ -19,9 +19,9 @@ import (
 const substitute = "../kindtest/release_sequence_driver_test.go"
 
 // effectsImplementations returns what in the operator module's code, outside tests, looks like
-// an implementation of releaseapply.Effects: a method Apply of two parameters that returns a
-// Result and an error, whatever the parameters are named or aliased, or a declaration of a
-// value of type Effects. It reads the source, not the types, so it errs towards finding one.
+// an implementation of releaseapply.Effects: a method Apply of two parameters and two results,
+// the second an error, whatever the types are named or aliased, or a declaration of a value of
+// type Effects. It reads the source, not the types, so it errs towards finding one.
 func effectsImplementations(t *testing.T, root string) []string {
 	t.Helper()
 	var found []string
@@ -73,8 +73,8 @@ func TestPrimitiveDriverLeavesWithTheRealEffects(t *testing.T) {
 	}
 }
 
-// returnsResultAndError reports whether results are (Result, error), the Result of any
-// package.
+// returnsResultAndError reports whether results are two, the second an error: the shape of
+// (reconcile.Result, error) under any alias of the first.
 func returnsResultAndError(results *ast.FieldList) bool {
 	if results.NumFields() != 2 {
 		return false
@@ -89,7 +89,8 @@ func returnsResultAndError(results *ast.FieldList) bool {
 			types = append(types, f.Type)
 		}
 	}
-	return typeName(types[0]) == "Result" && typeName(types[1]) == "error"
+	// The first result's name is left alone: an alias of reconcile.Result may be named anything.
+	return typeName(types[1]) == "error"
 }
 
 // typeName is the name of a type expression without its package.
@@ -114,8 +115,8 @@ func TestEffectsImplementationsAreFound(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "effects_test.go"), []byte(strings.Replace(src, "real", "fake", 2)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	aliased := "package effects\n\nimport \"context\"\n\ntype Release = struct{}\n\ntype Result struct{}\n\ntype aliased struct{}\n\n" +
-		"func (aliased) Apply(context.Context, *Release) (Result, error) { return Result{}, nil }\n"
+	aliased := "package effects\n\nimport \"context\"\n\ntype Release = struct{}\n\ntype ApplyResult struct{}\n\ntype aliased struct{}\n\n" +
+		"func (aliased) Apply(context.Context, *Release) (ApplyResult, error) { return ApplyResult{}, nil }\n"
 	if err := os.MkdirAll(filepath.Join(dir, "cmd"), 0o700); err != nil {
 		t.Fatal(err)
 	}

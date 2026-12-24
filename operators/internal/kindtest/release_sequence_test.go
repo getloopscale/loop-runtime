@@ -85,7 +85,7 @@ func newUUID(t *testing.T) string {
 func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	t.Helper()
 	ctx := context.Background()
-	e := &sequenceEnv{env: prefix + "-" + runID, identity: loopruntimev1.EnvironmentIdentity{
+	e := &sequenceEnv{env: environmentName(prefix), identity: loopruntimev1.EnvironmentIdentity{
 		TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
 	var err error
 	if e.ns, err = namespace(ctx, prefix, e.env); err != nil {
@@ -392,12 +392,19 @@ var statusWritten = map[schema.GroupResource]bool{
 // controllerMetadata are the labels, annotations and finalizers the cell's controllers put on
 // an object of a StatusWritten resource on their own: the Deployment controller numbers the
 // revisions, KEDA marks and holds its ScaledObjects.
-func controllerMetadata(gr schema.GroupResource, key string) bool {
+//
+// Each from the source of the version the cell runs: the Deployment controller's
+// RevisionAnnotation (kubernetes v1.34.11 and v1.37.4,
+// pkg/controller/deployment/util/deployment_util.go:48 and :179), KEDA's finalizer and owner
+// label (keda v2.21.2, controllers/keda/scaledobject_finalizer.go:35 and
+// controllers/keda/scaledobject_controller.go:342-355).
+func controllerMetadata(gr schema.GroupResource, field releaseprop.MetadataField, key string) bool {
 	switch gr {
 	case schema.GroupResource{Group: "apps", Resource: "deployments"}:
-		return key == "deployment.kubernetes.io/revision"
+		return field == releaseprop.FieldAnnotation && key == "deployment.kubernetes.io/revision"
 	case schema.GroupResource{Group: "keda.sh", Resource: "scaledobjects"}:
-		return key == "finalizer.keda.sh" || key == "scaledobject.keda.sh/name"
+		return field == releaseprop.FieldFinalizer && key == "finalizer.keda.sh" ||
+			field == releaseprop.FieldLabel && key == "scaledobject.keda.sh/name"
 	}
 	return false
 }
@@ -457,16 +464,17 @@ func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Se
 	for _, o := range listCell(t, other.ns, plain, e.ns, platformNamespace) {
 		switch {
 		case o.Namespace == platformNamespace && o.GVR.Resource == "configmaps" && o.Name == barrier.Name(other.env),
-			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots || o.GVR.Resource == "environmentreleases" && o.Name == releaseName),
+			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots || o.GVR.Resource == "environmentreleases" && o.Name == releaseName ||
+				o.GVR.Resource == "rolebindings" && o.Name == barrier.HoldName),
 			o.Namespace == plain && o.GVR.Resource == "poddisruptionbudgets",
 			o.Namespace == e.ns && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt",
 			o.Namespace == e.ns && o.GVR.Resource == "poddisruptionbudgets":
 			f.objects = append(f.objects, o)
 		}
 	}
-	// Each component's root and objects, the other environment's record and release, the two
-	// third parties' objects.
-	want := len(theirs.Components)*(1+releaseprop.ObjectsPerComponent) + 4
+	// Each component's root and objects, the other environment's record, release and hold, the
+	// two third parties' objects.
+	want := len(theirs.Components)*(1+releaseprop.ObjectsPerComponent) + 5
 	if seq.Taken != nil {
 		want++
 	}
@@ -484,15 +492,20 @@ func schemaGR(o *unstructured.Unstructured) schema.GroupResource {
 
 // judge checks the cell once release i of what settled: the release that serves is expected,
 // as both the roots' record and the listing show.
-func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []releaseprop.Component, f foreignFixtures, effects []releaseapply.Effect) {
+func (e *sequenceEnv) judge(t *testing.T, what string, i int, confirmed int64, expected []releaseprop.Component, f foreignFixtures, effects []releaseapply.Effect) {
 	t.Helper()
 	r := e.rootsOf(t)
 	active, all := activeRoots(r)
-	var served []releaseprop.Ref
+	if r.Confirmed != confirmed {
+		t.Fatalf("%s\nafter release %d the confirmed revision is %d, want %d", what, i+1, r.Confirmed, confirmed)
+	}
+	var served []releaseprop.Served
 	for _, c := range expected {
-		served = append(served, releaseprop.Ref{GR: ownershipRoots.GroupResource(), Namespace: e.ns, Name: r.Snapshots[r.Confirmed][c.Name]})
+		name := r.Snapshots[r.Confirmed][c.Name]
+		root := r.Roots[name].UID
+		served = append(served, releaseprop.Served{Ref: releaseprop.Ref{GR: ownershipRoots.GroupResource(), Namespace: e.ns, Name: name}, Root: root})
 		for _, o := range releaseprop.Objects(e.params, c) {
-			served = append(served, releaseprop.Ref{GR: schemaGR(o), Namespace: e.ns, Name: o.GetName()})
+			served = append(served, releaseprop.Served{Ref: releaseprop.Ref{GR: schemaGR(o), Namespace: e.ns, Name: o.GetName()}, Root: root})
 		}
 	}
 	exp := releaseprop.Expectation{
@@ -630,9 +643,14 @@ func runSequenceOn(t *testing.T, e *sequenceEnv, prefix string, seq releaseprop.
 	what := seq.String()
 	expected := releaseprop.Expected(seq)
 	var effects []releaseapply.Effect
+	var confirmed int64
 	for i, r := range seq.Releases {
 		effects = append(effects, e.deliver(t, what, r)...)
-		e.judge(t, what, i, expected[i], f, effects)
+		// A release that does not fail is confirmed, even when it runs what the one before ran.
+		if !r.Fails() {
+			confirmed = r.Revision
+		}
+		e.judge(t, what, i, confirmed, expected[i], f, effects)
 	}
 }
 
