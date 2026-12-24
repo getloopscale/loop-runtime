@@ -26,16 +26,18 @@ SuccessNeedsPod SuccessNeedsIntact SuccessFirstRecorded CancelBlocksSuccess Canc
 CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop CancelNeedsNoJob
 CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
 DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
-CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner""".split()
+CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
+StopKeepsCond""".split()
 invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
-ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunCannotAdopt OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
-NoStrandedIntent SealHolds""".split()
+ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
+NoStrandedIntent SealHolds FailedOnlyFromObservedFailure""".split()
+actions = "StopPreservesProof CancelChecksName".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, off=(),
-        invs=invariants, props=None, constraint=None):
+        invs=invariants, props=None, constraint=None, acts=actions):
     lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
              f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
              f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}"]
@@ -46,6 +48,7 @@ def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, ou
         lines += ["SPECIFICATION Spec"]
         if len(pods) > 1: lines += ["SYMMETRY PodSymmetry"]
         lines += ["INVARIANTS " + " ".join(invs)]
+        if acts: lines += ["PROPERTIES " + " ".join(acts)]
     if constraint:
         lines += ["CONSTRAINT " + constraint]
         constrained.add(name)
@@ -88,16 +91,17 @@ mutants = [
  ("without-cancel-blocks-grant", ["CancelBlocksGrant"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets an upload intent through."),
  ("without-grant-needs-admitted", ["GrantNeedsAdmitted"], "property:IntentsResolve", dict(pods=P1, props=["IntentsResolve"]), "An intent for a pod the API never admitted can never be resolved."),
  ("without-cancel-needs-stop", ["CancelNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop."),
- ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
+ ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "property:CancelChecksName", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
  ("without-cancel-needs-outcomes", ["CancelNeedsOutcomes"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False, dark=True), "Cancelled while an admitted pod's node is cut off."),
- ("without-cancel-needs-stop-adopts", ["CancelNeedsStop"], "invariant:TerminalRunCannotAdopt", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, while a create is in flight and no Job UID is taken."),
- ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunCannotAdopt), removed with CancelNeedsStop, the layer under it."),
+ ("without-cancel-needs-stop-bound", ["CancelNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, while a create is in flight and no Job UID is taken."),
+ ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunStoppedOrBound), removed with CancelNeedsStop, the layer under it."),
  ("without-release-needs-no-job", ["ReleaseNeedsNoJob"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes with a released Job left."),
  ("without-release-needs-outcomes", ["ReleaseNeedsOutcomes"], "invariant:ReservationCoversPods", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod's node is cut off."),
  ("without-release-needs-outcomes-authorized", ["ReleaseNeedsOutcomes"], "invariant:AuthorizedIsCovered", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod, its node cut off, has not received the answer that starts its program."),
  ("without-deadline-no-eligible", ["DeadlineNoEligible"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a recorded eligible output."),
  ("without-deadline-intents", ["DeadlineIntents"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores an output the store accepted and nobody recorded yet."),
  ("without-deadline-pods", ["DeadlinePods"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a producer whose success the API did not read yet."),
+ ("without-deadline-pods-lost", ["DeadlinePods"], "invariant:FailedOnlyFromObservedFailure", dict(pods=P1, dark=True, outside=False), "The deadline fails a run whose producer was fenced before its outcome was reported, instead of holding it as Unknown."),
  ("without-resolve-outcomes", ["ResolveOutcomes"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution before an admitted pod's outcome."),
  ("without-resolve-intents", ["ResolveIntents"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution with an output accepted and not recorded."),
  ("without-resolve-cond", ["ResolveCond"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution while the Job's Complete can still be read."),
@@ -107,25 +111,28 @@ mutants = [
  ("without-retry-after-release", ["RetryAfterRelease"], "invariant:OneAttemptRuns", dict(pods=P1, attempts=2, outputs=False, dark=True), "A second attempt while the first one's node is cut off."),
  ("without-retry-after-terminal", ["RetryAfterTerminal", "RetryAfterRelease"], "invariant:RetryOnlyAfterTerminal", dict(pods=P1, attempts=2, outputs=False), "A second attempt before the first ended: release needs a terminal, so both layers go."),
  ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
+ ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
     kind, target = expected.split(":")
-    if kind == "invariant": kw["invs"] = ["TypeOK", target]
+    if kind == "invariant": kw.update(invs=["TypeOK", target], acts=())
+    if kind == "property" and "props" not in kw: kw.update(invs=["TypeOK"], acts=[target])
     cfg(name, comment, off=off, **kw)
     CHECKS.append(("quick", name, "WorkflowRun", expected, 10))
 
 # RunDeadline.tla.
-def dcfg(name, comment, fresh=True, gap=True, invs="TypeOK CreditIsObserved ExpiresOnCredit"):
+def dcfg(name, comment, fresh=True, gap=True, once=True, invs="TypeOK CreditIsObserved ExpiresOnCredit ReportCountsOnce"):
     emit(name + ".cfg", "\n".join([
         f"\\* {comment}", "CONSTANTS", "  MaxSlot = 6", "  Deadline = 2", "  MaxFlips = 2",
-        f"  FreshCheck = {'TRUE' if fresh else 'FALSE'}", f"  GapResets = {'TRUE' if gap else 'FALSE'}",
+        f"  FreshCheck = {'TRUE' if fresh else 'FALSE'}", f"  GapResets = {'TRUE' if gap else 'FALSE'}", f"  ReportOnce = {'TRUE' if once else 'FALSE'}",
         "SPECIFICATION Spec", "INVARIANTS " + invs, "CHECK_DEADLOCK FALSE", ""]))
 dcfg("runs-deadline", "The deadline clock, every guard on: two outages or recoveries of either service, late and repeated reports, skipped evaluations.")
 dcfg("deadline-without-fresh-check", "A report made before an outage and delivered after it counts.", fresh=False, invs="TypeOK CreditIsObserved")
 dcfg("deadline-without-gap-resets", "The first slot after a gap counts.", gap=False, invs="TypeOK CreditIsObserved")
+dcfg("deadline-without-report-once", "A report delivered twice counts for two slots.", once=False, invs="TypeOK ReportCountsOnce")
 
 # RunCommands.tla.
-cguards = ["ReplayRecheck", "DigestChecked", "RetryKeepsPlacement", "AheadReReported", "OutboxUntilAck", "StaleIgnored"]
+cguards = ["ReplayRecheck", "DigestChecked", "RetryKeepsPlacement", "PlacementEpoch", "AheadReReported", "OutboxUntilAck", "StaleIgnored"]
 def ccfg(name, comment, off=(), spec="LiveSpec", invs=None, props=None):
     lines = [f"\\* {comment}", "CONSTANTS", "  Requests = {q1, q2}"]
     lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in cguards]
@@ -140,6 +147,7 @@ ccfg("runs-commands", "Requests, placement and commands, every guard on: two con
 ccfg("commands-without-replay-recheck", "Two requests that both read no record both insert.", ["ReplayRecheck"], "Spec", invs="TypeOK OneRunPerIdentity")
 ccfg("commands-without-digest-checked", "A replay with another content gets the run back.", ["DigestChecked"], "Spec", invs="TypeOK ReplayMatchesContent")
 ccfg("commands-without-retry-keeps-placement", "A retry goes to the old cell after a move.", ["RetryKeepsPlacement"], "Spec", invs="TypeOK RetryInCurrentPlacement")
+ccfg("commands-without-placement-epoch", "A retry compares the cell only, and goes to the first attempt's cell after the placement moved away and back.", ["PlacementEpoch"], "Spec", invs="TypeOK RetryInCurrentPlacement")
 ccfg("commands-without-ahead-rereported", "The API keeps the last ahead report to arrive and the agent reports once: an older report replaces a newer one before the acknowledgements.", ["AheadReReported"], props="StopFactAccepted")
 ccfg("commands-without-outbox-until-ack", "A command leaves the outbox when sent, and a lost one is never sent again.", ["OutboxUntilAck"], props="CommandsApplied")
 ccfg("commands-without-stale-ignored", "A repeated old report overwrites a newer one.", ["StaleIgnored"], "Spec", props="OldReportKeepsFact")
@@ -153,10 +161,12 @@ CHECKS += [
     ("quick", "runs-live-outside", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
+    ("quick", "deadline-without-report-once", "RunDeadline", "invariant:ReportCountsOnce", 10),
     ("quick", "runs-deadline", "RunDeadline", "pass", 10),
     ("quick", "commands-without-replay-recheck", "RunCommands", "invariant:OneRunPerIdentity", 10),
     ("quick", "commands-without-digest-checked", "RunCommands", "invariant:ReplayMatchesContent", 10),
     ("quick", "commands-without-retry-keeps-placement", "RunCommands", "invariant:RetryInCurrentPlacement", 10),
+    ("quick", "commands-without-placement-epoch", "RunCommands", "invariant:RetryInCurrentPlacement", 10),
     ("quick", "commands-without-ahead-rereported", "RunCommands", "property:StopFactAccepted", 10),
     ("quick", "commands-without-outbox-until-ack", "RunCommands", "property:CommandsApplied", 10),
     ("quick", "commands-without-stale-ignored", "RunCommands", "property:OldReportKeepsFact", 10),
@@ -190,8 +200,9 @@ ONE_WORKER = {"commands-without-ahead-rereported"}
 
 # Steps a mutant's counterexample must take in this order (trace-order.sh), where the trace is
 # the finding a review quotes: the API kept the last ahead report to arrive, so the older one
-# replaced the newer one before both acknowledgements and the fact stayed old.
-TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive(1),AckArrive(2)"}
+# replaced the newer one before both acknowledgements (in either order) and the fact stayed old.
+# A step without arguments matches the action with any arguments.
+TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive,AckArrive"}
 for config in TRACES:
     if not any(c == config and e != "pass" for _, c, _, e, _ in CHECKS):
         sys.exit(f"{config} has a trace but no check that expects a violation")
