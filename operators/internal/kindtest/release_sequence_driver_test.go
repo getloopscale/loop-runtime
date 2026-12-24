@@ -76,13 +76,17 @@ func newPrimitiveSequenceDriver(cfg *rest.Config, env, ns string, identity loopr
 	}, nil
 }
 
-// errForeignObject is an object of the snapshot whose name an object that is not the
-// root's already holds: the release cannot be applied without adopting it.
 // errWaiting is a step that changed nothing because the cell has not caught up yet: a root
 // whose dependents the garbage collector is still deleting.
 var errWaiting = errors.New("waiting for the garbage collector")
 
+// errForeignObject is an object of the snapshot whose name an object that is not the
+// root's already holds: the release cannot be applied without adopting it.
 var errForeignObject = errors.New("an object that is not the root's holds the name")
+
+// errRootWithoutUID is a root stored in the cell whose UID the roots' record never got: it can
+// be neither adopted nor deleted by name, so no later step gets past it.
+var errRootWithoutUID = errors.New("the root exists, and the record holds no UID for it")
 
 // step takes one decision towards revision rev of snapshot s and reports whether the
 // environment settled on it: the revision confirmed or abandoned, every root it does not use
@@ -154,7 +158,7 @@ func (d *primitiveSequenceDriver) prepare(ctx context.Context, rev int64, s cell
 			}}
 			if _, err := d.w.Create(ctx, obj); err != nil {
 				if apierrors.IsAlreadyExists(err) {
-					return fmt.Errorf("root %s exists, and the record holds no UID for it: it is never adopted: %w", name, err)
+					return fmt.Errorf("%w: root %s is never adopted: %w", errRootWithoutUID, name, err)
 				}
 				return err
 			}

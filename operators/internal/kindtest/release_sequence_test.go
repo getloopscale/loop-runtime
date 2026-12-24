@@ -220,6 +220,8 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		switch {
 		case errors.Is(err, releaseprop.ErrCrashed):
 			d = operator()
+		case definitive(err):
+			t.Fatalf("%s\nrelease %d, step %d: no later step can get past this: %v", what, r.Revision, step, err)
 		case err != nil:
 			last = err
 			time.Sleep(100 * time.Millisecond)
@@ -237,6 +239,14 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		}
 	}
 	return effects
+}
+
+// definitive is an error no later step of the operator can change: the API server's roles or
+// schema refused the write (an invalid object of the snapshot is the operator's to abandon, so
+// one that reaches here was not handled), or the roots' record lost a root. Only what can
+// converge (a conflict, a write whose answer is unknown, the garbage collector) is retried.
+func definitive(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || errors.Is(err, errRootWithoutUID)
 }
 
 // rootsOf reads the environment's roots.
