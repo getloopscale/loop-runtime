@@ -116,8 +116,8 @@ func TestApplyKeepsAnotherWritersField(t *testing.T) {
 		t.Fatalf("data %v, want x kept and a applied", data)
 	}
 	_, err := w.Apply(ctx, desired(env, "cm", map[string]any{"a": "2", "x": "ours"}), stableManager)
-	if !errors.Is(err, barrier.ErrApplyConflict) {
-		t.Fatalf("apply of the other writer's field: %v, want ErrApplyConflict", err)
+	if !errors.Is(err, barrier.ErrApplyConflict) || !errors.Is(err, barrier.ErrFieldOwned) {
+		t.Fatalf("apply of the other writer's field: %v, want ErrApplyConflict and ErrFieldOwned", err)
 	}
 	live := liveConfigMap(t, env, "cm")
 	if data, _, _ := unstructured.NestedStringMap(live.Object, "data"); data["x"] != "theirs" {
@@ -147,8 +147,8 @@ func TestApplyRenameIsConditionalOnTheRead(t *testing.T) {
 		}
 	}}
 	_, err := w.Apply(ctx, desired(env, "cm", map[string]any{"a": "2"}), stableManager)
-	if !errors.Is(err, barrier.ErrApplyConflict) {
-		t.Fatalf("apply after the object moved: %v, want ErrApplyConflict", err)
+	if !errors.Is(err, barrier.ErrApplyConflict) || errors.Is(err, barrier.ErrFieldOwned) {
+		t.Fatalf("apply after the object moved: %v, want ErrApplyConflict and no ErrFieldOwned", err)
 	}
 	live := liveConfigMap(t, env, "cm")
 	if data, _, _ := unstructured.NestedStringMap(live.Object, "data"); data["a"] != "1" || data["y"] != "moved" {
@@ -767,5 +767,30 @@ func TestApplyRefusesWhatItsCheckRefuses(t *testing.T) {
 	}
 	if r := record(t, env); len(r.Pending) != 0 || slices.ContainsFunc(r.Resources, func(g barrier.Resource) bool { return g.Resource == "configmaps" }) {
 		t.Fatalf("record %+v, want no attempt admitted and no ConfigMap written", r)
+	}
+}
+
+// A hand back with a check reads the object before it writes, and refuses one the check
+// refuses: the entries a resolved attempt left on it stay where they are.
+func TestHandBackRefusesWhatItsCheckRefuses(t *testing.T) {
+	env := environment(t, "handback-check")
+	ctx := context.Background()
+	w := writer(t, env)
+	id, err := barrier.NewAttemptID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An entry of an attempt the record does not hold: one that was resolved.
+	left := desired(env, "cm", map[string]any{"a": "1"})
+	if err := admin.Apply(ctx, client.ApplyConfigurationFromUnstructured(left), client.FieldOwner(barrier.FieldManager(1, id))); err != nil {
+		t.Fatal(err)
+	}
+	before := liveConfigMap(t, env, "cm")
+	err = w.HandBack(ctx, desired(env, "cm", nil), stableManager, barrier.Expect(func(*unstructured.Unstructured) error { return errNotOurs }))
+	if !errors.Is(err, errNotOurs) {
+		t.Fatalf("hand back over an object the check refuses: %v, want the check's error", err)
+	}
+	if after := liveConfigMap(t, env, "cm"); after.GetResourceVersion() != before.GetResourceVersion() {
+		t.Fatalf("the hand back wrote the object (%s to %s): %v", before.GetResourceVersion(), after.GetResourceVersion(), managers(after))
 	}
 }

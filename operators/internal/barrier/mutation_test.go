@@ -34,6 +34,12 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a hand back writes over an object its check refuses", []edit{{"apply.go", "\t\tif o.expect != nil {\n\t\t\tif err := o.expect(live); err != nil {\n\t\t\t\treturn fmt.Errorf(\"hand back", "\t\tif o.expect != nil && false {\n\t\t\tif err := o.expect(live); err != nil {\n\t\t\t\treturn fmt.Errorf(\"hand back"}},
+		[]string{"TestHandBackRefusesWhatItsCheckRefuses"}},
+	{"a field another manager owns is not told apart", []edit{{"apply.go", "\t\t\tif c.Type == metav1.CauseTypeFieldManagerConflict {", "\t\t\tif c.Type == metav1.CauseTypeFieldManagerConflict && false {"}},
+		[]string{"TestApplyKeepsAnotherWritersField"}},
+	{"a moved object is a field another manager owns", []edit{{"apply.go", "\treturn ErrApplyConflict\n}", "\treturn fmt.Errorf(\"%w: %w\", ErrApplyConflict, ErrFieldOwned)\n}"}},
+		[]string{"TestApplyRenameIsConditionalOnTheRead"}},
 	{"an apply writes over an object its check refuses", []edit{{"apply.go", "\tif found && o.expect != nil {", "\tif found && o.expect != nil && false {"}},
 		[]string{"TestApplyRefusesWhatItsCheckRefuses"}},
 	{"a hand back goes on over an attempt its conflict left open", []edit{{"apply.go", "if apierrors.IsConflict(err) && !errors.As(err, &rerr) {", "if apierrors.IsConflict(err) && (!errors.As(err, &rerr) || true) {"}},
@@ -386,6 +392,9 @@ var causes = map[string]string{
 	"a hand back that stored goes on reading":                      "want ErrHandBackIncomplete false",
 	"a removal of finalizers by an attempt skips the record":       "the refused apply dropped one",
 	"a hand back goes on over an attempt its conflict left open":   "want the record's failure",
+	"a hand back writes over an object its check refuses":          "the hand back wrote the object",
+	"a field another manager owns is not told apart":               "want ErrApplyConflict and ErrFieldOwned",
+	"a moved object is a field another manager owns":               "want ErrApplyConflict and no ErrFieldOwned",
 	"an apply writes over an object its check refuses":             "want no attempt and the check's error",
 	"a lost create race drops its answer":                          "want ErrApplyConflict with the 409 and the record's failure",
 }

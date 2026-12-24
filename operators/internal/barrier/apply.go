@@ -24,6 +24,24 @@ import (
 // retries on its own.
 var ErrApplyConflict = errors.New("barrier: the apply conflicts with the object as it now is")
 
+// ErrFieldOwned is an ErrApplyConflict because another manager owns a field the apply sets:
+// unlike a moved object, a new read does not end it.
+var ErrFieldOwned = errors.New("barrier: another manager owns a field the apply sets")
+
+// conflictOf is the ErrApplyConflict of a 409 answer, ErrFieldOwned with it when the answer
+// names a field another manager owns.
+func conflictOf(err error) error {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) && status.Status().Details != nil {
+		for _, c := range status.Status().Details.Causes {
+			if c.Type == metav1.CauseTypeFieldManagerConflict {
+				return fmt.Errorf("%w: %w", ErrApplyConflict, ErrFieldOwned)
+			}
+		}
+	}
+	return ErrApplyConflict
+}
+
 // ErrAttemptPending is an apply refused because an attempt the record still holds open
 // left its entry on the object: until the attempt ends, its write may still be stored, and
 // the fields it holds are not the stable manager's to release.
@@ -63,11 +81,8 @@ const handBackRounds = 3
 // apply is ErrHandBackIncomplete. It returns the ID of the attempt that carried the apply,
 // or "" when nothing was sent.
 func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stable string, opts ...ApplyOption) (string, error) {
-	var o applyOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	if err := w.HandBack(ctx, obj, stable); err != nil {
+	o := optionsOf(opts)
+	if err := w.HandBack(ctx, obj, stable, opts...); err != nil {
 		return "", err
 	}
 	live, found, err := w.read(ctx, obj)
@@ -110,7 +125,7 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 		if err != nil {
 			return id, err
 		}
-		return id, w.HandBack(ctx, obj, stable)
+		return id, w.HandBack(ctx, obj, stable, opts...)
 	}
 	id, err := NewAttemptID()
 	if err != nil {
@@ -149,7 +164,7 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	}
 	// Step 3 follows the apply, stored or refused: the attempt's entry goes back either way.
 	// An answer lost leaves the attempt open and its entry where it is, for recovery.
-	herr := w.HandBack(ctx, obj, stable)
+	herr := w.HandBack(ctx, obj, stable, opts...)
 	return id, errors.Join(applyError(obj, aerr), serr, herr)
 }
 
@@ -160,11 +175,19 @@ type applyOptions struct {
 	expect func(live *unstructured.Unstructured) error
 }
 
-// Expect makes Apply refuse an existing object check refuses, with check's error and before
-// it sends anything. check sees the object as Apply read it, and the rename and the apply are
-// conditional on that read, so the object a write lands on is the one check accepted. An
-// object created after the read makes the create conflict (ErrApplyConflict), and the next
-// Apply checks it.
+func optionsOf(opts []ApplyOption) applyOptions {
+	var o applyOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
+// Expect makes Apply and HandBack refuse an existing object check refuses, with check's error
+// and before they send anything. check sees the object as each read found it, and every write
+// that follows a read (the hand back, the rename, the apply) is conditional on it, so the
+// object a write lands on is the one check accepted. An object created after the read makes
+// the create conflict (ErrApplyConflict), and the next Apply checks it.
 func Expect(check func(live *unstructured.Unstructured) error) ApplyOption {
 	return func(o *applyOptions) { o.expect = check }
 }
@@ -179,7 +202,7 @@ func (w *Writer) changes(ctx context.Context, obj, live *unstructured.Unstructur
 	dry.SetManagedFields(nil)
 	err := w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)
 	if apierrors.IsConflict(err) {
-		return false, fmt.Errorf("%w: dry run of %s: %v", ErrApplyConflict, obj.GetName(), err)
+		return false, fmt.Errorf("%w: dry run of %s: %v", conflictOf(err), obj.GetName(), err)
 	}
 	if err != nil {
 		return false, fmt.Errorf("dry run of %s: %w", obj.GetName(), err)
@@ -205,7 +228,7 @@ func sameStored(a, b *unstructured.Unstructured) bool {
 
 func applyError(obj client.Object, err error) error {
 	if apierrors.IsConflict(err) {
-		return fmt.Errorf("%w: apply of %s: %v", ErrApplyConflict, obj.GetName(), err)
+		return fmt.Errorf("%w: apply of %s: %v", conflictOf(err), obj.GetName(), err)
 	}
 	if err != nil {
 		return fmt.Errorf("apply of %s: %w", obj.GetName(), err)
@@ -218,11 +241,17 @@ func applyError(obj client.Object, err error) error {
 // the resourceVersion it read. It is step 3 of Apply, and the recovery of a process that
 // stopped between steps. An entry of an attempt still open is left: its write may still be
 // stored.
-func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string) error {
+func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string, opts ...ApplyOption) error {
+	o := optionsOf(opts)
 	for range handBackRounds {
 		live, found, err := w.read(ctx, obj)
 		if err != nil || !found {
 			return err
+		}
+		if o.expect != nil {
+			if err := o.expect(live); err != nil {
+				return fmt.Errorf("hand back of %s: %w", obj.GetName(), err)
+			}
 		}
 		r, err := w.Record.Get(ctx, w.Environment)
 		if err != nil {

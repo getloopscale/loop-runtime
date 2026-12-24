@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -37,7 +39,12 @@ const (
 	// ReasonRootNotOwned: an OwnershipRoot under the name of one of the revision's roots
 	// exists, and it is not the one the record holds.
 	ReasonRootNotOwned = "RootNotOwned"
+	// ReasonFieldOwned: another manager owns a field an object of the snapshot sets.
+	ReasonFieldOwned = "FieldOwned"
 )
+
+// effectReasons are the reasons of the Stalled condition the effects record.
+var effectReasons = []string{ReasonSnapshotInvalid, ReasonObjectInvalid, ReasonObjectNotOwned, ReasonRootNotOwned, ReasonFieldOwned}
 
 // ErrNotOwned is an object, or a root, that exists and does not belong to the environment's
 // roots: the effects never write over it.
@@ -84,6 +91,12 @@ func (a *Applier) writer(environment string) *barrier.Writer {
 // an error; one it would repeat stalls the revision with the reason on the status.
 func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
 	ctx = WithRelease(ctx, release.UID, release.Spec.Revision)
+	if stalledByEffects(release) {
+		// A stalled generation has no further effect: a later pass would write what a pass
+		// before the stall wrote, or go on past what stalled it, under a status that says
+		// the revision does not move.
+		return reconcile.Result{}, nil
+	}
 	snap, err := celldelivery.ParseSnapshot(release.Spec.Snapshot)
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
@@ -95,15 +108,22 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err := a.Roots.Open(ctx, env, ns); err != nil {
 		return reconcile.Result{}, err
 	}
+	w := a.writer(env)
+	// The attempts a pass before this one left open (its answer lost, or its resolution) end
+	// on what a read of their object shows, before anything is decided on the record.
+	if _, err := w.ResolvePending(ctx); err != nil {
+		return reconcile.Result{}, err
+	}
 	components := make([]roots.Component, 0, len(snap.Roots))
 	for _, r := range snap.Roots {
 		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
 	}
 	names, _, err := a.Roots.Prepare(ctx, env, a.Generation, release.Spec.Revision, components)
 	if err != nil {
-		return reconcile.Result{}, err
+		// roots.ErrPreparing: another revision's candidate holds the record until it is
+		// confirmed or abandoned.
+		return reconcile.Result{}, fmt.Errorf("prepare the roots of revision %d: %w", release.Spec.Revision, err)
 	}
-	w := a.writer(env)
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
 		root, err := a.root(ctx, w, release, r, names[r.Name])
@@ -132,10 +152,15 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
 		}
 		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRecord(live, record) })
-		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
+		id, err := w.Apply(ctx, obj, FieldManagerObjects, owned)
+		if err := a.resolve(ctx, env, id, err); err != nil {
+			return reconcile.Result{}, err
+		}
 		switch {
 		case errors.Is(err, ErrNotOwned):
 			return a.stall(ctx, release, ReasonObjectNotOwned, err)
+		case errors.Is(err, barrier.ErrFieldOwned):
+			return a.stall(ctx, release, ReasonFieldOwned, err)
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
 			return reconcile.Result{RequeueAfter: pendingRetry}, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
@@ -196,7 +221,11 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 		// Recorded and gone: never recreated under the same name.
 		return nil, fmt.Errorf("%w: root %s with UID %s is gone", ErrNotOwned, name, held.UID)
 	}
-	if _, err := w.Create(ctx, want); err != nil {
+	id, err := w.Create(ctx, want)
+	if rerr := a.resolve(ctx, env, id, err); rerr != nil {
+		return nil, rerr
+	}
+	if err != nil {
 		if want.UID != "" {
 			// Stored and answered, and the attempt did not reach the record: the UID goes on
 			// record first, so the root never waits on a read to be adopted.
@@ -226,6 +255,31 @@ func ownedByRecord(live *unstructured.Unstructured, record roots.Record) error {
 		}
 	}
 	return fmt.Errorf("%w: %s %s/%s", ErrNotOwned, live.GetKind(), live.GetNamespace(), live.GetName())
+}
+
+// resolve ends attempt id on the definite answer err carries, when the write's own
+// resolution did not reach the record: only that answer ends a CREATE refused because
+// another object holds its name, and no later read would find it.
+func (a *Applier) resolve(ctx context.Context, env, id string, err error) error {
+	if id == "" || err == nil {
+		return nil
+	}
+	ev, ok := barrier.FromAnswer(id, err)
+	if !ok {
+		return nil
+	}
+	if rerr := a.Writes.Resolve(ctx, env, ev); rerr != nil {
+		return fmt.Errorf("resolve attempt %s on its answer (%v): %w", id, err, rerr)
+	}
+	return nil
+}
+
+// stalledByEffects reports whether the release's current generation is stalled for a reason
+// the effects gave.
+func stalledByEffects(release *loopruntimev1.EnvironmentRelease) bool {
+	c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled)
+	return c != nil && c.Status == metav1.ConditionTrue && c.ObservedGeneration == release.Generation &&
+		slices.Contains(effectReasons, c.Reason)
 }
 
 // stall records that the revision cannot go on, and why, and starts nothing else.
