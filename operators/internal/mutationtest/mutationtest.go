@@ -118,17 +118,9 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 					}
 				}()
 			}
-			out := runMutant(t, dir, gobin, cfg.Tags, env, m)
-			if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
-				t.Errorf("mutant %q: the tests failed, but not with %q:\n%s", m.Name, m.Cause, out)
-			}
-			if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
-				t.Errorf("mutant %q: the tests failed, but with none of %q:\n%s", m.Name, m.AnyCause, out)
-			}
-			for _, name := range m.CaughtBy {
-				if !regexp.MustCompile(`--- FAIL: ` + name + `\b`).Match(out) {
-					t.Errorf("mutant %q: %s did not fail", m.Name, name)
-				}
+			out, err := runMutant(t, dir, gobin, cfg.Tags, env, m)
+			for _, problem := range Judge(m, out, err) {
+				t.Errorf("mutant %q: %s", m.Name, problem)
 			}
 			// The red log: the first failure each mutant caused.
 		lines:
@@ -148,7 +140,7 @@ func RunWith(t *testing.T, cfg Config, mutants []Mutant) {
 	}
 }
 
-func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) []byte {
+func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) ([]byte, error) {
 	t.Helper()
 	mutated := map[string]string{}
 	for _, e := range m.Edits {
@@ -203,12 +195,31 @@ func runMutant(t *testing.T, dir, gobin string, tags, env []string, m Mutant) []
 	cmd := exec.Command(gobin, append(args, ".")...) //nolint:gosec // G204: the go command found on PATH, run on the package under test
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), env...), FilesEnv+"="+string(filesJSON))
-	out, err := cmd.CombinedOutput()
+	return cmd.CombinedOutput()
+}
+
+// Judge says why the run of a mutant does not show it caught, or nothing when it does. The
+// run must fail, build, and fail in each test of CaughtBy, with Cause (or one of AnyCause)
+// in its output. A test binary that fails before any test runs, as when its API server does
+// not start, fails no test of CaughtBy: that is a problem of the run, never a catch.
+func Judge(m Mutant, out []byte, err error) []string {
 	if err == nil {
-		t.Fatalf("mutant survived: %s\n%s", m.Name, out)
+		return []string{"survived:\n" + string(out)}
 	}
 	if strings.Contains(string(out), "[build failed]") || strings.Contains(string(out), "[setup failed]") {
-		t.Fatalf("mutant %q does not build:\n%s", m.Name, out)
+		return []string{"does not build:\n" + string(out)}
 	}
-	return out
+	var problems []string
+	for _, name := range m.CaughtBy {
+		if !regexp.MustCompile(`--- FAIL: ` + regexp.QuoteMeta(name) + `\b`).Match(out) {
+			problems = append(problems, name+" did not fail:\n"+string(out))
+		}
+	}
+	if m.Cause != "" && !strings.Contains(string(out), m.Cause) {
+		problems = append(problems, fmt.Sprintf("the tests failed, but not with %q:\n%s", m.Cause, out))
+	}
+	if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
+		problems = append(problems, fmt.Sprintf("the tests failed, but with none of %q:\n%s", m.AnyCause, out))
+	}
+	return problems
 }
