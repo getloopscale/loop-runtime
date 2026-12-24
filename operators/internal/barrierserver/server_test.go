@@ -119,3 +119,46 @@ func TestServerDecidesEachCleanupWriteOnALiveRead(t *testing.T) {
 		t.Errorf("the server made requests that are no read of one namespace: %v", api.others)
 	}
 }
+
+// The exclusion lets every system creator create in an environment's namespace (#1296): the
+// barrier puts their CREATEs there on record, so a system creator the exclusion refused would
+// leave a new environment's namespace without its ServiceAccount or CA, whatever the
+// exclusion's own list of control plane users holds.
+func TestExclusionAdmitsEverySystemCreator(t *testing.T) {
+	api := &apiServer{labels: map[string]string{}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	live, err := barrierserver.NewLiveClient(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := barrierserver.Handler(barrierserver.Config{Operator: operator, Namespace: "loop-runtime-system", SystemCreators: barrier.SystemCreators,
+		ExclusionSystem: []string{"system:serviceaccount:kube-system:replicaset-controller"}}, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decide := func(username string) *admissionv1.AdmissionResponse {
+		t.Helper()
+		req := &admissionv1.AdmissionRequest{UID: "create", Operation: admissionv1.Create, Namespace: "shop-production", Name: "default",
+			Resource: metav1.GroupVersionResource{Version: "v1", Resource: "serviceaccounts"}, UserInfo: authenticationv1.UserInfo{Username: username}}
+		body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, barrierserver.ExclusionPath, bytes.NewReader(body)))
+		var out admissionv1.AdmissionReview
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Response == nil {
+			t.Fatalf("the review: HTTP %d, %s", rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+		return out.Response
+	}
+	for _, creator := range barrier.SystemCreators {
+		if got := decide(creator); !got.Allowed {
+			t.Errorf("the exclusion refuses the system creator %s: %v", creator, got.Result)
+		}
+	}
+	if got := decide("system:serviceaccount:shop:app"); got.Allowed {
+		t.Error("the exclusion admits a CREATE of a user that is no system creator")
+	}
+}

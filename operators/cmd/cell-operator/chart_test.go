@@ -6,15 +6,19 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrierserver"
@@ -37,7 +41,7 @@ func barrierRegistrations(t *testing.T, args []string) []byte {
 	port := int32(443)
 	regs, err := barrierserver.Registrations(barrierserver.Config{
 		Operator: cfg.operator, Controllers: cfg.controllers, SystemCreators: cfg.systemCreators,
-		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace,
+		ExclusionSystem: cfg.exclusionSystem, Namespace: cfg.platformNamespace, StartupNamespaces: cfg.startupNS,
 	}, func(path string) admissionregistrationv1.WebhookClientConfig {
 		return admissionregistrationv1.WebhookClientConfig{Service: &admissionregistrationv1.ServiceReference{
 			Namespace: cfg.platformNamespace, Name: "loop-runtime-barrier", Path: &path, Port: &port}}
@@ -69,18 +73,32 @@ func barrierRegistrations(t *testing.T, args []string) []byte {
 // every registration of the chart is in it. A change to a builder, or to the chart's
 // arguments, fails here until the file is generated again.
 func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
+	// The cell helmfile installs the chart in cosign-system (release admission-policies).
 	objs := celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
+		"--namespace", "cosign-system",
 		"--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml")
 	var args []string
+	var dep *appsv1.Deployment
 	var rendered []admissionregistrationv1.ValidatingWebhookConfiguration
+	var services []corev1.Service
+	certificates := map[string]map[string]any{}
 	for _, u := range objs {
 		switch u.GetKind() {
 		case "Deployment":
-			dep := &appsv1.Deployment{}
+			dep = &appsv1.Deployment{}
 			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep); err != nil {
 				t.Fatal(err)
 			}
 			args = dep.Spec.Template.Spec.Containers[0].Args
+		case "Service":
+			svc := corev1.Service{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &svc); err != nil {
+				t.Fatal(err)
+			}
+			services = append(services, svc)
+		case "Certificate":
+			spec, _ := u.Object["spec"].(map[string]any)
+			certificates[u.GetNamespace()+"/"+u.GetName()] = spec
 		case "ValidatingWebhookConfiguration":
 			vwc := admissionregistrationv1.ValidatingWebhookConfiguration{}
 			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &vwc); err != nil {
@@ -118,6 +136,15 @@ func TestChartRegistersWhatTheServerAnswers(t *testing.T) {
 	if !equalJSON(t, rendered, fromFile) {
 		t.Fatalf("the chart renders %d registrations that differ from the file's %d", len(rendered), len(fromFile))
 	}
+	cfg, err := loadConfig(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rendered {
+		for _, h := range r.Webhooks {
+			reachesTheServer(t, h, r.Annotations["cert-manager.io/inject-ca-from"], dep, services, certificates, cfg)
+		}
+	}
 	names := []string{}
 	for _, r := range rendered {
 		names = append(names, r.Name)
@@ -140,4 +167,73 @@ func equalJSON(t *testing.T, a, b any) bool {
 		t.Fatal(err)
 	}
 	return bytes.Equal(ja, jb)
+}
+
+// reachesTheServer follows h to the server as the API server would: the Service it names
+// selects the barrier's pods, and its port leads to the port the server listens on; the
+// Certificate its CA comes from is served by the pods, for the Service's name.
+func reachesTheServer(t *testing.T, h admissionregistrationv1.ValidatingWebhook, injectFrom string, dep *appsv1.Deployment,
+	services []corev1.Service, certificates map[string]map[string]any, cfg config) {
+	t.Helper()
+	ref := h.ClientConfig.Service
+	if ref == nil || ref.Port == nil {
+		t.Fatalf("%s names no Service port", h.Name)
+	}
+	var svc *corev1.Service
+	for i := range services {
+		if services[i].Namespace == ref.Namespace && services[i].Name == ref.Name {
+			svc = &services[i]
+		}
+	}
+	if svc == nil {
+		t.Fatalf("%s names the Service %s/%s, which the chart does not render", h.Name, ref.Namespace, ref.Name)
+	}
+	if dep.Namespace != svc.Namespace {
+		t.Fatalf("the Service is in %s and the server in %s", svc.Namespace, dep.Namespace)
+	}
+	for k, v := range svc.Spec.Selector {
+		if dep.Spec.Template.Labels[k] != v {
+			t.Fatalf("the Service selects %s=%s, which the server's pods do not carry", k, v)
+		}
+	}
+	_, listen, err := net.SplitHostPort(cfg.webhookAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := dep.Spec.Template.Spec
+	reached := false
+	for _, p := range svc.Spec.Ports {
+		if p.Port != *ref.Port {
+			continue
+		}
+		for _, c := range pod.Containers[0].Ports {
+			if (p.TargetPort.Type == intstr.String && p.TargetPort.StrVal == c.Name) || (p.TargetPort.Type == intstr.Int && p.TargetPort.IntVal == c.ContainerPort) {
+				reached = strconv.Itoa(int(c.ContainerPort)) == listen
+			}
+		}
+	}
+	if !reached {
+		t.Fatalf("%s: port %d of the Service does not lead to the port the server listens on (%s)", h.Name, *ref.Port, cfg.webhookAddr)
+	}
+	spec, ok := certificates[injectFrom]
+	if !ok {
+		t.Fatalf("%s takes its CA from the Certificate %q, which the chart does not render", h.Name, injectFrom)
+	}
+	dnsNames, _ := spec["dnsNames"].([]any)
+	if !slices.Contains(dnsNames, any(ref.Name+"."+ref.Namespace+".svc")) {
+		t.Fatalf("the Certificate %s is not for %s.%s.svc: %v", injectFrom, ref.Name, ref.Namespace, dnsNames)
+	}
+	secret, _ := spec["secretName"].(string)
+	mounted := false
+	for _, v := range pod.Volumes {
+		if v.Secret == nil || v.Secret.SecretName != secret {
+			continue
+		}
+		for _, m := range pod.Containers[0].VolumeMounts {
+			mounted = mounted || (m.Name == v.Name && m.MountPath == cfg.tlsDir)
+		}
+	}
+	if !mounted {
+		t.Fatalf("the server does not read the key pair of %s (Secret %q) from %s", injectFrom, secret, cfg.tlsDir)
+	}
 }
