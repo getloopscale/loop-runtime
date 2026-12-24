@@ -18,7 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// The restore fence of the delivery outbox (migration 000103, phase 8 of #1062) against a
+// The restore fence of the delivery outbox (migration 000104, phase 8 of #1062) against a
 // real PostgreSQL. The guards are the ones formal/delivery/RestoreRecovery.tla relies on
 // at the database: a restore opens a generation above every one recorded; the restored
 // database decides nothing while it recovers (the model's Acts("cur") needs Serving); a
@@ -373,7 +373,7 @@ func TestRestoreIsTheOwnersAlone(t *testing.T) {
 	}
 }
 
-// Migration 000103 goes down and up again, and the down leaves every delivery function as
+// Migration 000104 goes down and up again, and the down leaves every delivery function as
 // the migrations below it install it: the same signatures and bodies, compared as text
 // with comments and spacing set aside. The database is emptied first, inside a transaction
 // the test rolls back, since the down of 000099 refuses one with bindings.
@@ -392,16 +392,16 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 		`DELETE FROM delivery_restores`, `UPDATE delivery_environments SET recovery_mode = 'serving'`} {
 		exec(q, q)
 	}
-	for _, down := range migrationsDownAbove(t, 103) {
+	for _, down := range migrationsDownAbove(t, 104) {
 		exec("roll back "+down, migrationStatements(t, down))
 	}
-	exec("roll back 000103", migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
+	exec("roll back 000104", migrationStatements(t, "000104_delivery_restore_fence.down.sql"))
 	restored := deliveryFunctions(t, tx)
-	// Down to 000097 and up again through every migration below 000103: the functions
-	// those migrations leave are what the down of 000103 must leave.
+	// Down to 000097 and up again through every migration below 000104: the functions
+	// those migrations leave are what the down of 000104 must leave.
 	var below []string
 	for _, down := range migrationsDownAbove(t, 97) {
-		if down < "000103" {
+		if down < "000104" {
 			below = append(below, down)
 			exec("roll back "+down, migrationStatements(t, down))
 		}
@@ -413,17 +413,17 @@ func TestRestoreFenceRollbackRestoresTheDeliveryFunctions(t *testing.T) {
 	want := deliveryFunctions(t, tx)
 	for name, body := range want {
 		if got, ok := restored[name]; !ok {
-			t.Errorf("the rollback of 000103 left no %s", name)
+			t.Errorf("the rollback of 000104 left no %s", name)
 		} else if got != body {
-			t.Errorf("the rollback of 000103 restored %s unlike the migrations below it:\n got %s\nwant %s", name, got, body)
+			t.Errorf("the rollback of 000104 restored %s unlike the migrations below it:\n got %s\nwant %s", name, got, body)
 		}
 	}
 	for name := range restored {
 		if _, ok := want[name]; !ok {
-			t.Errorf("the rollback of 000103 left %s, which the migrations below it do not have", name)
+			t.Errorf("the rollback of 000104 left %s, which the migrations below it do not have", name)
 		}
 	}
-	exec("000103 again after its rollback", migrationStatements(t, "000103_delivery_restore_fence.up.sql"))
+	exec("000104 again after its rollback", migrationStatements(t, "000104_delivery_restore_fence.up.sql"))
 }
 
 // The restore procedure connects as the schema's owner, which row security binds (FORCE):
@@ -685,7 +685,7 @@ func TestSettlementJudgesTheRowItWrites(t *testing.T) {
 	}
 }
 
-// The rollback of 000103 is refused while the database holds a restore: 000098 would let
+// The rollback of 000104 is refused while the database holds a restore: 000098 would let
 // the environment decide again without recovery.
 func TestRestoreFenceRollbackIsRefusedWhileARestoreIsRecorded(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
@@ -694,7 +694,7 @@ func TestRestoreFenceRollbackIsRefusedWhileARestoreIsRecorded(t *testing.T) {
 	f.restore(t, false)
 	tx, _ := beginOwner(t, restoreOwner(t), pgx.TxOptions{})
 	requireLD(t, func() error {
-		_, err := tx.Exec(context.Background(), migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
+		_, err := tx.Exec(context.Background(), migrationStatements(t, "000104_delivery_restore_fence.down.sql"))
 		return err
 	}(), "55000")
 	_ = tx.Rollback(context.Background())
@@ -843,7 +843,7 @@ func TestRestoreBehindAnAcknowledgementThatHoldsTheCommand(t *testing.T) {
 	}
 }
 
-// The rollback of 000103 and a restore in flight: the rollback waits for the restore and
+// The rollback of 000104 and a restore in flight: the rollback waits for the restore and
 // then sees its generation, and is refused, under any isolation level: under a snapshot
 // taken before the restore committed, the rollback could not see the generation.
 func TestRestoreFenceRollbackWaitsForARestoreInFlight(t *testing.T) {
@@ -866,7 +866,7 @@ func rollbackBehindARestoreInFlight(t *testing.T, iso pgx.TxIsoLevel) {
 	var downErr error
 	go func() {
 		defer close(done)
-		_, downErr = downTx.Exec(context.Background(), migrationStatements(t, "000103_delivery_restore_fence.down.sql"))
+		_, downErr = downTx.Exec(context.Background(), migrationStatements(t, "000104_delivery_restore_fence.down.sql"))
 	}()
 	waitBlockedBehind(t, f.admin, downPID, restorePID, done)
 	if err := restoreTx.Commit(context.Background()); err != nil {

@@ -17,7 +17,7 @@
 --
 -- An environment that is not Serving records no revision and settles no operation, and
 -- no command of it is recorded by anyone: a trigger refuses the insert. Statuses are still
--- accepted, as the evidence recovery compares; a status issues no command (000102).
+-- accepted, as the evidence recovery compares; a status issues no command (000103).
 --
 -- Order with the serving roles. The restore takes the restores, the environments and the
 -- commands in EXCLUSIVE mode before it reads or locks a row, and it never waits while it

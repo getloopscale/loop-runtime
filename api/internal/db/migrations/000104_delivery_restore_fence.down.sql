@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Takes back 000103: the revision and the settlement get the bodies 000098 gave them,
+-- Takes back 000104: the revision and the settlement get the bodies 000098 gave them,
 -- and the restores, the recovery mode, the command fence and the owner's policies go.
 
 BEGIN;
@@ -16,11 +16,11 @@ LOCK TABLE delivery_restores IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'the rollback of 000103 runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+        RAISE EXCEPTION 'the rollback of 000104 runs under READ COMMITTED, not %', current_setting('transaction_isolation')
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
     IF EXISTS (SELECT 1 FROM delivery_restores) THEN
-        RAISE EXCEPTION '000098 cannot express the restores this database recorded under 000103: roll back only a database without them'
+        RAISE EXCEPTION '000098 cannot express the restores this database recorded under 000104: roll back only a database without them'
             USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
 END

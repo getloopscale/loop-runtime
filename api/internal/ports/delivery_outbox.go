@@ -73,7 +73,7 @@ var (
 	// content that was ACTIVE before the operation it cancels.
 	ErrDeliveryOperationNotSupported = errors.New("the outbox does not carry this operation kind yet")
 	// ErrDeliveryEnvironmentRecovering is returned for a revision or a settlement of an
-	// environment that left Serving because the database was restored (migration 000103):
+	// environment that left Serving because the database was restored (migration 000104):
 	// it decides nothing until recovery compared it with the cell. Sending it again cannot
 	// succeed before that.
 	ErrDeliveryEnvironmentRecovering = errors.New("the delivery environment is recovering from a database restore")
