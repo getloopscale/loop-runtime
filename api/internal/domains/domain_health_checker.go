@@ -30,7 +30,7 @@ type DomainHealthStore interface {
 	FindStalePending(ctx context.Context, maxAge time.Duration) ([]ports.CustomDomain, error)
 	FindStaleProvisioning(ctx context.Context, maxAge time.Duration) ([]ports.CustomDomain, error)
 	FindActiveWithTLSExpiry(ctx context.Context, withinDays int) ([]ports.CustomDomain, error)
-	UpdateVerified(ctx context.Context, domain, expectedStatus string, verifiedAt time.Time) error
+	UpdateVerified(ctx context.Context, read ports.CustomDomain, verifiedAt time.Time) error
 	UpdateCNAMECheck(ctx context.Context, domain string, checkTime time.Time, consecutiveFailures int) error
 	UpdateFailure(ctx context.Context, domain, status, reason string) error
 	UpdateTLS(ctx context.Context, domain, tlsStatus string, expiresAt *time.Time) error
@@ -248,9 +248,9 @@ func (h *DomainHealthChecker) autoVerifyPending(ctx context.Context) {
 				continue
 			}
 			now := time.Now().UTC()
-			// From the status read before the TXT lookup: a DELETE meanwhile keeps the row
-			// in removing.
-			if err := h.store.UpdateVerified(ctx, d.Domain, d.Status, now); errors.Is(err, ports.ErrDomainStatusChanged) {
+			// For the registration and status read before the TXT lookup: a DELETE meanwhile
+			// keeps the row in removing, and a new registration of the name is left alone.
+			if err := h.store.UpdateVerified(ctx, d, now); errors.Is(err, ports.ErrDomainStatusChanged) {
 				h.logger.Info("domain health: auto-verify skipped, status moved on during the lookup", "domain", d.Domain)
 			} else if err != nil {
 				h.logger.Error("domain health: auto-verify update failed", "error", err, "domain", d.Domain)

@@ -192,19 +192,20 @@ func (s *PostgresDomainStore) TransitionStatus(ctx context.Context, dom, expecte
 	return nil
 }
 
-func (s *PostgresDomainStore) UpdateVerified(ctx context.Context, dom, expectedStatus string, verifiedAt time.Time) error {
+func (s *PostgresDomainStore) UpdateVerified(ctx context.Context, read ports.CustomDomain, verifiedAt time.Time) error {
 	bridge := s.bridge()
 	q := generated.New()
 	rows, err := q.UpdateCustomDomainVerified(ctx, bridge, generated.UpdateCustomDomainVerifiedParams{
 		VerifiedAt: pgtype.Timestamptz{Time: verifiedAt, Valid: true},
-		Domain:     dom,
-		Status:     expectedStatus,
+		Domain:     read.Domain,
+		Status:     read.Status,
+		ID:         read.ID,
 	})
 	if err != nil {
 		return fmt.Errorf("domain store: update verified: %w", err)
 	}
 	if rows == 0 {
-		return fmt.Errorf("domain store: verify %s: not in status %s (or not found): %w", dom, expectedStatus, ports.ErrDomainStatusChanged)
+		return fmt.Errorf("domain store: verify %s (%s): no longer that registration in status %s: %w", read.Domain, read.ID, read.Status, ports.ErrDomainStatusChanged)
 	}
 	return nil
 }

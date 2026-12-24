@@ -35,6 +35,8 @@ type fakeDomainStore struct {
 	getErr       error
 	// verifiedFrom is the status UpdateVerified was told the domain is in.
 	verifiedFrom string
+	// verifiedID is the registration UpdateVerified was told to mark verified.
+	verifiedID string
 }
 
 func (f *fakeDomainStore) Create(_ context.Context, _ *CustomDomain) error {
@@ -59,8 +61,9 @@ func (f *fakeDomainStore) TransitionStatus(_ context.Context, _, _, _ string) er
 	return f.transErr
 }
 
-func (f *fakeDomainStore) UpdateVerified(_ context.Context, _, expectedStatus string, _ time.Time) error {
-	f.verifiedFrom = expectedStatus
+func (f *fakeDomainStore) UpdateVerified(_ context.Context, read CustomDomain, _ time.Time) error {
+	f.verifiedFrom = read.Status
+	f.verifiedID = read.ID
 	return f.updateVerErr
 }
 
@@ -319,6 +322,36 @@ func TestDomains_Verify_ADomainRemovedDuringTheLookupIsNotVerified(t *testing.T)
 	}
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "CONCURRENT_MODIFICATION") {
 		t.Fatalf("want 409 CONCURRENT_MODIFICATION, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// A verification that finds the TXT record marks the registration it read, from the status it
+// read: a retry from failed is told failed, not pending_verification.
+func TestDomains_Verify_MarksTheRegistrationAndStatusItRead(t *testing.T) {
+	for _, status := range []string{"pending_verification", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			store := &fakeDomainStore{domain: &CustomDomain{
+				ID:                "dom-read",
+				Domain:            "example.com",
+				Status:            status,
+				VerificationToken: "REDACTED_SECRET_055",
+			}}
+			h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+			req = routestest.WithAuth(req, routestest.DefaultUserContext())
+			req = routestest.WithChiParam(req, "domain", "example.com")
+			w := httptest.NewRecorder()
+
+			h.Verify(w, req)
+
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"verified"`) {
+				t.Fatalf("want 200 verified, got %d body=%s", w.Code, w.Body.String())
+			}
+			if store.verifiedFrom != status || store.verifiedID != "dom-read" {
+				t.Errorf("UpdateVerified was told registration %q in %q, want dom-read in %q", store.verifiedID, store.verifiedFrom, status)
+			}
+		})
 	}
 }
 

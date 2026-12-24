@@ -638,6 +638,16 @@ paths:
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
+        "409":
+          description: "CONCURRENT_MODIFICATION: the domain changed status (a DELETE moved it to removing) or was registered again while its TXT record was looked up; nothing was marked verified"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message]
+                properties:
+                  code: {type: string, enum: [CONCURRENT_MODIFICATION]}
+                  message: {type: string}
         "429": {description: rate limited}
 
   /api/v1/projects/{name}/connect:
