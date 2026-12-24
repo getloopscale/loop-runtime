@@ -21,6 +21,8 @@ type fakeDomainHealthStore struct {
 	staleProvisioning []ports.CustomDomain
 	tlsExpiring       []ports.CustomDomain
 	verifiedDomains   []string
+	verifiedFrom      []string
+	updateVerifiedErr error
 	cnameChecked      map[string]int // domain → consecutive failures
 	failedDomains     map[string]string
 	statusUpdated     map[string]string
@@ -60,9 +62,10 @@ func (f *fakeDomainHealthStore) FindStaleProvisioning(_ context.Context, _ time.
 func (f *fakeDomainHealthStore) FindActiveWithTLSExpiry(_ context.Context, _ int) ([]ports.CustomDomain, error) {
 	return f.tlsExpiring, nil
 }
-func (f *fakeDomainHealthStore) UpdateVerified(_ context.Context, domain string, _ time.Time) error {
+func (f *fakeDomainHealthStore) UpdateVerified(_ context.Context, domain, expectedStatus string, _ time.Time) error {
 	f.verifiedDomains = append(f.verifiedDomains, domain)
-	return nil
+	f.verifiedFrom = append(f.verifiedFrom, expectedStatus)
+	return f.updateVerifiedErr
 }
 func (f *fakeDomainHealthStore) UpdateCNAMECheck(_ context.Context, domain string, _ time.Time, failures int) error {
 	f.cnameChecked[domain] = failures

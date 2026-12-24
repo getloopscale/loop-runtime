@@ -4,6 +4,7 @@
 package domainshttp
 
 import (
+	"errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 	"log/slog"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/domains"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 
 	"github.com/go-chi/chi/v5"
 
@@ -96,9 +98,16 @@ func (h *DomainHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// TXT matches — update status to verified
+	// TXT matches: verified, from the status read before the lookup. A DELETE during the
+	// lookup moved the row to removing, and it stays there.
 	now := time.Now().UTC()
-	if err := h.store.UpdateVerified(ctx, d.Domain, now); err != nil {
+	if err := h.store.UpdateVerified(ctx, d.Domain, d.Status, now); errors.Is(err, ports.ErrDomainStatusChanged) {
+		httpio.WriteJSON(w, http.StatusConflict, map[string]string{
+			"code":    "CONCURRENT_MODIFICATION",
+			"message": "Domain state changed concurrently. Please retry.",
+		})
+		return
+	} else if err != nil {
 		slog.ErrorContext(ctx, "domain verify update failed", "error", err)
 		httpio.WriteJSON(w, http.StatusInternalServerError, map[string]string{"code": "INTERNAL_ERROR", "message": "failed to update domain status"})
 		return

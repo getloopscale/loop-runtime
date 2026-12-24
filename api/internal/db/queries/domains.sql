@@ -130,9 +130,11 @@ WHERE domain = $2 AND status = $3;
 
 -- tenantpredicate:exempt
 -- name: UpdateCustomDomainVerified :execrows
+-- A compare-and-set on the status the caller read: a DELETE that moved the row to removing
+-- during the TXT lookup keeps it there (#1364).
 UPDATE custom_domains
 SET status = 'verified', verified_at = $1, updated_at = NOW()
-WHERE domain = $2;
+WHERE domain = $2 AND status = $3;
 
 -- tenantpredicate:exempt
 -- name: UpdateCustomDomainTLS :execrows
