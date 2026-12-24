@@ -898,6 +898,17 @@ FailedOnlyFromObservedFailure ==
 \* stop is provable after it.
 StopPreservesProof == [][\A r \in Runs : Provable(r) /\ StopRun(r) => Provable(r)']_vars
 
+\* The case of N01 in the second review: the stop of a run held as Unknown after the WorkflowRun
+\* was deleted keeps a success that was provable.
+StopInUnknownPreservesProof ==
+    [][\A r \in Runs : st[r] = "Unknown" /\ wrGone[r] /\ Provable(r) /\ StopRun(r) => Provable(r)']_vars
+
+\* The deadline never fails a run whose producer that held an intent was fenced before its
+\* outcome was reported: that run is held as Unknown.
+LostProducerCannotFailDeadline ==
+    \A r \in Runs : reason[r] = "deadline" =>
+        ~\E p \in Pods : intent[r][p] # None /\ apiPod[r][p] = "lost"
+
 \* Cancelled is confirmed only with no Job at the run's name, released or suspended. (A create
 \* still in flight may put a suspended Job there later; StopBlocksRelease keeps it suspended.)
 CancelChecksName == [][\A r \in Runs : CancelConfirm(r) => jobAt[r] = 0]_vars

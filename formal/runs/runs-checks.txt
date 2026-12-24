@@ -24,7 +24,7 @@ quick runs-mutants without-release-needs-outcomes-authorized WorkflowRun invaria
 quick runs-mutants without-deadline-no-eligible WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
 quick runs-mutants without-deadline-intents WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
 quick runs-mutants without-deadline-pods WorkflowRun invariant:NoValidOutputLostToDeadline 10 auto -
-quick runs-mutants without-deadline-pods-lost WorkflowRun invariant:FailedOnlyFromObservedFailure 10 auto -
+quick runs-mutants without-deadline-pods-lost WorkflowRun invariant:LostProducerCannotFailDeadline 10 auto -
 quick runs-mutants without-resolve-outcomes WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
 quick runs-mutants without-resolve-intents WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
 quick runs-mutants without-resolve-cond WorkflowRun invariant:NoProvableSuccessResolved 10 auto -
@@ -34,7 +34,7 @@ quick runs-mutants without-key-stays-occupied WorkflowRun invariant:SealHolds 10
 quick runs-mutants without-retry-after-release WorkflowRun invariant:OneAttemptRuns 10 auto -
 quick runs-mutants without-retry-after-terminal WorkflowRun invariant:RetryOnlyAfterTerminal 10 auto -
 quick runs-mutants without-keep-winner WorkflowRun invariant:SuccessorFromWinner 10 auto -
-quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopPreservesProof 10 auto -
+quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
 quick runs-core runs-dark WorkflowRun pass 20 auto -
@@ -44,6 +44,7 @@ quick runs-live-outside runs-live-outside WorkflowRun pass 15 auto -
 quick runs-core deadline-without-fresh-check RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-core deadline-without-gap-resets RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-core deadline-without-report-once RunDeadline invariant:ReportCountsOnce 10 auto -
+quick runs-core deadline-without-one-report-per-slot RunDeadline property:OneReportPerStamp 10 auto -
 quick runs-core runs-deadline RunDeadline pass 10 auto -
 quick runs-commands commands-without-replay-recheck RunCommands invariant:OneRunPerIdentity 10 auto -
 quick runs-commands commands-without-digest-checked RunCommands invariant:ReplayMatchesContent 10 auto -
