@@ -4,40 +4,44 @@
 package store
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
-	"github.com/getloopscale/loop-runtime/api/internal/db"
 )
 
 // accountSubscriptionQuery reads the subscription of the Account of tenant $1, whatever its
-// status: an Account has one (UNIQUE(account_id)), and the standing decides what each
-// status means. It needs the cross-tenant pool, as every plan lookup (PlanLimitsStore).
-const accountSubscriptionQuery = `SELECT status, plan, delinquent_since FROM subscriptions
-	WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1)`
+// status, and the database's clock: an Account has at most one (UNIQUE(account_id)), and
+// the standing decides what each status means. The row is always there, with a NULL
+// status when the Account never subscribed. The grace period is measured on now(), the
+// clock that set delinquent_since, so every replica answers the same standing at the
+// deadline whatever its own clock says. It needs the cross-tenant pool, as every plan
+// lookup (PlanLimitsStore).
+const accountSubscriptionQuery = `SELECT s.status, s.plan, s.delinquent_since, now()
+	FROM (SELECT 1) AS one
+	LEFT JOIN subscriptions s ON s.account_id = (SELECT account_id FROM tenants WHERE id = $1)`
 
 // scanner is the row both pool flavours return.
 type scanner interface{ Scan(dest ...any) error }
 
-// readAccountStanding evaluates the row accountSubscriptionQuery returned. No row is an
-// Account that never subscribed, which the policy answers as Starter in good standing;
-// found says whether a row was there.
-func readAccountStanding(row scanner, policy standing.Policy, now time.Time, tenantID string) (st standing.Standing, found bool, err error) {
-	var status, plan string
+// readAccountStanding evaluates the row accountSubscriptionQuery returned. A NULL status is
+// an Account that never subscribed, which the policy answers as Starter in good standing;
+// found says whether it has a subscription.
+func readAccountStanding(row scanner, policy standing.Policy, tenantID string) (st standing.Standing, found bool, err error) {
+	var status, plan *string
 	var since *time.Time
-	err = row.Scan(&status, &plan, &since)
-	if errors.Is(err, db.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+	var now time.Time
+	if err = row.Scan(&status, &plan, &since, &now); err != nil {
+		return standing.Standing{}, false, fmt.Errorf("account standing of tenant %s: %w", tenantID, err)
+	}
+	if status == nil {
 		st, err = policy.Evaluate(nil, now)
 		return st, false, err
 	}
-	if err != nil {
-		return standing.Standing{}, false, fmt.Errorf("account standing of tenant %s: %w", tenantID, err)
+	if plan == nil {
+		return standing.Standing{}, true, fmt.Errorf("account standing of tenant %s: a subscription without a plan", tenantID)
 	}
-	sub := &standing.Subscription{Status: standing.Status(status), Plan: plan}
+	sub := &standing.Subscription{Status: standing.Status(*status), Plan: *plan}
 	if since != nil {
 		sub.DelinquentSince = *since
 	}
