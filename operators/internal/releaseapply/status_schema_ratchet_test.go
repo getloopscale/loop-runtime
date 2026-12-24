@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,8 +183,8 @@ func TestStatusRequiresTheLowestSchemaThatKnowsItsFields(t *testing.T) {
 }
 
 // TestStatusSchemaFollowsThePublishedReleases holds the status schema table and
-// EnvironmentReleaseStatusWritableSchemaVersion to the releases of the operator, read from
-// the release tags: a fact a change cannot assert for itself.
+// EnvironmentReleaseStatusWritableSchemaVersion to the releases of the operator, as
+// genpublished recorded them from the release tags: a fact a change cannot assert for itself.
 //
 //   - The field set of a schema a release published never changes: a field added to it
 //     would be written under a schema the release one back already claims to know.
@@ -207,61 +205,37 @@ func TestStatusSchemaFollowsThePublishedReleases(t *testing.T) {
 	if err := json.Unmarshal(raw, &table); err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("git", "tag", "--list", "v*").Output()
-	if err != nil {
-		t.Fatalf("list the release tags: %v", err)
-	}
-	var releases []publishedRelease
-	for _, tag := range strings.Fields(string(out)) {
-		if !releaseTag.MatchString(tag) {
-			continue
-		}
-		r := publishedRelease{tag: tag, writable: 1}
-		if raw, ok := gitShow(t, tag, "status_schema_fields.json"); ok {
-			if err := json.Unmarshal(raw, &r.table); err != nil {
-				t.Fatalf("the status schema table of release %s: %v", tag, err)
-			}
-		}
-		if raw, ok := gitShow(t, tag, "../../api/v1/delivery_types.go"); ok {
-			if m := writableDeclaration.FindSubmatch(raw); m != nil {
-				if r.writable, err = strconv.ParseInt(string(m[1]), 10, 64); err != nil {
-					t.Fatalf("the writable status schema of release %s: %v", tag, err)
-				}
-			}
-		}
-		releases = append(releases, r)
-	}
-	if len(releases) == 0 {
-		t.Fatal("this clone has no release tags, and they are what proves a schema was published: fetch them (git fetch --tags)")
-	}
+	releases := readPublished(t)
 	for _, err := range checkPublished(releases, table, writable) {
 		t.Error(err)
 	}
 }
 
-// releaseTag is the tag of a published release of loop-runtime: a version with no
-// prerelease part.
-var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
-
-// writableDeclaration is the declaration of EnvironmentReleaseStatusWritableSchemaVersion.
-var writableDeclaration = regexp.MustCompile(`(?m)^const EnvironmentReleaseStatusWritableSchemaVersion int64 = ([0-9]+)$`)
-
-// gitShow is the file at path, relative to this package, in the tree of tag, and false
-// when the tree of tag does not hold it.
-func gitShow(t *testing.T, tag, path string) ([]byte, bool) {
+// readPublished is what each release published, as genpublished recorded it from the release
+// tags (published_status_schemas.json). CI and the release pipeline hold the file to the tags
+// with go run ./genpublished -check, so this test needs no git.
+func readPublished(t *testing.T) []publishedRelease {
 	t.Helper()
-	cmd := exec.Command("git", "show", tag+":./"+path)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err == nil {
-		return out, true
+	raw, err := os.ReadFile("published_status_schemas.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if msg := stderr.String(); strings.Contains(msg, "exists on disk, but not in") || strings.Contains(msg, "does not exist in") {
-		return nil, false
+	var recorded []struct {
+		Tag      string              `json:"tag"`
+		Writable int64               `json:"writable"`
+		Table    map[string][]string `json:"table"`
 	}
-	t.Fatalf("git show %s:./%s: %v: %s", tag, path, err, stderr.String())
-	return nil, false
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatalf("published_status_schemas.json: %v", err)
+	}
+	if len(recorded) == 0 {
+		t.Fatal("published_status_schemas.json records no release, and the releases are what prove a schema was published: write it with go run ./genpublished")
+	}
+	var releases []publishedRelease
+	for _, r := range recorded {
+		releases = append(releases, publishedRelease{tag: r.Tag, table: r.Table, writable: r.Writable})
+	}
+	return releases
 }
 
 // publishedRelease is what a release of the operator published: its status schema table,

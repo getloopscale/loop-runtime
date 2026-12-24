@@ -932,7 +932,7 @@ jobs:
           - shard: workloads
             packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
           - shard: workloads-apply
-            packages: ./internal/health/ ./internal/releaseapply/ ./internal/typematrix/
+            packages: ./internal/health/ ./internal/releaseapply/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
           - shard: controllers-units
             packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
           - shard: controllers-tenant
@@ -985,6 +985,14 @@ jobs:
           set -euo pipefail
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
           echo "KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest" >>"${GITHUB_ENV}"
+
+      # TestStatusSchemaFollowsThePublishedReleases reads what each release published from
+      # published_status_schemas.json, so it needs no git; here, with the tags, the file is
+      # held to them (#1482).
+      - name: The published status schemas are what the release tags hold
+        if: matrix.shard == 'workloads-apply'
+        working-directory: loop-runtime/operators/internal/releaseapply
+        run: go run ./genpublished -check
 
       - name: Admission tests
         working-directory: loop-runtime/operators

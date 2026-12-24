@@ -3,6 +3,10 @@
 
 package releaseapply
 
+// published_status_schemas.json records what each release published of the status schema;
+// genpublished writes it from the release tags.
+//go:generate go run ./genpublished
+
 import (
 	_ "embed"
 	"encoding/json"
