@@ -45,8 +45,43 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 	return outcome, err
 }
 
+const deliveryCellObservation = `-- name: DeliveryCellObservation :one
+SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
+    (o.reported_at >= clock_timestamp() - make_interval(secs => $1::float8))::boolean AS available
+FROM delivery_cell_observations o
+WHERE o.cell_id = $2
+`
+
+type DeliveryCellObservationParams struct {
+	ObservationTimeoutSeconds float64 `json:"observation_timeout_seconds"`
+	CellID                    string  `json:"cell_id"`
+}
+
+type DeliveryCellObservationRow struct {
+	CellID             string             `json:"cell_id"`
+	ObservationSession int64              `json:"observation_session"`
+	ReportSeq          int64              `json:"report_seq"`
+	ReportedAt         pgtype.Timestamptz `json:"reported_at"`
+	Available          bool               `json:"available"`
+}
+
+// The cell's observation (migration 000105): its session, latest report, and whether that
+// report is within the observation timeout by the database's clock.
+func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, arg DeliveryCellObservationParams) (DeliveryCellObservationRow, error) {
+	row := db.QueryRow(ctx, deliveryCellObservation, arg.ObservationTimeoutSeconds, arg.CellID)
+	var i DeliveryCellObservationRow
+	err := row.Scan(
+		&i.CellID,
+		&i.ObservationSession,
+		&i.ReportSeq,
+		&i.ReportedAt,
+		&i.Available,
+	)
+	return i, err
+}
+
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
-SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version FROM delivery_cell_states
+SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version, status_components, unobservable_session, unobservable_seq, unobservable_reason, progress_operation_id, progress_consumed, progress_counted_session, progress_counted_seq, progress_counted_at FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY cell_id
 `
@@ -84,6 +119,15 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.UpdatedAt,
 			&i.StatusVersion,
 			&i.StatusBaseVersion,
+			&i.StatusComponents,
+			&i.UnobservableSession,
+			&i.UnobservableSeq,
+			&i.UnobservableReason,
+			&i.ProgressOperationID,
+			&i.ProgressConsumed,
+			&i.ProgressCountedSession,
+			&i.ProgressCountedSeq,
+			&i.ProgressCountedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -93,6 +137,51 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const deliveryProgressDeadline = `-- name: DeliveryProgressDeadline :one
+SELECT e.inflight_operation_id, s.progress_operation_id,
+    (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
+    s.progress_counted_seq,
+    (o.cell_id IS NOT NULL
+     AND o.reported_at >= clock_timestamp() - make_interval(secs => $1::float8)
+     AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
+     AND NOT (s.unobservable_session IS NOT DISTINCT FROM o.observation_session
+              AND s.unobservable_seq >= s.progress_counted_seq))::boolean AS decidable
+FROM delivery_environments e
+JOIN delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
+LEFT JOIN delivery_cell_observations o ON o.cell_id = s.cell_id
+WHERE e.tenant_id = $2 AND e.environment_uid = $3
+`
+
+type DeliveryProgressDeadlineParams struct {
+	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
+	TenantID                  string      `json:"tenant_id"`
+	EnvironmentUid            pgtype.UUID `json:"environment_uid"`
+}
+
+type DeliveryProgressDeadlineRow struct {
+	InflightOperationID pgtype.UUID `json:"inflight_operation_id"`
+	ProgressOperationID pgtype.UUID `json:"progress_operation_id"`
+	ConsumedUs          int64       `json:"consumed_us"`
+	ProgressCountedSeq  int64       `json:"progress_counted_seq"`
+	Decidable           bool        `json:"decidable"`
+}
+
+// Request pool: the progress deadline of the environment's operation in flight in its cell
+// (migration 000105), with whether the cell is observed and its current session carried the
+// environment's full status.
+func (q *Queries) DeliveryProgressDeadline(ctx context.Context, db DBTX, arg DeliveryProgressDeadlineParams) (DeliveryProgressDeadlineRow, error) {
+	row := db.QueryRow(ctx, deliveryProgressDeadline, arg.ObservationTimeoutSeconds, arg.TenantID, arg.EnvironmentUid)
+	var i DeliveryProgressDeadlineRow
+	err := row.Scan(
+		&i.InflightOperationID,
+		&i.ProgressOperationID,
+		&i.ConsumedUs,
+		&i.ProgressCountedSeq,
+		&i.Decidable,
+	)
+	return i, err
 }
 
 const deliveryStatusVersions = `-- name: DeliveryStatusVersions :one
@@ -112,23 +201,54 @@ func (q *Queries) DeliveryStatusVersions(ctx context.Context, db DBTX, arg Deliv
 	return versions, err
 }
 
+const observeDeliveryCell = `-- name: ObserveDeliveryCell :one
+SELECT delivery_observe_cell($1::text, $2::uuid, $3::bigint,
+    $4::float8)::text AS outcome
+`
+
+type ObserveDeliveryCellParams struct {
+	CellID                    string      `json:"cell_id"`
+	SessionID                 pgtype.UUID `json:"session_id"`
+	ReportSeq                 int64       `json:"report_seq"`
+	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
+}
+
+// tenantpredicate:exempt
+// Worker pool: opens one report of the cell's observation session (migration 000105).
+func (q *Queries) ObserveDeliveryCell(ctx context.Context, db DBTX, arg ObserveDeliveryCellParams) (string, error) {
+	row := db.QueryRow(ctx, observeDeliveryCell,
+		arg.CellID,
+		arg.SessionID,
+		arg.ReportSeq,
+		arg.ObservationTimeoutSeconds,
+	)
+	var outcome string
+	err := row.Scan(&outcome)
+	return outcome, err
+}
+
 const reportDeliveryStatus = `-- name: ReportDeliveryStatus :one
 SELECT delivery_report_status($1::text, $2::uuid, $3::bigint,
     $4::text, $5::bigint, $6::bigint, $7::bigint, $8::bigint,
-    $9::boolean, $10::text)::text AS outcome
+    $9::boolean, $10::text, $11::uuid, $12::bigint,
+    $13::jsonb, $14::float8)::text AS outcome
 `
 
 type ReportDeliveryStatusParams struct {
-	CellID             string      `json:"cell_id"`
-	EnvironmentUid     pgtype.UUID `json:"environment_uid"`
-	Version            int64       `json:"version"`
-	ResourceUid        string      `json:"resource_uid"`
-	Epoch              int64       `json:"epoch"`
-	Revision           int64       `json:"revision"`
-	Generation         int64       `json:"generation"`
-	ObservedGeneration int64       `json:"observed_generation"`
-	Ready              bool        `json:"ready"`
-	SnapshotDigest     string      `json:"snapshot_digest"`
+	CellID                    string      `json:"cell_id"`
+	EnvironmentUid            pgtype.UUID `json:"environment_uid"`
+	Version                   int64       `json:"version"`
+	ResourceUid               string      `json:"resource_uid"`
+	Epoch                     int64       `json:"epoch"`
+	Revision                  int64       `json:"revision"`
+	Generation                int64       `json:"generation"`
+	ObservedGeneration        int64       `json:"observed_generation"`
+	Ready                     bool        `json:"ready"`
+	SnapshotDigest            string      `json:"snapshot_digest"`
+	SessionID                 pgtype.UUID `json:"session_id"`
+	ReportSeq                 int64       `json:"report_seq"`
+	Components                []byte      `json:"components"`
+	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
 }
 
 // tenantpredicate:exempt
@@ -144,6 +264,38 @@ func (q *Queries) ReportDeliveryStatus(ctx context.Context, db DBTX, arg ReportD
 		arg.ObservedGeneration,
 		arg.Ready,
 		arg.SnapshotDigest,
+		arg.SessionID,
+		arg.ReportSeq,
+		arg.Components,
+		arg.ObservationTimeoutSeconds,
+	)
+	var outcome string
+	err := row.Scan(&outcome)
+	return outcome, err
+}
+
+const reportDeliveryUnobservable = `-- name: ReportDeliveryUnobservable :one
+SELECT delivery_report_unobservable($1::text, $2::uuid, $3::uuid,
+    $4::bigint, $5::text)::text AS outcome
+`
+
+type ReportDeliveryUnobservableParams struct {
+	CellID         string      `json:"cell_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	SessionID      pgtype.UUID `json:"session_id"`
+	ReportSeq      int64       `json:"report_seq"`
+	Reason         string      `json:"reason"`
+}
+
+// tenantpredicate:exempt
+// Worker pool: the agent could not observe the environment in this report (migration 000105).
+func (q *Queries) ReportDeliveryUnobservable(ctx context.Context, db DBTX, arg ReportDeliveryUnobservableParams) (string, error) {
+	row := db.QueryRow(ctx, reportDeliveryUnobservable,
+		arg.CellID,
+		arg.EnvironmentUid,
+		arg.SessionID,
+		arg.ReportSeq,
+		arg.Reason,
 	)
 	var outcome string
 	err := row.Scan(&outcome)

@@ -494,6 +494,63 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_observe_cell(text, uuid, bigint, double precision); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_observe_cell(p_cell_id text, p_session_id uuid, p_report_seq bigint, p_observation_timeout_seconds double precision) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    obs public.delivery_cell_observations;
+    now_ TIMESTAMPTZ := clock_timestamp();
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_observe_cell');
+    IF num_nulls(p_cell_id, p_session_id, p_report_seq, p_observation_timeout_seconds) > 0 THEN
+        RAISE EXCEPTION 'delivery_observe_cell takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 THEN
+        RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s positive',
+            p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
+    IF NOT FOUND THEN
+        INSERT INTO public.delivery_cell_observations (cell_id, session_id, observation_session, report_seq, reported_at, updated_at)
+        VALUES (p_cell_id, p_session_id, 1, p_report_seq, now_, now_);
+        INSERT INTO public.delivery_cell_observation_sessions (cell_id, session_id, observation_session, opened_at)
+        VALUES (p_cell_id, p_session_id, 1, now_);
+        RETURN 'opened';
+    END IF;
+    IF obs.session_id = p_session_id THEN
+        IF p_report_seq < obs.report_seq THEN
+            RETURN 'stale';
+        ELSIF p_report_seq = obs.report_seq THEN
+            RETURN 'unchanged';
+        END IF;
+        UPDATE public.delivery_cell_observations o
+        SET observation_session = CASE
+                WHEN o.reported_at < now_ - make_interval(secs => p_observation_timeout_seconds)
+                THEN o.observation_session + 1 ELSE o.observation_session END,
+            report_seq = p_report_seq, reported_at = now_, updated_at = now_
+        WHERE o.cell_id = p_cell_id;
+        IF obs.reported_at < now_ - make_interval(secs => p_observation_timeout_seconds) THEN
+            RETURN 'opened';
+        END IF;
+        RETURN 'taken';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.delivery_cell_observation_sessions s
+               WHERE s.cell_id = p_cell_id AND s.session_id = p_session_id) THEN
+        RETURN 'stale';
+    END IF;
+    UPDATE public.delivery_cell_observations o
+    SET session_id = p_session_id, observation_session = o.observation_session + 1,
+        report_seq = p_report_seq, reported_at = now_, updated_at = now_
+    WHERE o.cell_id = p_cell_id;
+    INSERT INTO public.delivery_cell_observation_sessions (cell_id, session_id, observation_session, opened_at)
+    VALUES (p_cell_id, p_session_id, obs.observation_session + 1, now_);
+    RETURN 'opened';
+END
+$$;
+
 -- Name: delivery_record_revision(text, uuid, uuid, text, text, bytea); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_record_revision(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_operation_kind text, p_request_digest text, p_snapshot bytea) RETURNS TABLE(replayed boolean, environment_uid uuid, revision bigint, placement_epoch bigint, cell_id text, operation_id uuid, operation_kind text, request_digest text, snapshot_digest text)
@@ -623,26 +680,32 @@ BEGIN
 END
 $$;
 
--- Name: delivery_report_status(text, uuid, bigint, text, bigint, bigint, bigint, bigint, boolean, text); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delivery_report_status(text, uuid, bigint, text, bigint, bigint, bigint, bigint, boolean, text, uuid, bigint, jsonb, double precision); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_version bigint, p_resource_uid text, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text) RETURNS text
+CREATE FUNCTION public.delivery_report_status(p_cell_id text, p_environment_uid uuid, p_version bigint, p_resource_uid text, p_epoch bigint, p_revision bigint, p_generation bigint, p_observed_generation bigint, p_ready boolean, p_snapshot_digest text, p_session_id uuid, p_report_seq bigint, p_components jsonb, p_observation_timeout_seconds double precision) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $_$
 DECLARE
     st public.delivery_cell_states;
+    obs public.delivery_cell_observations;
+    op UUID;
+    outcome TEXT;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_report_status');
     IF num_nulls(p_cell_id, p_environment_uid, p_version, p_resource_uid, p_epoch, p_revision,
-                 p_generation, p_observed_generation, p_ready, p_snapshot_digest) > 0 THEN
+                 p_generation, p_observed_generation, p_ready, p_snapshot_digest,
+                 p_session_id, p_report_seq, p_components, p_observation_timeout_seconds) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
     -- Version 0 is what delivery_status_versions returns before the first acknowledgement;
     -- a status at it is stale, not malformed.
     IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 0 OR p_epoch < 1
        OR p_revision < 1 OR p_generation < 1 OR p_observed_generation < 0
-       OR p_snapshot_digest !~ '^[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, or a digest that is not hex SHA-256'
+       OR p_snapshot_digest !~ '^[0-9a-f]{64}$' OR p_report_seq < 1
+       OR jsonb_typeof(p_components) <> 'array' OR jsonb_array_length(p_components) > 64
+       OR p_observation_timeout_seconds <= 0 THEN
+        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, a digest that is not hex SHA-256, a report below 1, components that are not an array of at most 64, or a timeout that is not positive'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
@@ -651,11 +714,8 @@ BEGIN
     IF NOT FOUND OR st.status_version <> p_version OR st.acked_revision <> p_revision THEN
         RETURN 'stale';
     END IF;
-    -- The revision stands for the manifests: the key's apply was acknowledged with them.
-    -- This lookup also holds the epoch (StatusVersion CheckEpoch): a revision has one epoch
-    -- (the primary key of delivery_revisions, which delivery_commands_revision references),
-    -- so an acknowledged command of (p_epoch, p_revision) exists only when p_epoch is the
-    -- acknowledged epoch of the revision acknowledged above.
+    -- As in 000103: the acknowledged command of (p_epoch, p_revision) holds the epoch and
+    -- the manifests.
     IF NOT EXISTS (SELECT 1 FROM public.delivery_commands c
                    WHERE c.environment_uid = p_environment_uid AND c.cell_id = p_cell_id
                      AND c.placement_epoch = p_epoch AND c.revision = p_revision
@@ -663,20 +723,83 @@ BEGIN
                      AND c.snapshot_digest = p_snapshot_digest) THEN
         RETURN 'stale';
     END IF;
-    IF (st.status_uid, st.status_generation, st.status_observed_generation, st.status_ready, st.status_digest)
-       IS NOT DISTINCT FROM (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest) THEN
-        RETURN 'unchanged';
+    IF (st.status_uid, st.status_generation, st.status_observed_generation, st.status_ready,
+        st.status_digest, st.status_components)
+       IS NOT DISTINCT FROM
+       (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest, p_components) THEN
+        outcome := 'unchanged';
+    ELSE
+        UPDATE public.delivery_cell_states s
+        SET status_version = s.status_version + 1, status_uid = p_resource_uid, status_epoch = p_epoch,
+            status_revision = p_revision, status_generation = p_generation,
+            status_observed_generation = p_observed_generation, status_ready = p_ready,
+            status_digest = p_snapshot_digest, status_components = p_components,
+            status_received_at = clock_timestamp(), status_base_version = p_version,
+            updated_at = clock_timestamp()
+        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+        outcome := 'accepted';
     END IF;
+
+    -- The progress deadline. The status counts only in the session's latest report, while
+    -- the cell is observed, and only once: a later report than the last one counted, or
+    -- the first one of a new session (with no credit across sessions).
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id;
+    IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq
+       OR obs.reported_at < clock_timestamp() - make_interval(secs => p_observation_timeout_seconds)
+       OR (st.progress_counted_session = obs.observation_session AND p_report_seq <= st.progress_counted_seq) THEN
+        RETURN outcome;
+    END IF;
+    SELECT e.inflight_operation_id INTO op FROM public.delivery_environments e
+    WHERE e.environment_uid = p_environment_uid;
     UPDATE public.delivery_cell_states s
-    SET status_version = s.status_version + 1, status_uid = p_resource_uid, status_epoch = p_epoch,
-        status_revision = p_revision, status_generation = p_generation,
-        status_observed_generation = p_observed_generation, status_ready = p_ready,
-        status_digest = p_snapshot_digest, status_received_at = clock_timestamp(),
-        status_base_version = p_version, updated_at = clock_timestamp()
+    SET progress_consumed = CASE
+            WHEN st.progress_operation_id IS DISTINCT FROM op OR op IS NULL THEN interval '0'
+            WHEN st.progress_counted_session = obs.observation_session
+            THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
+            ELSE st.progress_consumed END,
+        progress_operation_id = op,
+        progress_counted_session = obs.observation_session, progress_counted_seq = p_report_seq,
+        progress_counted_at = obs.reported_at, updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
-    RETURN 'accepted';
+    RETURN outcome;
 END
 $_$;
+
+-- Name: delivery_report_unobservable(text, uuid, uuid, bigint, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_report_unobservable(p_cell_id text, p_environment_uid uuid, p_session_id uuid, p_report_seq bigint, p_reason text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    obs public.delivery_cell_observations;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_report_unobservable');
+    IF num_nulls(p_cell_id, p_environment_uid, p_session_id, p_report_seq, p_reason) > 0 THEN
+        RAISE EXCEPTION 'delivery_report_unobservable takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_report_seq < 1 OR p_reason NOT IN ('DUPLICATE_REGISTRATION', 'APP_NAMESPACE_AMBIGUOUS',
+                                             'RELEASE_MISSING', 'READ_FAILED') THEN
+        RAISE EXCEPTION 'delivery_report_unobservable: report % must be at least 1, and % is not a reason', p_report_seq, p_reason
+            USING ERRCODE = 'LD006';
+    END IF;
+    PERFORM 1 FROM public.delivery_cell_states s
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'stale';
+    END IF;
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id;
+    IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq THEN
+        RETURN 'stale';
+    END IF;
+    UPDATE public.delivery_cell_states s
+    SET unobservable_session = obs.observation_session, unobservable_seq = p_report_seq,
+        unobservable_reason = p_reason, updated_at = clock_timestamp()
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
+    RETURN 'taken';
+END
+$$;
 
 -- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
 
@@ -1137,6 +1260,29 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_cell_observation_sessions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_cell_observation_sessions (
+    cell_id text NOT NULL,
+    session_id uuid NOT NULL,
+    observation_session bigint NOT NULL,
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_cell_observation_sessions_observation_session_check CHECK ((observation_session >= 1))
+);
+
+-- Name: delivery_cell_observations; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_cell_observations (
+    cell_id text NOT NULL,
+    session_id uuid NOT NULL,
+    observation_session bigint NOT NULL,
+    report_seq bigint NOT NULL,
+    reported_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_cell_observations_observation_session_check CHECK ((observation_session >= 1)),
+    CONSTRAINT delivery_cell_observations_report_seq_check CHECK ((report_seq >= 1))
+);
+
 -- Name: delivery_cell_states; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_cell_states (
@@ -1157,13 +1303,26 @@ CREATE TABLE public.delivery_cell_states (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     status_version bigint DEFAULT 1 NOT NULL,
     status_base_version bigint,
+    status_components jsonb,
+    unobservable_session bigint,
+    unobservable_seq bigint,
+    unobservable_reason text,
+    progress_operation_id uuid,
+    progress_consumed interval DEFAULT '00:00:00'::interval NOT NULL,
+    progress_counted_session bigint,
+    progress_counted_seq bigint DEFAULT 0 NOT NULL,
+    progress_counted_at timestamp with time zone,
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_resource_uid_check CHECK ((acked_resource_uid <> ''::text)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
+    CONSTRAINT delivery_cell_states_components_array CHECK (((status_components IS NULL) OR (jsonb_typeof(status_components) = 'array'::text))),
+    CONSTRAINT delivery_cell_states_progress_counted CHECK ((((progress_counted_session IS NULL) = (progress_counted_at IS NULL)) AND (progress_consumed >= '00:00:00'::interval))),
     CONSTRAINT delivery_cell_states_status_base_version CHECK (((status_base_version IS NULL) OR ((status_base_version >= 1) AND (status_base_version < status_version)))),
     CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (((status_uid IS NULL) OR ((status_epoch = acked_epoch) AND (status_revision = acked_revision)))),
     CONSTRAINT delivery_cell_states_status_version_check CHECK ((status_version >= 1)),
-    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_generation IS NULL)) AND ((status_uid IS NULL) = (status_observed_generation IS NULL)) AND ((status_uid IS NULL) = (status_digest IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NULL) = (status_base_version IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready))))
+    CONSTRAINT delivery_cell_states_status_whole CHECK ((((status_uid IS NULL) = (status_epoch IS NULL)) AND ((status_uid IS NULL) = (status_revision IS NULL)) AND ((status_uid IS NULL) = (status_generation IS NULL)) AND ((status_uid IS NULL) = (status_observed_generation IS NULL)) AND ((status_uid IS NULL) = (status_digest IS NULL)) AND ((status_uid IS NULL) = (status_received_at IS NULL)) AND ((status_uid IS NULL) = (status_base_version IS NULL)) AND ((status_uid IS NOT NULL) OR (NOT status_ready)))),
+    CONSTRAINT delivery_cell_states_unobservable_reason CHECK ((unobservable_reason = ANY (ARRAY['DUPLICATE_REGISTRATION'::text, 'APP_NAMESPACE_AMBIGUOUS'::text, 'RELEASE_MISSING'::text, 'READ_FAILED'::text]))),
+    CONSTRAINT delivery_cell_states_unobservable_whole CHECK ((((unobservable_session IS NULL) = (unobservable_seq IS NULL)) AND ((unobservable_session IS NULL) = (unobservable_reason IS NULL))))
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
@@ -2241,6 +2400,16 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_observation_sessions
+    ADD CONSTRAINT delivery_cell_observation_sessions_pkey PRIMARY KEY (cell_id, session_id);
+
+-- Name: delivery_cell_observations delivery_cell_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_observations
+    ADD CONSTRAINT delivery_cell_observations_pkey PRIMARY KEY (cell_id);
+
 -- Name: delivery_cell_states delivery_cell_states_acked_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE public.delivery_cell_states
@@ -3194,6 +3363,16 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_observation_sessions
+    ADD CONSTRAINT delivery_cell_observation_sessions_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_cell_observations delivery_cell_observations_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_cell_observations
+    ADD CONSTRAINT delivery_cell_observations_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
 
 -- Name: delivery_cell_states delivery_cell_states_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 

@@ -63,7 +63,7 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"fail":   `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
 		"acknowledge": `SELECT delivery_acknowledge_command('cell-0', '` + id + `', '` + op + `', 'uid-1', 1, '` +
 			digest + `')`,
-		"status":   `SELECT delivery_report_status('cell-0', '` + env.UID + `', 1, 'uid-1', 1, 1, 1, 1, true, '` + digest + `')`,
+		"status":   `SELECT delivery_report_status('cell-0', '` + env.UID + `', 1, 'uid-1', 1, 1, 1, 1, true, '` + digest + `', '` + fixtureObservationSession + `', 1, '[]', 30)`,
 		"versions": `SELECT delivery_status_versions('cell-0', ARRAY['` + env.UID + `'::uuid])`,
 	} {
 		t.Run(name, func(t *testing.T) {

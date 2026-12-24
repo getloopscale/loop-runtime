@@ -124,14 +124,32 @@ func (o *PostgresDeliveryOutbox) StatusVersions(ctx context.Context, cellID stri
 // outbox holds, for the acknowledged key, with the digest the key's apply was
 // acknowledged with: it is held, the version moves, and changed is true. The status held
 // sent again changes nothing (changed is false). Any other returns ErrDeliveryStatusStale.
+//
+// The status names the report of the cell's observation session it belongs to (migration
+// 000105): it counts toward the environment's progress deadline only in the session's
+// latest report, once. A status with an UnavailableReason says the agent could not
+// observe the environment; it changes nothing the status held (changed is false).
 func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.DeliveryStatus) (changed bool, err error) {
+	if st.UnavailableReason != "" {
+		return false, o.reportUnobservable(ctx, st)
+	}
 	envUID, err := parseDeliveryUUID("environment", st.EnvironmentUID)
+	if err != nil {
+		return false, err
+	}
+	session, err := parseDeliveryUUID("observation session", st.SessionID)
+	if err != nil {
+		return false, err
+	}
+	components, err := componentsJSON(st.Components)
 	if err != nil {
 		return false, err
 	}
 	switch {
 	case st.CellID == "" || st.ResourceUID == "":
 		return false, fmt.Errorf("delivery outbox: report a status: the cell or the resource UID is empty: %w", ports.ErrDeliveryInvalidRequest)
+	case st.ReportSeq < 1:
+		return false, fmt.Errorf("delivery outbox: report a status: report %d is below 1: %w", st.ReportSeq, ports.ErrDeliveryInvalidRequest)
 	case st.Version < 0 || st.PlacementEpoch < 1 || st.Revision < 1 || st.Generation < 1 || st.ObservedGeneration < 0:
 		return false, fmt.Errorf("delivery outbox: report a status: version %d must not be negative, epoch %d, revision %d and generation %d must be positive, and observed generation %d not negative: %w",
 			st.Version, st.PlacementEpoch, st.Revision, st.Generation, st.ObservedGeneration, ports.ErrDeliveryInvalidRequest)
@@ -153,6 +171,8 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 		CellID: st.CellID, EnvironmentUid: envUID, Version: st.Version, ResourceUid: st.ResourceUID,
 		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
 		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
+		SessionID: session, ReportSeq: st.ReportSeq, Components: components,
+		ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
 	})
 	if err != nil {
 		return false, deliveryError(what, err)

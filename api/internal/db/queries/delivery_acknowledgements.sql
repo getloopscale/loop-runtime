@@ -12,7 +12,45 @@ SELECT delivery_acknowledge_command(@cell_id::text, @id::uuid, @claim_id::uuid, 
 -- name: ReportDeliveryStatus :one
 SELECT delivery_report_status(@cell_id::text, @environment_uid::uuid, @version::bigint,
     @resource_uid::text, @epoch::bigint, @revision::bigint, @generation::bigint, @observed_generation::bigint,
-    @ready::boolean, @snapshot_digest::text)::text AS outcome;
+    @ready::boolean, @snapshot_digest::text, @session_id::uuid, @report_seq::bigint,
+    @components::jsonb, @observation_timeout_seconds::float8)::text AS outcome;
+
+-- tenantpredicate:exempt
+-- name: ObserveDeliveryCell :one
+-- Worker pool: opens one report of the cell's observation session (migration 000105).
+SELECT delivery_observe_cell(@cell_id::text, @session_id::uuid, @report_seq::bigint,
+    @observation_timeout_seconds::float8)::text AS outcome;
+
+-- tenantpredicate:exempt
+-- name: ReportDeliveryUnobservable :one
+-- Worker pool: the agent could not observe the environment in this report (migration 000105).
+SELECT delivery_report_unobservable(@cell_id::text, @environment_uid::uuid, @session_id::uuid,
+    @report_seq::bigint, @reason::text)::text AS outcome;
+
+-- name: DeliveryCellObservation :one
+-- The cell's observation (migration 000105): its session, latest report, and whether that
+-- report is within the observation timeout by the database's clock.
+SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
+    (o.reported_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8))::boolean AS available
+FROM delivery_cell_observations o
+WHERE o.cell_id = @cell_id;
+
+-- name: DeliveryProgressDeadline :one
+-- Request pool: the progress deadline of the environment's operation in flight in its cell
+-- (migration 000105), with whether the cell is observed and its current session carried the
+-- environment's full status.
+SELECT e.inflight_operation_id, s.progress_operation_id,
+    (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
+    s.progress_counted_seq,
+    (o.cell_id IS NOT NULL
+     AND o.reported_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8)
+     AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
+     AND NOT (s.unobservable_session IS NOT DISTINCT FROM o.observation_session
+              AND s.unobservable_seq >= s.progress_counted_seq))::boolean AS decidable
+FROM delivery_environments e
+JOIN delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
+LEFT JOIN delivery_cell_observations o ON o.cell_id = s.cell_id
+WHERE e.tenant_id = @tenant_id AND e.environment_uid = @environment_uid;
 
 -- tenantpredicate:exempt
 -- name: DeliveryStatusVersions :one

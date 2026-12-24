@@ -165,6 +165,22 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryCellObservation struct {
+	CellID             string             `json:"cell_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	ObservationSession int64              `json:"observation_session"`
+	ReportSeq          int64              `json:"report_seq"`
+	ReportedAt         pgtype.Timestamptz `json:"reported_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type DeliveryCellObservationSession struct {
+	CellID             string             `json:"cell_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	ObservationSession int64              `json:"observation_session"`
+	OpenedAt           pgtype.Timestamptz `json:"opened_at"`
+}
+
 type DeliveryCellState struct {
 	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
 	CellID                   string             `json:"cell_id"`
@@ -183,6 +199,15 @@ type DeliveryCellState struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 	StatusVersion            int64              `json:"status_version"`
 	StatusBaseVersion        *int64             `json:"status_base_version"`
+	StatusComponents         []byte             `json:"status_components"`
+	UnobservableSession      *int64             `json:"unobservable_session"`
+	UnobservableSeq          *int64             `json:"unobservable_seq"`
+	UnobservableReason       *string            `json:"unobservable_reason"`
+	ProgressOperationID      pgtype.UUID        `json:"progress_operation_id"`
+	ProgressConsumed         pgtype.Interval    `json:"progress_consumed"`
+	ProgressCountedSession   *int64             `json:"progress_counted_session"`
+	ProgressCountedSeq       int64              `json:"progress_counted_seq"`
+	ProgressCountedAt        pgtype.Timestamptz `json:"progress_counted_at"`
 }
 
 type DeliveryCommand struct {

@@ -138,6 +138,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g.answer("/v1/cell/commands/"+commandID+"/fail", http.StatusOK, `{"outcome":"failed"}`)
 	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"accepted"}`)
 	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[4,0]}`)
+	g.answer("/v1/cell/observation", http.StatusOK, `{"outcome":"opened"}`)
 
 	cmds, err := c.Claim(ctx, 4)
 	if err != nil || len(cmds) != 1 || cmds[0].ID != commandID || cmds[0].Revision != 3 || string(cmds[0].Snapshot) != "snapshot" {
@@ -159,12 +160,24 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 			return c.Fail(ctx, commandID, cellapi.Failure{ClaimID: claimID, Reason: "bad"})
 		}, "/v1/cell/commands/" + commandID + "/fail", `{"claim_id":"` + claimID + `","reason":"bad"}`},
 		{"status", func() error {
-			changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", Version: 7, ResourceUID: "u", PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab"})
+			changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", SessionID: "s", ReportSeq: 5, Version: 7, ResourceUID: "u", PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab",
+				Components: []cellapi.Component{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 2, State: "Ready", Reason: "Available"}}})
 			if err == nil && !changed {
 				return errors.New("an accepted status is reported unchanged")
 			}
 			return err
-		}, "/v1/cell/statuses", `{"environment_uid":"e","version":7,"resource_uid":"u","placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab"}`},
+		}, "/v1/cell/statuses", `{"environment_uid":"e","session_id":"s","report_seq":5,"version":7,"resource_uid":"u","placement_epoch":1,"revision":3,"generation":2,"observed_generation":2,"ready":true,"snapshot_digest":"ab","components":[{"name":"web","role":"server-direct","epoch":1,"revision":3,"generation":2,"state":"Ready","reason":"Available"}]}`},
+		{"unavailable", func() error {
+			_, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", SessionID: "s", ReportSeq: 5, UnavailableReason: cellapi.UnavailableReadFailed})
+			return err
+		}, "/v1/cell/statuses", `{"environment_uid":"e","session_id":"s","report_seq":5,"unavailable_reason":"READ_FAILED","version":0,"resource_uid":"","placement_epoch":0,"revision":0,"generation":0,"observed_generation":0,"ready":false,"snapshot_digest":"","components":null}`},
+		{"observe", func() error {
+			outcome, err := c.Observe(ctx, cellapi.Observation{SessionID: "s", ReportSeq: 5})
+			if err == nil && outcome != cellapi.OutcomeOpened {
+				return fmt.Errorf("outcome %q, want opened", outcome)
+			}
+			return err
+		}, "/v1/cell/observation", `{"session_id":"s","report_seq":5}`},
 		{"versions", func() error {
 			versions, err := c.StatusVersions(ctx, []string{"e", "f"})
 			if err == nil && (len(versions) != 2 || versions[0] != 4 || versions[1] != 0) {
