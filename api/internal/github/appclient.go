@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -264,7 +265,7 @@ func (e *BranchNotFoundError) Error() string {
 //
 // Calls GET /repos/{owner}/{repo}/branches/{ref} per the GitHub REST API.
 func (c *AppClient) BranchExists(ctx context.Context, installationID int64, owner, repo, ref string) error {
-	url := fmt.Sprintf("%s/repos/%s/%s/branches/%s", c.apiBase(), owner, repo, ref)
+	url := fmt.Sprintf("%s/repos/%s/%s/branches/%s", c.apiBase(), owner, repo, escapeRef(ref))
 	resp, err := c.doAuthenticated(ctx, installationID, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("github branch check: %w", err)
@@ -356,8 +357,20 @@ type HeadCommitInfo struct {
 // commit.author.login from the response. Returns a typed BranchNotFoundError
 // when the branch is absent so the caller can distinguish "deploy skipped
 // because no branch" from a transient HTTP error.
+// escapeRef escapes each segment of a branch name for a URL path: a "#" or "?"
+// in a branch cut the path there, and the request named another branch, which
+// a 404 then reported as missing. The slashes between segments stay, as GitHub
+// reads them.
+func escapeRef(ref string) string {
+	segments := strings.Split(ref, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
+	}
+	return strings.Join(segments, "/")
+}
+
 func (c *AppClient) GetHeadCommit(ctx context.Context, installationID int64, owner, repo, branch string) (*HeadCommitInfo, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/branches/%s", c.apiBase(), owner, repo, branch)
+	url := fmt.Sprintf("%s/repos/%s/%s/branches/%s", c.apiBase(), owner, repo, escapeRef(branch))
 	resp, err := c.doAuthenticated(ctx, installationID, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("github head commit fetch: %w", err)

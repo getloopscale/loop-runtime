@@ -303,9 +303,19 @@ type GithubInstallation struct {
 }
 
 type GithubWebhookDelivery struct {
-	DeliveryID string             `json:"delivery_id"`
-	EventType  string             `json:"event_type"`
-	ReceivedAt pgtype.Timestamptz `json:"received_at"`
+	DeliveryID    string             `json:"delivery_id"`
+	EventType     string             `json:"event_type"`
+	ReceivedAt    pgtype.Timestamptz `json:"received_at"`
+	Payload       []byte             `json:"payload"`
+	State         string             `json:"state"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	LeaseToken    pgtype.UUID        `json:"lease_token"`
+	LastError     string             `json:"last_error"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
+	Subject       *string            `json:"subject"`
+	Seq           int64              `json:"seq"`
 }
 
 type IdempotencyKey struct {

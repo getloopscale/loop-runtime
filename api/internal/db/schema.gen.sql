@@ -1254,7 +1254,33 @@ ALTER TABLE ONLY public.github_installations FORCE ROW LEVEL SECURITY;
 CREATE TABLE public.github_webhook_deliveries (
     delivery_id text NOT NULL,
     event_type text NOT NULL,
-    received_at timestamp with time zone DEFAULT now() NOT NULL
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    payload bytea,
+    state text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_until timestamp with time zone,
+    lease_token uuid,
+    last_error text DEFAULT ''::text NOT NULL,
+    completed_at timestamp with time zone,
+    subject text,
+    seq bigint NOT NULL,
+    CONSTRAINT github_webhook_deliveries_completed_at_check CHECK (((state = ANY (ARRAY['completed'::text, 'superseded'::text])) = (completed_at IS NOT NULL))),
+    CONSTRAINT github_webhook_deliveries_last_error_size_check CHECK ((octet_length(last_error) <= 4096)),
+    CONSTRAINT github_webhook_deliveries_payload_size_check CHECK (((payload IS NULL) OR (octet_length(payload) <= 10485760))),
+    CONSTRAINT github_webhook_deliveries_pending_payload_check CHECK (((state <> 'pending'::text) OR (payload IS NOT NULL))),
+    CONSTRAINT github_webhook_deliveries_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'completed'::text, 'dead'::text, 'superseded'::text])))
+);
+
+-- Name: github_webhook_deliveries_seq_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+ALTER TABLE public.github_webhook_deliveries ALTER COLUMN seq ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.github_webhook_deliveries_seq_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
 );
 
 -- Name: idempotency_keys; Type: TABLE; Schema: public; Owner: -
@@ -2967,9 +2993,21 @@ CREATE UNIQUE INDEX idx_users_github_id_unique ON public.users USING btree (gith
 
 CREATE UNIQUE INDEX idx_users_username_unique ON public.users USING btree (username);
 
+-- Name: idx_webhook_deliveries_completed; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_completed ON public.github_webhook_deliveries USING btree (completed_at) WHERE (state = ANY (ARRAY['completed'::text, 'superseded'::text]));
+
+-- Name: idx_webhook_deliveries_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_due ON public.github_webhook_deliveries USING btree (next_attempt_at) WHERE (state = 'pending'::text);
+
 -- Name: idx_webhook_deliveries_received; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_webhook_deliveries_received ON public.github_webhook_deliveries USING btree (received_at);
+
+-- Name: idx_webhook_deliveries_subject; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_webhook_deliveries_subject ON public.github_webhook_deliveries USING btree (subject, seq) WHERE (subject IS NOT NULL);
 
 -- Name: idx_webhook_events_type; Type: INDEX; Schema: public; Owner: -
 

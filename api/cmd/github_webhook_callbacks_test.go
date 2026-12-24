@@ -45,7 +45,7 @@ func defaultBranchPush() ghwebhook.PushEvent {
 // not a push that was handled.
 func TestPushHandler_ReportsAFailedProjectLookup(t *testing.T) {
 	dbErr := errors.New("connection refused")
-	handle := newPushHandler(context.Background(), failingRepoLookup{err: dbErr}, unusedDeployer{}, discardLogger)
+	handle := newPushHandler(failingRepoLookup{err: dbErr}, unusedDeployer{}, discardLogger)
 
 	if err := handle(context.Background(), defaultBranchPush()); !errors.Is(err, dbErr) {
 		t.Fatalf("want the lookup error, got %v", err)

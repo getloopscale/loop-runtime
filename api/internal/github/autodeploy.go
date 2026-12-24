@@ -15,6 +15,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
 	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
+	"github.com/getloopscale/loop-runtime/api/internal/github/webhook"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -157,6 +158,23 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	if err != nil {
 		return err
 	}
+	// A delivery may come after a newer push of the branch: GitHub sends them
+	// in no guaranteed order, and a retry comes after a backoff. A newer push
+	// whose delivery is already done supersedes nothing in the inbox. So a
+	// push delivery reads the branch head first, before anything is packed or
+	// a queued build cancelled, and an older commit is never built over a
+	// newer one (#879). Outside a delivery (a deploy on connect) the caller
+	// already read the head.
+	inDelivery := webhook.DeliveryAttempt(ctx) > 0
+	if inDelivery {
+		moved, err := d.branchMovedOn(ctx, log, req)
+		if err != nil {
+			return fmt.Errorf("auto-deploy: read the head of %s before building commit %s: %w", req.Branch, req.CommitSHA, err)
+		}
+		if moved {
+			return nil
+		}
+	}
 	refused, err := d.refusedByBuildQuota(ctx, log, req, owner, repo)
 	if err != nil {
 		span.RecordError(err)
@@ -170,6 +188,12 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		if refusal, ok := d.sourceRefusal(err); ok {
+			// No later attempt packs this commit differently: the commit
+			// says why, and the delivery is done (#879).
+			log.Warn("auto-deploy: the source of the commit is refused, skipping", "error", err)
+			return d.markCommitUndeployable(log, req, owner, repo, refusal)
+		}
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
 	defer src.Close()
@@ -178,8 +202,7 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	if err != nil {
 		// Not deployable by the same rule Connect applies: nothing to build.
 		log.Warn("auto-deploy: repository is not deployable, skipping", "error", err)
-		d.markCommitUndeployable(log, req, owner, repo, err)
-		return nil
+		return d.markCommitUndeployable(log, req, owner, repo, err)
 	}
 	log.Info("auto-deploy: deploy descriptor found", "project_in_yaml", loopRuntimeYaml.Project, "apps", len(loopRuntimeYaml.Apps))
 
@@ -187,11 +210,33 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
 
+	// The branch can move while the source downloads and stages, with no
+	// delivery of its own to supersede this one: the head is read again
+	// before the queued builds are cancelled or the build submitted.
+	if inDelivery {
+		moved, err := d.branchMovedOn(ctx, log, req)
+		if err != nil {
+			return fmt.Errorf("auto-deploy: read the head of %s before building commit %s: %w", req.Branch, req.CommitSHA, err)
+		}
+		if moved {
+			return nil
+		}
+	}
 	d.cancelSupersededBuilds(ctx, log, req)
-	if err := d.submitBuild(ctx, log, req, loopRuntimeYaml, src.Archive); err != nil {
+	submitted, err := d.submitBuild(ctx, log, req, loopRuntimeYaml, src.Archive)
+	if err != nil {
+		var refused *BuildRefusedError
+		if errors.As(err, &refused) {
+			// The platform refuses this build for what it is: the same commit is
+			// refused on every attempt, so the commit says why (#879).
+			log.Warn("auto-deploy: the build of the commit is refused, skipping", "error", err)
+			return d.markCommitUndeployable(log, req, owner, repo, refused)
+		}
 		return err
 	}
-	d.markCommitPending(log, req, owner, repo)
+	if submitted {
+		d.markCommitPending(ctx, log, req, owner, repo)
+	}
 	return nil
 }
 
@@ -209,10 +254,13 @@ func (d *AutoDeployer) cancelSupersededBuilds(ctx context.Context, log *slog.Log
 	}
 }
 
-func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *descriptor.Descriptor, packed sourcearchive.Archive) error {
+// submitBuild submits the push's build, waiting while the environment deploys.
+// It reports whether a build was submitted: none is when the branch moved on
+// while the push waited, and then the commit gets no pending status.
+func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *descriptor.Descriptor, packed sourcearchive.Archive) (bool, error) {
 	if d.cfg.BuildSubmitter == nil {
 		log.Info("auto-deploy: build submitter not configured (webhook-only mode)")
-		return nil
+		return false, nil
 	}
 	build := WebhookBuildRequest{
 		TenantID:       req.TenantID,
@@ -245,30 +293,53 @@ func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req Pu
 		err := d.cfg.BuildSubmitter.SubmitBuildFromWebhook(ctx, build)
 		if err == nil {
 			log.Info("auto-deploy: build submitted successfully")
-			return nil
+			return true, nil
 		}
 		if !errors.Is(err, loopruntimeerrors.ErrDeployInProgress) {
-			return fmt.Errorf("auto-deploy: submit build: %w", err)
+			return false, fmt.Errorf("auto-deploy: submit build: %w", err)
 		}
-		if !time.Now().Before(deadline) {
-			return fmt.Errorf("auto-deploy: the environment was still deploying after %s, so commit %s was not built: %w", wait, req.CommitSHA, err)
-		}
-		log.Info("auto-deploy: the environment is deploying; the push waits", "retry_in", retryEvery.String())
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("auto-deploy: stopped while commit %s waited for the environment: %w", req.CommitSHA, ctx.Err())
-		case <-time.After(retryEvery):
-		}
-		head, headErr := d.branchHead(ctx, req)
-		if headErr != nil {
-			log.Warn("auto-deploy: could not read the branch head while waiting; the push keeps waiting", "error", headErr)
-			continue
-		}
-		if head != req.CommitSHA {
-			log.Info("auto-deploy: a newer commit was pushed while this one waited; skipping it", "head", head)
-			return nil
+		// Submit again only once the head is read and is still this commit: a
+		// head that could not be read may have moved on (#879).
+		for {
+			if !time.Now().Before(deadline) {
+				return false, fmt.Errorf("auto-deploy: the environment was still deploying after %s, so commit %s was not built: %w", wait, req.CommitSHA, err)
+			}
+			log.Info("auto-deploy: the environment is deploying; the push waits", "retry_in", retryEvery.String())
+			select {
+			case <-ctx.Done():
+				return false, fmt.Errorf("auto-deploy: stopped while commit %s waited for the environment: %w", req.CommitSHA, ctx.Err())
+			case <-time.After(retryEvery):
+			}
+			moved, headErr := d.branchMovedOn(ctx, log, req)
+			if headErr != nil {
+				log.Warn("auto-deploy: could not read the branch head while waiting; the push keeps waiting", "error", headErr)
+				continue
+			}
+			if moved {
+				return false, nil
+			}
+			break
 		}
 	}
+}
+
+// branchMovedOn reports whether the push's branch no longer points at its
+// commit: it moved to a newer one, or it was deleted. Either way the commit is
+// not to be built.
+func (d *AutoDeployer) branchMovedOn(ctx context.Context, log *slog.Logger, req PushRequest) (bool, error) {
+	head, err := d.branchHead(ctx, req)
+	var gone *BranchNotFoundError
+	switch {
+	case errors.As(err, &gone):
+		log.Info("auto-deploy: the branch of this push no longer exists; the commit is not built")
+		return true, nil
+	case err != nil:
+		return false, err
+	case head != req.CommitSHA:
+		log.Info("auto-deploy: the branch moved on since this push; the commit is not built", "head", head)
+		return true, nil
+	}
+	return false, nil
 }
 
 func (d *AutoDeployer) branchHead(ctx context.Context, req PushRequest) (string, error) {
@@ -286,45 +357,55 @@ func (d *AutoDeployer) branchHead(ctx context.Context, req PushRequest) (string,
 	return head.SHA, nil
 }
 
-// markCommitPending sets the commit status to pending. It is a fire-and-forget
-// side-effect that outlives HandlePush: inheriting the caller's ctx would
-// cancel the update the moment the HTTP handler returns, so it runs detached
-// with its own 30s bound.
-func (d *AutoDeployer) markCommitPending(log *slog.Logger, req PushRequest, owner, repo string) {
+// markCommitPending sets the commit status to pending, best effort, within
+// 10s. It used to run detached because the push ran after the HTTP
+// handler returned; the push runs on a webhook worker now (#879), so the
+// status is set before the delivery completes.
+func (d *AutoDeployer) markCommitPending(ctx context.Context, log *slog.Logger, req PushRequest, owner, repo string) {
 	if d.cfg.AppClient == nil {
 		return
 	}
-	go func() { //nolint:gosec // G118 expected: detached fire-and-forget commit-status update
-		statusCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := d.cfg.AppClient.SetCommitStatus(statusCtx, req.InstallationID, owner, repo, req.CommitSHA, CommitStatus{
-			State:       "pending",
-			Description: "Deploying to production...",
-			Context:     DeployStatusContext,
-		}); err != nil {
-			log.Warn("auto-deploy: set commit status failed", "error", err)
-		} else {
-			log.Info("auto-deploy: commit status set to pending")
-		}
-	}()
+	// Under the delivery's context: an attempt whose lease is lost stops here
+	// rather than holding on for a status after the build is in.
+	statusCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := d.cfg.AppClient.SetCommitStatus(statusCtx, req.InstallationID, owner, repo, req.CommitSHA, CommitStatus{
+		State:       "pending",
+		Description: "Deploying to production...",
+		Context:     DeployStatusContext,
+	}); err != nil {
+		log.Warn("auto-deploy: set commit status failed", "error", err)
+	} else {
+		log.Info("auto-deploy: commit status set to pending")
+	}
 }
 
 // markCommitUndeployable tells the person who pushed that nothing was built,
 // and why. Without it the push leaves no trace on GitHub: no build exists to
 // report on, so no later status would ever arrive.
-func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest, owner, repo string, cause error) {
+//
+// The status is the only place the user learns why nothing deployed, so a
+// status GitHub did not take is returned, for the delivery to be tried again.
+func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest, owner, repo string, cause error) error {
 	if d.cfg.AppClient == nil {
-		return
+		return nil
 	}
 	description := DeployDescriptorPath + " was not found at the repository root, so nothing was deployed."
 	var invalid *InvalidDeployDescriptorError
-	if errors.As(cause, &invalid) {
+	var refused *sourceRefusedError
+	var buildRefused *BuildRefusedError
+	switch {
+	case errors.As(cause, &invalid):
 		description = invalid.Error()
 		if n := len(invalid.Problems); n > 1 {
 			// The status holds 140 characters: the first problem, and how many
 			// more loopscale validate lists.
 			description = fmt.Sprintf("%s is invalid: %s (and %d more; run loopscale validate)", invalid.file(), invalid.Problems[0], n-1)
 		}
+	case errors.As(cause, &refused):
+		description = refused.Error()
+	case errors.As(cause, &buildRefused):
+		description = buildRefused.Error()
 	}
 	// Detached for the reason markCommitPending gives; it waits, because
 	// HandlePush returns right after and there is nothing else to run.
@@ -335,10 +416,62 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 		Description: fitCommitStatusDescription(description),
 		Context:     DeployStatusContext,
 	}); err != nil {
-		log.Warn("auto-deploy: set commit status failed", "error", err)
-		return
+		return fmt.Errorf("auto-deploy: set the failure status of commit %s: %w", req.CommitSHA, err)
 	}
 	log.Info("auto-deploy: commit marked as failure, the repository is not deployable")
+	return nil
+}
+
+// BuildRefusedError is a build the platform refuses for what the commit asks
+// (an app it cannot build, a plan limit), not for a fault of its own: the same
+// commit is refused on every attempt. The BuildSubmitter returns it, and the push
+// fails the commit with Reason instead of being retried.
+type BuildRefusedError struct {
+	Reason string
+	Err    error
+}
+
+func (e *BuildRefusedError) Error() string {
+	return "The build of this commit was refused: " + e.Reason
+}
+
+func (e *BuildRefusedError) Unwrap() error { return e.Err }
+
+// sourceRefusedError is the source of a commit refused for what it is (past
+// a bound, or holding what a source tree may not), not for a fault of GitHub or
+// of the platform: the same commit is refused on every attempt.
+type sourceRefusedError struct{ reason string }
+
+func (e *sourceRefusedError) Error() string {
+	return "The source of this commit " + e.reason + ", so nothing was deployed."
+}
+
+// sourceRefusal says whether err, from packSource, refuses the commit's source
+// for good, and how to tell the user. A truncated or corrupt download is not:
+// GitHub may send it whole on the next attempt.
+func (d *AutoDeployer) sourceRefusal(err error) (*sourceRefusedError, bool) {
+	limit := d.cfg.SourceDownloadBytes
+	if limit <= 0 {
+		limit = sourcearchive.MaxArchiveBytes
+	}
+	var reason string
+	switch {
+	case errors.Is(err, sourcearchive.ErrArchiveTooLarge):
+		reason = fmt.Sprintf("is larger than the %d bytes a deploy accepts", limit)
+	case errors.Is(err, archive.ErrDecompressionLimit):
+		reason = "expands past the size a deploy accepts"
+	case errors.Is(err, archive.ErrFileCountLimit):
+		reason = "holds more files than the file count a deploy accepts"
+	case errors.Is(err, sourcearchive.ErrEmptySource):
+		reason = "holds no file"
+	case errors.Is(err, archive.ErrSymlinkInArchive):
+		reason = "holds a symbolic or hard link, which a deploy does not accept"
+	case errors.Is(err, archive.ErrPathTraversal), errors.Is(err, archive.ErrUnsupportedEntry):
+		reason = "holds an entry a deploy does not accept"
+	default:
+		return nil, false
+	}
+	return &sourceRefusedError{reason: reason}, true
 }
 
 // PrepareSourceBundle downloads the repo tarball at the given commit and
@@ -364,6 +497,11 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 	log.Info("prepare-source-bundle: downloading tarball")
 	src, err := d.packSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
+		if refusal, ok := d.sourceRefusal(err); ok {
+			// Wrapped so the preview deployer can tell a source no attempt packs
+			// differently from a failed download (#879).
+			return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w: %w", refusal, err)
+		}
 		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
 	defer src.Close()

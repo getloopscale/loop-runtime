@@ -196,7 +196,12 @@ func main() {
 		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {
 			orchDeps.ReleaseScaler.Capacity = cellCapacity
 		}
-		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
+		var ghErr error
+		ghDeps, ghErr = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
+		if ghErr != nil {
+			logger.Error("configuration validation failed", "error", ghErr)
+			os.Exit(1)
+		}
 	}
 
 	// Plan J-17 T1.3 — start the Argo step watcher in a background
@@ -232,6 +237,9 @@ func main() {
 				bgAdapter, bgStores, workflows, orchDeps, k8sDeps, cellRouter,
 				cfZoneClient, readinessSource, imageSizeCap, cellCapacity, cfg, logger)
 		})
+	}
+	if ghDeps != nil && ghDeps.WebhookWorkers != nil {
+		bgWg.Go(ghDeps.WebhookWorkers.Wait)
 	}
 	defer waitForBackgroundGoroutines(&bgWg, logger)
 

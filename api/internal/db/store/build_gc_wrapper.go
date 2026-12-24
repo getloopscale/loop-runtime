@@ -109,8 +109,9 @@ func (s *PostgresBuildGCStore) DeleteOldBuilds(ctx context.Context, maxAge time.
 //  scheduler logged `ERROR: relation "build_events" does not exist`
 //  every tick. SSE retention is handled by the sse_events path.)
 
-// DeleteOldWebhookDeliveries removes webhook delivery dedup records
-// older than maxAge. sqlc-backed via SqlcBridge dispatch.
+// DeleteOldWebhookDeliveries removes the webhook deliveries completed more
+// than maxAge ago; pending and dead ones stay (#879). sqlc-backed via
+// SqlcBridge dispatch.
 func (s *PostgresBuildGCStore) DeleteOldWebhookDeliveries(ctx context.Context, maxAge time.Duration) (int64, error) {
 	cutoff := time.Now().UTC().Add(-maxAge)
 

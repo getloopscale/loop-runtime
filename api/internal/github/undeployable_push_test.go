@@ -16,24 +16,98 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/getloopscale/loop-runtime/api/internal/archive"
 )
 
 // pushTo runs HandlePush against a repository with the given files and
 // returns the commit statuses GitHub received.
 func pushTo(t *testing.T, files map[string]string) []CommitStatus {
 	t.Helper()
-	deployer, submitter, statuses := statusRecordingDeployer(t, files)
-	err := deployer.HandlePush(context.Background(), PushRequest{
+	return pushToWith(t, files, AutoDeployConfig{})
+}
+
+// pushToWith is pushTo on a deployer configured by cfg (its AppClient,
+// BuildSubmitter and Logger are the test's).
+func pushToWith(t *testing.T, files map[string]string, cfg AutoDeployConfig) []CommitStatus {
+	t.Helper()
+	run := runPush(t, context.Background(), files, cfg, http.StatusCreated)
+	if run.err != nil {
+		t.Fatalf("HandlePush: %v", run.err)
+	}
+	if run.submitted != nil {
+		t.Fatal("a build was submitted for a repository that cannot be deployed")
+	}
+	return run.statuses
+}
+
+// pushRun is what one HandlePush did: its error, the commit statuses GitHub
+// received and the build it submitted, if any.
+type pushRun struct {
+	err       error
+	statuses  []CommitStatus
+	submitted *WebhookBuildRequest
+}
+
+// runPush runs HandlePush under ctx against a repository with the given files,
+// with GitHub answering statusAnswer to every commit status. cfg's
+// BuildSubmitter is kept when set; AppClient and Logger are the test's.
+func runPush(t *testing.T, ctx context.Context, files map[string]string, cfg AutoDeployConfig, statusAnswer int) pushRun {
+	t.Helper()
+	tarball := makeTarGz(t, files).Bytes()
+	var mu sync.Mutex
+	var statuses []CommitStatus
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/tarball/"):
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(tarball)
+		case strings.Contains(r.URL.Path, "/statuses/"):
+			body, _ := io.ReadAll(r.Body)
+			var sent struct {
+				State       string `json:"state"`
+				Description string `json:"description"`
+				Context     string `json:"context"`
+			}
+			_ = json.Unmarshal(body, &sent)
+			mu.Lock()
+			statuses = append(statuses, CommitStatus{State: sent.State, Description: sent.Description, Context: sent.Context})
+			mu.Unlock()
+			w.WriteHeader(statusAnswer)
+		default:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"token":      "ghs_test_token",
+				"expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+		}
+	}))
+	t.Cleanup(server.Close)
+	appClient := newTestAppClient(t, server)
+	appClient.httpClient = redirectingClient(server.URL)
+	if cfg.BuildSubmitter == nil {
+		cfg.BuildSubmitter = &fakeBuildSubmitter{}
+	}
+	cfg.AppClient, cfg.Logger = appClient, slog.Default()
+	if cfg.ObjectStore == nil {
+		cfg.ObjectStore = &fakeObjectUploader{}
+	}
+	if cfg.SourceArchives == nil {
+		cfg.SourceArchives = newMemorySources()
+	}
+	deployer := NewAutoDeployer(cfg)
+
+	err := deployer.HandlePush(ctx, PushRequest{
 		RepoFullName: "owner/repo", Branch: "main", CommitSHA: "sha123", InstallationID: 1,
 		TenantID: "tenant-1", ProjectName: "project-1", CommitMessage: "msg", SenderLogin: "user",
 	})
-	if err != nil {
-		t.Fatalf("HandlePush: %v", err)
+	mu.Lock()
+	defer mu.Unlock()
+	run := pushRun{err: err, statuses: append([]CommitStatus(nil), statuses...)}
+	if submitter, ok := cfg.BuildSubmitter.(*fakeBuildSubmitter); ok {
+		run.submitted = submitter.submittedReq
 	}
-	if submitter.submittedReq != nil {
-		t.Fatal("a build was submitted for a repository that cannot be deployed")
-	}
-	return statuses()
+	return run
 }
 
 // statusRecordingDeployer is an AutoDeployer whose GitHub serves a repository
@@ -132,6 +206,34 @@ func TestHandlePush_AMissingDescriptorMarksTheCommitFailed(t *testing.T) {
 	}
 	if !strings.Contains(statuses[0].Description, "loopscale.yaml") {
 		t.Errorf("description = %q, want it to name loopscale.yaml", statuses[0].Description)
+	}
+}
+
+// A repository whose source is past the platform's bounds cannot be deployed by
+// any later attempt. The push used to return the error, which the webhook inbox
+// now retries and buries (#879), and the commit never said why nothing
+// deployed. It now fails the commit with the bound, like a descriptor problem.
+func TestHandlePush_ASourcePastTheBoundsMarksTheCommitFailedWithTheReason(t *testing.T) {
+	files := map[string]string{
+		"owner-repo-abc123/loopscale.yaml": minimalLoopRuntimeYaml,
+		"owner-repo-abc123/main.js":        strings.Repeat("x", 4096),
+	}
+	cases := map[string]struct {
+		cfg      AutoDeployConfig
+		mentions string
+	}{
+		"download bound": {AutoDeployConfig{SourceDownloadBytes: 64}, "larger than"},
+		"tree limits":    {AutoDeployConfig{SourceTreeLimits: archive.Limits{Entries: 1}}, "file count"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			statuses := pushToWith(t, files, tc.cfg)
+
+			if len(statuses) != 1 || statuses[0].State != "failure" || statuses[0].Context != DeployStatusContext ||
+				!strings.Contains(statuses[0].Description, tc.mentions) {
+				t.Fatalf("statuses = %+v, want one failure on %s that mentions %q", statuses, DeployStatusContext, tc.mentions)
+			}
+		})
 	}
 }
 

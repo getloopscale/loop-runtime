@@ -37,6 +37,10 @@ import (
 // GitHubDeps holds GitHub App integration components.
 type GitHubDeps struct {
 	WebhookHandler http.Handler
+	// WebhookWorkers are the webhook delivery workers, nil when webhooks are off.
+	// The server waits for them before it closes the database, so the delivery
+	// each was running is given back (#879).
+	WebhookWorkers interface{ Wait() }
 	RepoHandler    *repositorieshttp.RepositoryHandler
 	AppClient      *github.AppClient
 	// Plan J-09 T2.1 (2026-06-05): dashboard repo picker source.
@@ -63,7 +67,7 @@ func setupGitHub(
 	buildQuota github.BuildQuota,
 	shutdownCtx context.Context,
 	logger *slog.Logger,
-) *GitHubDeps {
+) (*GitHubDeps, error) {
 	// Repository store for webhook lookups and CRUD. Required for the
 	// RepositoryHandler — always created when the DB is reachable.
 	repoStore := newRepositoryStore(crossTenant)
@@ -166,7 +170,7 @@ func setupGitHub(
 			RepoHandler:         repoHandler,
 			AppClient:           ghAppClient,
 			IntegrationsHandler: integrationsHandler,
-		}
+		}, nil
 	}
 
 	if autoDeployer == nil {
@@ -180,11 +184,20 @@ func setupGitHub(
 			RepoHandler:         repoHandler,
 			AppClient:           ghAppClient,
 			IntegrationsHandler: integrationsHandler,
-		}
+		}, nil
 	}
 
-	wh := ghwebhook.NewHandler(shutdownCtx, githubWebhookSecret, logger)
-	wh.OnPush(newPushHandler(shutdownCtx, repoStore, autoDeployer, logger))
+	// Deliveries are recorded in github_webhook_deliveries before GitHub gets
+	// its 200, and processed by a fixed pool of workers (#879). The table is
+	// admin scoped: the cross-tenant pool. The workers are checked against the
+	// pool here, where they are known to start, and the API does not start
+	// with more than the pool can serve.
+	if err := cfg.ValidateGitHubWebhookWorkers(); err != nil {
+		return nil, err
+	}
+	wh := ghwebhook.NewHandler(shutdownCtx, githubWebhookSecret, logger,
+		&store.PostgresWebhookInbox{DB: crossTenant}, ghwebhook.Config{Workers: cfg.GitHubWebhookWorkers})
+	wh.OnPush(newPushHandler(repoStore, autoDeployer, logger))
 	// Sprint 5 / T3.1 — wire PreviewDeployer.HandlePR. The deployer dispatches
 	// by event.Action: opened/synchronize/reopened → CreatePreview;
 	// closed → DeletePreviewByPR. Auto-deploy guard enforced inside.
@@ -215,15 +228,17 @@ func setupGitHub(
 		wh.OnPullRequest(previewDeployer.HandlePR)
 	}
 	wh.OnInstallation(newInstallationHandler(repoStore, logger))
+	wh.Start()
 
-	logger.Info("github webhook: handler registered", "endpoint", "/api/v1/webhooks/github")
+	logger.Info("github webhook: handler registered", "endpoint", "/api/v1/webhooks/github", "workers", cfg.GitHubWebhookWorkers)
 
 	return &GitHubDeps{
 		WebhookHandler:      wh,
+		WebhookWorkers:      wh,
 		RepoHandler:         repoHandler,
 		AppClient:           ghAppClient,
 		IntegrationsHandler: integrationsHandler,
-	}
+	}, nil
 }
 
 // newUserInstallationSource builds the GitHub side of the installation claim
