@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metainternalversionscheme "k8s.io/apimachinery/pkg/apis/meta/internalversion/scheme"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/apiserver/pkg/endpoints/request"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	sigsjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -164,6 +166,10 @@ func (t effectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	e, dry, err := t.effectOf(req)
 	if err != nil {
+		// A RoundTripper closes the body of a request it does not send.
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("%w: %s %s: %w", ErrUnrecordable, req.Method, req.URL.Path, err)
 	}
 	if dry {
@@ -247,9 +253,16 @@ func (t effectTransport) effectOf(req *http.Request) (Effect, bool, error) {
 	if err != nil {
 		return Effect{}, false, err
 	}
+	if deleting && sent.options == nil && e.Subresource != "eviction" {
+		// A delete takes its options from the body, and from the query only without one.
+		opts := &metav1.DeleteOptions{}
+		if err := metainternalversionscheme.ParameterCodec.DecodeParameters(req.URL.Query(), metav1.SchemeGroupVersion, opts); err != nil {
+			return Effect{}, false, fmt.Errorf("the options of the delete: %w", err)
+		}
+		sent.options = opts
+	}
 	dry := req.URL.Query().Get("dryRun") != ""
 	if deleting && sent.options != nil {
-		// A delete takes its options from the body, and from the query only without one.
 		dry = len(sent.options.DryRun) > 0
 	}
 	if e.Name == "" {
@@ -369,7 +382,8 @@ func decodeOptions(s *sent, obj map[string]any) error {
 		return err
 	}
 	s.options = &metav1.DeleteOptions{}
-	return json.Unmarshal(raw, s.options)
+	// The API server reads field names in their exact case: "DryRun" is no dry run.
+	return sigsjson.UnmarshalCaseSensitivePreserveInts(raw, s.options)
 }
 
 func decodeProtobuf(body []byte) (sent, error) {
