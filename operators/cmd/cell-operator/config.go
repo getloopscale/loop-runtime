@@ -55,6 +55,7 @@ type config struct {
 	controllers     []string
 	systemCreators  []string
 	exclusionSystem []string
+	startupNS       []string
 	webhookAddr     string
 	tlsDir          string
 }
@@ -63,21 +64,21 @@ type config struct {
 func (c config) tlsCertFile() string { return filepath.Join(c.tlsDir, certFileName) }
 func (c config) tlsKeyFile() string  { return filepath.Join(c.tlsDir, keyFileName) }
 
-// usersFlag is a comma separated list of usernames.
-type usersFlag struct{ users *[]string }
+// listFlag is a comma separated list (usernames, namespaces).
+type listFlag struct{ items *[]string }
 
-func (f usersFlag) String() string {
-	if f.users == nil {
+func (f listFlag) String() string {
+	if f.items == nil {
 		return ""
 	}
-	return strings.Join(*f.users, ",")
+	return strings.Join(*f.items, ",")
 }
 
-func (f usersFlag) Set(v string) error {
-	*f.users = nil
+func (f listFlag) Set(v string) error {
+	*f.items = nil
 	for _, u := range strings.Split(v, ",") {
 		if u = strings.TrimSpace(u); u != "" {
-			*f.users = append(*f.users, u)
+			*f.items = append(*f.items, u)
 		}
 	}
 	return nil
@@ -107,9 +108,11 @@ func loadConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
 	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
 	fs.StringVar(&cfg.operator, "operator", "", "Barrier server: the username of the cell operator, whose writes the barrier fences.")
-	fs.Var(usersFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
-	fs.Var(usersFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
-	fs.Var(usersFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
+	fs.Var(listFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
+	fs.Var(listFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
+	fs.Var(listFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
+	cfg.startupNS = []string{"cert-manager"}
+	fs.Var(listFlag{&cfg.startupNS}, "startup-namespaces", "Barrier server: comma separated namespaces of what the server needs to start or renew its key pair, exempt from its registrations.")
 	fs.StringVar(&cfg.webhookAddr, "webhook-bind-address", ":9443", "Barrier server: the address the webhooks are served on, over TLS.")
 	fs.StringVar(&cfg.tlsDir, "tls-dir", "", "Barrier server: directory holding the serving "+certFileName+" and "+keyFileName+".")
 	if err := fs.Parse(args); err != nil {

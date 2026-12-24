@@ -176,7 +176,8 @@ cellBarrier:
   minAvailable: 2
   priorityClassName: system-cluster-critical
   # The control plane users the namespace exclusion lets create in an environment's
-  # namespace: the controllers that create pods, endpoints and the rest on its behalf.
+  # namespace: the controllers that create pods, endpoints and the rest on its behalf. The
+  # server adds the system creators (barrier.SystemCreators) to them.
   exclusionSystem:
     - system:serviceaccount:kube-system:root-ca-cert-publisher
     - system:serviceaccount:kube-system:service-account-controller

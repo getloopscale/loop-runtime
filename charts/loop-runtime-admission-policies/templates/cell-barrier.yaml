@@ -1,9 +1,6 @@
 {{- if .Values.cellBarrier.enabled }}
 {{- $b := .Values.cellBarrier }}
 {{- $ns := "loop-runtime-system" }}
-{{- if ne .Release.Namespace $ns }}
-{{- fail (printf "cellBarrier: the barrier server runs in %s, the namespace its registrations exempt; the release is in %s" $ns .Release.Namespace) }}
-{{- end }}
 {{- if ne .Values.cellDelivery.operatorServiceAccount "loop-runtime-delivery-operator" }}
 {{- fail "cellBarrier: files/cell-barrier-registrations.yaml fences loop-runtime-delivery-operator; regenerate it (TestChartRegistersWhatTheServerAnswers) for another operator" }}
 {{- end }}
@@ -95,16 +92,47 @@ subjects:
     name: loop-runtime-barrier
     namespace: {{ $ns }}
 ---
-# The serving key pair, signed by the cell's self-signed issuer below. cert-manager's CA
-# injector writes the CA into every registration of files/cell-barrier-registrations.yaml
-# (cert-manager.io/inject-ca-from), and the server reads a renewed key pair without a restart.
+# The serving key pair is signed by a CA of its own, and the registrations trust that CA
+# (cert-manager.io/inject-ca-from on the serving Certificate injects its ca.crt, the CA's
+# certificate). A renewal of the serving key pair keeps the CA, so the API server trusts the
+# old and the new key pair alike while the pods read the new one. The CA is issued for ten
+# years, and the CA's own rotation, which needs the old and the new CA trusted together,
+# is #1386.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
-  name: loop-runtime-barrier
+  name: loop-runtime-barrier-selfsigned
   namespace: {{ $ns }}
 spec:
   selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: loop-runtime-barrier-ca
+  namespace: {{ $ns }}
+spec:
+  isCA: true
+  commonName: loop-runtime-barrier-ca
+  secretName: loop-runtime-barrier-ca
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    kind: Issuer
+    name: loop-runtime-barrier-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: loop-runtime-barrier-ca
+  namespace: {{ $ns }}
+spec:
+  ca:
+    secretName: loop-runtime-barrier-ca
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -123,7 +151,7 @@ spec:
     - loop-runtime-barrier.{{ $ns }}.svc
   issuerRef:
     kind: Issuer
-    name: loop-runtime-barrier
+    name: loop-runtime-barrier-ca
 ---
 apiVersion: v1
 kind: Service
@@ -182,6 +210,10 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
     spec:
       serviceAccountName: loop-runtime-barrier
+      # The preStop sleep keeps a terminating pod serving while its endpoint leaves the
+      # Service, which the API server learns of asynchronously; the server then drains the
+      # requests in flight within the rest of the grace period.
+      terminationGracePeriodSeconds: 45
       {{- with $b.priorityClassName }}
       priorityClassName: {{ . | quote }}
       {{- end }}
@@ -217,6 +249,7 @@ spec:
             - --operator=system:serviceaccount:{{ $ns }}:loop-runtime-delivery-operator
             - --fenced-controllers=system:serviceaccount:cert-manager:cert-manager,system:serviceaccount:external-secrets:external-secrets
             - --exclusion-system={{ join "," $b.exclusionSystem }}
+            - --startup-namespaces=cert-manager
             - --platform-namespace={{ $ns }}
             - --tls-dir=/var/run/loop-runtime/tls
             - --webhook-bind-address=:9443
@@ -237,6 +270,10 @@ spec:
               path: /readyz
               port: health
             periodSeconds: 5
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           resources:
             {{- toYaml $b.resources | nindent 12 }}
           securityContext:
