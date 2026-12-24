@@ -17,9 +17,6 @@
   "environments.runtime.getloopscale.com": [
     "sha256:5d8691d3c1a44fd6d4c5b741b331baefe1ebe6bb2faf9034b26826c9960e5c7e"
   ],
-  "environmentstatusrecords.runtime.getloopscale.com": [
-    "sha256:b38a0ea74ae5d4c927397add723b56937e75278af256a652182f2be26cd672de"
-  ],
   "exposedroutes.runtime.getloopscale.com": [
     "sha256:92c3f4954c650fbdd28a794f067d28689b082378b3ff61ccc25951fd1772beb5"
   ],
