@@ -34,6 +34,34 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"a hand back goes on over an attempt its conflict left open", []edit{{"apply.go", "if apierrors.IsConflict(err) && !errors.As(err, &rerr) {", "if apierrors.IsConflict(err) && (!errors.As(err, &rerr) || true) {"}},
+		[]string{"TestHandBackConflictWhoseResolutionFailsIsAnError"}},
+	{"a lost create race drops its answer", []edit{{"apply.go", "\"%w: %s was created after the read: %w\", ErrApplyConflict", "\"%w: %s was created after the read: %v\", ErrApplyConflict"}},
+		[]string{"TestApplyThatLosesACreateRaceKeepsItsAnswer"}},
+	{"an apply goes ahead while an open attempt holds fields", []edit{{"apply.go", "if _, open := r.Pending[aid]; open {\n\t\t\t\t\treturn", "if _, open := r.Pending[aid]; open {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tif false {\n\t\t\t\t\treturn"}},
+		[]string{"TestApplyWaitsForAnOpenAttempt"}},
+	{"the rename drops the stable manager's own entry", []edit{{"apply.go", "target := e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == \"\"", "target := false"}},
+		[]string{"TestHandBackMergesIntoTheStableEntry"}},
+	{"an apply renames when the stable manager holds nothing", []edit{{"apply.go", "if slices.ContainsFunc(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }) {", "if true || slices.ContainsFunc(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }) {"}},
+		[]string{"TestApplyWithoutAStableEntrySendsNoRename"}},
+	{"an apply that stores nothing is sent", []edit{{"apply.go", "if err != nil || !changed {", "if err != nil || (!changed && false) {"}},
+		[]string{"TestApplyOfWhatIsStoredSendsNothing"}},
+	{"a hand back that moved every time is a conflict of the apply", []edit{{"apply.go", "return fmt.Errorf(\"%w: %s moved under each of %d hand backs\", ErrHandBackIncomplete,", "return fmt.Errorf(\"%w: %s moved under each of %d hand backs\", ErrApplyConflict,"}},
+		[]string{"TestHandBackAfterAStoredApply"}},
+	{"a hand back that stored goes on reading", []edit{{"apply.go", "\t\treturn nil\n\t}\n\treturn fmt.Errorf(\"%w: %s moved under each", "\t}\n\treturn fmt.Errorf(\"%w: %s moved under each"}},
+		[]string{"TestHandBackAfterAStoredApply"}},
+	{"a removal of finalizers by an attempt skips the record", []edit{{"webhook.go", "if !controller && releasesOnly(req) && !namesAttempt(req) {", "if !controller && releasesOnly(req) {"}},
+		[]string{"TestApplyThatOnlyDropsAFinalizerGoesThroughTheRecord"}},
+	{"the apply does not hand its attempt's entry back", []edit{{"apply.go", "herr := w.HandBack(ctx, obj, stable)", "herr := error(nil)"}},
+		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
+	{"the rename leaves the stable entry where it is", []edit{{"apply.go", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }, manager)", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return false }, manager)"}},
+		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
+	{"the apply is not conditional on the rename", []edit{{"apply.go", "apply.SetResourceVersion(after)", "apply.SetResourceVersion(\"\"); _ = after"}},
+		[]string{"TestApplyIsConditionalOnTheRename"}},
+	{"a conflict of the rename is retried without a read", []edit{{"apply.go", "if _, err := w.Update(ctx, rename); err != nil {\n\t\t\tif apierrors.IsConflict(err) {", "if _, err := w.Update(ctx, rename); err != nil {\n\t\t\tif apierrors.IsConflict(err) {\n\t\t\t\tif now, _, rerr := w.read(ctx, obj); rerr == nil {\n\t\t\t\t\trename.SetResourceVersion(now.GetResourceVersion())\n\t\t\t\t\tif _, err := w.Update(ctx, rename); err == nil {\n\t\t\t\t\t\treturn w.Apply(ctx, obj, stable)\n\t\t\t\t\t}\n\t\t\t\t}"}},
+		[]string{"TestApplyRenameIsConditionalOnTheRead"}},
+	{"recovery leaves the entries of resolved attempts", []edit{{"apply.go", "_, open := r.Pending[id]\n\t\t\treturn !open", "_, open := r.Pending[id]\n\t\t\treturn !open && false"}},
+		[]string{"TestRecoveryHandsBackWhatAStoppedProcessLeft"}},
 	{"a copy of the record shares the routes of its writes", []edit{{"record.go", "a.Routes = slices.Clone(a.Routes)", "a.Routes = a.Routes[:len(a.Routes):len(a.Routes)]"}},
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 	{"the barrier does not read the routes of a write", []edit{{"webhook.go", "if cfg.References != nil {", "if false && cfg.References != nil {"}},
@@ -274,7 +302,7 @@ var mutants = []mutant{
 		[]string{"TestReleaseOfAGoneNamespaceDoesNotReleaseOneRecreatedUnderItsName"}},
 	{"a release on record is not completed", []edit{{"absence.go", "if err := v.release(ctx, hold); err != nil {", "if err := error(nil); released && err != nil {"}},
 		[]string{"TestReleaseOnRecordIsCompleted"}},
-	{"the closed barrier admits any update of the operator", []edit{{"webhook.go", "if !controller && releasesOnly(req) {", "if !controller && req.Operation == admissionv1.Update {"}},
+	{"the closed barrier admits any update of the operator", []edit{{"webhook.go", "if !controller && releasesOnly(req) && !namesAttempt(req) {", "if !controller && req.Operation == admissionv1.Update {"}},
 		[]string{"TestClosedBarrierAdmitsOnlyTheRelease"}},
 	{"a write in a namespace not marked is refused, one in a marked namespace admitted", []edit{{"cleanup.go", "if _, marked := ns.Labels[CleanupLabel]; !marked {\n\t\t\treturn allow", "if _, marked := ns.Labels[CleanupLabel]; marked {\n\t\t\treturn allow"}},
 		[]string{"TestSystemCreatorsAreRefusedOnlyInANamespaceMarkedForCleanup"}},
@@ -298,6 +326,25 @@ var mutants = []mutant{
 		[]string{"TestExtraNeverWritesTheBarrierState"}},
 }
 
+// causes are the failures that show a mutant caught for its guard, not for a problem of the
+// run: the message of the assertion that guards it.
+var causes = map[string]string{
+	"the apply does not hand its attempt's entry back":             "of a barrier attempt is left on cm",
+	"the rename leaves the stable entry where it is":               "want a kept and b released",
+	"the apply is not conditional on the rename":                   "apply after a write between the rename and the apply",
+	"a conflict of the rename is retried without a read":           "apply after the object moved",
+	"recovery leaves the entries of resolved attempts":             "of a barrier attempt is left on cm",
+	"an apply goes ahead while an open attempt holds fields":       "want ErrAttemptPending",
+	"the rename drops the stable manager's own entry":              "want a released by the apply that omits it",
+	"an apply renames when the stable manager holds nothing":       "want the apply's update alone",
+	"an apply that stores nothing is sent":                         "want none",
+	"a hand back that moved every time is a conflict of the apply": "want no ErrApplyConflict",
+	"a hand back that stored goes on reading":                      "want ErrHandBackIncomplete false",
+	"a removal of finalizers by an attempt skips the record":       "the refused apply dropped one",
+	"a hand back goes on over an attempt its conflict left open":   "want the record's failure",
+	"a lost create race drops its answer":                          "want ErrApplyConflict with the 409 and the record's failure",
+}
+
 // mutantRound numbers the runs of TestMutationsAreCaught in one process (-count): each run's
 // mutants take fixture IDs of their own.
 var mutantRound atomic.Int64
@@ -307,13 +354,18 @@ var mutantRound atomic.Int64
 // Once they are done, the audit log must show that no two processes wrote in the same
 // namespace or the same object, and a write of every mutant that ran.
 func TestMutationsAreCaught(t *testing.T) {
+	for name := range causes {
+		if !slices.ContainsFunc(mutants, func(m mutant) bool { return m.name == name }) {
+			t.Fatalf("cause for %q, which no mutant is", name)
+		}
+	}
 	ms := make([]mutationtest.Mutant, 0, len(mutants))
 	for _, m := range mutants {
 		edits := make([]mutationtest.Edit, 0, len(m.edits))
 		for _, e := range m.edits {
 			edits = append(edits, mutationtest.Edit{File: e.file, From: e.from, To: e.to})
 		}
-		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy})
+		ms = append(ms, mutationtest.Mutant{Name: m.name, Edits: edits, CaughtBy: m.caughtBy, Cause: causes[m.name]})
 	}
 	if shared.Admin == "" {
 		t.Fatal("the mutants run on the control plane this process started, and it started none")

@@ -404,10 +404,11 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	if req.Operation != admissionv1.Create && req.Operation != admissionv1.Update {
 		return resp
 	}
-	if !controller && releasesOnly(req) {
+	if !controller && releasesOnly(req) && !namesAttempt(req) {
 		// Removing a finalizer ends something the operator decided on; stored late, it still
 		// only lets go what it decided to let go. The hold of a namespace is released this way
-		// once its environment is closed.
+		// once its environment is closed. A write that names an attempt (Writer.Apply of a
+		// revision that drops a finalizer) is that attempt's, and goes through the record.
 		return resp
 	}
 	// A dry run stores nothing, and the record is a side effect: the webhook is registered
@@ -471,6 +472,18 @@ func (cfg WebhookConfig) answer(ctx context.Context, req *admissionv1.AdmissionR
 	}
 	resp.AuditAnnotations = map[string]string{key: a.ID}
 	return resp
+}
+
+// namesAttempt reports whether a request's field manager names an attempt of the barrier.
+func namesAttempt(req *admissionv1.AdmissionRequest) bool {
+	var opts struct {
+		FieldManager string `json:"fieldManager"`
+	}
+	if json.Unmarshal(req.Options.Raw, &opts) != nil {
+		return false
+	}
+	_, _, err := parseFieldManager(opts.FieldManager)
+	return err == nil
 }
 
 // releasesOnly reports whether an update only removes finalizers: the object is the same as
