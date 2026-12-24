@@ -47,6 +47,8 @@ type routeChains struct {
 	// standing refuses a build, a deploy or a change to what runs while the Account is
 	// suspended for an unpaid renewal (#1388).
 	standing middleware
+	// standingIdempotent is the idempotent chain with standing before the record.
+	standingIdempotent []middleware
 
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
@@ -64,6 +66,13 @@ func (c routeChains) limited(extra ...middleware) []middleware {
 // idempotentWith returns the idempotent chain followed by extra.
 func (c routeChains) idempotentWith(extra ...middleware) []middleware {
 	return concatMiddleware(c.idempotent, extra)
+}
+
+// standingIdempotentWith is idempotentWith with the standing gate in front of the
+// idempotency record: a suspended Account's refusal is not stored under its key, so the
+// same request is served once the Account pays instead of replaying the 402 (#1388).
+func (c routeChains) standingIdempotentWith(extra ...middleware) []middleware {
+	return concatMiddleware(c.standingIdempotent, extra)
 }
 
 // gatedBy puts the role gate (auth.RequireRole) in front of a chain: a caller
@@ -101,15 +110,19 @@ func newRouteChains(cfg Config) routeChains {
 		c.rateLimited = []middleware{cfg.Guards.RateLimiter.Middleware()}
 	}
 	c.deployPath = healthhttp.RequireDeployDependencies(cfg.DeployDependencies)
-	c.idempotent = c.limited()
-	if cfg.Guards.IdempotencyStore != nil {
-		c.idempotent = c.idempotentWith(policy.Idempotency(cfg.Guards.IdempotencyStore))
-	}
-
 	upgradeURL := cfg.Guards.UpgradeURL
 	if upgradeURL == "" {
 		upgradeURL = "/billing"
 	}
+	c.standing = billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
+	c.idempotent = c.limited()
+	c.standingIdempotent = c.limited(c.standing)
+	if cfg.Guards.IdempotencyStore != nil {
+		idempotency := policy.Idempotency(cfg.Guards.IdempotencyStore)
+		c.idempotent = c.limited(idempotency)
+		c.standingIdempotent = c.limited(c.standing, idempotency)
+	}
+
 	usage := cfg.Guards.planUsage()
 	planGate := func(metric string, count enforcement.UsageCounter) middleware {
 		return policy.PlanLimits(cfg.Guards.PlanLimiter, policy.PlanLimitCheck{Metric: metric, Count: count},
@@ -118,7 +131,6 @@ func newRouteChains(cfg Config) routeChains {
 	// M4 (account-level tenancy, Phase 2): there is no per-tenant projects
 	// gate here — the project cap is enforced per Account at the single
 	// creation path (PostgresProjectStore, advisory-lock count+insert).
-	c.standing = billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
 	c.buildQuota = planGate("builds_per_month", usage.BuildsThisMonth)
 	// plan_limits.environments applies to each project and leaves out production and the
 	// previews, so the gate counts the project the request names (#257).
@@ -296,9 +308,9 @@ func registerBuildRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/builds/{id}", cfg.BuildHandler.Get)
-	// Wave 1 T1.9: rate limit → idempotency → standing → builds/month cap →
+	// Wave 1 T1.9: rate limit → standing → idempotency → builds/month cap →
 	// build-minutes cap → handler. Each can answer 402 with its own copy.
-	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.standing, ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
+	r.With(ch.standingIdempotentWith(audited("build.submitted", "build"), ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
 	r.With(ch.limited(audited("build.cancelled", "build"))...).Post("/api/v1/builds/{id}/cancel", cfg.BuildHandler.Cancel)
 }
 
@@ -448,10 +460,12 @@ func registerDomainRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/domains", cfg.DomainHandler.List)
 	r.Get("/api/v1/domains/{domain}", cfg.DomainHandler.Get)
 	r.Get("/api/v1/domains/{domain}/dns-records", cfg.DomainHandler.ListDNSRecords)
-	r.With(gatedBy("admin", ch.idempotentWith(audited("domain.added", "domain"), ch.standing))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
+	r.With(gatedBy("admin", ch.standingIdempotentWith(audited("domain.added", "domain")))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
 	// J11D7 LOCKED ADR: /verify uses the per-(tenant, domain) limiter in front
 	// of the tenant-wide one; without it, the tenant limiter alone (ADR D3).
-	verify := ch.limited(audited("domain.verified", "domain"))
+	// A verified domain is provisioned onto what runs, so a suspended Account may not
+	// verify one (#1388).
+	verify := ch.limited(audited("domain.verified", "domain"), ch.standing)
 	if cfg.Guards.VerifyRateLimiter != nil {
 		verify = concatMiddleware([]middleware{cfg.Guards.VerifyRateLimiter.Middleware()}, verify)
 	}
@@ -464,7 +478,7 @@ func registerDomainRoutes(r chi.Router, cfg Config, ch routeChains) {
 func registerRepositoryRoutes(r chi.Router, cfg Config, ch routeChains) {
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Repositories, cfg.RepositoryHandler != nil,
 		"no GitHub dependencies — comes from `ghDeps` (setup_server.go), which needs GitHub App credentials and, before them, the database") {
-		r.With(gatedBy("admin", ch.limited(audited("repository.connected", "repository")))...).Post("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Connect)
+		r.With(gatedBy("admin", ch.limited(audited("repository.connected", "repository"), ch.standing))...).Post("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Connect)
 		r.With(gatedBy("admin", ch.limited(audited("repository.disconnected", "repository")))...).Delete("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Disconnect)
 		r.Get("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.GetConnection)
 	}
@@ -488,7 +502,7 @@ func registerPreviewRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/projects/{project}/previews", cfg.PreviewHandler.List)
 	r.Get("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Get)
 	r.With(ch.limited(audited("preview.deleted", "preview"))...).Delete("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Delete)
-	r.With(ch.idempotentWith(audited("preview.created", "preview"), ch.standing)...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
+	r.With(ch.standingIdempotentWith(audited("preview.created", "preview"))...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
 }
 
 func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {
