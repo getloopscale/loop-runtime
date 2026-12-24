@@ -138,6 +138,12 @@ ACCOUNT_PAGES = {
         "describe_security_group_rules": [{"SecurityGroupRules": [{"SecurityGroupRuleId": "sgr-1", "GroupId": "sg-1", "IsEgress": False,
                                                                    "IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "CidrIpv4": "10.0.0.0/16"}]}],
         "describe_network_acls": [{"NetworkAcls": [{"NetworkAclId": "acl-1"}]}],
+        "describe_fleets": [{"Fleets": [{"FleetId": "fleet-live", "FleetState": "active"},
+                                        {"FleetId": "fleet-old", "FleetState": "deleted"}]}],
+    },
+    "rolesanywhere": {
+        "list_profiles": [{"profiles": [{"profileArn": "arn:aws:rolesanywhere:us-east-1:111122223333:profile/p-1"}]}],
+        "list_trust_anchors": [{"trustAnchors": [{"trustAnchorArn": "arn:aws:rolesanywhere:us-east-1:111122223333:trust-anchor/t-1"}]}],
     },
     "eks": {
         "list_clusters": [{"clusters": ["core"]}],
@@ -200,7 +206,12 @@ ACCOUNT_PAGES = {
 }
 
 TAGGED = [{"ResourceTagMappingList": [
-        {"ResourceARN": "arn:aws:apigateway:us-east-1::/restapis/abc"},
+        # Gone, and still in the Tagging API: a fleet Karpenter created for one launch, a pod of a
+        # deleted cluster and an ended session. Their own kinds, or their parent's, answer.
+        {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:fleet/fleet-gone"},
+        {"ResourceARN": "arn:aws:eks:us-east-1:111122223333:pod/gone-cluster/kube-system/aws-node-1/uid"},
+        {"ResourceARN": "arn:aws:ssm:us-east-1:111122223333:session/runner-abc"},
+        {"ResourceARN": "arn:aws:rolesanywhere:us-east-1:111122223333:profile/p-1"},
         # Deleted, and still in the Tagging API: ec2:instance answers for it.
         {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-2"},
         {"ResourceARN": "arn:aws:sns:us-east-1:111122223333:topic"},
@@ -256,7 +267,12 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(r["route53:vpc-association"], ["/hostedzone/ZPRIV us-east-1 vpc-1"])
         self.assertEqual(r["budgets:budget"], ["loopscale-preprod-daily"])
         self.assertEqual(r["cloudwatch:alarm"], ["arn:alarm/c", "arn:alarm/m"])
-        self.assertEqual(r["tagged:us-east-1"], ["arn:aws:apigateway:us-east-1::/restapis/abc"])
+        self.assertEqual(r["ec2:fleet"], ["fleet-live"])
+        self.assertEqual(r["rolesanywhere:profile"], ["arn:aws:rolesanywhere:us-east-1:111122223333:profile/p-1"])
+        self.assertEqual(r["rolesanywhere:trust-anchor"], ["arn:aws:rolesanywhere:us-east-1:111122223333:trust-anchor/t-1"])
+        # Every tagged ARN is answered for by a kind; none is kept as it came from the Tagging API.
+        self.assertNotIn("tagged:us-east-1", r)
+        self.assertFalse([i for ids in r.values() for i in ids if "fleet-gone" in i or ":pod/" in i or ":session/" in i], r)
 
     def test_names_what_is_on_its_way_out_and_what_aws_owns(self):
         self.assertEqual(take(ACCOUNT_PAGES)["states"], {
@@ -319,6 +335,22 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "AccessDenied: describe_secret"):
             take(pages)
 
+    def test_a_tagged_arn_of_a_type_no_kind_confirms_fails_the_snapshot(self):
+        pages = dict(ACCOUNT_PAGES)
+        unknown = [{"ResourceTagMappingList": [
+            {"ResourceARN": "arn:aws:apigateway:us-east-1::/restapis/abc"},
+            {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:transit-gateway/tgw-1"},
+            {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:transit-gateway/tgw-2"},
+            {"ResourceARN": "arn:aws:ec2:us-east-1:111122223333:fleet/fleet-gone"},
+        ]}]
+        pages["resourcegroupstaggingapi"] = {"get_resources": unknown}
+        with self.assertRaises(RuntimeError) as raised:
+            take(pages)
+        message = str(raised.exception)
+        self.assertIn("apigateway:/restapis (1, e.g. arn:aws:apigateway:us-east-1::/restapis/abc)", message)
+        self.assertIn("ec2:transit-gateway (2, e.g. arn:aws:ec2:us-east-1:111122223333:transit-gateway/tgw-1)", message)
+        self.assertNotIn("fleet", message)
+
     def test_a_failed_call_fails_the_snapshot(self):
         with self.assertRaisesRegex(RuntimeError, "AccessDenied: describe_volumes"):
             inventory.snapshot(clients({}, fail="describe_volumes"), ACCOUNT)
@@ -329,9 +361,9 @@ class SnapshotTest(unittest.TestCase):
 
 
 def snap(resources, states=None, taken="2026-12-24T10:00:00Z", account=ACCOUNT):
-    kinds = {kind: [] for kind in ("ec2:vpc", "iam:role", "kms:key", "tagged:us-east-1")}
+    kinds = {kind: [] for kind in ("ec2:vpc", "iam:role", "kms:key")}
     kinds.update(resources)
-    return {"version": 2, "account": account, "taken_at": taken, "resources": kinds,
+    return {"version": 3, "account": account, "taken_at": taken, "resources": kinds,
             "states": {k: {"state": s, "why": w} for k, (s, w) in (states or {}).items()}}
 
 
@@ -429,6 +461,12 @@ class TaggedTest(unittest.TestCase):
             "arn:aws:ec2:us-east-1:111122223333:security-group-rule/sgr-1",
             "arn:aws:rds:us-east-1:111122223333:pg:loop-runtime",
             "arn:aws:rds:us-east-1:111122223333:cluster-pg:loop-runtime",
+            "arn:aws:ec2:us-east-1:111122223333:fleet/fleet-1",
+            "arn:aws:rolesanywhere:us-east-1:111122223333:profile/p-1",
+            "arn:aws:rolesanywhere:us-east-1:111122223333:trust-anchor/t-1",
+            # Answered for by their parent: a pod lives in a cluster, a session in its instance.
+            "arn:aws:eks:us-east-1:111122223333:pod/core/ns/pod-1/uid",
+            "arn:aws:ssm:us-east-1:111122223333:session/user-abc",
         ]
         for arn in listed:
             self.assertTrue(inventory._listed_by_a_kind(arn), arn)
