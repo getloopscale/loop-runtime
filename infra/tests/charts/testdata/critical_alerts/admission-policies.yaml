@@ -141,3 +141,44 @@ tests:
       - eval_time: 20m
         alertname: PlatformDeleteGuardrailDenied
         exp_alerts: []
+  # LoopRuntimeBarrierUnreachable: the API server cannot call the cleanup fence nor the scale guard.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_admission_webhook_rejection_count{cluster="cell-0",name="creates.cleanup.barrier.runtime.getloopscale.com",error_type="calling_webhook_error",operation="CREATE",rejection_code="500",type="validating"}'
+        values: '0+3x20'
+      - series: 'apiserver_admission_webhook_rejection_count{cluster="cell-1",name="scale-bounds.runtime.getloopscale.com",error_type="calling_webhook_error",operation="UPDATE",rejection_code="500",type="validating"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopRuntimeBarrierUnreachable
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              name: "creates.cleanup.barrier.runtime.getloopscale.com"
+              loop_runtime_component: "barrier"
+              severity: "critical"
+            exp_annotations:
+              summary: "The API server cannot call the barrier's webhook creates.cleanup.barrier.runtime.getloopscale.com"
+              description: "Writes the webhook creates.cleanup.barrier.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable."
+          - exp_labels:
+              cluster: "cell-1"
+              name: "scale-bounds.runtime.getloopscale.com"
+              loop_runtime_component: "barrier"
+              severity: "critical"
+            exp_annotations:
+              summary: "The API server cannot call the barrier's webhook scale-bounds.runtime.getloopscale.com"
+              description: "Writes the webhook scale-bounds.runtime.getloopscale.com registers are refused for 2 minutes: the barrier server in loop-runtime-system is down or unreachable."
+  # LoopRuntimeBarrierUnreachable stays silent: the barrier answers and refuses writes, its
+  # calls stopped failing long ago, and another webhook cannot be called.
+  - interval: 1m
+    input_series:
+      - series: 'apiserver_admission_webhook_rejection_count{cluster="cell-0",name="creates.cleanup.barrier.runtime.getloopscale.com",error_type="no_error",operation="CREATE",rejection_code="403",type="validating"}'
+        values: '0+5x30'
+      - series: 'apiserver_admission_webhook_rejection_count{cluster="cell-0",name="objects.exclusive.runtime.getloopscale.com",error_type="calling_webhook_error",operation="CREATE",rejection_code="500",type="validating"}'
+        values: '0+1x5 5x25'
+      - series: 'apiserver_admission_webhook_rejection_count{cluster="cell-0",name="policy.sigstore.dev",error_type="calling_webhook_error",operation="CREATE",rejection_code="500",type="validating"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LoopRuntimeBarrierUnreachable
+        exp_alerts: []

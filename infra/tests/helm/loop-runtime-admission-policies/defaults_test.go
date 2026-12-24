@@ -37,7 +37,7 @@ const (
 	chartName    = "loop-runtime-admission-policies"
 	releaseName  = "loop-runtime-admission-policies-test"
 	expectedCIPs = 1
-	expectedPRs  = 3
+	expectedPRs  = 4
 )
 
 // The policies each install receives, by name. The cells take the chart defaults;
@@ -296,7 +296,7 @@ func TestAdmission_PrometheusRuleCount(t *testing.T) {
 	docs := chartrender.SplitYAMLByKind(renderAll(t), "PrometheusRule")
 	require.Equalf(t, expectedPRs, len(docs),
 		"PrometheusRule count drifted — want %d (policy-controller-alerts "+
-			"+ tenant-namespace-alerts + protect-platform-deletes-alerts), got %d", expectedPRs, len(docs))
+			"+ tenant-namespace-alerts + protect-platform-deletes-alerts + cell-barrier-alerts), got %d", expectedPRs, len(docs))
 }
 
 func containsAny(s string, needles ...string) bool {

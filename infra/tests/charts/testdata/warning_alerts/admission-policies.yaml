@@ -53,3 +53,33 @@ tests:
       - eval_time: 5m
         alertname: LoopRuntimeImageDigestWarnRatePresent
         exp_alerts: []
+  # LoopRuntimeBarrierReplicasLow: one barrier server pod of three is available.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
+        values: '3x5 1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeBarrierReplicasLow
+        exp_alerts:
+          - exp_labels:
+              cluster: "cell-0"
+              namespace: "loop-runtime-system"
+              deployment: "loop-runtime-barrier"
+              loop_runtime_component: "barrier"
+              severity: "warning"
+            exp_annotations:
+              summary: "Fewer than 2 barrier server pods are available"
+              description: "A node's loss now takes the cell's writes in the environments down."
+  # LoopRuntimeBarrierReplicasLow stays silent: the budget's two pods are available, and a
+  # deployment of that name in another namespace is down.
+  - interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
+        values: '2x20'
+      - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="shop-production",deployment="loop-runtime-barrier"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeBarrierReplicasLow
+        exp_alerts: []
