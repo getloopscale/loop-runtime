@@ -1799,7 +1799,12 @@ releases:
   # native Kubernetes feature (1.30+; mgmt is pinned at 1.32) and needs no controller, so
   # copying the runtime block wholesale would invent a dependency that does not exist on
   # this cluster and would block the sync.
+  #
+  # In the dashboard-only profile too: loop-runtime-crds is, and its CRDs need the
+  # crd-forward-only policy of this release wherever they are installed (#1339).
   - name: admission-policies-mgmt
+    labels:
+      profile: dashboard-only
     continueOnError: true
     namespace: loop-runtime-system
     chart: ../../charts/loop-runtime-admission-policies

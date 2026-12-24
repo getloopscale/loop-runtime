@@ -10,53 +10,66 @@ import (
 )
 
 const (
-	policy     = "../../../charts/loop-runtime-admission-policies/templates/vap-crd-forward-only.yaml"
-	values     = "../../../charts/loop-runtime-admission-policies/values.yaml"
-	releases   = "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml"
+	policyFile = "../../../charts/loop-runtime-admission-policies/templates/vap-crd-forward-only.yaml"
+	valuesFile = "../../../charts/loop-runtime-admission-policies/values.yaml"
+	releaseCRD = "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml"
 	releaseTpl = "../../../charts/loop-runtime-crds/templates/environmentreleases.yaml"
 )
 
 // The negative controls: each mutant breaks one guard and names the tests that must fail with
-// it, and what they must say (see package mutationtest).
+// it, and what they must say (see package mutationtest). The ratchet mutants edit the source
+// at its current generation, so they move with the marker of EnvironmentRelease.
 var mutants = []mutationtest.Mutant{
 	{Name: "a CRD of the group is created without a generation", Edits: []mutationtest.Edit{
-		{File: policy, From: "- expression: variables.generation > 0 || (request.operation", To: "- expression: true || (request.operation"}},
-		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration", "TestCRDSchemaGenerationNeverGoesDown", "TestRollbackOfTheCRDReleaseIsRefused"},
-		Cause:    "want the policy to refuse it"},
-	{Name: "a write lowers the generation", Edits: []mutationtest.Edit{
-		{File: policy, From: "variables.generation >= variables.previous", To: "variables.generation >= 0"}},
-		CaughtBy: []string{"TestCRDSchemaGenerationNeverGoesDown", "TestRollbackOfTheCRDReleaseIsRefused"},
-		Cause:    "helm rollback to generation 1 succeeded"},
-	{Name: "a generation with a leading zero is read as a number", Edits: []mutationtest.Edit{
-		{File: policy, From: "&& object.metadata.annotations[variables.key].matches('^[1-9][0-9]{0,17}$')", To: "&& object.metadata.annotations[variables.key].matches('^[0-9]+$')"}},
+		{File: policyFile, From: "variables.generation > 0\n        || (request.operation == 'UPDATE'", To: "request.operation == 'CREATE'\n        || (request.operation == 'UPDATE'"}},
 		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
-		Cause:    "leading zero: create returned <nil>"},
-	{Name: "a CRD written before the policy cannot be written without a generation", Edits: []mutationtest.Edit{
-		{File: policy, From: "|| (request.operation == 'UPDATE' && variables.previous == 0)", To: "|| false"}},
+		Cause:    "noannotation: create returned <nil>"},
+	{Name: "a write lowers the generation", Edits: []mutationtest.Edit{
+		{File: policyFile, From: "variables.generation >= variables.previous", To: "variables.generation >= 0"}},
+		CaughtBy: []string{"TestCRDSchemaGenerationNeverGoesDown", "TestRollbackOfTheCRDReleaseIsRefused"},
+		Cause:    "lowering the generation returned <nil>"},
+	{Name: "a new spec is written under the same generation", Edits: []mutationtest.Edit{
+		{File: policyFile, From: "|| object.spec == oldObject.spec", To: "|| true"}},
+		CaughtBy: []string{"TestCRDSchemaGenerationNeverGoesDown", "TestRollbackOfTheCRDReleaseIsRefused"},
+		Cause:    "a new spec under generation 3 returned <nil>"},
+	{Name: "a generation with a leading zero is read as a number", Edits: []mutationtest.Edit{
+		{File: policyFile, From: "variables.present && object.metadata.annotations[variables.key].matches('^[1-9][0-9]{0,17}$')", To: "variables.present && object.metadata.annotations[variables.key].matches('^[0-9]+$')"}},
+		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
+		Cause:    "leadingzero: create returned <nil>"},
+	{Name: "a CRD from before the policy is adopted with an unreadable generation", Edits: []mutationtest.Edit{
+		{File: policyFile, From: " && variables.previous == 0 && !variables.present)", To: " && variables.previous == 0)"}},
 		CaughtBy: []string{"TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld"},
-		Cause:    "still without a generation, was refused"},
+		Cause:    "adopting a CRD from before the policy at generation \"01\" returned <nil>"},
+	{Name: "a CRD from before the policy cannot be written without a generation", Edits: []mutationtest.Edit{
+		{File: policyFile, From: "|| (request.operation == 'UPDATE' && variables.previous == 0 && !variables.present)", To: "|| false"}},
+		CaughtBy: []string{"TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld", "TestGuardedCRDsCanBeDeleted"},
+		AnyCause: []string{"still without a generation, was refused", "the policy holds its finalizer"}},
+	{Name: "the status subresource is not guarded", Edits: []mutationtest.Edit{
+		{File: policyFile, From: `resources: ["customresourcedefinitions", "customresourcedefinitions/status"]`, To: `resources: ["customresourcedefinitions"]`}},
+		CaughtBy: []string{"TestStatusWriteKeepsTheGeneration"},
+		Cause:    "through the status subresource"},
 	{Name: "the policy guards the CRDs of every group", Edits: []mutationtest.Edit{
-		{File: policy, From: "expression: object.spec.group == 'runtime.getloopscale.com'", To: "expression: \"true\""}},
+		{File: policyFile, From: "expression: object.spec.group == 'runtime.getloopscale.com'", To: "expression: \"true\""}},
 		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
 		Cause:    "a CRD of another group was refused"},
 	{Name: "the policy only warns", Edits: []mutationtest.Edit{
-		{File: policy, From: "  validationActions:\n    - Deny\n", To: "  validationActions:\n    - Warn\n"}},
-		CaughtBy: []string{"TestRollbackOfTheCRDReleaseIsRefused"},
+		{File: policyFile, From: "  validationActions:\n    - Deny\n", To: "  validationActions:\n    - Warn\n"}},
+		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
 		Cause:    "does not enforce the policy after 60s"},
 	{Name: "the chart does not install the policy", Edits: []mutationtest.Edit{
-		{File: values, From: "  crdForwardOnly: true\n", To: "  crdForwardOnly: false\n"}},
-		CaughtBy: []string{"TestRollbackOfTheCRDReleaseIsRefused"},
-		Cause:    "could not find template templates/vap-crd-forward-only.yaml"},
-	{Name: "the spec changes under the same generation", Edits: []mutationtest.Edit{
-		{File: releases, From: "    - jsonPath: .spec.epoch\n      name: Epoch\n", To: "    - jsonPath: .spec.epoch\n      name: ReleaseEpoch\n"}},
+		{File: valuesFile, From: "  crdForwardOnly: true\n", To: "  crdForwardOnly: false\n"}},
+		CaughtBy: []string{"TestCRDOfTheGroupNeedsASchemaGeneration"},
+		Cause:    "renders 0 objects named"},
+	{Name: "the spec changes under the same generation in the source", Edits: []mutationtest.Edit{
+		{File: releaseCRD, From: "    - jsonPath: .spec.epoch\n      name: Epoch\n", To: "    - jsonPath: .spec.epoch\n      name: ReleaseEpoch\n"}},
 		CaughtBy: []string{"TestSchemaGenerationRisesWithEveryChangeOfTheSpec"},
-		Cause:    "changed under schema generation 1"},
+		Cause:    "changed under schema generation"},
 	{Name: "the generation rises without its spec recorded", Edits: []mutationtest.Edit{
-		{File: releases, From: "    runtime.getloopscale.com/schema-generation: \"1\"\n", To: "    runtime.getloopscale.com/schema-generation: \"2\"\n"}},
+		{File: releaseCRD, From: "    runtime.getloopscale.com/schema-generation: \"", To: "    runtime.getloopscale.com/schema-generation: \"9"}},
 		CaughtBy: []string{"TestSchemaGenerationRisesWithEveryChangeOfTheSpec", "TestChartCarriesTheSchemaGenerationOfTheSource"},
-		Cause:    "records 1 specs for it"},
+		Cause:    "they must match"},
 	{Name: "the chart does not carry the generation of the source", Edits: []mutationtest.Edit{
-		{File: releaseTpl, From: "    runtime.getloopscale.com/schema-generation: \"1\"\n", To: ""}},
+		{File: releaseTpl, From: "    runtime.getloopscale.com/schema-generation: \"", To: "    runtime.getloopscale.com/schema-generation-of: \""}},
 		CaughtBy: []string{"TestChartCarriesTheSchemaGenerationOfTheSource"},
 		Cause:    "run task helm:sync-crds"},
 }
