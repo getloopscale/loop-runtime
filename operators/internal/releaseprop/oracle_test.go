@@ -4,6 +4,7 @@
 package releaseprop
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +23,7 @@ var (
 	configMapsGVR  = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	servicesGVR    = schema.GroupVersionResource{Version: "v1", Resource: "services"}
 	endpointsGVR   = schema.GroupVersionResource{Version: "v1", Resource: "endpoints"}
+	budgetsGVR     = schema.GroupVersionResource{Group: "policy", Version: "v1", Resource: "poddisruptionbudgets"}
 )
 
 func obj(gvr schema.GroupVersionResource, ns, name string, uid types.UID, owners ...types.UID) Object {
@@ -122,6 +124,25 @@ func TestCheckFindsEachViolation(t *testing.T) {
 			theirs.Generation, theirs.ResourceVersion = 2, "9"
 			return append(objs, theirs), nil
 		}, ForeignChanged, "their-dep"},
+		{"a foreign object adopted through an object of the environment", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			theirs := obj(budgetsGVR, "env", "their-budget", "their-pdb")
+			exp.Foreign = append(exp.Foreign, theirs)
+			theirs.Owners = []metav1.OwnerReference{{UID: "dep", Name: "web"}}
+			exp.StatusWritten[budgetsGVR.GroupResource()] = true
+			return append(objs, theirs), nil
+		}, Adopted, "their-pdb"},
+		{"a label put on a foreign object whose status moves", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			theirs := obj(deploymentsGVR, "other", "api", "their-dep")
+			exp.Foreign = append(exp.Foreign, theirs)
+			theirs.ResourceVersion, theirs.Labels = "9", map[string]string{"app": "web"}
+			return append(objs, theirs), nil
+		}, ForeignChanged, "label app"},
+		{"a finalizer put on a foreign object whose status moves", func(objs []Object, exp *Expectation) ([]Object, []releaseapply.Effect) {
+			theirs := obj(deploymentsGVR, "other", "api", "their-dep")
+			exp.Foreign = append(exp.Foreign, theirs)
+			theirs.ResourceVersion, theirs.Finalizers = "9", []string{"example.com/hold"}
+			return append(objs, theirs), nil
+		}, ForeignChanged, "finalizers"},
 		{"a refused write to a foreign object", func(objs []Object, _ *Expectation) ([]Object, []releaseapply.Effect) {
 			return objs, []releaseapply.Effect{{Verb: "patch", Resource: configMapsGVR, Namespace: "other", Name: "web", Outcome: releaseapply.OutcomeRefused, Code: 409}}
 		}, ForeignWrite, "theirs"},
@@ -141,5 +162,30 @@ func TestCheckFindsEachViolation(t *testing.T) {
 				t.Fatalf("violations %v, want a %s of %s", v, tc.want, tc.object)
 			}
 		})
+	}
+}
+
+// Whether an object is served does not depend on the order of the listing, even through a
+// cycle of owners.
+func TestCheckDoesNotDependOnTheListingOrder(t *testing.T) {
+	objs, exp := served()
+	a := obj(configMapsGVR, "env", "a", "a", "b", "root")
+	b := obj(configMapsGVR, "env", "b", "b", "a")
+	for _, order := range [][]Object{{a, b}, {b, a}} {
+		if v := Check(append(slices.Clone(objs), order...), exp, nil); len(v) != 0 {
+			t.Errorf("listed as %s, %s: %v", order[0].Name, order[1].Name, v)
+		}
+	}
+}
+
+// A label, annotation or finalizer that the object's controller sets on its own is no write.
+func TestCheckLeavesOutWhatTheControllerSets(t *testing.T) {
+	objs, exp := served()
+	theirs := obj(deploymentsGVR, "other", "api", "their-dep")
+	exp.Foreign = append(exp.Foreign, theirs)
+	exp.ControllerMetadata = func(_ schema.GroupResource, key string) bool { return key == "deployment.kubernetes.io/revision" }
+	theirs.ResourceVersion, theirs.Annotations = "9", map[string]string{"deployment.kubernetes.io/revision": "1"}
+	if v := Check(append(objs, theirs), exp, nil); len(v) != 0 {
+		t.Fatal(v)
 	}
 }

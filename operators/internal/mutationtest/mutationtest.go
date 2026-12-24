@@ -253,6 +253,12 @@ func Judge(m Mutant, out []byte, err error) []string {
 	if strings.Contains(string(out), "[build failed]") || strings.Contains(string(out), "[setup failed]") {
 		return []string{"does not build:\n" + string(out)}
 	}
+	// What a run printed after it hung proves nothing: only a failure before the timeout
+	// counts.
+	hung := false
+	if i := strings.Index(string(out), hungMarker); i >= 0 {
+		out, hung = out[:i], true
+	}
 	var problems []string
 	for _, name := range m.CaughtBy {
 		if !regexp.MustCompile(`--- FAIL: ` + regexp.QuoteMeta(name) + `\b`).Match(out) {
@@ -265,7 +271,7 @@ func Judge(m Mutant, out []byte, err error) []string {
 	if len(m.AnyCause) > 0 && !slices.ContainsFunc(m.AnyCause, func(c string) bool { return strings.Contains(string(out), c) }) {
 		problems = append(problems, fmt.Sprintf("the tests failed, but with none of %q:\n%s", m.AnyCause, out))
 	}
-	if len(problems) > 0 && strings.Contains(string(out), hungMarker) {
+	if len(problems) > 0 && hung {
 		problems = append([]string{"mutant hung: its tests ran past the mutant's timeout (Config.MutantTimeout), and a hung mutant is counted as killed only if its tests failed before it hung"}, problems...)
 	}
 	return problems

@@ -235,13 +235,28 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 	if fired := in.Fired(); !slices.Equal(fired, r.Faults) {
 		t.Fatalf("%s\nrelease %d fired faults %v of %v: the bound on its writes is wrong (it sent %d)", what, r.Revision, fired, r.Faults, in.Writes())
 	}
+	// One indeterminate effect for each lost answer, each effect matched once: two lost answers
+	// of writes outside any attempt share the empty ID, and one effect must not stand for both.
 	effects := log.all()
+	used := make([]bool, len(effects))
 	for _, id := range in.Lost() {
-		if !slices.ContainsFunc(effects, func(ef releaseapply.Effect) bool {
+		i := slices.IndexFunc(effects, func(ef releaseapply.Effect) bool {
 			return ef.AuditID == id && ef.Outcome == releaseapply.OutcomeIndeterminate
-		}) {
-			t.Fatalf("%s\nrelease %d: the answer to %s was lost, and the effect log holds no indeterminate effect of it", what, r.Revision, id)
+		})
+		for i >= 0 && used[i] {
+			next := slices.IndexFunc(effects[i+1:], func(ef releaseapply.Effect) bool {
+				return ef.AuditID == id && ef.Outcome == releaseapply.OutcomeIndeterminate
+			})
+			if next < 0 {
+				i = -1
+			} else {
+				i += 1 + next
+			}
 		}
+		if i < 0 {
+			t.Fatalf("%s\nrelease %d: the answer to %q was lost, and the effect log holds no indeterminate effect of it left unmatched\nthe writes of the release:\n%s", what, r.Revision, id, trace(in, effects))
+		}
+		used[i] = true
 	}
 	return effects
 }
@@ -328,6 +343,7 @@ func listCell(t *testing.T, namespaces ...string) []releaseprop.Object {
 							GVR: gvr, Namespace: o.GetNamespace(), Name: o.GetName(), UID: o.GetUID(),
 							ResourceVersion: o.GetResourceVersion(), Generation: o.GetGeneration(),
 							Owners: o.GetOwnerReferences(), Deleting: o.GetDeletionTimestamp() != nil,
+							Labels: o.GetLabels(), Annotations: o.GetAnnotations(), Finalizers: o.GetFinalizers(),
 						})
 					}
 					if cont = page.GetContinue(); cont == "" {
@@ -369,6 +385,19 @@ var statusWritten = map[schema.GroupResource]bool{
 	{Group: "autoscaling", Resource: "horizontalpodautoscalers"}:               true,
 	{Group: "policy", Resource: "poddisruptionbudgets"}:                        true,
 	{Group: loopruntimev1.GroupVersion.Group, Resource: "environmentreleases"}: true,
+}
+
+// controllerMetadata are the labels, annotations and finalizers the cell's controllers put on
+// an object of a StatusWritten resource on their own: the Deployment controller numbers the
+// revisions, KEDA marks and holds its ScaledObjects.
+func controllerMetadata(gr schema.GroupResource, key string) bool {
+	switch gr {
+	case schema.GroupResource{Group: "apps", Resource: "deployments"}:
+		return key == "deployment.kubernetes.io/revision"
+	case schema.GroupResource{Group: "keda.sh", Resource: "scaledobjects"}:
+		return key == "finalizer.keda.sh" || key == "scaledobject.keda.sh/name"
+	}
+	return false
 }
 
 // foreignFixtures are the objects of a sequence that are not its environment's.
@@ -426,14 +455,16 @@ func seedForeign(t *testing.T, prefix string, e *sequenceEnv, seq releaseprop.Se
 	for _, o := range listCell(t, other.ns, plain, e.ns, platformNamespace) {
 		switch {
 		case o.Namespace == platformNamespace && o.GVR.Resource == "configmaps" && o.Name == barrier.Name(other.env),
-			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots),
+			o.Namespace == other.ns && (written[o.Ref()] || o.GVR == ownershipRoots || o.GVR.Resource == "environmentreleases" && o.Name == releaseName),
 			o.Namespace == plain && o.GVR.Resource == "poddisruptionbudgets",
 			o.Namespace == e.ns && o.GVR.Resource == "configmaps" && o.Name != "kube-root-ca.crt",
 			o.Namespace == e.ns && o.GVR.Resource == "poddisruptionbudgets":
 			f.objects = append(f.objects, o)
 		}
 	}
-	want := len(theirs.Components)*(1+releaseprop.ObjectsPerComponent) + 3
+	// Each component's root and objects, the other environment's record and release, the two
+	// third parties' objects.
+	want := len(theirs.Components)*(1+releaseprop.ObjectsPerComponent) + 4
 	if seq.Taken != nil {
 		want++
 	}
@@ -464,7 +495,7 @@ func (e *sequenceEnv) judge(t *testing.T, what string, i int, expected []release
 	}
 	exp := releaseprop.Expectation{
 		Namespaces: []string{e.ns}, Active: active, Roots: all, Served: served, Foreign: f.objects,
-		StatusWritten: statusWritten, Exempt: exempt,
+		StatusWritten: statusWritten, ControllerMetadata: controllerMetadata, Exempt: exempt,
 		Writable: func(ef releaseapply.Effect) bool {
 			return ef.Namespace == e.ns || ef.Namespace == platformNamespace && ef.Resource.Resource == "configmaps" && ef.Name == barrier.Name(e.env)
 		},
@@ -592,6 +623,9 @@ func TestOkFailFailOkEndsOnTheFourthRelease(t *testing.T) {
 
 // runSequenceOn is runSequence on an environment already open, whose fixtures take prefix.
 func runSequenceOn(t *testing.T, e *sequenceEnv, prefix string, seq releaseprop.Sequence) {
+	if err := releaseprop.CheckOutsideTheCronWindow(time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	f := seedForeign(t, prefix, e, seq)
 	what := seq.String()
 	expected := releaseprop.Expected(seq)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -115,9 +116,24 @@ func deployment(p Params, c Component, base string) map[string]any {
 	}
 }
 
-// neverOpen is a cron window that does not open on the day of any test run: an event trigger
-// that never fires.
+// neverOpen is a cron window, from 00:00 to 00:05 UTC on January 1, that no sequence runs in
+// (CheckOutsideTheCronWindow): an event trigger that never fires.
 var neverOpen = map[string]any{"timezone": "Etc/UTC", "start": "0 0 1 1 *", "end": "5 0 1 1 *", "desiredReplicas": "2"}
+
+// CheckOutsideTheCronWindow refuses to start a sequence that could run while neverOpen is
+// open, which would scale its workloads by the clock instead of by its seed. A sequence
+// lasts minutes, so it refuses from an hour before the window to its end.
+func CheckOutsideTheCronWindow(now time.Time) error {
+	now = now.UTC()
+	window := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
+	if now.Month() == time.December && now.Day() == 31 {
+		window = window.AddDate(1, 0, 0)
+	}
+	if !now.Before(window.Add(-time.Hour)) && now.Before(window.Add(5*time.Minute)) {
+		return fmt.Errorf("releaseprop: %s is within an hour of the cron window of the event trigger (%s to %s UTC); run the sequences after it", now.Format(time.RFC3339), window.Format(time.RFC3339), window.Add(5*time.Minute).Format("15:04"))
+	}
+	return nil
+}
 
 func scaledObject(p Params, c Component, base string) map[string]any {
 	minReplicas, maxReplicas := int64(1), int64(1)

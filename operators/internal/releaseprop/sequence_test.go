@@ -6,6 +6,7 @@ package releaseprop
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 var testConfig = Config{Releases: 6, MaxComponents: 3, MaxFaults: 2}
@@ -108,4 +109,22 @@ func named(cs []Component, name string) bool {
 		}
 	}
 	return false
+}
+
+func TestNoSequenceRunsInTheCronWindow(t *testing.T) {
+	for _, tc := range []struct {
+		at   string
+		runs bool
+	}{
+		{"2026-12-31T22:59:59Z", true}, {"2026-12-31T23:00:00Z", false}, {"2027-01-01T00:02:00Z", false},
+		{"2027-01-01T00:05:00Z", true}, {"2027-06-01T00:02:00Z", true},
+	} {
+		at, err := time.Parse(time.RFC3339, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckOutsideTheCronWindow(at); (err == nil) != tc.runs {
+			t.Errorf("at %s: %v, want runs %t", tc.at, err, tc.runs)
+		}
+	}
 }

@@ -158,7 +158,7 @@ func (d *primitiveSequenceDriver) prepare(ctx context.Context, rev int64, s cell
 			}}
 			if _, err := d.w.Create(ctx, obj); err != nil {
 				if apierrors.IsAlreadyExists(err) {
-					return fmt.Errorf("%w: root %s is never adopted: %w", errRootWithoutUID, name, err)
+					return fmt.Errorf("%w: root %s stays without its UID: %w", errRootWithoutUID, name, err)
 				}
 				return err
 			}
@@ -183,7 +183,9 @@ func (d *primitiveSequenceDriver) prepare(ctx context.Context, rev int64, s cell
 			wrote, err := d.apply(ctx, obj, root.UID)
 			if apierrors.IsInvalid(err) || errors.Is(err, errForeignObject) {
 				if aerr := d.rs.Abandon(ctx, d.env, 1, rev); aerr != nil {
-					return errors.Join(err, aerr)
+					// Only the abandonment's error goes on: the refusal it answers is expected,
+					// and a later step retries the abandonment.
+					return fmt.Errorf("abandon revision %d, which the cell refused (%v): %w", rev, err, aerr)
 				}
 				return nil
 			}

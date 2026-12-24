@@ -51,6 +51,10 @@ func TestAHungMutantCountsAsKilledOnlyIfItsTestFailed(t *testing.T) {
 	if len(problems) == 0 || !strings.HasPrefix(problems[0], "mutant hung") {
 		t.Fatalf("a mutant that hung before its test failed: %q", problems)
 	}
+	late := "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: unrelated failure\n" + hung + "    diagnostic: want refused\n"
+	if problems := mutationtest.Judge(m, []byte(late), failed); len(problems) == 0 || !strings.HasPrefix(problems[0], "mutant hung") {
+		t.Fatalf("a mutant whose cause shows only after it hung: %q", problems)
+	}
 	caught := "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: allowed, want refused\n" + hung
 	if problems := mutationtest.Judge(m, []byte(caught), failed); len(problems) != 0 {
 		t.Fatalf("a mutant whose test failed for its cause before the run hung: %q", problems)

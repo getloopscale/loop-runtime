@@ -61,15 +61,17 @@ func TestInjectorCountsWritesOnly(t *testing.T) {
 	cfg, seen := server(t)
 	in := NewInjector(nil)
 	op := operatorOf(t, in, cfg)
-	for _, r := range []struct{ method, query string }{
-		{http.MethodGet, ""}, {http.MethodPatch, "?dryRun=All"}, {http.MethodPost, ""}, {http.MethodDelete, ""},
+	// A DELETE carries its dry run in its DeleteOptions, as the dynamic client sends it.
+	for _, r := range []struct{ method, query, body string }{
+		{http.MethodGet, "", "{}"}, {http.MethodPatch, "?dryRun=All", "{}"}, {http.MethodPost, "", "{}"}, {http.MethodDelete, "", "{}"},
+		{http.MethodDelete, "", `{"kind":"DeleteOptions","apiVersion":"v1","dryRun":["All"]}`},
 	} {
-		if err := send(t, op, r.method, "/api/v1/namespaces/env/configmaps/web", r.query, "{}"); err != nil {
+		if err := send(t, op, r.method, "/api/v1/namespaces/env/configmaps/web", r.query, r.body); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if in.Writes() != 2 || seen.Load() != 4 {
-		t.Fatalf("counted %d writes of %d requests sent, want 2 of 4", in.Writes(), seen.Load())
+	if in.Writes() != 2 || seen.Load() != 5 {
+		t.Fatalf("counted %d writes of %d requests sent, want 2 of 5", in.Writes(), seen.Load())
 	}
 }
 
