@@ -67,10 +67,28 @@ type Config struct {
 	// server runs there. It is exempt from the cleanup admission and from the system creators'
 	// registration (barrier.ExemptNamespaces).
 	Namespace string
+	// StartupNamespaces are the namespaces of what the server needs to start or to renew its
+	// key pair (cert-manager): they are exempt too, so a barrier down cannot keep cert-manager
+	// from bringing its pods back, and cert-manager from bringing the barrier back.
+	StartupNamespaces []string
 }
 
-// Exempt is the one list of namespaces the registrations leave out.
-func (c Config) Exempt() []string { return barrier.ExemptNamespaces(c.Namespace) }
+// Exempt is the one list of namespaces the registrations and the records leave out.
+func (c Config) Exempt() []string {
+	return barrier.ExemptNamespaces(c.Namespace, c.StartupNamespaces...)
+}
+
+// exclusionSystem is ExclusionSystem with every system creator: the barrier puts their CREATEs
+// in an environment's namespace on record, so the exclusion lets them create there too.
+func (c Config) exclusionSystem() []string {
+	out := slices.Clone(c.ExclusionSystem)
+	for _, u := range c.SystemCreators {
+		if !slices.Contains(out, u) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
 
 func (c Config) validate() error {
 	if c.Operator == "" || c.Namespace == "" {
@@ -115,7 +133,7 @@ func Handler(cfg Config, live client.Client) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	exclusive, err := exclusion.Admission{Operator: cfg.Operator, System: cfg.ExclusionSystem, Controllers: cfg.Controllers}.Handler()
+	exclusive, err := exclusion.Admission{Operator: cfg.Operator, System: cfg.exclusionSystem(), Controllers: cfg.Controllers}.Handler()
 	if err != nil {
 		return nil, err
 	}
