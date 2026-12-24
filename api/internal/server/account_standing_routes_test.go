@@ -5,6 +5,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"net/http"
@@ -22,14 +24,18 @@ import (
 
 type suspendedAccount struct{}
 
-// recordedResponses is an idempotency store that keeps what it was asked to record.
+// recordedResponses is an idempotency store that keeps what it was asked to record and
+// answers the records it was seeded with.
 type recordedResponses struct {
 	mu      sync.Mutex
 	records []*policy.IdempotencyRecord
+	seeded  map[string]*policy.IdempotencyRecord
 }
 
-func (s *recordedResponses) Get(context.Context, string, string) (*policy.IdempotencyRecord, error) {
-	return nil, nil
+func (s *recordedResponses) Get(_ context.Context, key, _ string) (*policy.IdempotencyRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.seeded[key], nil
 }
 
 func (s *recordedResponses) Store(_ context.Context, rec *policy.IdempotencyRecord) error {
@@ -88,5 +94,35 @@ func TestSuspendedAccountIsRefusedOnEveryRouteThatChangesWhatRuns(t *testing.T) 
 	if len(responses.records) != 0 {
 		t.Fatalf("the idempotency store recorded %d refusal(s) (first: %s %d); a paid retry would replay them",
 			len(responses.records), responses.records[0].Endpoint, responses.records[0].ResponseStatus)
+	}
+}
+
+// A build accepted during the grace period, whose answer the client lost, is answered again
+// under its Idempotency-Key after the Account is suspended: the build exists, and a 402
+// would tell the client it was refused.
+func TestASuspendedAccountStillGetsTheAnswerOfARequestAcceptedBefore(t *testing.T) {
+	const key, body = "deploy-123", `{"project":"p"}`
+	sum := sha256.Sum256([]byte(body))
+	responses := &recordedResponses{seeded: map[string]*policy.IdempotencyRecord{key: {
+		Key: key, Endpoint: "/api/v1/builds", RequestHash: hex.EncodeToString(sum[:]),
+		ResponseStatus: http.StatusAccepted, ResponseBody: []byte(`{"id":"b-1"}`),
+	}}}
+	cfg := fullProtectedConfig()
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg.Guards = RouteGuards{
+		RateLimiter:      ratelimit.NewRateLimiter(1000, time.Minute),
+		IPRateLimit:      ratelimit.NewIPRateLimiter(ratelimit.IPRateLimitConfig{}),
+		Standing:         suspendedAccount{},
+		IdempotencyStore: responses,
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer any")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", key)
+	rec := httptest.NewRecorder()
+	NewRouter(cfg).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusAccepted || rec.Body.String() != `{"id":"b-1"}` {
+		t.Fatalf("status %d, body %s; want the 202 the build was accepted with", rec.Code, rec.Body.String())
 	}
 }
