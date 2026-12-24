@@ -154,6 +154,9 @@ stage_core() {
   # The cells' Traefik CRDs before the API that renders body caps with disableResponseBuffer,
   # which an older CRD drops without an error (#678).
   bash infra/staging/traefik-crds.sh "${cells[@]}"
+  # The cells' rate limit before their Traefik: the websecure entry point puts it in front of
+  # every route, and a missing middleware disables them all (#1324).
+  bash infra/staging/cell-middlewares.sh infra/helmfile/environments/preprod.yaml "${cells[@]}"
   sync core --selector 'name!=promtail,name!=loop-edge'
   address metrics-store
   output LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME

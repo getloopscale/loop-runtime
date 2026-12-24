@@ -127,10 +127,17 @@ helm install external-secrets "$work/external-secrets.tgz" --namespace external-
   --wait --timeout 5m
 
 helm install traefik-crds "$repo/infra/helm/traefik-crds" --namespace kube-system --wait --timeout 3m
+# The middlewares the cell's routes use, before the router: the websecure entry point puts the
+# rate limit in front of every route (values-cell.yaml), and Traefik disables a route whose
+# middleware does not exist. kind trusts no forwarded peer, so the plain file is the one
+# render-middlewares.sh prints for it.
+kubectl create namespace traefik --dry-run=client -o yaml | kubectl apply -f -
+bash "$repo/infra/helm/traefik/render-middlewares.sh" "$here/no-trusted-peers.yaml" | kubectl apply -f -
 v=$(chart_version traefik/traefik)
 fetch traefik.tgz "https://traefik.github.io/charts/traefik/traefik-$v.tgz" "$(locked_sha traefik "$v")"
 helm install traefik "$work/traefik.tgz" --namespace traefik --create-namespace --skip-crds \
-  --values "$repo/infra/helm/traefik/values.yaml" --values "$here/traefik-kind.yaml" \
+  --values "$repo/infra/helm/traefik/values.yaml" --values "$repo/infra/helm/traefik/values-cell.yaml" \
+  --values "$here/traefik-kind.yaml" \
   --set image.registry=mirror.gcr.io --set image.repository=library/traefik \
   --set image.tag="$(pinned mirror.gcr.io/library/traefik)" \
   --wait --timeout 5m
