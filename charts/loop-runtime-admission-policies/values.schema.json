@@ -76,6 +76,9 @@
             "Ignore"
           ]
         },
+        "crdForwardOnly": {
+          "type": "boolean"
+        },
         "cellDelivery": {
           "type": "boolean"
         }

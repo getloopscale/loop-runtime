@@ -51,6 +51,7 @@ var expectedPoliciesByInstall = map[string]struct {
 		"loop-runtime-argocd-managed-by",
 		"loop-runtime-cell-operator-namespaces",
 		"loop-runtime-cell-operator-writes",
+		"loop-runtime-crd-forward-only",
 		"loop-runtime-disallow-latest-tag",
 		"loop-runtime-environment-release",
 		"loop-runtime-protect-platform-networkpolicies",
@@ -60,6 +61,7 @@ var expectedPoliciesByInstall = map[string]struct {
 		"loop-runtime-restrict-image-registries",
 	}},
 	"core": {"charts/loop-runtime-admission-policies/values-mgmt.yaml", []string{
+		"loop-runtime-crd-forward-only",
 		"loop-runtime-protect-platform-deletes",
 		"loop-runtime-tenant-cr-shape",
 	}},

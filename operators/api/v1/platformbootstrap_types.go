@@ -45,6 +45,7 @@ const (
 // PlatformBootstrap describes the desired state of the platform's bootstrap process.
 // It replaces the imperative shell scripts in the CI/CD pipeline with a declarative,
 // reconciled, idempotent controller.
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type PlatformBootstrap struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
