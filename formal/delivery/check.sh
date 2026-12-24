@@ -61,8 +61,12 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|StatusEmission|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
-    StatusBinding) echo status-binding ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof) echo delivery ;;
+    StatusVersion)
+      case "$2" in
+        status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
+        *) echo status-version ;;
+      esac ;;
     ApplyProtection|ApplyProtocol) echo apply-protocol ;;
     ApplyDesign)
       case "$2" in
@@ -161,35 +165,21 @@ check ack-without-uid AckAttempt property:AckSound 10
 check ack-without-digest AckAttempt property:AckSound 10
 check ack-without-lease AckAttempt property:AckSound 10
 
-# Status emission: two emitters, a record and a resource that are created again.
-check status-emission StatusEmission pass 10
-check status-emission-without-durable-seq StatusEmission invariant:ReservationUnique 10
-check status-emission-without-conditional StatusEmission invariant:ReservationUnique 10
-check status-emission-without-validation StatusEmission invariant:ObservationOrder 10
-
-# Status binding: the API binds only through an acknowledged apply or rebind.
-check status-binding StatusBinding pass 10
-check status-binding-resource StatusBinding pass 10
-check status-binding-commands StatusBinding pass 10
-check status-binding-records StatusBinding pass 10
-check status-binding-pair StatusBinding pass 10
-check status-binding-unreduced StatusBinding pass 10
-check status-binding-attempts-unreduced StatusBinding pass 10
-check status-binding-liveness StatusBinding pass 10
-check status-binding-liveness-resource StatusBinding pass 10
-check status-binding-liveness-records StatusBinding pass 10
-check status-binding-liveness-commands StatusBinding pass 10
-check status-binding-liveness-unreduced StatusBinding pass 10
-check status-without-durable-seq StatusBinding invariant:BoundIncarnationAudible 10
-check status-without-bound-uid StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-record-match StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-invalidation StatusBinding invariant:AcceptedFromBoundPair 10
-check status-without-read-after-claim StatusBinding invariant:LiveNeverRetired 10
-check status-without-rebind-attempt StatusBinding invariant:AckUnderCurrentAttempt 10
-check status-without-rebind-command StatusBinding property:GenNeverRegresses 10
-check status-without-rebind-cell StatusBinding invariant:NoForeignBinding 10
-check status-without-no-pending StatusBinding property:ApplyKept 10
-check status-without-rebind-request StatusBinding property:LatestHeard 10
+# Status version: the outbox orders statuses by a version it keeps, and certifies ACTIVE.
+check status-version StatusVersion pass 15
+check status-version-liveness StatusVersion pass 15
+check status-version-without-version StatusVersion property:NeverOlder 10
+check status-version-without-revision StatusVersion invariant:AcceptedOfAckedKey 10
+check status-version-without-epoch StatusVersion invariant:AcceptedOfAckedKey 10
+check status-version-without-read-after StatusVersion property:NeverOlder 10
+check status-version-without-resend StatusVersion property:LatestHeard 10
+check status-version-certification StatusVersion pass 30
+check status-version-certification-liveness StatusVersion pass 15
+check status-version-without-activation-uid StatusVersion invariant:ActivatedOnAckedUID 10
+check status-version-without-observed-generation StatusVersion invariant:ActivatedOnCurrentRevision 10
+check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
+check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
+check status-version-without-reactivation-once StatusVersion pass 15
 
 # Protection and DELETE of one object on the apply journal (#1071).
 check apply-protection ApplyProtection pass 10
@@ -289,9 +279,9 @@ else
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
-  check status-binding-deep StatusBinding pass 240
-  check status-binding-resources-deep StatusBinding pass 240
-  check status-binding-liveness-deep StatusBinding pass 240
+  check status-version-liveness-deep StatusVersion pass 240
+  check status-version-certification-deep StatusVersion pass 240
+  check status-version-certification-liveness-deep StatusVersion pass 240
 fi
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then

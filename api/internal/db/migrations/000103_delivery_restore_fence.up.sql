@@ -16,9 +16,8 @@
 -- cell is handed a command the restored database sent before the fence.
 --
 -- An environment that is not Serving records no revision and settles no operation, and
--- no command of it is recorded by anyone: a trigger refuses the insert, which also covers
--- the rebind a status of an unbound pair would issue. Statuses are still accepted, as the
--- evidence recovery compares; their bindings change only through a command.
+-- no command of it is recorded by anyone: a trigger refuses the insert. Statuses are still
+-- accepted, as the evidence recovery compares; a status issues no command (000101).
 --
 -- Order with the serving roles. The restore takes the restores, the environments and the
 -- commands in EXCLUSIVE mode before it reads or locks a row, and it never waits while it

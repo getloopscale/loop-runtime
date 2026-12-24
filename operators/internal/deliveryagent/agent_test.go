@@ -184,6 +184,26 @@ func (e *env) awaitAdmission(t *testing.T, epoch int64) {
 	}
 }
 
+// awaitParameterGone returns once the admission policy no longer finds the namespace's
+// parameter: a dry-run release is refused as a missing parameter.
+func (e *env) awaitParameterGone(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := agent.Create(context.Background(), &loopruntimev1.EnvironmentRelease{
+			ObjectMeta: metav1.ObjectMeta{Name: "admission-probe", Namespace: e.namespace},
+			Spec:       loopruntimev1.EnvironmentReleaseSpec{Identity: e.id, Epoch: 1, Revision: 1, Snapshot: []byte("probe")},
+		}, client.DryRunAll)
+		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "no params found for policy binding") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("admission in %s still finds a parameter: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func mustCreate(t *testing.T, obj client.Object) {
 	t.Helper()
 	if err := cell.Admin.Create(context.Background(), obj); err != nil {
@@ -346,31 +366,15 @@ func roundOn(t *testing.T, a *deliveryagent.Agent, g *gateway, cmds ...cellapi.C
 	return g.replies()[before:]
 }
 
-// statusRecord reads the environment's status record as the admin sees it, or nil.
-func (e *env) statusRecord(t *testing.T) *loopruntimev1.EnvironmentStatusRecord {
-	t.Helper()
-	r := &loopruntimev1.EnvironmentStatusRecord{}
-	err := cell.Admin.Get(context.Background(), client.ObjectKey{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID}, r)
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-// wantAck checks that the only reply acknowledges cmd with the release and the status
-// record the cell holds.
+// wantAck checks that the only reply acknowledges cmd with the release the cell holds.
 func wantAck(t *testing.T, e *env, cmd cellapi.Command, got []call) cellapi.Acknowledgement {
 	t.Helper()
-	r, rec := e.release(t), e.statusRecord(t)
-	if len(got) != 1 || got[0].route != "acknowledge" || got[0].id != cmd.ID || r == nil || rec == nil {
-		t.Fatalf("replies %+v with release %v and record %v, want one acknowledgement of %s", got, r, rec, cmd.ID)
+	r := e.release(t)
+	if len(got) != 1 || got[0].route != "acknowledge" || got[0].id != cmd.ID || r == nil {
+		t.Fatalf("replies %+v with release %v, want one acknowledgement of %s", got, r, cmd.ID)
 	}
 	want := cellapi.Acknowledgement{
 		ClaimID: cmd.ClaimID, ResourceUID: string(r.UID), Generation: r.Generation, SnapshotDigest: digest(r.Spec.Snapshot),
-		RecordUID: string(rec.UID),
 	}
 	if got[0].ack != want {
 		t.Fatalf("acknowledgement %+v, want %+v", got[0].ack, want)

@@ -26,7 +26,8 @@ type Outbox interface {
 	Acknowledge(ctx context.Context, ack ports.DeliveryAck) error
 	Defer(ctx context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error
 	Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error
-	ReportStatus(ctx context.Context, status ports.DeliveryStatus) error
+	ReportStatus(ctx context.Context, status ports.DeliveryStatus) (changed bool, err error)
+	StatusVersions(ctx context.Context, cellID string, environmentUIDs []string) ([]int64, error)
 }
 
 // CellRegistry answers whether a cell is registered and in which status.
@@ -105,6 +106,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc(cellapi.RouteDefer, cfg.deferCommand)
 	mux.HandleFunc(cellapi.RouteFail, cfg.fail)
 	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
+	mux.HandleFunc(cellapi.RouteStatusVersions, cfg.statusVersions)
 	return cfg.authenticate(mux), nil
 }
 
