@@ -528,11 +528,19 @@ func (c *ContainerDeliveryActivator) phaseEFinalize(ctx context.Context, build d
 			}
 
 			// The only caller is a sync the cell refused: the service never started,
-			// so the app's logs hold nothing about it.
+			// so the app's logs hold nothing about it. The release keeps the cause:
+			// the build reconcile loop fails the build later from the release alone.
+			const refusedSync = "The release could not be started in the cell. Retry the deploy; if it fails again, contact support with the build ID."
+			if err := c.releaseStore.AppendSideEffect(ctx, tx, release.ID, map[string]any{
+				failureReasonCodeKey: string(events.FailureDelivery),
+				failureReasonKey:     refusedSync,
+			}); err != nil {
+				return fmt.Errorf("activate release: record the refused sync: %w", err)
+			}
 			failedData := events.SafeJSONMarshal(map[string]interface{}{
 				"deploy_id":   deriveDeployID(release.ID),
 				"status":      "failed",
-				"reason":      "The release could not be started in the cell. Retry the deploy; if it fails again, contact support with the build ID.",
+				"reason":      refusedSync,
 				"reason_code": events.FailureDelivery,
 			})
 			if _, err := c.eventStore.Append(ctx, build.ID, "deploy.sync_failed", failedData); err != nil {

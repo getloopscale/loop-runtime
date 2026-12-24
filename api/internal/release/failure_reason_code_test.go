@@ -165,8 +165,9 @@ func TestAReapedReleaseCarriesItsCodeAndItsText(t *testing.T) {
 // it was, and sent the user to the app's logs for a failure the platform had.
 func TestARefusedSyncEndsAsADeliveryFailure(t *testing.T) {
 	es := &fakeEventStoreContainer{}
+	rs := newFakeReleaseStoreContainer()
 	activator := NewContainerDeliveryActivator(ContainerDeliveryDeps{
-		ReleaseStore: newFakeReleaseStoreContainer(), EnvTargetStore: newFakeEnvTargetStoreContainer(),
+		ReleaseStore: rs, EnvTargetStore: newFakeEnvTargetStoreContainer(),
 		EventStore: es, Sync: &fakeSyncContainer{triggerErr: errors.New("argocd answered 500")},
 		Locker: &fakeLockerContainer{}, GitOps: &fakeGitOpsContainer{commitSHA: "sha"},
 	})
@@ -191,6 +192,20 @@ func TestARefusedSyncEndsAsADeliveryFailure(t *testing.T) {
 	}
 	if strings.Contains(got.Reason, "healthy") || strings.Contains(got.Reason, "logs") {
 		t.Errorf("reason %q blames the app for a sync the cell refused", got.Reason)
+	}
+
+	// The build reconcile loop fails the build later from the release alone; it
+	// read an unannotated SYNC_FAILED as a timeout and sent the user to the logs.
+	if len(rs.releases) != 1 {
+		t.Fatalf("releases = %d, want 1", len(rs.releases))
+	}
+	for _, release := range rs.releases {
+		if code := FailureReasonOf(release); code != events.FailureDelivery {
+			t.Errorf("FailureReasonOf = %q, want %q", code, events.FailureDelivery)
+		}
+		if text := FormatBuildFailureReason(release); text != got.Reason {
+			t.Errorf("FormatBuildFailureReason = %q, want the text of deploy.sync_failed %q", text, got.Reason)
+		}
 	}
 }
 

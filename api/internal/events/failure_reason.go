@@ -83,3 +83,12 @@ func (r FailureReason) Valid() bool {
 	}
 	return false
 }
+
+// DeployFailureEvents are the events that end a deploy as failed after its build
+// succeeded: the stream closes on each, and deploy_error reads the latest.
+var DeployFailureEvents = []string{
+	"deploy.sync_failed",
+	"deploy.delivery_failed",
+	"deploy.git_push_failed",
+	"deploy.failed",
+}
