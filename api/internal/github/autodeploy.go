@@ -64,8 +64,9 @@ type AutoDeployConfig struct {
 	// deploy route enforces. Nil builds every push.
 	BuildQuota BuildQuota
 	// SourceTree opens the unpacked source of a commit for reading. Nil reads
-	// it from disk (os.DirFS); tests inject a tree whose reads fail.
-	SourceTree func(dir string) fs.FS
+	// it from disk (os.DirFS); tests inject a tree whose reads fail. The tree
+	// tells a link from a file, so a linked descriptor is refused as on disk.
+	SourceTree func(dir string) fs.ReadLinkFS
 }
 
 const (
@@ -394,11 +395,17 @@ func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, co
 }
 
 // sourceTree opens the unpacked source at dir (AutoDeployConfig.SourceTree).
-func (d *AutoDeployer) sourceTree(dir string) fs.FS {
+func (d *AutoDeployer) sourceTree(dir string) fs.ReadLinkFS {
 	if d.cfg.SourceTree != nil {
 		return d.cfg.SourceTree(dir)
 	}
-	return os.DirFS(dir)
+	return diskTree(dir)
+}
+
+// diskTree is the tree on disk at dir. os.DirFS implements fs.ReadLinkFS since
+// Go 1.25.
+func diskTree(dir string) fs.ReadLinkFS {
+	return os.DirFS(dir).(fs.ReadLinkFS)
 }
 
 func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
@@ -481,15 +488,17 @@ func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packe
 // DeployDescriptorIn reads the deploy descriptor at the root of a validated
 // tree on disk; see DeployDescriptorInFS.
 func DeployDescriptorIn(tree string) (*descriptor.Descriptor, error) {
-	return DeployDescriptorInFS(os.DirFS(tree))
+	return DeployDescriptorInFS(diskTree(tree))
 }
 
 // DeployDescriptorInFS reads the deploy descriptor at the root of tree and
 // applies ParseDeployDescriptorFile to it; ErrNoDeployDescriptor when the tree
 // holds none. A repository may carry more than one of the names; the first in
 // DeployDescriptorPaths wins. A descriptor that is there but cannot be read
-// returns that error as is, never ErrNoDeployDescriptor.
-func DeployDescriptorInFS(tree fs.FS) (*descriptor.Descriptor, error) {
+// returns that error as is, never ErrNoDeployDescriptor. tree is an
+// fs.ReadLinkFS because fs.Lstat on any other fs.FS follows links, and a
+// descriptor that is a link must be refused.
+func DeployDescriptorInFS(tree fs.ReadLinkFS) (*descriptor.Descriptor, error) {
 	for _, name := range DeployDescriptorPaths {
 		info, err := fs.Lstat(tree, name)
 		if errors.Is(err, fs.ErrNotExist) {

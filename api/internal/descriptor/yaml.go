@@ -10,9 +10,12 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -28,6 +31,9 @@ const maxDepth = 64
 // 0x, floats, and a string for anything else. So `on`, `yes`, `1_000`, `0123`
 // and a date read the same on both sides, and `<<` is a key like any other.
 func decodeYAML(content []byte) (any, error) {
+	if err := refuseAmbiguousText(content); err != nil {
+		return nil, err
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
@@ -48,6 +54,27 @@ func decodeYAML(content []byte) (any, error) {
 	}
 	w := walker{}
 	return w.nodeValue(&document, 0)
+}
+
+// refuseAmbiguousText refuses text the two readers decode differently. yaml.v3
+// reads UTF-16 when the file starts with its byte order mark, and js-yaml reads
+// the bytes as UTF-8; so only UTF-8 is read. yaml.v3 follows YAML 1.1 and ends a
+// line at U+0085, U+2028 and U+2029, where js-yaml follows YAML 1.2 and keeps
+// them as text, so a comment or a value would end at different places (#1375).
+func refuseAmbiguousText(content []byte) error {
+	if !utf8.Valid(content) {
+		return errors.New("is not UTF-8 text")
+	}
+	line := 1
+	for _, r := range string(content) {
+		switch r {
+		case '\n':
+			line++
+		case '\u0085', '\u2028', '\u2029':
+			return fmt.Errorf("line %d: holds U+%04X, which YAML 1.1 reads as a line break and YAML 1.2 as text", line, r)
+		}
+	}
+	return nil
 }
 
 // refuseNonSpecificTags refuses the non-specific tag "!" anywhere in the
@@ -126,7 +153,25 @@ func (s sourceIndex) nonSpecificTagAt(line, column int) bool {
 			i++
 		}
 	}
-	return i < len(s.text) && s.text[i] == '!' && (i+1 == len(s.text) || isYAMLSeparator(s.text[i+1]))
+	if i >= len(s.text) || s.text[i] != '!' {
+		return false
+	}
+	if i+1 == len(s.text) || isYAMLSeparator(s.text[i+1]) {
+		return true
+	}
+	return s.text[i+1] == '<' && verbatimTagIsNonSpecific(s.text[i+2:])
+}
+
+// verbatimTagIsNonSpecific reports whether the verbatim tag whose text follows
+// "!<" names "!", spelled as is or with its URI escape: yaml.v3 drops `!<!>` and
+// `!<%21>` as it drops "!".
+func verbatimTagIsNonSpecific(rest []rune) bool {
+	end := slices.Index(rest, '>')
+	if end < 0 {
+		return false
+	}
+	name, err := url.PathUnescape(string(rest[:end]))
+	return err == nil && name == "!"
 }
 
 // isYAMLSeparator is a character that ends a tag or an anchor name.

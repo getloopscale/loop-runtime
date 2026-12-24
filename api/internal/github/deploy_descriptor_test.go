@@ -173,7 +173,7 @@ func TestPrepareSourceBundle_ADescriptorThatCannotBeReadBuildsNoPreview(t *testi
 	sources := newMemorySources()
 	d := newTestDeployer(t, minimalLoopRuntimeYaml, AutoDeployConfig{
 		ObjectStore: &fakeObjectUploader{}, SourceArchives: sources,
-		SourceTree: func(dir string) fs.FS { return unreadableDescriptorTree{os.DirFS(dir)} },
+		SourceTree: func(dir string) fs.ReadLinkFS { return unreadableDescriptorTree{os.DirFS(dir)} },
 	})
 
 	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha-unreadable", 1, "tenant-1")
@@ -186,5 +186,23 @@ func TestPrepareSourceBundle_ADescriptorThatCannotBeReadBuildsNoPreview(t *testi
 	}
 	if len(sources.records) != 0 {
 		t.Error("the archive was staged for a preview whose descriptor could not be read")
+	}
+}
+
+// A descriptor that is a link is refused, whatever it points at: the archive
+// extractor refuses links, and the descriptor is read with fs.Lstat so a link
+// that got through is not followed.
+func TestDeployDescriptorIn_ALinkedDescriptorIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/actual.yaml", []byte(minimalLoopRuntimeYaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual.yaml", dir+"/"+DeployDescriptorPath); err != nil {
+		t.Fatal(err)
+	}
+	_, err := DeployDescriptorIn(dir)
+	var invalid *InvalidDeployDescriptorError
+	if !errors.As(err, &invalid) || invalid.Reason != "must be a regular file." {
+		t.Fatalf("DeployDescriptorIn(linked descriptor) = %v, want the regular file refusal", err)
 	}
 }
