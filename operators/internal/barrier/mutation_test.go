@@ -34,6 +34,10 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"an unresolved answer is dropped", []edit{{"writer.go", "\t\t\tout = append(out, r.evidence)\n", "\t\t\t_ = r\n"}},
+		[]string{"TestUnresolvedReturnsOnlyTheWritesOwnAnswers"}},
+	{"another request's status is taken for the write's answer", []edit{{"writer.go", "\t\tif r, ok := err.(*resolveError); ok {", "\t\tif ev, ok := FromAnswer(\"apply\", err); ok {\n\t\t\tout = append(out, ev)\n\t\t}\n\t\tif r, ok := err.(*resolveError); ok {"}},
+		[]string{"TestUnresolvedReturnsOnlyTheWritesOwnAnswers"}},
 	{"a hand back writes over an object its check refuses", []edit{{"apply.go", "\t\tif o.expect != nil {\n\t\t\tif err := o.expect(live); err != nil {\n\t\t\t\treturn fmt.Errorf(\"hand back", "\t\tif o.expect != nil && false {\n\t\t\tif err := o.expect(live); err != nil {\n\t\t\t\treturn fmt.Errorf(\"hand back"}},
 		[]string{"TestHandBackRefusesWhatItsCheckRefuses"}},
 	{"a field another manager owns is not told apart", []edit{{"apply.go", "\t\t\tif c.Type == metav1.CauseTypeFieldManagerConflict {", "\t\t\tif c.Type == metav1.CauseTypeFieldManagerConflict && false {"}},
@@ -392,6 +396,8 @@ var causes = map[string]string{
 	"a hand back that stored goes on reading":                      "want ErrHandBackIncomplete false",
 	"a removal of finalizers by an attempt skips the record":       "the refused apply dropped one",
 	"a hand back goes on over an attempt its conflict left open":   "want the record's failure",
+	"an unresolved answer is dropped":                              "want the CREATE's and the hand back's answers",
+	"another request's status is taken for the write's answer":     "want no evidence",
 	"a hand back writes over an object its check refuses":          "want the check's error",
 	"a field another manager owns is not told apart":               "want ErrApplyConflict and ErrFieldOwned",
 	"a moved object is a field another manager owns":               "between the rename and the apply",

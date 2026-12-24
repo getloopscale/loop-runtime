@@ -111,8 +111,15 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	w := a.writer(env)
 	// The attempts a pass before this one left open (its answer lost, or its resolution) end
 	// on what a read of their object shows, before anything is decided on the record.
-	if _, err := w.ResolvePending(ctx); err != nil {
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
 		return reconcile.Result{}, err
+	}
+	if len(open) > 0 {
+		// An attempt with no evidence of its end may still be stored: a pass that wrote again
+		// now could store a second object under its name, and the first attempt's would then
+		// never end. Nothing goes until the evidence arrives.
+		return reconcile.Result{RequeueAfter: pendingRetry}, nil
 	}
 	components := make([]roots.Component, 0, len(snap.Roots))
 	for _, r := range snap.Roots {
@@ -135,10 +142,6 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		owners[r.Name] = root
 	}
-	record, err := a.Roots.Get(ctx, env)
-	if err != nil {
-		return reconcile.Result{}, err
-	}
 	for _, o := range snap.Objects {
 		doc, err := json.Marshal(o.Manifest)
 		if err != nil {
@@ -151,9 +154,10 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
 		}
-		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRecord(live, record) })
-		id, err := w.Apply(ctx, obj, FieldManagerObjects, owned)
-		if err := a.resolve(ctx, env, id, err); err != nil {
+		root := owners[o.Root]
+		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRoot(live, root) })
+		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
+		if err := a.resolve(ctx, env, err); err != nil {
 			return reconcile.Result{}, err
 		}
 		switch {
@@ -161,6 +165,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 			return a.stall(ctx, release, ReasonObjectNotOwned, err)
 		case errors.Is(err, barrier.ErrFieldOwned):
 			return a.stall(ctx, release, ReasonFieldOwned, err)
+		case apierrors.IsInvalid(err):
+			// The API server refuses the object as written: a new read does not change that.
+			return a.stall(ctx, release, ReasonObjectInvalid, err)
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
 			return reconcile.Result{RequeueAfter: pendingRetry}, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
@@ -221,8 +228,8 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 		// Recorded and gone: never recreated under the same name.
 		return nil, fmt.Errorf("%w: root %s with UID %s is gone", ErrNotOwned, name, held.UID)
 	}
-	id, err := w.Create(ctx, want)
-	if rerr := a.resolve(ctx, env, id, err); rerr != nil {
+	_, err = w.Create(ctx, want)
+	if rerr := a.resolve(ctx, env, err); rerr != nil {
 		return nil, rerr
 	}
 	if err != nil {
@@ -242,34 +249,29 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 	return want, nil
 }
 
-// ownedByRecord accepts an object whose controller is a root of the environment, by the UID
-// the record holds. Labels say nothing of ownership: an object carrying the environment's
-// labels and no such controller is not the environment's.
-func ownedByRecord(live *unstructured.Unstructured, record roots.Record) error {
+// ownedByRoot accepts an object whose controller is root, the root the snapshot hangs it
+// from, by the UID the record holds for it. Labels say nothing of ownership: an object
+// carrying the environment's labels and no such controller is not the environment's. Nor is
+// one controlled by another root of the environment: that one belongs to another unit, and a
+// revision being prepared never takes over what a confirmed one runs (a workload instance of
+// its own has a name of its own).
+func ownedByRoot(live *unstructured.Unstructured, root *loopruntimev1.OwnershipRoot) error {
 	ref := metav1.GetControllerOfNoCopy(live)
-	if ref != nil && ref.APIVersion == loopruntimev1.GroupVersion.String() && ref.Kind == "OwnershipRoot" {
-		for _, root := range record.Roots {
-			if root.UID != "" && root.UID == ref.UID && root.Name == ref.Name {
-				return nil
-			}
-		}
+	if ref != nil && ref.APIVersion == loopruntimev1.GroupVersion.String() && ref.Kind == "OwnershipRoot" &&
+		ref.UID == root.UID && ref.Name == root.Name {
+		return nil
 	}
-	return fmt.Errorf("%w: %s %s/%s", ErrNotOwned, live.GetKind(), live.GetNamespace(), live.GetName())
+	return fmt.Errorf("%w: %s %s/%s is not controlled by root %s", ErrNotOwned, live.GetKind(), live.GetNamespace(), live.GetName(), root.Name)
 }
 
-// resolve ends attempt id on the definite answer err carries, when the write's own
-// resolution did not reach the record: only that answer ends a CREATE refused because
+// resolve ends each attempt whose definite answer err carries and whose resolution did not
+// reach the record (barrier.Unresolved): only that answer ends a CREATE refused because
 // another object holds its name, and no later read would find it.
-func (a *Applier) resolve(ctx context.Context, env, id string, err error) error {
-	if id == "" || err == nil {
-		return nil
-	}
-	ev, ok := barrier.FromAnswer(id, err)
-	if !ok {
-		return nil
-	}
-	if rerr := a.Writes.Resolve(ctx, env, ev); rerr != nil {
-		return fmt.Errorf("resolve attempt %s on its answer (%v): %w", id, err, rerr)
+func (a *Applier) resolve(ctx context.Context, env string, err error) error {
+	for _, ev := range barrier.Unresolved(err) {
+		if rerr := a.Writes.Resolve(ctx, env, ev); rerr != nil {
+			return fmt.Errorf("resolve attempt %s on its answer (%v): %w", ev.Attempt, err, rerr)
+		}
 	}
 	return nil
 }
