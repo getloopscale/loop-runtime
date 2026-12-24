@@ -136,7 +136,8 @@ type registered struct {
 }
 
 // ErrSessionReplaced is a report refused because a later observation session of the
-// cell replaced the reporter's: another agent holds the lease.
+// cell replaced the reporter's: another agent holds the lease, or held it and its late
+// report arrived. The reporter's next report opens a new session.
 var ErrSessionReplaced = errors.New("status reporter: a later observation session of the cell replaced this one")
 
 // Report reports every registered environment once, in the next report of the session.
@@ -156,6 +157,9 @@ func (r *Reporter) Report(ctx context.Context) (int, error) {
 	case err != nil:
 		return 0, notServed(fmt.Errorf("open report %d of the observation session: %w", r.seq, err))
 	case outcome == cellapi.OutcomeStale:
+		// A late first report of a deposed agent may have replaced this session after it
+		// opened: the next report opens a new one, which no late report names.
+		r.session, r.seq = uuid.NewString(), 0
 		return 0, ErrSessionReplaced
 	}
 	changed := 0
