@@ -245,10 +245,9 @@ rows:
     proofs:
       - phase: "7"
         environments: [build-pipeline]
-        tests:
-          - module: api
-            file: api/internal/sourcearchive/build_without_git_test.go
-            name: TestBuildConsumesVerifiedSourceWithoutGit
+        # TestBuildConsumesVerifiedSourceWithoutGit proves the source preparation through
+        # sourcearchive.Unpack; the build pipeline's own clone step is not run by it yet.
+        pending: 1072
       - phase: "9"
         environments: [clean-install]
         pending: 1062
