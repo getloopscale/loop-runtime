@@ -41,6 +41,7 @@ func send(t *testing.T, cfg *rest.Config, method, path, query, body string) erro
 		t.Fatal(err)
 	}
 	req.Header.Set("Audit-ID", "attempt-1")
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := rt.RoundTrip(req)
 	if err == nil {
 		_ = resp.Body.Close()
@@ -129,7 +130,9 @@ func TestLostAnswerIsAnIndeterminateEffectOfItsAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var effects []releaseapply.Effect
-	releaseapply.RecordEffects(op, releaseapply.EffectLogFunc(func(e releaseapply.Effect) { effects = append(effects, e) }))
+	if err := releaseapply.RecordEffects(op, releaseapply.EffectLogFunc(func(e releaseapply.Effect) { effects = append(effects, e) })); err != nil {
+		t.Fatal(err)
+	}
 	barrier.SendAuditIDs(op)
 	rt, err := rest.TransportFor(op)
 	if err != nil {
@@ -153,6 +156,26 @@ func TestLostAnswerIsAnIndeterminateEffectOfItsAttempt(t *testing.T) {
 	}
 	if lost := in.Lost(); len(lost) != 1 || lost[0] != "attempt-7" {
 		t.Fatalf("lost %v", lost)
+	}
+}
+
+// An operator that crashed sends nothing more: its later requests are no effect of the log.
+func TestACrashedOperatorWritesNoEffect(t *testing.T) {
+	cfg, seen := server(t)
+	in := NewInjector([]Fault{{Write: 1, Kind: FaultCrashAfterAnswer}})
+	op := operatorOf(t, in, cfg)
+	var effects []releaseapply.Effect
+	if err := releaseapply.RecordEffects(op, releaseapply.EffectLogFunc(func(e releaseapply.Effect) { effects = append(effects, e) })); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(t, op, http.MethodPost, "/api/v1/namespaces/env/configmaps", "", `{"metadata":{"name":"web"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(t, op, http.MethodPost, "/api/v1/namespaces/env/configmaps", "", `{"metadata":{"name":"api"}}`); !errors.Is(err, ErrCrashed) {
+		t.Fatalf("the write after the crash answered %v", err)
+	}
+	if seen.Load() != 1 || len(effects) != 1 || effects[0].Name != "web" {
+		t.Fatalf("%d requests reached the server, effects %+v", seen.Load(), effects)
 	}
 }
 
