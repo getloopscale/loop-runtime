@@ -135,7 +135,8 @@ func serveBarrier(t *testing.T) error {
 	}); err != nil {
 		return err
 	}
-	// Ready once it refuses a write of the operator that names no attempt.
+	// Ready once it refuses a write of the operator that names no attempt. A dry run would
+	// pass: the barrier records nothing for one.
 	probe := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "effects-probe", Labels: map[string]string{barrier.EnvironmentLabel: "probe"}}}
 	if err := admin.Create(ctx, probe); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
@@ -146,9 +147,15 @@ func serveBarrier(t *testing.T) error {
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe.Name, Name: "probe"}}, client.DryRunAll)
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe.Name, Name: "probe"}}
+		err := operator.Create(ctx, cm)
 		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName) {
 			return nil
+		}
+		if err == nil {
+			if err := admin.Delete(ctx, cm); err != nil {
+				return err
+			}
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("the barrier never refused the operator's write that names no attempt: %v", err)
