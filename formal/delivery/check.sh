@@ -211,6 +211,11 @@ check cell-deadlines-without-new-reference CellDeadlines invariant:ConsumedOnlyO
 check cell-deadlines-without-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
 check cell-deadlines-without-env-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
 check cell-deadlines-without-per-cell CellDeadlines property:Independent 5
+check cell-deadlines-operations CellDeadlines pass 10
+check cell-deadlines-without-op CellDeadlines invariant:ConsumedOnlyObservedTime 5
+check cell-deadlines-without-op-decidable CellDeadlines invariant:NoDecisionWhileUnknown 5
+check cell-deadlines-without-unavailable-reset CellDeadlines invariant:NoDecisionWhileUnknown 5
+check cell-deadlines-without-unavailable-reset-credit CellDeadlines invariant:NoCreditAcrossUnavailable 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
