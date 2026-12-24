@@ -6,7 +6,6 @@ package lock_test
 import (
 	"context"
 	"errors"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -14,30 +13,27 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
 
-// testPool creates a pgxpool.Pool for testing. Requires a running PostgreSQL
-// instance. Set DATABASE_URL env var or defaults to localhost.
+// testPool creates a pgxpool.Pool on DATABASE_URL (servicetest).
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable"
-	}
+	dbURL := servicetest.Address(t, servicetest.Postgres, "DATABASE_URL")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	pool, err := pgxpool.New(ctx, dbURL)
 	if err != nil {
-		t.Skipf("skipping: cannot connect to PostgreSQL: %v", err)
+		t.Fatalf("cannot connect to PostgreSQL: %v", err)
 	}
 
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("skipping: cannot ping PostgreSQL: %v", err)
+		t.Fatalf("cannot ping PostgreSQL: %v", err)
 	}
 
 	t.Cleanup(func() { pool.Close() })

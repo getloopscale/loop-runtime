@@ -6,8 +6,9 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 
@@ -22,9 +23,8 @@ import (
 //   (1) Hermetic: the SafeTransition guard runs in Go BEFORE any DB roundtrip,
 //       so an invalid transition returns the typed error with a nil pool — no
 //       DB touched. This locks MA-7 (SafeTransition stays in Go).
-//   (2) Real-PG-gated: the CAS 0-rows-superseded / applies-when-match behavior
-//       is single-statement SQL and needs a live PG. Honest-skips otherwise
-//       (operator HARD STOP per .claude/rules/cleanroom-up-live-test-mandate.md).
+//   (2) Real PG: the CAS 0-rows-superseded / applies-when-match behavior is
+//       single-statement SQL, run against the database of ci.yml's tenant-isolation job.
 
 // (1) HERMETIC — invalid transition returns NewInvalidTransition before the DB.
 func TestBuildUpdateStatusIfCurrent_InvalidTransitionRejected_Hermetic(t *testing.T) {
@@ -83,18 +83,38 @@ func TestReleaseUpdateStatus_RejectsNilTx_Hermetic(t *testing.T) {
 	}
 }
 
-// (2) REAL-PG-GATED — applies-when-match + superseded-no-op. Honest-skip without
-// a live PG (there is no hermetic PG tier; the operator live run proves it).
-func TestBuildUpdateStatusIfCurrent_Behavior_RealPG(t *testing.T) {
-	dbURL := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("operator HARD STOP: requires live PG (LOOP_RUNTIME_E2E_DATABASE_URL) — the CAS 0-rows/applies behavior is single-statement SQL; honest-skip in the hermetic tier per cleanroom-up-live-test-mandate")
+// (2) REAL PG: the CAS applies while the row is in the expected status and is a no-op once
+// it has left it, the case of a second watcher racing the first. On the worker role, as the
+// build loops run (servicetest, LOOP_RUNTIME_E2E_DATABASE_URL).
+func TestBuildUpdateStatusIfCurrent_AppliesOnlyWhileTheRowIsInTheExpectedStatus(t *testing.T) {
+	ctx, pool := meteringPool(t)
+	const tenantID = "tn-build-cas"
+	buildID := fmt.Sprintf("bld-cas-%d", time.Now().UnixNano())
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM builds WHERE id = $1`, buildID) })
+	if _, err := pool.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, cell_id)
+		VALUES ($1, $2, 'web-shop', 'production', 'QUEUED', 'corr', 'user', 'c1', 'cell-0')`, buildID, tenantID); err != nil {
+		t.Fatalf("seed build: %v", err)
 	}
-	// Wired for the operator live-PG run: construct a real *PgxAdapter via
-	// NewPool, seed a QUEUED build, assert UpdateStatusIfCurrent(QUEUED,Started)
-	// returns RUNNING and a second call from the now-stale QUEUED returns
-	// (nil,nil). The real-call path is compiled + link-checked every hermetic
-	// run (this function references the real store method); the behavioral
-	// assertion runs only when PG is present.
-	t.Skip("live-PG build CAS behavior assertion — operator tier (structural real-call path compiled above)")
+	s := NewBuildStoreSqlc(&db.PgxAdapter{Pool: pool})
+
+	got, err := s.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventStarted))
+	if err != nil {
+		t.Fatalf("first UpdateStatusIfCurrent: %v", err)
+	}
+	if got == nil || got.Status != string(statemachine.BPhRunning) {
+		t.Fatalf("first UpdateStatusIfCurrent = %+v, want the build RUNNING", got)
+	}
+
+	// The row is RUNNING now: a caller that still believes it QUEUED changes nothing.
+	again, err := s.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventStarted))
+	if err != nil || again != nil {
+		t.Fatalf("stale UpdateStatusIfCurrent = %+v, %v, want nil, nil (superseded no-op)", again, err)
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM builds WHERE id = $1`, buildID).Scan(&status); err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if status != string(statemachine.BPhRunning) {
+		t.Errorf("status = %s after the stale call, want RUNNING", status)
+	}
 }

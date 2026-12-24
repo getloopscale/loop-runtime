@@ -5,23 +5,20 @@ package db
 
 import (
 	"context"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
 // TestMigration000047_UsageQuantityBigint — T2.2 of plan metering-compute-loop.
 // PG-REAL: usage_records.quantity is widened INTEGER -> BIGINT so a compute
 // counter (cpu_core_seconds over a month across many pods) cannot overflow the
 // 2^31 INTEGER ceiling. Asserting the column type is BIGINT is sufficient — a
-// bigint column stores up to 2^63-1 by definition, well past 2^31. Skips when
-// the real-PG harness is not wired.
+// bigint column stores up to 2^63-1 by definition, well past 2^31.
 func TestMigration000047_UsageQuantityBigint(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set — real-PG migration test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

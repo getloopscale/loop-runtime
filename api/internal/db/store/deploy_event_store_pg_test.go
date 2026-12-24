@@ -26,13 +26,13 @@ func deployEventPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, fixtureDBURL())
+	pool, err := pgxpool.New(ctx, fixtureDBURL(t))
 	if err != nil {
-		t.Skipf("platform_events PG test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("platform_events PG test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool

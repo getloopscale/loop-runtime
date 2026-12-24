@@ -5,26 +5,24 @@ package db
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
 // TestMigration000046_Schema — T2.1 of plan metering-compute-loop. PG-REAL:
 // asserts the compute-metering schema is in effect against a real Postgres
-// (LOOP_RUNTIME_E2E_DATABASE_URL). Skips when the real-PG harness is not wired.
+// (LOOP_RUNTIME_E2E_DATABASE_URL, servicetest).
 //
 // Covers: (a) cost_counters.metric CHECK admits the compute metrics;
 // (b) metering_cursor PK is (tenant_id, metric, cell_id) with NO period column
 // (SC-4 period-independence lock); (c) metering_config is seeded enabled=false
 // (EC-5 observe-only ships off); (d) both metering tables have RLS DISABLED.
 func TestMigration000046_Schema(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set — real-PG migration test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

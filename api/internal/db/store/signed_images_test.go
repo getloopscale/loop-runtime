@@ -6,12 +6,12 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
 	"github.com/jackc/pgx/v5"
@@ -32,10 +32,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RejectsEmptyInputs(t *testing.
 // Postgres loaded with schema.gen.sql (LOOP_RUNTIME_E2E_DATABASE_URL). It seeds
 // inside a transaction it rolls back, so it leaves no rows behind.
 func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set: real-PG query test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
