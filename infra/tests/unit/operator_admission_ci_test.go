@@ -30,7 +30,8 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"skipped on a fork", map[string]string{"OPERATOR_ADMISSION": "skipped", "IS_FORK": "true", "GO": "skipped", "TENANT": "skipped"}, true},
 		{"no result", map[string]string{"OPERATOR_ADMISSION": ""}, true},
 		{"green with a shard that never ran", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_WORKLOADS": ""}, true},
-		{"green with the barrier shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER": ""}, true},
+		{"green with the admission shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_ADMISSION": ""}, true},
+		{"green with a shard of the barrier mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER_1": ""}, true},
 		{"a push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PREPROD_PINS": "skipped", "OPERATOR_ADMISSION": "failure"}, true},
 	}
 	for _, c := range cases {
@@ -98,8 +99,8 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 		}
 		installs = installs || strings.Contains(step.Run, "sigs.k8s.io/controller-runtime/tools/setup-envtest@${SETUP_ENVTEST_REF}") &&
 			strings.Contains(step.Run, `use "${ENVTEST_K8S_VERSION}"`) && strings.Contains(step.Run, "KUBEBUILDER_ASSETS=")
-		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `go test -count=1 -v "${packages[@]}"`}) &&
-			step.Env["PACKAGES"] == "${{ matrix.packages }}"
+		runs = runs || slices.Equal(executedLines(step.Run), []string{"set -euo pipefail", `read -ra packages <<<"${PACKAGES}"`, `go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"`}) &&
+			step.Env["PACKAGES"] == "${{ matrix.packages }}" && step.Env["RUN"] == "${{ matrix.run }}" && step.Env["MUTATIONTEST_SHARD"] == "${{ matrix.mutants }}"
 	}
 	// The last step reports the shard in an output named after it, which CI gate requires.
 	if last := job.Steps[len(job.Steps)-1]; last.ID != "passed" || last.Env["SHARD"] != "${{ matrix.shard }}" ||
@@ -110,7 +111,10 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	if job.Strategy.FailFast == nil || *job.Strategy.FailFast {
 		t.Error("operator-admission must set fail-fast: false, so every shard reports")
 	}
+	// A package runs in one shard, or in several that each run a share of its mutants
+	// (operators/internal/mutationtest/ci_shards_test.go checks the shares cover them all).
 	shards := map[string]bool{}
+	split := map[string]bool{}
 	for _, shard := range job.Strategy.Matrix.Include {
 		if strings.ContainsAny(shard["packages"], "\n\r") {
 			t.Errorf("shard %s lists its packages on more than one line, and read -ra reads only the first", shard["shard"])
@@ -119,14 +123,17 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 			t.Errorf("shard %s has no output of its own: outputs %v", shard["shard"], job.Outputs)
 		}
 		for _, pkg := range strings.Fields(shard["packages"]) {
-			if shards[pkg] {
-				t.Errorf("package %s runs in two shards", pkg)
+			if shards[pkg] && (shard["mutants"] == "" || !split[pkg]) {
+				t.Errorf("package %s runs in two shards, and not each with a share of its mutants", pkg)
+			}
+			if !shards[pkg] || split[pkg] {
+				split[pkg] = shard["mutants"] != ""
 			}
 			shards[pkg] = true
 		}
 	}
 	for _, pkg := range []string{"./internal/deliveryadmission/", "./internal/celldelivery/", "./internal/barrier/", "./internal/roots/",
-		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/releaseapply/", "./internal/envtestguard/..."} {
+		"./internal/exclusion/", "./internal/deliveryagent/", "./internal/scalebounds/", "./internal/health/", "./internal/releaseapply/", "./internal/envtestguard/...", "./internal/mutationtest/"} {
 		if !shards[pkg] {
 			t.Errorf("no shard of operator-admission runs %s", pkg)
 		}
