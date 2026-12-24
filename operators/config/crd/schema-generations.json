@@ -29,6 +29,9 @@
   "loopruntimeapplications.runtime.getloopscale.com": [
     "sha256:0fa6ba9fcaa25f0a4afd31b25b0052eb8077ab5609609617c6f03d58a468c4f2"
   ],
+  "ownershiproots.runtime.getloopscale.com": [
+    "sha256:b284aef4b75928d685397dc67fa459862de30ad23e2f8f70984f4ca0c152f236"
+  ],
   "platformbootstraps.runtime.getloopscale.com": [
     "sha256:45f3673e145c84065cf449de413ffed6c53aa6ed0a45ad1ba723b2cd3fb052b2"
   ],
