@@ -260,6 +260,7 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 		expectPolicy(t, "operator writes a *-route Middleware without the route header", c.operator.Create(ctx, silent), writesPolicy, "a Middleware named *-route writes it")
 	case "IngressRoute":
 		routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
+		refusedHostsAndServices(t, c, variant, want)
 		toInterceptor := false
 		for _, r := range routesOf {
 			services, _, _ := unstructured.NestedSlice(r.(map[string]any), "services")
@@ -319,6 +320,98 @@ func refusedVariants(t *testing.T, c *cell, want *unstructured.Unstructured) {
 	}
 }
 
+// refusedHostsAndServices writes copies of an admitted IngressRoute whose routes claim a host the
+// environment was not given or lead to another namespace's Service, and wants each refused by
+// the writes policy. variant copies want under a new name and edits the copy.
+func refusedHostsAndServices(t *testing.T, c *cell, variant func(string, func(*unstructured.Unstructured)) *unstructured.Unstructured, want *unstructured.Unstructured) {
+	t.Helper()
+	ctx := context.Background()
+	routesOf, _, _ := unstructured.NestedSlice(want.Object, "spec", "routes")
+	if len(routesOf) == 0 {
+		t.Fatal("the admitted IngressRoute has no route")
+	}
+	own, _ := routesOf[0].(map[string]any)["match"].(string)
+	editRoutes := func(edit func(r map[string]any)) func(o *unstructured.Unstructured) {
+		return func(o *unstructured.Unstructured) {
+			rs, _, _ := unstructured.NestedSlice(o.Object, "spec", "routes")
+			for i := range rs {
+				edit(rs[i].(map[string]any))
+			}
+			if err := unstructured.SetNestedSlice(o.Object, rs, "spec", "routes"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	const hostRule = "matches exactly Host(`<host>`) for a host of the environment's registration"
+	for name, match := range map[string]string{
+		"another tenant's host":            "Host(`shop.other-tenant.example.com`)",
+		"HostRegexp":                       "HostRegexp(`.+`)",
+		"HostSNI":                          "HostSNI(`*`)",
+		"no host":                          "PathPrefix(`/`)",
+		"its own host or another tenant's": own + " || Host(`shop.other-tenant.example.com`)",
+		"its own host and a path":          own + " && PathPrefix(`/admin`)",
+		"its own host with the backticks dropped": strings.ReplaceAll(own, "`", ""),
+	} {
+		expectPolicy(t, "operator writes an IngressRoute whose route matches "+name,
+			c.operator.Create(ctx, variant("-h", editRoutes(func(r map[string]any) { r["match"] = match }))), writesPolicy, hostRule)
+	}
+	const serviceRule = "leads to Services of its own namespace or to the KEDA HTTP interceptor"
+	for name, svc := range map[string]map[string]any{
+		"another environment's Service":                     {"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)},
+		"another environment's TraefikService":              {"name": "shop-api", "namespace": "loop-runtime-other-env", "kind": "TraefikService"},
+		"a Service named as the interceptor elsewhere":      {"name": "keda-add-ons-http-interceptor-proxy", "namespace": "loop-runtime-other-env", "port": int64(8080)},
+		"a TraefikService in keda named as the interceptor": {"name": "keda-add-ons-http-interceptor-proxy", "namespace": "keda", "kind": "TraefikService"},
+		"another Service of keda":                           {"name": "keda-operator-metrics-apiserver", "namespace": "keda", "port": int64(443)},
+		// A name with a provider (name@provider) skips the namespace: Traefik resolves it in
+		// that provider, another namespace's service included (kubernetes_http.go,
+		// nameAndService, v3.8.2).
+		"another environment's service by provider name": {"name": "loop-runtime-other-env-shop-api-8080@kubernetescrd", "kind": "TraefikService"},
+		"an internal service by provider name":           {"name": "api@internal", "kind": "TraefikService"},
+	} {
+		// The route ends with its own route header Middleware, so the rule of the interceptor's
+		// route holds and only this rule decides.
+		expectPolicy(t, "operator writes an IngressRoute whose route leads to "+name,
+			c.operator.Create(ctx, variant("-s", editRoutes(func(r map[string]any) {
+				r["services"] = []any{svc}
+				r["middlewares"] = []any{map[string]any{"name": want.GetName() + "-route"}}
+			}))), writesPolicy, serviceRule)
+	}
+	// An empty namespace is the route's own: Traefik resolves it to the parent namespace
+	// (namespaceOrParentNamespace).
+	expectAllowed(t, "operator writes an IngressRoute whose route names its own Service with an empty namespace",
+		c.operator.Create(ctx, variant("-e", editRoutes(func(r map[string]any) {
+			r["services"] = []any{map[string]any{"name": "shop-api", "namespace": "", "port": int64(8080)}}
+			r["middlewares"] = []any{map[string]any{"name": want.GetName() + "-route"}}
+		})), client.DryRunAll))
+	labels, ns := want.GetLabels(), want.GetNamespace()
+	foreign := map[string]any{"name": "shop-api", "namespace": "loop-runtime-other-env", "port": int64(8080)}
+	byProvider := map[string]any{"name": "loop-runtime-other-env-shop-api-8080@kubernetescrd", "kind": "TraefikService"}
+	local := map[string]any{"name": "shop-api", "port": int64(8080)}
+	const traefikServiceRule = "A TraefikService leads only to Services of its own namespace"
+	for name, spec := range map[string]map[string]any{
+		"weighted":                             {"weighted": map[string]any{"services": []any{local, foreign}}},
+		"highestRandomWeight":                  {"highestRandomWeight": map[string]any{"services": []any{foreign}}},
+		"mirroring":                            {"mirroring": foreign},
+		"mirrors":                              {"mirroring": map[string]any{"name": "shop-api", "port": int64(8080), "mirrors": []any{foreign}}},
+		"failover":                             {"failover": map[string]any{"service": foreign, "fallback": local, "errors": map[string]any{"status": []any{"500-599"}}}},
+		"failover fallback":                    {"failover": map[string]any{"service": local, "fallback": foreign, "errors": map[string]any{"status": []any{"500-599"}}}},
+		"weighted by provider name":            {"weighted": map[string]any{"services": []any{local, byProvider}}},
+		"highestRandomWeight by provider name": {"highestRandomWeight": map[string]any{"services": []any{byProvider}}},
+		"mirroring by provider name":           {"mirroring": byProvider},
+		"mirrors by provider name":             {"mirroring": map[string]any{"name": "shop-api", "port": int64(8080), "mirrors": []any{byProvider}}},
+		"failover by provider name":            {"failover": map[string]any{"service": byProvider, "fallback": local, "errors": map[string]any{"status": []any{"500-599"}}}},
+		"failover fallback by provider name":   {"failover": map[string]any{"service": local, "fallback": byProvider, "errors": map[string]any{"status": []any{"500-599"}}}},
+	} {
+		ts := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "TraefikService",
+			"metadata": map[string]any{"namespace": ns, "name": "to-other-env-" + strings.ReplaceAll(strings.ToLower(name), " ", "-")},
+			"spec":     spec,
+		}}
+		ts.SetLabels(labels)
+		expectPolicy(t, "operator writes a TraefikService whose "+name+" leads to another environment", c.operator.Create(ctx, ts), writesPolicy, traefikServiceRule)
+	}
+}
+
 // refusedPathsToTheInterceptor writes, in namespace ns and with the labels of a rendered object,
 // every TraefikService and Middleware that would lead a request to the interceptor without
 // passing the route header Middleware, and wants each refused by the writes policy.
@@ -363,6 +456,12 @@ func refusedPathsToTheInterceptor(t *testing.T, c *cell, ns string, labels map[s
 	}}
 	weighted.SetLabels(labels)
 	expectAllowed(t, "operator writes a TraefikService of its own Services", c.operator.Create(context.Background(), weighted, client.DryRunAll))
+	empty := weighted.DeepCopy()
+	empty.SetName("weighted-empty-namespace")
+	if err := unstructured.SetNestedSlice(empty.Object, []any{map[string]any{"name": "shop-api", "namespace": "", "port": int64(8080)}}, "spec", "weighted", "services"); err != nil {
+		t.Fatal(err)
+	}
+	expectAllowed(t, "operator writes a TraefikService of its own Service with an empty namespace", c.operator.Create(context.Background(), empty, client.DryRunAll))
 }
 
 // admittedRoutes checks a prepared object against the barrier's admission check of the routes:
