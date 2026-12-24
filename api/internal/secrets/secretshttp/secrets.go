@@ -152,7 +152,7 @@ func (h *SecretHandler) SetAuditLogger(audit AuditLogger) {
 	h.audit = audit
 }
 
-// SetK8sSync configures the K8s sync for creating Secrets and ExternalSecret CRs.
+// SetK8sSync configures the K8s sync that writes the ExternalSecret CRs.
 func (h *SecretHandler) SetK8sSync(sync SecretK8sSync) {
 	h.k8sSync = sync
 }
@@ -936,7 +936,7 @@ func (h *SecretHandler) Set(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Create K8s Secret on mgmt + ExternalSecret CR on workload for ESO sync.
+	// Add the secret to the ExternalSecret CR on the workload cluster for ESO sync.
 	// dogfood-2026-05-08-fixes T2.3 (F-2): emit "skip" metric when k8sSync is
 	// nil — that path was the silent-failure cause, formerly invisible. Now
 	// `rate(loop_runtime_secret_externalsecret_total{result="skip"}[5m]) > 0` alerts
@@ -1041,7 +1041,7 @@ func (h *SecretHandler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Remove K8s Secret from mgmt + ExternalSecret CR from workload
+	// Remove the secret from the ExternalSecret CR on the workload cluster
 	if h.k8sSync != nil {
 		if syncErr := h.k8sSync.DeleteSecret(ctx, ports.SecretRef{
 			TenantID: uc.TenantID, Project: project, Environment: env,

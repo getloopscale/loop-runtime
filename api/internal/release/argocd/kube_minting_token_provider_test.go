@@ -17,9 +17,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // mintTokenJWT crafts a JWT-like token (alg=none) with given exp + iat
@@ -108,9 +110,15 @@ func newFakeArgoCD(t *testing.T) (*fakeArgoCD, *httptest.Server) {
 
 func newProvider(t *testing.T, baseURL string, secrets ...*corev1.Secret) *KubeMintingTokenProvider {
 	t.Helper()
-	objs := make([]runtime.Object, 0, len(secrets))
+	objs := make([]runtime.Object, 0, len(secrets)+1)
+	hasTokenSecret := false
 	for _, s := range secrets {
 		objs = append(objs, s)
+		hasTokenSecret = hasTokenSecret || s.Name == "loop-runtime-api-tokens"
+	}
+	if !hasTokenSecret {
+		// The install writes the token Secret; the provider only updates it.
+		objs = append(objs, tokenSecret(""))
 	}
 	clientset := fake.NewClientset(objs...)
 	p, err := NewKubeMintingTokenProvider(KubeMintingConfig{
@@ -209,7 +217,7 @@ func TestProvider_SeedsFromExistingSecret(t *testing.T) {
 
 func TestProvider_StartMintsWhenNoToken(t *testing.T) {
 	fa, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("static-bearer", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("static-bearer", "", ""))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	p.Start(ctx)
@@ -288,7 +296,7 @@ func TestProvider_ProactiveRefresh_WhenTokenNearExpiry(t *testing.T) {
 
 func TestProvider_PersistsMintedTokenToSecret(t *testing.T) {
 	_, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	p.Start(ctx)
@@ -317,7 +325,7 @@ func TestProvider_PersistsMintedTokenToSecret(t *testing.T) {
 
 func TestProvider_LoginFlow_WhenNoBearer(t *testing.T) {
 	fa, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("", "admin", "pw"), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("", "admin", "pw"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	p.Start(ctx)
@@ -347,7 +355,7 @@ func TestProvider_NoCredentials_ReturnsError(t *testing.T) {
 
 func TestProvider_SingleFlight_ConcurrentRefreshes(t *testing.T) {
 	fa, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
@@ -363,6 +371,9 @@ func TestProvider_SingleFlight_ConcurrentRefreshes(t *testing.T) {
 	// mints once and subsequent calls observe a fresh-enough token via the
 	// double-check guard inside mintAndPersist (success path stores a non-
 	// expiring token, so jwtIsValid returns true for the rest).
+	if fa.mints() == 0 {
+		t.Fatal("no Refresh minted: the test exercises nothing")
+	}
 	if fa.mints() > 3 {
 		t.Fatalf("single-flight not effective: mintCount=%d (expected ≤3)", fa.mints())
 	}
@@ -370,7 +381,7 @@ func TestProvider_SingleFlight_ConcurrentRefreshes(t *testing.T) {
 
 func TestProvider_AuthFailureNotifier_Implemented(t *testing.T) {
 	_, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	var iface interface{} = p
 	if _, ok := iface.(AuthFailureNotifier); !ok {
 		t.Fatal("KubeMintingTokenProvider must implement AuthFailureNotifier")
@@ -382,7 +393,7 @@ func TestProvider_ServerErrorPropagates(t *testing.T) {
 	fa.mintHandler = func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal", http.StatusInternalServerError)
 	}
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	err := p.Refresh()
 	if err == nil || !strings.Contains(err.Error(), "mint http 500") {
 		t.Fatalf("expected mint http 500 error, got %v", err)
@@ -423,7 +434,7 @@ func TestKubeMintingProvider_BlocksBeforeFirstMint(t *testing.T) {
 		slow.ServeHTTP(w, r)
 	})
 
-	p := newProvider(t, srv.URL, credsSecret("static-bearer", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("static-bearer", "", ""))
 	p.firstMintTimeout = 2 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -457,7 +468,7 @@ func TestKubeMintingProvider_TimeoutReturnsAnError(t *testing.T) {
 		http.Error(w, "always 500", http.StatusInternalServerError)
 	}
 
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	p.firstMintTimeout = 200 * time.Millisecond
 	// IMPORTANT: do NOT call Start() — without it, no mint goroutine
 	// runs and firstMint will never close until the timeout fires.
@@ -513,7 +524,7 @@ func TestKubeMintingProvider_TokenBeforeStart_DoesNotPanic(t *testing.T) {
 	// (placeholder — replaced per-test via p.firstMintTimeout = ...)
 
 	_, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	p.firstMintTimeout = 100 * time.Millisecond
 	// NO Start(), NO Stop() — provider is fresh-constructed.
 
@@ -531,7 +542,7 @@ func TestKubeMintingProvider_TokenBeforeStart_DoesNotPanic(t *testing.T) {
 
 func TestKubeMintingProvider_StoppedBeforeFirstMintReturnsAnError(t *testing.T) {
 	_, srv := newFakeArgoCD(t)
-	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""), tokenSecret(""))
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	p.firstMintTimeout = 5 * time.Second
 	p.Stop()
 
@@ -540,19 +551,46 @@ func TestKubeMintingProvider_StoppedBeforeFirstMintReturnsAnError(t *testing.T) 
 	}
 }
 
-// The install writes loop-runtime-api-tokens (the argocd-token seed, or External Secrets on a
-// cell), and the API may only get and update it by name (#1402). A mint with the Secret absent
-// fails with ErrTokenSecretMissing and creates nothing: the API holds no create on Secrets.
-func TestProvider_MintRefusesToCreateAMissingTokenSecret(t *testing.T) {
-	_, srv := newFakeArgoCD(t)
+// The install writes loop-runtime-api-tokens (the argocd-token seed), and the API may only get
+// and update it by name (#1402). Without it the provider is not built, so the caller keeps the
+// static token, and nothing is minted.
+func TestNewKubeMintingTokenProvider_RefusesAMissingTokenSecret(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
+	clientset := fake.NewClientset(credsSecret("bearer-x", "", ""))
+
+	_, err := NewKubeMintingTokenProvider(KubeMintingConfig{ArgoCDBaseURL: srv.URL, KubeClient: clientset})
+
+	if !errors.Is(err, ErrTokenSecretMissing) {
+		t.Fatalf("NewKubeMintingTokenProvider() = %v, want ErrTokenSecretMissing", err)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens for a provider that was not built", n)
+	}
+	for _, action := range clientset.Actions() {
+		if action.GetVerb() != "get" {
+			t.Errorf("the constructor sent %s %s; it only reads", action.GetVerb(), action.GetResource().Resource)
+		}
+	}
+}
+
+// A token Secret deleted after the provider started fails the next Refresh before ArgoCD
+// mints a token the provider could not keep, and the provider creates nothing.
+func TestProvider_RefreshChecksTheTokenSecretBeforeMinting(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
 	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
 	clientset := p.cfg.KubeClient.(*fake.Clientset)
+	if err := clientset.CoreV1().Secrets("loop-runtime-system").Delete(context.Background(), "loop-runtime-api-tokens", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete the token Secret: %v", err)
+	}
 	clientset.ClearActions()
 
 	err := p.Refresh()
 
 	if !errors.Is(err, ErrTokenSecretMissing) {
 		t.Fatalf("Refresh() = %v, want ErrTokenSecretMissing", err)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens the provider could not persist", n)
 	}
 	for _, action := range clientset.Actions() {
 		if action.GetVerb() == "create" {
@@ -561,5 +599,21 @@ func TestProvider_MintRefusesToCreateAMissingTokenSecret(t *testing.T) {
 	}
 	if got := currentToken(p); got != "" {
 		t.Errorf("the provider kept the token %q it could not persist", got)
+	}
+}
+
+// The Secret can go between the read and the update: that is the same missing Secret.
+func TestProvider_UpdateOfAVanishedTokenSecretIsTokenSecretMissing(t *testing.T) {
+	_, srv := newFakeArgoCD(t)
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
+	clientset := p.cfg.KubeClient.(*fake.Clientset)
+	clientset.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, k8serrors.NewNotFound(corev1.Resource("secrets"), "loop-runtime-api-tokens")
+	})
+
+	err := p.Refresh()
+
+	if !errors.Is(err, ErrTokenSecretMissing) {
+		t.Fatalf("Refresh() = %v, want ErrTokenSecretMissing", err)
 	}
 }

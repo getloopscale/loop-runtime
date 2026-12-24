@@ -53,7 +53,7 @@ func setupK8s(cfg config.Config, logger *slog.Logger) (*K8sDeps, error) {
 	}, nil
 }
 
-// setupSecretK8sSync builds the Secret + ExternalSecret writer (ESO). Its
+// setupSecretK8sSync builds the ExternalSecret writer (ESO). Its
 // runtime client is the cell-0 kubeconfig (CELL_0_KUBECONFIG), so it serves
 // domain.DefaultCellID only and refuses tenants placed elsewhere instead
 // of writing their ExternalSecret into a cluster that does not host them.

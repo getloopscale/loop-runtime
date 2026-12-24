@@ -47,7 +47,7 @@ var (
 	//   - "success" — ExternalSecret CR created or updated successfully
 	//   - "fail" — SecretK8sManager.CreateSecret returned an error. ANY of its
 	//     error exits, not only the runtime client's (RBAC, network, etc.):
-	//     also the mgmt-cluster Secret write and the namespace derivation.
+	//     also the placement check and the namespace derivation.
 	//     B-177 widened this from "runtime client returned error", which had
 	//     been the description AND the implementation.
 	//   - "skip" — manager nil at boot (CELL_0_KUBECONFIG missing) so the

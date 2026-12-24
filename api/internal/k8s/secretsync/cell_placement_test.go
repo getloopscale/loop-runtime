@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -85,7 +86,18 @@ func TestCreateSecretWritesForATenantOnTheServedCell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSecret: %v", err)
 	}
-	if len(dyn.Actions()) == 0 {
+	if !wroteExternalSecret(dyn.Actions()) {
 		t.Error("no ExternalSecret written for a tenant on the served cell")
 	}
+}
+
+// wroteExternalSecret reports a create or update of an ExternalSecret among actions: a list
+// alone writes nothing.
+func wroteExternalSecret(actions []k8stesting.Action) bool {
+	for _, action := range actions {
+		if action.GetResource() == externalSecretGVR && (action.GetVerb() == "create" || action.GetVerb() == "update") {
+			return true
+		}
+	}
+	return false
 }
