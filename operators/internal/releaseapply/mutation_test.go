@@ -298,9 +298,9 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARefusedWriteClosesItsBody"},
 		Cause:    "want it closed"},
 	{Name: "a root stored without its UID is created again", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tcase err == nil:\n\t\tif live.Spec != want.Spec {", To: "\tcase err == nil && false:\n\t\tif live.Spec != want.Spec {"}},
+		{File: "effects.go", From: "\terr = a.Reader.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: name}, live)", To: "\terr = apierrors.NewNotFound(ownershipRoots.GroupResource(), name)"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
-		Cause:    "the next pass over a root stored without its UID"},
+		Cause:    "the next pass wrote the root again"},
 	{Name: "a root of another release is adopted", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tif live.Spec != want.Spec {", To: "\t\tif live.Spec != want.Spec && false {"}},
 		CaughtBy: []string{"TestRootOfAnotherReleaseIsNotAdopted"},
@@ -310,13 +310,33 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
 	{Name: "an object is applied with no check of its owner", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)", To: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects)\n\t\t_ = owned"}},
+		{File: "effects.go", From: "\t\tid, err := w.Apply(ctx, obj, FieldManagerObjects, owned)", To: "\t\tid, err := w.Apply(ctx, obj, FieldManagerObjects)\n\t\t_ = owned"}},
 		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
 		Cause:    "want True with reason ObjectNotOwned"},
 	{Name: "a root's object is applied before the root's UID is on record", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tif err := a.Roots.Ready(ctx, env, name, live.UID); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\treturn live, nil", To: "\t\treturn live, nil"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
 		Cause:    "want the stored root's"},
+	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif _, err := w.ResolvePending(ctx); err != nil {", To: "\t_ = w.ResolvePending\n\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "attempts left open"},
+	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.Roots.Ready(ctx, env, name, want.UID); err != nil {\n\t\treturn nil, err\n\t}\n\treturn want, nil", To: "\t_ = a.Roots.Ready(ctx, env, name, want.UID)\n\treturn want, nil"}},
+		CaughtBy: []string{"TestNoObjectIsSentBeforeItsRootIsOnRecord"},
+		Cause:    "an object was written before its root was on record"},
+	{Name: "a definite answer whose resolution failed is dropped", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tev, ok := barrier.FromAnswer(id, err)\n\tif !ok {", To: "\tev, ok := barrier.FromAnswer(id, err)\n\tif !ok || true {"}},
+		CaughtBy: []string{"TestARefusedCreateWhoseResolutionFailedIsResolved"},
+		Cause:    "attempts left open"},
+	{Name: "a stalled generation goes on", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif stalledByEffects(release) {", To: "\tif stalledByEffects(release) && false {"}},
+		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
+		Cause:    "a stalled generation wrote"},
+	{Name: "a field another manager owns is retried", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
+		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
+		Cause:    "want True with reason FieldOwned"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

@@ -11,13 +11,17 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -29,6 +33,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/operators/internal/webhooktest"
 )
 
 // effectsPlatform is the namespace of the barrier's records in these tests.
@@ -55,9 +60,13 @@ func webSnapshot(t *testing.T, namespace string) []byte {
 	return b
 }
 
-// faultFunc decides, for each request the operator sends, whether its answer is lost: the
-// request reaches the API server and the operator sees an error instead of the answer.
-type faultFunc func(req *http.Request) bool
+// faults change what the operator's connection does with a request, next to the wire.
+type faults struct {
+	// refuse, when it answers an error, keeps the request from being sent.
+	refuse func(req *http.Request) error
+	// lose sends the request and drops its answer.
+	lose func(req *http.Request) bool
+}
 
 // effectsFixture is an Applier for a release, the operator's effects, and the records.
 type effectsFixture struct {
@@ -68,24 +77,107 @@ type effectsFixture struct {
 	roots   *roots.Store
 }
 
-// platformOnce creates the records' namespace once.
-var platformOnce atomic.Bool
+// effectsOperator is the user the effects write as, which the barrier fences.
+const effectsOperator = "effects-operator"
 
-func effectsFor(t *testing.T, user string, lose faultFunc) *effectsFixture {
+var (
+	barrierOnce sync.Once
+	barrierErr  error
+	// operatorBase is the effects operator's config, before any fault.
+	operatorBase *rest.Config
+)
+
+// startBarrier creates the records' namespace and serves the barrier, registered as the cell
+// registers it for the operator, with the roots' admission: the effects' writes are attempts
+// the barrier admits, like in a cell.
+func startBarrier(t *testing.T) {
 	t.Helper()
 	cluster(t)
+	barrierOnce.Do(func() { barrierErr = serveBarrier(t) })
+	if barrierErr != nil {
+		t.Fatal(barrierErr)
+	}
+}
+
+func serveBarrier(t *testing.T) error {
 	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "effects-"}}
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: effectsPlatform}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	u, err := testEnv.AddUser(envtest.User{Name: effectsOperator, Groups: []string{"system:masters"}}, adminConfig)
+	if err != nil {
+		return err
+	}
+	operatorBase = rest.CopyConfig(u.Config())
+	exempt := barrier.ExemptNamespaces(effectsPlatform)
+	handler, err := barrier.Handler(barrier.WebhookConfig{
+		Writer:   effectsOperator,
+		Record:   &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt, Admissible: roots.Admissible},
+		Evidence: &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: exempt},
+		Environment: func(ctx context.Context, ns string) (string, bool, error) {
+			n := &corev1.Namespace{}
+			if err := admin.Get(ctx, client.ObjectKey{Name: ns}, n); err != nil {
+				return "", false, err
+			}
+			env, ok := n.Labels[barrier.EnvironmentLabel]
+			return env, ok, nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	// The server lives as long as the process: the API server keeps calling it.
+	srv := webhooktest.Serve(noCleanup{t}, handler)
+	url := srv.Base + "/"
+	hooks := barrier.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: srv.CA}, []string{effectsOperator}, effectsPlatform)
+	if err := admin.Create(ctx, &admissionregistrationv1.ValidatingWebhookConfiguration{
+		ObjectMeta: metav1.ObjectMeta{Name: "effects-barrier"}, Webhooks: hooks,
+	}); err != nil {
+		return err
+	}
+	// Ready once it refuses a write of the operator that names no attempt.
+	probe := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "effects-probe", Labels: map[string]string{barrier.EnvironmentLabel: "probe"}}}
+	if err := admin.Create(ctx, probe); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	operator, err := client.New(operatorBase, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := operator.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: probe.Name, Name: "probe"}}, client.DryRunAll)
+		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), barrier.WebhookName) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the barrier never refused the operator's write that names no attempt: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// noCleanup keeps what the first test serves past its end.
+type noCleanup struct{ testing.TB }
+
+func (noCleanup) Cleanup(func()) {}
+
+func effectsFor(t *testing.T, fault faults) *effectsFixture {
+	t.Helper()
+	startBarrier(t)
+	ctx := context.Background()
+	envUID := randomUID(t)
+	// An environment of its own, in a namespace the barrier maps to it.
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "effects-", Labels: map[string]string{barrier.EnvironmentLabel: envUID}}}
 	if err := admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
-	// An environment of its own: the barrier's record is the environment's.
 	release := &loopruntimev1.EnvironmentRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: ns.Name},
 		Spec: loopruntimev1.EnvironmentReleaseSpec{
 			Identity: loopruntimev1.EnvironmentIdentity{
 				TenantUID: "11111111-1111-1111-1111-111111111111", ProjectUID: "22222222-2222-2222-2222-222222222222",
-				EnvironmentUID: randomUID(t),
+				EnvironmentUID: envUID,
 			},
 			Epoch: 1, Revision: 1, Snapshot: webSnapshot(t, ns.Name),
 		},
@@ -93,31 +185,24 @@ func effectsFor(t *testing.T, user string, lose faultFunc) *effectsFixture {
 	if err := admin.Create(ctx, release); err != nil {
 		t.Fatal(err)
 	}
-	if platformOnce.CompareAndSwap(false, true) {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: effectsPlatform}}
-		if err := admin.Create(ctx, ns); err != nil && !apierrors.IsAlreadyExists(err) {
-			t.Fatal(err)
-		}
-	}
-	u, err := testEnv.AddUser(envtest.User{Name: user, Groups: []string{"system:masters"}}, adminConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := rest.CopyConfig(u.Config())
-	if lose != nil {
-		// Next to the wire, as a connection that drops the answer does.
-		cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
-			return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
-				resp, err := rt.RoundTrip(req)
-				if err == nil && lose(req) {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
-					return nil, errors.New("the answer was lost")
+	cfg := rest.CopyConfig(operatorBase)
+	// Next to the wire, as a connection that drops a request or its answer does.
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			if fault.refuse != nil {
+				if err := fault.refuse(req); err != nil {
+					return nil, err
 				}
-				return resp, err
-			})
+			}
+			resp, err := rt.RoundTrip(req)
+			if err == nil && fault.lose != nil && fault.lose(req) {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				return nil, errors.New("the answer was lost")
+			}
+			return resp, err
 		})
-	}
+	})
 	sink := &effectSink{}
 	if err := releaseapply.RecordEffects(cfg, sink); err != nil {
 		t.Fatal(err)
@@ -131,12 +216,34 @@ func effectsFor(t *testing.T, user string, lose faultFunc) *effectsFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writes := &barrier.Store{Client: admin, Namespace: effectsPlatform, Exempt: barrier.ExemptNamespaces(effectsPlatform)}
+	// The operator keeps its records itself, through the same connection.
+	writes := &barrier.Store{Client: c, Namespace: effectsPlatform, Exempt: barrier.ExemptNamespaces(effectsPlatform)}
 	rs := &roots.Store{Writes: writes}
 	return &effectsFixture{
 		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1},
 		sink:    sink, release: release, writes: writes, roots: rs,
 	}
+}
+
+// pending returns the attempts the environment's record holds open.
+func (f *effectsFixture) pending(t *testing.T) map[string]barrier.Attempt {
+	t.Helper()
+	r, err := f.writes.Get(context.Background(), releaseapply.Environment(f.release))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Pending
+}
+
+// isRecordWrite reports whether req writes the environment's barrier record.
+func (f *effectsFixture) isRecordWrite(req *http.Request) bool {
+	return req.Method != http.MethodGet && strings.HasSuffix(req.URL.Path, "/configmaps/"+barrier.Name(releaseapply.Environment(f.release)))
+}
+
+// isObjectWrite reports whether req writes the ConfigMap web-config.
+func isObjectWrite(req *http.Request) bool {
+	return req.Method != http.MethodGet && (strings.HasSuffix(req.URL.Path, "/configmaps/web-config") ||
+		(req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/configmaps") && !strings.Contains(req.URL.Path, "/"+effectsPlatform+"/")))
 }
 
 func (f *effectsFixture) apply(t *testing.T) error {
@@ -173,75 +280,115 @@ func (f *effectsFixture) controllerOf(t *testing.T) *metav1.OwnerReference {
 	return metav1.GetControllerOf(cm)
 }
 
-// The root of a revision is created, and its UID is on the environment's record, before any
-// object hangs from it; the object's controller is the root, by that UID.
+// The root of a revision is created, and its UID is on the environment's record when the
+// first write of an object hanging from it is sent; the object's controller is the root, by
+// that UID, and no attempt is left open.
 func TestRootIsOnRecordBeforeItsObjects(t *testing.T) {
-	f := effectsFor(t, "effects-order", nil)
+	var f *effectsFixture
+	var atFirstWrite *types.UID
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if isObjectWrite(req) && atFirstWrite == nil {
+			uid := f.rootRecord(t, "web-r1").UID
+			atFirstWrite = &uid
+		}
+		return nil
+	}})
 	if err := f.apply(t); err != nil {
 		t.Fatal(err)
 	}
 	root := f.liveRoot(t, "web-r1")
-	if got := f.rootRecord(t, "web-r1").UID; got != root.UID {
-		t.Fatalf("the record holds UID %q for web-r1, the root has %q", got, root.UID)
+	if atFirstWrite == nil || *atFirstWrite != root.UID {
+		t.Fatalf("the record held UID %v for web-r1 when web-config was first written, want the root's %s", atFirstWrite, root.UID)
 	}
 	if ref := f.controllerOf(t); ref == nil || ref.UID != root.UID || ref.Kind != "OwnershipRoot" {
 		t.Fatalf("web-config is controlled by %+v, want root web-r1 with UID %s", ref, root.UID)
 	}
-	created, object := -1, -1
-	for i, e := range f.sink.all() {
-		switch {
-		case e.Resource.Resource == "ownershiproots" && e.Verb == releaseapply.VerbCreate && created < 0:
-			created = i
-		case e.Resource.Resource == "configmaps" && e.Name == "web-config" && object < 0:
-			object = i
-		}
-	}
-	if created < 0 || object < created {
-		t.Fatalf("effects %+v: want the root's CREATE before any write of web-config", f.sink.all())
+	if p := f.pending(t); len(p) != 0 {
+		t.Fatalf("attempts left open: %+v", p)
 	}
 }
 
-// A root whose CREATE was stored and whose UID never reached the record is adopted by its
-// UID: the next pass finds it by name, puts its UID on record before any other effect and
-// creates no second root (#1465).
-func TestRootStoredWithoutItsUIDIsAdopted(t *testing.T) {
-	var lost atomic.Int32
-	f := effectsFor(t, "effects-lost-root", func(req *http.Request) bool {
-		return req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") && lost.Add(1) == 1
-	})
+// A pass whose root's UID cannot reach the record sends no write of an object that would
+// hang from the root.
+func TestNoObjectIsSentBeforeItsRootIsOnRecord(t *testing.T) {
+	var f *effectsFixture
+	var created atomic.Bool
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") {
+			created.Store(true)
+		}
+		if created.Load() && f.isRecordWrite(req) {
+			return errors.New("the record cannot be written")
+		}
+		return nil
+	}})
 	if err := f.apply(t); err == nil {
-		t.Fatal("the pass whose root CREATE lost its answer succeeded, want its error")
+		t.Fatal("a pass whose root's UID never reached the record succeeded, want its error")
 	}
-	if got := f.rootRecord(t, "web-r1").UID; got != "" {
-		t.Fatalf("the record holds UID %q after a CREATE with no answer, want none: the fixture lost nothing", got)
-	}
-	stored := f.liveRoot(t, "web-r1")
-	before := len(f.sink.all())
-	if err := f.apply(t); err != nil {
-		t.Fatalf("the next pass over a root stored without its UID: %v", err)
-	}
-	if got := f.rootRecord(t, "web-r1").UID; got != stored.UID {
-		t.Fatalf("the record holds UID %q, want the stored root's %s", got, stored.UID)
-	}
-	for _, e := range f.sink.all()[before:] {
-		if e.Resource.Resource == "ownershiproots" {
-			t.Fatalf("the next pass wrote the root again: %+v", e)
+	for _, e := range f.sink.all() {
+		if e.Resource.Resource == "configmaps" && e.Name == "web-config" {
+			t.Fatalf("an object was written before its root was on record: %+v", e)
 		}
-	}
-	if ref := f.controllerOf(t); ref == nil || ref.UID != stored.UID {
-		t.Fatalf("web-config is controlled by %+v, want the stored root %s", ref, stored.UID)
 	}
 }
 
-// A root stored under the name of one of the revision's roots and for something else is not
-// adopted: the revision stalls and nothing hangs from it.
+// A root whose CREATE was stored while its UID never reached the record is adopted by its UID:
+// the next pass ends the CREATE's attempt on a read of the root, puts the UID on record before
+// any object hangs from it, and creates no second root. Its answer may be lost, or the answer
+// of the record's write that resolves its attempt (#1465).
+func TestRootStoredWithoutItsUIDIsAdopted(t *testing.T) {
+	for name, lost := range map[string]func(f *effectsFixture, req *http.Request, created *atomic.Bool) bool{
+		"the answer of the root's CREATE": func(_ *effectsFixture, req *http.Request, created *atomic.Bool) bool {
+			return req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") && created.CompareAndSwap(false, true)
+		},
+		"the answer of the resolution of the root's CREATE": func(f *effectsFixture, req *http.Request, created *atomic.Bool) bool {
+			if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/ownershiproots") {
+				created.Store(true)
+				return false
+			}
+			return f.isRecordWrite(req) && created.CompareAndSwap(true, false)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var f *effectsFixture
+			var created atomic.Bool
+			f = effectsFor(t, faults{lose: func(req *http.Request) bool { return lost(f, req, &created) }})
+			if err := f.apply(t); err == nil {
+				t.Fatal("the pass that lost an answer succeeded, want its error")
+			}
+			stored := f.liveRoot(t, "web-r1")
+			before := len(f.sink.all())
+			err := f.apply(t)
+			for _, e := range f.sink.all()[before:] {
+				if e.Resource.Resource == "ownershiproots" {
+					t.Fatalf("the next pass wrote the root again: %+v", e)
+				}
+			}
+			if err != nil {
+				t.Fatalf("the next pass over a root stored without its UID: %v", err)
+			}
+			if got := f.rootRecord(t, "web-r1").UID; got != stored.UID {
+				t.Fatalf("the record holds UID %q, want the stored root's %s", got, stored.UID)
+			}
+			if ref := f.controllerOf(t); ref == nil || ref.UID != stored.UID {
+				t.Fatalf("web-config is controlled by %+v, want the stored root %s", ref, stored.UID)
+			}
+			if p := f.pending(t); len(p) != 0 {
+				t.Fatalf("attempts left open: %+v", p)
+			}
+		})
+	}
+}
+
+// A root stored under the name of one of the revision's roots for another release is not
+// adopted, even with the revision's content: the revision stalls and nothing hangs from it.
 func TestRootOfAnotherReleaseIsNotAdopted(t *testing.T) {
-	f := effectsFor(t, "effects-foreign-root", nil)
+	f := effectsFor(t, faults{})
 	ctx := context.Background()
 	foreign := &loopruntimev1.OwnershipRoot{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-r1"},
 		Spec: loopruntimev1.OwnershipRootSpec{ReleaseUID: "44444444-4444-4444-4444-444444444444", Component: "web",
-			Unit: loopruntimev1.OwnershipUnitComponent, Content: strings.Repeat("b", 64), Revision: 1},
+			Unit: loopruntimev1.OwnershipUnitComponent, Content: strings.Repeat("a", 64), Revision: 1},
 	}
 	if err := admin.Create(ctx, foreign); err != nil {
 		t.Fatal(err)
@@ -258,6 +405,39 @@ func TestRootOfAnotherReleaseIsNotAdopted(t *testing.T) {
 	}
 }
 
+// foreignConfigMap creates web-config with the environment's labels and owner, or none.
+func foreignConfigMap(t *testing.T, f *effectsFixture, owner *metav1.OwnerReference) *corev1.ConfigMap {
+	t.Helper()
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config", Labels: map[string]string{
+			celldelivery.TenantUIDLabel:      f.release.Spec.Identity.TenantUID,
+			celldelivery.ProjectUIDLabel:     f.release.Spec.Identity.ProjectUID,
+			celldelivery.EnvironmentUIDLabel: f.release.Spec.Identity.EnvironmentUID,
+		}},
+		Data: map[string]string{"a": "foreign"},
+	}
+	if owner != nil {
+		yes := true
+		owner.Controller = &yes
+		cm.OwnerReferences = []metav1.OwnerReference{*owner}
+	}
+	if err := admin.Create(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	return cm
+}
+
+// objectWrites counts the effects on web-config.
+func (f *effectsFixture) objectWrites() int {
+	n := 0
+	for _, e := range f.sink.all() {
+		if e.Resource.Resource == "configmaps" && e.Name == "web-config" {
+			n++
+		}
+	}
+	return n
+}
+
 // An object of the snapshot that already exists and is not controlled by one of the
 // environment's roots is never written: neither the environment's labels nor its name make it
 // the environment's. The revision stalls, and the object keeps what it held.
@@ -268,41 +448,91 @@ func TestObjectOfAnotherOwnerIsNotWritten(t *testing.T) {
 			Name: "web-r1", UID: "55555555-5555-5555-5555-555555555555"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := effectsFor(t, "effects-foreign-"+strings.ReplaceAll(strings.Fields(name)[0], "'", ""), nil)
-			ctx := context.Background()
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config", Labels: map[string]string{
-					celldelivery.TenantUIDLabel:      f.release.Spec.Identity.TenantUID,
-					celldelivery.ProjectUIDLabel:     f.release.Spec.Identity.ProjectUID,
-					celldelivery.EnvironmentUIDLabel: f.release.Spec.Identity.EnvironmentUID,
-				}},
-				Data: map[string]string{"a": "foreign"},
-			}
-			if owner != nil {
-				yes := true
-				owner.Controller = &yes
-				cm.OwnerReferences = []metav1.OwnerReference{*owner}
-			}
-			if err := admin.Create(ctx, cm); err != nil {
-				t.Fatal(err)
-			}
+			f := effectsFor(t, faults{})
+			cm := foreignConfigMap(t, f, owner)
 			if err := f.apply(t); err != nil {
 				t.Fatal(err)
 			}
 			stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
-			for _, e := range f.sink.all() {
-				if e.Resource.Resource == "configmaps" && e.Name == "web-config" {
-					t.Fatalf("the operator wrote an object it does not own: %+v", e)
-				}
+			if n := f.objectWrites(); n != 0 {
+				t.Fatalf("the operator wrote an object it does not own %d times: %+v", n, f.sink.all())
 			}
 			live := &corev1.ConfigMap{}
-			if err := admin.Get(ctx, client.ObjectKeyFromObject(cm), live); err != nil {
+			if err := admin.Get(context.Background(), client.ObjectKeyFromObject(cm), live); err != nil {
 				t.Fatal(err)
 			}
 			if live.Data["a"] != "foreign" || live.ResourceVersion != cm.ResourceVersion {
 				t.Fatalf("web-config %v at %s, want it untouched at %s", live.Data, live.ResourceVersion, cm.ResourceVersion)
 			}
 		})
+	}
+}
+
+// A generation the effects stalled has no further effect, even once what stalled it is gone:
+// it waits for a new spec.
+func TestAStalledGenerationHasNoFurtherEffect(t *testing.T) {
+	f := effectsFor(t, faults{})
+	cm := foreignConfigMap(t, f, nil)
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
+	if err := admin.Delete(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.sink.all())
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	if after := f.sink.all()[before:]; len(after) != 0 {
+		t.Fatalf("a stalled generation wrote %+v", after)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
+}
+
+// A field another manager owns stalls the revision with that reason: a new read does not end
+// the conflict, so the effects do not retry it.
+func TestAFieldAnotherManagerOwnsStallsTheRevision(t *testing.T) {
+	f := effectsFor(t, faults{})
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	theirs := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": f.release.Namespace, "name": "web-config"}, "data": map[string]any{"a": "theirs"}}}
+	if err := admin.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(theirs), client.FieldOwner("another-manager"), client.ForceOwnership); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	stalledWith(t, f, releaseapply.ReasonFieldOwned)
+}
+
+// A CREATE of an object refused because another object took its name is ended only by its
+// answer: when the write's own resolution on it fails, the pass resolves the attempt from the
+// answer the write returned, and no attempt is left open.
+func TestARefusedCreateWhoseResolutionFailedIsResolved(t *testing.T) {
+	var f *effectsFixture
+	var raced, failOnce atomic.Bool
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if req.Method == http.MethodPost && isObjectWrite(req) && raced.CompareAndSwap(false, true) {
+			foreignConfigMap(t, f, nil)
+			failOnce.Store(true)
+			return nil
+		}
+		if f.isRecordWrite(req) && failOnce.CompareAndSwap(true, false) {
+			return errors.New("the record cannot be written")
+		}
+		return nil
+	}})
+	if _, err := f.applier.Apply(context.Background(), read(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name})); err != nil {
+		t.Fatalf("the pass whose CREATE lost the race: %v", err)
+	}
+	if !raced.Load() {
+		t.Fatal("the pass sent no CREATE of web-config: the fixture raced nothing")
+	}
+	if p := f.pending(t); len(p) != 0 {
+		t.Fatalf("attempts left open: %+v", p)
 	}
 }
 
