@@ -18,6 +18,6 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the labels and annotations of a release have no byte budget", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `"!variables.metadataChanged || variables.metadataBytes <= 32768"`, To: `"true"`}},
 			CaughtBy: []string{"TestAdmissionBindsNamespaceOwnerAndEpoch"},
-			Cause:    "agent writes labels and annotations two bytes over the budget"},
+			Cause:    "agent writes labels and annotations one byte over the budget"},
 	})
 }
