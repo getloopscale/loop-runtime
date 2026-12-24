@@ -162,3 +162,66 @@ func TestExclusionAdmitsEverySystemCreator(t *testing.T) {
 		t.Error("the exclusion admits a CREATE of a user that is no system creator")
 	}
 }
+
+// Each path reaches its own handler (#1296): four reviews, the operator's and a tenant's
+// CREATE of a ConfigMap and of a Deployment in an environment's namespace marked for cleanup,
+// get from each handler a pattern of answers no other handler gives.
+func TestEachPathReachesItsHandler(t *testing.T) {
+	api := &apiServer{labels: map[string]string{barrier.EnvironmentLabel: "shop", barrier.CleanupLabel: "shop"}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	live, err := barrierserver.NewLiveClient(&rest.Config{Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := barrierserver.Handler(barrierserver.Config{Operator: operator, Namespace: "loop-runtime-system", SystemCreators: barrier.SystemCreators}, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configMap := metav1.GroupVersionResource{Version: "v1", Resource: "configmaps"}
+	deployment := metav1.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	raw := map[string]string{
+		"configmaps":  `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"x","namespace":"shop-production"}}`,
+		"deployments": `{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"x","namespace":"shop-production"},"spec":{"replicas":1}}`,
+	}
+	answers := func(path string) [4]bool {
+		var out [4]bool
+		i := 0
+		for _, username := range []string{operator, "system:serviceaccount:shop:app"} {
+			for _, res := range []metav1.GroupVersionResource{configMap, deployment} {
+				req := &admissionv1.AdmissionRequest{UID: "write", Operation: admissionv1.Create, Namespace: "shop-production", Name: "x", Resource: res,
+					UserInfo: authenticationv1.UserInfo{Username: username}}
+				req.Object.Raw = []byte(raw[res.Resource])
+				body, err := json.Marshal(admissionv1.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: req})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
+				var review admissionv1.AdmissionReview
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &review) != nil || review.Response == nil {
+					t.Fatalf("%s: HTTP %d, %s", path, rec.Code, strings.TrimSpace(rec.Body.String()))
+				}
+				out[i] = review.Response.Allowed
+				i++
+			}
+		}
+		return out
+	}
+	// Admitted: the operator's ConfigMap, the operator's Deployment, the tenant's ConfigMap,
+	// the tenant's Deployment.
+	for path, want := range map[string][4]bool{
+		// The fence takes only the operator's writes, and finds no options in a bare review.
+		barrierserver.BarrierPath: {false, false, true, true},
+		// A namespace created again for cleanup takes no CREATE.
+		barrierserver.CleanupPath: {false, false, false, false},
+		// Only the operator creates in an environment's namespace.
+		barrierserver.ExclusionPath: {true, true, false, false},
+		// A Deployment whose ScaledObject cannot be read is refused.
+		barrierserver.ScaleGuardPath: {true, false, true, false},
+	} {
+		if got := answers(path); got != want {
+			t.Errorf("%s answers %v, want %v: another handler serves it", path, got, want)
+		}
+	}
+}
