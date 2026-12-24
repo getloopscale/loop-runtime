@@ -606,6 +606,9 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	malformed := release(ns.Name, "malformed", tenantA, 1, 1)
 	malformed.Spec.Identity.TenantID = "tenant-a"
 	expectStructural(t, "agent creates a release that names its tenant by name", c.agent.Create(ctx, malformed), "spec.identity.tenantID")
+	malformed = release(ns.Name, "malformed-project", tenantA, 1, 1)
+	malformed.Spec.Identity.ProjectID = "Proj_A"
+	expectStructural(t, "agent creates a release with a project ID the API never gives", c.agent.Create(ctx, malformed), "spec.identity.projectID")
 	expectStructural(t, "agent creates a release at revision 0", c.agent.Create(ctx, release(ns.Name, "zero", tenantA, 1, 0)), "spec.revision")
 	r := get("r1")
 	r.Spec.Revision = 2
