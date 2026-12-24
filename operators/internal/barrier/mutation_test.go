@@ -60,7 +60,7 @@ var mutants = []mutant{
 		[]string{"TestHandBackAfterAStoredApply"}},
 	{"a removal of finalizers by an attempt skips the record", []edit{{"webhook.go", "if !controller && releasesOnly(req) && !namesAttempt(req) {", "if !controller && releasesOnly(req) {"}},
 		[]string{"TestApplyThatOnlyDropsAFinalizerGoesThroughTheRecord"}},
-	{"the apply does not hand its attempt's entry back", []edit{{"apply.go", "herr := w.HandBack(ctx, obj, stable)", "herr := error(nil)"}},
+	{"the apply does not hand its attempt's entry back", []edit{{"apply.go", "herr := w.HandBack(ctx, obj, stable, opts...)", "herr := error(nil)"}},
 		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
 	{"the rename leaves the stable entry where it is", []edit{{"apply.go", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }, manager)", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return false }, manager)"}},
 		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
