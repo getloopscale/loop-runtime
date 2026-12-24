@@ -467,7 +467,7 @@ func TestChartRefusesABarrierItCannotRun(t *testing.T) {
 		"two pods":                    {"cosign-system", []string{"cellBarrier.replicas=2", "cellBarrier.minAvailable=1"}, "/cellBarrier/replicas"},
 		"a budget of every pod":       {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=3"}, "is not below cellBarrier.replicas"},
 		"a budget above the replicas": {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=4"}, "is not below cellBarrier.replicas"},
-		"another release namespace":   {"default", nil, "which the barrier's registrations do not exempt"},
+		"another release namespace":   {"tenant-tools", nil, "which the barrier's registrations do not exempt"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"--namespace", c.namespace, "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test"}
@@ -519,7 +519,10 @@ func TestChartKeepsTheBarrierUpThroughANodesLoss(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			spread = spread || (term.TopologyKey == corev1.LabelHostname && !selector.Empty() && selector.Matches(pods))
+			// A term that names other namespaces, or selects them, no longer keeps the barrier's
+			// own pods apart: it is read in the pods' namespace only.
+			own := len(term.Namespaces) == 0 && term.NamespaceSelector == nil
+			spread = spread || (term.TopologyKey == corev1.LabelHostname && own && !selector.Empty() && selector.Matches(pods))
 		}
 	}
 	if !spread {
@@ -532,7 +535,16 @@ func TestChartKeepsTheBarrierUpThroughANodesLoss(t *testing.T) {
 	if budget.Spec.MinAvailable == nil || !selector.Matches(pods) {
 		t.Fatalf("the budget %+v does not hold the barrier's pods", budget.Spec)
 	}
-	minAvailable := budget.Spec.MinAvailable.IntValue()
+	// A percentage is scaled as the disruption controller and the Deployment controller scale
+	// it: IntValue reads one as 0.
+	scaled := func(what string, v *intstr.IntOrString, roundUp bool) int {
+		n, err := intstr.GetScaledValueFromIntOrPercent(v, replicas, roundUp)
+		if err != nil {
+			t.Fatalf("%s %s: %v", what, v.String(), err)
+		}
+		return n
+	}
+	minAvailable := scaled("minAvailable", budget.Spec.MinAvailable, true)
 	if minAvailable < 1 || minAvailable >= replicas {
 		t.Errorf("the budget keeps %d of %d pods, want at least one and fewer than all, so a node drains", minAvailable, replicas)
 	}
@@ -540,10 +552,10 @@ func TestChartKeepsTheBarrierUpThroughANodesLoss(t *testing.T) {
 	if roll == nil || roll.MaxSurge == nil || roll.MaxUnavailable == nil {
 		t.Fatalf("the rollout is %+v, want a rolling update with its surge and unavailable set", dep.Spec.Strategy)
 	}
-	if roll.MaxSurge.IntValue() != 0 {
+	if scaled("maxSurge", roll.MaxSurge, true) != 0 {
 		t.Errorf("a rollout adds %s pods, which the anti-affinity needs a free node for", roll.MaxSurge.String())
 	}
-	if down := roll.MaxUnavailable.IntValue(); down < 1 || replicas-down < minAvailable {
+	if down := scaled("maxUnavailable", roll.MaxUnavailable, false); down < 1 || replicas-down < minAvailable {
 		t.Errorf("a rollout takes %d of %d pods down, want at least one and no more than leaves the budget's %d", down, replicas, minAvailable)
 	}
 }

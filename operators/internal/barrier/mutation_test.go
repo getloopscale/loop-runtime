@@ -145,6 +145,8 @@ var mutants = []mutant{
 		[]string{"TestTheBarrierServersNamespaceIsExempt"}},
 	{"an environment may own an exempt namespace", []edit{{"record.go", "if slices.Contains(s.Exempt, ns) {", "if slices.Contains(s.Exempt, ns) && false {"}},
 		[]string{"TestAnExemptNamespaceIsNeverAnEnvironmentNamespace"}},
+	{"a record over a namespace that became exempt is read", []edit{{"record.go", "if slices.Contains(s.Exempt, held) {", "if slices.Contains(s.Exempt, held) && false {"}},
+		[]string{"TestARecordOverANamespaceThatBecameExemptDecidesNothing"}},
 	{"a store opens records without the exempt namespaces", []edit{{"record.go", "if len(s.Exempt) == 0 {", "if len(s.Exempt) < 0 {"}},
 		[]string{"TestStoreOpensNoRecordWithoutTheExemptNamespaces"}},
 	{"the owners of a write are not recorded", []edit{{"record.go", "r.Pending[a.ID] = a\n\t\tres :=", "a.Owners = nil\n\t\tr.Pending[a.ID] = a\n\t\tres :="}},

@@ -280,7 +280,19 @@ func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
 	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: Name(environment)}, cm); err != nil {
 		return Record{}, fmt.Errorf("read the record of %s: %w", environment, err)
 	}
-	return decode(cm)
+	r, err := decode(cm)
+	if err != nil {
+		return Record{}, err
+	}
+	// Open refuses an exempt namespace, but the list can grow after a record was opened: a
+	// CREATE in a namespace that became exempt is no longer sent to the cleanup admission,
+	// so the record cannot see it, and no decision may stand on it (#1407).
+	for _, held := range r.Namespaces {
+		if slices.Contains(s.Exempt, held) {
+			return Record{}, fmt.Errorf("%w: the record of %s holds %q, which the cleanup admission is not sent CREATEs in", ErrOutsideEnvironment, environment, held)
+		}
+	}
+	return r, nil
 }
 
 func decode(cm *corev1.ConfigMap) (Record, error) {

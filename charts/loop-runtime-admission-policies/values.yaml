@@ -172,6 +172,9 @@ cellDelivery:
 cellBarrier:
   enabled: false
   # Three pods on three nodes; two stay through a node's loss or a voluntary disruption.
+  # Each pod needs a node of its own (required anti-affinity): a cell needs as many
+  # schedulable nodes as replicas before the barrier is enabled, and a single-node cell
+  # cannot run it.
   replicas: 3
   minAvailable: 2
   priorityClassName: system-cluster-critical

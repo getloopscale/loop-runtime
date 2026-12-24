@@ -115,7 +115,7 @@ webhooks:
   failurePolicy: Fail
   matchConditions:
   - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
-      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "default", "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
       "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
       "traefik"])'
     name: not-exempt
@@ -237,7 +237,7 @@ webhooks:
   failurePolicy: Fail
   matchConditions:
   - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
-      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "default", "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
       "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
       "traefik"])'
     name: not-exempt
@@ -268,7 +268,7 @@ webhooks:
   failurePolicy: Fail
   matchConditions:
   - expression: '!(request.namespace in ["argo-rollouts", "cert-manager", "cosign-system",
-      "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
+      "default", "external-secrets", "keda", "kube-node-lease", "kube-public", "kube-system",
       "loop-runtime-edge-canary", "loop-runtime-sandbox", "loop-runtime-system", "monitoring",
       "traefik"])'
     name: not-exempt

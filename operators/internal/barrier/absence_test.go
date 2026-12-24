@@ -160,6 +160,37 @@ func TestAnExemptNamespaceIsNeverAnEnvironmentNamespace(t *testing.T) {
 	}
 }
 
+// A record opened before one of its namespaces became exempt decides nothing (#1407): a CREATE
+// there is no longer sent to the cleanup admission, so the record no longer sees every write
+// in it. Each read of the record by a store that exempts the namespace refuses, and the
+// operator's attempts and the proof of absence, which read it, refuse with it.
+func TestARecordOverANamespaceThatBecameExemptDecidesNothing(t *testing.T) {
+	ctx := context.Background()
+	env := fixturePrefix() + "became-exempt"
+	ns := env + "-ns"
+	before := adminStore()
+	if err := before.Open(ctx, env, 1, ns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Get(ctx, env); err != nil {
+		t.Fatalf("the record before the list grew: %v", err)
+	}
+	after := adminStore()
+	after.Exempt = barrier.ExemptNamespaces(platformNamespace, append(burstBaseline(), cleanupExempt(), ns)...)
+	if _, err := after.Get(ctx, env); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		t.Errorf("a store that exempts %s read the record over it: %v", ns, err)
+	}
+	// The attempt is one the record admits before the list grows: in its namespace, of its
+	// generation.
+	attempt := barrier.Attempt{ID: "became-exempt", Verb: barrier.VerbCreate, Version: "v1", Resource: "configmaps", Namespace: ns, Name: "x", Generation: 1}
+	if err := after.Admit(ctx, env, attempt); !errors.Is(err, barrier.ErrOutsideEnvironment) {
+		t.Errorf("a store that exempts %s admitted an attempt in it: %v", ns, err)
+	}
+	if err := before.Admit(ctx, env, attempt); err != nil {
+		t.Errorf("the store the record was opened with refused the same attempt: %v", err)
+	}
+}
+
 // A store given no exempt namespaces cannot tell an environment's namespace from one the
 // cleanup admission is not sent CREATEs in, so it opens no record.
 func TestStoreOpensNoRecordWithoutTheExemptNamespaces(t *testing.T) {

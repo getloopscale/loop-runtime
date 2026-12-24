@@ -223,8 +223,9 @@ func (a CleanupAdmission) Handler() (http.Handler, error) {
 	}), nil
 }
 
-// ClusterNamespaces are the namespaces of the cluster itself, where no environment lives.
-var ClusterNamespaces = []string{"kube-system", "kube-public", "kube-node-lease"}
+// ClusterNamespaces are the namespaces of the cluster itself, where no environment lives. The
+// API server writes default/kubernetes again whenever it is missing, so default is one of them.
+var ClusterNamespaces = []string{"default", "kube-system", "kube-public", "kube-node-lease"}
 
 // ExemptNamespaces is the one list of the namespaces whose CREATEs the cleanup admission is not
 // sent, sorted and without repeats: ClusterNamespaces, server (the namespace the barrier's

@@ -53,11 +53,14 @@ tests:
       - eval_time: 5m
         alertname: LoopRuntimeImageDigestWarnRatePresent
         exp_alerts: []
-  # LoopRuntimeBarrierReplicasLow: one barrier server pod of three is available.
+  # LoopRuntimeBarrierReplicasLow: two barrier server pods of four are available, under a
+  # budget of three. The threshold is the cell's own budget, not the chart's default.
   - interval: 1m
     input_series:
       - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
-        values: '3x5 1x15'
+        values: '4x5 2x15'
+      - series: 'kube_poddisruptionbudget_status_desired_healthy{cluster="cell-0",namespace="loop-runtime-system",poddisruptionbudget="loop-runtime-barrier"}'
+        values: '3x20'
     alert_rule_test:
       - eval_time: 15m
         alertname: LoopRuntimeBarrierReplicasLow
@@ -65,20 +68,26 @@ tests:
           - exp_labels:
               cluster: "cell-0"
               namespace: "loop-runtime-system"
-              deployment: "loop-runtime-barrier"
               loop_runtime_component: "barrier"
               severity: "warning"
             exp_annotations:
-              summary: "Fewer than 2 barrier server pods are available"
+              summary: "Fewer barrier server pods are available than their disruption budget keeps"
               description: "A node's loss now takes the cell's writes in the environments down. Every CREATE in a tenant namespace is refused until the server answers; the platform namespaces it exempts by name are not. Look at the pods (kubectl -n loop-runtime-system get pods -l app.kubernetes.io/name=loop-runtime-barrier) and their events: a pod Pending for want of a node needs as many schedulable nodes as replicas, one per pod; a pod not ready, at its log and at the Certificate loop-runtime-barrier in loop-runtime-system. Never delete or loosen the registrations to let writes through: that opens the fence the proof of absence rests on."
-  # LoopRuntimeBarrierReplicasLow stays silent: the budget's two pods are available, and a
-  # deployment of that name in another namespace is down.
+  # LoopRuntimeBarrierReplicasLow stays silent: the budget's two pods are available, a
+  # deployment of that name in another namespace is down, and another cell's budget is
+  # higher.
   - interval: 1m
     input_series:
       - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
         values: '2x20'
+      - series: 'kube_poddisruptionbudget_status_desired_healthy{cluster="cell-0",namespace="loop-runtime-system",poddisruptionbudget="loop-runtime-barrier"}'
+        values: '2x20'
+      - series: 'kube_poddisruptionbudget_status_desired_healthy{cluster="cell-1",namespace="loop-runtime-system",poddisruptionbudget="loop-runtime-barrier"}'
+        values: '3x20'
       - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="shop-production",deployment="loop-runtime-barrier"}'
         values: '0x20'
+      - series: 'kube_poddisruptionbudget_status_desired_healthy{cluster="cell-0",namespace="shop-production",poddisruptionbudget="loop-runtime-barrier"}'
+        values: '2x20'
     alert_rule_test:
       - eval_time: 15m
         alertname: LoopRuntimeBarrierReplicasLow

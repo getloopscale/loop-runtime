@@ -188,7 +188,11 @@ tests:
       - series: 'kube_deployment_status_replicas_available{cluster="cell-0",namespace="loop-runtime-system",deployment="loop-runtime-barrier"}'
         values: '3x5 0x10'
     alert_rule_test:
-      - eval_time: 9m
+      # The last pod went at minute 6: pending for the minute of its for, firing after.
+      - eval_time: 6m
+        alertname: LoopRuntimeBarrierDown
+        exp_alerts: []
+      - eval_time: 7m
         alertname: LoopRuntimeBarrierDown
         exp_alerts:
           - exp_labels:

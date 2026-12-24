@@ -19,7 +19,7 @@ import (
 
 // The namespaces of the cluster itself, which the barrier server always exempts
 // (barrier.ClusterNamespaces): kube-public and kube-node-lease hold no release.
-var clusterNamespaces = []string{"kube-system", "kube-public", "kube-node-lease"}
+var clusterNamespaces = []string{"default", "kube-system", "kube-public", "kube-node-lease"}
 
 // cellPlatformNamespaces are the namespaces the releases of a cell render into, in every
 // environment and cell: each release's namespace, every namespaced object's and every
