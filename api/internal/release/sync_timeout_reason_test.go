@@ -62,6 +62,19 @@ func timeOutRelease(t *testing.T, specs []db.BuildAppSpec, diagnostics deploycon
 
 func timeOutReleaseWith(t *testing.T, apps string, buildApps BuildAppsReader, diagnostics deploycontracts.WorkloadDiagnostics) string {
 	t.Helper()
+	var payload struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(timeOutReleaseEvent(t, apps, buildApps, diagnostics), &payload); err != nil {
+		t.Fatalf("decode deploy.sync_failed: %v", err)
+	}
+	return payload.Reason
+}
+
+// timeOutReleaseEvent runs the same pass as timeOutReleaseWith and returns the whole
+// deploy.sync_failed payload.
+func timeOutReleaseEvent(t *testing.T, apps string, buildApps BuildAppsReader, diagnostics deploycontracts.WorkloadDiagnostics) json.RawMessage {
+	t.Helper()
 	rs := newFakeConvergenceReleaseStore()
 	rel := db.Release{
 		ID: "rel-probe", BuildID: "build-probe", TenantID: "tn-1",
@@ -90,17 +103,11 @@ func timeOutReleaseWith(t *testing.T, apps string, buildApps BuildAppsReader, di
 	if got := rs.getStatus(rel.ID); got != string(statemachine.ReleaseSyncFailed_) {
 		t.Fatalf("expected SYNC_FAILED, got %q", got)
 	}
-	var payload struct {
-		Reason string `json:"reason"`
-	}
 	data := es.eventData("deploy.sync_failed")
 	if data == nil {
 		t.Fatal("expected a deploy.sync_failed event")
 	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		t.Fatalf("decode deploy.sync_failed: %v", err)
-	}
-	return payload.Reason
+	return data
 }
 
 func assertReasonHas(t *testing.T, reason string, parts ...string) {

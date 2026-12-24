@@ -13,6 +13,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
@@ -106,16 +107,18 @@ func serverApps(project string, specs []db.BuildAppSpec, known bool) []probedApp
 // syncTimeoutReason says why a release did not become healthy: for each server
 // app, the last probe failure its pods reported, or the probe it declares when
 // no failure could be read (#428). outcome is the metrics.DeploysTotal status it
-// supports: app_unhealthy when a pod's events blame the app, failed otherwise.
-func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release *db.Release, argoAppName string) (reason, outcome string) {
-	outcome = metrics.DeployFailed
+// supports: app_unhealthy when a pod's events blame the app, failed otherwise. code is
+// the event's reason_code: a probe the app failed outranks an image that could not be
+// pulled, and SYNC_TIMEOUT means no pod reported either.
+func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release *db.Release, argoAppName string) (reason, outcome string, code events.FailureReason) {
+	outcome, code = metrics.DeployFailed, events.FailureSyncTimeout
 	apps, err := r.probedApps(ctx, release)
 	if err != nil {
 		r.logger.Error("release convergence: sync timeout without probe details", "release_id", release.ID, "error", err)
-		return syncTimeoutHeadline, outcome
+		return syncTimeoutHeadline, outcome, code
 	}
 	if len(apps) == 0 {
-		return syncTimeoutHeadline, outcome
+		return syncTimeoutHeadline, outcome, code
 	}
 	failures := map[string]deploycontracts.ProbeFailure{}
 	if r.diagnostics != nil {
@@ -132,8 +135,11 @@ func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release 
 		}
 		for _, f := range found {
 			failures[f.Workload] = f
-			if appIsAtFault(f) {
-				outcome = metrics.DeployAppUnhealthy
+			switch {
+			case appIsAtFault(f):
+				outcome, code = metrics.DeployAppUnhealthy, events.FailureHealthProbe
+			case code != events.FailureHealthProbe:
+				code = events.FailureImagePull
 			}
 		}
 	}
@@ -149,7 +155,7 @@ func (r *ReleaseConvergenceLoop) syncTimeoutReason(ctx context.Context, release 
 		}
 		details = append(details, fmt.Sprintf("%s is probed with %s", app.name, app.request()))
 	}
-	return syncTimeoutHeadline + ". " + strings.Join(details, ". ") + ".", outcome
+	return syncTimeoutHeadline + ". " + strings.Join(details, ". ") + ".", outcome, code
 }
 
 // appIsAtFault reports whether a pod's failure is the app's own: it answered its probe

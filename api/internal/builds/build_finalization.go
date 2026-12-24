@@ -42,6 +42,8 @@ type buildFailure struct {
 	// reason is persisted as the build's error message and carried by the
 	// build.failed event. Empty means the failure carried no message.
 	reason string
+	// code is the build.failed event's reason_code.
+	code events.FailureReason
 	// route returns the machine events that take a build in phase to its
 	// terminal state; it runs under the lock, on the freshly read phase.
 	route func(phase statemachine.BuildPhase) ([]statemachine.BuildPhaseEvent, error)
@@ -116,7 +118,7 @@ func (f buildFinalizer) fail(ctx context.Context, build *db.Build, failure build
 		return false, err
 	}
 	if transitioned {
-		f.emitBuildFailed(ctx, build.ID, failure.reason)
+		f.emitBuildFailed(ctx, build.ID, failure.code, failure.reason)
 		release.NotifyBuildFailed(ctx, failed.TenantID, failed.ProjectID, failed.CommitSHA, failed.ID)
 	}
 	return transitioned, nil
@@ -125,12 +127,15 @@ func (f buildFinalizer) fail(ctx context.Context, build *db.Build, failure build
 // emitBuildFailed appends build.failed so the CLI learns of the failure without
 // waiting for its deploy timeout. It runs after the transition committed; a
 // failed append is logged, because the build's state is already durable.
-func (f buildFinalizer) emitBuildFailed(ctx context.Context, buildID, reason string) {
+func (f buildFinalizer) emitBuildFailed(ctx context.Context, buildID string, code events.FailureReason, reason string) {
 	if f.sse == nil {
 		return
 	}
-	payload := map[string]string{"build_id": buildID, "status": "failed"}
+	payload := map[string]string{"build_id": buildID, "status": "failed", "reason_code": string(code)}
 	if reason != "" {
+		// reason is the key every client reads; error stays for the console, which
+		// read it before reason was written.
+		payload["reason"] = reason
 		payload["error"] = reason
 	}
 	if _, err := f.sse.Append(ctx, buildID, "build.failed", events.SafeJSONMarshal(payload)); err != nil {

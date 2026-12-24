@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
@@ -791,7 +792,7 @@ func TestFailBuild_TransitionsToFailed_FromRunning(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "something went wrong")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "something went wrong")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -825,7 +826,7 @@ func TestFailBuild_TransitionsToFailed_FromQueued(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "orphaned build")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "orphaned build")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -858,7 +859,7 @@ func TestFailBuild_TransitionsToFailed_FromReleasing(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "release activation timed out")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "release activation timed out")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -891,7 +892,7 @@ func TestFailBuild_SkipsAlreadyTerminal(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "should not matter")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "should not matter")
 
 	// Assert: status unchanged
 	current := fakes.buildStore.builds[b.ID]

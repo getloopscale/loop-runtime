@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 )
 
 // rollout_events.go — argo-rollouts-progressive-delivery-plan T4.1.
@@ -18,9 +20,10 @@ import (
 //
 // Schema (rollout.aborted.data):
 //   {
-//     "reason": "analysis-failed",  // "analysis-failed" | "pod-unhealthy" | "user-aborted"
-//     "step": 3,
-//     "weight": 20,
+//     "reason": "analysis-failed",  // "analysis-failed" | "pod-unhealthy" | "user-aborted" | "progress-deadline-exceeded"
+//     "reason_code": "ANALYSIS_FAILED",  // events.FailureReason
+//     "step": 3,     // absent when the emitter did not observe the step
+//     "weight": 20,  // absent when the emitter did not observe the weight
 //     "message": "success-rate dropped below 0.90 threshold"
 //   }
 //
@@ -31,10 +34,28 @@ import (
 
 // RolloutAbortedEvent is the JSON payload of an SSE rollout.aborted event.
 type RolloutAbortedEvent struct {
-	Reason  string `json:"reason"`
-	Step    int    `json:"step"`
-	Weight  int    `json:"weight"`
+	Reason     string               `json:"reason"`
+	ReasonCode events.FailureReason `json:"reason_code"`
+	// Step and Weight are what the canary had reached when it aborted. Nil when the
+	// emitter did not observe them: a 0 would tell the user the canary never took
+	// traffic.
+	Step    *int   `json:"step,omitempty"`
+	Weight  *int   `json:"weight,omitempty"`
 	Message string `json:"message"`
+}
+
+// canaryAbortCode is the FailureReason of a rollout.aborted reason.
+func canaryAbortCode(reason string) events.FailureReason {
+	switch reason {
+	case "analysis-failed":
+		return events.FailureAnalysis
+	case "user-aborted":
+		return events.FailureUserAborted
+	case "progress-deadline-exceeded":
+		return events.FailureProgressDeadline
+	default:
+		return events.FailurePodUnhealthy
+	}
 }
 
 // EmitRolloutAborted emits a TERMINAL rollout.aborted event. Causes the SSE
@@ -47,6 +68,12 @@ func EmitRolloutAborted(
 	buildID string,
 	ev RolloutAbortedEvent,
 ) error {
+	if ev.ReasonCode == "" {
+		ev.ReasonCode = canaryAbortCode(ev.Reason)
+	}
+	if !ev.ReasonCode.Valid() {
+		return fmt.Errorf("rollout.aborted: reason_code %q is not a FailureReason", ev.ReasonCode)
+	}
 	data, err := json.Marshal(ev)
 	if err != nil {
 		return fmt.Errorf("marshal rollout.aborted: %w", err)
