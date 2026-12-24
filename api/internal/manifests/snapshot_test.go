@@ -28,6 +28,17 @@ const cellSnapshotDir = "testdata/cell-snapshot"
 // delivery with each scaling mode, and a worker. A canary is not one yet.
 var snapshotModalities = []string{"direct-manual", "direct-autoscaled", "direct-scale-to-zero", "worker-autoscaled"}
 
+func writeFixture(t *testing.T, path string, b []byte) {
+	t.Helper()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type decodedSnapshot struct {
 	SchemaVersion int `json:"schemaVersion"`
 	Roots         []struct {
@@ -82,12 +93,10 @@ func TestSnapshotFixturesAreTheRenderersOutput(t *testing.T) {
 			digest := hex.EncodeToString(sum[:]) + "\n"
 			path := filepath.Join(cellSnapshotDir, name+".json")
 			if *updateCellSnapshotFixtures {
-				if err := os.WriteFile(path, got, 0o644); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path+".sha256", []byte(digest), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				// The checksum first, then the file, each through a rename: an interrupted
+				// update leaves a pair this test refuses, never one it takes.
+				writeFixture(t, path+".sha256", []byte(digest))
+				writeFixture(t, path, got)
 			}
 			want, err := os.ReadFile(path)
 			if err != nil {
@@ -202,6 +211,7 @@ func TestWorkloadDigestFollowsWhatThePodsRun(t *testing.T) {
 		"image":     func(in *RenderInput) { in.Apps[0].ImageRef = "registry.example/api@sha256:" + strings.Repeat("f", 64) },
 		"env":       func(in *RenderInput) { in.Apps[0].Env = map[string]string{"MODE": "fast"} },
 		"port":      func(in *RenderInput) { in.Apps[0].Port = 9090 },
+		"secrets":   func(in *RenderInput) { in.Apps[0].Secrets = nil },
 		"probes":    func(in *RenderInput) { in.Apps[0].HealthPath = "/ready" },
 		"resources": func(in *RenderInput) { in.DefaultMemoryLimit = "1Gi" },
 		"priority":  func(in *RenderInput) { in.Plan = "enterprise" },
@@ -272,22 +282,33 @@ func TestSnapshotRefusesProgressiveDelivery(t *testing.T) {
 	}
 }
 
-// A snapshot above MaxSnapshotBytes is refused at the API, before it reaches the outbox.
+// A snapshot of MaxSnapshotBytes is taken and one byte more is refused, at the API, before
+// it reaches the outbox.
 func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
+	withPayload := func(n int) RenderInput {
+		in := cellDeliveryModalities()["direct-manual"]
+		in.Apps = slices.Clone(in.Apps)
+		in.Apps[0].Env = map[string]string{"PAYLOAD": strings.Repeat("a", n)}
+		return in
+	}
+	base := len(mustSnapshot(t, withPayload(1000)))
+	// The value appears once, in the Deployment: each byte more of it is one byte more of the
+	// snapshot.
+	n := 1000 + MaxSnapshotBytes - base
+	if got := len(mustSnapshot(t, withPayload(n))); got != MaxSnapshotBytes {
+		t.Fatalf("the snapshot with a payload of %d bytes is %d bytes, want %d", n, got, MaxSnapshotBytes)
+	}
+	if _, err := RenderSnapshot(withPayload(n + 1)); !errors.Is(err, ErrSnapshotTooLarge) {
+		t.Fatalf("want ErrSnapshotTooLarge one byte above the ceiling, got %v", err)
+	}
+}
+
+// A render without apps has no units, and the cell refuses a snapshot without roots.
+func TestSnapshotWithoutAppsIsRefused(t *testing.T) {
 	in := cellDeliveryModalities()["direct-manual"]
-	env := map[string]string{}
-	for i := range 64 {
-		env[strings.Repeat("V", 8)+string(rune('A'+i%26))+strings.Repeat("X", i)] = strings.Repeat("v", 9000)
-	}
-	in.Apps = slices.Clone(in.Apps)
-	in.Apps[0].Env = env
-	_, err := RenderSnapshot(in)
-	if !errors.Is(err, ErrSnapshotTooLarge) {
-		t.Fatalf("want ErrSnapshotTooLarge, got %v", err)
-	}
-	small := mustSnapshot(t, cellDeliveryModalities()["direct-manual"])
-	if len(small) > MaxSnapshotBytes {
-		t.Fatalf("the fixture's snapshot is %d bytes, above the ceiling", len(small))
+	in.Apps = nil
+	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
+		t.Fatalf("want ErrSnapshotInvalid without apps, got %v", err)
 	}
 }
 
