@@ -44,9 +44,9 @@ func kindTests(t *testing.T) map[string]bool {
 	return tests
 }
 
-// The kind job runs in two cells: `sequences` runs the tests one pattern names and `cell`
-// skips exactly those, so every kind test runs once. A pattern naming a test that no longer
-// exists would leave the sequences shard green with nothing run.
+// The kind job runs in several cells: each shard but `cell` runs the tests its pattern names,
+// and `cell` skips exactly the union of those, so every kind test runs once. A pattern naming
+// a test that no longer exists would leave its shard green with nothing run.
 func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 	raw, err := os.ReadFile(kindWorkflow)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 			Strategy struct {
 				Matrix struct {
 					Include []struct {
-						Shard, Run, Skip, Timeout string
+						Shard, Run, Skip, Timeout, Minutes string
 					} `json:"include"`
 				} `json:"matrix"`
 			} `json:"strategy"`
@@ -67,28 +67,54 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	shards := wf.Jobs["kind"].Strategy.Matrix.Include
-	if len(shards) != 2 {
-		t.Fatalf("the kind job has %d shards, want cell and sequences: %+v", len(shards), shards)
+	if len(shards) < 2 {
+		t.Fatalf("the kind job has %d shards, want cell and at least one other: %+v", len(shards), shards)
 	}
-	byName := map[string]int{}
-	for i, s := range shards {
-		byName[strings.ToLower(s.Shard)] = i
-		if s.Timeout == "" {
-			t.Errorf("shard %s has no go test timeout", s.Shard)
+	names := func(pattern string) []string {
+		m := regexp.MustCompile(`^\^\(([A-Za-z0-9_|]+)\)\$$`).FindStringSubmatch(pattern)
+		if m == nil {
+			t.Fatalf("the pattern %q is not ^(TestA|TestB)$", pattern)
 		}
-	}
-	cell, seq := shards[byName["cell"]], shards[byName["sequences"]]
-	if cell.Shard != "cell" || seq.Shard != "sequences" || cell.Run != "" || seq.Skip != "" || cell.Skip == "" || cell.Skip != seq.Run {
-		t.Fatalf("want cell to skip exactly what sequences runs, got %+v", shards)
-	}
-	m := regexp.MustCompile(`^\^\(([A-Za-z0-9_|]+)\)\$$`).FindStringSubmatch(seq.Run)
-	if m == nil {
-		t.Fatalf("the sequences pattern %q is not ^(TestA|TestB)$", seq.Run)
+		return strings.Split(m[1], "|")
 	}
 	tests := kindTests(t)
-	for _, name := range strings.Split(m[1], "|") {
-		if !tests[name] {
-			t.Errorf("the sequences shard names %s, which is no test of operators/internal/kindtest", name)
+	var cellSkip string
+	ran := map[string]string{}
+	for _, s := range shards {
+		if s.Timeout == "" || s.Minutes == "" {
+			t.Errorf("shard %s has no go test timeout or no job minutes", s.Shard)
+		}
+		if s.Shard == "cell" {
+			if s.Run != "" || s.Skip == "" {
+				t.Errorf("cell runs %q and skips %q, want no run pattern and a skip pattern", s.Run, s.Skip)
+			}
+			cellSkip = s.Skip
+			continue
+		}
+		if s.Skip != "" || s.Run == "" {
+			t.Errorf("shard %s runs %q and skips %q, want a run pattern and no skip pattern", s.Shard, s.Run, s.Skip)
+			continue
+		}
+		for _, name := range names(s.Run) {
+			if !tests[name] {
+				t.Errorf("the %s shard names %s, which is no test of operators/internal/kindtest", s.Shard, name)
+			}
+			if other, ok := ran[name]; ok {
+				t.Errorf("%s runs in both the %s and the %s shards", name, other, s.Shard)
+			}
+			ran[name] = s.Shard
+		}
+	}
+	if cellSkip == "" {
+		t.Fatalf("the kind job has no cell shard: %+v", shards)
+	}
+	skipped := names(cellSkip)
+	if len(skipped) != len(ran) {
+		t.Errorf("cell skips %v, want exactly the tests the other shards run: %v", skipped, ran)
+	}
+	for _, name := range skipped {
+		if _, ok := ran[name]; !ok {
+			t.Errorf("cell skips %s, which no other shard runs", name)
 		}
 	}
 }

@@ -114,7 +114,9 @@ func interceptorProbe(ctx context.Context, app scaletozero.App) error {
 
 // interceptorPending sums the requests of the app's InterceptorRoute on every interceptor
 // pod, from the add-on's /queue on the admin port the pod's KEDA_HTTP_ADMIN_PORT names. The
-// add-on keys its counts by the InterceptorRoute's namespace and name (pkg/queue, v0.16.1).
+// key is taken to be the InterceptorRoute's namespace and name; a /queue where no pod holds
+// that key is an error that lists the keys found, never a count of zero, so a wrong key fails
+// the test instead of letting the InterceptorRoute go with requests in flight.
 func interceptorPending(ctx context.Context, app scaletozero.App) (int64, error) {
 	kube, err := kubernetes.NewForConfig(adminCfg)
 	if err != nil {
@@ -126,7 +128,8 @@ func interceptorPending(ctx context.Context, app scaletozero.App) (int64, error)
 	}
 	key := app.Namespace + "/" + app.InterceptorRoute.GetName()
 	var pending int64
-	read := 0
+	var found []string
+	read, keyed := 0, false
 	for _, p := range pods.Items {
 		if p.Status.PodIP == "" || p.DeletionTimestamp != nil {
 			continue
@@ -154,11 +157,20 @@ func interceptorPending(ctx context.Context, app scaletozero.App) (int64, error)
 		if err != nil {
 			return 0, fmt.Errorf("interceptor pod %s answered an unreadable /queue: %w", p.Name, err)
 		}
-		pending += int64(counts[key].Concurrency)
+		if c, ok := counts[key]; ok {
+			pending += int64(c.Concurrency)
+			keyed = true
+		}
+		for k := range counts {
+			found = append(found, p.Name+":"+k)
+		}
 		read++
 	}
 	if read == 0 {
 		return 0, fmt.Errorf("no interceptor pod has an address")
+	}
+	if !keyed {
+		return 0, fmt.Errorf("no interceptor pod counts requests under %q in /queue; keys found: %v", key, found)
 	}
 	return pending, nil
 }
@@ -287,6 +299,11 @@ func TestHTTPAddonUsesOperatorScaledObject(t *testing.T) {
 	}
 	if n := replicasOf(t, s.ns, "web"); n < 1 {
 		t.Fatalf("the app answered with %d replicas", n)
+	}
+	// The interceptor counted the request under the key the exit reads before it removes the
+	// InterceptorRoute.
+	if _, err := interceptorPending(context.Background(), app); err != nil {
+		t.Fatalf("the interceptor's /queue after the request at zero: %v", err)
 	}
 	onlyTheCanonicalScaledObject(t, s.ns, "web")
 	if got := uids(t, s.ns, "web"); got != before {
