@@ -100,7 +100,9 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 	real := scaletozero.Mode{Writer: s.w, Reader: operatorAPI, Chain: s.chain(), Routers: operatorRouters(t), Probe: interceptorProbe, Pending: interceptorPending}
 
 	noTable := real
-	noTable.Probe = func(context.Context, scaletozero.App) error { return errors.New("the test holds the app out of the interceptor") }
+	noTable.Probe = func(context.Context, scaletozero.App) error {
+		return errors.New("the test holds the app out of the interceptor")
+	}
 	hold(t, 5, func(ctx context.Context) error { _, err := noTable.Enter(ctx, app); return err }, func() error {
 		if svc := routedService(t, s.ns, "web"); svc != "web" {
 			return fmt.Errorf("the route moved to %s before the interceptor routed the app", svc)
@@ -146,10 +148,14 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 	noService.Routers = holding{real.Routers, "web"}
 	leaveHeld := func(ctx context.Context) error { _, err := noService.Leave(ctx, app, to); return err }
 
-	// The hold point keeps the HPA's next write of /scale, so the Deployment stays below the
-	// new minimum: the floor cannot be certified, and the route must stay on the interceptor.
-	held, release := scaleHolds.arm(s.ns)
-	t.Cleanup(release)
+	// The hold points keep the next write of /scale by KEDA's operator, which scales the
+	// Deployment up to a new minimum, and by the HPA, so the Deployment stays below it: the
+	// floor cannot be certified, and the route must stay on the interceptor.
+	kedaHeld, kedaRelease := kedaScaleHolds.arm(s.ns)
+	t.Cleanup(kedaRelease)
+	hpaHeld, hpaRelease := scaleHolds.arm(s.ns)
+	t.Cleanup(hpaRelease)
+	release := func() { kedaRelease(); hpaRelease() }
 	if err := leaveHeld(context.Background()); err != nil && !errors.Is(err, scaletozero.ErrNotYet) {
 		t.Logf("the first step of the way out: %v", err)
 	}
@@ -157,9 +163,10 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 		t.Fatalf("the first step of the way out wrote minimum %d, want %d", minReplicas, to.Min)
 	}
 	select {
-	case <-held:
+	case <-kedaHeld:
+	case <-hpaHeld:
 	case <-time.After(2 * time.Minute):
-		t.Fatal("the HPA never wrote /scale after the new minimum")
+		t.Fatal("neither KEDA nor the HPA wrote /scale after the new minimum")
 	}
 	heldAt := time.Now()
 	hold(t, 5, leaveHeld, func() error {
@@ -167,14 +174,14 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 			return err
 		}
 		if svc := routedService(t, s.ns, "web"); svc != "interceptor" {
-			return fmt.Errorf("the route went back to %s while the HPA's write was held", svc)
+			return fmt.Errorf("the route went back to %s while the write of /scale was held", svc)
 		}
 		return nil
 	})
 	// The API server waits 30 seconds for the hold point: past that, the write fails on the
 	// webhook's timeout and the hold proved nothing.
 	if waited := time.Since(heldAt); waited > 25*time.Second {
-		t.Fatalf("the HPA's write was held for %s, past what the API server waits for", waited)
+		t.Fatalf("the write of /scale was held for %s, past what the API server waits for", waited)
 	}
 	release()
 	driveChecked(t, "move the route back to the Service", 2*time.Minute, func(ctx context.Context) (bool, error) {
