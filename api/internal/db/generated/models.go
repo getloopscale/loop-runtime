@@ -269,6 +269,7 @@ type DeliveryEnvironment struct {
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
 	RecoveryMode          string             `json:"recovery_mode"`
 	ActiveRevision        *int64             `json:"active_revision"`
+	PendingOperationID    pgtype.UUID        `json:"pending_operation_id"`
 }
 
 type DeliveryOperation struct {
