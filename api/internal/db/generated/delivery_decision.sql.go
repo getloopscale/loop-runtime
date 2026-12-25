@@ -12,7 +12,7 @@ import (
 )
 
 const cancelDelivery = `-- name: CancelDelivery :one
-SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, c.revision::bigint AS revision,
+SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, COALESCE(c.revision, 0)::bigint AS revision,
     c.reason::text AS reason
 FROM delivery_cancel($1::text, $2::uuid, $3::uuid)
     AS c(outcome, operation_id, revision, reason)
@@ -32,7 +32,8 @@ type CancelDeliveryRow struct {
 }
 
 // The cancellation of the environment's operation, the other outcome of the decision.
-// Raises LD001, LD006, LD020 or LD030.
+// Raises LD001, LD006, LD020 or LD030. A pending operation (000113) has no revision: 0,
+// which no revision is (revisions start at 1).
 func (q *Queries) CancelDelivery(ctx context.Context, db DBTX, arg CancelDeliveryParams) (CancelDeliveryRow, error) {
 	row := db.QueryRow(ctx, cancelDelivery, arg.TenantID, arg.EnvironmentUid, arg.OperationID)
 	var i CancelDeliveryRow

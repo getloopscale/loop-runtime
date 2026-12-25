@@ -50,6 +50,44 @@ type DeliveryOperationRequest struct {
 	CorrelationID string
 }
 
+// DeliveryOperationState is where an operation stands: pending, in flight, or the
+// transition it ended in.
+type DeliveryOperationState string
+
+const (
+	// DeliveryOperationPending: the operation waits for the one in flight to end; it holds
+	// no revision yet.
+	DeliveryOperationPending DeliveryOperationState = "pending"
+	// DeliveryOperationInFlight: the operation's revision is recorded and on its way to the
+	// environment's cell.
+	DeliveryOperationInFlight DeliveryOperationState = "in_flight"
+)
+
+// DeliveryRequestOutcome is what a request for an operation did.
+type DeliveryRequestOutcome string
+
+const (
+	// DeliveryRequestStarted: the environment ran nothing; the operation is in flight.
+	DeliveryRequestStarted DeliveryRequestOutcome = "started"
+	// DeliveryRequestPending: the environment runs another operation; this one waits for
+	// it, and the one that waited before ended as superseded.
+	DeliveryRequestPending DeliveryRequestOutcome = "pending"
+	// DeliveryRequestReplayed: the same request was made before; nothing changed.
+	DeliveryRequestReplayed DeliveryRequestOutcome = "replayed"
+)
+
+// DeliveryRequestAnswer is the answer to a request for an operation.
+type DeliveryRequestAnswer struct {
+	Outcome DeliveryRequestOutcome
+	// State is where the operation stands after the request.
+	State DeliveryOperationState
+	// Revision is the operation's revision, 0 while it has none (revisions start at 1).
+	Revision int64
+	// SupersededOperationID is the operation that waited and ended as superseded by this
+	// one, empty when none did.
+	SupersededOperationID string
+}
+
 var (
 	// ErrDeliveryTerminalConflict is returned when an operation already ended in another
 	// transition or with another reason code than the one asked: the decision is recorded

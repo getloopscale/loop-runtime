@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+)
+
+// Operations that wait for their turn (migration 000113, §3.1 of the operator plan) against a
+// real PostgreSQL. A deploy, rollback or promote asked for while another runs waits as
+// pending, with no revision; the newest request supersedes the one that waited; the terminal
+// transition of the operation in flight starts the pending one. These tests call the request
+// role's delivery_request_operation through the store, as the service does, with no caller in
+// production yet (the delivery path is not on until the canary's single writer, #1456).
+
+func (f deliveryOutboxFixture) tryRequest(t *testing.T, in ports.DeliveryOperationRequest) (ports.DeliveryRequestAnswer, error) {
+	t.Helper()
+	tx, _ := f.begin(t, doutTenant)
+	got, err := f.outbox.RequestOperation(asTenant(doutTenant), tx, in)
+	if err != nil {
+		_ = tx.Tx.Rollback(context.Background())
+		return got, err
+	}
+	if err := tx.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatalf("commit the request: %v", err)
+	}
+	return got, nil
+}
+
+func (f deliveryOutboxFixture) requestOp(t *testing.T, in ports.DeliveryOperationRequest) ports.DeliveryRequestAnswer {
+	t.Helper()
+	got, err := f.tryRequest(t, in)
+	if err != nil {
+		t.Fatalf("request %s %s: %v", in.OperationKind, in.OperationID, err)
+	}
+	return got
+}
+
+// operationRow is what delivery_operations holds of one operation.
+type operationRow struct {
+	State, ReasonCode string
+	Revision          *int64
+	HasSnapshot       bool
+	SupersededBy      *string
+}
+
+func (f deliveryOutboxFixture) operation(t *testing.T, env ports.DeliveryEnvironment, operationID string) operationRow {
+	t.Helper()
+	var r operationRow
+	if err := f.admin.QueryRow(context.Background(), `SELECT state, reason_code, revision, pending_snapshot IS NOT NULL,
+		superseded_by::text FROM delivery_operations WHERE environment_uid = $1 AND operation_id = $2`, env.UID, operationID).
+		Scan(&r.State, &r.ReasonCode, &r.Revision, &r.HasSnapshot, &r.SupersededBy); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// commandsOf counts the environment's commands, the pending ones apart.
+func (f deliveryOutboxFixture) commandsOf(t *testing.T, env ports.DeliveryEnvironment) (all, pending int) {
+	t.Helper()
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*), count(*) FILTER (WHERE state = 'pending')
+		FROM delivery_commands WHERE environment_uid = $1`, env.UID).Scan(&all, &pending); err != nil {
+		t.Fatal(err)
+	}
+	return all, pending
+}
+
+func (f deliveryOutboxFixture) lastRevision(t *testing.T, env ports.DeliveryEnvironment) int64 {
+	t.Helper()
+	var last int64
+	if err := f.admin.QueryRow(context.Background(), `SELECT last_revision FROM delivery_environments WHERE environment_uid = $1`, env.UID).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	return last
+}
+
+// failInFlight ends the environment's operation in flight as failed.
+func (f deliveryOutboxFixture) failInFlight(t *testing.T, env ports.DeliveryEnvironment, op string) {
+	t.Helper()
+	f.finish(t, finishing{env: env, operation: op, transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery})
+}
+
+// The service's three answers: an environment that runs nothing starts the operation at once;
+// one that runs another keeps the request as pending, with no revision and no command; the
+// end of the operation in flight starts it, with the next revision and its command.
+func TestDeliveryRequestStartsOrWaitsForTheOperationInFlight(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-basic", "cell-0")
+	first, second := uuid.NewString(), uuid.NewString()
+
+	got := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, first, "v1"))
+	if got.Outcome != ports.DeliveryRequestStarted || got.State != ports.DeliveryOperationInFlight || got.Revision != 1 {
+		t.Fatalf("the first request = %+v, want started in flight at revision 1", got)
+	}
+	got = f.requestOp(t, operationRequest(env, ports.DeliveryOperationRollback, second, "v0"))
+	if got.Outcome != ports.DeliveryRequestPending || got.State != ports.DeliveryOperationPending || got.Revision != 0 || got.SupersededOperationID != "" {
+		t.Fatalf("the second request = %+v, want pending with no revision", got)
+	}
+	if row := f.operation(t, env, second); row.State != "pending" || row.Revision != nil || !row.HasSnapshot {
+		t.Fatalf("the pending operation = %+v, want pending with its snapshot and no revision", row)
+	}
+	if all, _ := f.commandsOf(t, env); all != 1 || f.lastRevision(t, env) != 1 {
+		t.Fatalf("commands %d and last revision %d while one waits, want 1 and 1", all, f.lastRevision(t, env))
+	}
+
+	f.failInFlight(t, env, first)
+	if row := f.operation(t, env, second); row.State != "in_flight" || row.Revision == nil || *row.Revision != 2 || row.HasSnapshot {
+		t.Fatalf("the waiting operation after the first ended = %+v, want in flight at revision 2 without its snapshot", row)
+	}
+	if got := f.inflightOperation(t, env); got != second {
+		t.Fatalf("in flight %q, want %s", got, second)
+	}
+	if all, pending := f.commandsOf(t, env); all != 2 || pending != 1 {
+		t.Fatalf("commands %d, pending %d after the start, want 2 and 1", all, pending)
+	}
+	if got := f.events(t, env, second); len(got) != 0 {
+		t.Fatalf("events of the operation that started = %+v, want none until it ends", got)
+	}
+}
+
+// The newest request wins: a third request supersedes the one that waited, which ends as
+// superseded (SUPERSEDED) with one terminal event naming the operation that replaced it, and
+// never records a revision. The operation in flight is not touched.
+func TestDeliveryRequestSupersedesTheOperationThatWaited(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-supersede", "cell-0")
+	running, waiting, newest := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationRollback, waiting, "v0"))
+
+	got := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v2"))
+	if got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != waiting {
+		t.Fatalf("the newest request = %+v, want pending, superseding %s", got, waiting)
+	}
+	row := f.operation(t, env, waiting)
+	if row.State != "superseded" || row.ReasonCode != "SUPERSEDED" || row.Revision != nil || row.HasSnapshot ||
+		row.SupersededBy == nil || *row.SupersededBy != newest {
+		t.Fatalf("the superseded operation = %+v, want superseded by %s with no revision or snapshot", row, newest)
+	}
+	evs := f.events(t, env, waiting)
+	if len(evs) != 1 || evs[0].Type != "rollback.superseded" || evs[0].Key != "delivery/"+env.UID+"/"+waiting+"/superseded" ||
+		evs[0].Payload["superseded_by"] != newest || evs[0].Payload["reason_code"] != "SUPERSEDED" {
+		t.Fatalf("events of the superseded operation = %+v, want one rollback.superseded naming %s", evs, newest)
+	}
+	if _, ok := evs[0].Payload["revision"]; ok {
+		t.Fatalf("the superseded event names a revision: %+v", evs[0].Payload)
+	}
+	if got := f.inflightOperation(t, env); got != running {
+		t.Fatalf("in flight %q, want %s untouched", got, running)
+	}
+
+	f.failInFlight(t, env, running)
+	if row := f.operation(t, env, newest); row.State != "in_flight" || row.Revision == nil || *row.Revision != 2 {
+		t.Fatalf("the newest after the first ended = %+v, want in flight at revision 2", row)
+	}
+	if row := f.operation(t, env, waiting); row.State != "superseded" {
+		t.Fatalf("the superseded operation after the end = %+v", row)
+	}
+}
+
+// A repetition of a request answers where the operation stands now and changes nothing, in
+// each state; the same operation ID with another request is a conflict (LD002), also for a
+// pending or superseded one and for a revision recorded without an operation.
+func TestDeliveryRequestRepeatsAnswerWhereTheOperationStands(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-replay", "cell-0")
+	running, waiting, newest := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	runningIn := operationRequest(env, ports.DeliveryOperationDeploy, running, "v1")
+	waitingIn := operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2")
+	f.requestOp(t, runningIn)
+	f.requestOp(t, waitingIn)
+	// The same release and kind with another digest is another request.
+	otherDigest := runningIn
+	otherDigest.RequestDigest = operationRequest(env, ports.DeliveryOperationDeploy, running, "other").RequestDigest
+	if otherDigest.RequestDigest == runningIn.RequestDigest {
+		t.Fatal("the fixture gave two contents one digest")
+	}
+	if _, err := f.tryRequest(t, otherDigest); !errors.Is(err, ports.ErrDeliveryOperationConflict) {
+		t.Fatalf("the same request with another digest: %v, want ErrDeliveryOperationConflict", err)
+	}
+
+	for name, c := range map[string]struct {
+		in    ports.DeliveryOperationRequest
+		state ports.DeliveryOperationState
+		rev   int64
+	}{
+		"in flight": {runningIn, ports.DeliveryOperationInFlight, 1},
+		"pending":   {waitingIn, ports.DeliveryOperationPending, 0},
+	} {
+		got := f.requestOp(t, c.in)
+		if got.Outcome != ports.DeliveryRequestReplayed || got.State != c.state || got.Revision != c.rev {
+			t.Fatalf("%s: the repetition = %+v, want replayed %s at %d", name, got, c.state, c.rev)
+		}
+	}
+	if all, _ := f.commandsOf(t, env); all != 1 {
+		t.Fatalf("commands after the repetitions = %d, want 1", all)
+	}
+	if row := f.operation(t, env, waiting); row.State != "pending" {
+		t.Fatalf("the waiting operation after its repetition = %+v, want still pending, not superseded by itself", row)
+	}
+
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v3"))
+	if got := f.requestOp(t, waitingIn); got.Outcome != ports.DeliveryRequestReplayed || got.State != ports.DeliveryOperationState(ports.DeliveryTransitionSuperseded) {
+		t.Fatalf("the repetition of a superseded request = %+v, want replayed superseded", got)
+	}
+
+	for name, in := range map[string]ports.DeliveryOperationRequest{
+		"in flight, another digest":  operationRequest(env, ports.DeliveryOperationDeploy, running, "other"),
+		"pending, another kind":      operationRequest(env, ports.DeliveryOperationRollback, newest, "v3"),
+		"superseded, another digest": operationRequest(env, ports.DeliveryOperationDeploy, waiting, "other"),
+	} {
+		if _, err := f.tryRequest(t, in); !errors.Is(err, ports.ErrDeliveryOperationConflict) {
+			t.Fatalf("%s: %v, want ErrDeliveryOperationConflict", name, err)
+		}
+	}
+	// A revision recorded under the ID without an operation is another request too.
+	other := f.environment(t, doutTenant, "pending-replay-bare", "cell-0")
+	bare := deliveryRequest(doutTenant, other, uuid.NewString(), "bare")
+	f.record(t, doutTenant, bare)
+	if _, err := f.tryRequest(t, operationRequest(other, ports.DeliveryOperationDeploy, bare.OperationID, "bare")); !errors.Is(err, ports.ErrDeliveryOperationConflict) {
+		t.Fatalf("a bare revision's ID: %v, want ErrDeliveryOperationConflict", err)
+	}
+}
+
+// A pending operation cancelled ends as cancelled (CANCELLED_BY_USER) with its event and no
+// revision; the end of the operation in flight then starts nothing.
+func TestDeliveryCancelOfAPendingOperationEndsIt(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-cancel", "cell-0")
+	running, waiting := uuid.NewString(), uuid.NewString()
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2"))
+
+	got, err := f.outbox.Cancel(asTenant(doutTenant), env.UID, waiting)
+	if err != nil || got.Outcome != ports.DeliveryDecisionCancelled || got.Revision != 0 {
+		t.Fatalf("cancel of the pending operation = %+v, %v; want cancelled with no revision", got, err)
+	}
+	if row := f.operation(t, env, waiting); row.State != "cancelled" || row.ReasonCode != "CANCELLED_BY_USER" || row.Revision != nil || row.HasSnapshot {
+		t.Fatalf("the cancelled operation = %+v", row)
+	}
+	if evs := f.events(t, env, waiting); len(evs) != 1 || evs[0].Type != "deploy.cancelled" {
+		t.Fatalf("events of the cancelled operation = %+v, want one deploy.cancelled", evs)
+	}
+	if got, err := f.outbox.Cancel(asTenant(doutTenant), env.UID, waiting); err != nil || got.Outcome == ports.DeliveryDecisionCancelled {
+		t.Fatalf("a second cancel = %+v, %v; want it stale", got, err)
+	}
+	f.failInFlight(t, env, running)
+	if got := f.inflightOperation(t, env); got != "" {
+		t.Fatalf("in flight %q after the end, want none", got)
+	}
+	if f.lastRevision(t, env) != 1 {
+		t.Fatalf("last revision %d, want 1: the cancelled operation never started", f.lastRevision(t, env))
+	}
+}
+
+// A bare revision in flight (a scale, recorded by delivery_record_revision) holds a request
+// back too, and its settlement starts it.
+func TestDeliverySettlementStartsThePendingOperation(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-settle", "cell-0")
+	bare := deliveryRequest(doutTenant, env, uuid.NewString(), "scale")
+	f.record(t, doutTenant, bare)
+	op := uuid.NewString()
+	if got := f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, op, "v1")); got.Outcome != ports.DeliveryRequestPending {
+		t.Fatalf("a request behind a bare revision = %+v, want pending", got)
+	}
+	f.settle(t, doutTenant, env, bare.OperationID)
+	if row := f.operation(t, env, op); row.State != "in_flight" || row.Revision == nil || *row.Revision != 2 {
+		t.Fatalf("the waiting operation after the settlement = %+v, want in flight at revision 2", row)
+	}
+}
+
+// The race between a request and the terminal transition, in both orders, by the
+// environment's row lock: whichever commits first, the request ends started or pending and a
+// pending one is started by the end. No interleaving leaves a pending operation behind an
+// environment that runs nothing.
+func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
+	t.Run("the end holds the lock", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-race-end", "cell-0")
+		running, asked := uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		endTx, endPID := f.beginSettler(t)
+		if _, _, err := finishIn(context.Background(), endTx.Tx, finishing{env: env, operation: running,
+			transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery}); err != nil {
+			t.Fatal(err)
+		}
+		var got ports.DeliveryRequestAnswer
+		var reqErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, reqErr = f.tryRequest(t, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v2"))
+		}()
+		f.waitBlockedCount(t, endPID, 1)
+		if err := endTx.Tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if reqErr != nil || got.Outcome != ports.DeliveryRequestStarted || got.Revision != 2 {
+			t.Fatalf("a request behind a committed end = %+v, %v; want started at revision 2", got, reqErr)
+		}
+	})
+	t.Run("the request holds the lock", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-race-req", "cell-0")
+		running, asked := uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		reqTx, reqPID := f.begin(t, doutTenant)
+		got, err := f.outbox.RequestOperation(asTenant(doutTenant), reqTx, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v2"))
+		if err != nil || got.Outcome != ports.DeliveryRequestPending {
+			t.Fatalf("the request = %+v, %v; want pending", got, err)
+		}
+		var endErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _, endErr = f.tryFinish(t, finishing{env: env, operation: running,
+				transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery})
+		}()
+		f.waitBlockedCount(t, reqPID, 1)
+		if err := reqTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if endErr != nil {
+			t.Fatalf("the end behind the request: %v", endErr)
+		}
+		if row := f.operation(t, env, asked); row.State != "in_flight" || row.Revision == nil || *row.Revision != 2 {
+			t.Fatalf("the request after the end = %+v, want in flight at revision 2", row)
+		}
+	})
+	t.Run("two requests", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-race-two", "cell-0")
+		running, older, newer := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		olderTx, olderPID := f.begin(t, doutTenant)
+		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), olderTx, operationRequest(env, ports.DeliveryOperationDeploy, older, "v2")); err != nil {
+			t.Fatal(err)
+		}
+		var got ports.DeliveryRequestAnswer
+		var reqErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, reqErr = f.tryRequest(t, operationRequest(env, ports.DeliveryOperationDeploy, newer, "v3"))
+		}()
+		f.waitBlockedCount(t, olderPID, 1)
+		if err := olderTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != older {
+			t.Fatalf("the newer request = %+v, %v; want pending, superseding %s", got, reqErr, older)
+		}
+	})
+}
+
+// A restored database takes no request until recovery ends (LD020), not even a repetition.
+func TestDeliveryRequestWaitsForRecovery(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-recovery", "cell-0")
+	in := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "v1")
+	f.requestOp(t, in)
+	f.restore(t, true)
+	if _, err := f.tryRequest(t, in); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("a repetition after the restore: %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	if _, err := f.tryRequest(t, operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "v2")); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("a new request after the restore: %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+}
+
+// The request role asks for operations and settles none: 000113 took the settlement from it.
+func TestTheRequestRoleSettlesNoOperation(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-roles", "cell-0")
+	bare := deliveryRequest(doutTenant, env, uuid.NewString(), "scale")
+	f.record(t, doutTenant, bare)
+	if _, err := f.request.Exec(asTenant(doutTenant), `SELECT delivery_settle_operation($1, $2::uuid, $3::uuid)`,
+		doutTenant, env.UID, bare.OperationID); pgCode(err) != "42501" {
+		t.Fatalf("the request role settling: %v, want 42501", err)
+	}
+	for _, fn := range []string{"delivery_append_revision(uuid, uuid, text, text, bytea)",
+		"delivery_record_operation_end(text, uuid, uuid, text, text, text, uuid)",
+		"delivery_start_pending_operation(uuid)"} {
+		for _, role := range []string{"loop_runtime_api", "loop_runtime_worker"} {
+			var can bool
+			if err := f.admin.QueryRow(context.Background(), `SELECT has_function_privilege($1, $2, 'EXECUTE')`, role, fn).Scan(&can); err != nil || can {
+				t.Fatalf("%s executes %s: %v, %v; want no", role, fn, can, err)
+			}
+		}
+	}
+}
+
+// The rollback of 000113 refuses while an operation without a revision is recorded, and runs
+// once none is.
+func TestDeliveryPendingOperationsRollbackRefusesWhileOneWaits(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-down", "cell-0")
+	running, waiting := uuid.NewString(), uuid.NewString()
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2"))
+
+	ctx := context.Background()
+	tx, err := f.owner(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx, migrationStatements(t, "000113_delivery_pending_operations.down.sql"))
+	_ = tx.Rollback(ctx)
+	// The refusal names what it would lose, so another 55000 on the way does not pass for it.
+	if pgCode(err) != "55000" || !strings.Contains(err.Error(), "without a revision") {
+		t.Fatalf("the rollback with an operation pending: %v, want 55000 naming the operations without a revision", err)
+	}
+	if row := f.operation(t, env, waiting); row.State != "pending" {
+		t.Fatalf("the pending operation after the refused rollback = %+v", row)
+	}
+}
+
+// A request that waits is held to a revision's component bound when it is asked for, so its
+// start can never fail on it: 65 components are refused, pending or not, and 64 wait.
+func TestDeliveryPendingRequestHoldsTheComponentBound(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-bound", "cell-0")
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "v1"))
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("app-%02d", i)
+		}
+		return out
+	}
+	in := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "bound")
+	in.Snapshot = snapshotOf("bound", names(65)...)
+	if _, err := f.tryRequest(t, in); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
+		t.Fatalf("a pending request of 65 components: %v, want ErrDeliveryInvalidRequest", err)
+	}
+	in.Snapshot = snapshotOf("bound", names(64)...)
+	if got := f.requestOp(t, in); got.Outcome != ports.DeliveryRequestPending {
+		t.Fatalf("a pending request of 64 components = %+v, want pending", got)
+	}
+}

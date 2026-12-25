@@ -21,8 +21,9 @@ FROM delivery_decide(@environment_uid::uuid, @request_id::uuid) AS d(outcome, op
 
 -- name: CancelDelivery :one
 -- The cancellation of the environment's operation, the other outcome of the decision.
--- Raises LD001, LD006, LD020 or LD030.
-SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, c.revision::bigint AS revision,
+-- Raises LD001, LD006, LD020 or LD030. A pending operation (000113) has no revision: 0,
+-- which no revision is (revisions start at 1).
+SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, COALESCE(c.revision, 0)::bigint AS revision,
     c.reason::text AS reason
 FROM delivery_cancel(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid)
     AS c(outcome, operation_id, revision, reason);
