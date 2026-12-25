@@ -150,9 +150,10 @@ func serveBarrier(t *testing.T) error {
 	mux := http.NewServeMux()
 	mux.Handle("/barrier", handler)
 	mux.HandleFunc("/deny", denyAll)
+	mux.HandleFunc("/deny-release-updates", denyReleaseUpdates)
 	// The server lives as long as the process: the API server keeps calling it.
 	srv := webhooktest.Serve(noCleanup{t}, mux)
-	url, deny := srv.Base+"/barrier", srv.Base+"/deny"
+	url, deny, denyUpdates := srv.Base+"/barrier", srv.Base+"/deny", srv.Base+"/deny-release-updates"
 	hooks := barrier.Webhooks(admissionregistrationv1.WebhookClientConfig{URL: &url, CABundle: srv.CA}, []string{effectsOperator}, effectsPlatform)
 	fail, none, timeout := admissionregistrationv1.Fail, admissionregistrationv1.SideEffectClassNone, int32(10)
 	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
@@ -163,6 +164,13 @@ func serveBarrier(t *testing.T) error {
 		}},
 		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{denyRootsLabel: "true"}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	}, admissionregistrationv1.ValidatingWebhook{
+		Name: "deny-release-updates.effects.test", ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &denyUpdates, CABundle: srv.CA},
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{loopruntimev1.GroupVersion.Group}, APIVersions: []string{"*"}, Resources: []string{"environmentreleases"}},
+		}},
+		FailurePolicy: &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
 	if err := admin.Create(ctx, &admissionregistrationv1.ValidatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: "effects-barrier"}, Webhooks: hooks,
@@ -210,6 +218,31 @@ func denyAll(w http.ResponseWriter, r *http.Request) {
 	}
 	review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: false,
 		Result: &metav1.Status{Code: http.StatusForbidden, Message: "denied by the test"}}
+	review.Request = nil
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(review)
+}
+
+// deniedReleaseUpdates is the namespace whose release updates by the operator the
+// deny-release-updates webhook refuses, after the barrier admitted them; none when nil. It is
+// read when the request arrives, so a test turns the refusal on and off with no write to the
+// release or its namespace.
+var deniedReleaseUpdates atomic.Pointer[string]
+
+// denyReleaseUpdates refuses an update of a release by the operator in the namespace
+// deniedReleaseUpdates names, and admits every other request.
+func denyReleaseUpdates(w http.ResponseWriter, r *http.Request) {
+	review := &admissionv1.AdmissionReview{}
+	if err := json.NewDecoder(r.Body).Decode(review); err != nil || review.Request == nil {
+		http.Error(w, "not an admission review", http.StatusBadRequest)
+		return
+	}
+	ns := deniedReleaseUpdates.Load()
+	deny := ns != nil && *ns == review.Request.Namespace && review.Request.UserInfo.Username == effectsOperator
+	review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: !deny}
+	if deny {
+		review.Response.Result = &metav1.Status{Code: http.StatusForbidden, Message: "release update denied by the test"}
+	}
 	review.Request = nil
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(review)

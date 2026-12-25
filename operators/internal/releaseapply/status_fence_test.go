@@ -169,8 +169,18 @@ func TestAStatusWriteAfterALostAnswerEndsItFirst(t *testing.T) {
 		t.Fatalf("attempts %v open after the lost answer, want the status write's", open)
 	}
 	release = read(t, key)
+	err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "After"))
+	if open := f.pending(t); len(open) != 0 {
+		t.Fatalf("attempts %v open after the status write that follows a lost answer, want the lost one ended first", open)
+	}
+	// The hand back of the ended attempt's entry moved the release past the read the write
+	// was decided on: the write refuses, and the caller reads again.
+	if !errors.Is(err, barrier.ErrApplyConflict) {
+		t.Fatalf("the status write after a lost answer: %v; want %v once its hand back moved the release", err, barrier.ErrApplyConflict)
+	}
+	release = read(t, key)
 	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "After")); err != nil {
-		t.Fatalf("the status write after a lost answer: %v", err)
+		t.Fatalf("the status write on a read after the hand back: %v", err)
 	}
 	got := read(t, key)
 	if c := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != "After" {
@@ -184,9 +194,14 @@ func TestAStatusWriteAfterALostAnswerEndsItFirst(t *testing.T) {
 // A status write stored whose hand back failed leaves the status's fields with its
 // attempt's manager: the reconciler's next pass hands them back, with no other status write.
 func TestTheReconcilerHandsBackAStatusLeftWithAnAttempt(t *testing.T) {
-	var refuse atomic.Bool
+	var refuse, patched atomic.Bool
 	f := effectsFor(t, faults{refuse: func(req *http.Request) error {
-		if refuse.Load() && releaseUpdate(req) {
+		// The update before the status write (the rename of the stable entry) goes: only the
+		// hand back after it is cut.
+		if refuse.Load() && statusPatch(req) {
+			patched.Store(true)
+		}
+		if refuse.Load() && patched.Load() && releaseUpdate(req) {
 			return errors.New("the hand back was cut")
 		}
 		return nil
@@ -291,4 +306,191 @@ func TestTheReconcilersStatusWritesGoThroughTheBarrier(t *testing.T) {
 	if got := read(t, key); got.Status.ObservedGeneration != got.Generation || got.Status.Intent == nil {
 		t.Errorf("status %+v after the intent's pass, want the intent of generation %d", got.Status, got.Generation)
 	}
+}
+
+// heldReplacement deletes the release at key and creates another under its name, whose
+// status holds an entry of an attempt that ended: a hand back would write it.
+func heldReplacement(t *testing.T, key types.NamespacedName, template *loopruntimev1.EnvironmentRelease) *loopruntimev1.EnvironmentRelease {
+	t.Helper()
+	ctx := context.Background()
+	if err := admin.Delete(ctx, read(t, key)); err != nil {
+		t.Fatal(err)
+	}
+	b := template.DeepCopy()
+	b.ResourceVersion, b.UID, b.ManagedFields = "", "", nil
+	if err := admin.Create(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	b = read(t, key)
+	if err := releaseapply.RecordStatus(ctx, admin, b, stalledStatus(b, "Replacement")); err != nil {
+		t.Fatal(err)
+	}
+	b = read(t, key)
+	renamed := false
+	for i, e := range b.ManagedFields {
+		if e.Manager == releaseapply.FieldManagerStatus && e.Subresource == "status" {
+			b.ManagedFields[i].Manager = "barrier/1/an-attempt-that-ended"
+			renamed = true
+		}
+	}
+	if !renamed {
+		t.Fatalf("no entry of %s on the replacement's status: %+v", releaseapply.FieldManagerStatus, b.ManagedFields)
+	}
+	if err := admin.Update(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	b = read(t, key)
+	if !barrier.HeldByAttempts(b, "status") {
+		t.Fatalf("the replacement's status holds no entry of an attempt: %+v", b.ManagedFields)
+	}
+	return b
+}
+
+// releaseGet reports whether req is a read of a release.
+func releaseGet(req *http.Request) bool {
+	return req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/environmentreleases/")
+}
+
+// A release replaced under its name after the status write read it, and before the hand back
+// the write starts with reads it, takes nothing of that write: not the hand back of an entry
+// left on the replacement.
+func TestAHandBackFollowsTheReleaseItRead(t *testing.T) {
+	var gets atomic.Int32
+	var counting atomic.Bool
+	var held *loopruntimev1.EnvironmentRelease
+	var f *effectsFixture
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		// The second read of the release is the hand back's, after the write's own.
+		if counting.Load() && releaseGet(req) && gets.Add(1) == 2 {
+			counting.Store(false)
+			held = heldReplacement(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}, f.release)
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	first := read(t, key)
+	counting.Store(true)
+	err := f.applier.RecordStatus(ctx, first, stalledStatus(first, "First"))
+	if held == nil {
+		t.Fatal("the status write read the release fewer than twice: the test replaced nothing")
+	}
+	if !errors.Is(err, barrier.ErrApplyConflict) {
+		t.Errorf("RecordStatus on a release replaced before its hand back: %v; want %v", err, barrier.ErrApplyConflict)
+	}
+	if now := read(t, key); now.ResourceVersion != held.ResourceVersion {
+		t.Errorf("the replacement moved from %s to %s under a hand back decided on the release it replaced", held.ResourceVersion, now.ResourceVersion)
+	}
+}
+
+// The reconciler's recovery of a status left with an attempt follows the release it read: a
+// replacement under its name takes no hand back of it.
+func TestARecoveryFollowsTheReleaseItRead(t *testing.T) {
+	f := effectsFor(t, faults{})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	first := read(t, key)
+	held := heldReplacement(t, key, f.release)
+	if err := f.applier.RecoverStatus(ctx, first); !errors.Is(err, barrier.ErrApplyConflict) {
+		t.Errorf("RecoverStatus on a replaced release: %v; want %v", err, barrier.ErrApplyConflict)
+	}
+	if now := read(t, key); now.ResourceVersion != held.ResourceVersion {
+		t.Errorf("the replacement moved from %s to %s under a recovery decided on the release it replaced", held.ResourceVersion, now.ResourceVersion)
+	}
+}
+
+// A recovery's hand back refused by the API server after the barrier admitted it, whose
+// resolution did not reach the record, ends on that answer: the release did not move, so no
+// later read would end it, and the status would stay held.
+func TestARecoveryEndsItsHandBackOnItsAnswer(t *testing.T) {
+	var cut, patched, recovering, sent, failRecord atomic.Bool
+	var f *effectsFixture
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if cut.Load() && statusPatch(req) {
+			patched.Store(true)
+		}
+		if cut.Load() && patched.Load() && releaseUpdate(req) {
+			return errors.New("the hand back was cut")
+		}
+		if recovering.Load() && releaseUpdate(req) {
+			sent.Store(true)
+		}
+		// The first write of the record after the hand back is its resolution.
+		if sent.Load() && f.isRecordWrite(req) && failRecord.CompareAndSwap(true, false) {
+			return errors.New("the record cannot be written")
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	cut.Store(true)
+	release := read(t, key)
+	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "Held")); err == nil {
+		t.Fatal("RecordStatus with its hand back cut: nil, want the failure")
+	}
+	cut.Store(false)
+	if !barrier.HeldByAttempts(read(t, key), "status") || len(f.pending(t)) != 0 {
+		t.Fatalf("status entries %+v and attempts %v open; want an entry of an attempt that ended, the test sets up nothing", read(t, key).ManagedFields, f.pending(t))
+	}
+	ns := f.release.Namespace
+	deniedReleaseUpdates.Store(&ns)
+	t.Cleanup(func() { deniedReleaseUpdates.Store(nil) })
+	recovering.Store(true)
+	failRecord.Store(true)
+	held := read(t, key)
+	if err := f.applier.RecoverStatus(ctx, held); err == nil {
+		t.Fatal("RecoverStatus with its hand back denied: nil, want the denial")
+	}
+	recovering.Store(false)
+	deniedReleaseUpdates.Store(nil)
+	if !sent.Load() || failRecord.Load() {
+		t.Fatalf("hand back sent %v, the record's write failed %v: the test denied nothing", sent.Load(), !failRecord.Load())
+	}
+	if now := read(t, key); now.ResourceVersion != held.ResourceVersion {
+		t.Fatalf("the denied hand back moved the release from %s to %s: a read would end its attempt, the test proves nothing", held.ResourceVersion, now.ResourceVersion)
+	}
+	if open := f.pending(t); len(open) != 0 {
+		t.Fatalf("attempts %v open after the denied hand back, want its answer to end it", open)
+	}
+	if err := f.applier.RecoverStatus(ctx, read(t, key)); err != nil {
+		t.Fatalf("the recovery after the denial: %v", err)
+	}
+	if got := read(t, key); barrier.HeldByAttempts(got, "status") {
+		t.Errorf("entries of attempts left on the status after the recovery: %+v", got.ManagedFields)
+	}
+}
+
+// A stalled release whose last status write lost the answer to its hand back ends that
+// attempt on its evidence: no later write of the release would look for it.
+func TestAStalledReleaseEndsItsLastStatusWrite(t *testing.T) {
+	var patched, lose atomic.Bool
+	f := effectsFor(t, faults{
+		refuse: func(req *http.Request) error {
+			if statusPatch(req) {
+				patched.Store(true)
+			}
+			return nil
+		},
+		lose: func(req *http.Request) bool {
+			return patched.Load() && releaseUpdate(req) && lose.CompareAndSwap(true, false)
+		},
+	})
+	foreignConfigMap(t, f, nil)
+	lose.Store(true)
+	if err := f.apply(t); err == nil {
+		t.Fatal("the pass whose stall lost the answer to its hand back: nil, want the lost answer")
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
+	got := read(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name})
+	if lose.Load() || barrier.HeldByAttempts(got, "status") || len(f.pending(t)) != 1 {
+		t.Fatalf("answer lost %v, status entries %+v, attempts %v: want the stored hand back's attempt open, the test sets up nothing",
+			!lose.Load(), got.ManagedFields, f.pending(t))
+	}
+	if err := f.apply(t); err != nil {
+		t.Fatalf("the stalled release's next pass: %v", err)
+	}
+	if open := f.pending(t); len(open) != 0 {
+		t.Errorf("attempts %v open on a stalled release after its pass, want its last status write's ended", open)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
 }
