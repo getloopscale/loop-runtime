@@ -135,15 +135,20 @@ func newClusterSigner(t *testing.T, issuer string) clusterSigner {
 	return clusterSigner{key: key, issuer: issuer}
 }
 
-// configure writes the cluster's key and issuer to its JWT mount, as the environment does.
-func (b *cellIdentityBao) configure(mount string, s clusterSigner) {
+// configure writes the keys of signers to the mount, with the issuer of the first, in the form
+// infra/staging/cell-identity.sh sends: the PEM blocks joined by commas on stdin. A cluster
+// that rotates its signing key publishes two keys at once.
+func (b *cellIdentityBao) configure(mount string, signers ...clusterSigner) {
 	b.t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(&s.key.PublicKey)
-	if err != nil {
-		b.t.Fatal(err)
+	var blocks []string
+	for _, s := range signers {
+		der, err := x509.MarshalPKIXPublicKey(&s.key.PublicKey)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		blocks = append(blocks, strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))))
 	}
-	pub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
-	b.must(pub, "write", "auth/"+mount+"/config", "jwt_validation_pubkeys=-", "bound_issuer="+s.issuer)
+	b.must(strings.Join(blocks, ","), "write", "auth/"+mount+"/config", "jwt_validation_pubkeys=-", "bound_issuer="+signers[0].issuer)
 }
 
 // token is a service account token of the cluster, as kubelet's TokenRequest would give one.
@@ -186,7 +191,7 @@ func (b *cellIdentityBao) login(mount, role, jwt string) (string, error) {
 
 // sign asks pki-delivery/sign/<role> to sign a fresh CSR with token, with the API fields
 // cert-manager sends (uri_sans, alt_names), and returns the leaf and the issuing CA.
-func (b *cellIdentityBao) sign(token, role, field, value string) (*x509.Certificate, string, error) {
+func (b *cellIdentityBao) sign(token, role, field, value string, extra ...string) (*x509.Certificate, string, error) {
 	b.t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -208,8 +213,9 @@ func (b *cellIdentityBao) sign(token, role, field, value string) (*x509.Certific
 		b.t.Fatal(err)
 	}
 	csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
-	cmd := exec.Command("docker", "exec", "-i", "-e", "BAO_TOKEN="+token, b.server, "bao", "write", "-format=json",
-		"pki-delivery/sign/"+role, "csr=-", field+"="+value)
+	args := append([]string{"exec", "-i", "-e", "BAO_TOKEN=" + token, b.server, "bao", "write", "-format=json",
+		"pki-delivery/sign/" + role, "csr=-", field + "=" + value}, extra...)
+	cmd := exec.Command("docker", args...)
 	cmd.Stdin = strings.NewReader(csr)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -251,9 +257,14 @@ func TestOpenBaoGivesEachCellAClientCertificateForItsOwnIDOnly(t *testing.T) {
 	}
 
 	cell1, cell2 := newClusterSigner(t, "https://cell-1.example"), newClusterSigner(t, "https://cell-2.example")
-	b.configure("jwt-cell-1", cell1)
+	// cell-1 is rotating its signing key: both keys are published, and a token of either logs in.
+	cell1Next := clusterSigner{key: newClusterSigner(t, "").key, issuer: cell1.issuer}
+	b.configure("jwt-cell-1", cell1, cell1Next)
 	b.configure("jwt-cell-2", cell2)
 	const ns, sa, aud = "loop-runtime-system", "loop-runtime-cell-identity-issuer", "vault://loop-runtime-system/loop-runtime-cell-identity"
+	if _, err := b.login("jwt-cell-1", "cell-identity", cell1Next.token(t, ns, sa, aud)); err != nil {
+		t.Errorf("a token signed with cell-1's second published key cannot log in: %v", err)
+	}
 
 	token, err := b.login("jwt-cell-1", "cell-identity", cell1.token(t, ns, sa, aud))
 	if err != nil {
@@ -285,6 +296,14 @@ func TestOpenBaoGivesEachCellAClientCertificateForItsOwnIDOnly(t *testing.T) {
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		t.Errorf("the leaf does not chain directly to pki-delivery's CA: %v", err)
+	}
+
+	// A certificate that outlives the day the role allows would outlive the cell's access too:
+	// nothing revokes it (no_store).
+	for _, ask := range []string{"not_after=2034-01-01T00:00:00Z", "ttl=8760h"} {
+		if leaf, _, err := b.sign(token, "cell-1", "uri_sans", id, ask); err == nil && leaf.NotAfter.Sub(leaf.NotBefore) > 25*time.Hour {
+			t.Errorf("asking %s gives a certificate valid until %s", ask, leaf.NotAfter)
+		}
 	}
 
 	// The same token asks for another cell: refused by the role and by the policy.
@@ -331,6 +350,10 @@ func TestOpenBaoGivesTheGatewayIssuerAServerCertificateForTheGatewayServiceOnly(
 			t.Errorf("%s: EKU %v, URIs %v, CA %v; want serverAuth alone, no URI, not a CA", name, leaf.ExtKeyUsage, leaf.URIs, leaf.IsCA)
 		}
 	}
+	if leaf, _, err := b.sign(token, "cell-gateway", "alt_names", "loop-runtime-cell-gateway.loop-runtime-system.svc",
+		"not_after=2034-01-01T00:00:00Z"); err == nil && leaf.NotAfter.Sub(leaf.NotBefore) > 25*time.Hour {
+		t.Errorf("the gateway role gives a certificate valid until %s", leaf.NotAfter)
+	}
 	if _, _, err := b.sign(token, "cell-gateway", "alt_names", "api.staging.getloopscale.com"); err == nil {
 		t.Error("the gateway role signed a name that is not the gateway Service's")
 	}
@@ -340,5 +363,18 @@ func TestOpenBaoGivesTheGatewayIssuerAServerCertificateForTheGatewayServiceOnly(
 	if _, err := b.login("jwt-core", "cell-gateway",
 		core.token(t, "loop-runtime-system", "loop-runtime-api", "vault://loop-runtime-system/loop-runtime-cell-gateway")); err == nil {
 		t.Error("another core service account logged in as the gateway issuer")
+	}
+}
+
+// A cell named cell-gateway would rewrite the gateway's server role as a client role.
+func TestTheCellIdentityRefusesACellNamedLikeTheGatewayRole(t *testing.T) {
+	out, err := exec.Command("helm", "template", "t", filepath.Join(repoRoot(), "infra/helm/openbao-init"),
+		"--set", "cellIdentity.enabled=true", "--set", "cellIdentity.trustDomain="+cellTrustDomain,
+		"--set", "cellIdentity.cells={cell-1,cell-gateway}").CombinedOutput()
+	if err == nil {
+		t.Fatalf("the chart renders a cell named cell-gateway:\n%s", out)
+	}
+	if !strings.Contains(string(out), "cell-gateway") {
+		t.Errorf("the refusal does not name the cell:\n%s", out)
 	}
 }

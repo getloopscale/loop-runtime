@@ -29,6 +29,9 @@ writes staging's): a mount with no keys accepts no token.
         common_name={{ printf "LoopScale cell delivery CA (%s)" $td | quote }} \
         key_type=ec key_bits=256 ttl={{ $c.caTTL }} >/dev/null
     fi
+    # Every role: no_store, so nothing revokes a certificate, and the short lifetime is what ends
+    # it; not_after_bound=forbid refuses a request for a not_after past max_ttl, which max_ttl
+    # alone does not cap.
     # The gateway's server certificate: server auth only, the gateway Service's names only.
     bao write pki-delivery/roles/cell-gateway \
       server_flag=true client_flag=false code_signing_flag=false email_protection_flag=false \
@@ -36,7 +39,7 @@ writes staging's): a mount with no keys accepts no token.
       allow_bare_domains=true allow_subdomains=false allow_glob_domains=false allow_wildcard_certificates=false \
       allow_localhost=false allow_ip_sans=false allowed_uri_sans="" require_cn=false \
       use_csr_common_name=false use_csr_sans=false key_type=ec key_bits=256 no_store=true \
-      ttl={{ $c.certificateTTL }} max_ttl={{ $c.certificateTTL }}
+      ttl={{ $c.certificateTTL }} max_ttl={{ $c.certificateTTL }} not_after_bound=forbid
     printf '%s\n' 'path "pki-delivery/sign/cell-gateway" { capabilities = ["update"] }' > /tmp/policy-cell-gateway-identity.hcl
     write_policy "cell-gateway-identity" "/tmp/policy-cell-gateway-identity.hcl"
     enable_auth "jwt-core" "jwt" "Service account tokens of the core cluster (cell gateway issuer)"
@@ -46,6 +49,7 @@ writes staging's): a mount with no keys accepts no token.
       token_policies=cell-gateway-identity token_ttl=10m token_max_ttl=10m token_no_default_policy=true
 {{- range $cell := $c.cells }}
 {{- if not (regexMatch "^cell-[a-z0-9-]+$" $cell) }}{{ fail (printf "cellIdentity.cells: %q is not a cell ID (cell-[a-z0-9-]+)" $cell) }}{{ end }}
+{{- if eq $cell "cell-gateway" }}{{ fail "cellIdentity.cells: cell-gateway is the name of the gateway's server role, so no cell can have it" }}{{ end }}
     # {{ $cell }}: a client certificate naming spiffe://{{ $td }}/cell/{{ $cell }} and nothing else.
     bao write pki-delivery/roles/{{ $cell }} \
       client_flag=true server_flag=false code_signing_flag=false email_protection_flag=false \
@@ -53,7 +57,7 @@ writes staging's): a mount with no keys accepts no token.
       allow_localhost=false allow_ip_sans=false enforce_hostnames=true require_cn=false \
       allowed_uri_sans={{ printf "spiffe://%s/cell/%s" $td $cell | quote }} \
       use_csr_common_name=false use_csr_sans=false key_type=ec key_bits=256 no_store=true \
-      ttl={{ $c.certificateTTL }} max_ttl={{ $c.certificateTTL }}
+      ttl={{ $c.certificateTTL }} max_ttl={{ $c.certificateTTL }} not_after_bound=forbid
     printf '%s\n' 'path "pki-delivery/sign/{{ $cell }}" { capabilities = ["update"] }' > /tmp/policy-cell-identity-{{ $cell }}.hcl
     write_policy "cell-identity-{{ $cell }}" "/tmp/policy-cell-identity-{{ $cell }}.hcl"
     enable_auth "jwt-{{ $cell }}" "jwt" "Service account tokens of {{ $cell }} (its delivery identity issuer)"

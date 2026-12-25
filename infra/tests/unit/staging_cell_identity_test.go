@@ -50,7 +50,7 @@ func runCellIdentity(t *testing.T, environment, mounts string) (clusterStub, str
 	t.Helper()
 	s := newClusterStub(t, cellIdentityCommands, map[string]string{
 		"environment.yaml": environment, "mounts": mounts,
-		"jwks-core": "core-key", "jwks-cell-1": "cell-1-key", "jwks-cell-0": "cell-0-key",
+		"jwks-core": "core-key\ncore-next-key", "jwks-cell-1": "cell-1-key", "jwks-cell-0": "cell-0-key",
 	})
 	out, err := s.run("cell-identity.sh",
 		"CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"),
@@ -82,6 +82,12 @@ func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
 		if strings.Contains(written, other) {
 			t.Errorf("jwt-%s got another cluster's key:\n%s", cluster, written)
 		}
+	}
+	// OpenBao reads jwt_validation_pubkeys as a list separated by commas: a cluster that
+	// publishes two keys (a rotation) sends two entries, not one value of two PEM blocks.
+	core := s.file("written-jwt-core")
+	if !strings.Contains(core, "-----END PUBLIC KEY-----,-----BEGIN PUBLIC KEY-----\ncore-next-key") {
+		t.Errorf("jwt-core does not get core's two keys as two entries of the list:\n%s", core)
 	}
 	if s.file("written-jwt-cell-0") != "" || strings.Contains(s.calls(), "--context cell-0") {
 		t.Errorf("cell-0, which the environment does not name, was touched:\n%s", s.calls())

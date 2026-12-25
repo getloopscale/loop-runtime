@@ -74,10 +74,19 @@ for cluster in "${clusters[@]}"; do
     die "there is no kubectl context $cluster to read the keys of jwt-$cluster from"
   kubectl --context "$cluster" get --raw /openid/v1/jwks > "$work/$cluster.jwks"
   "$OPS" jwks-pem < "$work/$cluster.jwks" > "$work/$cluster.pem" || die "the keys of $cluster are not usable (jwks-pem)"
+  # OpenBao reads jwt_validation_pubkeys as a list separated by commas: one entry per key, or a
+  # cluster rotating its key (two published) would be refused as one value of two PEM blocks.
+  python3 -c '
+import re, sys
+blocks = re.findall(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----", open(sys.argv[1]).read(), re.S)
+if not blocks:
+    sys.exit("no public key")
+sys.stdout.write(",".join(blocks))
+' "$work/$cluster.pem" > "$work/$cluster.keys" || die "jwks-pem printed no key for $cluster"
   issuer=$(kubectl --context "$cluster" get --raw /.well-known/openid-configuration |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["issuer"])')
   [[ -n "$issuer" ]] || die "$cluster publishes no service account issuer"
-  bao_root "$work/$cluster.pem" write "auth/jwt-$cluster/config" jwt_validation_pubkeys=- bound_issuer="$issuer" >/dev/null
+  bao_root "$work/$cluster.keys" write "auth/jwt-$cluster/config" jwt_validation_pubkeys=- bound_issuer="$issuer" >/dev/null
   log "jwt-$cluster validates the tokens of $cluster ($issuer, $(grep -c 'BEGIN PUBLIC KEY' "$work/$cluster.pem") key(s))"
 
   [[ "$cluster" == core ]] && continue
