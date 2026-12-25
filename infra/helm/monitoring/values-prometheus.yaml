@@ -177,7 +177,7 @@ extraScrapeConfigs: |
     static_configs:
       - targets:
     {{- range . }}
-          - {{ . | quote }}
+          - {{ . }}
     {{- end }}
     scrape_interval: 30s
   {{- end }}
