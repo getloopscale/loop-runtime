@@ -40,7 +40,7 @@ func TestCellCapacityAdmissionIsSharedAcrossReplicas(t *testing.T) {
 	}
 	signups := tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker},
 		placement.NewRoundRobinEngine(router, cells, 0).WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool)),
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, s := range []struct {
 		owner    provisioningOwner
 		id, slug string
@@ -100,7 +100,7 @@ func TestDeletedEnvironmentDoesNotLendItsDemandToARecreatedOne(t *testing.T) {
 	}
 	signups := tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker},
 		placement.NewRoundRobinEngine(router, cells, 0).WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool)),
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, s := range []struct {
 		owner    provisioningOwner
 		id, slug string

@@ -306,6 +306,17 @@ jobs:
           go vet -tags envtest ./api/internal/builds/argo/
           go test -tags envtest -count=1 -run '^TestWorkflowSubmitter_' ./api/internal/builds/argo/
 
+      # The Tenant CR's cell through signup, an admin pin and a project create, on the
+      # platform's CRDs: the pin of a team with no project yet, and a project create that
+      # read the cell before the pin and must not put the old one back.
+      - name: Tenant CR cell on the platform CRDs (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/k8s/tenancy/
+          go test -tags envtest -count=1 -run '^TestTenantCellOnAnAPIServer$' -v ./api/internal/k8s/tenancy/
+
       - name: Test cmd/loop-runtime-ops except the secret scan
         if: matrix.shard == 'ops'
         working-directory: loop-runtime/cmd/loop-runtime-ops

@@ -39,7 +39,7 @@ func loadAwareHandler(t *testing.T, usage fixedCellUsage) *tenantprovisioning.Ha
 		WithEntryDemand(placement.Demand{CPUMillis: 500}).
 		WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool))
 	return tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker}, engine,
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // One cell runs a tenant's ten apps and the other two empty tenants: signups go to the
