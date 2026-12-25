@@ -14,6 +14,7 @@ import (
 const (
 	releasePolicyTemplate = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-delivery.yaml"
 	deliveryRBACTemplate  = "../../../charts/loop-runtime-admission-policies/templates/rbac-cell-delivery.yaml"
+	registryTemplate      = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-registry.yaml"
 )
 
 func TestMutationsAreCaught(t *testing.T) {
@@ -68,5 +69,69 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\"]", To: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"update\", \"patch\", \"delete\"]"}},
 			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
 			Cause:    "the operator creates deployments.apps (Deployment from renderer)"},
+		{Name: "anyone writes a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']\"", To: "\"true\""}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "a cluster admin creates a registration"},
+		{Name: "the garbage collector cannot remove a finalizer from a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']", To: "['{{ $registry }}']"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the registration's finalizer"},
+		{Name: "the garbage collector changes a registration's spec", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.spec == oldObject.spec &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and raises the epoch"},
+		{Name: "the garbage collector labels a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and labels the registration"},
+		{Name: "the garbage collector annotates a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and annotates the registration"},
+		{Name: "the garbage collector gives a registration an owner", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))", To: "true)"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and gives the registration an owner"},
+		{Name: "anyone creates a delivery namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"request.operation != 'CREATE' || request.userInfo.username == '{{ $registry }}'\"", To: "\"true\""}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the ctrl-runtime identity creates the delivery namespace"},
+		{Name: "a delivery namespace is created without the environment's label", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.labels[?'runtime.getloopscale.com/environment'].orValue('') != ''", To: "true"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the registry writer creates a delivery namespace without the environment's label"},
+		{Name: "a delivery namespace is created with the delivery label not true", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(variables.labels['{{ $label }}'] == 'true' &&", To: "(true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the registry writer creates a namespace with the delivery label not"},
+		{Name: "an update adds the delivery label, empty", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(('{{ $label }}' in variables.oldLabels) == ('{{ $label }}' in variables.labels) &&", To: "(true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "adds the delivery label, empty, to the namespace created first"},
+		{Name: "an update changes the delivery label", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.oldLabels[?'{{ $label }}'].orValue('') == variables.labels[?'{{ $label }}'].orValue('') &&", To: "true &&"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "sets the delivery label to"},
+		{Name: "an update changes the environment's label of a delivery namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.oldLabels[?'runtime.getloopscale.com/environment'].orValue('') == variables.labels[?'runtime.getloopscale.com/environment'].orValue(''))", To: "true)"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "changes the environment's label"},
+		{Name: "an update that removes the delivery label is not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(request.operation == 'UPDATE' && has(oldObject.metadata.labels) && '{{ $label }}' in oldObject.metadata.labels)", To: "false"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "removes the delivery label"},
+		{Name: "the status of a namespace is not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "resources: [\"namespaces\", \"namespaces/status\", \"namespaces/finalize\"]", To: "resources: [\"namespaces\", \"namespaces/finalize\"]"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "takes the delivery label off through status"},
+		{Name: "the finalizers of a namespace are not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "resources: [\"namespaces\", \"namespaces/status\", \"namespaces/finalize\"]", To: "resources: [\"namespaces\", \"namespaces/status\"]"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "takes the delivery label off through finalize"},
+		{Name: "the registry writer cannot create a namespace", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"namespaces\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\"]", To: "resources: [\"namespaces\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "cannot create resource \"namespaces\""},
 	})
 }

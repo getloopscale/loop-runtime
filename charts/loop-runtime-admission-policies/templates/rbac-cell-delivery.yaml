@@ -302,7 +302,9 @@ subjects:
     namespace: loop-runtime-system
 ---
 # The tenant controller writes the registration and the parameters derived
-# from it, and nothing else of the delivery contract.
+# from it, and creates the delivery namespaces they authorize, and nothing else
+# of the delivery contract. It never updates or deletes a namespace: the labels
+# of a delivery namespace are set once, at its CREATE (vap-cell-registry.yaml).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -311,6 +313,9 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentregistrations", "cellenvironments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

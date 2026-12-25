@@ -1,0 +1,110 @@
+{{- if .Values.vaps.cellDelivery }}
+{{- $registry := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.registryWriterServiceAccount }}
+{{- $label := .Values.cellDelivery.namespaceLabel }}
+# Who writes the cell's registry. The registration of an environment, the
+# CellEnvironment parameters derived from it and the delivery namespaces they
+# authorize are the registry writer's alone: no other identity, a cluster admin
+# included, creates them or changes them. So a namespace another writer created
+# first under an environment's name is never a delivery namespace, and the
+# registry writer finds it taken instead of adopting it.
+#
+# Deletes are not matched here: loop-runtime-delivery-records-deletion holds who
+# deletes a registration or a release, and the namespace controller empties and
+# deletes a delivery namespace as any other.
+#
+# The garbage collector may still remove a finalizer from a registration or a
+# parameter, with nothing else changed: a foreground delete leaves one for it.
+# The namespace controller has no update on them (its bootstrap role deletes).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-registry-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["environmentregistrations", "cellenvironments"]
+  validations:
+    - expression: "request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']"
+      message: "Only the cell's registry writer writes registrations and their parameters."
+      reason: Forbidden
+    - expression: >-
+        request.userInfo.username == '{{ $registry }}' ||
+        (request.operation == 'UPDATE' &&
+        object.spec == oldObject.spec &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))
+      message: "The garbage collector only removes finalizers from a registration or a parameter."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-registry-writes
+spec:
+  policyName: loop-runtime-cell-registry-writes
+  validationActions: [Deny]
+---
+# A delivery namespace is one with the delivery label, the label the cell
+# operator's writes depend on (loop-runtime-cell-operator-namespaces). Only the
+# registry writer creates one, and it creates it with the label set to "true"
+# and with the environment's label, the one the barrier and the exclusion read.
+# No update, by anyone, adds the delivery label to a namespace, removes it or
+# changes it, nor adds, removes or changes the environment's label of a delivery
+# namespace: the labels a namespace was created with are the ones it keeps.
+#
+# A namespace without the delivery label is not matched: the writers of the
+# namespaces of the cells that do not deliver by operator keep creating and
+# labelling theirs, the environment's label included.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-delivery-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
+  matchConditions:
+    - name: delivery-namespaces
+      expression: >-
+        (has(object.metadata.labels) && '{{ $label }}' in object.metadata.labels) ||
+        (request.operation == 'UPDATE' && has(oldObject.metadata.labels) && '{{ $label }}' in oldObject.metadata.labels)
+  variables:
+    - name: labels
+      expression: "object.metadata.?labels.orValue({})"
+    - name: oldLabels
+      expression: "request.operation == 'UPDATE' ? oldObject.metadata.?labels.orValue({}) : {}"
+  validations:
+    - expression: "request.operation != 'CREATE' || request.userInfo.username == '{{ $registry }}'"
+      message: "Only the cell's registry writer creates a delivery namespace."
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (variables.labels['{{ $label }}'] == 'true' &&
+        variables.labels[?'runtime.getloopscale.com/environment'].orValue('') != '')
+      message: "A delivery namespace is created with the delivery label set to \"true\" and with the environment's label."
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (('{{ $label }}' in variables.oldLabels) == ('{{ $label }}' in variables.labels) &&
+        variables.oldLabels[?'{{ $label }}'].orValue('') == variables.labels[?'{{ $label }}'].orValue('') &&
+        variables.oldLabels[?'runtime.getloopscale.com/environment'].orValue('') == variables.labels[?'runtime.getloopscale.com/environment'].orValue(''))
+      message: "No update adds, removes or changes the delivery label of a namespace, nor the environment's label of a delivery namespace."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-delivery-namespaces
+spec:
+  policyName: loop-runtime-delivery-namespaces
+  validationActions: [Deny]
+{{- end }}
