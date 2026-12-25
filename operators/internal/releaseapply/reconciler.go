@@ -20,6 +20,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -169,9 +170,14 @@ func New(r Reconciler) (*Reconciler, error) {
 // SetupWithManager registers the reconciler for EnvironmentReleases, queued by the updates
 // ReleaseChanged lets through.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return r.setupWithManager(mgr, controller.Options{})
+}
+
+func (r *Reconciler) setupWithManager(mgr ctrl.Manager, opts controller.Options) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("environment-release").
 		For(&loopruntimev1.EnvironmentRelease{}, builder.WithPredicates(ReleaseChanged())).
+		WithOptions(opts).
 		Complete(r)
 }
 
@@ -179,8 +185,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 // own status writes, and another writer's conditions. Without it each status write queues the
 // release again, and a pass that writes its status every time never stops. An update passes
 // when the spec (the generation), the labels, the annotations or the finalizers changed, or
-// when the release was marked for deletion: neither of the last two moves the generation. A
-// step that needs the next one after its own status write requeues instead (nextStep).
+// when the release was marked for deletion or replaced by another object of its name (another
+// UID, which an informer may deliver as one update). Finalizers move no generation, and the
+// mark of deletion is checked on its own rather than through the generation the API server
+// raises with it. A step that needs the next one after its own status write requeues instead
+// (nextStep).
 func ReleaseChanged() predicate.Predicate {
 	return predicate.Or(
 		predicate.GenerationChangedPredicate{},
@@ -192,6 +201,9 @@ func ReleaseChanged() predicate.Predicate {
 			GenericFunc: func(event.GenericEvent) bool { return false },
 			UpdateFunc: func(e event.UpdateEvent) bool {
 				if e.ObjectOld == nil || e.ObjectNew == nil {
+					return true
+				}
+				if e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {
 					return true
 				}
 				if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
