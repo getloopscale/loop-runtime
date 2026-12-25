@@ -51,6 +51,33 @@ value regardless of the ConfigMap or an envFrom Secret.
 {{- end }}
 {{- end }}
 {{- end }}
+{{- with .Values.cellGateway }}
+{{- if .enabled }}
+{{- $dir := "/etc/loop-runtime/cell-gateway" }}
+- name: LOOP_RUNTIME_CELL_GATEWAY_ADDR
+  value: {{ printf ":%v" .port | quote }}
+- name: LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE
+  value: {{ $dir }}/tls.crt
+- name: LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE
+  value: {{ $dir }}/tls.key
+- name: LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE
+  value: {{ $dir }}/ca.crt
+- name: LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN
+  value: {{ required "cellGateway.trustDomain is required when cellGateway.enabled" .trustDomain | quote }}
+{{- with .lease }}
+- name: LOOP_RUNTIME_CELL_GATEWAY_LEASE
+  value: {{ . | quote }}
+{{- end }}
+{{- with .maxBatch }}
+- name: LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH
+  value: {{ . | quote }}
+{{- end }}
+{{- with .maxConnectionAge }}
+- name: LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE
+  value: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- with .Values.serviceAuthNonceStore }}
 {{- if .host }}
 - name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR

@@ -1126,6 +1126,59 @@
           }
         }
       }
+    },
+    "cellGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The cell gateway (#1094), served by the API over mutual TLS for the cells' delivery agents.",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "trustDomain": { "type": "string" },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "type": { "enum": ["ClusterIP", "NodePort"] },
+            "nodePort": { "type": ["string", "integer"] }
+          }
+        },
+        "from": { "type": "array" },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "secretName": { "type": "string" },
+            "duration": { "type": "string" },
+            "renewBefore": { "type": "string" }
+          }
+        },
+        "issuer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "serviceAccount": { "type": "string" },
+            "server": { "type": "string" },
+            "caSecret": { "type": "string" },
+            "path": { "type": "string" },
+            "authMountPath": { "type": "string" },
+            "role": { "type": "string" },
+            "certManager": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "serviceAccount": { "type": "string" },
+                "namespace": { "type": "string" }
+              }
+            }
+          }
+        },
+        "lease": { "type": "string" },
+        "maxBatch": { "type": ["string", "integer"] },
+        "maxConnectionAge": { "type": "string" }
+      }
     }
   }
 }
