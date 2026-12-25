@@ -129,3 +129,16 @@ dataPlanePoller:
 secretFetchLoadBalancer:
   enabled: {{ .Values.profile.secretFetchBroker }}
   plaintextListener: true
+
+# The cell gateway (#1094), for the cells environments/staging.yaml gives a delivery identity
+# (cellIdentity). The cells reach it through core's nodes on the NodePort. Its server
+# certificate comes from OpenBao's pki-delivery CA, through the jwt-core mount, with OpenBao's
+# CA in loop-runtime-system/openbao-ca, which infra/staging/cell-identity.sh writes.
+{{- if .Values | get "cellIdentity.enabled" false }}
+cellGateway:
+  enabled: true
+  trustDomain: {{ required "cellIdentity.trustDomain is not set" (.Values | get "cellIdentity.trustDomain" "") | quote }}
+  service:
+    type: NodePort
+    nodePort: 30843
+{{- end }}

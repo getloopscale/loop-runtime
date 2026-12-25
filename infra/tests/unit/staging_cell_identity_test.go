@@ -36,7 +36,11 @@ case "$*" in
   *"get --raw /openid/v1/jwks"*) cat "$STUB/jwks-$ctx" ;;
   *"get --raw /.well-known/openid-configuration"*) echo "{\"issuer\":\"https://$ctx.example\"}" ;;
   *"get nodes"*) echo 10.40.0.9 ;;
-  *"apply -f -"*) cat >"$STUB/applied-$ctx" ;;
+  *"get secret openbao-tls"*) printf '%s' "$(printf -- '-----BEGIN CERTIFICATE-----\nopenbao-ca-body\n-----END CERTIFICATE-----\n' | base64 -w0)" ;;
+  *"create secret generic openbao-ca"*)
+    file=$(sed -E 's/.*--from-file=ca.crt=([^ ]+).*/\1/' <<<"$*")
+    printf 'kind: Secret\nname: openbao-ca\nnamespace: %s\nca.crt: %s\n' "$(sed -E 's/.* -n ([^ ]+) .*/\1/' <<<"$*")" "$(cat "$file")" ;;
+  *"apply -f -"*) cat >>"$STUB/applied-$ctx" ;;
   *) echo "unexpected kubectl $*" >&2; exit 99 ;;
 esac
 `,
@@ -109,8 +113,15 @@ func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
 			t.Errorf("cell-1 does not get %q pointing at OpenBao:\n%s", want, applied)
 		}
 	}
-	if s.file("applied-core") != "" {
+	if strings.Contains(s.file("applied-core"), "kind: Service") {
 		t.Error("core's openbao Service is openbao.sh's; cell-identity.sh applied one too")
+	}
+	// The CA of OpenBao's server certificate, which each cluster's cert-manager Vault Issuer
+	// trusts it by, from the secrets cluster's openbao-tls.
+	for _, cluster := range []string{"core", "cell-1"} {
+		if !strings.Contains(s.file("applied-"+cluster), "kind: Secret\nname: openbao-ca\nnamespace: loop-runtime-system\nca.crt: -----BEGIN CERTIFICATE-----\nopenbao-ca-body\n") {
+			t.Errorf("%s does not get loop-runtime-system/openbao-ca with OpenBao's CA:\n%s", cluster, s.file("applied-"+cluster))
+		}
 	}
 }
 
