@@ -191,18 +191,13 @@ CREATE POLICY secret_version_entries_tenant_isolation ON secret_version_entries
 -- Privileges. 000062 and 000063 grant the request role and loop_console every new table by
 -- default, and PUBLIC may execute every new function. The request role writes a scope only
 -- through secret_write and revokes only through secret_revoke_previous_values; it reads its
--- tenant's rows. The worker renders delivery revisions across tenants: it reads which version
--- a scope holds and the names of its secrets, never their ciphertext. loop_console gets none.
+-- tenant's rows. Every path that reads or writes a version runs on the request pool under the
+-- tenant's scope, so the worker gets none, nor does loop_console.
 REVOKE ALL ON secret_version_heads, secret_versions, secret_version_entries FROM PUBLIC;
 REVOKE ALL ON FUNCTION secret_version_immutable_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION secret_write(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BYTEA) FROM PUBLIC;
 REVOKE ALL ON FUNCTION secret_revoke_previous_values(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON secret_version_heads, secret_versions, secret_version_entries FROM loop_runtime_worker;
-GRANT SELECT ON secret_version_heads, secret_versions TO loop_runtime_worker;
-GRANT SELECT (version_id, tenant_id, name) ON secret_version_entries TO loop_runtime_worker;
-CREATE POLICY secret_version_heads_worker_cross_tenant ON secret_version_heads FOR SELECT TO loop_runtime_worker USING (true);
-CREATE POLICY secret_versions_worker_cross_tenant ON secret_versions FOR SELECT TO loop_runtime_worker USING (true);
-CREATE POLICY secret_version_entries_worker_cross_tenant ON secret_version_entries FOR SELECT TO loop_runtime_worker USING (true);
 
 DO $$
 BEGIN

@@ -6,10 +6,11 @@ package raw
 import "testing"
 
 func TestSensitiveTables_PopulatedWithCanonicalEntries(t *testing.T) {
-	// The list MUST contain the 9 canonical sensitive tables
-	// documented in the README and ADR-1 §6 D5.
+	// The list MUST contain the canonical sensitive tables: the 9 of ADR-1 §6 D5 and
+	// secret_version_entries, which holds the ciphertext of every secret version (000114).
 	want := []string{
 		"secrets",
+		"secret_version_entries",
 		"audit_log",
 		"users",
 		"tenants",
