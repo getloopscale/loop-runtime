@@ -37,7 +37,8 @@ const (
 	DefaultBatch = 100
 	// DefaultCallTimeout bounds the request and the decision of one environment, so an
 	// environment whose row is held, or a connection that went silent, holds up only
-	// itself: the next pass asks again. A decision cut short commits nothing.
+	// itself: the next pass asks again. A decision cut short before its commit commits
+	// nothing; one cut short in its commit may have committed, and the next pass reads which.
 	DefaultCallTimeout = 10 * time.Second
 	// DefaultConcurrency is how many environments one pass decides at once, so one slow
 	// environment does not hold the others past their requests' validity.

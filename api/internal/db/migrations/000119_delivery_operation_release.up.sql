@@ -4,10 +4,10 @@
 -- The release of a delivery deploy follows its operation (#1649).
 --
 -- A deploy through the outbox records its release READY. Nothing else moves it: the GitOps
--- activation never sees it, and the reaper leaves it alone. So the end of the operation
--- moves it, in the transaction that ends the operation, through delivery_record_operation_end,
--- which every end of an operation goes through (a decision, a failure, a cancellation, a
--- newer request that supersedes a pending one). The release and the operation's terminal
+-- activation never sees it, and the reaper leaves it alone (StaleReleaseRows, by the index
+-- below). So the end of the operation moves it, in the transaction that ends the operation,
+-- through delivery_record_operation_end, which every end of an operation goes through (a
+-- decision, a failure, a cancellation, a newer request that supersedes a pending one). The release and the operation's terminal
 -- state then commit together, and no path that ends an operation can leave its release
 -- behind.
 --
@@ -18,11 +18,11 @@
 BEGIN;
 
 -- The status of the release a deploy names, after the checks that it exists (LD037) and is
--- of the deploy's environment (LD036); with p_lock, the release's row is locked. Run under
--- the tenant's scope, which releases need for the schema's owner. Takes no row type, so no
--- table of an earlier migration depends on it. Not executable by any role.
+-- of the deploy's environment (LD036). Run under the tenant's scope, which releases need for
+-- the schema's owner. Takes no row type, so no table of an earlier migration depends on it.
+-- Not executable by any role.
 CREATE FUNCTION delivery_release_of(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID,
-    p_release_id TEXT, p_lock BOOLEAN)
+    p_release_id TEXT)
 RETURNS TEXT
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -32,12 +32,7 @@ DECLARE
     rel public.releases;
 BEGIN
     SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
-    IF p_lock THEN
-        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id
-        FOR UPDATE;
-    ELSE
-        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
-    END IF;
+    SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'deploy % of environment % names release %, which tenant % does not have', p_operation_id,
             p_environment_uid, p_release_id, p_tenant_id USING ERRCODE = 'LD037';
@@ -63,7 +58,7 @@ DECLARE
 BEGIN
     prev := current_setting('app.tenant_id', true);
     PERFORM set_config('app.tenant_id', NEW.tenant_id, true);
-    PERFORM public.delivery_release_of(NEW.tenant_id, NEW.environment_uid, NEW.operation_id, NEW.release_id, false);
+    PERFORM public.delivery_release_of(NEW.tenant_id, NEW.environment_uid, NEW.operation_id, NEW.release_id);
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     RETURN NULL;
 END
@@ -90,10 +85,20 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+    env        public.delivery_environments;
     rel_status TEXT;
     rel        public.releases;
 BEGIN
-    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id, true);
+    -- The environment's releases are locked in id order before any is read, as the
+    -- project-delete cascade locks them (LockReleaseStatusesByEnv): this path does not take
+    -- the environment lock, and two writers that lock the same rows in one order cannot
+    -- deadlock or act on a status the other is changing.
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    PERFORM 1 FROM public.releases r
+    WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+    ORDER BY r.id
+    FOR UPDATE;
+    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id);
     IF rel_status NOT IN ('READY', 'PENDING') THEN
         RETURN;
     END IF;
@@ -191,11 +196,15 @@ BEGIN
 END
 $$;
 
-REVOKE ALL ON FUNCTION delivery_release_of(TEXT, UUID, UUID, TEXT, BOOLEAN),
+REVOKE ALL ON FUNCTION delivery_release_of(TEXT, UUID, UUID, TEXT),
     delivery_operations_name_a_release(),
     delivery_end_release(TEXT, UUID, UUID, TEXT, TEXT),
     delivery_step_release(TEXT, TEXT, TEXT, TEXT),
     delivery_record_operation_end(TEXT, UUID, UUID, TEXT, TEXT, TEXT, UUID)
     FROM PUBLIC;
+
+-- The release reaper asks, for each stale release, whether a delivery deploy names it.
+CREATE INDEX delivery_operations_deploy_release ON delivery_operations (tenant_id, release_id)
+    WHERE operation_kind = 'deploy';
 
 COMMIT;

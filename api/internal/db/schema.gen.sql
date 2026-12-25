@@ -806,10 +806,20 @@ CREATE FUNCTION public.delivery_end_release(p_tenant_id text, p_environment_uid 
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE
+    env        public.delivery_environments;
     rel_status TEXT;
     rel        public.releases;
 BEGIN
-    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id, true);
+    -- The environment's releases are locked in id order before any is read, as the
+    -- project-delete cascade locks them (LockReleaseStatusesByEnv): this path does not take
+    -- the environment lock, and two writers that lock the same rows in one order cannot
+    -- deadlock or act on a status the other is changing.
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    PERFORM 1 FROM public.releases r
+    WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+    ORDER BY r.id
+    FOR UPDATE;
+    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id);
     IF rel_status NOT IN ('READY', 'PENDING') THEN
         RETURN;
     END IF;
@@ -1090,7 +1100,7 @@ DECLARE
 BEGIN
     prev := current_setting('app.tenant_id', true);
     PERFORM set_config('app.tenant_id', NEW.tenant_id, true);
-    PERFORM public.delivery_release_of(NEW.tenant_id, NEW.environment_uid, NEW.operation_id, NEW.release_id, false);
+    PERFORM public.delivery_release_of(NEW.tenant_id, NEW.environment_uid, NEW.operation_id, NEW.release_id);
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     RETURN NULL;
 END
@@ -1311,9 +1321,9 @@ BEGIN
 END
 $$;
 
--- Name: delivery_release_of(text, uuid, uuid, text, boolean); Type: FUNCTION; Schema: public; Owner: -
+-- Name: delivery_release_of(text, uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_release_of(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text, p_lock boolean) RETURNS text
+CREATE FUNCTION public.delivery_release_of(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1322,12 +1332,7 @@ DECLARE
     rel public.releases;
 BEGIN
     SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
-    IF p_lock THEN
-        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id
-        FOR UPDATE;
-    ELSE
-        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
-    END IF;
+    SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'deploy % of environment % names release %, which tenant % does not have', p_operation_id,
             p_environment_uid, p_release_id, p_tenant_id USING ERRCODE = 'LD037';
@@ -5327,6 +5332,10 @@ CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_memb
 -- Name: delivery_certification_requests_environment_version; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX delivery_certification_requests_environment_version ON public.delivery_certification_requests USING btree (environment_uid, status_version);
+
+-- Name: delivery_operations_deploy_release; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX delivery_operations_deploy_release ON public.delivery_operations USING btree (tenant_id, release_id) WHERE (operation_kind = 'deploy'::text);
 
 -- Name: delivery_operations_one_pending; Type: INDEX; Schema: public; Owner: -
 

@@ -65,6 +65,8 @@ DROP TRIGGER delivery_operations_name_a_release ON delivery_operations;
 DROP FUNCTION delivery_operations_name_a_release();
 DROP FUNCTION delivery_end_release(TEXT, UUID, UUID, TEXT, TEXT);
 DROP FUNCTION delivery_step_release(TEXT, TEXT, TEXT, TEXT);
-DROP FUNCTION delivery_release_of(TEXT, UUID, UUID, TEXT, BOOLEAN);
+DROP FUNCTION delivery_release_of(TEXT, UUID, UUID, TEXT);
+
+DROP INDEX delivery_operations_deploy_release;
 
 COMMIT;
