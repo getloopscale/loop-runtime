@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
-    runtime.getloopscale.com/schema-generation: "1"
+    runtime.getloopscale.com/schema-generation: "2"
 spec:
   group: runtime.getloopscale.com
   names:
@@ -102,6 +102,135 @@ spec:
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
+                    delivery:
+                      description: |-
+                        Delivery is the environment's delivery record, when its releases reach a cell through
+                        the cell's operator rather than Argo CD. The API writes it when it registers the
+                        environment for delivery, and only the API: the tenant controller projects it into the
+                        cell's EnvironmentRegistration and creates the environment's namespace there. An entry
+                        without it is delivered through GitOps, as before.
+                      properties:
+                        cellID:
+                          description: CellID is the cell the environment is placed
+                            in.
+                          pattern: ^cell-[a-z0-9-]+$
+                          type: string
+                        executionProfile:
+                          description: ExecutionProfile is how the environment's pods
+                            run on the cell.
+                          properties:
+                            priorityClassName:
+                              description: PriorityClassName is the tenant PriorityClass
+                                of the environment's plan.
+                              minLength: 1
+                              type: string
+                            serviceAccountName:
+                              description: |-
+                                ServiceAccountName is the ServiceAccount every pod of the environment
+                                runs as.
+                              minLength: 1
+                              type: string
+                          required:
+                          - priorityClassName
+                          - serviceAccountName
+                          type: object
+                        hosts:
+                          items:
+                            type: string
+                          type: array
+                        identity:
+                          description: |-
+                            EnvironmentIdentity names an environment by the IDs the platform's API gives it.
+                            Names can repeat across tenants and projects; these cannot. Tenant and project IDs
+                            are the API's own (tenant provisioning names tenants tn-...; projects are lower case
+                            DNS labels), and they go into label values, so they fit in 63 characters. Change the
+                            patterns together with the API's outbox (api/internal/db/store, validateDeliveryIdentity).
+                          properties:
+                            environmentUID:
+                              pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                              type: string
+                            projectID:
+                              pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                              type: string
+                            tenantID:
+                              pattern: ^tn-[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$
+                              type: string
+                          required:
+                          - environmentUID
+                          - projectID
+                          - tenantID
+                          type: object
+                        limits:
+                          description: EnvironmentLimits bounds what the environment's
+                            workloads may ask for.
+                          properties:
+                            containerCPU:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: ContainerCPU bounds the CPU limit of each
+                                container.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            containerEphemeralStorage:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: |-
+                                ContainerEphemeralStorage bounds the ephemeral storage limit of each
+                                container.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            containerMemory:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: ContainerMemory bounds the memory limit
+                                of each container.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            maxReplicas:
+                              description: |-
+                                MaxReplicas bounds the replicas of every workload and the maximum of
+                                every scaler.
+                              format: int32
+                              minimum: 1
+                              type: integer
+                          required:
+                          - containerCPU
+                          - containerEphemeralStorage
+                          - containerMemory
+                          - maxReplicas
+                          type: object
+                        placementEpoch:
+                          description: |-
+                            PlacementEpoch is the epoch of the environment's placement in the cell: the API raises
+                            it, and the cell admits only releases of the current one.
+                          format: int64
+                          minimum: 1
+                          type: integer
+                        references:
+                          description: |-
+                            AuthorizedReferences names the objects outside a release that the
+                            environment's objects may reference.
+                          properties:
+                            secrets:
+                              description: |-
+                                Secrets are the Secrets of the namespace that pods may load and that
+                                certificates and routes may name.
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                          type: object
+                      required:
+                      - cellID
+                      - executionProfile
+                      - identity
+                      - limits
+                      - placementEpoch
+                      - references
+                      type: object
                     name:
                       description: |-
                         Name is the environment name (e.g., "production", "staging").

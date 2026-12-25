@@ -251,6 +251,7 @@ func boundsEnvironment(t *testing.T, cell *celltest.Cell) string {
 	registry := cell.As(t, celltest.ServiceAccount(celltest.RegistrySA))
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bounds-env", Labels: map[string]string{
 		"runtime.getloopscale.com/delivery-namespace": "true", "runtime.getloopscale.com/environment": boundsIdentity.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": boundsIdentity.TenantID, "policy.sigstore.dev/include": "true",
 	}}}
 	if err := registry.Create(ctx, ns); err != nil {
 		t.Fatal(err)

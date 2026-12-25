@@ -182,39 +182,51 @@ func deployment(ns, name string, id loopruntimev1.EnvironmentIdentity, image str
 	return d
 }
 
-// recreateNamespace deletes a namespace as the namespace controller would
-// (its contents first, then the kubernetes finalizer; envtest runs no
-// controller manager) and creates it again under the same name.
-func (c *cell) recreateNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Namespace {
+// removeNamespace deletes a namespace as the namespace controller would (its contents first,
+// then the kubernetes finalizer; envtest runs no controller manager) and waits until the name
+// is free. A namespace that does not exist is left alone.
+func (c *cell) removeNamespace(t *testing.T, name string) {
 	t.Helper()
 	ctx := context.Background()
-	for _, list := range []client.ObjectList{&loopruntimev1.EnvironmentReleaseList{}, &loopruntimev1.CellEnvironmentList{}} {
-		if err := c.admin.DeleteAllOf(ctx, objectOf(t, list), client.InNamespace(ns.Name)); err != nil {
-			t.Fatalf("empty namespace %s: %v", ns.Name, err)
-		}
-	}
-	if err := c.admin.Delete(ctx, ns); err != nil {
+	current := &corev1.Namespace{}
+	if err := c.admin.Get(ctx, client.ObjectKey{Name: name}, current); apierrors.IsNotFound(err) {
+		return
+	} else if err != nil {
 		t.Fatal(err)
 	}
-	current := &corev1.Namespace{}
-	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), current); err != nil {
+	for _, list := range []client.ObjectList{&loopruntimev1.EnvironmentReleaseList{}, &loopruntimev1.CellEnvironmentList{}} {
+		if err := c.admin.DeleteAllOf(ctx, objectOf(t, list), client.InNamespace(name)); err != nil {
+			t.Fatalf("empty namespace %s: %v", name, err)
+		}
+	}
+	if err := c.admin.Delete(ctx, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.admin.Get(ctx, client.ObjectKey{Name: name}, current); err != nil {
 		t.Fatal(err)
 	}
 	current.Spec.Finalizers = nil
 	if _, err := c.clientset.CoreV1().Namespaces().Finalize(ctx, current, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("finalize namespace %s: %v", ns.Name, err)
+		t.Fatalf("finalize namespace %s: %v", name, err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{})
+		err := c.admin.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{})
 		if apierrors.IsNotFound(err) {
-			break
+			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("namespace %s still present after finalize: %v", ns.Name, err)
+			t.Fatalf("namespace %s still present after finalize: %v", name, err)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// recreateNamespace deletes a namespace as the namespace controller would and creates it again
+// under the same name.
+func (c *cell) recreateNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Namespace {
+	t.Helper()
+	c.removeNamespace(t, ns.Name)
 	again := deliveryNamespace(ns.Name, ns.Labels[environmentLabel])
 	mustCreate(t, c.registry, again)
 	return again

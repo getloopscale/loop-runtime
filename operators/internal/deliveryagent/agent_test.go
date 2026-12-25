@@ -110,7 +110,10 @@ func newEnv(t *testing.T, epoch int64) *env {
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
 	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
 	e.reg = &loopruntimev1.EnvironmentRegistration{

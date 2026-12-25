@@ -43,6 +43,7 @@
     "sha256:49d03811edd039c5ce5c436823aba1a3ceb0bfcc9a4dfd4b81fd3473e8ab091b"
   ],
   "tenants.runtime.getloopscale.com": [
-    "sha256:0ab6e1f9cae33f7cfe6ef82dfafd513a44b8b2a854c4bfa60eddc34ec9b4ffb5"
+    "sha256:0ab6e1f9cae33f7cfe6ef82dfafd513a44b8b2a854c4bfa60eddc34ec9b4ffb5",
+    "sha256:4cefb154e3553fa7fbe636b7cee3ad5d468a0529a9ea8fc6ec17162c81e4464a"
   ]
 }

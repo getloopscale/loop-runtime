@@ -20,7 +20,7 @@ import (
 func TestEnvironmentReconcile_OptsTheNamespaceIntoImageSignatureChecks(t *testing.T) {
 	s := environmentTestScheme(t)
 	mgmt := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(routedTenant("cell-1"), routedEnvironment()).
+		WithObjects(routedTenant("cell-1"), routedEnvironment(), gitOpsCredential("cell-1")).
 		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
 	cell1 := fake.NewClientBuilder().WithScheme(s).Build()
 	r := &EnvironmentReconciler{Client: mgmt, Scheme: s,
