@@ -260,7 +260,10 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	// environment-deletion needs an app removal, a read of the environment's delivery state and
+	// a read of its environment.deleted event, which the API does not offer yet: the change that
+	// adds them puts the journey in JOURNEYS with its measured duration.
+	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "environment-deletion", "j26"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {
