@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/go-logr/logr"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+)
+
+// ControllerReleaseOperator applies each EnvironmentRelease of the cell through the barrier
+// (releaseapply), as the operator's ServiceAccount, which the barrier fences.
+const ControllerReleaseOperator = "release-operator"
+
+// ReleaseOperatorLeaseName is the release operator's leader election Lease, in the platform
+// namespace. The Lease only says which replica tries to lead: what the barrier admits is
+// decided by the leader generation that replica raises after it acquires the Lease.
+const ReleaseOperatorLeaseName = "release-operator.runtime.getloopscale.com"
+
+// releaseOperatorEvents is the name the release operator's events are reported under.
+const releaseOperatorEvents = "loop-runtime-release-operator"
+
+func runReleaseOperator(ctx context.Context, cfg config, restCfg *rest.Config, scheme *runtime.Scheme) error {
+	mgr, err := ctrl.NewManager(restCfg, releaseOperatorOptions(cfg, scheme))
+	if err != nil {
+		return fmt.Errorf("create manager: %w", err)
+	}
+	if err := addReleaseOperator(mgr, cfg, restCfg, ctrl.Log.WithName("release-operator"), nil); err != nil {
+		return err
+	}
+	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+		return fmt.Errorf("add health check: %w", err)
+	}
+	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		return fmt.Errorf("add ready check: %w", err)
+	}
+	ctrl.Log.WithName("setup").Info("starting cell-operator", "controller", cfg.controller, "platformNamespace", cfg.platformNamespace)
+	return mgr.Start(ctx)
+}
+
+func releaseOperatorOptions(cfg config, scheme *runtime.Scheme) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                  scheme,
+		Metrics:                 metricsserver.Options{BindAddress: cfg.metricsAddr},
+		HealthProbeBindAddress:  cfg.healthProbeAddr,
+		LeaderElection:          true,
+		LeaderElectionID:        ReleaseOperatorLeaseName,
+		LeaderElectionNamespace: cfg.platformNamespace,
+		// A replica that loses the Lease stops its manager and the process exits, so its
+		// generation is never used again: the next acquisition raises a new one.
+		LeaderElectionReleaseOnCancel: true,
+	}
+}
+
+// addReleaseOperator adds to mgr the runnable that, once this replica leads, raises the leader
+// generation and only then registers the release reconciler under it. started, when set, is
+// called with the reconciler's applier once it is registered.
+func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log logr.Logger, started func(*releaseapply.Applier)) error {
+	// Every write of the operator goes through one config, through the effect log and with
+	// the audit IDs the barrier resolves attempts by.
+	writes := rest.CopyConfig(restCfg)
+	if err := releaseapply.RecordEffects(writes, releaseapply.EffectLogFunc(func(e releaseapply.Effect) {
+		log.V(1).Info("effect", "verb", e.Verb, "resource", e.Resource.String(), "subresource", e.Subresource,
+			"namespace", e.Namespace, "name", e.Name, "auditID", e.AuditID, "code", e.Code, "outcome", e.Outcome)
+	})); err != nil {
+		return err
+	}
+	barrier.SendAuditIDs(writes)
+	if cfg.requestTimeout > 0 {
+		writes.Timeout = cfg.requestTimeout
+	}
+	c, err := client.New(writes, client.Options{Scheme: mgr.GetScheme()})
+	if err != nil {
+		return fmt.Errorf("create the release operator's client: %w", err)
+	}
+	dyn, err := dynamic.NewForConfig(writes)
+	if err != nil {
+		return fmt.Errorf("create the release operator's dynamic client: %w", err)
+	}
+	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
+		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started})
+}
+
+// releaseLeader runs on the replica that holds the Lease. It raises the leader generation
+// before anything else, so the release effects send every write under a generation no
+// earlier leader had, and registers the reconciler with it. A raise that fails or that
+// another acquisition took (barrier.ErrGenerationTaken) stops the manager: the process
+// exits and the next acquisition raises again.
+type releaseLeader struct {
+	mgr       ctrl.Manager
+	client    client.Client
+	dynamic   dynamic.Interface
+	namespace string
+	// exempt is the barrier server's list (barrierserver, --startup-namespaces): no record
+	// opens for a namespace the cleanup admission is not sent CREATEs in.
+	exempt []string
+	log    logr.Logger
+	// started, when set, is called with the applier once the reconciler is registered.
+	started func(*releaseapply.Applier)
+}
+
+var _ manager.LeaderElectionRunnable = (*releaseLeader)(nil)
+
+func (l *releaseLeader) NeedLeaderElection() bool { return true }
+
+func (l *releaseLeader) Start(ctx context.Context) error {
+	generation, err := barrier.Generations{Client: l.client, Namespace: l.namespace}.Next(ctx)
+	if err != nil {
+		return fmt.Errorf("raise the leader generation: %w", err)
+	}
+	l.log.Info("leading", "generation", generation)
+	writes := &barrier.Store{Client: l.client, Namespace: l.namespace, Exempt: l.exempt}
+	applier := &releaseapply.Applier{
+		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
+		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation,
+	}
+	r, err := releaseapply.New(releaseapply.Reconciler{
+		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: l.mgr.GetEventRecorder(releaseOperatorEvents),
+	})
+	if err != nil {
+		return err
+	}
+	if err := r.SetupWithManager(l.mgr); err != nil {
+		return fmt.Errorf("register the release reconciler: %w", err)
+	}
+	if l.started != nil {
+		l.started(applier)
+	}
+	<-ctx.Done()
+	return nil
+}

@@ -172,6 +172,25 @@ cellDelivery:
 # The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
 # webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
 # operator writes through it: every registration fails closed.
+  # The release operator (cell-release-operator.yaml): applies the releases through the
+  # barrier, which must be enabled too. On in the cells that deliver by the operator.
+  operator:
+    enabled: false
+    replicas: 2
+    image:
+      registry: ""
+      repository: loopruntime-cell-operator
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: "1"
+        memory: 256Mi
+
 cellBarrier:
   enabled: false
   # Three pods on three nodes; two stay through a node's loss or a voluntary disruption.

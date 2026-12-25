@@ -58,6 +58,9 @@ func run(cfg config) error {
 	if err := loopruntimev1.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("register loop-runtime scheme: %w", err)
 	}
+	if cfg.controller == ControllerReleaseOperator {
+		return runReleaseOperator(ctrl.SetupSignalHandler(), cfg, ctrl.GetConfigOrDie(), scheme)
+	}
 
 	// The credentials are read at the start, so a pod without them fails at once, and
 	// again on every request after a change, so a rotation needs no restart.
