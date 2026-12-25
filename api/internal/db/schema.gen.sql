@@ -919,9 +919,6 @@ BEGIN
         RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s above 0 and at most a day',
             p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
     END IF;
-    -- The cell's row in cells, before its observation: a certification request that finds
-    -- no observation waits on it for a first report still uncommitted (000107).
-    PERFORM 1 FROM public.cells c WHERE c.cell_id = p_cell_id FOR NO KEY UPDATE;
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote. One instant for every column,
     -- so the row holds clock_high_water >= seen_at >= reported_at.
@@ -1234,6 +1231,12 @@ BEGIN
             taken_in := obs.observation_session;
         END IF;
     END IF;
+    -- A status of a report before the one last counted in its session is a message the
+    -- cell overtook: it replaces nothing (a Ready read before a status that counted not
+    -- Ready would otherwise certify).
+    IF taken_in IS NOT NULL AND st.progress_counted_session = taken_in AND p_report_seq < st.progress_counted_seq THEN
+        RETURN 'stale';
+    END IF;
     -- The same content in the same session is unchanged, unless a certification request is
     -- newer than the version the status held was accepted from: then it is taken again, from
     -- the version handed out after the request (ActivationDecision.tla Accept). Once taken
@@ -1414,12 +1417,8 @@ BEGIN
         RETURN;
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
-    IF NOT FOUND THEN
-        -- A first report of the cell still uncommitted holds the cell's row in cells: wait
-        -- for it, then read the observation it wrote.
-        PERFORM 1 FROM public.cells c WHERE c.cell_id = rev.cell_id FOR SHARE;
-        SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
-    END IF;
+    -- A cell's first report still uncommitted is not seen: the request answers that the
+    -- cell is not observed, and the activator asks again.
     IF obs.cell_id IS NOT NULL THEN
         now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
         UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
@@ -1437,13 +1436,12 @@ BEGIN
         RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
         RETURN;
     END IF;
-    -- The version moves by a value of the sequence, never by 1: a request that rolled back
-    -- after a reader saw its version gave that version away, and a later request must not
-    -- hand it out again. The current version plus a value the sequence never gives twice is
-    -- above every version handed out before, the rolled back one included.
+    -- A version is only learnt from delivery_status_versions, a call of its own: no worker
+    -- reads it in the transaction that moved it, so a version a rolled back transaction
+    -- moved to was never handed out (the worker has no SELECT on the cell states or on the
+    -- requests).
     UPDATE public.delivery_cell_states s
-    SET status_version = s.status_version + nextval('public.delivery_certification_versions'),
-        updated_at = clock_timestamp()
+    SET status_version = s.status_version + 1, updated_at = clock_timestamp()
     WHERE s.environment_uid = st.environment_uid AND s.cell_id = st.cell_id
     RETURNING s.status_version INTO v;
     INSERT INTO public.delivery_certification_requests AS c (environment_uid, tenant_id, operation_id, revision,
@@ -2043,15 +2041,6 @@ CREATE TABLE public.delivery_certification_requests (
 
 ALTER TABLE ONLY public.delivery_certification_requests FORCE ROW LEVEL SECURITY;
 
--- Name: delivery_certification_versions; Type: SEQUENCE; Schema: public; Owner: -
-
-CREATE SEQUENCE public.delivery_certification_versions
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
 -- Name: delivery_operations; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_operations (
@@ -2118,6 +2107,7 @@ CREATE TABLE public.delivery_revisions (
     snapshot bytea NOT NULL,
     snapshot_digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_revisions_component_bound CHECK ((cardinality(public.delivery_required_components(snapshot)) <= 64)),
     CONSTRAINT delivery_revisions_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_revisions_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'domain'::text, 'pause'::text, 'resume'::text, 'remove_app'::text, 'compensation'::text, 'move'::text, 'delete'::text, 'run_definition'::text]))),
     CONSTRAINT delivery_revisions_placement_epoch_check CHECK ((placement_epoch >= 1)),
@@ -4598,10 +4588,6 @@ CREATE POLICY delivery_certification_requests_tenant_isolation ON public.deliver
 -- Name: delivery_certification_requests delivery_certification_requests_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_certification_requests_worker_functions ON public.delivery_certification_requests TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
-
--- Name: delivery_certification_requests delivery_certification_requests_worker_reads; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY delivery_certification_requests_worker_reads ON public.delivery_certification_requests FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: delivery_commands; Type: ROW SECURITY; Schema: public; Owner: -
 

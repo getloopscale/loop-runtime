@@ -3,12 +3,33 @@
 -- bodies again. An operation the decision ended stays ended: its terminal is 000106's.
 BEGIN;
 
+-- As the up migration: the tables all at once, never waiting while holding part of them.
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '5 minutes';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE delivery_environments, delivery_revisions, delivery_commands, delivery_cell_states,
+                delivery_cell_observations, delivery_certification_requests IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION 'the rollback of 000107 could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END
+$$;
+
 DROP FUNCTION delivery_cancel(TEXT, UUID, UUID);
 DROP FUNCTION delivery_decide(UUID, UUID);
 DROP FUNCTION delivery_request_certification(UUID, FLOAT8);
+ALTER TABLE delivery_revisions DROP CONSTRAINT delivery_revisions_component_bound;
 DROP FUNCTION delivery_required_components(BYTEA);
 DROP TABLE delivery_certification_requests;
-DROP SEQUENCE delivery_certification_versions;
 
 CREATE OR REPLACE FUNCTION delivery_observe_cell(p_cell_id TEXT, p_session_id UUID, p_report_seq BIGINT,
     p_observation_timeout_seconds FLOAT8)
@@ -246,6 +267,8 @@ BEGIN
     RETURN 'taken';
 END
 $$;
+
+GRANT SELECT ON delivery_cell_states TO loop_runtime_worker;
 
 ALTER TABLE delivery_cell_states DROP COLUMN status_session;
 ALTER TABLE delivery_cell_observations DROP CONSTRAINT delivery_cell_observations_clock,

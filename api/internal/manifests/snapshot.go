@@ -45,6 +45,11 @@ const SnapshotSchemaVersion = 1
 // it first.
 const MaxSnapshotBytes = 512 << 10
 
+// MaxSnapshotComponents is the most component roots a snapshot holds: a status carries at
+// most 64 components (operators/api/v1 ComponentStatus, the outbox's delivery_report_status),
+// and a revision certifies only when one status reports every component of it.
+const MaxSnapshotComponents = 64
+
 // The units a snapshot root may be: OwnershipUnit of operators/api/v1.
 const (
 	snapshotUnitComponent = "component"
@@ -154,6 +159,9 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		}
 		s.Roots = append(s.Roots, roots...)
 		s.Objects = append(s.Objects, objects...)
+	}
+	if components := countComponents(s.Roots); components > MaxSnapshotComponents {
+		return nil, fmt.Errorf("%w: %d components, at most %d: one status reports them all", ErrSnapshotInvalid, components, MaxSnapshotComponents)
 	}
 	slices.SortFunc(s.Roots, func(a, b snapshotRoot) int { return cmp.Compare(a.Name, b.Name) })
 	for i := 1; i < len(s.Roots); i++ {
@@ -377,4 +385,14 @@ func compareSnapshotObjects(a, b snapshotObject) int {
 	name := func(m map[string]any) string { meta, _ := m["metadata"].(map[string]any); return str(meta, "name") }
 	return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(str(a.Manifest, "apiVersion"), str(b.Manifest, "apiVersion")),
 		cmp.Compare(str(a.Manifest, "kind"), str(b.Manifest, "kind")), cmp.Compare(name(a.Manifest), name(b.Manifest)))
+}
+
+func countComponents(roots []snapshotRoot) int {
+	n := 0
+	for _, r := range roots {
+		if r.Unit == snapshotUnitComponent {
+			n++
+		}
+	}
+	return n
 }

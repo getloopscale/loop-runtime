@@ -46,6 +46,10 @@ import (
 // cross-tenant pool. Each carries the evidence; the test also requires that
 // loop_runtime_worker holds no privilege on it.
 var requestPoolOnly = map[string]string{
+	"delivery_cell_states": "read only through PostgresDeliveryOutbox.CellStates and " +
+		"DeliveryDeadlines, which take the tenant from the request (dbtx.TenantScope) and run on the " +
+		"request pool; the worker learns a status version only from delivery_status_versions, and " +
+		"000107 revokes its SELECT so it never reads a version in the transaction that moved it",
 	"preview_slot": "read and written only through StoreDeps.PreviewSlotStore of the request " +
 		"stores (cmd/setup_server.go newEnvironmentHandler and wirePreviews, cmd/setup_github.go " +
 		"preview service); backgroundloops.Deps carries no preview slot store and the controller " +
@@ -181,10 +185,10 @@ func TestTheGrantReplayReadsTheKnownWorkerGrants(t *testing.T) {
 	// 000092 grants the delivery tables SELECT only, and EXECUTE on the functions of the
 	// worker's part.
 	for _, table := range []string{"delivery_environments", "delivery_revisions", "delivery_commands",
-		"delivery_cell_states", "delivery_retired_uids", "delivery_cell_observations", "delivery_cell_observation_sessions"} {
+		"delivery_retired_uids", "delivery_cell_observations", "delivery_cell_observation_sessions"} {
 		if !schema.tableGrants[table]["SELECT"] || schema.tableGrants[table]["INSERT"] || schema.tableGrants[table]["UPDATE"] ||
 			len(schema.columnGrants[table]["UPDATE"]) > 0 {
-			t.Errorf("replay read the grants on %s as %v and columns %v; 000092, 000093, 000099, 000103 and 000105 grant SELECT only", table,
+			t.Errorf("replay read the grants on %s as %v and columns %v; 000092, 000093, 000099, 000103, 000105 and 000107 grant SELECT only", table,
 				schema.tableGrants[table], schema.columnGrants[table])
 		}
 	}

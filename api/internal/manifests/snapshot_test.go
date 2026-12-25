@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -300,6 +301,28 @@ func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
 	}
 	if _, err := RenderSnapshot(withPayload(n + 1)); !errors.Is(err, ErrSnapshotTooLarge) {
 		t.Fatalf("want ErrSnapshotTooLarge one byte above the ceiling, got %v", err)
+	}
+}
+
+// A revision certifies only when one status reports every component of it, and a status
+// holds at most 64: a render of 65 components is refused, one of 64 is not.
+func TestSnapshotHoldsAtMostTheComponentsOneStatusReports(t *testing.T) {
+	withApps := func(n int) RenderInput {
+		in := cellDeliveryModalities()["direct-manual"]
+		app := in.Apps[0]
+		in.Apps = nil
+		for i := range n {
+			a := app
+			a.Name, a.CustomDomains = fmt.Sprintf("app-%02d", i), nil
+			in.Apps = append(in.Apps, a)
+		}
+		return in
+	}
+	if _, err := RenderSnapshot(withApps(MaxSnapshotComponents)); err != nil {
+		t.Fatalf("a render of %d components: %v", MaxSnapshotComponents, err)
+	}
+	if _, err := RenderSnapshot(withApps(MaxSnapshotComponents + 1)); !errors.Is(err, ErrSnapshotInvalid) {
+		t.Fatalf("a render of %d components: %v, want ErrSnapshotInvalid", MaxSnapshotComponents+1, err)
 	}
 }
 
