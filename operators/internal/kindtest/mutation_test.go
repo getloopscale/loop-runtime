@@ -102,24 +102,25 @@ func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.RunWith(t, mutationtest.Config{Tags: []string{"kind"}, Parallel: 1, MutantTimeout: 4 * time.Minute}, mutants)
 }
 
-// sequenceMutants break the property in the stand-in operator of the release sequence tests.
+// sequenceMutants break the property in the operator the release sequence tests run: in the
+// production effects, or in the lifecycle stand-in.
 // They run in a kind cell of their own, with those tests (operator-apply-kind.yml, shard
 // sequences).
 var sequenceMutants = []mutationtest.Mutant{
 	{Name: "the stand-in never retires a root", Edits: []mutationtest.Edit{
-		{File: "release_sequence_driver_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
+		{File: "release_sequence_lifecycle_test.go", From: "\t\t\tif protected[name] {\n", To: "\t\t\tif protected[name] || true {\n"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
 		Cause:    "  orphan: "},
-	{Name: "the stand-in applies over an object it does not own", Edits: []mutationtest.Edit{
-		{File: "release_sequence_driver_test.go", From: "if ref := metav1.GetControllerOf(live); ref == nil || ref.UID != rootUID {",
-			To: "if ref := metav1.GetControllerOf(live); ref != nil && false {"}},
+	{Name: "the effects apply over an object their root does not control", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/effects.go", From: "ref.UID == root.UID && ref.Name == root.Name {",
+			To: "ref.UID == root.UID && ref.Name == root.Name || true {"}},
 		CaughtBy: []string{"TestOkFailFailOkEndsOnTheFourthRelease"},
 		Cause:    "  adopted: "},
 	// The operator's roles let it delete a PodDisruptionBudget: the sweep deletes the third
 	// party's, and only the listing of the cell, not the effect log, can tell.
 	{Name: "the stand-in sweeps the budgets no root owns", Edits: []mutationtest.Edit{
-		{File: "release_sequence_driver_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
-			To: "\tpdbs := d.dyn.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(d.ns)\n" +
+		{File: "release_sequence_lifecycle_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
+			To: "\tpdbs := l.dyn.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(l.ns)\n" +
 				"\tif list, err := pdbs.List(ctx, metav1.ListOptions{}); err == nil {\n" +
 				"\t\tfor _, pdb := range list.Items {\n" +
 				"\t\t\tif len(pdb.GetOwnerReferences()) == 0 {\n" +

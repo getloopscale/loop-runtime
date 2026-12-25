@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+//go:build kind
+
+package kindtest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+)
+
+// sequenceOperator is one process of the cell operator as the release sequence tests run it:
+// the production releaseapply.Reconciler, with the production releaseapply.Applier as its
+// Effects, takes every step up to the revision's objects applied or its stall. What comes after
+// (confirm the revision, abandon a stalled one, retire the roots no revision uses) no
+// production code does yet; lifecycleStandIn does it.
+type sequenceOperator struct {
+	env, ns string
+	rec     *releaseapply.Reconciler
+	reader  client.Client
+	rs      *roots.Store
+	life    *lifecycleStandIn
+}
+
+// newSequenceOperator is one operator process, all of whose requests go through cfg.
+func newSequenceOperator(cfg *rest.Config, env, ns string) (*sequenceOperator, error) {
+	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, err
+	}
+	d, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	disco, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	writes := &barrier.Store{Client: c, Namespace: platformNamespace, Exempt: barrier.ExemptNamespaces(platformNamespace)}
+	rs := &roots.Store{Writes: writes}
+	applier := &releaseapply.Applier{Client: c, Dynamic: d, Reader: c, Writes: writes, Roots: rs, Generation: 1}
+	rec, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: c, Effects: applier, Events: events.NewFakeRecorder(100)})
+	if err != nil {
+		return nil, err
+	}
+	return &sequenceOperator{env: env, ns: ns, rec: rec, reader: c, rs: rs, life: &lifecycleStandIn{
+		env: env, ns: ns, rs: rs, dyn: d,
+		del: &roots.Deleter{Store: rs, Dynamic: d, Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: d}},
+	}}, nil
+}
+
+// errRequeued is a pass of the reconciler that asked to be run again: an attempt still open,
+// or an object that moved since its read.
+var errRequeued = errors.New("the reconciler asked to run again")
+
+// stalled is the Stalled condition the effects set on the release's current generation.
+func stalled(release *loopruntimev1.EnvironmentRelease) *metav1.Condition {
+	c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled)
+	if c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != release.Generation {
+		return nil
+	}
+	return c
+}
+
+// step takes one step towards revision rev and reports whether the environment settled on it:
+// the revision confirmed or abandoned, every root it does not use gone, nothing pending at the
+// barrier.
+func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
+	r, err := o.rs.Get(ctx, o.env)
+	if err != nil {
+		return false, err
+	}
+	if _, prepared := r.Snapshots[rev]; r.Candidate == 0 && prepared {
+		return o.life.retire(ctx, r)
+	}
+	if r.Candidate != 0 && r.Candidate != rev {
+		return false, fmt.Errorf("revision %d is the candidate, not %d", r.Candidate, rev)
+	}
+	release := &loopruntimev1.EnvironmentRelease{}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, release); err != nil {
+		return false, err
+	}
+	if release.Spec.Revision != rev {
+		return false, fmt.Errorf("the release is at revision %d, not %d", release.Spec.Revision, rev)
+	}
+	if c := stalled(release); c != nil && r.Candidate == rev {
+		return false, o.life.abandon(ctx, rev, c)
+	}
+	// Whether this pass runs the effects, decided on the read the reconciler makes next: once
+	// the finalizer and the intent are on record, a pass that ends with no error and no
+	// requeue has applied every object of the revision, or stalled it.
+	effects := release.DeletionTimestamp == nil && slices.Contains(release.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer) && releaseapply.Admit(release).Effects
+	res, err := o.rec.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: o.ns, Name: releaseName}})
+	switch {
+	case err != nil:
+		return false, err
+	case res.Requeue || res.RequeueAfter > 0:
+		return false, fmt.Errorf("%w (after %s)", errRequeued, res.RequeueAfter)
+	case !effects:
+		return false, nil
+	}
+	if err := o.reader.Get(ctx, client.ObjectKey{Namespace: o.ns, Name: releaseName}, release); err != nil {
+		return false, err
+	}
+	if stalled(release) != nil {
+		// The next step abandons it.
+		return false, nil
+	}
+	return false, o.life.confirm(ctx, rev)
+}
