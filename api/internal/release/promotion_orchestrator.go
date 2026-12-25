@@ -327,6 +327,13 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 		return nil
 	})
 	if transitionErr != nil {
+		// The manifests are pushed, so a lock timeout here did not leave the promote undone.
+		// LOCK_TIMEOUT tells the client nothing was done and to send the request again (#1441);
+		// a repeat would promote a second time. The cause is kept as text, not as the type.
+		if errors.Is(transitionErr, loopruntimeerrors.ErrLockTimeout) {
+			return nil, fmt.Errorf("promote: manifests for %s pushed as commit %s, but recording them timed out on the environment lock: %v",
+				req.ToEnv, commitSHA, transitionErr)
+		}
 		return nil, fmt.Errorf("promote: post-push transition for %s: %w", req.ToEnv, transitionErr)
 	}
 
