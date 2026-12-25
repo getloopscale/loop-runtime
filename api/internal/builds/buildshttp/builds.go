@@ -42,10 +42,26 @@ import (
 // AppAutoscalingInput mirrors the CLI autoscaling payload (field names match
 // what the CLI deploy.ts sends — snake_case target_cpu).
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059).
+//
+// Min is a pointer so a request that leaves it out is told apart from one that asks for
+// scale to zero: a missing min means DefaultAutoscalingMin, and scale to zero is only ever
+// an explicit min of 0 (#1240).
 type AppAutoscalingInput struct {
-	Min       int `json:"min,omitempty"`
-	Max       int `json:"max,omitempty"`
-	TargetCPU int `json:"target_cpu,omitempty"`
+	Min       *int `json:"min,omitempty"`
+	Max       int  `json:"max,omitempty"`
+	TargetCPU int  `json:"target_cpu,omitempty"`
+}
+
+// DefaultAutoscalingMin is the fewest replicas of an autoscaled app whose request leaves
+// min out, the descriptor's default (descriptor.DefaultAutoscalingMin).
+const DefaultAutoscalingMin = 1
+
+// MinReplicas is the request's min, or DefaultAutoscalingMin when it left min out.
+func (a *AppAutoscalingInput) MinReplicas() int {
+	if a.Min == nil {
+		return DefaultAutoscalingMin
+	}
+	return *a.Min
 }
 
 // AppInput describes a single app from the CLI request.

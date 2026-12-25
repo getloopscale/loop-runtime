@@ -40,7 +40,7 @@ func (c *DeployCapacityCheck) CheckDeploy(ctx context.Context, tenantID, project
 			in.Port = 8080
 		}
 		if a.Autoscaling != nil {
-			in.Autoscaling = &manifests.AutoscalingConfig{MinReplicas: a.Autoscaling.Min, MaxReplicas: a.Autoscaling.Max, TargetCPU: a.Autoscaling.TargetCPU}
+			in.Autoscaling = &manifests.AutoscalingConfig{MinReplicas: a.Autoscaling.MinReplicas(), MaxReplicas: a.Autoscaling.Max, TargetCPU: a.Autoscaling.TargetCPU}
 		}
 		inputs = append(inputs, in)
 	}

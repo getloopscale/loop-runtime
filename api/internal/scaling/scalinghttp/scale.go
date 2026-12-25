@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
@@ -614,17 +615,17 @@ func (h *ScaleHandler) buildScaleResult(
 }
 
 // buildAutoscaling computes the canonical scaleAutoscaling block, filling
-// what the request left out with the enforcement defaults (max replicas, CPU
-// and memory targets, and the scale-to-zero cooldown when min is 0).
+// what the request left out with the defaults (min 1, as the descriptor's; max
+// replicas, CPU and memory targets; and the scale-to-zero cooldown when min is 0).
 func buildAutoscaling(req *scaleRequest) *scaleAutoscaling {
 	as := &scaleAutoscaling{
 		Max:          valueOr(req.Max, enforcement.DefaultHPAMaxReplicas),
 		CPUTarget:    valueOr(req.CPU, enforcement.DefaultHPACPUTarget),
 		MemoryTarget: valueOr(req.Memory, enforcement.DefaultHPAMemoryTarget),
 	}
-	if req.Min != nil {
-		as.Min = *req.Min
-	}
+	// A request that leaves min out keeps a replica: scale to zero is only an explicit min of
+	// 0, which enforceKEDA checks (#1240).
+	as.Min = valueOr(req.Min, descriptor.DefaultAutoscalingMin)
 	if as.Min == 0 {
 		cooldown := enforcement.DefaultScaleToZeroCooldownSeconds
 		as.Cooldown = &cooldown

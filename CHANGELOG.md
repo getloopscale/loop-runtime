@@ -14,6 +14,7 @@ to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- An autoscaling request that leaves `min` out keeps one replica, on the scale request (`POST /api/v1/projects/{name}/scale`) and on the build request, as the deploy descriptor already did (#1240). Scale to zero is asked for only with `min: 0`. Before, such a scale request was stored as scale to zero without the plan and cluster checks that an explicit `min: 0` meets, and such a build request was refused on a cluster without KEDA or deployed to scale to zero on one with it. A redeploy repeats the `min` its build was stored with, 0 included.
 - A request that cannot get the environment or account lock within its timeout is answered 503 `LOCK_TIMEOUT` with `Retry-After: 1`, no longer 409 (#1441). The change the request asked for was not made, so it may be sent again as it was (the steps a build or a promote runs before its lock, such as provisioning the environment and resyncing its secrets, are safe to run again), and a client that repeats only on 503 with `Retry-After` does so. Secret create and delete answer the same instead of 409 `DEPLOY_IN_PROGRESS`, and 409 stays for conflicts of state that a repeat cannot fix. The answer is not stored under the `Idempotency-Key`, so repeating with the same key reaches the server again. The answer's message says which lock was busy. `engine.yaml` documents the 503 on every operation that answers it, and corrects the rollback 409, which is 404 `NO_PREVIOUS_RELEASE`.
 
 ## [0.6.0] - 2026-12-25
