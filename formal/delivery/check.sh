@@ -26,7 +26,11 @@
 #   distinct states (the product of the one-cell check's states with the same
 #   clock, halved by symmetry; the same count predicts the two-cell quick check
 #   exactly), 10.5 to 16 hours with 4 workers and 155 to 255 GB of disk without
-#   checkpoints, measured on 2026-12-25. Its timeout comes from that measurement.
+#   checkpoints, measured on 2026-12-25. cell-deadlines-liveness-deep (two cells, no
+#   symmetry, a liveness property) has about 79 million states by the same count; on
+#   2026-12-25 it reached 10.6 million in 51 minutes on 3 workers, slowing from 0.41 to
+#   0.22 million a minute while its liveness checks grew with the graph, with 3.9 GB of disk.
+#   Both timeouts come from those measurements.
 #
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
@@ -397,10 +401,10 @@ else
   check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
-  check cell-deadlines-liveness-deep CellDeadlines pass 240
 fi
 
 check cell-deadlines-two-cells-deep CellDeadlines pass 960 extended
+check cell-deadlines-liveness-deep CellDeadlines pass 960 extended
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
   kept=$(mktemp -d)
