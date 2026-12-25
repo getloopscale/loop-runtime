@@ -152,9 +152,12 @@ type BuildStatusResponse struct {
 	// DeployStatus is how the deploy of this build did (see DeployStatusOf).
 	// Absent for a build that has no release in its environment.
 	DeployStatus string `json:"deploy_status,omitempty"`
-	// DeployError says why the deploy failed, as the deploy.sync_failed event
-	// does. Present only when DeployStatus is "failed" and a reason was recorded.
+	// DeployError says why the deploy failed, as its failure event does. Present
+	// only when DeployStatus is "failed" and a reason was recorded.
 	DeployError string `json:"deploy_error,omitempty"`
+	// DeployErrorCode is the typed code of that failure, a value of events.FailureReason
+	// as the failure events carry it. Absent when the failure recorded none.
+	DeployErrorCode string `json:"deploy_error_code,omitempty"`
 }
 
 // AdmissionChecker is the minimal contract the build handler needs from
@@ -560,14 +563,22 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.DeployStatus = DeployStatusOf(statuses[buildID])
 	}
-	if h.failures != nil && resp != nil && resp.DeployStatus == "failed" {
-		reason, err := h.failures.DeployFailureReason(ctx, buildID)
+	// A failed release has a failed deploy. So has a FAILED build with no release whose
+	// deploy the delivery outbox refused: the refusal recorded nothing but its failure.
+	refusable := resp != nil && resp.DeployStatus == "" && resp.Status == "FAILED"
+	if h.failures != nil && resp != nil && (resp.DeployStatus == "failed" || refusable) {
+		failure, err := h.failures.DeployFailure(ctx, buildID)
 		if err != nil {
 			h.logger.Error("deploy failure lookup failed", "build_id", buildID, "tenant_id", uc.TenantID, "error", err)
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 			return
 		}
-		resp.DeployError = reason
+		if refusable && failure.Reason != "" {
+			resp.DeployStatus = "failed"
+		}
+		if resp.DeployStatus == "failed" {
+			resp.DeployError, resp.DeployErrorCode = failure.Reason, failure.Code
+		}
 	}
 
 	httpio.WriteJSON(w, http.StatusOK, resp)

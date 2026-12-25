@@ -92,6 +92,18 @@ func (r FailureReason) Valid() bool {
 	return false
 }
 
+// DeployRefusalReasons are the codes of a build.failed that ends a deploy the delivery
+// outbox refused: the build fails at the refusal, so that event is the deploy's failure.
+var DeployRefusalReasons = []FailureReason{FailureEnvironmentRecovering, FailureDeliveryConflict}
+
+// DeployFailure is why the deploy of a build failed: the text of its latest failure event
+// and that event's reason_code, a value of FailureReason. Both are "" when none was
+// recorded; Code is "" for an event written before events carried one.
+type DeployFailure struct {
+	Reason string
+	Code   string
+}
+
 // DeployFailureEvents are the events that end a deploy as failed after its build
 // succeeded: the stream closes on each, and deploy_error reads the latest.
 var DeployFailureEvents = []string{

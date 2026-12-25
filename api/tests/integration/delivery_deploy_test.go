@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -17,13 +18,16 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
+	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
 )
@@ -569,8 +573,9 @@ func TestBuildReaperNeverTimesOutABuildWhoseDeployIsInTheOutbox(t *testing.T) {
 }
 
 // A refused deploy is asynchronous: its client learns the refusal from the build. The build
-// fails at the first refusal, with the code and message in the error of GET /builds/{id}, one
-// build.failed carrying the code, and no deploy.sync_failed: a recovering environment refuses
+// fails at the first refusal; GET /builds/{id} reads deploy_status failed, deploy_error_code
+// ENVIRONMENT_RECOVERING and the message, and the stream has one build.failed carrying the
+// code and no deploy.sync_failed: a recovering environment refuses
 // every retry, and a retry would only end on the attempt cap with a message that names nothing.
 func TestARefusedDeployReachesItsClientThroughTheBuild(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
@@ -606,22 +611,24 @@ func TestARefusedDeployReachesItsClientThroughTheBuild(t *testing.T) {
 			t.Fatal("the activation reported success for a deploy the outbox refused")
 		}
 
-		status, err := (&buildsadapter.BuildOrchestratorAdapter{Orch: orch, BuildStore: buildStore}).GetBuildStatus(ctx, build.ID)
-		if err != nil {
-			t.Fatalf("GET the build: %v", err)
-		}
-		raw, err := json.Marshal(status)
-		if err != nil {
-			t.Fatalf("marshal the build: %v", err)
-		}
+		handler := buildshttp.NewBuildHandler(&buildsadapter.BuildOrchestratorAdapter{Orch: orch, BuildStore: buildStore}, nil).
+			WithReleaseStatuses(store.NewReleaseStoreSqlc(f.pool)).
+			WithDeployFailures(store.NewPostgresEventStore(f.pool, f.pool))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/builds/"+build.ID, nil).WithContext(ctx)
+		req = routestest.WithChiParam(req, "id", build.ID)
+		req = routestest.WithAuth(req, &auth.UserContext{UserID: doutOwner, TenantID: doutTenant, Role: "owner"})
+		w := httptest.NewRecorder()
+		handler.Get(w, req)
 		var body map[string]any
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Fatalf("unmarshal the build: %v", err)
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("GET /builds/%s = %d %s", build.ID, w.Code, w.Body.String())
 		}
 		message, _ := body["error"].(string)
+		deployError, _ := body["deploy_error"].(string)
 		if body["status"] != "FAILED" || !strings.Contains(message, "[ENVIRONMENT_RECOVERING]") ||
-			!strings.Contains(message, "is recovering from a database restore") {
-			t.Fatalf("GET /builds/%s = %s, want FAILED with the code and the message in error", build.ID, raw)
+			body["deploy_status"] != "failed" || body["deploy_error_code"] != "ENVIRONMENT_RECOVERING" ||
+			!strings.Contains(deployError, "is recovering from a database restore") {
+			t.Fatalf("GET /builds/%s = %s, want FAILED, deploy_status failed, deploy_error_code ENVIRONMENT_RECOVERING and a readable deploy_error", build.ID, w.Body.String())
 		}
 		counts := map[string]int{}
 		rows, err := f.admin.Query(context.Background(),
