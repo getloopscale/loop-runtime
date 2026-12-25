@@ -5,6 +5,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -55,7 +56,8 @@ func (o DeliveryDecisionOutcome) Terminal() bool {
 }
 
 // DeliveryCertificationRequest is one request for a certification of the environment's
-// revision. Its validity runs from IssuedAt by the database's clock.
+// revision. Its validity runs from IssuedAt by the cell's clock in the database. Issued is
+// false when the request still current was returned instead of a new one.
 type DeliveryCertificationRequest struct {
 	ID             string
 	EnvironmentUID string
@@ -63,7 +65,21 @@ type DeliveryCertificationRequest struct {
 	Revision       int64
 	IssuedAt       time.Time
 	ValidUntil     time.Time
+	Issued         bool
 }
+
+// DefaultCertificationValidity is how long a certification request stays valid: the
+// plan's design hypothesis of 30 seconds (section 4.4), to be measured in phase 5.
+const DefaultCertificationValidity = 30 * time.Second
+
+var (
+	// ErrDeliveryObservationUnavailable: the environment's cell is not observed now, so no
+	// request is issued and no decision is taken about its environments.
+	ErrDeliveryObservationUnavailable = errors.New("the environment's cell is not observed")
+	// ErrDeliveryCertificationRequestUnknown: the request names no certification request
+	// of the environment.
+	ErrDeliveryCertificationRequestUnknown = errors.New("the certification request is unknown to the environment")
+)
 
 // DeliveryDecision is the answer of one decision.
 type DeliveryDecision struct {
@@ -77,7 +93,10 @@ type DeliveryDecision struct {
 
 // DeliveryActivator takes the decisions of the delivery path.
 type DeliveryActivator interface {
-	// RequestCertification issues a request for the environment's operation in flight.
+	// RequestCertification issues a request for the environment's operation in flight, or
+	// returns the one still current. No operation in flight is
+	// ErrDeliveryOperationNotInFlight, a revision the cell has not acknowledged
+	// ErrDeliveryNotAcknowledged, and a cell not observed ErrDeliveryObservationUnavailable.
 	RequestCertification(ctx context.Context, environmentUID string) (DeliveryCertificationRequest, error)
 	// Activate decides on a request: activated, or why not.
 	Activate(ctx context.Context, environmentUID, requestID string) (DeliveryDecision, error)

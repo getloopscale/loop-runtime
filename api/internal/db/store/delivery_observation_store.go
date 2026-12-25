@@ -49,6 +49,9 @@ type DeliveryDeadlineSettings struct {
 	// session by it.
 	ObservationTimeout time.Duration
 	Progress           time.Duration
+	// CertificationValidity is how long a certification request the outbox issues stays
+	// valid (ports.DefaultCertificationValidity when zero; at most 300 seconds).
+	CertificationValidity time.Duration
 }
 
 func (s DeliveryDeadlineSettings) observationTimeout() time.Duration {
