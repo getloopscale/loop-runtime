@@ -810,13 +810,17 @@ DECLARE
     rel_status TEXT;
     rel        public.releases;
 BEGIN
-    -- The environment's releases are locked in id order before any is read, as the
-    -- project-delete cascade locks them (LockReleaseStatusesByEnv): this path does not take
-    -- the environment lock, and two writers that lock the same rows in one order cannot
-    -- deadlock or act on a status the other is changing.
+    -- The releases this end may change, its own and the environment's ACTIVE one, are locked
+    -- in id order before any is read. The project-delete cascade locks all of the
+    -- environment's releases in that order (LockReleaseStatusesByEnv), so the two cannot
+    -- deadlock, and neither acts on a status the other is changing: this path does not take
+    -- the environment lock. No other release is locked: a rollback and the GitOps activation
+    -- lock theirs in an order of their own, and an end that held one of them could close a
+    -- cycle.
     SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
     PERFORM 1 FROM public.releases r
     WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+      AND (r.id = p_release_id OR r.status = 'ACTIVE')
     ORDER BY r.id
     FOR UPDATE;
     rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id);
