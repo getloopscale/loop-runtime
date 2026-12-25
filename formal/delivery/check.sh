@@ -317,13 +317,17 @@ check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
 
 # Restore completeness after a total loss (hypothesis H1 of RestoreRecovery, #1309):
-# confirm only below a bound written ahead, and judge the highest of every version.
-check restore-completeness RestoreCompleteness pass 2
+# confirm only below a bound written ahead with conditional PUTs, fence the object before
+# listing it, and require the newest bound to be still in retention.
+check restore-completeness RestoreCompleteness pass 3
 check restore-completeness-witness RestoreCompleteness invariant:CompleteAfterConfirmingUnreached 2
 check restore-completeness-witness-gap RestoreCompleteness invariant:RequiredAfterGapUnreached 2
-check restore-completeness-witness-gap-above-bound RestoreCompleteness invariant:CompleteDespiteGapUnreached 2
+check restore-completeness-witness-gap-above-bound RestoreCompleteness invariant:CompleteDespiteGapUnreached 3
 check restore-completeness-without-bound-ahead RestoreCompleteness invariant:CompleteHoldsConfirmed 2
-check restore-completeness-without-all-versions RestoreCompleteness invariant:CompleteHoldsConfirmed 2
+check restore-completeness-without-conditional RestoreCompleteness invariant:CompleteHoldsConfirmed 3
+check restore-completeness-without-fence RestoreCompleteness invariant:CompleteHoldsConfirmed 2
+check restore-completeness-without-locked RestoreCompleteness invariant:CompleteHoldsConfirmed 3
+check restore-completeness-without-prefix RestoreCompleteness invariant:CompleteContainsConfirmedHistory 2
 
 # Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
 check operator-upgrade OperatorUpgrade pass 2
