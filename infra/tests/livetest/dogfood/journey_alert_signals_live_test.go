@@ -109,6 +109,16 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "exists while an application is progressing",
 		Evidence: `argocd_app_info`,
 	},
+	// The write barrier is off on staging (cellBarrier.enabled defaults to false, #1538):
+	// both entries come out when a staging cell runs it.
+	`kube_deployment_status_replicas_available{namespace="loop-runtime-system",deployment="loop-runtime-barrier"}`: {
+		Reason:   "no staging cell runs the write barrier (#1538), so it has no Deployment",
+		Evidence: `kube_deployment_status_replicas_available{namespace="loop-runtime-system"}`,
+	},
+	`apiserver_admission_webhook_rejection_count{error_type="calling_webhook_error",name=~".*(barrier|exclusive)\\.runtime\\.getloopscale\\.com|scale-(bounds|chain)\\.runtime\\.getloopscale\\.com"}`: {
+		Reason:   "no staging cell runs the write barrier (#1538), so no API server calls its webhooks",
+		Evidence: `apiserver_admission_webhook_rejection_count`,
+	},
 	`kubelet_volume_stats_used_bytes{persistentvolumeclaim=~".*tempo.*"}`: {
 		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
 		Evidence: `kubelet_running_pods{cluster="core"}`,
