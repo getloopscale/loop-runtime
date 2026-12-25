@@ -1031,7 +1031,7 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 		}
 		results <- result{"decision", err}
 	}()
-	f.waitBlockedCount(t, holder, 1)
+	decision := f.waitBehind(t, "delivery_decide(", holder)
 	// The next operation's start waits for the decision's hold on the environment's row.
 	go func() {
 		tx, _ := f.begin(t, doutTenant)
@@ -1056,8 +1056,9 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 		}
 		results <- result{"report", err}
 	}()
-	// The decision behind the holder, the start and the report behind the decision.
-	f.waitBlockedCount(t, holder, 3)
+	// The start and the report behind the decision, which waits behind the holder.
+	f.waitBehind(t, "delivery_begin_operation(", decision)
+	f.waitBehind(t, "delivery_report_status(", decision)
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1285,4 +1286,46 @@ func TestARevisionHoldsAtMostTheComponentsOneStatusReports(t *testing.T) {
 	}
 	in.Snapshot = snapshotOf("bound", names(64)...)
 	f.beginOp(t, in)
+}
+
+// A status of a new session is taken whatever report number an ended session reached: a
+// report of the new session overtakes nothing of the ended one.
+func TestAStatusOfANewSessionIsTakenWhateverTheEndedSessionReached(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-new-session-seq", "web")
+	ended, current := uuid.NewString(), uuid.NewString()
+	for seq := int64(1); seq <= 3; seq++ {
+		f.observe(t, "cell-0", ended, seq)
+	}
+	f.statusIn(t, env, "uid-1", ended, 3, false, component(env, rev, "web", "Stalled"))
+	f.observe(t, "cell-0", current, 1)
+	r := f.request(t, env)
+	if !f.statusIn(t, env, "uid-1", current, 1, true, component(env, rev, "web", "Ready")) {
+		t.Fatal("the new session's first status was not taken")
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// waitBehind waits until the one backend that runs call waits on a lock that the backend
+// blocker holds, and returns its pid.
+func (f decisionFixture) waitBehind(t *testing.T, call string, blocker int32) int32 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for {
+		var pids []int32
+		if err := f.admin.QueryRow(ctx, `SELECT COALESCE(array_agg(pid), '{}') FROM pg_stat_activity
+			WHERE pid <> pg_backend_pid() AND strpos(query, $1) > 0 AND state = 'active'
+			  AND $2::int = ANY (pg_blocking_pids(pid))`, call, blocker).Scan(&pids); err != nil {
+			t.Fatalf("the wait of %s behind %d: %v", call, blocker, err)
+		}
+		switch len(pids) {
+		case 0:
+		case 1:
+			return pids[0]
+		default:
+			t.Fatalf("%d backends run %s behind %d, want one", len(pids), call, blocker)
+		}
+	}
 }
