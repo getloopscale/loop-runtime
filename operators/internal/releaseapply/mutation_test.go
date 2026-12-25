@@ -15,15 +15,27 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
-		Cause:    "the status write after a lost answer:"},
+		Cause:    "want the lost one ended first"},
+	{Name: "the hand back writes to a release that replaced the one read", Edits: []mutationtest.Edit{
+		{File: "../barrier/apply.go", From: "if o.follows != nil && live.GetUID() != o.follows.uid {", To: "if false && o.follows != nil && live.GetUID() != o.follows.uid {"}},
+		CaughtBy: []string{"TestAHandBackFollowsTheReleaseItRead"},
+		Cause:    "under a hand back decided on the release it replaced"},
+	{Name: "the recovery does not follow its read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status())"}},
+		CaughtBy: []string{"TestARecoveryFollowsTheReleaseItRead"},
+		Cause:    "under a recovery decided on the release it replaced"},
+	{Name: "the recovery drops the answer to its hand back", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if rerr := a.resolve(ctx, Environment(release), err); rerr != nil {", To: "if rerr := error(nil); rerr != nil {"}},
+		CaughtBy: []string{"TestARecoveryEndsItsHandBackOnItsAnswer"},
+		Cause:    "after the denied hand back, want its answer to end it"},
+	{Name: "a stalled release leaves its last status write open", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if _, err := a.statusWriter(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {", To: "if _, err := (*barrier.Writer)(nil), error(nil); errors.Is(err, barrier.ErrAttemptPending) {"}},
+		CaughtBy: []string{"TestAStalledReleaseEndsItsLastStatusWrite"},
+		Cause:    "open on a stalled release after its pass"},
 	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false {"}},
+		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false && barrier.HeldByAttempts(release, \"status\") {"}},
 		CaughtBy: []string{"TestTheReconcilerHandsBackAStatusLeftWithAnAttempt"},
 		Cause:    "entries of attempts left on the status after the reconciler's passes"},
-	{Name: "the hand back runs before the write's identity is checked", Edits: []mutationtest.Edit{
-		{File: "../barrier/apply.go", From: "\tif o.follows != nil {\n\t\t// Before the hand back", To: "\tif false {\n\t\t// Before the hand back"}},
-		CaughtBy: []string{"TestAStatusWriteFollowsTheReleaseItRead"},
-		Cause:    "under a write decided on the release it replaced"},
 	{Name: "the reconciler's intent goes around the barrier", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "r.Effects.RecordStatus(ctx, release, d.Status)", To: "RecordStatus(ctx, r.Client, release, d.Status)"}},
 		CaughtBy: []string{"TestTheReconcilersStatusWritesGoThroughTheBarrier"},
