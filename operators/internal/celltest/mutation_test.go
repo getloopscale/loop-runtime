@@ -12,7 +12,7 @@ import (
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
 		{Name: "helm builds and renders the repository's chart in place", Edits: []mutationtest.Edit{
-			{File: "celltest.go", From: "\tchart = ChartWorkingCopy(t, chart)\n", To: "\tif err := buildDependencies(chart); err != nil {\n\t\tt.Fatal(err)\n\t}\n"}},
+			{File: "celltest.go", From: "\tchart = ChartWorkingCopy(t, chart)\n", To: "\tif out, err := exec.Command(\"helm\", \"dependency\", \"build\", chart).CombinedOutput(); err != nil {\n\t\tt.Fatalf(\"%v: %s\", err, out)\n\t}\n"}},
 			CaughtBy: []string{"TestHelmTemplateNeverWritesTheRepositoryChart"},
 			Cause:    "rendering wrote in the repository's chart directories"},
 	})

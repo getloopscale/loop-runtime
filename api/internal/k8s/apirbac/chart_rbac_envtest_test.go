@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,8 +155,11 @@ func start(t *testing.T) *harness {
 // applies its identity and RBAC documents.
 func (h *harness) applyChartRBAC(ctx context.Context, t *testing.T) {
 	t.Helper()
-	chart := repoPath(t, "charts", "loop-runtime-api")
-	run(t, "helm", "dependency", "build", chart)
+	// A copy with its dependency built, outside the repository (pkg/chartcopy, #1503).
+	chart, err := chartcopy.Copy(t.TempDir(), repoPath(t, "charts", "loop-runtime-api"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := run(t, "helm", "template", "loop-runtime-api", chart,
 		"--namespace", controlPlaneNamespace, "-f", filepath.Join(chart, "values-bootstrap.yaml"))
 

@@ -46,6 +46,7 @@ package chartrender
 import (
 	"errors"
 	"fmt"
+	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -303,10 +304,12 @@ func NewOptions(chartPath, envValuesFile string) (*helm.Options, error) {
 			"of every render test: %w", err)
 	}
 
-	// Resolve dependencies if chart has them (D11).
-	// Uses sync.Once cache (resolveDeps) so parallel tests on the same
-	// chart do not all race for helm's lock file → OOM.
-	if err := resolveDeps(chartPath); err != nil {
+	// Resolve dependencies if chart has them (D11). A chart of the repository's
+	// charts/ is built once per machine outside the repository (pkg/chartcopy,
+	// #1503), and RenderTemplate renders that copy. The others keep the sync.Once
+	// cache (resolveDeps) so parallel tests on the same chart do not all race for
+	// helm's lock file → OOM.
+	if _, err := renderablePath(chartPath); err != nil {
 		return nil, err
 	}
 
@@ -415,7 +418,11 @@ func RenderTemplate(t *testing.T, opts *helm.Options, chartPath, releaseName str
 	renderCacheMutex.Unlock()
 
 	entry.once.Do(func() {
-		entry.output = helm.RenderTemplate(t, opts, chartPath, releaseName, templates)
+		path, err := renderablePath(chartPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry.output = helm.RenderTemplate(t, opts, path, releaseName, templates)
 	})
 
 	return entry.output
@@ -427,7 +434,33 @@ func RenderTemplate(t *testing.T, opts *helm.Options, chartPath, releaseName str
 // through the facade so dependency resolution and chart-name resolution apply.
 func RenderTemplateE(t *testing.T, opts *helm.Options, chartPath, releaseName string, templates []string) (string, error) {
 	t.Helper()
-	return helm.RenderTemplateE(t, opts, chartPath, releaseName, templates)
+	path, err := renderablePath(chartPath)
+	if err != nil {
+		return "", err
+	}
+	return helm.RenderTemplateE(t, opts, path, releaseName, templates)
+}
+
+// renderablePath is the directory helm renders for chartPath, its dependencies resolved. A chart
+// of the repository's charts/ renders from the machine's chart cache, built outside the
+// repository (pkg/chartcopy): helm dependency build never writes in it, since other test
+// processes read it (#1503). Any other chart has its dependencies updated in place.
+func renderablePath(chartPath string) (string, error) {
+	root, err := RepoRoot()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(chartPath)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(filepath.Join(root, "charts"), abs); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		return chartcopy.Resolve(abs)
+	}
+	if err := resolveDeps(chartPath); err != nil {
+		return "", err
+	}
+	return chartPath, nil
 }
 
 // kindAndAPI is a minimal struct for sniffing kind from a YAML doc.
