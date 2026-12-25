@@ -38,7 +38,7 @@ actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostC
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds ResidualJobGoes".split()
 constrained = set()  # a constraint or reads at one moment remove behaviors, so they may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
-        invs=invariants, props=None, constraint=None, acts=actions, split=True):
+        invs=invariants, props=None, constraint=None, acts=actions, split=True, symmetry=True):
     lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
              f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
              f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}",
@@ -48,7 +48,7 @@ def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, ou
         lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
     else:
         lines += ["SPECIFICATION Spec"]
-        if len(pods) > 1: lines += ["SYMMETRY PodSymmetry"]
+        if len(pods) > 1 and symmetry: lines += ["SYMMETRY PodSymmetry"]
         lines += ["INVARIANTS " + " ".join(invs)]
         if acts: lines += ["PROPERTIES " + " ".join(acts)]
     if constraint:
@@ -124,6 +124,14 @@ for i, a in enumerate(names):
             cfg(name, f"Liveness, every guard on, with {a}, {b} and {c} and every other feature off (deep profile only).",
                 pods, props=liveness, **kw)
             LIVE_TRIPLES.append(name)
+# Every feature at once, in TLC's simulation mode (#1532, part (c) of the exit criterion of phase
+# 6.1): random behaviors to a large depth, checking every safety property. It proves nothing
+# (induction.sh proves the safety properties for these constants); it is one more signal, and a
+# violation it finds is a counterexample of the full model. Simulation takes no symmetry.
+cfg("runs-simulate", "Every feature at once, every guard on, in simulation mode (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True, symmetry=False)
+cfg("runs-simulate-live", "Liveness with every feature at once, every guard on, in simulation mode (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True, props=liveness)
 # Reports that arrive late, after newer ones and after the cell changed: what the API decides
 # on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
 # made after. No order between reports is assumed.
@@ -329,6 +337,8 @@ CHECKS += [
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
+    ("deep", "runs-simulate", "WorkflowRun", "simulate:100000", 150),
+    ("deep", "runs-simulate-live", "WorkflowRun", "simulate:5000", 150),
 ] + [("deep", name, "WorkflowRun", "pass", 600) for name in LIVE_PAIRS + LIVE_TRIPLES]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
