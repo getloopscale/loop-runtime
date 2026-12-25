@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
@@ -16,8 +19,9 @@ import (
 
 // The decision that ends a delivery operation (migration 000107;
 // formal/delivery/ActivationDecision.tla). RequestCertification and Activate run on the
-// worker pool, across tenants, each in a statement the database commits; Cancel is scoped
-// to the tenant of ctx. The rules are the
+// worker pool, across tenants, each alone in a READ COMMITTED transaction of its own that
+// is repeated as InDeliveryWorkerTransaction says; Cancel is scoped to the tenant of ctx.
+// EnvironmentsToDecide lists the environments the decision worker takes. The rules are the
 // database functions'; this file maps their answers.
 
 var _ ports.DeliveryActivator = (*PostgresDeliveryOutbox)(nil)
@@ -38,14 +42,16 @@ func (o *PostgresDeliveryOutbox) RequestCertification(ctx context.Context, envir
 		return ports.DeliveryCertificationRequest{}, err
 	}
 	what := "certification request of environment " + environmentUID
-	// The request runs in a statement the database commits: a caller's transaction that
-	// rolled back would have shown its version for nothing.
+	// The request runs in a transaction of its own: a caller's transaction that rolled
+	// back would have shown its version for nothing.
 	pool, err := o.ownPool("request a certification")
 	if err != nil {
 		return ports.DeliveryCertificationRequest{}, err
 	}
-	row, err := generated.New().RequestDeliveryCertification(ctx, pool, generated.RequestDeliveryCertificationParams{
-		EnvironmentUid: envUID, ValiditySeconds: o.Deadlines.certificationValidity().Seconds(),
+	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.RequestDeliveryCertificationRow, error) {
+		return generated.New().RequestDeliveryCertification(ctx, tx, generated.RequestDeliveryCertificationParams{
+			EnvironmentUid: envUID, ValiditySeconds: o.Deadlines.certificationValidity().Seconds(),
+		})
 	})
 	if err != nil {
 		return ports.DeliveryCertificationRequest{}, deliveryError(what, err)
@@ -103,8 +109,10 @@ func (o *PostgresDeliveryOutbox) Activate(ctx context.Context, environmentUID, r
 	if err != nil {
 		return ports.DeliveryDecision{}, err
 	}
-	row, err := generated.New().DecideDelivery(ctx, pool, generated.DecideDeliveryParams{
-		EnvironmentUid: envUID, RequestID: reqID,
+	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.DecideDeliveryRow, error) {
+		return generated.New().DecideDelivery(ctx, tx, generated.DecideDeliveryParams{
+			EnvironmentUid: envUID, RequestID: reqID,
+		})
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)
@@ -135,4 +143,31 @@ func (o *PostgresDeliveryOutbox) Cancel(ctx context.Context, environmentUID, ope
 		return ports.DeliveryDecision{}, deliveryError(what, err)
 	}
 	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
+}
+
+// EnvironmentsToDecide lists, across tenants, the serving environments whose operation in
+// flight ends by a decision, in UUID order after after ("" for the first), at most limit.
+func (o *PostgresDeliveryOutbox) EnvironmentsToDecide(ctx context.Context, after string, limit int) ([]string, error) {
+	// The nil UUID names no environment, so the first page starts after it.
+	from := pgtype.UUID{Valid: true}
+	if after != "" {
+		var err error
+		if from, err = parseDeliveryUUID("environment", after); err != nil {
+			return nil, err
+		}
+	}
+	if limit < 1 || limit > 1000 {
+		return nil, fmt.Errorf("delivery outbox: environments to decide: a limit of %d is not 1 to 1000: %w", limit, ports.ErrDeliveryInvalidRequest)
+	}
+	rows, err := generated.New().DeliveryEnvironmentsToDecide(ctx, db.Generated(o.DB), generated.DeliveryEnvironmentsToDecideParams{
+		After: from, Batch: int32(limit), //nolint:gosec // bounded above
+	})
+	if err != nil {
+		return nil, deliveryError("environments to decide", err)
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, pgtypeUUIDToString(r))
+	}
+	return out, nil
 }
