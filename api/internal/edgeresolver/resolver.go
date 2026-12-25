@@ -188,6 +188,13 @@ func (r *Resolver) Handler() http.Handler {
 			w.WriteHeader(http.StatusOK)
 		}
 	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		if _, err := r.lookup(""); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	})
 	return mux
 }
 

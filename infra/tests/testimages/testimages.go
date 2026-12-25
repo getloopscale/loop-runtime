@@ -16,7 +16,11 @@ const (
 
 	// OpenBao is the server version the openbao chart installs.
 	OpenBao = "quay.io/openbao/openbao:2.5.4@sha256:436eaf9778cad75507ff70ea26ace30dcbe15606e619ac3823495663d7f7c115"
+
+	// Alpine is the base of the loopedge image (infra/images/loop-edge/Dockerfile). The edge
+	// test runs the staging host's Caddy binary and the edge resolver in it.
+	Alpine = "mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2"
 )
 
 // All is every image the tests pull.
-var All = []string{Postgres, Promtail, OpenBao}
+var All = []string{Postgres, Promtail, OpenBao, Alpine}

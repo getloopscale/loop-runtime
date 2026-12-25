@@ -217,3 +217,30 @@ func TestWhileTheStoreIsDownNoNewEntryIsAccepted(t *testing.T) {
 		}
 	}
 }
+
+// /healthz says whether the resolver can answer: 200 with an index younger than the maximum
+// age, 503 without one, so a supervisor can tell a resolver that refuses everything.
+func TestHealthReportsWhetherTheIndexCanBeTrusted(t *testing.T) {
+	store := &fakeStore{err: errors.New("the store is down")}
+	r, c := newTestResolver(t, store)
+	health := func() int {
+		rec := httptest.NewRecorder()
+		r.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		return rec.Code
+	}
+	_ = r.Refresh(context.Background())
+	if got := health(); got != http.StatusServiceUnavailable {
+		t.Fatalf("no index yet: /healthz %d, want 503", got)
+	}
+	store.set(map[string]string{}, nil)
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := health(); got != http.StatusOK {
+		t.Fatalf("fresh index: /healthz %d, want 200", got)
+	}
+	c.t = c.t.Add(time.Hour + time.Second)
+	if got := health(); got != http.StatusServiceUnavailable {
+		t.Fatalf("index past the maximum age: /healthz %d, want 503", got)
+	}
+}

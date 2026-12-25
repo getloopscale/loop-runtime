@@ -1,0 +1,33 @@
+# The edge resolver of staging (api/cmd/edge-resolver): answers the edge's Caddy which cell
+# serves a custom domain, from the routes store the API publishes to, so the domain keeps its
+# certificate and its traffic while the API is down (#1632). infra/staging/edge/resolver.sh
+# builds it from the deployed commit and installs this unit; `task staging:edge` writes
+# /etc/loop-runtime-edge/resolver.env.
+[Unit]
+Description=Edge resolver of staging (custom domain routes from the routes store)
+After=network-online.target aws-emulator.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/loop-runtime-edge/resolver.env
+# The emulator's keys, which only root reads. A credential is read when the unit starts, and a
+# rebuild writes new keys, so `task staging:edge` restarts the unit.
+LoadCredential=aws-config:/var/lib/aws-emulator/.aws/emulator/9597/config
+LoadCredential=aws-credentials:/var/lib/aws-emulator/.aws/emulator/9597/emulator_credentials
+Environment=AWS_CONFIG_FILE=%d/aws-config
+Environment=AWS_SHARED_CREDENTIALS_FILE=%d/aws-credentials
+ExecStart=/usr/local/bin/loop-runtime-edge-resolver
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
