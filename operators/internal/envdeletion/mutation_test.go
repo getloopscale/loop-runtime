@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package envdeletion_test
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// The negative controls: each mutant breaks one guard of the deletion step and names the
+// tests that must fail with it, and what they must say (see package mutationtest).
+var mutants = []mutationtest.Mutant{
+	{Name: "the deletion does not wait for the writes admitted before the close", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tif len(open) > 0 {\n\t\tids :=", To: "\tif len(open) > 0 && false {\n\t\tids :="},
+		{File: "deletion.go", From: "\tif !r.Drained() {\n\t\treturn pending(ReasonEvidenceUnavailable", To: "\tif false {\n\t\treturn pending(ReasonEvidenceUnavailable"}},
+		CaughtBy: []string{"TestAdmittedCreateHeldDuringTheDeletionKeepsItPending"},
+		Cause:    "want DeletionPending with EvidenceUnavailable"},
+	{Name: "a namespace of another UID is deleted", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tif n.UID != types.UID(ns.UID) {\n\t\treturn nil, fmt.Sprintf", To: "\tif false {\n\t\treturn nil, fmt.Sprintf"}},
+		CaughtBy: []string{"TestNamespaceOfAnotherIdentityIsNotDeleted"},
+		Cause:    "want NamespaceNotExclusive"},
+	{Name: "the registration and the record are not compared", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tif !slices.Equal(names, recorded) {", To: "\tif false {"}},
+		CaughtBy: []string{"TestNamespacesMustBeTheRecordsAndTheRegistrations"},
+		Cause:    "want NamespaceNotExclusive"},
+	{Name: "a namespace without its hold is deleted", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tif _, err := d.Verifier.Inventory(ctx, ns.Name, r.GVRs()); err != nil {", To: "\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestNamespaceWithoutItsHoldIsNotDeleted"},
+		Cause:    "want NamespaceNotExclusive"},
+	{Name: "the inventory does not read the hold", Edits: []mutationtest.Edit{
+		{File: "../barrier/absence.go", From: "\tif err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: HoldName}, hold); err != nil {\n\t\tif apierrors.IsNotFound(err) {\n\t\t\treturn nil, fmt.Errorf(\"%w: namespace %s has no hold\"", To: "\tif err := error(nil); err != nil {\n\t\tif apierrors.IsNotFound(err) {\n\t\t\treturn nil, fmt.Errorf(\"%w: namespace %s has no hold\""},
+		{File: "../barrier/absence.go", From: "\tif err := held(hold); err != nil {\n\t\treturn nil, err\n\t}\n\tresources, err := v.resources(recorded)", To: "\t_ = hold\n\tresources, err := v.resources(recorded)"}},
+		CaughtBy: []string{"TestNamespaceWithoutItsHoldIsNotDeleted"},
+		Cause:    "want NamespaceNotExclusive"},
+	{Name: "the namespaces are deleted in the registration's order", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tsort.SliceStable(ordered, func(i, j int) bool { return rank[ordered[i].Role] < rank[ordered[j].Role] })", To: "\t_ = sort.SliceStable"}},
+		CaughtBy: []string{"TestApplicationNamespaceIsDeletedFirst"},
+		Cause:    "were deleted in the order"},
+	{Name: "the release's finalizer goes before the namespace controller deletes it", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\t\tif rel.DeletionTimestamp == nil || rel.Spec.Identity.EnvironmentUID != environment ||", To: "\t\tif rel.Spec.Identity.EnvironmentUID != environment ||"}},
+		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases"},
+		Cause:    "lost its finalizer before the namespace controller deleted it"},
+	{Name: "the release's finalizer is kept", Edits: []mutationtest.Edit{
+		{File: "deletion.go", From: "\tfor _, ns := range ordered {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {", To: "\tfor _, ns := range ordered[:0] {\n\t\tif err := d.releaseReleases(ctx, environment, ns); err != nil {"}},
+		CaughtBy: []string{"TestTerminatingNamespaceTakesTheReleases", "TestAdmittedCreateHeldDuringTheDeletionKeepsItPending"},
+		Cause:    "once the namespace"},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	mutationtest.Run(t, mutants)
+}

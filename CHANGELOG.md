@@ -12,6 +12,10 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The cell operator can end an environment on the write barrier (`envdeletion.Deleter`, #1247). A step closes the environment's record. It deletes nothing while a write admitted before the close has no evidence of its end, and reports `DeletionPending` with `EvidenceUnavailable` and the attempts it waits for. A timeout never counts as that evidence. With the record drained, it checks each namespace before the first DELETE: the namespace must be the one the registration authorizes and the record names, with the same UID, labeled for the environment, held by the operator and listed in full. Otherwise it reports `NamespaceNotExclusive`. It then deletes the application namespace and after it the execution namespace, each on condition of the UID and resourceVersion it read. The operator never deletes a release: it removes its finalizer only from a release the namespace controller is deleting, in a terminating namespace. The environment reaches `Deleted` only on the barrier's proof of absence, and `AbsenceNotProven` says what is left until then. `barrier.Verifier.Inventory` lists a namespace through its hold. No operator binary runs the deletion yet.
+
 ### Changed
 
 - A request that cannot get the environment or account lock within its timeout is answered 503 `LOCK_TIMEOUT` with `Retry-After: 1`, no longer 409 (#1441). The change the request asked for was not made, so it may be sent again as it was (the steps a build or a promote runs before its lock, such as provisioning the environment and resyncing its secrets, are safe to run again), and a client that repeats only on 503 with `Retry-After` does so. Secret create and delete answer the same instead of 409 `DEPLOY_IN_PROGRESS`, and 409 stays for conflicts of state that a repeat cannot fix. The answer is not stored under the `Idempotency-Key`, so repeating with the same key reaches the server again. The answer's message says which lock was busy. `engine.yaml` documents the 503 on every operation that answers it, and corrects the rollback 409, which is 404 `NO_PREVIOUS_RELEASE`.
