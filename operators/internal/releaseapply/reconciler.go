@@ -33,6 +33,10 @@ import (
 // finalizer and intent are both already persisted.
 type Effects interface {
 	Apply(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error)
+	// RecordStatus writes the status of release, decided on that read of it, as RecordStatus
+	// builds it. In a cell it is a write of the barrier (Applier.RecordStatus): the status of a
+	// release is fenced like every other write of the operator in an environment.
+	RecordStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error
 }
 
 // Field managers of the operator's writes to a release. Each one owns one set of fields, and
@@ -88,15 +92,28 @@ const ReasonNewerStatusSchema = "NewerStatusSchema"
 // ErrNewerStatusSchema and no write, a release read with a newer status schema, and, with
 // ErrUnreleasedStatusSchema and no write, a status that sets a field newer than
 // EnvironmentReleaseStatusWritableSchemaVersion that the release read does not hold.
-// Every status write of the operator goes through it.
+// It sends the apply with c directly. In a cell, where the barrier fences the status, the
+// operator writes the same apply through Applier.RecordStatus.
 func RecordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
 	return recordStatus(ctx, c, release, status, fieldSince, loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion)
 }
 
 // recordStatus is RecordStatus with the schema table and the writable schema as arguments.
 func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus, since map[string]int64, writable int64) error {
+	apply, err := statusApply(release, status, since, writable)
+	if err != nil {
+		return err
+	}
+	if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {
+		return fmt.Errorf("record the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
+}
+
+// statusApply is the apply of the status RecordStatus writes, or its refusal.
+func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus, since map[string]int64, writable int64) (*unstructured.Unstructured, error) {
 	if err := checkStatusSchema(release); err != nil {
-		return fmt.Errorf("record the status: %w", err)
+		return nil, fmt.Errorf("record the status: %w", err)
 	}
 	status = *status.DeepCopy()
 	status.SchemaVersion = 0
@@ -105,11 +122,11 @@ func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 	})
 	st, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&status)
 	if err != nil {
-		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
 	required, err := requiredSchema(since, st)
 	if err != nil {
-		return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
 	if required > writable {
 		// A field newer than writable that the status read holds is one a newer operator
@@ -119,10 +136,10 @@ func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 		// condition of another writer holds no field of the operator's.
 		read, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&release.Status)
 		if err != nil {
-			return fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
+			return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 		}
 		if path, schema := unwrittenField(since, st, read, writable); path != "" {
-			return fmt.Errorf("status of release %s/%s sets %s, a field of status schema %d, and this operator writes up to schema %d: %w",
+			return nil, fmt.Errorf("status of release %s/%s sets %s, a field of status schema %d, and this operator writes up to schema %d: %w",
 				release.Namespace, release.Name, path, schema, writable, ErrUnreleasedStatusSchema)
 		}
 	}
@@ -131,10 +148,7 @@ func recordStatus(ctx context.Context, c client.Client, release *loopruntimev1.E
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,
 	}}
-	if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {
-		return fmt.Errorf("record the status of release %s/%s: %w", release.Namespace, release.Name, err)
-	}
-	return nil
+	return apply, nil
 }
 
 // Reconciler drives one EnvironmentRelease through the first step of §6.2: finalizer and
@@ -250,7 +264,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {
-		if err := RecordStatus(ctx, r.Client, release, d.Status); err != nil {
+		if err := r.Effects.RecordStatus(ctx, release, d.Status); err != nil {
 			return reconcile.Result{}, err
 		}
 		return reconcile.Result{RequeueAfter: nextStep}, nil

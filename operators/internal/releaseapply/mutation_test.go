@@ -12,6 +12,30 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the status is not registered with the fence", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "Resources: []string{\"*\", \"*/\" + statusSubresource}", To: "Resources: []string{\"*\"}"}},
+		CaughtBy: []string{"TestTheOperatorsStatusWritesAreFenced"},
+		Cause:    "want the fence to refuse it"},
+	{Name: "the status goes around the barrier", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t_, err = a.writer(env).Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "\t_ = barrier.Status\n\terr = RecordStatus(ctx, a.Client, release, status)"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "RecordStatus through the barrier:"},
+	{Name: "the status write does not follow its read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "barrier.Status())"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "RecordStatus on a read the status moved past"},
+	{Name: "the status is applied to the object", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "FieldManagerStatus, barrier.Status(), barrier.Follows(", To: "FieldManagerStatus, barrier.Follows("}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "want the Stalled condition the write set"},
+	{Name: "the hand back of the status leaves it on the object", Edits: []mutationtest.Edit{
+		{File: "../barrier/apply.go", From: "\t\tSubresource: subresource, APIVersion: version,", To: "\t\tAPIVersion: version,"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "on the status in"},
+	{Name: "a stale leader's attempt is admitted", Edits: []mutationtest.Edit{
+		{File: "../barrier/record.go", From: "if !a.Controller && a.Generation != r.Generation {", To: "if false && !a.Controller && a.Generation != r.Generation {"}},
+		CaughtBy: []string{"TestAStaleLeaderWritesNoStatus"},
+		Cause:    "RecordStatus of a leader the record moved past: nil"},
 	{Name: "a new intent starts effects before it is recorded", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "return Decision{Status: st, Persist: true}", To: "return Decision{Status: st, Persist: true, Effects: true}"}},
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded"},
@@ -134,7 +158,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
 		Cause:    "effects started on a release a newer operator wrote"},
 	{Name: "the status is recorded over a newer status schema", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)"}},
+		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn nil, fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn nil, fmt.Errorf(\"record the status: %w\", err)"}},
 		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote", "TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
 		Cause:    "want ErrNewerStatusSchema before any"},
 	{Name: "the operator refuses the status of its own schema", Edits: []mutationtest.Edit{

@@ -53,6 +53,9 @@ func controllerAuditKey(attempt string) string { return auditAnnotationKey + "."
 // manager is a request option: no mutating webhook can change it, unlike the object.
 const fieldManagerPrefix = "barrier/"
 
+// statusSubresource is the one subresource whose writes the barrier admits.
+const statusSubresource = "status"
+
 // FieldManager is the field manager a write of the operator carries: it binds the request to
 // its attempt and to the operator generation that sent it.
 func FieldManager(generation int64, attempt string) string {
@@ -127,9 +130,11 @@ type WebhookConfig struct {
 // a label of the namespace: a namespace without the environment label, or recreated under the
 // name of a deleted one, still sends the operator's writes to the handler, which refuses a
 // namespace that maps to no open environment. The platform namespaces are told apart by
-// kubernetes.io/metadata.name, which the API server sets to the namespace's name. A
-// subresource is not registered: the handler refuses writes of subresources, and the
-// operator's own (status) go elsewhere. The webhook fails closed.
+// kubernetes.io/metadata.name, which the API server sets to the namespace's name. Of the
+// subresources, the status is registered: a status write of a stale leader (a Ready, a
+// diagnosis) is as much the fence's as a write of the object, and the operator writes it as
+// an attempt (Apply with Status). The handler refuses the other subresources' writes that
+// reach it. The webhook fails closed.
 //
 // The one kind left out is the Event, of the core group or events.k8s.io (notAnEventCEL, as
 // the cleanup admission leaves it out): the operator reports what it does with a release as
@@ -167,7 +172,9 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 			Name: "outside-the-platform", Expression: "!(request.namespace in [" + strings.Join(names, ", ") + "])",
 		})
 	}
-	writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
+	// "*" matches every resource and none of their subresources: the status is registered
+	// on its own.
+	writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*", "*/" + statusSubresource}, Scope: &namespaced}
 	deletions := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*"}, Scope: &namespaced}
 	return []admissionregistrationv1.ValidatingWebhook{{
 		Name:         WebhookName,
@@ -395,8 +402,17 @@ func attemptOf(req *admissionv1.AdmissionRequest) (Attempt, error) {
 	for _, ref := range obj.Metadata.OwnerReferences {
 		a.Owners = append(a.Owners, OwnerRef{APIVersion: ref.APIVersion, Name: ref.Name, UID: ref.UID})
 	}
-	if req.SubResource != "" {
-		return Attempt{}, fmt.Errorf("the barrier admits writes of objects, not of their %s subresource", req.SubResource)
+	switch req.SubResource {
+	case "":
+	case statusSubresource:
+		// A status write changes the object's status alone, and only an update can: the
+		// object exists, and the status write is conditional on its version like any update.
+		if req.Operation != admissionv1.Update {
+			return Attempt{}, fmt.Errorf("the barrier admits updates of the status subresource, not %s", req.Operation)
+		}
+		a.Subresource = statusSubresource
+	default:
+		return Attempt{}, fmt.Errorf("the barrier admits writes of objects and of their status, not of their %s subresource", req.SubResource)
 	}
 	switch req.Operation {
 	case admissionv1.Create:

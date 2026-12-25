@@ -230,7 +230,7 @@ func TestOlderOperatorRefusesVisiblyAndStartsNoEffect(t *testing.T) {
 
 	effects := &recorder{}
 	reported := events.NewFakeRecorder(10)
-	rec, err := releaseapply.New(releaseapply.Reconciler{Client: admin, Reader: admin, Effects: effects, Events: reported})
+	rec, err := releaseapply.New(releaseapply.Reconciler{Client: admin, Reader: admin, Effects: directStatus{applyOnly: effects, c: admin}, Events: reported})
 	if err != nil {
 		t.Fatal(err)
 	}

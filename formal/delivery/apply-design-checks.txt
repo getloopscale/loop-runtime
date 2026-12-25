@@ -18,6 +18,7 @@ deep apply-design-scale-deep-safety pass
 quick apply-design-canary-safety pass
 deep apply-design-canary-deep-safety pass
 quick apply-design-leaders-safety pass
+quick apply-design-status-safety pass
 quick apply-design-pause-safety pass
 quick apply-design-recovery-safety pass
 quick apply-design-scale-two-safety pass
@@ -83,6 +84,7 @@ quick apply-design-mutant-decisionversion invariant:RetirementIsMonotonic
 quick apply-design-mutant-preserveboth invariant:NoLiveChildDeleted
 quick apply-design-mutant-requery invariant:NoLiveChildDeleted
 quick apply-design-mutant-restoreworker invariant:CompensationRestoresContent
+quick apply-design-mutant-statusfenced invariant:NoStaleMutation
 quick apply-design-witness-1 invariant:WitnessUnreached
 quick apply-design-witness-2 invariant:WitnessUnreached
 quick apply-design-witness-3 invariant:WitnessUnreached

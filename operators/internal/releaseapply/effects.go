@@ -310,12 +310,32 @@ func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if !changed {
 		return reconcile.Result{}, nil
 	}
-	return reconcile.Result{}, RecordStatus(ctx, a.Client, release, st)
+	return reconcile.Result{}, a.RecordStatus(ctx, release, st)
 }
 
 var _ Effects = (*Applier)(nil)
 
-// RecordStatus writes the status of release that status holds, as RecordStatus does.
+// RecordStatus writes the apply RecordStatus builds as an attempt of the barrier, to the
+// release's status (barrier.Status), on condition that the release is still at the UID and
+// resourceVersion of the read it was decided on (barrier.Follows): a status another writer
+// changed since is ErrApplyConflict, and nothing is written. The fields rest with
+// FieldManagerStatus once the barrier resolved the attempt. A leader the record moved past
+// writes nothing: the barrier refuses its attempt.
 func (a *Applier) RecordStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
-	return RecordStatus(ctx, a.Client, release, status)
+	apply, err := statusApply(release, status, fieldSince, loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion)
+	if err != nil {
+		return err
+	}
+	env := Environment(release)
+	if err := a.Writes.Open(ctx, env, a.Generation, release.Namespace); err != nil {
+		return err
+	}
+	_, err = a.writer(env).Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
+	if rerr := a.resolve(ctx, env, err); rerr != nil {
+		return rerr
+	}
+	if err != nil {
+		return fmt.Errorf("record the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
 }
