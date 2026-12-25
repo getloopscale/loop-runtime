@@ -29,6 +29,7 @@ func TestInductionRefusesAGroupItDoesNotList(t *testing.T) {
 		" runs-induction",
 		"runs-induction-mutants",
 		"runs-induction-mutants-4",
+		"runs-induction\nruns-induction-mutants-9",
 	} {
 		t.Run(group, func(t *testing.T) {
 			cmd := exec.Command("bash", filepath.Join(repoRoot(), "formal", "runs", "induction.sh"), "quick")
