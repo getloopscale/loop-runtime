@@ -180,10 +180,9 @@ func eventually(t *testing.T, what string, d time.Duration, cond func() bool) {
 // The real HPA decides to scale up and its write of /scale is admitted; the pause lands and
 // KEDA scales to the paused 0 before that write is stored. The write conflicts on its
 // resourceVersion. KEDA 2.21 deletes the HPA of a paused ScaledObject before it writes the
-// paused count (controllers/keda/scaledobject_controller.go, handlePause), so the HPA
-// controller may find no HPA to retry for; when it does retry with the same decision on a
-// fresh read, the guard refuses that retry. Either way the workload stays at 0 and the pause is
-// certified.
+// paused count (controllers/keda/scaledobject_controller.go, handlePause). The HPA controller
+// retries with the same decision on a fresh read, and the guard refuses that retry. The
+// workload stays at 0 and the pause is certified.
 func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	ctx := context.Background()
 	s := scaledEnvironment(t, "scalelate")
@@ -245,28 +244,35 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 	}
 
 	// A retry asks for the same replicas of the same workload, with the resourceVersion of
-	// the read after the conflict, not the held one. It comes only while the HPA exists.
-	eventually(t, "the guard refuses the HPA's retry, or KEDA deleted the HPA", 30*time.Second, func() bool {
+	// the read after the conflict, not the held one. The test requires the retry and the
+	// guard's refusal of it. KEDA 2.21 deletes the HPA of a paused ScaledObject, and an HPA
+	// controller that no longer lists it would not retry; in every kind run of the job since
+	// 2026-12-24 the retry came anyway (#1381). If that changes, the test fails here with the
+	// HPA's state, instead of passing without having seen the guard refuse.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
 		// The replicas are read first: a retry stored by then was admitted, and its answer
 		// was kept before the API server received it.
 		n := replicasOf(t, s.ns, "web")
+		refused := false
 		for _, r := range scaleRefusals.since(before) {
 			if r.Retry == retry && r.Key != key {
 				if r.Allowed {
 					t.Fatalf("the guard admitted the HPA's retry %s during the pause", r.Key)
 				}
-				return true
+				refused = true
+				break
 			}
+		}
+		if refused {
+			break
 		}
 		if n != 0 {
 			t.Fatalf("the paused workload left 0 for %d replicas", n)
 		}
-		err := admin.Get(ctx, client.ObjectKey{Namespace: s.ns, Name: hpa}, &autoscalingv2.HorizontalPodAutoscaler{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			t.Fatalf("read the HPA: %v", err)
+		if time.Now().After(deadline) {
+			t.Fatalf("the guard refuses the HPA's retry: not within 30s; %s", hpaState(t, s.ns, hpa))
 		}
-		return apierrors.IsNotFound(err)
-	})
+	}
 	// The guard refused the retry, and refuses every later change off 0 while the pause holds.
 	if n := replicasOf(t, s.ns, "web"); n != 0 {
 		t.Fatalf("the paused workload has %d replicas", n)
@@ -302,6 +308,22 @@ func TestLateAutoscalerWriteCannotLeaveThePause(t *testing.T) {
 				v.ResourceVersion, *v.Spec.Replicas, deploymentWriters(t, s.ns, "web"))
 		}
 	}
+}
+
+// hpaState says whether the HPA ns/name exists, and if so whether it is being deleted.
+func hpaState(t *testing.T, ns, name string) string {
+	t.Helper()
+	h := &autoscalingv2.HorizontalPodAutoscaler{}
+	err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: name}, h)
+	switch {
+	case apierrors.IsNotFound(err):
+		return fmt.Sprintf("HPA %s/%s is gone", ns, name)
+	case err != nil:
+		t.Fatalf("read the HPA %s/%s: %v", ns, name, err)
+	case h.DeletionTimestamp != nil:
+		return fmt.Sprintf("HPA %s/%s is being deleted since %s, finalizers %v", ns, name, h.DeletionTimestamp.UTC().Format(time.RFC3339), h.Finalizers)
+	}
+	return fmt.Sprintf("HPA %s/%s exists, not deleted", ns, name)
 }
 
 // versionsSince replays every version of dep stored after the one read, up to the current
