@@ -21,7 +21,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted"},
 		Cause:    "want the finalizer alone"},
 	{Name: "the reconciler starts effects on the read that decided the intent", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted", "TestNewRevisionIsIntendedBeforeItsEffects"},
 		Cause:    "no effect"},
 	{Name: "the intent is written without the resourceVersion of the read", Edits: []mutationtest.Edit{
