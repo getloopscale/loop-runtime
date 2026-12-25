@@ -61,7 +61,7 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 	// The controller activates builds through the reconcile loop, so it needs
 	// the same container delivery the API server wires; it used to receive it
 	// implicitly from a fallback inside NewBuildOrchestrator.
-	delivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
+	gitOpsDelivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
 		ReleaseStore:      releaseStore,
 		EnvTargetStore:    envTargetStore,
 		EventStore:        pgEventStore,
@@ -74,6 +74,17 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		// deploy it activates does not wait for its secrets to reach the
 		// cluster (#119). The API server's delivery does.
 	})
+	// As in the API server: an environment registered for delivery deploys through the
+	// outbox, any other through GitOps.
+	delivery := &release.DeliveryRouter{
+		Operator: release.NewOperatorDeploy(release.OperatorDeployDeps{
+			Reader:   dbAdapter,
+			Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+			Locker:   locker,
+			Releases: releaseStore,
+		}),
+		GitOps: gitOpsDelivery,
+	}
 
 	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
 		Sources:        &store.PostgresSourceArchiveStore{DB: dbAdapter},
