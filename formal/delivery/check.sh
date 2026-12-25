@@ -74,7 +74,7 @@ group_of() {
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     ActivationDecision) echo activation-decision ;;
     AlternationReach) echo apply-design ;;
-    RestoreRecovery|OperatorUpgrade) echo evolution ;;
+    RestoreRecovery|RestorePerEnvironment|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -312,6 +312,12 @@ check rebuild-witness-after-deletion RestoreRecovery invariant:RebuildAfterDelet
 check restore-without-fence RestoreRecovery invariant:RecoveredKnowsCell 2
 check restore-without-gap-check RestoreRecovery invariant:ConfirmedIntentsPreserved 2
 check restore-without-cancel-confirmation RestoreRecovery invariant:CancelledNeverFinished 2
+check restore-per-environment RestorePerEnvironment pass 3
+check restore-per-environment-witness RestorePerEnvironment invariant:MixedVerdictUnreached 2
+check restore-per-environment-without-fence RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-without-evidence RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-without-restored RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-global RestorePerEnvironment invariant:NothingConfirmedPastIsComplete 2
 check restore-without-mode RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
