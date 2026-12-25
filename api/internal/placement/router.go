@@ -25,7 +25,22 @@ type CellConfig struct {
 	// MEET-053 A-01: populated from ClusterCredential spec.secretRef.
 	SecretRefName      string // Secret name containing kubeconfig
 	SecretRefNamespace string // Secret namespace
+
+	// Delivery is how the cell's releases reach it, from ClusterCredential spec.delivery.
+	// Automatic placement picks only DeliveryGitOps cells.
+	Delivery CellDelivery
 }
+
+// CellDelivery is how a cell receives its tenants' releases.
+type CellDelivery string
+
+const (
+	// DeliveryGitOps: Argo CD syncs each environment from the tenant's Git repository.
+	DeliveryGitOps CellDelivery = "GitOps"
+	// DeliveryOperator: the cell's agent pulls each revision from the API and the cell
+	// operator applies it through the write barrier. Argo CD writes nothing there.
+	DeliveryOperator CellDelivery = "Operator"
+)
 
 // Router resolves cell_id to connection details.
 // Implementations must be safe for concurrent use.

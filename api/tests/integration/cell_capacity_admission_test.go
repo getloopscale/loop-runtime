@@ -34,7 +34,7 @@ func TestCellCapacityAdmissionIsSharedAcrossReplicas(t *testing.T) {
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
 	cells := &store.PostgresCellStore{DB: worker}
 
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestDeletedEnvironmentDoesNotLendItsDemandToARecreatedOne(t *testing.T) {
 	second := provisioningOwnerFixture(t, seed, "itcap-del-2")
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
 	cells := &store.PostgresCellStore{DB: worker}
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}

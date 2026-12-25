@@ -48,7 +48,7 @@ func (acceptedTenantCRs) EnsureTenant(context.Context, string, ports.TenantCRSpe
 func provisioningHandler(t *testing.T) *tenantprovisioning.Handler {
 	t.Helper()
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}, {CellID: provisioningCellB}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}, {CellID: provisioningCellB, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
