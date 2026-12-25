@@ -51,21 +51,22 @@ func runClone(t *testing.T, mcStatus string) (string, error) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	require.NoError(t, os.MkdirAll(bin, 0o755))
-	require.NoError(t, os.MkdirAll(filepath.Join(root, "workspace"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "volume"), 0o755))
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "tmp"), 0o755))
 	tools := map[string]string{
 		"sleep": "exit 0",
 		"mc":    `case "$1" in cp) [ "$FAKE_MC_STATUS" = 0 ] && printf archive >"$FAKE_ROOT/tmp/source.tar.gz"; exit "$FAKE_MC_STATUS" ;; esac; exit 0`,
 		// The real command is proved in api/tests/integration; here it only has to run.
-		"source-unpack": `echo app >"$FAKE_ROOT/workspace/server.js"`,
+		"source-unpack": `mkdir -p "$FAKE_ROOT/volume/source" && echo app >"$FAKE_ROOT/volume/source/server.js"`,
 	}
 	for name, body := range tools {
 		require.NoError(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
 	}
-	script := strings.NewReplacer("/workspace", root+"/workspace", "/tmp/", root+"/tmp/").Replace(cloneScript(t))
+	script := strings.NewReplacer("/volume", root+"/volume", "/tmp/", root+"/tmp/").Replace(cloneScript(t))
 	// Argo fills these in before the pod starts.
 	script = strings.NewReplacer("{{inputs.parameters.tenant-id}}", "tn-1", "{{inputs.parameters.build-id}}", "ch-1",
-		"{{inputs.parameters.source-digest}}", "d1", "{{inputs.parameters.source-size}}", "7").Replace(script)
+		"{{inputs.parameters.source-digest}}", "d1", "{{inputs.parameters.source-object}}", "0f3a9c1e-7b2d",
+		"{{inputs.parameters.source-size}}", "7").Replace(script)
 	run := exec.Command("bash", "-c", script)
 	run.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_ROOT="+root, "FAKE_MC_STATUS="+mcStatus,
 		// The pod reads the object store's address and keys from its environment.
