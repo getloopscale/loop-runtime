@@ -20,7 +20,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// Single executions of agentic workflows (migrations 000107 to 000111, phase 6.1 of #1062)
+// Single executions of agentic workflows (migrations 000108 to 000112, phase 6.1 of #1062)
 // against a real PostgreSQL, on the roles production uses: loop_runtime_api for the owner's
 // requests and loop_runtime_worker for the cells' agents, the start gate and the results
 // service. Each test names the guard of formal/runs (WorkflowRun.tla, RunDeadline.tla,

@@ -20,8 +20,8 @@ import (
 )
 
 var workflowRunMigrations = []string{
-	"000107_workflow_runs", "000108_workflow_run_requests", "000109_workflow_run_cell",
-	"000110_workflow_run_outputs", "000111_workflow_run_decisions",
+	"000108_workflow_runs", "000109_workflow_run_requests", "000110_workflow_run_cell",
+	"000111_workflow_run_outputs", "000112_workflow_run_decisions",
 }
 
 // The workflow run migrations roll back, newest first, and apply again, as the schema's
