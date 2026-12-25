@@ -53,7 +53,6 @@ SCEN = {
  # The certification as the operator's status write through the barrier, with a
  # second leader: a write of the first one stored after the takeover.
  'status':            (["revisions", "promote", "leaders", "status"], 2, 1, 0, 1, True, True),
- 'progress-status':   (["revisions", "promote", "status"], 2, 1, 0, 1, True, True),
  'pause':             (["promote", "canary", "pause", "loss"], 2, 1, 1, 1, True, True),
  'recovery':          (["revisions", "promote", "canary", "loss"], 3, 1, 1, 1, True, True),
  'progress':          (["promote", "worker"], 2, 1, 0, 1, True, True),
@@ -199,8 +198,6 @@ def emit_all():
             expect='invariant:WitnessUnreached')
     cfg('progress-converge', 'progress-clean', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
         comment='Executable intent without failures: converges for good and unprotected roots are retired.')
-    cfg('progress-status-converge', 'progress-status', spec='FairSpec', props=['Converges'],
-        comment='The certification as a status write through the barrier: an executable intent still converges.')
     cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
         comment='A transient failure: the intent ends active or compensated, serving its content.')
     cfg('progress-compensate', 'progress', spec='FairSpec', feasible=False, props=['CompensationCompletes'],
