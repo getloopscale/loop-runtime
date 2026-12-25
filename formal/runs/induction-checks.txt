@@ -53,3 +53,4 @@ runs-induction Pass needs-RunRecord needed:RunRecord
 runs-induction Pass needs-JobIdentity needed:JobIdentity
 runs-induction Pass needs-PodOrder needed:PodOrder
 runs-induction Pass needs-OutputOrder needed:OutputOrder
+runs-induction Pass implies-AbsentIsInit implied:AbsentIsInit
