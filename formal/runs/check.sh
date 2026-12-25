@@ -50,6 +50,12 @@ case "$profile" in
     ;;
 esac
 
+# A deep check runs on a host of its own, so TLC takes most of its memory as heap. The JVM's
+# default is a quarter: with it, runs-live-pods-retry ran out of a 2 GB heap during the
+# liveness check (#1532).
+heap=()
+[ "$profile" = deep ] && heap=(-XX:MaxRAMPercentage=75)
+
 # TLC is formal/tools/tla2tools.jar (origin, license and how to move to another TLC
 # in formal/tools/NOTICE).
 TLA_VERSION=v1.8.0
@@ -97,7 +103,7 @@ check() {
   case "$expected" in simulate:*) mode=(-simulate "num=${expected#simulate:}" -depth "$SIMULATE_DEPTH") ;; esac
   (cd "$here" && sha256sum "${module}.tla" "${config}.cfg") > "$log"
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
-    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC "${mode[@]}" \
+    java -XX:+UseParallelGC "${heap[@]}" -cp "$jar" tlc2.TLC "${mode[@]}" \
     -workers "$workers" -fp 1 -seed 1 -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") >> "$log" 2>&1 || status=$?
   local took=$((SECONDS - started)) why
