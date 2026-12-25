@@ -346,7 +346,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
 		Cause:    "finalizer added with a label without an attempt"},
 	{Name: "another finalizer rides with the release finalizer", Edits: []mutationtest.Edit{
-		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`true || object.metadata.finalizers.all(f, f == '"}},
+		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`object.metadata.finalizers.all(f, true || f == '"}},
 		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
 		Cause:    "finalizer added with another one without an attempt"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
