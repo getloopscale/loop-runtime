@@ -91,6 +91,10 @@ func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
 				t.Errorf("cell-1's way to the gateway lacks %q:\n%s", want, gateway)
 			}
 		}
+		// kube-proxy matches the Service's port to the EndpointSlice's by name.
+		if strings.Count(gateway, "- name: cell-gateway\n") != 2 {
+			t.Errorf("the Service and the EndpointSlice do not both name their port cell-gateway:\n%s", gateway)
+		}
 		if strings.Contains(gateway, "10.40.0.9") {
 			t.Errorf("cell-1's way to the gateway points at the secrets cluster's nodes:\n%s", gateway)
 		}
