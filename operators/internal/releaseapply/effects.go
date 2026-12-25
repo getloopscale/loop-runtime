@@ -198,8 +198,8 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 	}
 	want := &loopruntimev1.OwnershipRoot{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.Namespace, Labels: map[string]string{
-			celldelivery.TenantUIDLabel:      release.Spec.Identity.TenantUID,
-			celldelivery.ProjectUIDLabel:     release.Spec.Identity.ProjectUID,
+			celldelivery.TenantIDLabel:       release.Spec.Identity.TenantID,
+			celldelivery.ProjectIDLabel:      release.Spec.Identity.ProjectID,
 			celldelivery.EnvironmentUIDLabel: release.Spec.Identity.EnvironmentUID,
 		}},
 		Spec: loopruntimev1.OwnershipRootSpec{ReleaseUID: string(release.UID), Component: r.Name, Unit: r.Unit, Content: held.Content, Revision: held.Revision},

@@ -241,7 +241,7 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 		ObjectMeta: metav1.ObjectMeta{Name: "environment", Namespace: ns.Name},
 		Spec: loopruntimev1.EnvironmentReleaseSpec{
 			Identity: loopruntimev1.EnvironmentIdentity{
-				TenantUID: "11111111-1111-1111-1111-111111111111", ProjectUID: "22222222-2222-2222-2222-222222222222",
+				TenantID: "tn-effects", ProjectID: "effects",
 				EnvironmentUID: envUID,
 			},
 			Epoch: 1, Revision: 1, Snapshot: snapshot,
@@ -479,8 +479,8 @@ func foreignConfigMap(t *testing.T, f *effectsFixture, owner *metav1.OwnerRefere
 	t.Helper()
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config", Labels: map[string]string{
-			celldelivery.TenantUIDLabel:      f.release.Spec.Identity.TenantUID,
-			celldelivery.ProjectUIDLabel:     f.release.Spec.Identity.ProjectUID,
+			celldelivery.TenantIDLabel:       f.release.Spec.Identity.TenantID,
+			celldelivery.ProjectIDLabel:      f.release.Spec.Identity.ProjectID,
 			celldelivery.EnvironmentUIDLabel: f.release.Spec.Identity.EnvironmentUID,
 		}},
 		Data: map[string]string{"a": "foreign"},

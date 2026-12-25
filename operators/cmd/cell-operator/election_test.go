@@ -149,7 +149,7 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "election-env", Namespace: celltest.PlatformNamespace},
 		Spec: loopruntimev1.EnvironmentRegistrationSpec{
 			Identity: loopruntimev1.EnvironmentIdentity{
-				TenantUID: "0a000000-0000-4000-8000-000000000001", ProjectUID: "0b000000-0000-4000-8000-000000000001",
+				TenantID: "tn-election", ProjectID: "election",
 				EnvironmentUID: "0c000000-0000-4000-8000-000000000001",
 			},
 			CellID: "cell-0", Epoch: 1,

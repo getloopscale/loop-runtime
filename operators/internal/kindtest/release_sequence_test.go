@@ -88,7 +88,7 @@ func newUUID(t *testing.T) string {
 func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	t.Helper()
 	ctx := context.Background()
-	e := &sequenceEnv{identity: loopruntimev1.EnvironmentIdentity{TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
+	e := &sequenceEnv{identity: loopruntimev1.EnvironmentIdentity{TenantID: "tn-" + newUUID(t), ProjectID: newUUID(t), EnvironmentUID: newUUID(t)}}
 	// The operator keeps an environment's records under its UID (releaseapply.Environment).
 	e.env = e.identity.EnvironmentUID
 	runEnvironments.Store(e.env, true)
@@ -127,7 +127,7 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 	}
 	releases := adminDyn.Resource(environmentReleases).Namespace(e.ns)
 	spec := map[string]any{
-		"identity": map[string]any{"tenantUID": e.identity.TenantUID, "projectUID": e.identity.ProjectUID, "environmentUID": e.identity.EnvironmentUID},
+		"identity": map[string]any{"tenantID": e.identity.TenantID, "projectID": e.identity.ProjectID, "environmentUID": e.identity.EnvironmentUID},
 		"epoch":    int64(1), "revision": r.Revision, "snapshot": raw,
 	}
 	if e.release == "" {
