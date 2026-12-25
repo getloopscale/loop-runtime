@@ -172,7 +172,9 @@ jobs:
             cache-scope: build
             cache-save: false
           # The cmd/loop-runtime-ops suite resolves commit SHAs cited in workflow comments
-          # and refuses to measure on a shallow clone, so it takes full history.
+          # (git merge-base --is-ancestor, git show <sha>~1:<path>) and refuses to measure on
+          # a shallow clone, so it takes full history: it reads commits, not tags, so a
+          # shallow fetch with tags would not do (#1603).
           - shard: ops
             fetch-depth: 0
             cache-scope: ops
@@ -189,6 +191,11 @@ jobs:
             cache-save: true
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           fetch-depth: ${{ matrix.fetch-depth }}
           persist-credentials: false
@@ -464,6 +471,11 @@ jobs:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
           path: loop-runtime
@@ -550,6 +562,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
           path: loop-runtime
@@ -697,6 +714,11 @@ jobs:
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           # `quality:diff` compares against a base; with no history there is no diff.
           fetch-depth: 0
@@ -869,6 +891,11 @@ jobs:
       key: ${{ steps.pins.outputs.key }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
           path: loop-runtime
@@ -971,6 +998,11 @@ jobs:
       ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
           path: loop-runtime
@@ -1047,6 +1079,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
       - name: Type check and lint
@@ -1070,6 +1107,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
       - name: Build the image and run source-unpack --self-check as UID 1000
@@ -1098,6 +1140,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           persist-credentials: false
       - name: Build the API image and run the source path in it
@@ -1226,6 +1273,11 @@ jobs:
       GOPRIVATE: github.com/getloopscale/contracts
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
         with:
           fetch-depth: 1
           persist-credentials: false
