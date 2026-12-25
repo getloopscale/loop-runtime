@@ -16,12 +16,12 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -50,52 +50,10 @@ func runMain(m *testing.M) int {
 	defer t.cleanup()
 	cell = celltest.Start(t)
 	agent = cell.As(t, celltest.ServiceAccount(celltest.AgentSA))
-	if !t.failed {
-		allowDeletingRecords(t)
-	}
 	if t.failed {
 		return 1
 	}
 	return m.Run()
-}
-
-// allowDeletingRecords takes away the cell's policy that only the namespace controller deletes
-// a release or a registration (loop-runtime-delivery-records-deletion), and returns once the
-// API server no longer applies it. These tests replace a release, and remove the
-// registrations they add, by hand, to exercise how the agent reads them back; the policy itself
-// is proven in internal/deliveryadmission, and the agent never deletes either object.
-func allowDeletingRecords(t *mainT) {
-	ctx := context.Background()
-	const policy = "loop-runtime-delivery-records-deletion"
-	if err := cell.Admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policy}}); err != nil {
-		t.Errorf("delete the binding of %s: %v", policy, err)
-		return
-	}
-	probe := &loopruntimev1.EnvironmentRegistration{
-		ObjectMeta: metav1.ObjectMeta{Name: "deletion-probe", Namespace: celltest.PlatformNamespace},
-		Spec: loopruntimev1.EnvironmentRegistrationSpec{
-			Identity: loopruntimev1.EnvironmentIdentity{TenantID: "tn-probe", ProjectID: "probe", EnvironmentUID: uuidFor(0x0f, 1)},
-			CellID:   "probe", Epoch: 1,
-			Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: "probe", UID: "probe", Role: loopruntimev1.NamespaceRoleApp}},
-			ExecutionProfile: testProfile, Limits: testLimits,
-		},
-	}
-	if err := cell.Admin.Create(ctx, probe); err != nil {
-		t.Errorf("create the deletion probe: %v", err)
-		return
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		err := cell.Admin.Delete(ctx, probe)
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Errorf("the API server still applies %s 30s after its binding was deleted: %v", policy, err)
-			return
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 // mainT lets TestMain start the shared API server with the helpers tests use.
@@ -148,7 +106,6 @@ func newEnv(t *testing.T, epoch int64) *env {
 		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
-	ctx := context.Background()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true"}}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
@@ -160,12 +117,77 @@ func newEnv(t *testing.T, epoch int64) *env {
 			ExecutionProfile: testProfile, Limits: testLimits,
 		},
 	}
+	// The registration stays when the test ends: the cell's admission lets only the
+	// namespace controller delete one, while the platform namespace goes away.
 	mustCreate(t, e.reg)
-	t.Cleanup(func() {
-		_ = cell.Admin.Delete(ctx, e.reg)
-	})
 	e.awaitAdmission(t, epoch)
 	return e
+}
+
+// namespaceController is the namespace controller's user, the one identity the cell's
+// admission lets delete a release, and only in a namespace being deleted.
+const namespaceController = "system:serviceaccount:kube-system:namespace-controller"
+
+// recreateNamespace deletes the environment's namespace the way a cluster does and creates
+// it again under the same name: the namespace controller deletes the release once the
+// namespace is being deleted, the namespace is finalized, and the registration and the
+// parameter then authorize the new namespace's UID. envtest runs no namespace controller,
+// so the test acts as one.
+func (e *env) recreateNamespace(t *testing.T, epoch int64) {
+	t.Helper()
+	ctx := context.Background()
+	ns := &corev1.Namespace{}
+	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.Admin.Delete(ctx, ns); err != nil {
+		t.Fatalf("delete namespace %s: %v", e.namespace, err)
+	}
+	nc := cell.As(t, namespaceController)
+	rel := &loopruntimev1.EnvironmentRelease{ObjectMeta: metav1.ObjectMeta{Namespace: e.namespace, Name: deliveryagent.ReleaseName}}
+	// The policy reads the namespace from the API server's informer, which sees the
+	// deletion a moment after it is written.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := nc.Delete(ctx, rel)
+		if err == nil || apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Now().After(deadline) || !strings.Contains(err.Error(), "in a namespace that is not being deleted") {
+			t.Fatalf("the namespace controller deletes the release of %s: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := cell.Admin.DeleteAllOf(ctx, &loopruntimev1.CellEnvironment{}, client.InNamespace(e.namespace)); err != nil {
+		t.Fatalf("empty namespace %s: %v", e.namespace, err)
+	}
+	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Spec.Finalizers = nil
+	clientset, err := kubernetes.NewForConfig(cell.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientset.CoreV1().Namespaces().Finalize(ctx, ns, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("finalize namespace %s: %v", e.namespace, err)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, &corev1.Namespace{})
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("namespace %s still present after it was finalized: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true"}}}
+	mustCreate(t, again)
+	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
+	e.setParameter(t, string(again.UID), epoch)
+	e.awaitAdmission(t, epoch)
 }
 
 var (
