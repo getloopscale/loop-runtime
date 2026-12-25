@@ -8,7 +8,7 @@
 // environment it ever has is born on that cell and delivered as an EnvironmentRelease, not
 // through Argo CD.
 //
-//  1. Setup: sign up, read the team, and pin it to deliveryCell through the admin route before
+//  1. Setup: sign up, read the team from the token's tenant_id claim, and pin it to deliveryCell through the admin route before
 //     it has a project, so every environment it ever has is born there. Then create the project
 //     and the source and target environments, and check the Tenant resource names the cell.
 //  2. Deploy version v1 of the probe app to the source. The release is ACTIVE and the URL answers
@@ -339,8 +339,10 @@ var _ = Describe("Promote, preview and custom domain through the cell operator",
 				"step 1: the session of the new account was not exchanged for a token (HTTP %d)", exchanged.Status)
 			engine = NewEngine(env, token)
 
-			tenantID, err = engine.Team(ctx)
-			must("step 1: read the new account's team", err)
+			// The team goes to the operator's cell before it has a project, so every environment
+			// it has is born there: a pin of a team with a live environment is refused.
+			tenantID = claimTenant(tokenClaims(token))
+			Expect(tenantID).ToNot(BeEmpty(), "step 1: the new account's token names no team")
 			pinned, err := PinTenant(ctx, env.HTTPClient, apiBase, operator, tenantID, deliveryCell)
 			must("step 1: pin the team before it has a project", err)
 			Expect(pinned.NewCell).To(Equal(deliveryCell), "step 1: the pin of team %s", tenantID)

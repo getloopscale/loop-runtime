@@ -401,21 +401,6 @@ func ReleaseStatus(ctx context.Context, client *http.Client, base, secret, relea
 	return inspection.Status, nil
 }
 
-// Team reads the team of the engine's token from GET /api/v1/billing, the one read that names
-// it before the account has a project. The journey pins the team before it creates anything.
-func (e *Engine) Team(ctx context.Context) (string, error) {
-	var billing struct {
-		Team string `json:"team"`
-	}
-	if err := e.json(ctx, http.MethodGet, "/api/v1/billing", nil, nil, &billing); err != nil {
-		return "", err
-	}
-	if billing.Team == "" {
-		return "", errors.New("GET /api/v1/billing answered no team")
-	}
-	return billing.Team, nil
-}
-
 const (
 	// RollbackDomainEnv names the custom domain the promote, preview and domain journey
 	// attaches, adds, rolls back under and removes. It is not app-lifecycle's domain: the two

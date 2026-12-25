@@ -577,26 +577,6 @@ func TestReleaseStatus_FailsWithoutTheSecretInTheError(t *testing.T) {
 	}
 }
 
-func TestTeam_ReadsTheTeamOfTheTokenBeforeAnyProject(t *testing.T) {
-	engine, server := testEngine(t, `{"plan":"free","team":"tn-new","usage":{}}`)
-
-	team, err := engine.Team(context.Background())
-
-	if err != nil || team != "tn-new" {
-		t.Fatalf("Team = %q, %v", team, err)
-	}
-	if !slices.Equal(server.requests, []string{"GET /engine/api/v1/billing"}) {
-		t.Fatalf("requests %v", server.requests)
-	}
-}
-
-func TestTeam_RefusesAnAnswerWithoutATeam(t *testing.T) {
-	engine, _ := testEngine(t, `{"plan":"free","usage":{}}`)
-	if _, err := engine.Team(context.Background()); err == nil {
-		t.Fatal("an answer without a team was read as one")
-	}
-}
-
 func TestDeliveryDomainFromEnv_ReadsTheJourneysOwnDomain(t *testing.T) {
 	t.Setenv(RollbackDomainEnv, "staging-rollback.usetheo.dev")
 	t.Setenv(RollbackVerifyRecordEnv, "_loopscale-verify.staging-rollback.staging")
