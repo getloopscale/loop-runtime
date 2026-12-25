@@ -105,6 +105,25 @@ for i, a in enumerate(names):
         cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
             pods, props=liveness, **kw)
         LIVE_PAIRS.append(name)
+# Liveness by triples of the six features other than retry: a second attempt adds no liveness
+# behavior of its own (#1532: its run starts from the values Init gives the first, lemma
+# AbsentIsEmpty, and no step of one run reads the other's variables but Retry), so the triples
+# leave it out. runs-live already checks outputs, dark and outside.
+LIVE_TRIPLES = []
+names = [n for n in LIVE_FEATURES if n != "retry"]
+for i, a in enumerate(names):
+    for j, b in enumerate(names[i + 1:], i + 1):
+        for c in names[j + 1:]:
+            if {a, b, c} == {"outputs", "dark", "outside"}:
+                continue
+            kw = dict(pods=["p1"], outputs=False, outside=False)
+            for f in (a, b, c):
+                kw.update(LIVE_FEATURES[f])
+            pods = kw.pop("pods")
+            name = f"runs-live-{a}-{b}-{c}"
+            cfg(name, f"Liveness, every guard on, with {a}, {b} and {c} and every other feature off (deep profile only).",
+                pods, props=liveness, **kw)
+            LIVE_TRIPLES.append(name)
 # Reports that arrive late, after newer ones and after the cell changed: what the API decides
 # on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
 # made after. No order between reports is assumed.
@@ -310,7 +329,7 @@ CHECKS += [
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
-] + [("deep", name, "WorkflowRun", "pass", 600) for name in LIVE_PAIRS]
+] + [("deep", name, "WorkflowRun", "pass", 600) for name in LIVE_PAIRS + LIVE_TRIPLES]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
         sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")
