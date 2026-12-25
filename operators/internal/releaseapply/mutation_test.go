@@ -349,6 +349,22 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`object.metadata.finalizers.all(f, true || f == '"}},
 		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
 		Cause:    "finalizer added with another one without an attempt"},
+	{Name: "a status-only update queues the release", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "For(&loopruntimev1.EnvironmentRelease{}, builder.WithPredicates(ReleaseChanged())).", To: "For(&loopruntimev1.EnvironmentRelease{}, builder.WithPredicates())."}},
+		CaughtBy: []string{"TestAStatusOnlyUpdateQueuesNoPassOfTheRelease"},
+		Cause:    "a status-only update queued a pass"},
+	{Name: "a status write waits for an event the filter drops", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil", To: "\t\treturn reconcile.Result{}, nil"}},
+		CaughtBy: []string{"TestAStatusOnlyUpdateQueuesNoPassOfTheRelease"},
+		Cause:    "a new release under the manager"},
+	{Name: "a finalizer change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\treturn !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())", To: "\t\t\t\treturn false"}},
+		CaughtBy: []string{"TestAStatusOnlyUpdateQueuesNoPassOfTheRelease"},
+		Cause:    "a new release under the manager"},
+	{Name: "a label change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.LabelChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestAStatusOnlyUpdateQueuesNoPassOfTheRelease"},
+		Cause:    "a label change under the manager"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
