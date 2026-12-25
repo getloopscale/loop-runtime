@@ -49,8 +49,7 @@ CREATE TABLE delivery_cell_observations (
     -- The latest message of the latest report: what keeps the cell observed.
     seen_at             TIMESTAMPTZ NOT NULL,
     -- The session's observation timeout, set when it opened.
-    observation_timeout INTERVAL    NOT NULL
-        CHECK (observation_timeout > interval '0' AND observation_timeout <= interval '1 day'),
+    observation_timeout INTERVAL    NOT NULL CHECK (observation_timeout > interval '0'),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (seen_at >= reported_at AND session_first_seq <= report_seq)
 );
@@ -373,7 +372,8 @@ BEGIN
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
-            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
+            -- After an unavailable report there is no instant, and the slice starts here.
+            WHEN st.progress_counted_session = obs.observation_session
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
         progress_operation_id = op,
