@@ -98,6 +98,9 @@ CONSTANTS
     StopKeepsCond,       \* the agent's stop keeps a bound Job whose terminal condition the API
                          \* has not read yet
     LateReports,         \* whether a report of the cell may arrive late, after newer ones
+    SplitReads,          \* whether the agent reads the WorkflowRun and the name at two moments;
+                         \* FALSE reads both at the moment of the report, a subset of the
+                         \* behaviors (a ReadRun right before each report) that only mutants use
     GoneNeedsAdopted,    \* a report shows the bound Job gone only if it was made after a Job was
                          \* adopted (the WorkflowRun persisted a Job UID, or was deleted)
     EmptyNeedsStop,      \* a report shows the run's name empty only if it was made after the stop
@@ -250,9 +253,15 @@ ReportCond(r, d) ==
     ELSE "unavailable"
 Made(r) == [held |-> TRUE, name |-> jobAt[r], adopted |-> rd[r].adopted, stopped |-> rd[r].stopped,
             of |-> rd[r].of, cond |-> ReportCond(r, rd[r])]
+\* A report made from reads at one moment (SplitReads off).
+Now(r) == [held |-> TRUE, name |-> jobAt[r], adopted |-> ReadOf(r).adopted, stopped |-> ReadOf(r).stopped,
+           of |-> ReadOf(r).of, cond |-> ReportCond(r, ReadOf(r))]
+\* The agent can finish a report now, and the one it finishes.
+CanReport(r) == IF SplitReads THEN rd[r] # NoRead ELSE st[r] # "Absent"
+Fresh(r) == IF SplitReads THEN Made(r) ELSE Now(r)
 \* The reports the API may act on now: the one the agent finishes now from its last read of the
 \* WorkflowRun, and the late one in flight.
-Reports(r) == (IF rd[r] = NoRead THEN {} ELSE {Made(r)}) \cup (IF late[r] = NoPhoto THEN {} ELSE {late[r]})
+Reports(r) == (IF CanReport(r) THEN {Fresh(r)} ELSE {}) \cup (IF late[r] = NoPhoto THEN {} ELSE {late[r]})
 
 \* A report shows the bound Job gone.
 ShowsGone(r, o) == o.name # apiJob[r] /\ (GoneNeedsAdopted => o.adopted)
@@ -871,7 +880,7 @@ CollectOutput(r, p) ==
 \* The agent reads the WorkflowRun (or, once it is gone, the API's stop command) for its next
 \* report.
 ReadRun(r) ==
-    /\ st[r] # "Absent"
+    /\ SplitReads /\ st[r] # "Absent"
     /\ rd' = [rd EXCEPT ![r] = ReadOf(r)]
     /\ UNCHANGED <<apiVars, wrGone, crStop, crJob, crCond, jobAt, late, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
@@ -879,8 +888,8 @@ ReadRun(r) ==
 \* The agent makes a report that will arrive late; a late report stops arriving when its
 \* retries end.
 ReportLate(r) ==
-    /\ LateReports /\ rd[r] # NoRead /\ late[r] = NoPhoto
-    /\ late' = [late EXCEPT ![r] = Made(r)]
+    /\ LateReports /\ CanReport(r) /\ late[r] = NoPhoto
+    /\ late' = [late EXCEPT ![r] = Fresh(r)]
     /\ UNCHANGED <<apiVars, rd, wrGone, crStop, crJob, crCond, jobAt, created, createFlight, unsuspended,
                    relFlight, jobCond, podVars, storeVars>>
 ReportLateEnds(r) ==
