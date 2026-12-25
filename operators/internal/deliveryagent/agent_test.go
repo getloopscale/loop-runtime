@@ -110,7 +110,10 @@ func newEnv(t *testing.T, epoch int64) *env {
 		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
 	e.reg = &loopruntimev1.EnvironmentRegistration{
@@ -187,7 +190,10 @@ func (e *env) recreateNamespace(t *testing.T, epoch int64) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID}}}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}}}
 	mustCreate(t, again)
 	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
 	e.setParameter(t, string(again.UID), epoch)
