@@ -7092,10 +7092,6 @@ ALTER TABLE public.secret_version_entries ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY secret_version_entries_tenant_isolation ON public.secret_version_entries USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
--- Name: secret_version_entries secret_version_entries_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY secret_version_entries_worker_cross_tenant ON public.secret_version_entries FOR SELECT TO loop_runtime_worker USING (true);
-
 -- Name: secret_version_heads; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.secret_version_heads ENABLE ROW LEVEL SECURITY;
@@ -7104,10 +7100,6 @@ ALTER TABLE public.secret_version_heads ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY secret_version_heads_tenant_isolation ON public.secret_version_heads USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
 
--- Name: secret_version_heads secret_version_heads_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY secret_version_heads_worker_cross_tenant ON public.secret_version_heads FOR SELECT TO loop_runtime_worker USING (true);
-
 -- Name: secret_versions; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.secret_versions ENABLE ROW LEVEL SECURITY;
@@ -7115,10 +7107,6 @@ ALTER TABLE public.secret_versions ENABLE ROW LEVEL SECURITY;
 -- Name: secret_versions secret_versions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY secret_versions_tenant_isolation ON public.secret_versions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
-
--- Name: secret_versions secret_versions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
-
-CREATE POLICY secret_versions_worker_cross_tenant ON public.secret_versions FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: secrets; Type: ROW SECURITY; Schema: public; Owner: -
 

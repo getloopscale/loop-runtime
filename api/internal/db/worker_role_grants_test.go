@@ -58,6 +58,15 @@ var requestPoolOnly = map[string]string{
 		"builds over the request pool, for the rollback orchestrator and the handler that lists " +
 		"rollbacks; a rollback is closed by the request's own context, which carries the tenant, " +
 		"and neither backgroundloops.Deps nor the controller builds this store",
+	"secret_version_entries": "read only through PostgresSecretStore.ReadVersionValue, for the " +
+		"secret fetch broker, which reads the secret on the request pool scoped to the tenant the " +
+		"cell binding authorized (cmd/setup_secret_fetch.go newSecretFetchBroker, stores.PgSecretStore), " +
+		"and written only by secret_write",
+	"secret_version_heads": "read only through PostgresSecretStore.CurrentVersion, which no " +
+		"background loop calls, and written only by secret_write and secret_revoke_previous_values",
+	"secret_versions": "read only through PostgresSecretStore.ReadVersionValue on the request " +
+		"pool (see secret_version_entries), and written only by secret_write and " +
+		"secret_revoke_previous_values",
 	"team_invites": "written and read only through PostgresTeamStore and PostgresPlanUsageStore, " +
 		"which cmd/setup_server.go and cmd/main.go build over the request pool for the team " +
 		"endpoints and the seat quota; a tenant eviction removes the invites by the ON DELETE " +
@@ -73,6 +82,12 @@ var requestPoolOnlyFunctions = map[string]string{
 		"(plan section 6.9), never from a background loop",
 	"workflow_retry": "called only by PostgresWorkflowRuns.Retry on the request pool: a new " +
 		"attempt is the owner's request, and nothing retries a run on its own",
+	"secret_write": "called only by PostgresSecretStore.Set and Delete, which the secrets " +
+		"handlers run on the request pool under the caller's tenant (cmd/setup_server.go " +
+		"sc.Secrets.Store = stores.SecretStore); no background loop sets or deletes a secret",
+	"secret_revoke_previous_values": "called only by PostgresSecretStore.RevokePreviousValues, " +
+		"which only a request of the tenant is to call (#1568); no background loop revokes a " +
+		"secret version",
 	"workflow_run_resolve": "called only by PostgresWorkflowRuns.Resolve on the request pool: " +
 		"only the owner ends a run held as Unknown",
 }

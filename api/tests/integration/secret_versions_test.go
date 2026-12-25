@@ -364,25 +364,21 @@ func TestConcurrentSecretChangesRecordConsecutiveVersions(t *testing.T) {
 	}
 }
 
-// The worker renders delivery revisions across tenants: it reads which version a scope holds
-// and the names in it, and never a ciphertext.
-func TestWorkerReadsSecretVersionsWithoutTheirValues(t *testing.T) {
+// Every path to a secret version runs on the request pool under the tenant's scope: the
+// cross-tenant worker reads no version, no value and no name, and calls neither function.
+func TestWorkerReadsNoSecretVersion(t *testing.T) {
 	f := newSecretVersionsFixture(t)
 	f.set(t, svTenant, svApp, "DB_URL", "postgres://one")
-	v := f.head(t, svTenant, svApp)
 	ctx := context.Background()
-	var name string
-	if err := f.worker.QueryRow(ctx, `SELECT e.name FROM secret_version_heads h
-		JOIN secret_versions v ON v.version_id = h.version_id
-		JOIN secret_version_entries e ON e.version_id = v.version_id
-		WHERE h.tenant_id = $1 AND h.app = $2`, svTenant, svApp).Scan(&name); err != nil || name != "DB_URL" {
-		t.Fatalf("the worker reads the version's names: %q, %v", name, err)
-	}
 	for _, q := range []string{
-		`SELECT encrypted_value FROM secret_version_entries WHERE version_id = $1`,
-		`INSERT INTO secret_versions (tenant_id, project_id, environment, app, version) VALUES ('x', 'x', 'x', $1::text, 1)`,
+		`SELECT count(*) FROM secret_version_heads`,
+		`SELECT count(*) FROM secret_versions`,
+		`SELECT name FROM secret_version_entries`,
+		`SELECT encrypted_value FROM secret_version_entries`,
+		`SELECT * FROM secret_write('x', 'x', 'x', 'x', '', 'X', '\x00'::bytea)`,
+		`SELECT secret_revoke_previous_values('x', 'x', 'x', '', 'X')`,
 	} {
-		_, err := f.worker.Exec(ctx, q, v.ID)
+		_, err := f.worker.Exec(ctx, q)
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Errorf("worker %s: %v; want insufficient_privilege", q, err)
