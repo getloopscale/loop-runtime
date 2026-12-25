@@ -248,7 +248,7 @@ func caddySite(t *testing.T, caddyfile, address string) string {
 // name under the platform's zone to this host, so Caddy asks before it issues: the question
 // goes to a loopback site that refuses the platform's own names and passes the rest to the
 // API's route lookup with the edge token.
-func TestCustomDomainsGetACertificateOnlyAfterTheAPIAnswersForThem(t *testing.T) {
+func TestCustomDomainsGetACertificateOnlyAfterTheResolverAnswersForThem(t *testing.T) {
 	caddyfile := stagingCaddyfile(t)
 
 	if !regexp.MustCompile(`(?s)on_demand_tls \{\s*ask http://127\.0\.0\.1:\{\$EDGE_ASK_PORT\}/ask\s*\}`).MatchString(caddyfile) {
@@ -258,16 +258,18 @@ func TestCustomDomainsGetACertificateOnlyAfterTheAPIAnswersForThem(t *testing.T)
 	// no site names with an empty 200, which the custom domain site would take as allowed.
 	ask := caddySite(t, caddyfile, "http://:{$EDGE_ASK_PORT}")
 	for what, want := range map[string]string{
-		"binds to loopback only":                      "bind 127.0.0.1",
-		"refuses names under the platform's zone":     `.endsWith(".{$EDGE_PLATFORM_DOMAIN}")`,
-		"refuses names under the content zone":        `.endsWith(".{$EDGE_CONTENT_DOMAIN}")`,
-		"asks the API's route lookup":                 "rewrite * /internal/edge/route?{query}",
-		"reaches the API under its public name":       "header_up X-Forwarded-Host {$EDGE_API_HOST}",
-		"presents the edge token from its credential": `header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/route-token}"`,
+		"binds to loopback only":                  "bind 127.0.0.1",
+		"refuses names under the platform's zone": `.endsWith(".{$EDGE_PLATFORM_DOMAIN}")`,
+		"refuses names under the content zone":    `.endsWith(".{$EDGE_CONTENT_DOMAIN}")`,
+		"asks the edge resolver beside Caddy":     "reverse_proxy 127.0.0.1:{$EDGE_RESOLVER_PORT}",
 	} {
 		if !strings.Contains(ask, want) {
 			t.Errorf("the ask site %s: no %q", what, want)
 		}
+	}
+	// The API is off the path: a custom domain keeps its certificate while the API is down.
+	if strings.Contains(ask, "/internal/edge/route") {
+		t.Error("the ask site still asks the API's route lookup")
 	}
 }
 
@@ -287,28 +289,35 @@ func TestACustomDomainIsSentToTheCellTheLookupNames(t *testing.T) {
 	}
 }
 
-// The token is read from the cluster on every run: a rebuild generates a new one. It reaches
-// Caddy as a credential, as the wildcard certificate does, and never through edge.env.
-func TestTheEdgeTaskHandsCaddyTheRouteTokenAsACredential(t *testing.T) {
+// The edge resolver reads the store the API publishes the routes to, with the emulator's keys
+// of the rebuild, and Caddy is pointed at it only once it has read the store.
+func TestTheEdgeTaskRunsTheResolverBeforeItRestartsCaddy(t *testing.T) {
 	task := stagingEdgeTask(t)
 	for what, want := range map[string]string{
-		"reads the token from the API's secret": "get secret loop-runtime-edge-route-token",
-		"keeps it readable by root only":        "install -m 0600 /dev/stdin /etc/loop-runtime-edge/route-token",
-		"writes the cells' origins for Caddy":   "EDGE_ORIGINS_FILE=/etc/loop-runtime-edge/cell-origins",
+		"names the routes store":               "EDGE_RESOLVER_KVS_ARN=$kvs_arn",
+		"keeps the resolver on loopback":       "EDGE_RESOLVER_LISTEN=127.0.0.1:{{.EDGE_RESOLVER_PORT}}",
+		"reaches the store at the emulator":    "AWS_ENDPOINT_URL=https://localhost:{{.EMULATOR_PORT}}",
+		"trusts the emulator's CA":             "AWS_CA_BUNDLE=/etc/loop-runtime-edge/emulator-ca.pem",
+		"tells Caddy the resolver's port":      "EDGE_RESOLVER_PORT={{.EDGE_RESOLVER_PORT}}",
+		"restarts it with this rebuild's keys": "EDGE_RESOLVER_RESTART=1 bash infra/staging/edge/resolver.sh",
+		"writes the cells' origins for Caddy":  "EDGE_ORIGINS_FILE=/etc/loop-runtime-edge/cell-origins",
 	} {
 		if !strings.Contains(task, want) {
 			t.Errorf("the edge task %s: no %q", what, want)
 		}
 	}
-	if regexp.MustCompile(`(?m)^\s*EDGE_ROUTE_TOKEN=`).MatchString(task) {
-		t.Error("the edge task writes the route token into edge.env, which is world readable")
+	if resolver, restart := strings.Index(task, "resolver.sh"), strings.Index(task, "systemctl restart loop-runtime-edge.service"); resolver < 0 || restart < resolver {
+		t.Error("the edge task restarts Caddy before the resolver has read the routes store")
+	}
+	if strings.Contains(task, "route-token") {
+		t.Error("the edge task still hands Caddy the API's route token; the resolver answers in its place")
 	}
 	unit, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-edge.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(unit), "LoadCredential=route-token:/etc/loop-runtime-edge/route-token") {
-		t.Error("the edge unit does not load the route token as a credential")
+	if !strings.Contains(string(unit), "Wants=network-online.target loop-runtime-edge-resolver.service") {
+		t.Error("the edge unit does not start the resolver it asks")
 	}
 }
 

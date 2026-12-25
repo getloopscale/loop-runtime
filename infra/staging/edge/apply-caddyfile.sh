@@ -9,8 +9,8 @@
 #
 # Usage: infra/staging/edge/apply-caddyfile.sh <Caddyfile>
 #
-# Needs what `task staging:edge` set up: /etc/loop-runtime-edge/edge.env, the route token
-# and the apps certificate. deploy.sh runs this when a commit changes the Caddyfile.
+# Needs what `task staging:edge` set up: /etc/loop-runtime-edge/edge.env and the apps
+# certificate. deploy.sh runs this when a commit changes the Caddyfile.
 set -euo pipefail
 
 source_file="${1:?usage: apply-caddyfile.sh <Caddyfile>}"
@@ -27,7 +27,6 @@ creds=$(mktemp -d)
 trap 'rm -rf "$creds"' EXIT
 ln -s "$CERT_DIR/_.$domain.crt" "$creds/apps.crt"
 ln -s "$CERT_DIR/_.$domain.key" "$creds/apps.key"
-ln -s "$EDGE_DIR/route-token" "$creds/route-token"
 # shellcheck source=/dev/null
 (set -a; . "$EDGE_DIR/edge.env"; CREDENTIALS_DIRECTORY="$creds" caddy validate --config "$source_file" --adapter caddyfile >/dev/null)
 
