@@ -74,7 +74,7 @@ group_of() {
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     ActivationDecision) echo activation-decision ;;
     AlternationReach) echo apply-design ;;
-    RestoreRecovery|RestoreCompleteness|OperatorUpgrade) echo evolution ;;
+    RestoreRecovery|RestoreCompleteness|RestorePerEnvironment|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -328,6 +328,12 @@ check restore-completeness-without-conditional RestoreCompleteness invariant:Com
 check restore-completeness-without-fence RestoreCompleteness invariant:CompleteHoldsConfirmed 2
 check restore-completeness-without-locked RestoreCompleteness invariant:CompleteHoldsConfirmed 3
 check restore-completeness-without-prefix RestoreCompleteness invariant:CompleteContainsConfirmedHistory 2
+check restore-per-environment RestorePerEnvironment pass 3
+check restore-per-environment-witness RestorePerEnvironment invariant:MixedVerdictUnreached 2
+check restore-per-environment-without-fence RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-without-evidence RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-without-restored RestorePerEnvironment invariant:CompleteCellNotAhead 2
+check restore-per-environment-global RestorePerEnvironment invariant:NothingConfirmedPastIsComplete 2
 
 # Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
 check operator-upgrade OperatorUpgrade pass 2
