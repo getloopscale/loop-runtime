@@ -124,3 +124,58 @@ func TestALaterLeaderWritesNothingWhileAnEarlierAttemptIsOpen(t *testing.T) {
 		t.Fatalf("the record is at generation %d, want 2: the later leader advances it first", got)
 	}
 }
+
+// A deposed leader still writes in an environment the new leader has not touched: its record
+// is still at the deposed generation. That write is one a late leader of before the handover
+// could have sent, and the new leader acts on the environment only once it advanced the record
+// and the deposed attempts ended. From the new leader's first write there, every write of the
+// deposed one is refused, status included.
+func TestADeposedLeaderWritesOnlyWhereTheNewLeaderHasNotWritten(t *testing.T) {
+	touched, untouched := effectsFor(t, faults{}), effectsFor(t, faults{})
+	ctx := context.Background()
+	keyOf := func(f *effectsFixture) types.NamespacedName {
+		return types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	}
+	// The new leader, generation 2, writes in one environment; the other has no record yet.
+	if _, err := touched.leader(2).Apply(ctx, read(t, keyOf(touched))); err != nil {
+		t.Fatalf("the new leader's pass in the environment it touches: %v", err)
+	}
+	refused := func(f *effectsFixture, where string) {
+		t.Helper()
+		before := len(f.sink.all())
+		if _, err := f.applier.Apply(ctx, read(t, keyOf(f))); !errors.Is(err, barrier.ErrStaleGeneration) {
+			t.Fatalf("the deposed leader's pass %s: %v, want %v", where, err, barrier.ErrStaleGeneration)
+		}
+		stale := read(t, keyOf(f))
+		st := *stale.Status.DeepCopy()
+		st.ObservedGeneration = stale.Generation
+		if err := f.applier.RecordStatus(ctx, stale, st); !errors.Is(err, barrier.ErrStaleGeneration) {
+			t.Fatalf("the deposed leader's status write %s: %v, want %v", where, err, barrier.ErrStaleGeneration)
+		}
+		if e := f.inNamespace(before); len(e) != 0 {
+			t.Fatalf("the deposed leader wrote %s: %+v", where, e)
+		}
+	}
+	refused(touched, "where the new leader wrote")
+
+	// (a) The deposed leader, generation 1, writes where the new one has not.
+	before := len(untouched.sink.all())
+	if _, err := untouched.applier.Apply(ctx, read(t, keyOf(untouched))); err != nil {
+		t.Fatalf("the deposed leader's pass where the new leader has not written: %v", err)
+	}
+	if len(untouched.inNamespace(before)) == 0 {
+		t.Fatal("the deposed leader wrote nothing where the new leader has not written")
+	}
+	if got := untouched.recordGeneration(t); got != 1 {
+		t.Fatalf("the untouched environment's record is at generation %d, want the deposed 1", got)
+	}
+
+	// (b) Once the new leader writes there, the deposed one writes nothing more.
+	if _, err := untouched.leader(2).Apply(ctx, read(t, keyOf(untouched))); err != nil {
+		t.Fatalf("the new leader's first pass in the environment the deposed one wrote: %v", err)
+	}
+	if got := untouched.recordGeneration(t); got != 2 {
+		t.Fatalf("the record is at generation %d after the new leader's first pass, want 2", got)
+	}
+	refused(untouched, "after the new leader's first write there")
+}

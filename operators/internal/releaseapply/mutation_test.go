@@ -471,7 +471,7 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "the record is at generation 1"},
 	{Name: "a deposed leader goes on", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tcase rec.Generation > a.Generation:\n", To: "\tcase false:\n"}},
-		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing"},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestADeposedLeaderWritesOnlyWhereTheNewLeaderHasNotWritten"},
 		Cause:    "generation 1 is not after 2, want"},
 	{Name: "a pass writes before it fences the record", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif err := a.fence(ctx, env); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n", To: ""}},
