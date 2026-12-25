@@ -25,6 +25,8 @@
 --   LW008 the tenant's plan allows no more open workflows
 --   LW009 another request holds the lock of the identity or of the tenant's capacity
 --   LW010 the environment's placement moved since the previous attempt
+--   LD020 the environment left Serving after a database restore (000104): no run starts
+--         or is retried, and no run ends, until its recovery ends
 --
 -- The re-reads under a lock see what the request that held the lock committed only in READ
 -- COMMITTED, where each statement takes a new snapshot: workflow_start and workflow_retry
@@ -62,12 +64,18 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     wf_id UUID;
+    env_uid UUID;
     run public.workflow_runs;
 BEGIN
-    SELECT r.workflow_id INTO wf_id FROM public.workflow_runs r WHERE r.run_id = p_run_id;
+    SELECT r.workflow_id, r.environment_uid INTO wf_id, env_uid FROM public.workflow_runs r WHERE r.run_id = p_run_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'workflow run % is not in scope', p_run_id USING ERRCODE = 'LW003';
     END IF;
+    -- The environment's row before the run's, as the delivery functions that lock it and
+    -- then cancel its runs, and FOR KEY SHARE, which a restore's EXCLUSIVE lock on the
+    -- environments waits for: a decision either commits before a restore or reads the
+    -- recovery mode it left (workflow_run_end).
+    PERFORM 1 FROM public.delivery_environments e WHERE e.environment_uid = env_uid FOR KEY SHARE;
     PERFORM 1 FROM public.workflows w WHERE w.workflow_id = wf_id FOR NO KEY UPDATE;
     SELECT * INTO run FROM public.workflow_runs r WHERE r.run_id = p_run_id FOR NO KEY UPDATE;
     IF p_cell_id IS NOT NULL AND run.cell_id IS DISTINCT FROM p_cell_id THEN
@@ -246,6 +254,11 @@ BEGIN
         RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
         RETURN;
     END IF;
+    -- A replay answers what was recorded; a new run waits for the environment to serve again.
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no run starts until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
     PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, NULL);
 
     INSERT INTO public.workflows (tenant_id, environment_uid, operation_id, component, request_digest, revision,
@@ -334,6 +347,10 @@ BEGIN
         RETURN;
     END IF;
 
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no run is retried until recovery ends', prev.environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
     IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL
        OR EXISTS (SELECT 1 FROM public.workflow_runs r
                   WHERE r.workflow_id = prev.workflow_id AND r.stage = prev.stage AND r.attempt > prev.attempt) THEN

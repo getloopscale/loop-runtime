@@ -48,6 +48,7 @@ func TestWorkflowRunErrorMapsTheDatabaseOutcomesToThePortErrors(t *testing.T) {
 		{"no row", pgx.ErrNoRows, ports.ErrRunNotFound},
 		{"deadlock", &pgconn.PgError{Code: "40P01"}, ports.ErrRunBusy},
 		{"output key taken", &pgconn.PgError{Code: "23505", ConstraintName: "workflow_run_outputs_key"}, ports.ErrRunIntegrity},
+		{"environment recovering", &pgconn.PgError{Code: "LD020"}, ports.ErrRunEnvironmentRecovering},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

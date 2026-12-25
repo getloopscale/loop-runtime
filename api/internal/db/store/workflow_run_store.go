@@ -19,8 +19,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// PostgresWorkflowRuns stores single executions of agentic workflows (migrations 000103 to
-// 000107, phase 6.1 of #1062; formal/runs). Every write is a call to one of the migrations'
+// PostgresWorkflowRuns stores single executions of agentic workflows (migrations 000107 to
+// 000111, phase 6.1 of #1062; formal/runs). Every write is a call to one of the migrations'
 // functions, which hold the rules of each transition; the serving roles can only read the
 // tables. Start, Retry, Cancel and Resolve run on the request role, in the tenant's scope,
 // on whatever DB they are given (a transaction or a pool). The other writes run on the
@@ -53,6 +53,8 @@ var workflowRunFunctionErrors = map[string]error{
 	// each other's locks; the one PostgreSQL rolled back can run again from the start.
 	"40P01": ports.ErrRunBusy,
 	"LD007": ports.ErrRunWorkerCallNotAlone,
+	// The environment left Serving after a database restore (migration 000104).
+	"LD020": ports.ErrRunEnvironmentRecovering,
 }
 
 func workflowRunError(what string, err error) error {
