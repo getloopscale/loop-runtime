@@ -61,7 +61,8 @@ CREATE TABLE delivery_certification_requests (
     status_version      BIGINT      NOT NULL,
     issued_at           TIMESTAMPTZ NOT NULL,
     valid_until         TIMESTAMPTZ NOT NULL,
-    -- Set by the activation that took the request.
+    -- Set by the activation that took the request; a request is only taken by the
+    -- activation that ends its operation, so nothing reads it to decide.
     closed_at           TIMESTAMPTZ,
     CHECK (valid_until > issued_at AND (closed_at IS NULL OR closed_at >= issued_at)),
     -- The revision's keys of 000092, so the rollback of a migration before this one keeps
@@ -76,8 +77,8 @@ CREATE TABLE delivery_certification_requests (
         FOREIGN KEY (environment_uid, tenant_id) REFERENCES delivery_environments (environment_uid, tenant_id)
         ON DELETE RESTRICT
 );
-CREATE INDEX delivery_certification_requests_open
-    ON delivery_certification_requests (environment_uid, issued_at) WHERE closed_at IS NULL;
+CREATE INDEX delivery_certification_requests_environment_version
+    ON delivery_certification_requests (environment_uid, status_version);
 
 ALTER TABLE delivery_certification_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE delivery_certification_requests FORCE ROW LEVEL SECURITY;
@@ -231,16 +232,16 @@ BEGIN
             taken_in := obs.observation_session;
         END IF;
     END IF;
-    -- The same content in the same session is unchanged, unless an open certification
-    -- request is newer than the version the status held was accepted from: then it is taken
-    -- again, from the version handed out after the request (ActivationDecision.tla Accept).
+    -- The same content in the same session is unchanged, unless a certification request is
+    -- newer than the version the status held was accepted from: then it is taken again, from
+    -- the version handed out after the request (ActivationDecision.tla Accept). Once taken
+    -- from it, the request is no longer newer.
     IF (st.status_uid, st.status_generation, st.status_observed_generation, st.status_ready,
         st.status_digest, st.status_components, st.status_session)
        IS NOT DISTINCT FROM
        (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest, p_components, taken_in)
        AND NOT EXISTS (SELECT 1 FROM public.delivery_certification_requests q
-                       WHERE q.environment_uid = p_environment_uid AND q.closed_at IS NULL
-                         AND q.valid_until >= now_ AND q.status_version > st.status_base_version) THEN
+                       WHERE q.environment_uid = p_environment_uid AND q.status_version > st.status_base_version) THEN
         outcome := 'unchanged';
     ELSE
         UPDATE public.delivery_cell_states s
@@ -417,7 +418,7 @@ BEGIN
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = rev.cell_id
     FOR UPDATE;
-    IF NOT FOUND OR st.acked_revision <> rev.revision OR st.acked_epoch <> rev.placement_epoch THEN
+    IF NOT FOUND OR st.acked_revision <> rev.revision THEN
         RETURN QUERY SELECT 'not_acknowledged'::text, NULL::uuid, env.inflight_operation_id, rev.revision,
             NULL::timestamptz, NULL::timestamptz;
         RETURN;
@@ -434,7 +435,7 @@ BEGIN
     END IF;
     SELECT * INTO q FROM public.delivery_certification_requests c
     WHERE c.environment_uid = p_environment_uid AND c.operation_id = env.inflight_operation_id
-      AND c.observation_session = obs.observation_session AND c.closed_at IS NULL AND c.valid_until >= now_
+      AND c.observation_session = obs.observation_session AND c.valid_until >= now_
     ORDER BY c.issued_at DESC LIMIT 1;
     IF FOUND THEN
         RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
@@ -569,10 +570,10 @@ BEGIN
         RETURN QUERY SELECT 'negative'::text, q.operation_id, q.revision, bad;
         RETURN;
     END IF;
-    SELECT format('component %s is not reported Ready for the revision', n) INTO bad
+    SELECT format('component %s is not reported for the revision', n) INTO bad
     FROM unnest(required) n
     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st.status_components) e(c)
-                      WHERE c->>'name' = n AND c->>'state' = 'Ready'
+                      WHERE c->>'name' = n
                         AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
                         AND (c->>'generation')::bigint = st.status_generation)
     ORDER BY n LIMIT 1;

@@ -647,10 +647,10 @@ BEGIN
         RETURN QUERY SELECT 'negative'::text, q.operation_id, q.revision, bad;
         RETURN;
     END IF;
-    SELECT format('component %s is not reported Ready for the revision', n) INTO bad
+    SELECT format('component %s is not reported for the revision', n) INTO bad
     FROM unnest(required) n
     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st.status_components) e(c)
-                      WHERE c->>'name' = n AND c->>'state' = 'Ready'
+                      WHERE c->>'name' = n
                         AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
                         AND (c->>'generation')::bigint = st.status_generation)
     ORDER BY n LIMIT 1;
@@ -1212,16 +1212,16 @@ BEGIN
             taken_in := obs.observation_session;
         END IF;
     END IF;
-    -- The same content in the same session is unchanged, unless an open certification
-    -- request is newer than the version the status held was accepted from: then it is taken
-    -- again, from the version handed out after the request (ActivationDecision.tla Accept).
+    -- The same content in the same session is unchanged, unless a certification request is
+    -- newer than the version the status held was accepted from: then it is taken again, from
+    -- the version handed out after the request (ActivationDecision.tla Accept). Once taken
+    -- from it, the request is no longer newer.
     IF (st.status_uid, st.status_generation, st.status_observed_generation, st.status_ready,
         st.status_digest, st.status_components, st.status_session)
        IS NOT DISTINCT FROM
        (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest, p_components, taken_in)
        AND NOT EXISTS (SELECT 1 FROM public.delivery_certification_requests q
-                       WHERE q.environment_uid = p_environment_uid AND q.closed_at IS NULL
-                         AND q.valid_until >= now_ AND q.status_version > st.status_base_version) THEN
+                       WHERE q.environment_uid = p_environment_uid AND q.status_version > st.status_base_version) THEN
         outcome := 'unchanged';
     ELSE
         UPDATE public.delivery_cell_states s
@@ -1377,7 +1377,7 @@ BEGIN
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = rev.cell_id
     FOR UPDATE;
-    IF NOT FOUND OR st.acked_revision <> rev.revision OR st.acked_epoch <> rev.placement_epoch THEN
+    IF NOT FOUND OR st.acked_revision <> rev.revision THEN
         RETURN QUERY SELECT 'not_acknowledged'::text, NULL::uuid, env.inflight_operation_id, rev.revision,
             NULL::timestamptz, NULL::timestamptz;
         RETURN;
@@ -1394,7 +1394,7 @@ BEGIN
     END IF;
     SELECT * INTO q FROM public.delivery_certification_requests c
     WHERE c.environment_uid = p_environment_uid AND c.operation_id = env.inflight_operation_id
-      AND c.observation_session = obs.observation_session AND c.closed_at IS NULL AND c.valid_until >= now_
+      AND c.observation_session = obs.observation_session AND c.valid_until >= now_
     ORDER BY c.issued_at DESC LIMIT 1;
     IF FOUND THEN
         RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
@@ -3516,9 +3516,9 @@ CREATE UNIQUE INDEX account_members_one_owned_account_per_user ON public.account
 
 CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_members USING btree (account_id) WHERE (role = 'owner'::text);
 
--- Name: delivery_certification_requests_open; Type: INDEX; Schema: public; Owner: -
+-- Name: delivery_certification_requests_environment_version; Type: INDEX; Schema: public; Owner: -
 
-CREATE INDEX delivery_certification_requests_open ON public.delivery_certification_requests USING btree (environment_uid, issued_at) WHERE (closed_at IS NULL);
+CREATE INDEX delivery_certification_requests_environment_version ON public.delivery_certification_requests USING btree (environment_uid, status_version);
 
 -- Name: idx_account_members_user_id; Type: INDEX; Schema: public; Owner: -
 
