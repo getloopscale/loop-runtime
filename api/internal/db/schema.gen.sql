@@ -1709,6 +1709,1137 @@ BEGIN
 END
 $$;
 
+-- Name: workflow_capacity_check(text, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_capacity_check(p_tenant_id text, p_max_open integer) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    open_count INTEGER;
+BEGIN
+    PERFORM public.workflow_request_lock('workflow-capacity/' || p_tenant_id);
+    SELECT count(DISTINCT r.workflow_id) INTO open_count FROM public.workflow_runs r
+    WHERE r.tenant_id = p_tenant_id AND r.reservation_released_at IS NULL;
+    IF open_count >= p_max_open THEN
+        RAISE EXCEPTION 'tenant % holds % open workflows, its plan allows %', p_tenant_id, open_count, p_max_open
+            USING ERRCODE = 'LW008';
+    END IF;
+END
+$$;
+
+-- Name: workflow_clock_slot(integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_clock_slot(p_slot_ms integer) RETURNS bigint
+    LANGUAGE sql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT floor(extract(epoch FROM clock_timestamp()) * 1000 / p_slot_ms)::BIGINT
+$$;
+
+-- Name: workflow_immutable_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_immutable_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- Each table's fields are read only under its own name: PL/pgSQL resolves a field of OLD
+    -- when it plans the expression, whatever the other operands are.
+    IF TG_OP = 'UPDATE' THEN
+        IF TG_TABLE_NAME = 'workflow_run_pods' THEN
+            IF OLD.state = 'admitted' AND NEW.state <> 'admitted'
+               AND (to_jsonb(NEW) - 'state' - 'ended_at') = (to_jsonb(OLD) - 'state' - 'ended_at') THEN
+                RETURN NEW;
+            END IF;
+        ELSIF TG_TABLE_NAME = 'workflow_run_intents' THEN
+            IF OLD.state = 'open' AND NEW.state <> 'open'
+               AND (to_jsonb(NEW) - 'state' - 'resolved_at') = (to_jsonb(OLD) - 'state' - 'resolved_at') THEN
+                RETURN NEW;
+            END IF;
+        ELSIF TG_TABLE_NAME = 'workflow_run_outputs' THEN
+            IF OLD.collected_at IS NULL AND NEW.collected_at IS NOT NULL
+               -- intact is generated, and NEW holds no generated value before the row is written.
+               AND (to_jsonb(NEW) - 'collected_at' - 'intact') = (to_jsonb(OLD) - 'collected_at' - 'intact') THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+    END IF;
+    RAISE EXCEPTION '% rows never change but along their protocol', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+END
+$$;
+
+-- Name: workflow_request_lock(text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_request_lock(p_key text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET lock_timeout TO '2s'
+    AS $$
+BEGIN
+    BEGIN
+        PERFORM pg_advisory_xact_lock(hashtextextended(p_key, 0));
+    EXCEPTION WHEN lock_not_available THEN
+        RAISE EXCEPTION 'another request holds %; try again', p_key USING ERRCODE = 'LW009';
+    END;
+END
+$$;
+
+-- Name: workflow_runs; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_runs (
+    run_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    workflow_id uuid NOT NULL,
+    stage integer NOT NULL,
+    attempt integer NOT NULL,
+    previous_run_id uuid,
+    input_output_id uuid,
+    environment_uid uuid NOT NULL,
+    component text NOT NULL,
+    operation_id uuid,
+    request_digest text,
+    cell_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    state text DEFAULT 'Pending'::text NOT NULL,
+    unknown_reason text,
+    failure_reason text,
+    cell_generation smallint DEFAULT 1 NOT NULL,
+    cell_acked_generation smallint DEFAULT 0 NOT NULL,
+    reported_generation smallint DEFAULT 0 NOT NULL,
+    workflow_run_uid text,
+    job_uid text,
+    job_condition text DEFAULT 'none'::text NOT NULL,
+    job_gone boolean DEFAULT false NOT NULL,
+    run_gone boolean DEFAULT false NOT NULL,
+    condition_lost boolean DEFAULT false NOT NULL,
+    name_empty boolean DEFAULT false NOT NULL,
+    deadline_started_slot bigint,
+    deadline_evaluated_slot bigint,
+    deadline_prev_pair boolean DEFAULT false NOT NULL,
+    deadline_credit integer DEFAULT 0 NOT NULL,
+    deadline_expired boolean DEFAULT false NOT NULL,
+    winner_output_id uuid,
+    reserved_cpu_millis bigint NOT NULL,
+    reserved_memory_bytes bigint NOT NULL,
+    reservation_released_at timestamp with time zone,
+    cancel_requested_at timestamp with time zone,
+    terminal_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT workflow_runs_attempt_check CHECK ((attempt >= 1)),
+    CONSTRAINT workflow_runs_bound CHECK (((state <> ALL (ARRAY['Running'::text, 'AwaitingOutput'::text, 'Succeeded'::text])) OR (job_uid IS NOT NULL))),
+    CONSTRAINT workflow_runs_cell_generation_check CHECK ((cell_generation = ANY (ARRAY[1, 2]))),
+    CONSTRAINT workflow_runs_check CHECK (((cell_acked_generation >= 0) AND (cell_acked_generation <= cell_generation))),
+    CONSTRAINT workflow_runs_check1 CHECK (((reported_generation >= 0) AND (reported_generation <= cell_acked_generation))),
+    CONSTRAINT workflow_runs_condition_lost CHECK (((NOT condition_lost) OR (job_gone AND (job_condition = 'none'::text)))),
+    CONSTRAINT workflow_runs_deadline_credit_check CHECK ((deadline_credit >= 0)),
+    CONSTRAINT workflow_runs_deadline_expired CHECK (((NOT deadline_expired) OR (deadline_started_slot IS NOT NULL))),
+    CONSTRAINT workflow_runs_deadline_slots CHECK (((deadline_started_slot IS NULL) = (deadline_evaluated_slot IS NULL))),
+    CONSTRAINT workflow_runs_deadline_started CHECK (((state <> 'AwaitingOutput'::text) OR (deadline_started_slot IS NOT NULL))),
+    CONSTRAINT workflow_runs_failure CHECK (((state = 'Failed'::text) = (failure_reason IS NOT NULL))),
+    CONSTRAINT workflow_runs_failure_reason_check CHECK ((failure_reason = ANY (ARRAY['JobFailed'::text, 'OutputDeadline'::text, 'Resolved'::text]))),
+    CONSTRAINT workflow_runs_first_or_retry CHECK (((attempt = 1) = (previous_run_id IS NULL))),
+    CONSTRAINT workflow_runs_input CHECK (((stage = 1) = (input_output_id IS NULL))),
+    CONSTRAINT workflow_runs_job_condition_check CHECK ((job_condition = ANY (ARRAY['none'::text, 'complete'::text, 'failed'::text]))),
+    CONSTRAINT workflow_runs_job_uid_check CHECK (((octet_length(job_uid) >= 1) AND (octet_length(job_uid) <= 128))),
+    CONSTRAINT workflow_runs_name_empty_after_stop CHECK (((NOT name_empty) OR (cell_acked_generation = 2))),
+    CONSTRAINT workflow_runs_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT workflow_runs_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT workflow_runs_released_when_terminal CHECK (((reservation_released_at IS NULL) OR (terminal_at IS NOT NULL))),
+    CONSTRAINT workflow_runs_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT workflow_runs_request_pair CHECK (((operation_id IS NULL) = (request_digest IS NULL))),
+    CONSTRAINT workflow_runs_reserved_cpu_millis_check CHECK ((reserved_cpu_millis >= 0)),
+    CONSTRAINT workflow_runs_reserved_memory_bytes_check CHECK ((reserved_memory_bytes >= 0)),
+    CONSTRAINT workflow_runs_run_id_check CHECK ((run_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT workflow_runs_state_check CHECK ((state = ANY (ARRAY['Pending'::text, 'Running'::text, 'AwaitingOutput'::text, 'Cancelling'::text, 'Unknown'::text, 'Succeeded'::text, 'Failed'::text, 'Cancelled'::text]))),
+    CONSTRAINT workflow_runs_stop CHECK (((state <> ALL (ARRAY['Cancelling'::text, 'Unknown'::text, 'Succeeded'::text, 'Failed'::text, 'Cancelled'::text])) OR (cell_generation = 2))),
+    CONSTRAINT workflow_runs_terminal CHECK (((state = ANY (ARRAY['Succeeded'::text, 'Failed'::text, 'Cancelled'::text])) = (terminal_at IS NOT NULL))),
+    CONSTRAINT workflow_runs_unknown CHECK (((state = 'Unknown'::text) = (unknown_reason IS NOT NULL))),
+    CONSTRAINT workflow_runs_unknown_reason_check CHECK ((unknown_reason = ANY (ARRAY['JobLost'::text, 'RunLost'::text, 'EvidenceLost'::text]))),
+    CONSTRAINT workflow_runs_winner CHECK (((state = 'Succeeded'::text) = (winner_output_id IS NOT NULL))),
+    CONSTRAINT workflow_runs_workflow_run_uid_check CHECK (((octet_length(workflow_run_uid) >= 1) AND (octet_length(workflow_run_uid) <= 128)))
+);
+
+ALTER TABLE ONLY public.workflow_runs FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_request_recorded(uuid, uuid, text, text, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_request_recorded(p_environment_uid uuid, p_operation_id uuid, p_component text, p_kind text, p_digest text, p_previous_run_id uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    wf public.workflows;
+    run public.workflow_runs;
+BEGIN
+    SELECT * INTO wf FROM public.workflows w
+    WHERE w.environment_uid = p_environment_uid AND w.operation_id = p_operation_id AND w.component = p_component;
+    IF FOUND THEN
+        IF p_kind <> 'start' OR wf.request_digest IS DISTINCT FROM p_digest THEN
+            RAISE EXCEPTION 'operation % of environment % started workflow % with another request',
+                p_operation_id, p_environment_uid, wf.workflow_id USING ERRCODE = 'LW002';
+        END IF;
+        SELECT * INTO run FROM public.workflow_runs r
+        WHERE r.workflow_id = wf.workflow_id AND r.stage = 1 AND r.attempt = 1;
+        RETURN run;
+    END IF;
+    -- Between the two reads, a shared advisory lock taken and released at once: nothing holds
+    -- it exclusively but the test that puts a start between them
+    -- (TestAStartCommittedBetweenTheTwoReadsOfARequestIsAReplay), where its request waits.
+    PERFORM pg_advisory_lock_shared(hashtextextended('workflow-request-between-reads', 0));
+    PERFORM pg_advisory_unlock_shared(hashtextextended('workflow-request-between-reads', 0));
+    SELECT * INTO run FROM public.workflow_runs r
+    WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id AND r.component = p_component
+      AND r.previous_run_id IS NOT NULL;
+    IF FOUND THEN
+        IF p_kind <> 'retry' OR run.request_digest IS DISTINCT FROM p_digest
+           OR run.previous_run_id IS DISTINCT FROM p_previous_run_id THEN
+            RAISE EXCEPTION 'operation % of environment % started run % with another request',
+                p_operation_id, p_environment_uid, run.run_id USING ERRCODE = 'LW002';
+        END IF;
+        RETURN run;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+-- Name: workflow_results_probe(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_results_probe() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_results_probe');
+    INSERT INTO public.workflow_results_probes (probed_at) VALUES (clock_timestamp()) ON CONFLICT DO NOTHING;
+    DELETE FROM public.workflow_results_probes p WHERE p.probed_at < clock_timestamp() - interval '1 day';
+END
+$$;
+
+-- Name: workflow_retry(text, uuid, uuid, text, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_retry(p_tenant_id text, p_previous_run_id uuid, p_operation_id uuid, p_request_digest text, p_max_open integer) RETURNS TABLE(replayed boolean, workflow_id uuid, run_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET lock_timeout TO '2s'
+    AS $_$
+#variable_conflict use_column
+DECLARE
+    prev public.workflow_runs;
+    prior public.workflow_runs;
+    stg public.workflow_stages;
+    env public.delivery_environments;
+    new_run UUID;
+BEGIN
+    IF num_nulls(p_tenant_id, p_previous_run_id, p_operation_id, p_request_digest, p_max_open) > 0 THEN
+        RAISE EXCEPTION 'workflow_retry takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    IF p_max_open < 0 OR p_request_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'workflow_retry takes a hex digest and no negative limit' USING ERRCODE = 'LW006';
+    END IF;
+    SELECT * INTO prev FROM public.workflow_runs r WHERE r.run_id = p_previous_run_id;
+    IF NOT FOUND OR prev.tenant_id IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'workflow run % is not in scope', p_previous_run_id USING ERRCODE = 'LW003';
+    END IF;
+
+    prior := public.workflow_request_recorded(prev.environment_uid, p_operation_id, prev.component, 'retry',
+        p_request_digest, prev.run_id);
+    IF prior.run_id IS NOT NULL THEN
+        RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
+        RETURN;
+    END IF;
+    -- The row locks come before the lock of the request's identity, so a request never holds
+    -- its identity while it waits on a row; the function's lock_timeout bounds each wait.
+    -- FOR SHARE, not FOR KEY SHARE: a move of the placement updates the row, and the retry
+    -- waits for it to commit and reads the placement it left. The environment comes first, as
+    -- in the delivery functions that lock it and then cancel the runs in it.
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = prev.environment_uid AND e.deleted_at IS NULL
+    FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not live in tenant %', prev.environment_uid, p_tenant_id
+            USING ERRCODE = 'LW001';
+    END IF;
+    prev := public.workflow_run_lock(p_previous_run_id, NULL);
+    PERFORM public.workflow_request_lock('workflow-request/' || prev.environment_uid::text || '/'
+        || p_operation_id::text || '/' || prev.component);
+    -- ReplayRecheck: a concurrent request with the same identity may have inserted between
+    -- the first read and the lock.
+    prior := public.workflow_request_recorded(prev.environment_uid, p_operation_id, prev.component, 'retry',
+        p_request_digest, prev.run_id);
+    IF prior.run_id IS NOT NULL THEN
+        RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
+        RETURN;
+    END IF;
+
+    IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL
+       OR EXISTS (SELECT 1 FROM public.workflow_runs r
+                  WHERE r.workflow_id = prev.workflow_id AND r.stage = prev.stage AND r.attempt > prev.attempt) THEN
+        RAISE EXCEPTION 'run % is %, still holds its capacity, or was retried already', prev.run_id, prev.state
+            USING ERRCODE = 'LW007';
+    END IF;
+    IF (env.cell_id, env.placement_epoch) IS DISTINCT FROM (prev.cell_id, prev.placement_epoch) THEN
+        RAISE EXCEPTION 'environment % moved from cell % epoch % to cell % epoch % since run %',
+            prev.environment_uid, prev.cell_id, prev.placement_epoch, env.cell_id, env.placement_epoch, prev.run_id
+            USING ERRCODE = 'LW010';
+    END IF;
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+
+    SELECT * INTO stg FROM public.workflow_stages s WHERE s.workflow_id = prev.workflow_id AND s.stage = prev.stage;
+    INSERT INTO public.workflow_runs (tenant_id, workflow_id, stage, attempt, previous_run_id, input_output_id,
+        environment_uid, component, operation_id, request_digest, cell_id, placement_epoch,
+        reserved_cpu_millis, reserved_memory_bytes)
+    VALUES (p_tenant_id, prev.workflow_id, prev.stage, prev.attempt + 1, prev.run_id, prev.input_output_id,
+        prev.environment_uid, prev.component, p_operation_id, p_request_digest, prev.cell_id, prev.placement_epoch,
+        stg.cpu_millis, stg.memory_bytes)
+    RETURNING workflow_runs.run_id INTO new_run;
+
+    RETURN QUERY SELECT false, prev.workflow_id, new_run;
+END
+$_$;
+
+-- Name: workflow_run_admit(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_admit(p_run_id uuid, p_job_uid text, p_pod_uid text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    known public.workflow_run_pods;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_admit');
+    IF num_nulls(p_run_id, p_job_uid, p_pod_uid) > 0
+       OR octet_length(p_job_uid) NOT BETWEEN 1 AND 128 OR octet_length(p_pod_uid) NOT BETWEEN 1 AND 128 THEN
+        RAISE EXCEPTION 'workflow_run_admit takes a run, a Job UID and a pod UID of 1 to 128 bytes'
+            USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    SELECT * INTO known FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.pod_uid = p_pod_uid;
+    IF FOUND AND (known.state <> 'admitted' OR known.job_uid <> p_job_uid) THEN
+        RETURN false;
+    END IF;
+    IF run.state = 'Pending' AND NOT run.run_gone THEN
+        UPDATE public.workflow_runs r SET job_uid = p_job_uid, state = 'Running', updated_at = clock_timestamp()
+        WHERE r.run_id = p_run_id RETURNING * INTO run;
+    ELSIF NOT (run.state = 'Running' AND run.job_uid = p_job_uid) THEN
+        RETURN false;
+    END IF;
+    INSERT INTO public.workflow_run_pods (run_id, pod_uid, tenant_id, job_uid)
+    VALUES (p_run_id, p_pod_uid, run.tenant_id, p_job_uid)
+    ON CONFLICT DO NOTHING;
+    RETURN true;
+END
+$$;
+
+-- Name: workflow_run_cancel(text, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_cancel(p_tenant_id text, p_run_id uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_cancel');
+    IF num_nulls(p_tenant_id, p_run_id) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_cancel takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    IF run.tenant_id IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'workflow run % is not in scope', p_run_id USING ERRCODE = 'LW003';
+    END IF;
+    IF run.state IN ('Pending', 'Running', 'AwaitingOutput', 'Unknown') THEN
+        UPDATE public.workflow_runs r
+        SET state = 'Cancelling', unknown_reason = NULL, cell_generation = 2,
+            cancel_requested_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE r.run_id = p_run_id;
+    END IF;
+    -- A run the cell already reported stopped ends at once: no report may come to decide it.
+    RETURN public.workflow_run_decide(p_run_id);
+END
+$$;
+
+-- Name: workflow_run_cell_ack(text, uuid, smallint, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_cell_ack(p_cell_id text, p_run_id uuid, p_generation smallint, p_workflow_run_uid text) RETURNS public.workflow_runs
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_cell_ack');
+    IF num_nulls(p_cell_id, p_run_id, p_generation) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_cell_ack takes no NULL argument but the WorkflowRun UID'
+            USING ERRCODE = 'LW006';
+    END IF;
+    IF (p_generation = 1 AND p_workflow_run_uid IS NULL)
+       OR (p_workflow_run_uid IS NOT NULL AND octet_length(p_workflow_run_uid) NOT BETWEEN 1 AND 128) THEN
+        RAISE EXCEPTION 'a WorkflowRun UID is 1 to 128 bytes, and the create carries one' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, p_cell_id);
+    IF p_generation < 1 OR p_generation > run.cell_generation THEN
+        RAISE EXCEPTION 'workflow run % asks for generation %, not %', p_run_id, run.cell_generation, p_generation
+            USING ERRCODE = 'LW006';
+    END IF;
+    IF p_workflow_run_uid IS NOT NULL AND run.workflow_run_uid IS NOT NULL
+       AND run.workflow_run_uid <> p_workflow_run_uid THEN
+        RAISE EXCEPTION 'workflow run % is bound to WorkflowRun %, not %', p_run_id, run.workflow_run_uid,
+            p_workflow_run_uid USING ERRCODE = 'LW004';
+    END IF;
+    UPDATE public.workflow_runs r
+    SET workflow_run_uid = coalesce(r.workflow_run_uid, p_workflow_run_uid),
+        cell_acked_generation = greatest(r.cell_acked_generation, p_generation),
+        updated_at = clock_timestamp()
+    WHERE r.run_id = p_run_id;
+    RETURN public.workflow_run_decide(p_run_id);
+END
+$$;
+
+-- Name: workflow_run_cell_due(text, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_cell_due(p_cell_id text, p_batch integer) RETURNS TABLE(run_id uuid, tenant_id text, workflow_id uuid, stage integer, attempt integer, environment_uid uuid, component text, cell_generation smallint, active_deadline_seconds integer, deadline_slot_ms integer, snapshot bytea, snapshot_digest text, input_object_key text, input_object_version text, input_digest text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_cell_due');
+    IF num_nulls(p_cell_id, p_batch) > 0 OR p_batch NOT BETWEEN 1 AND 1000 THEN
+        RAISE EXCEPTION 'workflow_run_cell_due takes a cell and a batch of 1 to 1000' USING ERRCODE = 'LW006';
+    END IF;
+    RETURN QUERY
+    SELECT r.run_id, r.tenant_id, r.workflow_id, r.stage, r.attempt, r.environment_uid, r.component,
+        r.cell_generation, s.active_deadline_seconds, w.deadline_slot_ms, s.snapshot, s.snapshot_digest,
+        o.object_key, o.object_version, o.digest
+    FROM public.workflow_runs r
+    JOIN public.workflows w ON w.workflow_id = r.workflow_id
+    JOIN public.workflow_stages s ON s.workflow_id = r.workflow_id AND s.stage = r.stage
+    LEFT JOIN public.workflow_run_outputs o ON o.output_id = r.input_output_id
+    WHERE r.cell_id = p_cell_id AND r.cell_acked_generation < r.cell_generation
+    ORDER BY r.created_at, r.run_id
+    LIMIT p_batch;
+END
+$$;
+
+-- Name: workflow_run_cell_report(text, uuid, smallint, uuid, bigint, text, text, text, text, text, boolean, text[], text[], text[]); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_cell_report(p_cell_id text, p_run_id uuid, p_generation smallint, p_report_id uuid, p_stamp_slot bigint, p_workflow_run_uid text, p_persisted_job_uid text, p_job_at_name text, p_job_condition text, p_condition_of text, p_condition_lost boolean, p_pod_uids text[], p_pod_jobs text[], p_pod_outcomes text[]) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    wf public.workflows;
+    known public.workflow_run_pods;
+    i INTEGER;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_cell_report');
+    IF num_nulls(p_cell_id, p_run_id, p_generation, p_report_id, p_stamp_slot, p_job_condition, p_condition_lost,
+                 p_pod_uids, p_pod_jobs, p_pod_outcomes) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_cell_report takes no NULL argument but the UIDs' USING ERRCODE = 'LW006';
+    END IF;
+    IF p_generation NOT IN (1, 2) OR p_job_condition NOT IN ('none', 'complete', 'failed')
+       OR (p_job_condition <> 'none') <> (p_condition_of IS NOT NULL)
+       OR (p_condition_lost AND p_job_condition <> 'none')
+       OR cardinality(p_pod_uids) IS DISTINCT FROM cardinality(p_pod_outcomes)
+       OR cardinality(p_pod_uids) IS DISTINCT FROM cardinality(p_pod_jobs)
+       OR array_position(p_pod_uids, NULL) IS NOT NULL OR array_position(p_pod_jobs, NULL) IS NOT NULL
+       OR array_position(p_pod_outcomes, NULL) IS NOT NULL
+       OR EXISTS (SELECT 1 FROM unnest(p_pod_outcomes) o WHERE o NOT IN ('succeeded', 'failed', 'lost'))
+       OR EXISTS (SELECT 1 FROM unnest(p_pod_uids || p_pod_jobs) u WHERE octet_length(u) NOT BETWEEN 1 AND 128)
+       OR EXISTS (SELECT 1 FROM unnest(ARRAY[p_workflow_run_uid, p_persisted_job_uid, p_job_at_name, p_condition_of]) u
+                  WHERE u IS NOT NULL AND octet_length(u) NOT BETWEEN 1 AND 128) THEN
+        RAISE EXCEPTION 'workflow_run_cell_report: a malformed report of run %', p_run_id USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, p_cell_id);
+    IF p_generation > run.cell_generation THEN
+        RAISE EXCEPTION 'workflow run % has no generation % yet', p_run_id, p_generation USING ERRCODE = 'LW006';
+    END IF;
+    IF p_generation > run.cell_acked_generation THEN
+        RETURN 'ahead';
+    END IF;
+    IF p_generation < run.reported_generation THEN
+        RETURN 'stale';
+    END IF;
+    IF p_workflow_run_uid IS NOT NULL AND run.workflow_run_uid IS NOT NULL
+       AND run.workflow_run_uid <> p_workflow_run_uid THEN
+        RAISE EXCEPTION 'workflow run % is bound to WorkflowRun %, the report came from %', p_run_id,
+            run.workflow_run_uid, p_workflow_run_uid USING ERRCODE = 'LW004';
+    END IF;
+
+    -- Bind: only a run Pending binds the Job its WorkflowRun persisted; a run in Cancelling
+    -- binds none, and what decides it is the cell's stop.
+    IF p_persisted_job_uid IS NOT NULL AND run.job_uid IS NOT NULL AND run.job_uid <> p_persisted_job_uid THEN
+        RAISE EXCEPTION 'workflow run % is bound to Job %, its WorkflowRun persisted %', p_run_id, run.job_uid,
+            p_persisted_job_uid USING ERRCODE = 'LW004';
+    END IF;
+    IF p_persisted_job_uid IS NOT NULL AND run.job_uid IS NULL AND run.state = 'Pending' THEN
+        UPDATE public.workflow_runs r SET job_uid = p_persisted_job_uid, state = 'Running'
+        WHERE r.run_id = p_run_id RETURNING * INTO run;
+    END IF;
+
+    IF p_job_condition <> 'none' AND run.job_uid IS NOT NULL THEN
+        IF p_condition_of <> run.job_uid THEN
+            RAISE EXCEPTION 'workflow run % is bound to Job %, the condition is of %', p_run_id, run.job_uid,
+                p_condition_of USING ERRCODE = 'LW004';
+        END IF;
+        IF run.job_condition <> 'none' AND run.job_condition <> p_job_condition THEN
+            RAISE EXCEPTION 'Job % of run % was %, the report says %', run.job_uid, p_run_id, run.job_condition,
+                p_job_condition USING ERRCODE = 'LW004';
+        END IF;
+    END IF;
+    IF p_condition_lost AND p_persisted_job_uid IS NOT NULL AND p_job_at_name IS NOT DISTINCT FROM p_persisted_job_uid THEN
+        RAISE EXCEPTION 'workflow run %: the report shows the Job it says is lost at the run''s name', p_run_id
+            USING ERRCODE = 'LW006';
+    END IF;
+    UPDATE public.workflow_runs r
+    SET run_gone = r.run_gone OR p_workflow_run_uid IS NULL,
+        -- GoneNeedsAdopted: only a report made once the WorkflowRun persisted the bound Job, or
+        -- was deleted, shows the bound Job gone; one made before says nothing of it.
+        job_gone = r.job_gone OR (r.job_uid IS NOT NULL AND p_job_at_name IS DISTINCT FROM r.job_uid
+                                  AND (p_persisted_job_uid IS NOT DISTINCT FROM r.job_uid
+                                       OR p_workflow_run_uid IS NULL)),
+        -- LostIsFinal: a condition that arrives once its loss was recorded is ignored.
+        job_condition = CASE WHEN r.job_uid IS NOT NULL AND r.job_condition = 'none' AND NOT r.condition_lost
+                             THEN p_job_condition ELSE r.job_condition END,
+        -- The loss of the bound Job's condition counts from a report that shows that Job gone,
+        -- and only while no condition was read: a condition read before stays the source.
+        condition_lost = r.condition_lost
+            OR (p_condition_lost AND r.job_uid IS NOT NULL AND r.job_condition = 'none'
+                AND p_job_at_name IS DISTINCT FROM r.job_uid
+                AND (p_persisted_job_uid IS NOT DISTINCT FROM r.job_uid OR p_workflow_run_uid IS NULL)),
+        -- EmptyNeedsStop: only a report made after the stop counts, and the latest one decides.
+        name_empty = CASE WHEN p_generation = 2 THEN p_job_at_name IS NULL ELSE r.name_empty END,
+        reported_generation = p_generation,
+        updated_at = clock_timestamp()
+    WHERE r.run_id = p_run_id;
+
+    FOR i IN 1 .. cardinality(p_pod_uids) LOOP
+        SELECT * INTO known FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.pod_uid = p_pod_uids[i];
+        CONTINUE WHEN NOT FOUND;
+        IF known.job_uid <> p_pod_jobs[i] OR (known.state <> 'admitted' AND known.state <> p_pod_outcomes[i]) THEN
+            RAISE EXCEPTION 'pod % of run % was % of Job %, the report says % of Job %', p_pod_uids[i], p_run_id,
+                known.state, known.job_uid, p_pod_outcomes[i], p_pod_jobs[i] USING ERRCODE = 'LW004';
+        END IF;
+        IF known.state = 'admitted' THEN
+            UPDATE public.workflow_run_pods p SET state = p_pod_outcomes[i], ended_at = clock_timestamp()
+            WHERE p.run_id = p_run_id AND p.pod_uid = p_pod_uids[i];
+        END IF;
+    END LOOP;
+
+    run := public.workflow_run_decide(p_run_id);
+    -- The deadline counts slots in which reports of the cell arrived (RunDeadline.tla).
+    IF run.state = 'AwaitingOutput' THEN
+        SELECT * INTO wf FROM public.workflows w WHERE w.workflow_id = run.workflow_id;
+        INSERT INTO public.workflow_run_report_arrivals (run_id, report_id, stamp_slot, arrived_slot)
+        VALUES (p_run_id, p_report_id, p_stamp_slot, public.workflow_clock_slot(wf.deadline_slot_ms))
+        ON CONFLICT DO NOTHING;
+    END IF;
+    RETURN 'accepted';
+END
+$$;
+
+-- Name: workflow_run_collect_output(uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_collect_output(p_output_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    o public.workflow_run_outputs;
+    run public.workflow_runs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_collect_output');
+    IF p_output_id IS NULL THEN
+        RAISE EXCEPTION 'workflow_run_collect_output takes an output' USING ERRCODE = 'LW006';
+    END IF;
+    SELECT * INTO o FROM public.workflow_run_outputs x WHERE x.output_id = p_output_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'output % is not in scope', p_output_id USING ERRCODE = 'LW003';
+    END IF;
+    run := public.workflow_run_lock(o.run_id, NULL);
+    -- Read again under the run's lock: a concurrent collection may have marked it since.
+    SELECT * INTO o FROM public.workflow_run_outputs x WHERE x.output_id = p_output_id;
+    IF o.collected_at IS NOT NULL THEN
+        RETURN true;
+    END IF;
+    IF run.terminal_at IS NULL OR run.winner_output_id IS NOT DISTINCT FROM p_output_id
+       OR EXISTS (SELECT 1 FROM public.workflow_runs r WHERE r.input_output_id = p_output_id) THEN
+        RETURN false;
+    END IF;
+    UPDATE public.workflow_run_outputs x SET collected_at = clock_timestamp() WHERE x.output_id = p_output_id;
+    RETURN true;
+END
+$$;
+
+-- Name: workflow_run_decide(uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_decide(p_run_id uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    wf public.workflows;
+    stg public.workflow_stages;
+    first_output UUID;
+    first_succeeded BOOLEAN;
+BEGIN
+    SELECT * INTO run FROM public.workflow_runs r WHERE r.run_id = p_run_id FOR NO KEY UPDATE;
+    SELECT * INTO wf FROM public.workflows w WHERE w.workflow_id = run.workflow_id;
+
+    IF run.job_condition = 'none'
+       AND ((run.state = 'Running' AND run.job_gone) OR (run.state IN ('Pending', 'Running') AND run.run_gone)) THEN
+        UPDATE public.workflow_runs r
+        SET state = 'Unknown', unknown_reason = CASE WHEN r.job_gone THEN 'JobLost' ELSE 'RunLost' END,
+            cell_generation = 2, updated_at = clock_timestamp()
+        WHERE r.run_id = p_run_id RETURNING * INTO run;
+    END IF;
+
+    IF (run.state = 'Running' OR (run.state = 'Unknown' AND NOT run.deadline_expired))
+       AND run.job_condition = 'complete' THEN
+        UPDATE public.workflow_runs r
+        SET state = 'AwaitingOutput', unknown_reason = NULL,
+            deadline_started_slot = public.workflow_clock_slot(wf.deadline_slot_ms),
+            deadline_evaluated_slot = public.workflow_clock_slot(wf.deadline_slot_ms) - 1,
+            deadline_prev_pair = false, updated_at = clock_timestamp()
+        WHERE r.run_id = p_run_id RETURNING * INTO run;
+    END IF;
+
+    IF run.state IN ('AwaitingOutput', 'Unknown') AND run.job_condition = 'complete' THEN
+        SELECT c.output_id, c.producer_succeeded INTO first_output, first_succeeded
+        FROM public.workflow_run_first_contender(run) c;
+        IF first_output IS NOT NULL AND first_succeeded THEN
+            run := public.workflow_run_end(p_run_id, 'Succeeded', NULL, first_output);
+            IF run.stage < wf.stage_count THEN
+                SELECT * INTO stg FROM public.workflow_stages s
+                WHERE s.workflow_id = run.workflow_id AND s.stage = run.stage + 1;
+                INSERT INTO public.workflow_runs (tenant_id, workflow_id, stage, attempt, input_output_id,
+                    environment_uid, component, cell_id, placement_epoch, reserved_cpu_millis, reserved_memory_bytes)
+                VALUES (run.tenant_id, run.workflow_id, stg.stage, 1, first_output,
+                    run.environment_uid, stg.component, run.cell_id, run.placement_epoch, stg.cpu_millis,
+                    stg.memory_bytes);
+            END IF;
+        END IF;
+    END IF;
+
+    IF run.state IN ('Running', 'Unknown') AND run.job_condition = 'failed' THEN
+        run := public.workflow_run_end(p_run_id, 'Failed', 'JobFailed', NULL);
+    END IF;
+
+    IF run.state = 'AwaitingOutput' AND run.deadline_expired
+       AND NOT public.workflow_run_has_eligible(run)
+       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_intents i WHERE i.run_id = p_run_id AND i.state = 'open')
+       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_intents i
+                       JOIN public.workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+                       WHERE i.run_id = p_run_id AND p.state = 'admitted') THEN
+        IF EXISTS (SELECT 1 FROM public.workflow_run_intents i
+                   JOIN public.workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+                   WHERE i.run_id = p_run_id AND p.state = 'lost') THEN
+            UPDATE public.workflow_runs r
+            SET state = 'Unknown', unknown_reason = 'EvidenceLost', cell_generation = 2,
+                updated_at = clock_timestamp()
+            WHERE r.run_id = p_run_id RETURNING * INTO run;
+        ELSIF NOT EXISTS (SELECT 1 FROM public.workflow_run_intents i
+                          JOIN public.workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+                          WHERE i.run_id = p_run_id AND p.state NOT IN ('succeeded', 'failed')) THEN
+            run := public.workflow_run_end(p_run_id, 'Failed', 'OutputDeadline', NULL);
+        END IF;
+    END IF;
+
+    IF run.state = 'Cancelling' AND public.workflow_run_stopped(run) THEN
+        run := public.workflow_run_end(p_run_id, 'Cancelled', NULL, NULL);
+    END IF;
+
+    -- The reservation goes back once the cell reported the stop (ReleaseNeedsStop), with no
+    -- Job at the run's name (ReleaseNeedsNoJob) and the outcome of every pod the gate admitted
+    -- (ReleaseNeedsOutcomes), each checked here apart from the cancel's.
+    IF run.terminal_at IS NOT NULL AND run.reservation_released_at IS NULL
+       AND run.cell_acked_generation = 2 AND run.name_empty
+       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.state = 'admitted') THEN
+        UPDATE public.workflow_runs r SET reservation_released_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE r.run_id = p_run_id RETURNING * INTO run;
+    END IF;
+    RETURN run;
+END
+$$;
+
+-- Name: workflow_run_end(uuid, text, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_end(p_run_id uuid, p_state text, p_reason text, p_winner uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    UPDATE public.workflow_runs r
+    SET state = p_state, failure_reason = p_reason, unknown_reason = NULL, winner_output_id = p_winner,
+        cell_generation = 2, terminal_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE r.run_id = p_run_id RETURNING * INTO run;
+    PERFORM public.workflow_run_event(run, lower(p_state));
+    RETURN run;
+END
+$$;
+
+-- Name: workflow_run_event(public.workflow_runs, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_event(run public.workflow_runs, p_transition text) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env public.delivery_environments;
+BEGIN
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = run.environment_uid;
+    INSERT INTO public.platform_events (idempotency_key, source, event_type, tenant_id, payload)
+    VALUES ('run/' || run.run_id::text || '/' || p_transition, 'loop-runtime-api', 'run.' || p_transition,
+        run.tenant_id, jsonb_build_object(
+            'run_id', run.run_id, 'workflow_id', run.workflow_id, 'stage', run.stage, 'attempt', run.attempt,
+            'component', run.component, 'project', env.project_id, 'environment', env.environment,
+            'state', run.state, 'reason', coalesce(run.failure_reason, '')));
+END
+$$;
+
+-- Name: workflow_run_first_contender(public.workflow_runs); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_first_contender(run public.workflow_runs, OUT output_id uuid, OUT producer_succeeded boolean) RETURNS record
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT o.output_id, p.state = 'succeeded'
+    FROM public.workflow_run_outputs o
+    JOIN public.workflow_run_pods p ON p.run_id = o.run_id AND p.pod_uid = o.pod_uid
+    WHERE o.run_id = run.run_id AND o.intact
+      AND o.job_uid = run.job_uid AND p.job_uid = run.job_uid
+      AND p.state IN ('admitted', 'succeeded')
+    ORDER BY o.record_seq
+    LIMIT 1
+$$;
+
+-- Name: workflow_run_grant_upload(uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_grant_upload(p_run_id uuid, p_job_uid text, p_pod_uid text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    known public.workflow_run_intents;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_grant_upload');
+    IF num_nulls(p_run_id, p_job_uid, p_pod_uid) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_grant_upload takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    IF run.state NOT IN ('Running', 'AwaitingOutput')
+       OR NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p
+                      WHERE p.run_id = p_run_id AND p.pod_uid = p_pod_uid AND p.job_uid = p_job_uid
+                        AND p.state = 'admitted') THEN
+        RETURN false;
+    END IF;
+    SELECT * INTO known FROM public.workflow_run_intents i WHERE i.run_id = p_run_id AND i.pod_uid = p_pod_uid;
+    IF FOUND THEN
+        RETURN known.state = 'open';
+    END IF;
+    INSERT INTO public.workflow_run_intents (run_id, pod_uid, tenant_id) VALUES (p_run_id, p_pod_uid, run.tenant_id);
+    RETURN true;
+END
+$$;
+
+-- Name: workflow_run_has_eligible(public.workflow_runs); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_has_eligible(run public.workflow_runs) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.workflow_run_outputs o
+        JOIN public.workflow_run_pods p ON p.run_id = o.run_id AND p.pod_uid = o.pod_uid
+        WHERE o.run_id = run.run_id AND o.intact
+          AND o.job_uid = run.job_uid AND p.job_uid = run.job_uid AND p.state = 'succeeded')
+$$;
+
+-- Name: workflow_run_key_of_no_use(public.workflow_runs); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_key_of_no_use(run public.workflow_runs) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT run.deadline_expired
+        OR run.state IN ('Cancelling', 'Succeeded', 'Failed', 'Cancelled')
+        OR (run.state = 'Unknown' AND run.job_condition = 'none' AND run.condition_lost)
+$$;
+
+-- Name: workflow_run_lock(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_lock(p_run_id uuid, p_cell_id text) RETURNS public.workflow_runs
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    wf_id UUID;
+    run public.workflow_runs;
+BEGIN
+    SELECT r.workflow_id INTO wf_id FROM public.workflow_runs r WHERE r.run_id = p_run_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'workflow run % is not in scope', p_run_id USING ERRCODE = 'LW003';
+    END IF;
+    PERFORM 1 FROM public.workflows w WHERE w.workflow_id = wf_id FOR NO KEY UPDATE;
+    SELECT * INTO run FROM public.workflow_runs r WHERE r.run_id = p_run_id FOR NO KEY UPDATE;
+    IF p_cell_id IS NOT NULL AND run.cell_id IS DISTINCT FROM p_cell_id THEN
+        RAISE EXCEPTION 'workflow run % is not in cell %', p_run_id, p_cell_id USING ERRCODE = 'LW003';
+    END IF;
+    RETURN run;
+END
+$$;
+
+-- Name: workflow_run_may_seal(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_may_seal(p_run_id uuid, p_pod_uid text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_may_seal');
+    IF num_nulls(p_run_id, p_pod_uid) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_may_seal takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    RETURN public.workflow_run_seal_allowed(run, p_pod_uid);
+END
+$$;
+
+-- Name: workflow_run_record_output(uuid, text, text, text, text, bigint, text, bigint, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_record_output(p_run_id uuid, p_job_uid text, p_pod_uid text, p_object_key text, p_object_version text, p_size_bytes bigint, p_digest text, p_declared_size bigint, p_declared_digest text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    o public.workflow_run_outputs;
+    intent_state TEXT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_record_output');
+    IF num_nulls(p_run_id, p_job_uid, p_pod_uid, p_object_key, p_object_version, p_size_bytes, p_digest,
+                 p_declared_size, p_declared_digest) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_record_output takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    SELECT * INTO o FROM public.workflow_run_outputs x
+    WHERE (x.run_id = p_run_id AND x.pod_uid = p_pod_uid) OR x.object_key = p_object_key;
+    IF FOUND THEN
+        IF (o.run_id, o.job_uid, o.pod_uid, o.object_key, o.object_version, o.size_bytes, o.digest,
+            o.declared_size, o.declared_digest)
+           IS DISTINCT FROM
+           (p_run_id, p_job_uid, p_pod_uid, p_object_key, p_object_version, p_size_bytes, p_digest,
+            p_declared_size, p_declared_digest) THEN
+            RAISE EXCEPTION 'pod % of run % recorded another output', p_pod_uid, p_run_id USING ERRCODE = 'LW004';
+        END IF;
+        RETURN o.output_id;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p
+                   WHERE p.run_id = p_run_id AND p.pod_uid = p_pod_uid AND p.job_uid = p_job_uid) THEN
+        RAISE EXCEPTION 'pod % of Job % was not admitted to run %', p_pod_uid, p_job_uid, p_run_id
+            USING ERRCODE = 'LW004';
+    END IF;
+    SELECT i.state INTO intent_state FROM public.workflow_run_intents i
+    WHERE i.run_id = p_run_id AND i.pod_uid = p_pod_uid;
+    IF intent_state IS DISTINCT FROM 'open' THEN
+        RAISE EXCEPTION 'pod % of run % holds no open upload intent', p_pod_uid, p_run_id USING ERRCODE = 'LW005';
+    END IF;
+    INSERT INTO public.workflow_run_outputs (run_id, tenant_id, job_uid, pod_uid, object_key, object_version,
+        size_bytes, digest, declared_size, declared_digest)
+    VALUES (p_run_id, run.tenant_id, p_job_uid, p_pod_uid, p_object_key, p_object_version, p_size_bytes,
+        p_digest, p_declared_size, p_declared_digest)
+    RETURNING * INTO o;
+    UPDATE public.workflow_run_intents i SET state = 'recorded', resolved_at = clock_timestamp()
+    WHERE i.run_id = p_run_id AND i.pod_uid = p_pod_uid;
+    PERFORM public.workflow_run_decide(p_run_id);
+    RETURN o.output_id;
+END
+$$;
+
+-- Name: workflow_run_resolve(text, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_resolve(p_tenant_id text, p_run_id uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    IF num_nulls(p_tenant_id, p_run_id) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_resolve takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    IF run.tenant_id IS DISTINCT FROM p_tenant_id THEN
+        RAISE EXCEPTION 'workflow run % is not in scope', p_run_id USING ERRCODE = 'LW003';
+    END IF;
+    IF run.state = 'Failed' AND run.failure_reason = 'Resolved' THEN
+        RETURN run;
+    END IF;
+    IF run.state <> 'Unknown'
+       OR EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.state = 'admitted')
+       OR EXISTS (SELECT 1 FROM public.workflow_run_intents i WHERE i.run_id = p_run_id AND i.state = 'open')
+       OR (run.job_condition = 'complete' AND public.workflow_run_has_eligible(run))
+       OR (run.job_condition = 'none' AND run.job_uid IS NOT NULL AND NOT run.condition_lost) THEN
+        RAISE EXCEPTION 'workflow run % is % and may still prove a success', p_run_id, run.state USING ERRCODE = 'LW005';
+    END IF;
+    run := public.workflow_run_end(p_run_id, 'Failed', 'Resolved', NULL);
+    RETURN public.workflow_run_decide(p_run_id);
+END
+$$;
+
+-- Name: workflow_run_seal(uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_seal(p_run_id uuid, p_pod_uid text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_seal');
+    IF num_nulls(p_run_id, p_pod_uid) > 0 THEN
+        RAISE EXCEPTION 'workflow_run_seal takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    IF EXISTS (SELECT 1 FROM public.workflow_run_intents i
+               WHERE i.run_id = p_run_id AND i.pod_uid = p_pod_uid AND i.state = 'sealed') THEN
+        RETURN;
+    END IF;
+    IF NOT public.workflow_run_seal_allowed(run, p_pod_uid) THEN
+        RAISE EXCEPTION 'the key of pod % of run % may not be sealed', p_pod_uid, p_run_id USING ERRCODE = 'LW005';
+    END IF;
+    UPDATE public.workflow_run_intents i SET state = 'sealed', resolved_at = clock_timestamp()
+    WHERE i.run_id = p_run_id AND i.pod_uid = p_pod_uid;
+    PERFORM public.workflow_run_decide(p_run_id);
+END
+$$;
+
+-- Name: workflow_run_seal_allowed(public.workflow_runs, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_seal_allowed(run public.workflow_runs, p_pod_uid text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM public.workflow_run_intents i
+        JOIN public.workflow_run_pods p ON p.run_id = i.run_id AND p.pod_uid = i.pod_uid
+        WHERE i.run_id = run.run_id AND i.pod_uid = p_pod_uid AND i.state = 'open'
+          AND p.state IN ('succeeded', 'failed', 'lost')
+          AND (p.state <> 'succeeded' OR public.workflow_run_key_of_no_use(run)))
+$$;
+
+-- Name: workflow_run_stopped(public.workflow_runs); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_stopped(run public.workflow_runs) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT run.cell_acked_generation = 2 AND run.name_empty
+       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = run.run_id AND p.state = 'admitted')
+$$;
+
+-- Name: workflow_run_tick_deadline(uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_run_tick_deadline(p_run_id uuid) RETURNS public.workflow_runs
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    run public.workflow_runs;
+    wf public.workflows;
+    x BIGINT;
+    prev_pair BOOLEAN;
+    fresh_reports UUID[];
+    probed BOOLEAN;
+    pair BOOLEAN;
+    counts BOOLEAN;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('workflow_run_tick_deadline');
+    IF p_run_id IS NULL THEN
+        RAISE EXCEPTION 'workflow_run_tick_deadline takes a run' USING ERRCODE = 'LW006';
+    END IF;
+    run := public.workflow_run_lock(p_run_id, NULL);
+    IF run.state <> 'AwaitingOutput' OR run.deadline_expired THEN
+        RETURN public.workflow_run_decide(p_run_id);
+    END IF;
+    SELECT * INTO wf FROM public.workflows w WHERE w.workflow_id = run.workflow_id;
+    x := public.workflow_clock_slot(wf.deadline_slot_ms) - 1;
+    IF x <= run.deadline_evaluated_slot THEN
+        RETURN run;
+    END IF;
+    prev_pair := run.deadline_prev_pair AND x = run.deadline_evaluated_slot + 1;
+    SELECT coalesce(array_agg(DISTINCT a.report_id), '{}') INTO fresh_reports
+    FROM public.workflow_run_report_arrivals a
+    WHERE a.run_id = p_run_id AND a.arrived_slot = x
+      AND a.stamp_slot + 1 >= x AND a.stamp_slot <= x
+      AND NOT EXISTS (SELECT 1 FROM public.workflow_run_reports_used u
+                      WHERE u.run_id = p_run_id AND u.report_id = a.report_id)
+      -- OneReportPerSlot: a report stamped like one already used is taken for it.
+      AND NOT EXISTS (SELECT 1 FROM public.workflow_run_reports_used u
+                      WHERE u.run_id = p_run_id AND u.stamp_slot = a.stamp_slot);
+    probed := EXISTS (SELECT 1 FROM public.workflow_results_probes p
+                      WHERE p.probed_at >= to_timestamp(x * wf.deadline_slot_ms / 1000.0)
+                        AND p.probed_at < to_timestamp((x + 1) * wf.deadline_slot_ms / 1000.0));
+    pair := cardinality(fresh_reports) > 0 AND probed;
+    counts := pair AND prev_pair;
+    INSERT INTO public.workflow_run_reports_used (run_id, report_id, stamp_slot, used_in_slot)
+    SELECT p_run_id, a.report_id, max(a.stamp_slot), x FROM public.workflow_run_report_arrivals a
+    WHERE a.run_id = p_run_id AND a.arrived_slot = x AND a.report_id = ANY (fresh_reports)
+    GROUP BY a.report_id
+    ON CONFLICT DO NOTHING;
+    UPDATE public.workflow_runs r
+    SET deadline_evaluated_slot = x, deadline_prev_pair = pair,
+        deadline_credit = r.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END,
+        deadline_expired = r.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END >= wf.output_deadline_slots,
+        updated_at = clock_timestamp()
+    WHERE r.run_id = p_run_id;
+    DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id AND a.arrived_slot <= x;
+    DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id AND u.stamp_slot + 1 < x;
+    RETURN public.workflow_run_decide(p_run_id);
+END
+$$;
+
+-- Name: workflow_runs_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_runs_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF (NEW.run_id, NEW.tenant_id, NEW.workflow_id, NEW.stage, NEW.attempt, NEW.previous_run_id,
+        NEW.input_output_id, NEW.environment_uid, NEW.component, NEW.operation_id, NEW.request_digest,
+        NEW.cell_id, NEW.placement_epoch, NEW.reserved_cpu_millis, NEW.reserved_memory_bytes)
+       IS DISTINCT FROM
+       (OLD.run_id, OLD.tenant_id, OLD.workflow_id, OLD.stage, OLD.attempt, OLD.previous_run_id,
+        OLD.input_output_id, OLD.environment_uid, OLD.component, OLD.operation_id, OLD.request_digest,
+        OLD.cell_id, OLD.placement_epoch, OLD.reserved_cpu_millis, OLD.reserved_memory_bytes) THEN
+        RAISE EXCEPTION 'workflow run % keeps its identity', OLD.run_id USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.state IS DISTINCT FROM OLD.state AND NOT (OLD.state, NEW.state) IN (
+        ('Pending', 'Running'), ('Pending', 'Cancelling'), ('Pending', 'Unknown'),
+        ('Running', 'AwaitingOutput'), ('Running', 'Unknown'), ('Running', 'Failed'), ('Running', 'Cancelling'),
+        ('AwaitingOutput', 'Succeeded'), ('AwaitingOutput', 'Failed'), ('AwaitingOutput', 'Unknown'),
+        ('AwaitingOutput', 'Cancelling'),
+        ('Unknown', 'AwaitingOutput'), ('Unknown', 'Succeeded'), ('Unknown', 'Failed'), ('Unknown', 'Cancelling'),
+        ('Cancelling', 'Cancelled')) THEN
+        RAISE EXCEPTION 'workflow run % cannot go from % to %', OLD.run_id, OLD.state, NEW.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (OLD.job_uid IS NOT NULL AND NEW.job_uid IS DISTINCT FROM OLD.job_uid)
+       OR (OLD.workflow_run_uid IS NOT NULL AND NEW.workflow_run_uid IS DISTINCT FROM OLD.workflow_run_uid)
+       OR (OLD.job_condition <> 'none' AND NEW.job_condition IS DISTINCT FROM OLD.job_condition)
+       OR (OLD.job_gone AND NOT NEW.job_gone)
+       OR (OLD.run_gone AND NOT NEW.run_gone)
+       OR (OLD.condition_lost AND NOT NEW.condition_lost)
+       OR (OLD.deadline_expired AND NOT NEW.deadline_expired)
+       OR (OLD.winner_output_id IS NOT NULL AND NEW.winner_output_id IS DISTINCT FROM OLD.winner_output_id)
+       OR (OLD.reservation_released_at IS NOT NULL
+           AND NEW.reservation_released_at IS DISTINCT FROM OLD.reservation_released_at)
+       OR (OLD.deadline_started_slot IS NOT NULL
+           AND NEW.deadline_started_slot IS DISTINCT FROM OLD.deadline_started_slot)
+       OR NEW.deadline_credit < OLD.deadline_credit
+       OR NEW.deadline_evaluated_slot < OLD.deadline_evaluated_slot
+       OR NEW.cell_generation < OLD.cell_generation
+       OR NEW.cell_acked_generation < OLD.cell_acked_generation
+       OR NEW.reported_generation < OLD.reported_generation THEN
+        RAISE EXCEPTION 'workflow run % changed a fact that never turns back', OLD.run_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: workflow_start(text, uuid, uuid, text, bigint, text[], integer[], bigint[], bigint[], bytea[], integer, integer, integer, integer); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_start(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_request_digest text, p_revision bigint, p_components text[], p_active_deadlines integer[], p_cpu_millis bigint[], p_memory_bytes bigint[], p_snapshots bytea[], p_output_deadline_slots integer, p_deadline_slot_ms integer, p_output_retention_seconds integer, p_max_open integer) RETURNS TABLE(replayed boolean, workflow_id uuid, run_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    SET lock_timeout TO '2s'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    wf public.workflows;
+    prior public.workflow_runs;
+    n INTEGER;
+    new_run UUID;
+BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_request_digest, p_revision, p_components,
+                 p_active_deadlines, p_cpu_millis, p_memory_bytes, p_snapshots, p_output_deadline_slots,
+                 p_deadline_slot_ms, p_output_retention_seconds, p_max_open) > 0 THEN
+        RAISE EXCEPTION 'workflow_start takes no NULL argument' USING ERRCODE = 'LW006';
+    END IF;
+    n := coalesce(cardinality(p_components), 0);
+    IF n < 1 OR n > 16
+       OR cardinality(p_active_deadlines) IS DISTINCT FROM n OR cardinality(p_snapshots) IS DISTINCT FROM n
+       OR cardinality(p_cpu_millis) IS DISTINCT FROM n OR cardinality(p_memory_bytes) IS DISTINCT FROM n
+       OR array_position(p_components, NULL) IS NOT NULL OR array_position(p_snapshots, NULL) IS NOT NULL
+       OR array_position(p_active_deadlines, NULL) IS NOT NULL OR array_position(p_cpu_millis, NULL) IS NOT NULL
+       OR array_position(p_memory_bytes, NULL) IS NOT NULL THEN
+        RAISE EXCEPTION 'a workflow has 1 to 16 stages, each with a component, a deadline, a capacity and a snapshot'
+            USING ERRCODE = 'LW006';
+    END IF;
+    IF p_output_deadline_slots <= 0 OR p_deadline_slot_ms NOT BETWEEN 1000 AND 3600000
+       OR p_output_retention_seconds <= 0 OR p_max_open < 0 THEN
+        RAISE EXCEPTION 'a workflow needs a positive output deadline and retention' USING ERRCODE = 'LW006';
+    END IF;
+
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid AND e.deleted_at IS NULL
+    FOR SHARE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not live in tenant %', p_environment_uid, p_tenant_id
+            USING ERRCODE = 'LW001';
+    END IF;
+
+    prior := public.workflow_request_recorded(p_environment_uid, p_operation_id, p_components[1], 'start',
+        p_request_digest, NULL);
+    IF prior.run_id IS NOT NULL THEN
+        RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
+        RETURN;
+    END IF;
+    PERFORM public.workflow_request_lock('workflow-request/' || p_environment_uid::text || '/' || p_operation_id::text
+        || '/' || p_components[1]);
+    -- ReplayRecheck: a concurrent request with the same identity may have inserted between
+    -- the first read and the lock.
+    prior := public.workflow_request_recorded(p_environment_uid, p_operation_id, p_components[1], 'start',
+        p_request_digest, NULL);
+    IF prior.run_id IS NOT NULL THEN
+        RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
+        RETURN;
+    END IF;
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+
+    INSERT INTO public.workflows (tenant_id, environment_uid, operation_id, component, request_digest, revision,
+        cell_id, placement_epoch, stage_count, output_deadline_slots, deadline_slot_ms, output_retention_seconds)
+    VALUES (p_tenant_id, p_environment_uid, p_operation_id, p_components[1], p_request_digest, p_revision, env.cell_id,
+        env.placement_epoch, n, p_output_deadline_slots, p_deadline_slot_ms, p_output_retention_seconds)
+    RETURNING * INTO wf;
+
+    INSERT INTO public.workflow_stages (workflow_id, stage, tenant_id, component, active_deadline_seconds,
+        cpu_millis, memory_bytes, snapshot, snapshot_digest)
+    SELECT wf.workflow_id, s.i, p_tenant_id, p_components[s.i], p_active_deadlines[s.i], p_cpu_millis[s.i],
+        p_memory_bytes[s.i], p_snapshots[s.i], encode(sha256(p_snapshots[s.i]), 'hex')
+    FROM generate_series(1, n) AS s(i);
+
+    INSERT INTO public.workflow_runs (tenant_id, workflow_id, stage, attempt, environment_uid, component,
+        operation_id, request_digest, cell_id, placement_epoch, reserved_cpu_millis, reserved_memory_bytes)
+    VALUES (p_tenant_id, wf.workflow_id, 1, 1, p_environment_uid, p_components[1], p_operation_id,
+        p_request_digest, env.cell_id, env.placement_epoch, p_cpu_millis[1], p_memory_bytes[1])
+    RETURNING workflow_runs.run_id INTO new_run;
+
+    RETURN QUERY SELECT false, wf.workflow_id, new_run;
+END
+$$;
+
 -- Name: account_limit_overrides; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.account_limit_overrides (
@@ -3020,6 +4151,160 @@ CREATE SEQUENCE public.work_queue_id_seq
 
 ALTER SEQUENCE public.work_queue_id_seq OWNED BY public.work_queue.id;
 
+-- Name: workflow_results_probes; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_results_probes (
+    probed_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.workflow_results_probes FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_intents; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_run_intents (
+    run_id uuid NOT NULL,
+    pod_uid text NOT NULL,
+    tenant_id text NOT NULL,
+    state text DEFAULT 'open'::text NOT NULL,
+    granted_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    resolved_at timestamp with time zone,
+    CONSTRAINT workflow_run_intents_resolved CHECK (((state = 'open'::text) = (resolved_at IS NULL))),
+    CONSTRAINT workflow_run_intents_state_check CHECK ((state = ANY (ARRAY['open'::text, 'recorded'::text, 'sealed'::text])))
+);
+
+ALTER TABLE ONLY public.workflow_run_intents FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_outputs; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_run_outputs (
+    output_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    run_id uuid NOT NULL,
+    pod_uid text NOT NULL,
+    tenant_id text NOT NULL,
+    job_uid text NOT NULL,
+    object_key text NOT NULL,
+    object_version text NOT NULL,
+    size_bytes bigint NOT NULL,
+    digest text NOT NULL,
+    declared_size bigint NOT NULL,
+    declared_digest text NOT NULL,
+    intact boolean GENERATED ALWAYS AS (((digest = declared_digest) AND (size_bytes = declared_size))) STORED,
+    record_seq bigint NOT NULL,
+    recorded_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    collected_at timestamp with time zone,
+    CONSTRAINT workflow_run_outputs_declared_digest_check CHECK ((declared_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT workflow_run_outputs_declared_size_check CHECK ((declared_size >= 0)),
+    CONSTRAINT workflow_run_outputs_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT workflow_run_outputs_job_uid_check CHECK (((octet_length(job_uid) >= 1) AND (octet_length(job_uid) <= 128))),
+    CONSTRAINT workflow_run_outputs_object_key_check CHECK (((octet_length(object_key) >= 1) AND (octet_length(object_key) <= 1024))),
+    CONSTRAINT workflow_run_outputs_object_version_check CHECK (((octet_length(object_version) >= 1) AND (octet_length(object_version) <= 1024))),
+    CONSTRAINT workflow_run_outputs_size_bytes_check CHECK ((size_bytes >= 0))
+);
+
+ALTER TABLE ONLY public.workflow_run_outputs FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_outputs_record_seq_seq; Type: SEQUENCE; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_outputs ALTER COLUMN record_seq ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.workflow_run_outputs_record_seq_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+-- Name: workflow_run_pods; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_run_pods (
+    run_id uuid NOT NULL,
+    pod_uid text NOT NULL,
+    tenant_id text NOT NULL,
+    job_uid text NOT NULL,
+    state text DEFAULT 'admitted'::text NOT NULL,
+    admitted_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    ended_at timestamp with time zone,
+    CONSTRAINT workflow_run_pods_ended CHECK (((state = 'admitted'::text) = (ended_at IS NULL))),
+    CONSTRAINT workflow_run_pods_job_uid_check CHECK (((octet_length(job_uid) >= 1) AND (octet_length(job_uid) <= 128))),
+    CONSTRAINT workflow_run_pods_pod_uid_check CHECK (((octet_length(pod_uid) >= 1) AND (octet_length(pod_uid) <= 128))),
+    CONSTRAINT workflow_run_pods_state_check CHECK ((state = ANY (ARRAY['admitted'::text, 'succeeded'::text, 'failed'::text, 'lost'::text])))
+);
+
+ALTER TABLE ONLY public.workflow_run_pods FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_report_arrivals; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_run_report_arrivals (
+    run_id uuid NOT NULL,
+    report_id uuid NOT NULL,
+    stamp_slot bigint NOT NULL,
+    arrived_slot bigint NOT NULL
+);
+
+ALTER TABLE ONLY public.workflow_run_report_arrivals FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_reports_used; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_run_reports_used (
+    run_id uuid NOT NULL,
+    report_id uuid NOT NULL,
+    stamp_slot bigint NOT NULL,
+    used_in_slot bigint NOT NULL
+);
+
+ALTER TABLE ONLY public.workflow_run_reports_used FORCE ROW LEVEL SECURITY;
+
+-- Name: workflow_stages; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflow_stages (
+    workflow_id uuid NOT NULL,
+    stage integer NOT NULL,
+    tenant_id text NOT NULL,
+    component text NOT NULL,
+    active_deadline_seconds integer NOT NULL,
+    cpu_millis bigint NOT NULL,
+    memory_bytes bigint NOT NULL,
+    snapshot bytea NOT NULL,
+    snapshot_digest text NOT NULL,
+    CONSTRAINT workflow_stages_active_deadline_seconds_check CHECK ((active_deadline_seconds > 0)),
+    CONSTRAINT workflow_stages_component_check CHECK ((component ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'::text)),
+    CONSTRAINT workflow_stages_cpu_millis_check CHECK ((cpu_millis >= 0)),
+    CONSTRAINT workflow_stages_memory_bytes_check CHECK ((memory_bytes >= 0)),
+    CONSTRAINT workflow_stages_snapshot_digest CHECK ((snapshot_digest = encode(sha256(snapshot), 'hex'::text))),
+    CONSTRAINT workflow_stages_stage_check CHECK ((stage >= 1))
+);
+
+ALTER TABLE ONLY public.workflow_stages FORCE ROW LEVEL SECURITY;
+
+-- Name: workflows; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.workflows (
+    workflow_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    environment_uid uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    component text NOT NULL,
+    request_digest text NOT NULL,
+    revision bigint NOT NULL,
+    cell_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    stage_count integer NOT NULL,
+    output_deadline_slots integer NOT NULL,
+    deadline_slot_ms integer NOT NULL,
+    output_retention_seconds integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT workflows_component_check CHECK ((component ~ '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'::text)),
+    CONSTRAINT workflows_deadline_slot_ms_check CHECK (((deadline_slot_ms >= 1000) AND (deadline_slot_ms <= 3600000))),
+    CONSTRAINT workflows_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
+    CONSTRAINT workflows_output_deadline_slots_check CHECK ((output_deadline_slots > 0)),
+    CONSTRAINT workflows_output_retention_seconds_check CHECK ((output_retention_seconds > 0)),
+    CONSTRAINT workflows_placement_epoch_check CHECK ((placement_epoch >= 1)),
+    CONSTRAINT workflows_request_digest_check CHECK ((request_digest ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT workflows_stage_count_check CHECK (((stage_count >= 1) AND (stage_count <= 16)))
+);
+
+ALTER TABLE ONLY public.workflows FORCE ROW LEVEL SECURITY;
+
 -- Name: workspace_webhook_deliveries; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.workspace_webhook_deliveries (
@@ -3548,6 +4833,81 @@ ALTER TABLE ONLY public.webhook_events
 ALTER TABLE ONLY public.work_queue
     ADD CONSTRAINT work_queue_pkey PRIMARY KEY (id);
 
+-- Name: workflow_results_probes workflow_results_probes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_results_probes
+    ADD CONSTRAINT workflow_results_probes_pkey PRIMARY KEY (probed_at);
+
+-- Name: workflow_run_intents workflow_run_intents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_intents
+    ADD CONSTRAINT workflow_run_intents_pkey PRIMARY KEY (run_id, pod_uid);
+
+-- Name: workflow_run_outputs workflow_run_outputs_attempt; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_outputs
+    ADD CONSTRAINT workflow_run_outputs_attempt UNIQUE (run_id, pod_uid);
+
+-- Name: workflow_run_outputs workflow_run_outputs_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_outputs
+    ADD CONSTRAINT workflow_run_outputs_key UNIQUE (object_key);
+
+-- Name: workflow_run_outputs workflow_run_outputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_outputs
+    ADD CONSTRAINT workflow_run_outputs_pkey PRIMARY KEY (output_id);
+
+-- Name: workflow_run_pods workflow_run_pods_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_pods
+    ADD CONSTRAINT workflow_run_pods_pkey PRIMARY KEY (run_id, pod_uid);
+
+-- Name: workflow_run_report_arrivals workflow_run_report_arrivals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_report_arrivals
+    ADD CONSTRAINT workflow_run_report_arrivals_pkey PRIMARY KEY (run_id, report_id, arrived_slot);
+
+-- Name: workflow_run_reports_used workflow_run_reports_used_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_reports_used
+    ADD CONSTRAINT workflow_run_reports_used_pkey PRIMARY KEY (run_id, report_id);
+
+-- Name: workflow_runs workflow_runs_attempt; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_attempt UNIQUE (workflow_id, stage, attempt);
+
+-- Name: workflow_runs workflow_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_pkey PRIMARY KEY (run_id);
+
+-- Name: workflow_runs workflow_runs_run_tenant; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_run_tenant UNIQUE (run_id, tenant_id);
+
+-- Name: workflow_stages workflow_stages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_stages
+    ADD CONSTRAINT workflow_stages_pkey PRIMARY KEY (workflow_id, stage);
+
+-- Name: workflows workflows_id_tenant; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_id_tenant UNIQUE (workflow_id, tenant_id);
+
+-- Name: workflows workflows_operation; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_operation UNIQUE (environment_uid, operation_id, component);
+
+-- Name: workflows workflows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_pkey PRIMARY KEY (workflow_id);
+
 -- Name: workspace_webhook_deliveries workspace_webhook_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.workspace_webhook_deliveries
@@ -3963,6 +5323,18 @@ CREATE INDEX idx_work_queue_dequeue ON public.work_queue USING btree (queue, sta
 
 CREATE INDEX idx_work_queue_stale ON public.work_queue USING btree (status, claimed_at) WHERE (status = 'processing'::text);
 
+-- Name: idx_workflow_runs_awaiting; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_workflow_runs_awaiting ON public.workflow_runs USING btree (run_id) WHERE (state = 'AwaitingOutput'::text);
+
+-- Name: idx_workflow_runs_cell_due; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_workflow_runs_cell_due ON public.workflow_runs USING btree (cell_id) WHERE (cell_acked_generation < cell_generation);
+
+-- Name: idx_workflow_runs_holding; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX idx_workflow_runs_holding ON public.workflow_runs USING btree (tenant_id) WHERE (reservation_released_at IS NULL);
+
 -- Name: idx_workspace_webhook_deliveries_due; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX idx_workspace_webhook_deliveries_due ON public.workspace_webhook_deliveries USING btree (next_attempt_at) WHERE (status = ANY (ARRAY['pending'::text, 'failed'::text]));
@@ -4010,6 +5382,18 @@ CREATE UNIQUE INDEX uq_project_deletions_active ON public.project_deletions USIN
 -- Name: uq_team_invites_pending; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX uq_team_invites_pending ON public.team_invites USING btree (tenant_id, email) WHERE (accepted_at IS NULL);
+
+-- Name: uq_workflow_runs_open; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_workflow_runs_open ON public.workflow_runs USING btree (workflow_id) WHERE (state <> ALL (ARRAY['Succeeded'::text, 'Failed'::text, 'Cancelled'::text]));
+
+-- Name: uq_workflow_runs_request; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_workflow_runs_request ON public.workflow_runs USING btree (environment_uid, operation_id, component) WHERE (operation_id IS NOT NULL);
+
+-- Name: uq_workflow_runs_success; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX uq_workflow_runs_success ON public.workflow_runs USING btree (workflow_id, stage) WHERE (state = 'Succeeded'::text);
 
 -- Name: accounts accounts_add_owner_member; Type: TRIGGER; Schema: public; Owner: -
 
@@ -4098,6 +5482,30 @@ CREATE CONSTRAINT TRIGGER trg_secrets_audit AFTER INSERT OR DELETE OR UPDATE ON 
 -- Name: tenant_members trg_tenant_members_audit; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE CONSTRAINT TRIGGER trg_tenant_members_audit AFTER INSERT OR DELETE OR UPDATE ON public.tenant_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.audit_sensitive_mutation();
+
+-- Name: workflow_run_intents workflow_run_intents_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflow_run_intents_immutable BEFORE DELETE OR UPDATE ON public.workflow_run_intents FOR EACH ROW EXECUTE FUNCTION public.workflow_immutable_guard();
+
+-- Name: workflow_run_outputs workflow_run_outputs_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflow_run_outputs_immutable BEFORE DELETE OR UPDATE ON public.workflow_run_outputs FOR EACH ROW EXECUTE FUNCTION public.workflow_immutable_guard();
+
+-- Name: workflow_run_pods workflow_run_pods_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflow_run_pods_immutable BEFORE DELETE OR UPDATE ON public.workflow_run_pods FOR EACH ROW EXECUTE FUNCTION public.workflow_immutable_guard();
+
+-- Name: workflow_runs workflow_runs_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflow_runs_guard BEFORE UPDATE ON public.workflow_runs FOR EACH ROW EXECUTE FUNCTION public.workflow_runs_guard();
+
+-- Name: workflow_stages workflow_stages_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflow_stages_immutable BEFORE DELETE OR UPDATE ON public.workflow_stages FOR EACH ROW EXECUTE FUNCTION public.workflow_immutable_guard();
+
+-- Name: workflows workflows_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER workflows_immutable BEFORE DELETE OR UPDATE ON public.workflows FOR EACH ROW EXECUTE FUNCTION public.workflow_immutable_guard();
 
 -- Name: account_limit_overrides account_limit_overrides_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -4463,6 +5871,81 @@ ALTER TABLE ONLY public.user_identity_map
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_active_tenant_id_fkey FOREIGN KEY (active_tenant_id) REFERENCES public.tenants(id) ON DELETE SET NULL;
+
+-- Name: workflow_run_intents workflow_run_intents_pod; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_intents
+    ADD CONSTRAINT workflow_run_intents_pod FOREIGN KEY (run_id, pod_uid) REFERENCES public.workflow_run_pods(run_id, pod_uid) ON DELETE RESTRICT;
+
+-- Name: workflow_run_outputs workflow_run_outputs_intent; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_outputs
+    ADD CONSTRAINT workflow_run_outputs_intent FOREIGN KEY (run_id, pod_uid) REFERENCES public.workflow_run_intents(run_id, pod_uid) ON DELETE RESTRICT;
+
+-- Name: workflow_run_pods workflow_run_pods_run; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_pods
+    ADD CONSTRAINT workflow_run_pods_run FOREIGN KEY (run_id, tenant_id) REFERENCES public.workflow_runs(run_id, tenant_id) ON DELETE RESTRICT;
+
+-- Name: workflow_run_report_arrivals workflow_run_report_arrivals_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_report_arrivals
+    ADD CONSTRAINT workflow_run_report_arrivals_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(run_id) ON DELETE RESTRICT;
+
+-- Name: workflow_run_reports_used workflow_run_reports_used_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_run_reports_used
+    ADD CONSTRAINT workflow_run_reports_used_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.workflow_runs(run_id) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_input_output; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_input_output FOREIGN KEY (input_output_id) REFERENCES public.workflow_run_outputs(output_id) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_previous_run_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_previous_run_id_fkey FOREIGN KEY (previous_run_id) REFERENCES public.workflow_runs(run_id) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_stage; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_stage FOREIGN KEY (workflow_id, stage) REFERENCES public.workflow_stages(workflow_id, stage) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_winner_output; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_winner_output FOREIGN KEY (winner_output_id) REFERENCES public.workflow_run_outputs(output_id) ON DELETE RESTRICT;
+
+-- Name: workflow_runs workflow_runs_workflow; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_runs
+    ADD CONSTRAINT workflow_runs_workflow FOREIGN KEY (workflow_id, tenant_id) REFERENCES public.workflows(workflow_id, tenant_id) ON DELETE RESTRICT;
+
+-- Name: workflow_stages workflow_stages_workflow; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflow_stages
+    ADD CONSTRAINT workflow_stages_workflow FOREIGN KEY (workflow_id, tenant_id) REFERENCES public.workflows(workflow_id, tenant_id) ON DELETE RESTRICT;
+
+-- Name: workflows workflows_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: workflows workflows_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: workflows workflows_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.workflows
+    ADD CONSTRAINT workflows_revision FOREIGN KEY (environment_uid, revision) REFERENCES public.delivery_revisions(environment_uid, revision) ON DELETE RESTRICT;
 
 -- Name: workspace_webhook_deliveries workspace_webhook_deliveries_webhook_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -4858,6 +6341,10 @@ CREATE POLICY platform_events_tenant_isolation ON public.platform_events USING (
 
 CREATE POLICY platform_events_worker_cross_tenant ON public.platform_events TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- Name: platform_events platform_events_workflow_run_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY platform_events_workflow_run_functions ON public.platform_events FOR INSERT TO loop_runtime WITH CHECK (((SESSION_USER = 'loop_runtime_worker'::name) AND (idempotency_key ~~ 'run/%'::text) AND (event_type ~~ 'run.%'::text)));
+
 -- Name: preview_environments; Type: ROW SECURITY; Schema: public; Owner: -
 
 ALTER TABLE public.preview_environments ENABLE ROW LEVEL SECURITY;
@@ -5169,6 +6656,126 @@ CREATE POLICY usage_records_tenant_isolation ON public.usage_records USING ((ten
 -- Name: usage_records usage_records_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY usage_records_worker_cross_tenant ON public.usage_records TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: workflow_results_probes; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_results_probes ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_results_probes workflow_results_probes_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_results_probes_worker_functions ON public.workflow_results_probes TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_run_intents; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_intents ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_intents workflow_run_intents_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_intents_tenant_isolation ON public.workflow_run_intents USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflow_run_intents workflow_run_intents_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_intents_worker_cross_tenant ON public.workflow_run_intents FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflow_run_intents workflow_run_intents_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_intents_worker_functions ON public.workflow_run_intents TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_run_outputs; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_outputs ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_outputs workflow_run_outputs_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_outputs_tenant_isolation ON public.workflow_run_outputs USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflow_run_outputs workflow_run_outputs_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_outputs_worker_cross_tenant ON public.workflow_run_outputs FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflow_run_outputs workflow_run_outputs_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_outputs_worker_functions ON public.workflow_run_outputs TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_run_pods; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_pods ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_pods workflow_run_pods_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_pods_tenant_isolation ON public.workflow_run_pods USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflow_run_pods workflow_run_pods_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_pods_worker_cross_tenant ON public.workflow_run_pods FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflow_run_pods workflow_run_pods_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_pods_worker_functions ON public.workflow_run_pods TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_run_report_arrivals; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_report_arrivals ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_report_arrivals workflow_run_report_arrivals_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_report_arrivals_worker_functions ON public.workflow_run_report_arrivals TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_run_reports_used; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_run_reports_used ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_run_reports_used workflow_run_reports_used_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_run_reports_used_worker_functions ON public.workflow_run_reports_used TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_runs; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_runs ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_runs workflow_runs_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_runs_tenant_isolation ON public.workflow_runs USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflow_runs workflow_runs_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_runs_worker_cross_tenant ON public.workflow_runs FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflow_runs workflow_runs_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_runs_worker_functions ON public.workflow_runs TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflow_stages; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflow_stages ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflow_stages workflow_stages_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_stages_tenant_isolation ON public.workflow_stages USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflow_stages workflow_stages_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_stages_worker_cross_tenant ON public.workflow_stages FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflow_stages workflow_stages_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflow_stages_worker_functions ON public.workflow_stages TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: workflows; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.workflows ENABLE ROW LEVEL SECURITY;
+
+-- Name: workflows workflows_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflows_tenant_isolation ON public.workflows USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: workflows workflows_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflows_worker_cross_tenant ON public.workflows FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: workflows workflows_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY workflows_worker_functions ON public.workflows TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: workspace_webhook_deliveries; Type: ROW SECURITY; Schema: public; Owner: -
 

@@ -632,6 +632,9 @@ jobs:
           LOOP_RUNTIME_WORKER_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
           LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL: postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable
           LOOP_RUNTIME_RLS_AUDIT_REQUIRE: "1"
+          # The workflow run guards' mutants each migrate a database of their own with it
+          # (TestWorkflowRunGuardsAreEachHeldByATest).
+          LOOP_RUNTIME_MIGRATE_BIN: ${{ runner.temp }}/migrate/migrate
         working-directory: loop-runtime/api
         run: |
           set -euo pipefail

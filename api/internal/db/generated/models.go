@@ -911,6 +911,132 @@ type WorkQueue struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Workflow struct {
+	WorkflowID             pgtype.UUID        `json:"workflow_id"`
+	TenantID               string             `json:"tenant_id"`
+	EnvironmentUid         pgtype.UUID        `json:"environment_uid"`
+	OperationID            pgtype.UUID        `json:"operation_id"`
+	Component              string             `json:"component"`
+	RequestDigest          string             `json:"request_digest"`
+	Revision               int64              `json:"revision"`
+	CellID                 string             `json:"cell_id"`
+	PlacementEpoch         int64              `json:"placement_epoch"`
+	StageCount             int32              `json:"stage_count"`
+	OutputDeadlineSlots    int32              `json:"output_deadline_slots"`
+	DeadlineSlotMs         int32              `json:"deadline_slot_ms"`
+	OutputRetentionSeconds int32              `json:"output_retention_seconds"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+}
+
+type WorkflowResultsProbe struct {
+	ProbedAt pgtype.Timestamptz `json:"probed_at"`
+}
+
+type WorkflowRun struct {
+	RunID                 pgtype.UUID        `json:"run_id"`
+	TenantID              string             `json:"tenant_id"`
+	WorkflowID            pgtype.UUID        `json:"workflow_id"`
+	Stage                 int32              `json:"stage"`
+	Attempt               int32              `json:"attempt"`
+	PreviousRunID         pgtype.UUID        `json:"previous_run_id"`
+	InputOutputID         pgtype.UUID        `json:"input_output_id"`
+	EnvironmentUid        pgtype.UUID        `json:"environment_uid"`
+	Component             string             `json:"component"`
+	OperationID           pgtype.UUID        `json:"operation_id"`
+	RequestDigest         *string            `json:"request_digest"`
+	CellID                string             `json:"cell_id"`
+	PlacementEpoch        int64              `json:"placement_epoch"`
+	State                 string             `json:"state"`
+	UnknownReason         *string            `json:"unknown_reason"`
+	FailureReason         *string            `json:"failure_reason"`
+	CellGeneration        int16              `json:"cell_generation"`
+	CellAckedGeneration   int16              `json:"cell_acked_generation"`
+	ReportedGeneration    int16              `json:"reported_generation"`
+	WorkflowRunUid        *string            `json:"workflow_run_uid"`
+	JobUid                *string            `json:"job_uid"`
+	JobCondition          string             `json:"job_condition"`
+	JobGone               bool               `json:"job_gone"`
+	RunGone               bool               `json:"run_gone"`
+	ConditionLost         bool               `json:"condition_lost"`
+	NameEmpty             bool               `json:"name_empty"`
+	DeadlineStartedSlot   *int64             `json:"deadline_started_slot"`
+	DeadlineEvaluatedSlot *int64             `json:"deadline_evaluated_slot"`
+	DeadlinePrevPair      bool               `json:"deadline_prev_pair"`
+	DeadlineCredit        int32              `json:"deadline_credit"`
+	DeadlineExpired       bool               `json:"deadline_expired"`
+	WinnerOutputID        pgtype.UUID        `json:"winner_output_id"`
+	ReservedCpuMillis     int64              `json:"reserved_cpu_millis"`
+	ReservedMemoryBytes   int64              `json:"reserved_memory_bytes"`
+	ReservationReleasedAt pgtype.Timestamptz `json:"reservation_released_at"`
+	CancelRequestedAt     pgtype.Timestamptz `json:"cancel_requested_at"`
+	TerminalAt            pgtype.Timestamptz `json:"terminal_at"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt             pgtype.Timestamptz `json:"updated_at"`
+}
+
+type WorkflowRunIntent struct {
+	RunID      pgtype.UUID        `json:"run_id"`
+	PodUid     string             `json:"pod_uid"`
+	TenantID   string             `json:"tenant_id"`
+	State      string             `json:"state"`
+	GrantedAt  pgtype.Timestamptz `json:"granted_at"`
+	ResolvedAt pgtype.Timestamptz `json:"resolved_at"`
+}
+
+type WorkflowRunOutput struct {
+	OutputID       pgtype.UUID        `json:"output_id"`
+	RunID          pgtype.UUID        `json:"run_id"`
+	PodUid         string             `json:"pod_uid"`
+	TenantID       string             `json:"tenant_id"`
+	JobUid         string             `json:"job_uid"`
+	ObjectKey      string             `json:"object_key"`
+	ObjectVersion  string             `json:"object_version"`
+	SizeBytes      int64              `json:"size_bytes"`
+	Digest         string             `json:"digest"`
+	DeclaredSize   int64              `json:"declared_size"`
+	DeclaredDigest string             `json:"declared_digest"`
+	Intact         *bool              `json:"intact"`
+	RecordSeq      int64              `json:"record_seq"`
+	RecordedAt     pgtype.Timestamptz `json:"recorded_at"`
+	CollectedAt    pgtype.Timestamptz `json:"collected_at"`
+}
+
+type WorkflowRunPod struct {
+	RunID      pgtype.UUID        `json:"run_id"`
+	PodUid     string             `json:"pod_uid"`
+	TenantID   string             `json:"tenant_id"`
+	JobUid     string             `json:"job_uid"`
+	State      string             `json:"state"`
+	AdmittedAt pgtype.Timestamptz `json:"admitted_at"`
+	EndedAt    pgtype.Timestamptz `json:"ended_at"`
+}
+
+type WorkflowRunReportArrival struct {
+	RunID       pgtype.UUID `json:"run_id"`
+	ReportID    pgtype.UUID `json:"report_id"`
+	StampSlot   int64       `json:"stamp_slot"`
+	ArrivedSlot int64       `json:"arrived_slot"`
+}
+
+type WorkflowRunReportsUsed struct {
+	RunID      pgtype.UUID `json:"run_id"`
+	ReportID   pgtype.UUID `json:"report_id"`
+	StampSlot  int64       `json:"stamp_slot"`
+	UsedInSlot int64       `json:"used_in_slot"`
+}
+
+type WorkflowStage struct {
+	WorkflowID            pgtype.UUID `json:"workflow_id"`
+	Stage                 int32       `json:"stage"`
+	TenantID              string      `json:"tenant_id"`
+	Component             string      `json:"component"`
+	ActiveDeadlineSeconds int32       `json:"active_deadline_seconds"`
+	CpuMillis             int64       `json:"cpu_millis"`
+	MemoryBytes           int64       `json:"memory_bytes"`
+	Snapshot              []byte      `json:"snapshot"`
+	SnapshotDigest        string      `json:"snapshot_digest"`
+}
+
 type WorkspaceWebhook struct {
 	ID        string             `json:"id"`
 	Subject   string             `json:"subject"`
