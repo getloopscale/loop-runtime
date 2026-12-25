@@ -237,4 +237,23 @@ Lemmas == WinnerFirst /\ StopEmptied /\ LossStaysReal /\ AbsentIsEmpty /\ RunRec
 
 \* IndInv == TypeInv /\ Safety /\ Lemmas is in MCWorkflowRunInduction.tla, with Safety.
 
+\* Not a lemma: a consequence of IndInv that induction.sh checks (implied:AbsentIsInit). A run not
+\* recorded yet holds, in every variable of its own, the value Init gives it. The liveness of a
+\* second attempt rests on it (configs.py, runs-live-retry): from Retry on, the second run's steps
+\* are a behavior of the model with one attempt.
+AbsentIsInit ==
+    \A r \in Runs : st[r] = "Absent" =>
+        /\ reason[r] = None /\ events[r] = 0 /\ ~cancelSeen[r] /\ apiJob[r] = 0 /\ apiCond[r] = "none"
+        /\ ~apiLost[r] /\ ~expired[r] /\ winner[r] = None /\ ~reserved[r]
+        /\ ~validAtTimeout[r] /\ ~provAtResolve[r]
+        /\ ~wrGone[r] /\ ~crStop[r] /\ crJob[r] = 0 /\ crCond[r] = "none" /\ jobAt[r] = 0
+        /\ late[r] = NoPhoto /\ rd[r] = NoRead /\ created[r] = {} /\ createFlight[r] = 0
+        /\ unsuspended[r] = {} /\ relFlight[r] = 0
+        /\ \A u \in JobUIDs : jobCond[<<u, r>>] = "none"
+        /\ \A p \in Pods :
+            /\ apiPod[r][p] = None /\ intent[r][p] = None /\ recorded[r][p] = None /\ recOrder[r][p] = 0
+            /\ pod[r][p] = "none" /\ podJob[r][p] = 0 /\ admitResp[r][p] = None /\ ~dark[r][p]
+            /\ seen[r][p] = "none" /\ upFlight[r][p] = {} /\ object[r][p] = None
+            /\ ~sealFlight[r][p] /\ ~sealWon[r][p]
+
 =============================================================================

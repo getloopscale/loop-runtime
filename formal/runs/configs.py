@@ -272,6 +272,9 @@ emit("MCWorkflowRunInduction.tla",
      + "\n"
      + "\n".join(cinit(op, () if op == "Pass" else ops[op]) for op, _, _ in induction)
      + "=============================================================================\n")
+# Consequences of IndInv other checks rest on: each must hold in every state IndInv allows
+# (induction.sh, implied:<Name>). AbsentIsInit is what the liveness of a second attempt needs.
+INDUCTION_IMPLIED = ["AbsentIsInit"]
 # The CI group of each check: the protocol with one breaker per lemma, and the mutants in three
 # groups that each fit about fifteen minutes.
 INDUCTION_MUTANT_GROUPS = 3
@@ -280,7 +283,8 @@ emit("induction-checks.txt",
      + "".join(f"{'runs-induction' if e == 'pass' else f'runs-induction-mutants-{i % INDUCTION_MUTANT_GROUPS + 1}'} {op} {name} {e}\n"
                for i, (op, name, e) in enumerate(induction))
      + "".join(f"runs-induction {mutant_ops[LEMMA_BREAKERS[l]]} {LEMMA_BREAKERS[l]} lemma:{l}\n" for l in lemmas)
-     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas))
+     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas)
+     + "".join(f"runs-induction Pass implies-{c} implied:{c}\n" for c in INDUCTION_IMPLIED))
 
 # RunDeadline.tla.
 def dcfg(name, comment, fresh=True, gap=True, once=True, per_slot=True,
