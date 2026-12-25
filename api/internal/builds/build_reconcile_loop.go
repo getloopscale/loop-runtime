@@ -133,6 +133,9 @@ type BuildReconcileLoop struct {
 	// without it every build completion fails instead of deploying at the
 	// wrong priority (#682).
 	planLookup TenantPlanLookup
+	// deliveredReleases tells a READY release of the delivery outbox, whose deploy was asked
+	// for with the release, from one of GitOps waiting for its push.
+	deliveredReleases DeliveredReleases
 	// imageSizeCap holds each image the build pushed to the plan's size cap
 	// before the release (#681). Nil when the tenant registry is not ECR
 	// (local development); production wires it with the ECR registry.
@@ -340,6 +343,18 @@ func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Buil
 // pods' PriorityClass (#682).
 func (r *BuildReconcileLoop) WithPlanLookup(lookup TenantPlanLookup) {
 	r.planLookup = lookup
+}
+
+// DeliveredReleases answers whether a delivery operation names a release: the release of a
+// deploy that went through the delivery outbox (store.PostgresDeliveryOutbox).
+type DeliveredReleases interface {
+	ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error)
+}
+
+// WithDeliveredReleases sets where the loop reads whether a READY release was delivered
+// through the outbox.
+func (r *BuildReconcileLoop) WithDeliveredReleases(delivered DeliveredReleases) {
+	r.deliveredReleases = delivered
 }
 
 // resolvePlan is manifests.ResolveTenantPlan over the loop's lookup. A failed

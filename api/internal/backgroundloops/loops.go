@@ -200,6 +200,9 @@ func newReconcileLoop(cfg config.Config, d Deps, logger *slog.Logger) *builds.Bu
 	// The plan picks the canary steps and the pods' PriorityClass (#682). On the
 	// background pool: plan lookups carry no tenant scope.
 	loop.WithPlanLookup(store.NewPlanLimitsStore(d.WorkerPool, cfg.BillingStanding))
+	// A READY release of the delivery outbox was asked for with its deploy; the loop
+	// completes its build instead of waiting for a push that never comes.
+	loop.WithDeliveredReleases(&store.PostgresDeliveryOutbox{DB: d.WorkerPool})
 	if cfg.TenantRegistryECR && d.ImageSizeCap == nil {
 		// A build loop without the cap would release images of any size.
 		panic("backgroundloops: the tenant registry is ECR and Deps.ImageSizeCap is nil: build it with NewImageSizeCap")

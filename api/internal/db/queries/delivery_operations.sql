@@ -29,3 +29,10 @@ FROM delivery_request_operation(@tenant_id::text, @environment_uid::uuid, @opera
 SELECT * FROM delivery_operations
 WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid
 ORDER BY revision;
+
+-- name: ReleaseHasDeliveryOperation :one
+-- Whether a delivery operation names the release: the release of a deploy asked for through
+-- the outbox, recorded in the transaction that asked for it.
+SELECT EXISTS (
+    SELECT 1 FROM delivery_operations WHERE tenant_id = @tenant_id AND release_id = @release_id
+)::boolean AS named;

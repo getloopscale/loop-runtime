@@ -150,6 +150,21 @@ func (o *PostgresDeliveryOutbox) LiveEnvironment(ctx context.Context, q db.DBTX,
 	return deliveryEnvironmentFromRow(row), true, nil
 }
 
+// ReleaseHasDeliveryOperation reports whether a delivery operation names the release in the
+// tenant: a release the deploy of an environment registered for delivery recorded.
+func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error) {
+	if tenantID == "" || releaseID == "" {
+		return false, fmt.Errorf("delivery outbox: release %q of tenant %q: %w", releaseID, tenantID, ports.ErrDeliveryInvalidRequest)
+	}
+	named, err := generated.New().ReleaseHasDeliveryOperation(ctx, db.Generated(o.DB), generated.ReleaseHasDeliveryOperationParams{
+		TenantID: tenantID, ReleaseID: releaseID,
+	})
+	if err != nil {
+		return false, deliveryError("read the operation of release "+releaseID, err)
+	}
+	return named, nil
+}
+
 // RecordRevision records the next revision of the environment and the command that
 // delivers it to the environment's cell, in tx: the revision, its snapshot and its command
 // commit together, or none of them does. The environment's row is locked until tx ends.

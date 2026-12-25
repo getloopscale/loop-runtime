@@ -12,10 +12,13 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/lock"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
@@ -31,7 +34,7 @@ import (
 // The cell's agent takes the revision from there, and the decision worker ends it.
 //
 // The transaction runs under READ COMMITTED and is repeated whole only on the refusals
-// store.RepeatDeliveryTransaction names (#1615); every other error fails the deploy.
+// store.InDeliveryWorkerTransaction names (#1615); every other error fails the deploy.
 
 // DeliveryEnvironments is what the deploy of an environment registered for delivery reads
 // and writes in the delivery outbox (store.PostgresDeliveryOutbox).
@@ -45,9 +48,10 @@ type OperatorDeployDeps struct {
 	// Reader is the tenant scoped request pool the registration is read on.
 	Reader db.DBTX
 	Outbox DeliveryEnvironments
-	// Locker runs each attempt in a READ COMMITTED transaction that holds the environment's
-	// lock (lock.PoolEnvironmentLocker), the lock the GitOps path records its releases under.
-	Locker       deploycontracts.EnvironmentLocker
+	// Pool runs each attempt in a READ COMMITTED transaction of its own
+	// (store.InDeliveryWorkerTransaction) that holds the environment's lock
+	// (lock.HoldEnvironmentLock), the lock the GitOps path records its releases under.
+	Pool         *pgxpool.Pool
 	Releases     db.ReleaseStore
 	Attestations store.AppAttestationStore
 }
@@ -152,40 +156,36 @@ func (d *OperatorDeploy) request(ctx context.Context, build deploycontracts.Acti
 		return DeployAnswer{}, err
 	}
 	operationID := DeployOperationID(build.ID)
-	var answer DeployAnswer
-	err = store.RepeatDeliveryTransaction(ctx, func() error {
-		return d.deps.Locker.WithLock(ctx, build.TenantID, build.ProjectID, build.Environment, func(q db.DBTX) error {
-			tx, ok := q.(*db.PgxTxAdapter)
-			if !ok {
-				return fmt.Errorf("deploy build %s: the environment lock gave a %T, not a transaction of the outbox", build.ID, q)
-			}
-			env, registered, err := d.deps.Outbox.LiveEnvironment(ctx, tx, build.TenantID, build.ProjectID, build.Environment)
-			if err != nil {
-				return err
-			}
-			if !registered {
-				return fmt.Errorf("deploy build %s: %s/%s is no longer registered for delivery: %w",
-					build.ID, build.ProjectID, build.Environment, ports.ErrDeliveryEnvironmentNotFound)
-			}
-			got, err := d.deps.Outbox.RequestOperation(ctx, tx, ports.DeliveryOperationRequest{
-				DeliveryRevisionRequest: ports.DeliveryRevisionRequest{
-					TenantID: build.TenantID, EnvironmentUID: env.UID, OperationID: operationID,
-					OperationKind: ports.DeliveryOperationDeploy, RequestDigest: digest, Snapshot: snapshot,
-				},
-				ReleaseID: releaseID, CorrelationID: build.CorrelationID,
-			})
-			if err != nil {
-				return err
-			}
-			if err := after(tx); err != nil {
-				return err
-			}
-			answer = DeployAnswer{
-				EnvironmentUID: env.UID, OperationID: operationID, ReleaseID: releaseID,
-				Outcome: got.Outcome, State: got.State, Revision: got.Revision,
-			}
-			return nil
+	answer, err := store.InDeliveryWorkerTransaction(ctx, d.deps.Pool, func(ptx pgx.Tx) (DeployAnswer, error) {
+		if err := lock.HoldEnvironmentLock(ctx, ptx, build.TenantID, build.ProjectID, build.Environment); err != nil {
+			return DeployAnswer{}, err
+		}
+		tx := &db.PgxTxAdapter{Tx: ptx}
+		env, registered, err := d.deps.Outbox.LiveEnvironment(ctx, tx, build.TenantID, build.ProjectID, build.Environment)
+		if err != nil {
+			return DeployAnswer{}, err
+		}
+		if !registered {
+			return DeployAnswer{}, fmt.Errorf("deploy build %s: %s/%s is no longer registered for delivery: %w",
+				build.ID, build.ProjectID, build.Environment, ports.ErrDeliveryEnvironmentNotFound)
+		}
+		got, err := d.deps.Outbox.RequestOperation(ctx, tx, ports.DeliveryOperationRequest{
+			DeliveryRevisionRequest: ports.DeliveryRevisionRequest{
+				TenantID: build.TenantID, EnvironmentUID: env.UID, OperationID: operationID,
+				OperationKind: ports.DeliveryOperationDeploy, RequestDigest: digest, Snapshot: snapshot,
+			},
+			ReleaseID: releaseID, CorrelationID: build.CorrelationID,
 		})
+		if err != nil {
+			return DeployAnswer{}, err
+		}
+		if err := after(tx); err != nil {
+			return DeployAnswer{}, err
+		}
+		return DeployAnswer{
+			EnvironmentUID: env.UID, OperationID: operationID, ReleaseID: releaseID,
+			Outcome: got.Outcome, State: got.State, Revision: got.Revision,
+		}, nil
 	})
 	if err != nil {
 		return DeployAnswer{}, deployRefusal(build, err)

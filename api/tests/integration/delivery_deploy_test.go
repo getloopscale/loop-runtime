@@ -16,7 +16,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
-	"github.com/getloopscale/loop-runtime/api/internal/lock"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -64,6 +63,8 @@ type deployFixture struct {
 	deploy *release.OperatorDeploy
 	router *release.DeliveryRouter
 	gitOps *gitOpsDelivery
+	// pool is the deploying pool, as the reconcile and the reapers of its binary use it.
+	pool *db.PgxAdapter
 }
 
 // Both pools deploy in production: the API's orchestrator on the tenant scoped request pool
@@ -88,7 +89,7 @@ func newDeployFixture(t *testing.T, pool string) deployFixture {
 	deploy := release.NewOperatorDeploy(release.OperatorDeployDeps{
 		Reader:   adapter,
 		Outbox:   &store.PostgresDeliveryOutbox{DB: adapter},
-		Locker:   &lock.PoolEnvironmentLocker{Pool: adapter.Pool},
+		Pool:     adapter.Pool,
 		Releases: store.NewReleaseStoreSqlc(adapter),
 	})
 	gitOps := &gitOpsDelivery{}
@@ -111,6 +112,7 @@ func newDeployFixture(t *testing.T, pool string) deployFixture {
 		deploy:                deploy,
 		router:                &release.DeliveryRouter{Operator: deploy, GitOps: gitOps},
 		gitOps:                gitOps,
+		pool:                  adapter,
 	}
 }
 
@@ -476,6 +478,48 @@ func TestDeployWithoutTheRenderInputFailsAndRecordsNothing(t *testing.T) {
 		}
 		if n := f.operationsOfTenant(t); n != 0 {
 			t.Fatalf("operations = %d, want none", n)
+		}
+	})
+}
+
+// The release of a deploy through the outbox is told from a release of GitOps: the reconcile
+// completes its build after a crash, and the release reaper never times it out, because its
+// operation ends it. (The staleness of a GitOps release is the reaper's own tests'; the scan
+// is capped at the 100 oldest rows of the whole database, so it is not asserted here.)
+func TestReleaseOfADeliveryOperationIsDeliveredAndNeverStale(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "reaper")
+		f.registered(t, build)
+		answer, err := f.deploy.Deploy(asTenant(doutTenant), build, result)
+		if err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		gitOpsBuild, _ := f.completedBuild(t, "shop", "reaper-gitops")
+		gitOpsRelease := &db.Release{BuildID: gitOpsBuild.ID, TenantID: doutTenant, ProjectID: gitOpsBuild.ProjectID,
+			Environment: gitOpsBuild.Environment, CreatedBy: doutOwner, CorrelationID: gitOpsBuild.CorrelationID}
+		if err := store.NewReleaseStoreSqlc(f.request).Create(asTenant(doutTenant), f.request, gitOpsRelease); err != nil {
+			t.Fatalf("record a GitOps release: %v", err)
+		}
+
+		outbox := &store.PostgresDeliveryOutbox{DB: f.pool}
+		for releaseID, want := range map[string]bool{answer.ReleaseID: true, gitOpsRelease.ID: false} {
+			got, err := outbox.ReleaseHasDeliveryOperation(asTenant(doutTenant), doutTenant, releaseID)
+			if err != nil || got != want {
+				t.Fatalf("release %s has a delivery operation = %v, %v; want %v", releaseID, got, err, want)
+			}
+		}
+
+		future := time.Now().Add(time.Hour)
+		stale, err := (&store.PostgresStaleScanner{DB: f.pool}).StaleReleaseRows(asTenant(doutTenant), "", future, future)
+		if err != nil {
+			t.Fatalf("stale releases: %v", err)
+		}
+		seen := map[string]bool{}
+		for _, r := range stale {
+			seen[r.ID] = true
+		}
+		if seen[answer.ReleaseID] {
+			t.Fatalf("the release of the outbox's deploy %s is stale", answer.ReleaseID)
 		}
 	})
 }
