@@ -80,7 +80,8 @@ cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside d
 # every feature at once has too many states for TLC, so each pair and each triple of features
 # runs on its own, with every other feature off, in the deep profile. The ones runs-live-dark
 # (outputs, dark), runs-live-outside (outputs, outside), runs-live-late (creates, late) and
-# runs-live (outputs, outside, dark) already check are not repeated.
+# runs-live (outputs, outside, dark) already check, with every other feature off, are not
+# repeated.
 #
 # A second attempt (retry) is checked alone, in runs-live-retry, and left out of the pairs and
 # triples. It adds no liveness behavior of its own: its run starts from the values Init gives the
@@ -98,7 +99,7 @@ LIVE_FEATURES = {
     "outside": dict(outside=True),
     "late": dict(late=True),
 }
-LIVE_PAIRS_ELSEWHERE = {("outputs", "dark"), ("outputs", "outside"), ("creates", "late"), ("dark", "outside")}
+LIVE_PAIRS_ELSEWHERE = {("outputs", "dark"), ("outputs", "outside"), ("creates", "late")}
 cfg("runs-live-retry", "Liveness, every guard on: one pod with no outputs and a second attempt, nobody outside, no node cut off (deep profile only).",
     ["p1"], attempts=2, outputs=False, outside=False, props=liveness)
 LIVE_PAIRS = []
