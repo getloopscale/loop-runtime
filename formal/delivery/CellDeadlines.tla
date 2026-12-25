@@ -44,6 +44,17 @@
  MaxTicks 1, MaxSessions 2, MaxReports 1, without a second delivery. Each result is
  "checked for these bounds, no violation", nothing more.
 
+ The delivery deadline (#1481) runs before the acknowledgement: from the moment the
+ operation's command is recorded until the cell confirms it, the API counts the time the
+ cell was observed, on the cell's own reports (any report of its current session, newer
+ than the last one counted for the deadline, whatever it carries), with the same rules as
+ the progress deadline: no credit across an interruption, nothing while the cell is
+ unknown. When it runs out before the acknowledgement, the operation fails, and only
+ while the cell is observed. The acknowledgement ends it. DeliveryBudget 0 turns it off,
+ as in the configurations written before it. cell-deadlines-delivery checks it, 1 cell,
+ DeliveryBudget 2, MaxTicks 3, MaxSessions 2, MaxReports 2, with a second delivery, and
+ cell-deadlines-delivery-reaches shows a delivery failure is reachable there.
+
  The next operation (MaxOps 2) and the report that says the environment could not be
  observed (Unavailable) are checked by cell-deadlines-operations, 1 cell, Budget 1,
  MaxTicks 3, MaxSessions 1, MaxReports 3, MaxOps 2, with a second delivery. The other
@@ -71,7 +82,12 @@ CONSTANTS
     Unavailable,     \* a cell may report that it cannot observe its environment
     CheckOp,         \* a report counts only for the operation the cell confirmed
     CheckOpDecidable,\* a decision needs a report counted for the operation in flight
-    ResetOnUnavailable \* a counted unavailable report ends the interval
+    ResetOnUnavailable, \* a counted unavailable report ends the interval
+    DeliveryBudget,  \* the delivery deadline, in ticks; 0 turns it off
+    CheckDeliverySeq,     \* a report counts for it only when newer than the last one counted
+    CheckDeliverySession, \* a report of an ended session counts nothing for it
+    DeliveryNewReference, \* the first report after an interruption is a new reference
+    CheckDeliveryObserved \* no delivery failure while the cell is unknown
 
 VARIABLES
     now,
@@ -94,10 +110,21 @@ VARIABLES
     blind,       \* ghost: a terminal decision taken while its cell was unknown
     unseen,      \* ghost: a deadline consumed while its cell was unknown
     dark,        \* ghost: [Cells -> BOOLEAN], the last counted report said unobservable
-    darkCredit   \* ghost: time credited across a counted unavailable report
+    darkCredit,  \* ghost: time credited across a counted unavailable report
+    delConsumed, \* [Cells -> Nat]: delivery time counted for the operation in flight
+    delLastSeq,  \* [Cells -> Nat]: the cell's report_seq last counted for it
+    delLastAt,   \* [Cells -> Nat]: when that report was taken
+    delLastSess, \* [Cells -> Nat]: in which session (0: no reference)
+    delObserved, \* ghost: [Cells -> Nat], ticks the cell spent observed before the ACK
+    delUnseen,   \* ghost: delivery time credited while the cell was unknown
+    delFailed,   \* ghost: an operation failed by its delivery deadline
+    delCounted,  \* ghost: [Cells -> Nat], reports counted for the delivery deadline
+    delSeqs      \* ghost: [Cells -> SUBSET Nat], their report_seqs
 
+delVars == <<delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delFailed,
+             delCounted, delSeqs>>
 vars == <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-          consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+          consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
 \* acked: the cell confirmed the revision of the operation in flight. Until then the
 \* operation's deadline does not run and observed time is not its.
@@ -118,26 +145,33 @@ Init ==
     /\ observed = [c \in Cells |-> 0] /\ counted = [c \in Cells |-> 0]
     /\ carriedSeqs = [c \in Cells |-> {}] /\ blind = FALSE /\ unseen = FALSE
     /\ dark = [c \in Cells |-> FALSE] /\ darkCredit = FALSE
+    /\ delConsumed = [c \in Cells |-> 0] /\ delLastSeq = [c \in Cells |-> 0]
+    /\ delLastAt = [c \in Cells |-> 0] /\ delLastSess = [c \in Cells |-> 0]
+    /\ delObserved = [c \in Cells |-> 0] /\ delUnseen = FALSE /\ delFailed = FALSE
+    /\ delCounted = [c \in Cells |-> 0] /\ delSeqs = [c \in Cells |-> {}]
 
 Tick ==
     /\ now < MaxTicks
     /\ now' = now + 1
     /\ observed' = [c \in Cells |-> IF avail[c] /\ Acked(c) THEN observed[c] + 1 ELSE observed[c]]
+    /\ delObserved' = [c \in Cells |-> IF DeliveryBudget > 0 /\ avail[c] /\ ~Acked(c)
+                                      THEN delObserved[c] + 1 ELSE delObserved[c]]
     /\ UNCHANGED <<avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit,
+                   delConsumed, delLastSeq, delLastAt, delLastSess, delUnseen, delFailed, delCounted, delSeqs>>
 
 \* The cell's observation comes up, and drops; the next one is a new session.
 Connect(c) ==
     /\ ~avail[c] /\ avail' = [avail EXCEPT ![c] = TRUE]
     /\ UNCHANGED <<now, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-                   consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+                   consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
 Lose(c) ==
     /\ avail[c] /\ sess[c] < MaxSessions
     /\ avail' = [avail EXCEPT ![c] = FALSE] /\ sess' = [sess EXCEPT ![c] = sess[c] + 1]
     /\ burst' = [burst EXCEPT ![c] = 0]
     /\ UNCHANGED <<now, op, ackedOp, progOp, seq, msgs, lastSeq, lastAt, lastSess, consumed,
-                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
 \* The cell confirms the revision of the operation in flight. Until then the API holds
 \* no status of it, its progress deadline does not run, and it holds back nothing else:
@@ -147,7 +181,7 @@ Ack(c) ==
     /\ ~Acked(c) /\ ackedOp' = [ackedOp EXCEPT ![c] = op[c]]
     /\ observed' = [observed EXCEPT ![c] = 0]
     /\ UNCHANGED <<now, avail, op, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
 \* The operation ended, and the next one is recorded. The cell still holds the revision
 \* of the one before, and reports it, until it confirms the next one.
@@ -156,8 +190,11 @@ NextOp(c) ==
     /\ op' = [op EXCEPT ![c] = op[c] + 1] /\ outcome' = [outcome EXCEPT ![c] = "open"]
     /\ counted' = [counted EXCEPT ![c] = 0] /\ carriedSeqs' = [carriedSeqs EXCEPT ![c] = {}]
     /\ observed' = [observed EXCEPT ![c] = 0]
+    /\ delConsumed' = [delConsumed EXCEPT ![c] = 0] /\ delLastSess' = [delLastSess EXCEPT ![c] = 0]
+    /\ delObserved' = [delObserved EXCEPT ![c] = 0]
+    /\ delCounted' = [delCounted EXCEPT ![c] = 0] /\ delSeqs' = [delSeqs EXCEPT ![c] = {}]
     /\ UNCHANGED <<now, avail, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-                   consumed, blind, unseen, dark, darkCredit>>
+                   consumed, blind, unseen, dark, darkCredit, delLastSeq, delLastAt, delUnseen, delFailed>>
 
 \* The cell sends a report over its session: its environment's full status ("full"),
 \* nothing of it ("none"), or that it cannot observe it ("unavailable"). A report of the
@@ -167,13 +204,15 @@ NextOp(c) ==
 Kinds == IF Unavailable THEN {"full", "none", "unavailable"} ELSE {"full", "none"}
 Send(c, kind) ==
     /\ avail[c] /\ burst[c] < MaxReports
-    /\ kind # "full" => burst[c] < MaxReports - 1
+    \* Before any acknowledgement no report can carry the environment; with the delivery
+    \* deadline on, such a cell sends its whole bound of reports, which is what it counts on.
+    /\ (kind # "full" /\ (DeliveryBudget = 0 \/ ackedOp[c] # 0)) => burst[c] < MaxReports - 1
     /\ kind # "none" => ackedOp[c] # 0
     /\ seq' = [seq EXCEPT ![c] = seq[c] + 1] /\ burst' = [burst EXCEPT ![c] = burst[c] + 1]
     /\ msgs' = msgs \cup {[cell |-> c, seq |-> seq[c] + 1, sess |-> sess[c],
                            kind |-> kind, at |-> now, op |-> ackedOp[c]]}
     /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, lastSeq, lastAt, lastSess, consumed,
-                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit>>
+                   outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
 \* The API takes a report; with keep, the network delivers it again later.
 Current(m) ==
@@ -186,6 +225,30 @@ Counts(m) ==
     /\ Current(m)
 \* A report that the cell cannot observe the environment, of the current session.
 Blinds(m) == m.kind = "unavailable" /\ m.sess = sess[m.cell] /\ avail[m.cell] /\ m.seq > lastSeq[m.cell]
+\* The delivery deadline counts on any report of the cell: before the acknowledgement the
+\* API holds no status of the environment, so the cell's own reports are what show it
+\* observed. A report counts when newer than the last one counted for the deadline and of
+\* the current session while the cell is observed; the first one after an interruption is
+\* a new reference.
+DeliveryCounts(m) ==
+    /\ DeliveryBudget > 0 /\ ~Acked(m.cell) /\ outcome[m.cell] = "open"
+    /\ CheckDeliverySeq => m.seq > delLastSeq[m.cell]
+    /\ CheckDeliverySession => m.sess = sess[m.cell] /\ avail[m.cell]
+DeliveryCount(m) ==
+    LET c == m.cell
+        credit == IF delLastSess[c] = m.sess \/ (~DeliveryNewReference /\ delLastSess[c] > 0)
+                  THEN m.at - delLastAt[c] ELSE 0
+    IN \/ /\ DeliveryCounts(m)
+          /\ delConsumed' = [delConsumed EXCEPT ![c] = delConsumed[c] + credit]
+          /\ delLastSeq' = [delLastSeq EXCEPT ![c] = m.seq]
+          /\ delLastAt' = [delLastAt EXCEPT ![c] = m.at]
+          /\ delLastSess' = [delLastSess EXCEPT ![c] = m.sess]
+          /\ delUnseen' = (delUnseen \/ (credit > 0 /\ ~avail[c]))
+          /\ delCounted' = [delCounted EXCEPT ![c] = delCounted[c] + 1]
+          /\ delSeqs' = [delSeqs EXCEPT ![c] = delSeqs[c] \cup {m.seq}]
+          /\ UNCHANGED <<delObserved, delFailed>>
+       \/ /\ ~DeliveryCounts(m)
+          /\ UNCHANGED delVars
 Deliver(m, keep) ==
     /\ m \in msgs
     /\ msgs' = IF keep THEN msgs ELSE msgs \ {m}
@@ -212,6 +275,7 @@ Deliver(m, keep) ==
           \/ /\ ~(Counts(m) /\ outcome[c] = "open") /\ ~(Blinds(m) /\ outcome[c] = "open")
              /\ UNCHANGED <<consumed, progOp, unseen, darkCredit, dark, lastSeq, lastAt, lastSess,
                             counted, carriedSeqs>>
+    /\ DeliveryCount(m)
     /\ UNCHANGED <<now, avail, op, ackedOp, sess, seq, burst, outcome, observed, blind>>
 
 \* A decision about an environment needs its cell observed and, in that session, a counted
@@ -230,7 +294,7 @@ Fail(c) ==
     /\ outcome' = [outcome EXCEPT ![c] = "failed"]
     /\ blind' = (blind \/ ~avail[c] \/ ~EnvObserved(c))
     /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
-                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit>>
+                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit, delVars>>
 
 \* A report of the current session showed the components Ready: the operation settles.
 Settle(c) ==
@@ -239,11 +303,24 @@ Settle(c) ==
     /\ outcome' = [outcome EXCEPT ![c] = "settled"]
     /\ blind' = (blind \/ ~avail[c] \/ ~EnvObserved(c))
     /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
-                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit>>
+                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit, delVars>>
+
+\* The delivery deadline runs out before the acknowledgement: the operation fails, only
+\* while the cell is observed and has a report counted for the deadline in the session.
+FailDelivery(c) ==
+    /\ DeliveryBudget > 0 /\ outcome[c] = "open" /\ ~Acked(c) /\ delConsumed[c] >= DeliveryBudget
+    /\ CheckDeliveryObserved => avail[c] /\ delLastSess[c] = sess[c]
+    /\ outcome' = [outcome EXCEPT ![c] = "failed"]
+    /\ blind' = (blind \/ ~avail[c] \/ delLastSess[c] # sess[c])
+    /\ delFailed' = TRUE
+    /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
+                   lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit,
+                   delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delCounted, delSeqs>>
 
 Next ==
     \/ Tick
     \/ \E c \in Cells : \/ Connect(c) \/ Lose(c) \/ Ack(c) \/ NextOp(c) \/ Fail(c) \/ Settle(c)
+                        \/ FailDelivery(c)
                         \/ \E k \in Kinds : Send(c, k)
     \/ \E m \in msgs, keep \in (IF Redeliver THEN BOOLEAN ELSE {FALSE}) : Deliver(m, keep)
 
@@ -271,6 +348,15 @@ CountedOnlyCarryingReports == \A c \in Cells : counted[c] <= Cardinality(carried
 NoDecisionWhileUnknown == ~blind
 \* No deadline runs while its cell is unknown.
 NoConsumptionWhileUnknown == ~unseen
+\* The delivery deadline consumes only time the cell was observed before the ACK, and
+\* none while the cell was unknown.
+DeliveryConsumedOnlyObservedTime == \A c \in Cells : delConsumed[c] <= delObserved[c]
+NoDeliveryConsumptionWhileUnknown == ~delUnseen
+\* Each report counted for the delivery deadline is a distinct report.
+DeliveryCountedOnce == \A c \in Cells : delCounted[c] <= Cardinality(delSeqs[c])
+\* Not a property of the protocol: violated when a delivery failure is reachable, so that a
+\* pass of the delivery checks is not vacuous.
+NoDeliveryFailure == ~delFailed
 
 \* A cell that stays up gets its confirmed environment decided, whatever the other cells
 \* do, and whether or not their environments were confirmed.
