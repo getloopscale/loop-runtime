@@ -38,13 +38,15 @@ quick runs-mutants without-gone-needs-adopted WorkflowRun property:LostChecksJob
 quick runs-mutants without-empty-needs-stop WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
 quick runs-mutants without-lost-is-final WorkflowRun invariant:NoEarlySeal 10 auto -
 quick runs-mutants without-lost-is-final-direct WorkflowRun invariant:LossIsFinal 10 auto -
+quick runs-mutants without-loss-rereads-status WorkflowRun invariant:NoProvableSuccessResolved 10 auto ReadRun,PersistCond,ExternalDelete,ObserveLost,Resolve
+quick runs-mutants without-job-owned-by-run WorkflowRun property:ResidualJobGoes 10 auto -
 quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
 quick runs-core runs-dark WorkflowRun pass 20 auto -
 quick runs-core runs-retry WorkflowRun pass 20 auto -
-quick runs-core runs-late WorkflowRun pass 10 auto -
-quick runs-core runs-late-outputs WorkflowRun pass 10 auto -
+quick runs-late runs-late WorkflowRun pass 10 auto -
+quick runs-late runs-late-outputs WorkflowRun pass 10 auto -
 quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
 quick runs-live-outside runs-live-outside WorkflowRun pass 15 auto -
 quick runs-live-late runs-live-late WorkflowRun pass 15 auto -
@@ -64,3 +66,4 @@ quick runs-commands runs-commands RunCommands pass 10 auto -
 deep - runs-retry-outputs WorkflowRun pass 120 auto -
 deep - runs-live WorkflowRun pass 600 auto -
 deep - runs-deep WorkflowRun pass 600 auto -
+deep - runs-late-deep WorkflowRun pass 1440 auto -

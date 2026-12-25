@@ -24,8 +24,9 @@
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
 #          (runs-retry-outputs.cfg), liveness with outside deletions and a node
-#          cut off at once (runs-live.cfg), and everything at once
-#          (runs-deep.cfg), by hand on a dedicated host, never in a workflow.
+#          cut off at once (runs-live.cfg), everything at once
+#          (runs-deep.cfg), and everything at once with late reports
+#          (runs-late-deep.cfg), by hand on a dedicated host, never in a workflow.
 #
 # configs.py writes the configurations and the list of checks (runs-checks.txt);
 # check.sh refuses to run when they differ from what configs.py writes.
