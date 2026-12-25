@@ -320,6 +320,48 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_cancel(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_cancel(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid) RETURNS TABLE(outcome text, operation_id uuid, revision bigint, reason text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    op  public.delivery_operations;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_cancel');
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_cancel takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not in tenant %', p_environment_uid, p_tenant_id
+            USING ERRCODE = 'LD001';
+    END IF;
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no cancellation until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    SELECT * INTO op FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % is unknown to environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD030';
+    END IF;
+    IF env.inflight_operation_id IS DISTINCT FROM p_operation_id THEN
+        RETURN QUERY SELECT 'stale'::text, op.operation_id, op.revision, format('the operation ended as %s', op.state);
+        RETURN;
+    END IF;
+    PERFORM public.delivery_finish_operation(p_tenant_id, p_environment_uid, p_operation_id, op.revision,
+        'cancelled', 'CANCELLED_BY_USER', '');
+    RETURN QUERY SELECT 'cancelled'::text, op.operation_id, op.revision, ''::text;
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
@@ -495,6 +537,143 @@ BEGIN
         RETURN NULL;
     END IF;
     RETURN cmd;
+END
+$$;
+
+-- Name: delivery_decide(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_decide(p_environment_uid uuid, p_request_id uuid) RETURNS TABLE(outcome text, operation_id uuid, revision bigint, reason text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    q   public.delivery_certification_requests;
+    rev public.delivery_revisions;
+    st  public.delivery_cell_states;
+    obs public.delivery_cell_observations;
+    now_ TIMESTAMPTZ;
+    required TEXT[];
+    bad TEXT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_decide');
+    IF num_nulls(p_environment_uid, p_request_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_decide takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is unknown', p_environment_uid USING ERRCODE = 'LD001';
+    END IF;
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no decision until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    SELECT * INTO q FROM public.delivery_certification_requests c
+    WHERE c.request_id = p_request_id AND c.environment_uid = p_environment_uid
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'certification request % is unknown to environment %', p_request_id, p_environment_uid
+            USING ERRCODE = 'LD034';
+    END IF;
+    IF env.inflight_operation_id IS NULL THEN
+        RETURN QUERY SELECT 'stale'::text, q.operation_id, q.revision, 'no operation is in flight'::text;
+        RETURN;
+    END IF;
+    IF env.inflight_operation_id <> q.operation_id THEN
+        RETURN QUERY SELECT 'superseded'::text, q.operation_id, q.revision,
+            format('operation %s is in flight', env.inflight_operation_id);
+        RETURN;
+    END IF;
+    SELECT * INTO rev FROM public.delivery_revisions r
+    WHERE r.environment_uid = q.environment_uid AND r.revision = q.revision;
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = q.environment_uid AND s.cell_id = q.cell_id
+    FOR UPDATE;
+    -- The cell's row is held while the decision judges it: a message of the cell still
+    -- uncommitted is waited for, not read around (#1518), and the cell's clock is the
+    -- highest instant its row recorded, so a clock that steps back does not shorten a
+    -- silence (#1517).
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = q.cell_id FOR UPDATE;
+    IF FOUND THEN
+        now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+        UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
+    END IF;
+    IF obs.cell_id IS NULL OR obs.seen_at < now_ - obs.observation_timeout THEN
+        RETURN QUERY SELECT 'observation_unavailable'::text, q.operation_id, q.revision,
+            format('cell %s is not observed', q.cell_id);
+        RETURN;
+    END IF;
+    IF q.observation_session <> obs.observation_session THEN
+        RETURN QUERY SELECT 'superseded'::text, q.operation_id, q.revision,
+            format('the request is of observation session %s, the cell is in %s', q.observation_session, obs.observation_session);
+        RETURN;
+    END IF;
+    IF now_ > q.valid_until THEN
+        RETURN QUERY SELECT 'expired'::text, q.operation_id, q.revision,
+            format('the request was valid until %s', q.valid_until);
+        RETURN;
+    END IF;
+    IF st.status_uid IS NULL THEN
+        RETURN QUERY SELECT 'not_ready'::text, q.operation_id, q.revision, 'no status of the revision'::text;
+        RETURN;
+    END IF;
+    IF st.status_session IS DISTINCT FROM obs.observation_session THEN
+        RETURN QUERY SELECT 'superseded'::text, q.operation_id, q.revision,
+            'the latest status is not of the current observation session'::text;
+        RETURN;
+    END IF;
+    IF st.status_base_version < q.status_version THEN
+        RETURN QUERY SELECT 'not_ready'::text, q.operation_id, q.revision,
+            'the latest status was accepted before the request'::text;
+        RETURN;
+    END IF;
+    IF st.status_uid <> st.acked_resource_uid THEN
+        RETURN QUERY SELECT 'not_ready'::text, q.operation_id, q.revision,
+            format('the latest status is of release %s, the acknowledgement read back %s', st.status_uid, st.acked_resource_uid);
+        RETURN;
+    END IF;
+    required := public.delivery_required_components(rev.snapshot);
+    -- A component of the revision reported for its intent and not Ready is a negative
+    -- observation: it holds the activation back whatever else is missing.
+    SELECT format('component %s is %s: %s', c->>'name', c->>'state', c->>'reason') INTO bad
+    FROM jsonb_array_elements(st.status_components) e(c)
+    WHERE c->>'name' = ANY (required) AND c->>'state' <> 'Ready'
+      AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
+      AND (c->>'generation')::bigint = st.status_generation
+    ORDER BY c->>'name' LIMIT 1;
+    IF bad IS NOT NULL THEN
+        RETURN QUERY SELECT 'negative'::text, q.operation_id, q.revision, bad;
+        RETURN;
+    END IF;
+    SELECT format('component %s is not reported Ready for the revision', n) INTO bad
+    FROM unnest(required) n
+    WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(st.status_components) e(c)
+                      WHERE c->>'name' = n AND c->>'state' = 'Ready'
+                        AND (c->>'epoch')::bigint = rev.placement_epoch AND (c->>'revision')::bigint = rev.revision
+                        AND (c->>'generation')::bigint = st.status_generation)
+    ORDER BY n LIMIT 1;
+    IF bad IS NULL THEN
+        SELECT format('component %s is not one of the revision', c->>'name') INTO bad
+        FROM jsonb_array_elements(st.status_components) e(c)
+        WHERE NOT (c->>'name' = ANY (required))
+        ORDER BY c->>'name' LIMIT 1;
+    END IF;
+    IF bad IS NULL AND cardinality(required) = 0 THEN
+        bad := 'the revision has no component';
+    END IF;
+    IF bad IS NULL AND NOT (st.status_ready AND st.status_observed_generation = st.status_generation) THEN
+        bad := 'the release is not Ready at its generation';
+    END IF;
+    IF bad IS NOT NULL THEN
+        RETURN QUERY SELECT 'not_ready'::text, q.operation_id, q.revision, bad;
+        RETURN;
+    END IF;
+    UPDATE public.delivery_certification_requests c SET closed_at = now_ WHERE c.request_id = q.request_id;
+    PERFORM public.delivery_finish_operation(env.tenant_id, env.environment_uid, q.operation_id, q.revision,
+        'succeeded', '', '');
+    RETURN QUERY SELECT 'activated'::text, q.operation_id, q.revision, ''::text;
 END
 $$;
 
@@ -726,8 +905,8 @@ BEGIN
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote.
     INSERT INTO public.delivery_cell_observations AS o (cell_id, session_id, observation_session,
-        report_seq, session_first_seq, reported_at, seen_at, observation_timeout, updated_at)
-    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, clock_timestamp(), clock_timestamp(),
+        report_seq, session_first_seq, reported_at, seen_at, clock_high_water, observation_timeout, updated_at)
+    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, clock_timestamp(), clock_timestamp(), clock_timestamp(),
         make_interval(secs => p_observation_timeout_seconds), clock_timestamp())
     ON CONFLICT (cell_id) DO NOTHING
     RETURNING * INTO obs;
@@ -737,9 +916,11 @@ BEGIN
         RETURN 'opened';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    -- The cell's instants never go back: a clock behind the latest message reports at it.
-    now_ := GREATEST(clock_timestamp(), obs.seen_at);
-    silent := obs.seen_at < clock_timestamp() - obs.observation_timeout;
+    -- The cell's clock never goes back: a clock behind the highest instant the cell's row
+    -- recorded reads that instant, so a silence a decision saw stays seen.
+    now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+    silent := obs.seen_at < now_ - obs.observation_timeout;
+    UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = p_cell_id;
     IF obs.session_id = p_session_id THEN
         IF p_report_seq < obs.report_seq THEN
             RETURN 'stale';
@@ -976,6 +1157,9 @@ DECLARE
     obs public.delivery_cell_observations;
     op UUID;
     outcome TEXT;
+    observed BOOLEAN;
+    now_ TIMESTAMPTZ;
+    taken_in BIGINT;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_report_status');
     IF num_nulls(p_cell_id, p_environment_uid, p_version, p_resource_uid, p_epoch, p_revision,
@@ -1016,17 +1200,35 @@ BEGIN
                      AND c.snapshot_digest = p_snapshot_digest) THEN
         RETURN 'stale';
     END IF;
+    -- The cell's row, after the environment's as every function of the outbox takes them.
+    -- The status is of the session it was taken in when it names one of that session's
+    -- reports; only such a status certifies (000107).
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
+    observed := FOUND;
+    IF observed THEN
+        now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+        UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = p_cell_id;
+        IF obs.session_id = p_session_id AND p_report_seq BETWEEN obs.session_first_seq AND obs.report_seq THEN
+            taken_in := obs.observation_session;
+        END IF;
+    END IF;
+    -- The same content in the same session is unchanged, unless an open certification
+    -- request is newer than the version the status held was accepted from: then it is taken
+    -- again, from the version handed out after the request (ActivationDecision.tla Accept).
     IF (st.status_uid, st.status_generation, st.status_observed_generation, st.status_ready,
-        st.status_digest, st.status_components)
+        st.status_digest, st.status_components, st.status_session)
        IS NOT DISTINCT FROM
-       (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest, p_components) THEN
+       (p_resource_uid, p_generation, p_observed_generation, p_ready, p_snapshot_digest, p_components, taken_in)
+       AND NOT EXISTS (SELECT 1 FROM public.delivery_certification_requests q
+                       WHERE q.environment_uid = p_environment_uid AND q.closed_at IS NULL
+                         AND q.valid_until >= now_ AND q.status_version > st.status_base_version) THEN
         outcome := 'unchanged';
     ELSE
         UPDATE public.delivery_cell_states s
         SET status_version = s.status_version + 1, status_uid = p_resource_uid, status_epoch = p_epoch,
             status_revision = p_revision, status_generation = p_generation,
             status_observed_generation = p_observed_generation, status_ready = p_ready,
-            status_digest = p_snapshot_digest, status_components = p_components,
+            status_digest = p_snapshot_digest, status_components = p_components, status_session = taken_in,
             status_received_at = clock_timestamp(), status_base_version = p_version,
             updated_at = clock_timestamp()
         WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
@@ -1040,13 +1242,12 @@ BEGIN
     -- from the last report counted in the same session to this one; the first report of
     -- a session gets no credit, and the first status of an operation starts its slice at
     -- its own arrival, after the acknowledgement.
-    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq
-       OR obs.seen_at < clock_timestamp() - obs.observation_timeout THEN
+    IF NOT observed OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq
+       OR obs.seen_at < now_ - obs.observation_timeout THEN
         RETURN outcome;
     END IF;
     UPDATE public.delivery_cell_observations o
-    SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
+    SET seen_at = now_, updated_at = clock_timestamp()
     WHERE o.cell_id = p_cell_id;
     IF st.unobservable_session = obs.observation_session AND st.unobservable_seq >= p_report_seq THEN
         RETURN outcome;
@@ -1067,7 +1268,7 @@ BEGIN
             THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
-            WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
+            WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, now_)
             WHEN st.progress_counted_session = obs.observation_session
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
@@ -1088,6 +1289,7 @@ CREATE FUNCTION public.delivery_report_unobservable(p_cell_id text, p_environmen
 DECLARE
     st public.delivery_cell_states;
     obs public.delivery_cell_observations;
+    now_ TIMESTAMPTZ;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_report_unobservable');
     IF num_nulls(p_cell_id, p_environment_uid, p_session_id, p_report_seq, p_reason) > 0 THEN
@@ -1105,14 +1307,18 @@ BEGIN
         RETURN 'stale';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    IF NOT FOUND OR obs.session_id <> p_session_id OR p_report_seq > obs.report_seq
+    IF FOUND THEN
+        now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+        UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = p_cell_id;
+    END IF;
+    IF obs.cell_id IS NULL OR obs.session_id <> p_session_id OR p_report_seq > obs.report_seq
        OR p_report_seq < obs.session_first_seq
        OR (st.progress_counted_session = obs.observation_session AND st.progress_counted_seq >= p_report_seq) THEN
         RETURN 'stale';
     END IF;
-    IF p_report_seq = obs.report_seq AND obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
+    IF p_report_seq = obs.report_seq AND obs.seen_at >= now_ - obs.observation_timeout THEN
         UPDATE public.delivery_cell_observations o
-        SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
+        SET seen_at = now_, updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
     END IF;
     UPDATE public.delivery_cell_states s
@@ -1126,6 +1332,95 @@ BEGIN
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'taken';
 END
+$$;
+
+-- Name: delivery_request_certification(uuid, double precision); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_request_certification(p_environment_uid uuid, p_validity_seconds double precision) RETURNS TABLE(outcome text, request_id uuid, operation_id uuid, revision bigint, issued_at timestamp with time zone, valid_until timestamp with time zone)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    rev public.delivery_revisions;
+    st  public.delivery_cell_states;
+    obs public.delivery_cell_observations;
+    q   public.delivery_certification_requests;
+    now_ TIMESTAMPTZ;
+    v   BIGINT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_request_certification');
+    IF num_nulls(p_environment_uid, p_validity_seconds) > 0 THEN
+        RAISE EXCEPTION 'delivery_request_certification takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_validity_seconds <= 0 OR p_validity_seconds > 300 THEN
+        RAISE EXCEPTION 'delivery_request_certification: a validity of % s is not above 0 and at most 300', p_validity_seconds
+            USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is unknown', p_environment_uid USING ERRCODE = 'LD001';
+    END IF;
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no certification until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    IF env.inflight_operation_id IS NULL THEN
+        RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::uuid, NULL::bigint, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    SELECT * INTO rev FROM public.delivery_revisions r
+    WHERE r.environment_uid = p_environment_uid AND r.operation_id = env.inflight_operation_id
+    ORDER BY r.revision DESC LIMIT 1;
+    SELECT * INTO st FROM public.delivery_cell_states s
+    WHERE s.environment_uid = p_environment_uid AND s.cell_id = rev.cell_id
+    FOR UPDATE;
+    IF NOT FOUND OR st.acked_revision <> rev.revision OR st.acked_epoch <> rev.placement_epoch THEN
+        RETURN QUERY SELECT 'not_acknowledged'::text, NULL::uuid, env.inflight_operation_id, rev.revision,
+            NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
+    IF FOUND THEN
+        now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+        UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
+    END IF;
+    IF obs.cell_id IS NULL OR obs.seen_at < now_ - obs.observation_timeout THEN
+        RETURN QUERY SELECT 'observation_unavailable'::text, NULL::uuid, env.inflight_operation_id, rev.revision,
+            NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
+    SELECT * INTO q FROM public.delivery_certification_requests c
+    WHERE c.environment_uid = p_environment_uid AND c.operation_id = env.inflight_operation_id
+      AND c.observation_session = obs.observation_session AND c.closed_at IS NULL AND c.valid_until >= now_
+    ORDER BY c.issued_at DESC LIMIT 1;
+    IF FOUND THEN
+        RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
+        RETURN;
+    END IF;
+    UPDATE public.delivery_cell_states s SET status_version = s.status_version + 1, updated_at = clock_timestamp()
+    WHERE s.environment_uid = st.environment_uid AND s.cell_id = st.cell_id
+    RETURNING s.status_version INTO v;
+    INSERT INTO public.delivery_certification_requests AS c (environment_uid, tenant_id, operation_id, revision,
+        cell_id, observation_session, status_version, issued_at, valid_until)
+    VALUES (p_environment_uid, env.tenant_id, env.inflight_operation_id, rev.revision, rev.cell_id,
+        obs.observation_session, v, now_, now_ + make_interval(secs => p_validity_seconds))
+    RETURNING * INTO q;
+    RETURN QUERY SELECT 'issued'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
+END
+$$;
+
+-- Name: delivery_required_components(bytea); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_required_components(p_snapshot bytea) RETURNS text[]
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT COALESCE(array_agg(r->>'name' ORDER BY r->>'name'), ARRAY[]::TEXT[])
+    FROM jsonb_array_elements(convert_from(p_snapshot, 'UTF8')::jsonb -> 'roots') e(r)
+    WHERE r->>'unit' = 'component'
 $$;
 
 -- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -1631,7 +1926,9 @@ CREATE TABLE public.delivery_cell_observations (
     seen_at timestamp with time zone NOT NULL,
     observation_timeout interval NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    clock_high_water timestamp with time zone NOT NULL,
     CONSTRAINT delivery_cell_observations_check CHECK (((seen_at >= reported_at) AND (session_first_seq <= report_seq))),
+    CONSTRAINT delivery_cell_observations_clock CHECK ((clock_high_water >= seen_at)),
     CONSTRAINT delivery_cell_observations_observation_session_check CHECK ((observation_session >= 1)),
     CONSTRAINT delivery_cell_observations_observation_timeout_check CHECK ((observation_timeout > '00:00:00'::interval)),
     CONSTRAINT delivery_cell_observations_report_seq_check CHECK ((report_seq >= 1)),
@@ -1667,6 +1964,7 @@ CREATE TABLE public.delivery_cell_states (
     progress_counted_session bigint,
     progress_counted_seq bigint DEFAULT 0 NOT NULL,
     progress_counted_at timestamp with time zone,
+    status_session bigint,
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_resource_uid_check CHECK ((acked_resource_uid <> ''::text)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
@@ -1682,6 +1980,25 @@ CREATE TABLE public.delivery_cell_states (
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_certification_requests; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_certification_requests (
+    request_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    environment_uid uuid NOT NULL,
+    tenant_id text NOT NULL,
+    operation_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    cell_id text NOT NULL,
+    observation_session bigint NOT NULL,
+    status_version bigint NOT NULL,
+    issued_at timestamp with time zone NOT NULL,
+    valid_until timestamp with time zone NOT NULL,
+    closed_at timestamp with time zone,
+    CONSTRAINT delivery_certification_requests_check CHECK (((valid_until > issued_at) AND ((closed_at IS NULL) OR (closed_at >= issued_at))))
+);
+
+ALTER TABLE ONLY public.delivery_certification_requests FORCE ROW LEVEL SECURITY;
 
 -- Name: delivery_operations; Type: TABLE; Schema: public; Owner: -
 
@@ -2811,6 +3128,11 @@ ALTER TABLE ONLY public.delivery_cell_states
 ALTER TABLE public.delivery_cell_states
     ADD CONSTRAINT delivery_cell_states_status_uid_length CHECK ((octet_length(status_uid) <= 128)) NOT VALID;
 
+-- Name: delivery_certification_requests delivery_certification_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_certification_requests
+    ADD CONSTRAINT delivery_certification_requests_pkey PRIMARY KEY (request_id);
+
 -- Name: delivery_commands delivery_commands_acked_resource_uid_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE public.delivery_commands
@@ -3193,6 +3515,10 @@ CREATE UNIQUE INDEX account_members_one_owned_account_per_user ON public.account
 -- Name: account_members_one_owner_per_account; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_members USING btree (account_id) WHERE (role = 'owner'::text);
+
+-- Name: delivery_certification_requests_open; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX delivery_certification_requests_open ON public.delivery_certification_requests USING btree (environment_uid, issued_at) WHERE (closed_at IS NULL);
 
 -- Name: idx_account_members_user_id; Type: INDEX; Schema: public; Owner: -
 
@@ -3788,6 +4114,21 @@ ALTER TABLE ONLY public.delivery_cell_states
 ALTER TABLE ONLY public.delivery_cell_states
     ADD CONSTRAINT delivery_cell_states_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
+-- Name: delivery_certification_requests delivery_certification_requests_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_certification_requests
+    ADD CONSTRAINT delivery_certification_requests_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_certification_requests delivery_certification_requests_operation; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_certification_requests
+    ADD CONSTRAINT delivery_certification_requests_operation FOREIGN KEY (environment_uid, operation_id) REFERENCES public.delivery_revisions(environment_uid, operation_id) ON DELETE RESTRICT;
+
+-- Name: delivery_certification_requests delivery_certification_requests_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_certification_requests
+    ADD CONSTRAINT delivery_certification_requests_revision FOREIGN KEY (environment_uid, revision) REFERENCES public.delivery_revisions(environment_uid, revision) ON DELETE RESTRICT;
+
 -- Name: delivery_commands delivery_commands_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_commands
@@ -4193,6 +4534,22 @@ CREATE POLICY delivery_cell_states_tenant_isolation ON public.delivery_cell_stat
 -- Name: delivery_cell_states delivery_cell_states_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_cell_states_worker_functions ON public.delivery_cell_states TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_certification_requests; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_certification_requests ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_certification_requests delivery_certification_requests_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_certification_requests_tenant_isolation ON public.delivery_certification_requests USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_certification_requests delivery_certification_requests_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_certification_requests_worker_functions ON public.delivery_certification_requests TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_certification_requests delivery_certification_requests_worker_reads; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_certification_requests_worker_reads ON public.delivery_certification_requests FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: delivery_commands; Type: ROW SECURITY; Schema: public; Owner: -
 

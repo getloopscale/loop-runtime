@@ -107,8 +107,8 @@ func (f observationFixture) elapse(t *testing.T, cell string, d time.Duration) {
 	t.Helper()
 	ctx := context.Background()
 	for _, q := range []string{
-		`UPDATE delivery_cell_observations SET reported_at = reported_at - $2::interval, seen_at = seen_at - $2::interval
-			WHERE cell_id = $1`,
+		`UPDATE delivery_cell_observations SET reported_at = reported_at - $2::interval, seen_at = seen_at - $2::interval,
+			clock_high_water = clock_high_water - $2::interval WHERE cell_id = $1`,
 		`UPDATE delivery_cell_states SET progress_counted_at = progress_counted_at - $2::interval
 			WHERE cell_id = $1 AND progress_counted_at IS NOT NULL`,
 	} {

@@ -30,9 +30,9 @@ SELECT delivery_report_unobservable(@cell_id::text, @environment_uid::uuid, @ses
 -- name: DeliveryCellObservation :one
 -- The cell's observation (migration 000105): its session, latest report, and whether the
 -- latest message of that report is within the session's observation timeout by the
--- database's clock.
+-- cell's clock (the database's, never behind what the cell's row recorded, 000107).
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
-    (o.seen_at >= clock_timestamp() - o.observation_timeout)::boolean AS available
+    (o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout)::boolean AS available
 FROM delivery_cell_observations o
 WHERE o.cell_id = @cell_id;
 
@@ -47,10 +47,10 @@ SELECT e.inflight_operation_id, s.progress_operation_id,
     (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
     s.progress_counted_seq,
     (o.cell_id IS NOT NULL)::boolean AS observed,
-    COALESCE((EXTRACT(EPOCH FROM GREATEST(clock_timestamp() - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
+    COALESCE((EXTRACT(EPOCH FROM GREATEST(GREATEST(clock_timestamp(), o.clock_high_water) - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
     COALESCE((EXTRACT(EPOCH FROM o.observation_timeout) * 1000000)::bigint, 0)::bigint AS observation_timeout_us,
     (o.cell_id IS NOT NULL
-     AND o.seen_at >= clock_timestamp() - o.observation_timeout
+     AND o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
      AND s.progress_counted_at IS NOT NULL
      AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable

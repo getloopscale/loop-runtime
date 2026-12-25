@@ -1,0 +1,744 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+)
+
+// The decision that ends a delivery operation (migration 000107;
+// formal/delivery/ActivationDecision.tla). Each test of a guard names the model's mutant
+// it holds the SQL to. The activator is the worker pool; the cancellation is scoped to the
+// tenant, on the request pool. Time moves as in delivery_cell_observation_test.go: the
+// recorded instants of the cell and of its requests go back (elapse, age).
+
+type decisionFixture struct {
+	observationFixture
+	activator *store.PostgresDeliveryOutbox // the worker pool, with the test's budgets
+}
+
+func newDecisionFixture(t *testing.T) decisionFixture {
+	f := newObservationFixture(t)
+	return decisionFixture{observationFixture: f, activator: f.agent}
+}
+
+// snapshotOf is a revision snapshot of version 1 whose component roots are components.
+func snapshotOf(content string, components ...string) []byte {
+	roots := []map[string]any{}
+	for _, c := range components {
+		roots = append(roots, map[string]any{"name": c, "unit": "component", "content": content, "refersTo": []string{}})
+	}
+	b, err := json.Marshal(map[string]any{"schemaVersion": 1, "roots": roots, "objects": []any{}})
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// deployed starts a deploy of the environment whose revision declares components, and
+// has the cell acknowledge it as uid-1. It returns the operation and its revision.
+func (f decisionFixture) deployed(t *testing.T, env ports.DeliveryEnvironment, content string, components ...string) (string, int64) {
+	t.Helper()
+	op := uuid.NewString()
+	in := operationRequest(env, ports.DeliveryOperationDeploy, op, content)
+	in.Snapshot = snapshotOf(content, components...)
+	rev := f.beginOp(t, in)
+	f.acknowledged(t, env, "uid-1")
+	return op, rev.Revision
+}
+
+// newDeployed registers an environment in cell-0 and deploys it with components.
+func (f decisionFixture) newDeployed(t *testing.T, name string, components ...string) (ports.DeliveryEnvironment, string, int64) {
+	t.Helper()
+	env := f.environment(t, doutTenant, name, "cell-0")
+	op, rev := f.deployed(t, env, name, components...)
+	return env, op, rev
+}
+
+// component is the observation of one component for the environment's revision.
+func component(env ports.DeliveryEnvironment, revision int64, name, state string) ports.DeliveryComponent {
+	return ports.DeliveryComponent{Name: name, Role: "server-direct", Epoch: env.PlacementEpoch, Revision: revision,
+		Generation: revision, State: state, Reason: "Observed"}
+}
+
+// statusIn reports, in report seq of session, the release uid of the revision, Ready as
+// ready, with components, at the version the cell reads now. It returns whether the
+// outbox took it.
+func (f decisionFixture) statusIn(t *testing.T, env ports.DeliveryEnvironment, uid, session string, seq int64, ready bool, components ...ports.DeliveryComponent) bool {
+	t.Helper()
+	rev := f.cellState(t, env).AckedRevision
+	st := f.status(t, env, uid, f.version(t, env), rev, ready)
+	st.SessionID, st.ReportSeq, st.Components = session, seq, components
+	changed, err := f.agent.ReportStatus(context.Background(), st)
+	if err != nil {
+		t.Fatalf("status of %s in report %d of session %s: %v", env.UID, seq, session, err)
+	}
+	return changed
+}
+
+// ready reports every component of names Ready, in report seq of session.
+func (f decisionFixture) ready(t *testing.T, env ports.DeliveryEnvironment, revision int64, session string, seq int64, names ...string) {
+	t.Helper()
+	var cs []ports.DeliveryComponent
+	for _, n := range names {
+		cs = append(cs, component(env, revision, n, "Ready"))
+	}
+	f.statusIn(t, env, "uid-1", session, seq, true, cs...)
+}
+
+func (f decisionFixture) request(t *testing.T, env ports.DeliveryEnvironment) ports.DeliveryCertificationRequest {
+	t.Helper()
+	r, err := f.activator.RequestCertification(context.Background(), env.UID)
+	if err != nil {
+		t.Fatalf("certification request of %s: %v", env.UID, err)
+	}
+	return r
+}
+
+func (f decisionFixture) decide(t *testing.T, env ports.DeliveryEnvironment, r ports.DeliveryCertificationRequest) ports.DeliveryDecision {
+	t.Helper()
+	d, err := f.activator.Activate(context.Background(), env.UID, r.ID)
+	if err != nil {
+		t.Fatalf("decision on %s: %v", r.ID, err)
+	}
+	return d
+}
+
+func (f decisionFixture) wantDecision(t *testing.T, env ports.DeliveryEnvironment, r ports.DeliveryCertificationRequest, want ports.DeliveryDecisionOutcome) ports.DeliveryDecision {
+	t.Helper()
+	d := f.decide(t, env, r)
+	if d.Outcome != want {
+		t.Fatalf("decision on request %s = %+v, want %s", r.ID, d, want)
+	}
+	return d
+}
+
+// age moves the environment's requests d into the past.
+func (f decisionFixture) age(t *testing.T, env ports.DeliveryEnvironment, d time.Duration) {
+	t.Helper()
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_certification_requests
+		SET issued_at = issued_at - $2::interval, valid_until = valid_until - $2::interval WHERE environment_uid = $1`,
+		env.UID, d.String()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ended wants the operation in the state given, with as many terminal events.
+func (f decisionFixture) ended(t *testing.T, env ports.DeliveryEnvironment, op, state string, events int) {
+	t.Helper()
+	if got, _ := f.operationState(t, env, op); got != state {
+		t.Fatalf("operation %s is %s, want %s", op, got, state)
+	}
+	if got := f.events(t, env, op); len(got) != events {
+		t.Fatalf("operation %s has %d events, want %d", op, len(got), events)
+	}
+}
+
+// A revision whose every component the cell reports Ready, in a status read after the
+// request and in the session of the request, is activated: the ACTIVE pointer moves and
+// the operation ends with its one terminal event.
+func TestACertifiedRevisionActivates(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-certified", "web", "worker")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	if !r.Issued || r.OperationID != op || r.Revision != rev || !r.ValidUntil.After(r.IssuedAt) {
+		t.Fatalf("request = %+v, want a new one for operation %s revision %d", r, op, rev)
+	}
+	f.ready(t, env, rev, s, 1, "web", "worker")
+	d := f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+	if d.OperationID != op || d.Revision != rev {
+		t.Fatalf("decision = %+v, want operation %s revision %d", d, op, rev)
+	}
+	if got := f.activeRevision(t, env); got == nil || *got != rev {
+		t.Fatalf("active revision = %v, want %d", got, rev)
+	}
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// ActivationDecision -without-validity: a request past its validity, by the cell's clock
+// in the database, activates nothing.
+func TestAnExpiredRequestActivatesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-expired", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	f.age(t, env, ports.DefaultCertificationValidity+time.Second)
+	f.wantDecision(t, env, r, ports.DeliveryDecisionExpired)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// ActivationDecision -without-session: a request of a session the cell's observation
+// replaced activates nothing, and neither does a status of the replaced session.
+func TestARequestOfAnEndedSessionActivatesNothing(t *testing.T) {
+	t.Run("the request", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-session-request", "web")
+		first := uuid.NewString()
+		f.observe(t, "cell-0", first, 1)
+		r := f.request(t, env)
+		next := uuid.NewString()
+		f.observe(t, "cell-0", next, 1)
+		f.ready(t, env, rev, next, 1, "web")
+		f.wantDecision(t, env, r, ports.DeliveryDecisionSuperseded)
+		f.ended(t, env, op, "in_flight", 0)
+	})
+	t.Run("the status", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-session-status", "web")
+		first := uuid.NewString()
+		f.observe(t, "cell-0", first, 1)
+		next := uuid.NewString()
+		f.observe(t, "cell-0", next, 1)
+		r := f.request(t, env)
+		// A status naming a report of the replaced session.
+		f.ready(t, env, rev, first, 1, "web")
+		f.wantDecision(t, env, r, ports.DeliveryDecisionSuperseded)
+		f.ended(t, env, op, "in_flight", 0)
+	})
+}
+
+// ActivationDecision -without-intent: a request of an operation that ended, while another
+// is in flight, activates nothing.
+func TestARequestOfAnEarlierIntentActivatesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, first, rev := f.newDeployed(t, "dec-intent", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	if d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, first); err != nil || d.Outcome != ports.DeliveryDecisionCancelled {
+		t.Fatalf("cancel %s = %+v, %v", first, d, err)
+	}
+	second, rev2 := f.deployed(t, env, "dec-intent-2", "web")
+	f.ready(t, env, rev2, s, 1, "web")
+	d := f.wantDecision(t, env, r, ports.DeliveryDecisionSuperseded)
+	if d.OperationID != first || d.Revision != rev {
+		t.Fatalf("decision = %+v, want the request's operation %s", d, first)
+	}
+	f.ended(t, env, second, "in_flight", 0)
+}
+
+// ActivationDecision -without-fresh: a status accepted from a version before the request
+// certifies nothing. The same content read again after the request is taken again, and it
+// certifies.
+func TestAStatusAcceptedBeforeTheRequestCertifiesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-fresh", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.ready(t, env, rev, s, 1, "web")
+	r := f.request(t, env)
+	d := f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
+	if d.Reason == "" {
+		t.Fatalf("decision = %+v, want the reason", d)
+	}
+	if !f.statusIn(t, env, "uid-1", s, 1, true, component(env, rev, "web", "Ready")) {
+		t.Fatal("the same status read after the request was not taken again")
+	}
+	if f.statusIn(t, env, "uid-1", s, 1, true, component(env, rev, "web", "Ready")) {
+		t.Fatal("the same status at the version it was taken from was taken a third time")
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// ActivationDecision -without-components: a component of the revision left out, reported
+// for another intent, or a component the revision does not declare, certifies nothing,
+// and a component reported not Ready is a negative observation.
+func TestAStatusWithoutARequiredComponentCertifiesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ready bool
+		comps func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent
+		want  ports.DeliveryDecisionOutcome
+	}{
+		"a component left out": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
+		}, ports.DeliveryDecisionNotReady},
+		"a component not Ready": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Progressing")}
+		}, ports.DeliveryDecisionNegative},
+		"a component not Ready and one left out": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "worker", "Stalled")}
+		}, ports.DeliveryDecisionNegative},
+		"a component of another revision": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			old := component(env, rev, "worker", "Ready")
+			old.Revision = rev + 1
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), old}
+		}, ports.DeliveryDecisionNotReady},
+		"a component of another generation": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			old := component(env, rev, "worker", "Ready")
+			old.Generation = rev + 1
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), old}
+		}, ports.DeliveryDecisionNotReady},
+		"a component of another epoch": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			old := component(env, rev, "worker", "Ready")
+			old.Epoch = env.PlacementEpoch + 1
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), old}
+		}, ports.DeliveryDecisionNotReady},
+		"a not Ready component of another revision": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			old := component(env, rev, "worker", "Stalled")
+			old.Revision = rev + 1
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), old}
+		}, ports.DeliveryDecisionNotReady},
+		"a component the revision does not declare": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Ready"), component(env, rev, "extra", "Ready")}
+		}, ports.DeliveryDecisionNotReady},
+		"the release not Ready": {false, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Ready")}
+		}, ports.DeliveryDecisionNotReady},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			env, op, rev := f.newDeployed(t, "dec-components", "web", "worker")
+			s := uuid.NewString()
+			f.observe(t, "cell-0", s, 1)
+			r := f.request(t, env)
+			f.statusIn(t, env, "uid-1", s, 1, tc.ready, tc.comps(env, rev)...)
+			f.wantDecision(t, env, r, tc.want)
+			f.ended(t, env, op, "in_flight", 0)
+		})
+	}
+	t.Run("a revision without components", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, _ := f.newDeployed(t, "dec-no-components")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		r := f.request(t, env)
+		f.statusIn(t, env, "uid-1", s, 1, true)
+		f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
+		f.ended(t, env, op, "in_flight", 0)
+	})
+}
+
+// A status of another release than the one the acknowledgement read back certifies
+// nothing.
+func TestAStatusOfAnotherReleaseCertifiesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-uid", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.statusIn(t, env, "uid-2", s, 1, true, component(env, rev, "web", "Ready"))
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// ActivationDecision -without-in-flight: once the operation ended, the decision and the
+// cancellation answer stale and record no second terminal.
+func TestADecisionOnAnEndedOperationChangesNothing(t *testing.T) {
+	t.Run("after the activation", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-ended-active", "web")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		r := f.request(t, env)
+		f.ready(t, env, rev, s, 1, "web")
+		f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+		f.wantDecision(t, env, r, ports.DeliveryDecisionStale)
+		if d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op); err != nil || d.Outcome != ports.DeliveryDecisionStale {
+			t.Fatalf("cancel after the activation = %+v, %v; want stale", d, err)
+		}
+		f.ended(t, env, op, "succeeded", 1)
+	})
+	t.Run("after the cancellation", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-ended-cancel", "web")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		r := f.request(t, env)
+		f.ready(t, env, rev, s, 1, "web")
+		d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op)
+		if err != nil || d.Outcome != ports.DeliveryDecisionCancelled || d.OperationID != op || d.Revision != rev {
+			t.Fatalf("cancel = %+v, %v; want cancelled", d, err)
+		}
+		f.wantDecision(t, env, r, ports.DeliveryDecisionStale)
+		if d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op); err != nil || d.Outcome != ports.DeliveryDecisionStale {
+			t.Fatalf("cancel again = %+v, %v; want stale", d, err)
+		}
+		if got := f.activeRevision(t, env); got != nil {
+			t.Fatalf("active revision after the cancellation = %d, want none", *got)
+		}
+		f.ended(t, env, op, "cancelled", 1)
+	})
+}
+
+// ActivationDecision -without-atomic-terminal: the activation and the operation's terminal
+// commit together. A terminal that fails leaves no ACTIVE pointer, the operation in
+// flight and the request open, and the decision taken again then activates.
+func TestActivationAndItsTerminalCommitTogether(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-atomic", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	ctx := context.Background()
+	for _, q := range []string{
+		`CREATE FUNCTION pg_temp_refuse_terminal() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'terminal refused by the test' USING ERRCODE = 'P0001'; END $$`,
+		`CREATE TRIGGER refuse_terminal BEFORE INSERT ON platform_events FOR EACH ROW
+			WHEN (NEW.idempotency_key LIKE 'delivery/' || '` + env.UID + `' || '/%') EXECUTE FUNCTION pg_temp_refuse_terminal()`,
+	} {
+		if _, err := f.admin.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dropped := false
+	drop := func() {
+		if dropped {
+			return
+		}
+		dropped = true
+		for _, q := range []string{`DROP TRIGGER IF EXISTS refuse_terminal ON platform_events`, `DROP FUNCTION IF EXISTS pg_temp_refuse_terminal()`} {
+			if _, err := f.admin.Exec(ctx, q); err != nil {
+				t.Errorf("%s: %v", q, err)
+			}
+		}
+	}
+	t.Cleanup(drop)
+	if d, err := f.activator.Activate(ctx, env.UID, r.ID); err == nil {
+		t.Fatalf("decision with the terminal refused = %+v, want an error", d)
+	}
+	if got := f.activeRevision(t, env); got != nil {
+		t.Fatalf("active revision after a failed terminal = %d, want none", *got)
+	}
+	var closed bool
+	if err := f.admin.QueryRow(ctx, `SELECT closed_at IS NOT NULL FROM delivery_certification_requests WHERE request_id = $1`, r.ID).Scan(&closed); err != nil || closed {
+		t.Fatalf("request closed %v, %v; want open", closed, err)
+	}
+	f.ended(t, env, op, "in_flight", 0)
+	drop()
+	f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// ActivationDecision Request: a request still current, of the operation and the session,
+// open and within its validity, is returned again and moves nothing. One that expired, or
+// of a replaced session, gives way to a new one.
+func TestARequestStillCurrentIsReturnedAgain(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, _, _ := f.newDeployed(t, "dec-current", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	v := f.version(t, env)
+	again := f.request(t, env)
+	if again.ID != r.ID || again.Issued || f.version(t, env) != v {
+		t.Fatalf("request again = %+v at version %d, want %s returned with version %d unchanged", again, f.version(t, env), r.ID, v)
+	}
+	f.age(t, env, ports.DefaultCertificationValidity+time.Second)
+	expired := f.request(t, env)
+	if expired.ID == r.ID || !expired.Issued || f.version(t, env) != v+1 {
+		t.Fatalf("request after the expiry = %+v, want a new one at version %d", expired, v+1)
+	}
+	f.observe(t, "cell-0", uuid.NewString(), 1)
+	if next := f.request(t, env); next.ID == expired.ID || !next.Issued {
+		t.Fatalf("request in the next session = %+v, want a new one", next)
+	}
+}
+
+// No request without an operation in flight, the operation's acknowledgement, or the cell
+// observed; no decision while the cell is not observed.
+func TestARequestNeedsTheOperationTheAcknowledgementAndTheCell(t *testing.T) {
+	f := newDecisionFixture(t)
+	ctx := context.Background()
+	idle := f.environment(t, doutTenant, "dec-idle", "cell-0")
+	if _, err := f.activator.RequestCertification(ctx, idle.UID); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
+		t.Fatalf("request without an operation: %v, want ErrDeliveryOperationNotInFlight", err)
+	}
+	pending := f.environment(t, doutTenant, "dec-pending", "cell-1")
+	in := operationRequest(pending, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-pending")
+	in.Snapshot = snapshotOf("dec-pending", "web")
+	f.beginOp(t, in)
+	if _, err := f.activator.RequestCertification(ctx, pending.UID); !errors.Is(err, ports.ErrDeliveryNotAcknowledged) {
+		t.Fatalf("request before the acknowledgement: %v, want ErrDeliveryNotAcknowledged", err)
+	}
+	env, _, rev := f.newDeployed(t, "dec-unobserved", "web")
+	if _, err := f.activator.RequestCertification(ctx, env.UID); !errors.Is(err, ports.ErrDeliveryObservationUnavailable) {
+		t.Fatalf("request of a cell that never reported: %v, want ErrDeliveryObservationUnavailable", err)
+	}
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+	if _, err := f.activator.RequestCertification(ctx, env.UID); !errors.Is(err, ports.ErrDeliveryObservationUnavailable) {
+		t.Fatalf("request of a cell gone silent: %v, want ErrDeliveryObservationUnavailable", err)
+	}
+	if _, err := f.activator.Activate(ctx, env.UID, uuid.NewString()); !errors.Is(err, ports.ErrDeliveryCertificationRequestUnknown) {
+		t.Fatalf("decision on an unknown request: %v, want ErrDeliveryCertificationRequestUnknown", err)
+	}
+	if _, err := f.activator.Activate(ctx, idle.UID, r.ID); !errors.Is(err, ports.ErrDeliveryCertificationRequestUnknown) {
+		t.Fatalf("decision on another environment's request: %v, want ErrDeliveryCertificationRequestUnknown", err)
+	}
+}
+
+// No request, decision or cancellation while the environment recovers from a restore.
+func TestNoDecisionWhileTheEnvironmentRecovers(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-recovering", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	ctx := context.Background()
+	if _, err := f.admin.Exec(ctx, `UPDATE delivery_environments SET recovery_mode = 'recovering' WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.activator.RequestCertification(ctx, env.UID); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("request while recovering: %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	if _, err := f.activator.Activate(ctx, env.UID, r.ID); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("decision while recovering: %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	if _, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+		t.Fatalf("cancellation while recovering: %v, want ErrDeliveryEnvironmentRecovering", err)
+	}
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// The cancellation is scoped to the tenant: another tenant's environment is unknown.
+func TestACancellationIsTheTenants(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, _ := f.newDeployed(t, "dec-cancel-tenant", "web")
+	if _, err := f.reader.Cancel(asTenant(doutOther), env.UID, op); !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
+		t.Fatalf("cancel from another tenant: %v, want ErrDeliveryEnvironmentNotFound", err)
+	}
+	f.ended(t, env, op, "in_flight", 0)
+	d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op)
+	if err != nil || d.Outcome != ports.DeliveryDecisionCancelled {
+		t.Fatalf("cancel = %+v, %v", d, err)
+	}
+	state, code := f.operationState(t, env, op)
+	if state != "cancelled" || code != "CANCELLED_BY_USER" {
+		t.Fatalf("operation %s %s, want cancelled CANCELLED_BY_USER", state, code)
+	}
+	if ev := f.events(t, env, op); len(ev) != 1 || ev[0].Type != "deploy.cancelled" {
+		t.Fatalf("events = %+v, want one deploy.cancelled", ev)
+	}
+}
+
+// #1518: the decision holds the cell's row while it judges the observation. A message of
+// the cell still uncommitted is waited for: once it commits the cell is observed, and the
+// decision does not read the older committed instant around it.
+func TestADecisionWaitsForAnUncommittedMessage(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-uncommitted", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	ctx := context.Background()
+	// A message of the cell, still uncommitted: the owner renews the cell's row as a
+	// report does, in a transaction the test holds.
+	held, holder := f.beginAdmin(t)
+	if _, err := held.Exec(ctx, `UPDATE delivery_cell_observations SET seen_at = clock_timestamp(),
+		clock_high_water = GREATEST(clock_high_water, clock_timestamp()) WHERE cell_id = 'cell-0'`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan ports.DeliveryDecision, 1)
+	failed := make(chan error, 1)
+	go func() {
+		d, err := f.activator.Activate(ctx, env.UID, r.ID)
+		if err != nil {
+			failed <- err
+			return
+		}
+		done <- d
+	}()
+	f.waitBlockedCount(t, holder, 1)
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-failed:
+		t.Fatalf("decision: %v", err)
+	case d := <-done:
+		if d.Outcome != ports.DeliveryDecisionActivated {
+			t.Fatalf("decision after the message committed = %+v, want activated", d)
+		}
+	}
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// #1517: a step back of the database's clock does not shorten a silence the decision
+// saw. The cell's clock is the highest instant its row recorded.
+func TestALossTheDecisionSawStaysALoss(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-clock-loss", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+	// The clock steps back 10 seconds: every instant the cell's row recorded is 10 seconds
+	// ahead of it.
+	f.elapse(t, "cell-0", -10*time.Second)
+	f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationUnknown {
+		t.Fatalf("observation after the step = %+v, %v; want unknown", o, err)
+	}
+	if outcome, err := f.agent.ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2}); err != nil || outcome != ports.CellReportOpened {
+		t.Fatalf("the next report after the step: %s, %v; want it to open the next session", outcome, err)
+	}
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// The decision takes the environment's row before the cell's state and the cell's row; a
+// start of the environment's next operation waits for it, and an acknowledgement and a
+// report of the same cell wait in turn, with no deadlock whichever commits first.
+func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-locks", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	ctx := context.Background()
+	// The cell's row held, as by a message still uncommitted.
+	held, holder := f.beginAdmin(t)
+	if _, err := held.Exec(ctx, `SELECT 1 FROM delivery_cell_observations WHERE cell_id = 'cell-0' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		what string
+		err  error
+	}
+	results := make(chan result, 3)
+	go func() {
+		d, err := f.activator.Activate(ctx, env.UID, r.ID)
+		if err == nil && d.Outcome != ports.DeliveryDecisionActivated {
+			err = fmt.Errorf("decision %+v", d)
+		}
+		results <- result{"decision", err}
+	}()
+	f.waitBlockedCount(t, holder, 1)
+	// The next operation's start waits for the decision's hold on the environment's row.
+	go func() {
+		tx, _ := f.begin(t, doutTenant)
+		next := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-locks-next")
+		next.Snapshot = snapshotOf("dec-locks-next", "web")
+		_, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, next)
+		if err == nil {
+			err = tx.Tx.Commit(asTenant(doutTenant))
+		} else {
+			_ = tx.Tx.Rollback(context.Background())
+		}
+		results <- result{"start", err}
+	}()
+	// A report of the cell waits for the decision's hold on the cell's state.
+	go func() {
+		st := f.status(t, env, "uid-1", f.version(t, env), rev, true)
+		st.SessionID, st.ReportSeq = s, 1
+		st.Components = []ports.DeliveryComponent{component(env, rev, "web", "Stalled")}
+		_, err := f.agent.ReportStatus(ctx, st)
+		if errors.Is(err, ports.ErrDeliveryStatusStale) {
+			err = nil
+		}
+		results <- result{"report", err}
+	}()
+	f.waitBlockedTotal(t, 3)
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if res := <-results; res.err != nil {
+			t.Fatalf("%s: %v", res.what, res.err)
+		}
+	}
+	f.ended(t, env, op, "succeeded", 1)
+}
+
+// waitBlockedTotal waits until n backends of the test's database wait for a lock.
+func (f decisionFixture) waitBlockedTotal(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var blocked int
+		if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d backends wait for a lock, want %d", blocked, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The rollback of 000107 takes the decision away and gives the cell's functions their
+// 000105 bodies back, and 000107 applies again after it.
+func TestTheDecisionRollbackRestoresTheCellsFunctions(t *testing.T) {
+	f := newDecisionFixture(t)
+	ctx := context.Background()
+	tx, err := f.owner(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	exec := func(what, sql string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	cellFunctions := []string{"delivery_observe_cell", "delivery_report_status", "delivery_report_unobservable"}
+	body := func(name string) string {
+		t.Helper()
+		var src string
+		if err := tx.QueryRow(ctx, `SELECT prosrc FROM pg_proc WHERE proname = $1`, name).Scan(&src); err != nil {
+			t.Fatalf("body of %s: %v", name, err)
+		}
+		return src
+	}
+	exec("roll back 000107", migrationStatements(t, "000107_delivery_decision.down.sql"))
+	earlier := migrationStatements(t, "000105_delivery_cell_observation.up.sql")
+	for _, name := range cellFunctions {
+		start := strings.Index(earlier, "CREATE FUNCTION "+name+"(")
+		if start < 0 {
+			t.Fatalf("000105 does not create %s", name)
+		}
+		open := strings.Index(earlier[start:], "AS $$") + start + len("AS $$")
+		end := strings.Index(earlier[open:], "$$;") + open
+		if got := body(name); got != earlier[open:end] {
+			t.Fatalf("%s after the rollback is not 000105's", name)
+		}
+	}
+	for _, q := range []string{
+		`SELECT count(*) FROM pg_proc WHERE proname IN ('delivery_decide', 'delivery_request_certification', 'delivery_cancel', 'delivery_required_components')`,
+		`SELECT count(*) FROM pg_class WHERE relname = 'delivery_certification_requests'`,
+		`SELECT count(*) FROM pg_attribute WHERE attname IN ('clock_high_water', 'status_session') AND NOT attisdropped
+			AND attrelid IN ('delivery_cell_observations'::regclass, 'delivery_cell_states'::regclass)`,
+	} {
+		var n int
+		if err := tx.QueryRow(ctx, q).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%s after the rollback = %d, %v; want 0", q, n, err)
+		}
+	}
+	exec("000107 again after its rollback", migrationStatements(t, "000107_delivery_decision.up.sql"))
+	var n int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_proc WHERE proname = 'delivery_decide'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("delivery_decide after 000107 again = %d, %v", n, err)
+	}
+}

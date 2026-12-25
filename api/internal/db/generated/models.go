@@ -175,6 +175,7 @@ type DeliveryCellObservation struct {
 	SeenAt             pgtype.Timestamptz `json:"seen_at"`
 	ObservationTimeout pgtype.Interval    `json:"observation_timeout"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ClockHighWater     pgtype.Timestamptz `json:"clock_high_water"`
 }
 
 type DeliveryCellObservationSession struct {
@@ -211,6 +212,21 @@ type DeliveryCellState struct {
 	ProgressCountedSession   *int64             `json:"progress_counted_session"`
 	ProgressCountedSeq       int64              `json:"progress_counted_seq"`
 	ProgressCountedAt        pgtype.Timestamptz `json:"progress_counted_at"`
+	StatusSession            *int64             `json:"status_session"`
+}
+
+type DeliveryCertificationRequest struct {
+	RequestID          pgtype.UUID        `json:"request_id"`
+	EnvironmentUid     pgtype.UUID        `json:"environment_uid"`
+	TenantID           string             `json:"tenant_id"`
+	OperationID        pgtype.UUID        `json:"operation_id"`
+	Revision           int64              `json:"revision"`
+	CellID             string             `json:"cell_id"`
+	ObservationSession int64              `json:"observation_session"`
+	StatusVersion      int64              `json:"status_version"`
+	IssuedAt           pgtype.Timestamptz `json:"issued_at"`
+	ValidUntil         pgtype.Timestamptz `json:"valid_until"`
+	ClosedAt           pgtype.Timestamptz `json:"closed_at"`
 }
 
 type DeliveryCommand struct {

@@ -47,7 +47,7 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 
 const deliveryCellObservation = `-- name: DeliveryCellObservation :one
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
-    (o.seen_at >= clock_timestamp() - o.observation_timeout)::boolean AS available
+    (o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout)::boolean AS available
 FROM delivery_cell_observations o
 WHERE o.cell_id = $1
 `
@@ -62,7 +62,7 @@ type DeliveryCellObservationRow struct {
 
 // The cell's observation (migration 000105): its session, latest report, and whether the
 // latest message of that report is within the session's observation timeout by the
-// database's clock.
+// cell's clock (the database's, never behind what the cell's row recorded, 000107).
 func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, cellID string) (DeliveryCellObservationRow, error) {
 	row := db.QueryRow(ctx, deliveryCellObservation, cellID)
 	var i DeliveryCellObservationRow
@@ -77,7 +77,7 @@ func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, cellID s
 }
 
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
-SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version, status_components, unobservable_session, unobservable_seq, unobservable_reason, progress_operation_id, progress_consumed, progress_counted_session, progress_counted_seq, progress_counted_at FROM delivery_cell_states
+SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version, status_components, unobservable_session, unobservable_seq, unobservable_reason, progress_operation_id, progress_consumed, progress_counted_session, progress_counted_seq, progress_counted_at, status_session FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY cell_id
 `
@@ -124,6 +124,7 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.ProgressCountedSession,
 			&i.ProgressCountedSeq,
 			&i.ProgressCountedAt,
+			&i.StatusSession,
 		); err != nil {
 			return nil, err
 		}
@@ -140,10 +141,10 @@ SELECT e.inflight_operation_id, s.progress_operation_id,
     (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
     s.progress_counted_seq,
     (o.cell_id IS NOT NULL)::boolean AS observed,
-    COALESCE((EXTRACT(EPOCH FROM GREATEST(clock_timestamp() - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
+    COALESCE((EXTRACT(EPOCH FROM GREATEST(GREATEST(clock_timestamp(), o.clock_high_water) - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
     COALESCE((EXTRACT(EPOCH FROM o.observation_timeout) * 1000000)::bigint, 0)::bigint AS observation_timeout_us,
     (o.cell_id IS NOT NULL
-     AND o.seen_at >= clock_timestamp() - o.observation_timeout
+     AND o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
      AND s.progress_counted_at IS NOT NULL
      AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable
