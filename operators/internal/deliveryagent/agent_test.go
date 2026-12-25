@@ -289,6 +289,7 @@ func (e *env) command(epoch, revision int64, snapshot string) cellapi.Command {
 		ID: uuidFor(0x1d, n), ClaimID: uuidFor(0x1c, n), TenantID: e.id.TenantID, EnvironmentUID: e.id.EnvironmentUID,
 		PlacementEpoch: epoch, Revision: revision, Kind: cellapi.CommandApply, OperationKind: "deploy",
 		OperationID: uuidFor(0x10, n), SnapshotDigest: digest([]byte(snapshot)), Snapshot: []byte(snapshot),
+		RestoreGeneration: 1,
 	}
 }
 

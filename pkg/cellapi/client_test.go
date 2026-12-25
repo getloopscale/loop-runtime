@@ -133,7 +133,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g := p.startGateway(t, nil)
 	c := p.client(t, g, 1<<20)
 	ctx := context.Background()
-	g.answer("/v1/cell/commands/claim", http.StatusOK, `{"commands":[{"id":"`+commandID+`","claim_id":"`+claimID+`","kind":"apply","revision":3,"snapshot":"c25hcHNob3Q="}]}`)
+	g.answer("/v1/cell/commands/claim", http.StatusOK, `{"commands":[{"id":"`+commandID+`","claim_id":"`+claimID+`","kind":"apply","revision":3,"snapshot":"c25hcHNob3Q=","restore_generation":2}]}`)
 	g.answer(ackPath, http.StatusOK, `{"outcome":"acknowledged"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/defer", http.StatusOK, `{"outcome":"deferred"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/fail", http.StatusOK, `{"outcome":"failed"}`)
@@ -142,7 +142,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g.answer("/v1/cell/observation", http.StatusOK, `{"outcome":"opened"}`)
 
 	cmds, err := c.Claim(ctx, 4)
-	if err != nil || len(cmds) != 1 || cmds[0].ID != commandID || cmds[0].Revision != 3 || string(cmds[0].Snapshot) != "snapshot" {
+	if err != nil || len(cmds) != 1 || cmds[0].ID != commandID || cmds[0].Revision != 3 || string(cmds[0].Snapshot) != "snapshot" || cmds[0].RestoreGeneration != 2 {
 		t.Fatalf("Claim = %+v, %v", cmds, err)
 	}
 	steps := []struct {
@@ -196,8 +196,8 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	if len(got) != 1+len(steps) {
 		t.Fatalf("the gateway received %d requests, want %d", len(got), 1+len(steps))
 	}
-	if string(got[0].body) != `{"batch":4}` {
-		t.Fatalf("claim body %s, want {\"batch\":4}", got[0].body)
+	if string(got[0].body) != `{"batch":4,"protocol_version":2}` {
+		t.Fatalf("claim body %s, want {\"batch\":4,\"protocol_version\":2}", got[0].body)
 	}
 	for i, s := range steps {
 		r := got[i+1]

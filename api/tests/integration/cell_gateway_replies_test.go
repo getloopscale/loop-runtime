@@ -37,7 +37,7 @@ func (gw *cellGatewayOn) claimOne(t *testing.T, cellID string) gatewayCommand {
 	var got struct {
 		Commands []gatewayCommand `json:"commands"`
 	}
-	if status := gw.post(t, cellID, "/v1/cell/commands/claim", map[string]int{"batch": 8}, &got); status != http.StatusOK || len(got.Commands) != 1 {
+	if status := gw.post(t, cellID, "/v1/cell/commands/claim", map[string]int{"batch": 8, "protocol_version": 2}, &got); status != http.StatusOK || len(got.Commands) != 1 {
 		t.Fatalf("%s claimed %d %+v, want one command", cellID, status, got)
 	}
 	return got.Commands[0]
