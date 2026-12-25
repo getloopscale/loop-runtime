@@ -51,8 +51,11 @@ spec:
 ---
 # A delivery namespace is one with the delivery label, the label the cell
 # operator's writes depend on (loop-runtime-cell-operator-namespaces). Only the
-# registry writer creates one, and it creates it with the label set to "true"
-# and with the environment's label, the one the barrier and the exclusion read.
+# registry writer creates one, and it creates it with the label set to "true",
+# with the environment's UID in the environment's label (the one the barrier and
+# the exclusion read), with its tenant's label (the one the registry token minter
+# reads) and opted into image signature checks (policy-controller checks only
+# namespaces that opt in).
 # No update, by anyone, adds the delivery label to a namespace, removes it or
 # changes it, nor adds, removes or changes the environment's label of a delivery
 # namespace: the labels a namespace was created with are the ones it keeps.
@@ -89,8 +92,10 @@ spec:
     - expression: >-
         request.operation != 'CREATE' ||
         (variables.labels['{{ $label }}'] == 'true' &&
-        variables.labels[?'runtime.getloopscale.com/environment'].orValue('') != '')
-      message: "A delivery namespace is created with the delivery label set to \"true\" and with the environment's label."
+        variables.labels[?'runtime.getloopscale.com/environment'].orValue('').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') &&
+        variables.labels[?'runtime.getloopscale.com/tenant'].orValue('') != '' &&
+        variables.labels[?'policy.sigstore.dev/include'].orValue('') == 'true')
+      message: "A delivery namespace is created with the delivery label set to \"true\", the environment's UID in the environment's label, its tenant's label and the image signature opt-in policy.sigstore.dev/include=true."
       reason: Forbidden
     - expression: >-
         request.operation != 'UPDATE' ||
@@ -106,5 +111,41 @@ metadata:
   name: loop-runtime-delivery-namespaces
 spec:
   policyName: loop-runtime-delivery-namespaces
+  validationActions: [Deny]
+---
+# The registry writer creates the tenant NetworkPolicies of a delivery namespace
+# before it registers the environment, so the cell operator's first write lands
+# in a namespace already closed to the networks a tenant must not reach. Its
+# right to write NetworkPolicies holds for that alone: only in a delivery
+# namespace, and only the three policies the tenant controller writes.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-registry-writer-networkpolicies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["networkpolicies"]
+  matchConditions:
+    - name: registry-writer
+      expression: "request.userInfo.username == '{{ $registry }}'"
+  validations:
+    - expression: "namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'"
+      message: "The registry writer writes NetworkPolicies only in a delivery namespace."
+      reason: Forbidden
+    - expression: "object.metadata.name in ['deny-all', 'allow-ingress-traefik', 'allow-egress']"
+      message: "The registry writer writes only the tenant NetworkPolicies: deny-all, allow-ingress-traefik and allow-egress."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-registry-writer-networkpolicies
+spec:
+  policyName: loop-runtime-registry-writer-networkpolicies
   validationActions: [Deny]
 {{- end }}
