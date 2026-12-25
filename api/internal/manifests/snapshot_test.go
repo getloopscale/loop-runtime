@@ -26,8 +26,33 @@ var updateCellSnapshotFixtures = flag.Bool("update-cell-snapshot-fixtures", fals
 const cellSnapshotDir = "testdata/cell-snapshot"
 
 // snapshotModalities are the modalities of cellDeliveryModalities a snapshot carries: direct
-// delivery with each scaling mode, and a worker. A canary is not one yet.
-var snapshotModalities = []string{"direct-manual", "direct-autoscaled", "direct-scale-to-zero", "worker-autoscaled"}
+// and canary delivery with each scaling mode (a canary that scales to zero is delivered
+// directly), and a worker.
+var snapshotModalities = []string{
+	"direct-manual", "direct-autoscaled", "direct-scale-to-zero",
+	"canary-manual", "canary-autoscaled", "canary-scale-to-zero",
+	"worker-autoscaled", "canary-mixed",
+}
+
+// snapshotInputs are the renders of the snapshot fixtures: those of cellDeliveryModalities,
+// and canary-mixed, a progressive environment with a canary beside a server at zero and a
+// worker, delivered directly.
+func snapshotInputs() map[string]RenderInput {
+	m := cellDeliveryModalities()
+	mixed := m["canary-autoscaled"]
+	mixed.Environment = "canary-mixed"
+	mixed.Apps = append(slices.Clone(mixed.Apps),
+		AppManifestInput{
+			Name: "web", Type: ServiceTypeServer, Port: 3000, ImageRef: "registry.example/web" + fixtureDigest,
+			Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
+		},
+		AppManifestInput{
+			Name: "jobs", Type: ServiceTypeWorker, ImageRef: "registry.example/jobs" + fixtureDigest,
+			Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 4, TargetCPU: 70},
+		})
+	m["canary-mixed"] = mixed
+	return m
+}
 
 func writeFixture(t *testing.T, path string, b []byte) {
 	t.Helper()
@@ -86,7 +111,7 @@ func rootContent(t *testing.T, raw []byte, name string) string {
 // The shared fixtures are the renderer's output byte for byte, and each .sha256 is the digest
 // of its file, which is the digest the outbox stores for the revision.
 func TestSnapshotFixturesAreTheRenderersOutput(t *testing.T) {
-	modalities := cellDeliveryModalities()
+	modalities := snapshotInputs()
 	for _, name := range snapshotModalities {
 		t.Run(name, func(t *testing.T) {
 			got := mustSnapshot(t, modalities[name])
@@ -186,7 +211,7 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"Deployment/shop-api":                "shop-api-workload",
 		"PodDisruptionBudget/shop-api-pdb":   "shop-api-workload",
 		"ScaledObject/shop-api-scaledobject": "shop-api-workload",
-		"Service/shop-api":                   "shop-api-routes",
+		"Service/shop-api":                   "shop-api-workload",
 		"Certificate/tls-shop-api":           "shop-api-routes",
 		"Middleware/shop-api-body-limit":     "shop-api-routes",
 		"IngressRoute/shop-api":              "shop-api-routes",
@@ -274,15 +299,6 @@ func TestComponentContentOutlivesReleases(t *testing.T) {
 	}
 }
 
-// A canary renders an Argo Rollout, which no snapshot carries: the producer refuses it rather
-// than hand the cell objects it does not deliver.
-func TestSnapshotRefusesProgressiveDelivery(t *testing.T) {
-	_, err := RenderSnapshot(cellDeliveryModalities()["canary-manual"])
-	if !errors.Is(err, ErrSnapshotUnsupported) {
-		t.Fatalf("want ErrSnapshotUnsupported for a canary, got %v", err)
-	}
-}
-
 // A snapshot of MaxSnapshotBytes is taken and one byte more is refused, at the API, before
 // it reaches the outbox.
 func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
@@ -353,11 +369,15 @@ func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := appSnapshot(in.ProjectID, in.Apps[0], perApp[0]); err != nil {
+	scope, err := newRenderScope(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := appSnapshot(scope, false, in.Apps[0], perApp[0], nil); err != nil {
 		t.Fatalf("the app's own documents: %v", err)
 	}
 	rollout := K8sDoc{Kind: "Rollout", Name: "shop-api-extra", YAML: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: shop-api-extra\n"}
-	_, _, err = appSnapshot(in.ProjectID, in.Apps[0], append(perApp[0], rollout))
+	_, _, err = appSnapshot(scope, false, in.Apps[0], append(perApp[0], rollout), nil)
 	if !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "no unit holds a Rollout") {
 		t.Fatalf("want ErrSnapshotInvalid naming the Rollout, got %v", err)
 	}

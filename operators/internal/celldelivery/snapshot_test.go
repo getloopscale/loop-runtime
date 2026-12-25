@@ -198,7 +198,8 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 		gv.Version = "v9"
 		u.SetAPIVersion(gv.GroupVersion().String())
 		s.Objects = append(s.Objects, celldelivery.SnapshotObject{Root: "zz-last", Manifest: copied})
-		s.Roots = append(s.Roots, celldelivery.SnapshotRoot{Name: "zz-last", Unit: s.Roots[0].Unit, Content: s.Roots[0].Content, RefersTo: []string{}})
+		// A component root: it has no fields or references of its own to check.
+		s.Roots = append(s.Roots, celldelivery.SnapshotRoot{Name: "zz-last", Unit: loopruntimev1.OwnershipUnitComponent, Content: s.Roots[0].Content, RefersTo: []string{}})
 		b, err := celldelivery.EncodeSnapshot(s)
 		if err != nil {
 			t.Fatal(err)
