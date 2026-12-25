@@ -935,7 +935,7 @@ jobs:
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/ ./internal/typematrix/
           - shard: controllers-units
-            packages: ./internal/preview/ ./cmd/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
+            packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
           - shard: controllers-tenant
             packages: ./internal/tenant/ ./internal/platform/
           - shard: controllers-routes
