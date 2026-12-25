@@ -17,6 +17,14 @@
 // in force and on the recreated object (GResumeExact). Evidence names the generation, the
 // object and the step it was taken on, and certifies nothing else (GInvalidateOnLoss): a loss
 // in the middle of a recovery opens another generation, and evidence of the last one is void.
+// When the promotion has an analysis, a step the candidate takes traffic in is certified only
+// on the success of an AnalysisRun created for it once the routers serve it, bound by its UID
+// to that evidence: generation, object, version and step (GAnalysisCurrent, GResultBound). A
+// run of another generation, a run the state does not bind, or a result that arrives after the
+// object moved certifies nothing. A run that ends Failed, Error or Inconclusive stops the
+// promotion for good; the compensation is the caller's. The operator creates each run through
+// the barrier (GAnalysisBarrier).
+//
 // The last step certified holds until the stable route moves to the candidate, which is not
 // this package's yet; a loss there is recovered like any other.
 //
@@ -95,6 +103,26 @@ type State struct {
 	Frozen int `json:"frozen"`
 	// Losses counts the losses recorded.
 	Losses int `json:"losses,omitempty"`
+	// Analysis is the analysis of the step the routers were last proven to serve, zero when
+	// none is under way. A loss and a certification clear it.
+	Analysis Analysis `json:"analysis,omitzero"`
+	// Runs counts the AnalysisRuns the promotion asked for, so each one has a name of its
+	// own (RunName).
+	Runs int64 `json:"runs,omitempty"`
+	// Failed is the phase of an AnalysisRun that did not succeed: the promotion stops for
+	// good, and what replaces it is the caller's decision.
+	Failed string `json:"failed,omitempty"`
+}
+
+// Analysis is the analysis of one step: the evidence that every router serves it, and the
+// AnalysisRun that judges it. The step is certified only on the success of that run, and only
+// while the object still publishes the step at the version the evidence names.
+type Analysis struct {
+	Evidence Evidence `json:"evidence"`
+	// Run is the number of the AnalysisRun asked for (RunName).
+	Run int64 `json:"run"`
+	// RunUID is the run the API server created, empty until the operator binds it.
+	RunUID types.UID `json:"runUID,omitempty"`
 }
 
 // Started is the state of a promotion of the objects id that has not created its weighted
@@ -113,6 +141,17 @@ type Observation struct {
 	// Step is the step the object's weights publish for the state's generation, -1 when they
 	// are none of its steps.
 	Step int
+	// Run is what the operator read of the AnalysisRun the state's analysis names.
+	Run RunObservation
+}
+
+// RunObservation is what the operator read of an AnalysisRun.
+type RunObservation struct {
+	Present bool
+	UID     types.UID
+	Version string
+	// Phase is the run's status.phase, which the Argo analysis controller writes.
+	Phase string
 }
 
 // Kind is a decision of the operator.
@@ -140,6 +179,24 @@ const (
 	// deletes the object on condition of its UID and resourceVersion. It never binds it, and
 	// creates its own.
 	Remove Kind = "Remove"
+	// StartAnalysis: create the AnalysisRun the state's analysis names, through the barrier,
+	// and bind it by the UID the API server gave it.
+	StartAnalysis Kind = "StartAnalysis"
+	// AwaitAnalysis: the bound run has no result yet.
+	AwaitAnalysis Kind = "AwaitAnalysis"
+	// RemoveRun: a run of the analysis's name exists that the state does not bind (a creation
+	// whose binding never landed, anyone's): ask for another run, which refuses any binding
+	// decided before, then delete this one on condition of its UID and resourceVersion. It is
+	// never bound.
+	RemoveRun Kind = "RemoveRun"
+	// RenewRun: the bound run is gone, or another object holds its name; ask for another run.
+	RenewRun Kind = "RenewRun"
+	// Certify: the bound run succeeded on the evidence in force; certify the step.
+	Certify Kind = "Certify"
+	// RecordFailure: the bound run did not succeed; record it, which stops the promotion.
+	RecordFailure Kind = "RecordFailure"
+	// Stop: an analysis failed; the operator writes nothing more for this promotion.
+	Stop Kind = "Stop"
 )
 
 // Decision is what the operator does next.
@@ -151,9 +208,9 @@ type Decision struct {
 
 func (d Decision) String() string {
 	switch d.Kind {
-	case Publish, Verify:
+	case Publish, Verify, StartAnalysis, AwaitAnalysis, RenewRun, Certify, RecordFailure:
 		return fmt.Sprintf("%s(%d)", d.Kind, Steps[d.Step])
-	case Remove:
+	case Remove, RemoveRun:
 		return fmt.Sprintf("%s(%s)", d.Kind, d.UID)
 	}
 	return string(d.Kind)
@@ -179,8 +236,12 @@ func (s State) published(step int) bool {
 
 // Next decides the operator's next step from its state and what it read of the weighted
 // object, both read at one moment. Each decision is at most one write to the cluster, and the
-// state changes only through Lost, Creation, Bound, Discarded, Certified and Resumed.
+// state changes only through Lost, Creation, Bound, Discarded, Certified, Resumed, Analyzing,
+// RunBound, Renewed and FailedWith.
 func Next(s State, o Observation) Decision {
+	if s.Failed != "" {
+		return Decision{Kind: Stop}
+	}
 	if s.WeightedUID == "" {
 		switch {
 		case o.Present:
@@ -202,18 +263,89 @@ func Next(s State, o Observation) Decision {
 			return Decision{Kind: Publish, Step: s.Frozen}
 		}
 		if !s.certified(o) {
-			return Decision{Kind: Verify, Step: o.Step}
+			return s.judge(o)
 		}
 		return Decision{Kind: Resume}
 	default:
 		if !s.certified(o) {
-			return Decision{Kind: Verify, Step: o.Step}
+			return s.judge(o)
 		}
 		if o.Step == last {
 			return Decision{Kind: Wait}
 		}
 		return Decision{Kind: Publish, Step: o.Step + 1}
 	}
+}
+
+// Phases of an AnalysisRun, which the Argo analysis controller writes in status.phase.
+const (
+	RunSuccessful   = "Successful"
+	RunFailed       = "Failed"
+	RunError        = "Error"
+	RunInconclusive = "Inconclusive"
+)
+
+// judge decides how the published step o, not certified yet, is certified. Without an
+// analysis of exactly this step, in this generation, on this object and version, the routers
+// are verified first (Verify), and the verification starts the analysis when the promotion
+// has one. With it, only the run the state binds judges the step: a run the state does not
+// bind is removed, a bound run that is gone is asked for again, and only its own result
+// counts (ApplyDesign.tla: AnalysisMatches under GAnalysisCurrent and GResultBound).
+func (s State) judge(o Observation) Decision {
+	a := s.Analysis
+	if a.Run == 0 || a.Evidence != (Evidence{Generation: s.Generation, UID: o.UID, Version: o.Version, Step: o.Step}) {
+		return Decision{Kind: Verify, Step: o.Step}
+	}
+	r := o.Run
+	switch {
+	case a.RunUID == "" && r.Present:
+		return Decision{Kind: RemoveRun, Step: o.Step, UID: r.UID}
+	case a.RunUID == "":
+		return Decision{Kind: StartAnalysis, Step: o.Step}
+	case !r.Present || r.UID != a.RunUID:
+		return Decision{Kind: RenewRun, Step: o.Step}
+	case r.Phase == RunSuccessful:
+		return Decision{Kind: Certify, Step: o.Step}
+	case r.Phase == RunFailed || r.Phase == RunError || r.Phase == RunInconclusive:
+		return Decision{Kind: RecordFailure, Step: o.Step}
+	}
+	return Decision{Kind: AwaitAnalysis, Step: o.Step}
+}
+
+// Analyzing is the state with the analysis of the step the evidence proved served started: a
+// new run asked for, judged on that evidence alone. It refuses evidence Certified would
+// refuse.
+func (s State) Analyzing(e Evidence, o Observation) (State, error) {
+	if _, err := s.Certified(e, o); err != nil {
+		return s, err
+	}
+	n := s
+	n.Runs++
+	n.Analysis = Analysis{Evidence: e, Run: n.Runs}
+	return n, nil
+}
+
+// RunBound is the state with the run of its analysis bound by the UID the API server gave it.
+func (s State) RunBound(uid types.UID) State {
+	n := s
+	n.Analysis.RunUID = uid
+	return n
+}
+
+// Renewed is the state with another run asked for the same evidence: a new name, so that a
+// binding decided before is refused and the run it replaces never judges the step.
+func (s State) Renewed() State {
+	n := s
+	n.Runs++
+	n.Analysis.Run, n.Analysis.RunUID = n.Runs, ""
+	return n
+}
+
+// FailedWith is the state of a promotion whose analysis ended in phase.
+func (s State) FailedWith(phase string) State {
+	n := s
+	n.Failed = phase
+	return n
 }
 
 // Lost is the state after a loss: a new generation, no bound object, and the step to bring
@@ -223,6 +355,7 @@ func (s State) Lost() State {
 	n := s
 	n.Generation++
 	n.WeightedUID, n.Creating = "", false
+	n.Analysis = Analysis{}
 	n.Losses++
 	if s.Phase == PhaseProgress {
 		n.Phase = PhaseRecovering
@@ -258,10 +391,10 @@ func (s State) Discarded(uid types.UID) State {
 // Evidence is what a verification proved: every router serves Step of version Version of
 // object UID, read during recovery generation Generation.
 type Evidence struct {
-	Generation int64
-	UID        types.UID
-	Version    string
-	Step       int
+	Generation int64     `json:"generation"`
+	UID        types.UID `json:"uid"`
+	Version    string    `json:"version"`
+	Step       int       `json:"step"`
 }
 
 // Errors of the decisions.
@@ -284,6 +417,7 @@ func (s State) Certified(e Evidence, o Observation) (State, error) {
 	}
 	n := s
 	n.Verified, n.VerifiedGeneration, n.VerifiedUID, n.VerifiedVersion = e.Step, e.Generation, e.UID, e.Version
+	n.Analysis = Analysis{}
 	return n, nil
 }
 

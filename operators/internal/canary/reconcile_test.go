@@ -32,11 +32,13 @@ type fakeCluster struct {
 	after    map[string]func()
 	failNext map[string]error
 	writes   []string
+	// runs are the AnalysisRuns, by name.
+	runs map[string]*unstructured.Unstructured
 }
 
 func newFakeCluster(t *testing.T) *fakeCluster {
 	return &fakeCluster{t: t, id: Identity{ConfirmedService: "svc-1", CandidateService: "svc-2", Templates: "t", Destinations: "d", Rule: "r"},
-		after: map[string]func(){}, failNext: map[string]error{}}
+		after: map[string]func(){}, failNext: map[string]error{}, runs: map[string]*unstructured.Unstructured{}}
 }
 
 func (f *fakeCluster) called(name string) error {
@@ -135,6 +137,52 @@ func (f *fakeCluster) serves(_ context.Context, weights map[string]int64) error 
 func (f *fakeCluster) identity(context.Context) (Identity, error) {
 	defer f.hook("identity")
 	return f.id, nil
+}
+
+func (f *fakeCluster) run(_ context.Context, name string) (*unstructured.Unstructured, error) {
+	defer f.hook("run")
+	if r, ok := f.runs[name]; ok {
+		return r.DeepCopy(), nil
+	}
+	return nil, nil
+}
+
+func (f *fakeCluster) createRun(_ context.Context, obj *unstructured.Unstructured) error {
+	defer f.hook("createRun")
+	if _, ok := f.runs[obj.GetName()]; ok {
+		return fmt.Errorf("already exists")
+	}
+	f.nextUID++
+	f.rv++
+	obj.SetUID(types.UID("run-uid-" + strconv.Itoa(f.nextUID)))
+	obj.SetResourceVersion(strconv.Itoa(f.rv))
+	f.runs[obj.GetName()] = obj.DeepCopy()
+	f.writes = append(f.writes, "createRun")
+	return f.called("createRun")
+}
+
+func (f *fakeCluster) removeRun(_ context.Context, obj *unstructured.Unstructured) error {
+	defer f.hook("removeRun")
+	r, ok := f.runs[obj.GetName()]
+	if !ok || r.GetUID() != obj.GetUID() || r.GetResourceVersion() != obj.GetResourceVersion() {
+		return fmt.Errorf("precondition failed")
+	}
+	delete(f.runs, obj.GetName())
+	f.writes = append(f.writes, "removeRun")
+	return nil
+}
+
+// judge writes phase as the result of the AnalysisRun name, as the Argo analysis controller
+// does.
+func (f *fakeCluster) judge(name, phase string) {
+	f.t.Helper()
+	r, ok := f.runs[name]
+	if !ok {
+		f.t.Fatalf("no AnalysisRun %s to judge", name)
+	}
+	f.rv++
+	r.Object["status"] = map[string]any{"phase": phase}
+	r.SetResourceVersion(strconv.Itoa(f.rv))
 }
 
 // deleteObject deletes the weighted object from outside the operator.
