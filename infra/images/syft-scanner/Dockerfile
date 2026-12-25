@@ -12,7 +12,7 @@
 # SEC-006: nothing is downloaded at runtime.
 # Output: CycloneDX JSON written to /tmp (caller uploads to S3).
 # Security: runs as non-root user 1000, no privilege escalation.
-FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS syft-build
+FROM mirror.gcr.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS syft-build
 
 # Tag v1.57.2 of github.com/anchore/syft. A tag can be moved; the commit cannot, so
 # the build refuses any checkout that is not this commit.
@@ -34,7 +34,7 @@ RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath \
       -ldflags "-s -w" -o /out/syft ./cmd/syft \
     && /out/syft --help >/dev/null
 
-FROM mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ARG SYFT_TAG=v1.57.2
 ARG SYFT_COMMIT=1a72047fd46c72e0a12ee77e24b23d2316753d08
