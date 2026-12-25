@@ -5,12 +5,14 @@ package buildsadapter
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 )
 
 func TestAppSpecsFromInput_AnUntypedAppIsAServerOn8080(t *testing.T) {
@@ -37,7 +39,7 @@ func TestAppSpecsFromInput_AWorkerGetsNoDefaultPort(t *testing.T) {
 func TestAppSpecsFromInput_CarriesBuildInstructionsAndAutoscaling(t *testing.T) {
 	apps := appSpecsFromInput([]buildshttp.AppInput{{
 		Name: "api", Path: "apps/api", Runtime: "python", Build: "dockerfile", Start: "python app.py",
-		Autoscaling: &buildshttp.AppAutoscalingInput{Min: 1, Max: 4, TargetCPU: 60},
+		Autoscaling: &buildshttp.AppAutoscalingInput{Min: intPtr(1), Max: 4, TargetCPU: 60},
 	}})
 	a := apps[0]
 	if a.Path != "apps/api" || a.Runtime != "python" || a.Build != "dockerfile" || a.Start != "python app.py" {
@@ -95,3 +97,33 @@ func TestAppSpecsFromInput_CarriesTheHealthPath(t *testing.T) {
 		t.Errorf("HealthPath = %q, want /", apps[0].HealthPath)
 	}
 }
+
+// appSpecFromRequestJSON decodes one app of a build request as the route does and
+// translates it.
+func appSpecFromRequestJSON(t *testing.T, app string) deploycontracts.AppSpec {
+	t.Helper()
+	var in buildshttp.AppInput
+	if err := json.Unmarshal([]byte(app), &in); err != nil {
+		t.Fatalf("decode %s: %v", app, err)
+	}
+	return appSpecsFromInput([]buildshttp.AppInput{in})[0]
+}
+
+// A build request whose autoscaling leaves min out deploys at least one replica, as the
+// descriptor does (descriptor.DefaultAutoscalingMin): scale to zero needs an explicit min
+// of 0 (#1240).
+func TestAppSpecsFromInput_AutoscalingWithoutMinKeepsOneReplica(t *testing.T) {
+	a := appSpecFromRequestJSON(t, `{"name":"api","type":"server","autoscaling":{"max":3}}`)
+	if a.Autoscaling == nil || a.Autoscaling.MinReplicas != 1 || a.Autoscaling.MaxReplicas != 3 {
+		t.Fatalf("autoscaling = %+v, want min 1 and max 3", a.Autoscaling)
+	}
+}
+
+func TestAppSpecsFromInput_AnExplicitMinOfZeroScalesToZero(t *testing.T) {
+	a := appSpecFromRequestJSON(t, `{"name":"api","type":"server","autoscaling":{"min":0,"max":3}}`)
+	if a.Autoscaling == nil || a.Autoscaling.MinReplicas != 0 {
+		t.Fatalf("autoscaling = %+v, want min 0", a.Autoscaling)
+	}
+}
+
+func intPtr(v int) *int { return &v }
