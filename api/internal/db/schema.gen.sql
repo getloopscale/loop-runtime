@@ -426,6 +426,10 @@ BEGIN
         RETURN QUERY SELECT 'stale'::text, op.operation_id, op.revision, format('the operation ended as %s', op.state);
         RETURN;
     END IF;
+    -- The operation that waits, before the commands: the finish below starts it.
+    PERFORM 1 FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.state = 'pending'
+    FOR UPDATE;
     -- The revision's command not acknowledged yet is not delivered any more: superseded,
     -- its claim dropped, so a claim taken before cannot acknowledge it. A command already
     -- acknowledged was written to the cell; its compensation (section 4.7) is not recorded
@@ -1031,7 +1035,8 @@ BEGIN
         OLD.source_environment_uid, OLD.correlation_id, OLD.created_at, OLD.request_digest)
        OR (NEW.revision IS DISTINCT FROM OLD.revision
            AND NOT (OLD.state = 'pending' AND OLD.revision IS NULL AND NEW.state = 'in_flight'))
-       OR (OLD.state = 'in_flight' AND NEW.state = 'pending') THEN
+       OR (OLD.state = 'in_flight' AND NEW.state = 'pending')
+       OR (NEW.state = 'pending' AND NEW.pending_snapshot IS DISTINCT FROM OLD.pending_snapshot) THEN
         RAISE EXCEPTION 'delivery operation % keeps its identity', OLD.operation_id
             USING ERRCODE = 'check_violation';
     END IF;
@@ -1183,6 +1188,13 @@ BEGIN
         RETURN;
     END IF;
 
+    -- An operation that ended without a revision (cancelled or superseded while it waited)
+    -- keeps its ID: a revision under it could be neither settled nor finished.
+    IF EXISTS (SELECT 1 FROM public.delivery_operations o
+               WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id) THEN
+        RAISE EXCEPTION 'operation % of environment % was recorded as an operation, not a revision', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD002';
+    END IF;
     IF env.inflight_operation_id IS NOT NULL THEN
         RAISE EXCEPTION 'environment % runs operation %', p_environment_uid, env.inflight_operation_id
             USING ERRCODE = 'LD003';
@@ -1558,11 +1570,12 @@ BEGIN
         RAISE EXCEPTION 'delivery_request_operation does not start operation kind %', p_operation_kind
             USING ERRCODE = 'LD005';
     END IF;
-    IF p_release_id = '' OR octet_length(p_release_id) > 128
+    IF p_operation_id = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_release_id = '' OR octet_length(p_release_id) > 128
        OR (p_operation_kind = 'promote') <> (p_source_environment_uid IS NOT NULL)
        OR p_source_environment_uid = p_environment_uid
        OR octet_length(p_correlation_id) > 128 THEN
-        RAISE EXCEPTION 'delivery_request_operation: an empty or long release ID, a source for a kind other than promote or none for a promote, or a long correlation ID'
+        RAISE EXCEPTION 'delivery_request_operation: the zero operation ID, an empty or long release ID, a source for a kind other than promote or none for a promote, or a long correlation ID'
             USING ERRCODE = 'LD006';
     END IF;
 
@@ -1594,7 +1607,10 @@ BEGIN
             RAISE EXCEPTION 'operation % of environment % was asked for with another request', p_operation_id, p_environment_uid
                 USING ERRCODE = 'LD002';
         END IF;
-        RETURN QUERY SELECT 'replayed'::text, op.state, op.revision, NULL::uuid;
+        -- The one this request superseded when it was recorded, if any, as the first answer said.
+        RETURN QUERY SELECT 'replayed'::text, op.state, op.revision,
+            (SELECT s.operation_id FROM public.delivery_operations s
+             WHERE s.environment_uid = op.environment_uid AND s.superseded_by = op.operation_id);
         RETURN;
     END IF;
     -- A revision recorded under the same ID without an operation is another request.
@@ -1706,6 +1722,10 @@ DECLARE
     op  public.delivery_operations;
     rev public.delivery_revisions;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a terminal transition runs under READ COMMITTED, not %: an older snapshot misses the operation that waits',
+            current_setting('transaction_isolation') USING ERRCODE = 'LD035';
+    END IF;
     SELECT * INTO op FROM public.delivery_operations o
     WHERE o.environment_uid = p_environment_uid AND o.state = 'pending'
     FOR UPDATE;
@@ -3467,6 +3487,7 @@ CREATE TABLE public.delivery_operations (
     superseded_by uuid,
     CONSTRAINT delivery_operations_correlation_id_check CHECK (((correlation_id IS NULL) OR (octet_length(correlation_id) <= 128))),
     CONSTRAINT delivery_operations_finished CHECK ((((state = ANY (ARRAY['pending'::text, 'in_flight'::text])) = (finished_at IS NULL)) AND ((state = ANY (ARRAY['pending'::text, 'in_flight'::text])) = (terminal_event_key IS NULL)) AND ((state = ANY (ARRAY['pending'::text, 'in_flight'::text])) = (terminal_event_id IS NULL)))),
+    CONSTRAINT delivery_operations_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_operations_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text]))),
     CONSTRAINT delivery_operations_pending CHECK ((((state = 'pending'::text) = (pending_snapshot IS NOT NULL)) AND ((state <> 'pending'::text) OR (request_digest IS NOT NULL)) AND ((state <> ALL (ARRAY['pending'::text, 'superseded'::text])) OR (revision IS NULL)) AND ((state <> ALL (ARRAY['in_flight'::text, 'succeeded'::text, 'failed'::text])) OR (revision IS NOT NULL)) AND ((state = 'superseded'::text) = (superseded_by IS NOT NULL)))),
     CONSTRAINT delivery_operations_reason_check CHECK ((octet_length(reason) <= 1024)),
