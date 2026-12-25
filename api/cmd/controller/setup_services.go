@@ -80,7 +80,7 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		Operator: release.NewOperatorDeploy(release.OperatorDeployDeps{
 			Reader:   dbAdapter,
 			Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
-			Locker:   locker,
+			Pool:     dbAdapter.Pool,
 			Releases: releaseStore,
 		}),
 		GitOps: gitOpsDelivery,

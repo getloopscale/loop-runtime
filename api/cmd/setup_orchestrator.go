@@ -266,7 +266,7 @@ func setupOrchestrator(
 		Operator: release.NewOperatorDeploy(release.OperatorDeployDeps{
 			Reader:       dbAdapter,
 			Outbox:       &store.PostgresDeliveryOutbox{DB: dbAdapter},
-			Locker:       stores.Locker,
+			Pool:         dbAdapter.Pool,
 			Releases:     stores.ReleaseStore,
 			Attestations: store.NewAppAttestationStoreSqlc(dbAdapter),
 		}),

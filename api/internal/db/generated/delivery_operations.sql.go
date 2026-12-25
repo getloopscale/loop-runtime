@@ -129,6 +129,26 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
+const releaseHasDeliveryOperation = `-- name: ReleaseHasDeliveryOperation :one
+SELECT EXISTS (
+    SELECT 1 FROM delivery_operations WHERE tenant_id = $1 AND release_id = $2
+)::boolean AS named
+`
+
+type ReleaseHasDeliveryOperationParams struct {
+	TenantID  string `json:"tenant_id"`
+	ReleaseID string `json:"release_id"`
+}
+
+// Whether a delivery operation names the release: the release of a deploy asked for through
+// the outbox, recorded in the transaction that asked for it.
+func (q *Queries) ReleaseHasDeliveryOperation(ctx context.Context, db DBTX, arg ReleaseHasDeliveryOperationParams) (bool, error) {
+	row := db.QueryRow(ctx, releaseHasDeliveryOperation, arg.TenantID, arg.ReleaseID)
+	var named bool
+	err := row.Scan(&named)
+	return named, err
+}
+
 const requestDeliveryOperation = `-- name: RequestDeliveryOperation :one
 SELECT r.outcome::text AS outcome, r.state::text AS state, COALESCE(r.revision, 0)::bigint AS revision,
     r.superseded_operation_id::uuid AS superseded_operation_id
