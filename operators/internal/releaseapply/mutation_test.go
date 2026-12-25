@@ -340,7 +340,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif len(open) > 0 {", To: "\tif len(open) > 0 && false {"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
-		Cause:    "want once while its first attempt is open"},
+		Cause:    "the next pass: create root web-r1"},
 	{Name: "an object of another root of the environment is taken over", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tref.UID == root.UID && ref.Name == root.Name {", To: "\t\t(ref.UID == root.UID || ref.UID != \"\") {"}},
 		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
@@ -348,7 +348,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
-		Cause:    "want True with reason ObjectInvalid"},
+		Cause:    "ConfigMap \"web-config\" is invalid"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
