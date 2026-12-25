@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -823,7 +824,12 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 		{"malformed digest", 1, "uid-1", 1, 1, 1, 1, "x", 1, "[]"},
 		{"report 0", 1, "uid-1", 1, 1, 1, 1, d, 0, "[]"},
 		{"components not an array", 1, "uid-1", 1, 1, 1, 1, d, 1, "{}"},
-		{"65 components", 1, "uid-1", 1, 1, 1, 1, d, 1, "[" + strings.TrimSuffix(strings.Repeat("{},", 65), ",") + "]"},
+		{"65 empty components", 1, "uid-1", 1, 1, 1, 1, d, 1, "[" + strings.TrimSuffix(strings.Repeat("{},", 65), ",") + "]"},
+		{"65 whole components", 1, "uid-1", 1, 1, 1, 1, d, 1, wholeComponents(65)},
+		{"a component name that is a number", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"name":1`)},
+		{"a component role that is a number", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"role":1`)},
+		{"seven component fields without the epoch", 1, "uid-1", 1, 1, 1, 1, d, 1,
+			`[{"name":"web","role":"server-direct","era":1,"revision":1,"generation":1,"state":"Ready","reason":"Available"}]`},
 		{"a component that is a string", 1, "uid-1", 1, 1, 1, 1, d, 1, `["web"]`},
 		{"an empty component", 1, "uid-1", 1, 1, 1, 1, d, 1, `[{}]`},
 		{"a component with a field more", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"extra":1`)},
@@ -896,4 +902,13 @@ func componentJSON(override string) string {
 	}
 	return `[{"name":` + fields["name"] + `,"role":` + fields["role"] + `,"epoch":` + fields["epoch"] + `,"revision":` + fields["revision"] +
 		`,"generation":` + fields["generation"] + `,"state":` + fields["state"] + `,"reason":` + fields["reason"] + extra + `}]`
+}
+
+// wholeComponents is n release components, each whole and of its own name.
+func wholeComponents(n int) string {
+	var each []string
+	for i := range n {
+		each = append(each, fmt.Sprintf(`{"name":"c%d","role":"r","epoch":1,"revision":1,"generation":1,"state":"Ready","reason":"A"}`, i))
+	}
+	return "[" + strings.Join(each, ",") + "]"
 }

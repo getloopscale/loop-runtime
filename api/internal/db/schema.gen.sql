@@ -529,15 +529,15 @@ BEGIN
     IF num_nulls(p_cell_id, p_session_id, p_report_seq, p_observation_timeout_seconds) > 0 THEN
         RAISE EXCEPTION 'delivery_observe_cell takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 THEN
-        RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s positive',
+    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 OR p_observation_timeout_seconds > 86400 THEN
+        RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s above 0 and at most a day',
             p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
     END IF;
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote.
     INSERT INTO public.delivery_cell_observations AS o (cell_id, session_id, observation_session,
-        report_seq, reported_at, seen_at, observation_timeout, updated_at)
-    VALUES (p_cell_id, p_session_id, 1, p_report_seq, clock_timestamp(), clock_timestamp(),
+        report_seq, session_first_seq, reported_at, seen_at, observation_timeout, updated_at)
+    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, clock_timestamp(), clock_timestamp(),
         make_interval(secs => p_observation_timeout_seconds), clock_timestamp())
     ON CONFLICT (cell_id) DO NOTHING
     RETURNING * INTO obs;
@@ -547,7 +547,8 @@ BEGIN
         RETURN 'opened';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    now_ := GREATEST(clock_timestamp(), obs.reported_at);
+    -- The cell's instants never go back: a clock behind the latest message reports at it.
+    now_ := GREATEST(clock_timestamp(), obs.seen_at);
     silent := obs.seen_at < clock_timestamp() - obs.observation_timeout;
     IF obs.session_id = p_session_id THEN
         IF p_report_seq < obs.report_seq THEN
@@ -559,6 +560,7 @@ BEGIN
         SET observation_session = CASE WHEN silent THEN o.observation_session + 1 ELSE o.observation_session END,
             observation_timeout = CASE WHEN silent THEN make_interval(secs => p_observation_timeout_seconds)
                 ELSE o.observation_timeout END,
+            session_first_seq = CASE WHEN silent THEN p_report_seq ELSE o.session_first_seq END,
             report_seq = p_report_seq, reported_at = now_, seen_at = now_,
             updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
@@ -573,6 +575,7 @@ BEGIN
     END IF;
     UPDATE public.delivery_cell_observations o
     SET session_id = p_session_id, observation_session = o.observation_session + 1,
+        session_first_seq = p_report_seq,
         observation_timeout = make_interval(secs => p_observation_timeout_seconds),
         report_seq = p_report_seq, reported_at = now_, seen_at = now_,
         updated_at = clock_timestamp()
@@ -808,12 +811,12 @@ BEGIN
     UPDATE public.delivery_cell_states s
     SET progress_consumed = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN interval '0'
-            WHEN st.progress_counted_session = obs.observation_session
+            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
             THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
-            WHEN st.progress_counted_session = obs.observation_session
+            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
         progress_operation_id = op,
@@ -851,10 +854,11 @@ BEGIN
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
     IF NOT FOUND OR obs.session_id <> p_session_id OR p_report_seq > obs.report_seq
+       OR p_report_seq < obs.session_first_seq
        OR (st.progress_counted_session = obs.observation_session AND st.progress_counted_seq >= p_report_seq) THEN
         RETURN 'stale';
     END IF;
-    IF obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
+    IF p_report_seq = obs.report_seq AND obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
         UPDATE public.delivery_cell_observations o
         SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
@@ -863,7 +867,9 @@ BEGIN
     SET unobservable_session = obs.observation_session,
         unobservable_seq = CASE WHEN st.unobservable_session = obs.observation_session
             THEN GREATEST(st.unobservable_seq, p_report_seq) ELSE p_report_seq END,
-        unobservable_reason = p_reason, progress_counted_session = NULL, progress_counted_at = NULL,
+        unobservable_reason = CASE WHEN st.unobservable_session = obs.observation_session
+                AND st.unobservable_seq > p_report_seq THEN st.unobservable_reason ELSE p_reason END,
+        progress_counted_at = NULL,
         updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'taken';
@@ -1346,14 +1352,16 @@ CREATE TABLE public.delivery_cell_observations (
     session_id uuid NOT NULL,
     observation_session bigint NOT NULL,
     report_seq bigint NOT NULL,
+    session_first_seq bigint NOT NULL,
     reported_at timestamp with time zone NOT NULL,
     seen_at timestamp with time zone NOT NULL,
     observation_timeout interval NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT delivery_cell_observations_check CHECK ((seen_at >= reported_at)),
+    CONSTRAINT delivery_cell_observations_check CHECK (((seen_at >= reported_at) AND (session_first_seq <= report_seq))),
     CONSTRAINT delivery_cell_observations_observation_session_check CHECK ((observation_session >= 1)),
-    CONSTRAINT delivery_cell_observations_observation_timeout_check CHECK ((observation_timeout > '00:00:00'::interval)),
-    CONSTRAINT delivery_cell_observations_report_seq_check CHECK ((report_seq >= 1))
+    CONSTRAINT delivery_cell_observations_observation_timeout_check CHECK (((observation_timeout > '00:00:00'::interval) AND (observation_timeout <= '1 day'::interval))),
+    CONSTRAINT delivery_cell_observations_report_seq_check CHECK ((report_seq >= 1)),
+    CONSTRAINT delivery_cell_observations_session_first_seq_check CHECK ((session_first_seq >= 1))
 );
 
 -- Name: delivery_cell_states; Type: TABLE; Schema: public; Owner: -
@@ -1390,7 +1398,7 @@ CREATE TABLE public.delivery_cell_states (
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
     CONSTRAINT delivery_cell_states_components_array CHECK (((status_components IS NULL) OR (jsonb_typeof(status_components) = 'array'::text))),
     CONSTRAINT delivery_cell_states_components_with_status CHECK (((status_components IS NULL) OR (status_uid IS NOT NULL))),
-    CONSTRAINT delivery_cell_states_progress_counted CHECK ((((progress_counted_session IS NULL) = (progress_counted_at IS NULL)) AND (progress_consumed >= '00:00:00'::interval))),
+    CONSTRAINT delivery_cell_states_progress_counted CHECK ((((progress_counted_at IS NULL) OR (progress_counted_session IS NOT NULL)) AND (progress_consumed >= '00:00:00'::interval))),
     CONSTRAINT delivery_cell_states_status_base_version CHECK (((status_base_version IS NULL) OR ((status_base_version >= 1) AND (status_base_version < status_version)))),
     CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (((status_uid IS NULL) OR ((status_epoch = acked_epoch) AND (status_revision = acked_revision)))),
     CONSTRAINT delivery_cell_states_status_version_check CHECK ((status_version >= 1)),

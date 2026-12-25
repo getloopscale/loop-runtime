@@ -39,7 +39,8 @@ WHERE o.cell_id = @cell_id;
 -- name: DeliveryProgressDeadline :one
 -- Request pool: the progress deadline of the environment's operation in flight in its cell
 -- (migration 000105): decidable when the cell is observed and its current session counted
--- the environment's full status for that operation. observation_age_us is the time since
+-- the environment's full status for that operation, with no report since that it could
+-- not be observed. observation_age_us is the time since
 -- the cell's latest message, 0 when the clock is behind it; observed is whether the cell
 -- ever reported.
 SELECT e.inflight_operation_id, s.progress_operation_id,
@@ -51,6 +52,7 @@ SELECT e.inflight_operation_id, s.progress_operation_id,
     (o.cell_id IS NOT NULL
      AND o.seen_at >= clock_timestamp() - o.observation_timeout
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
+     AND s.progress_counted_at IS NOT NULL
      AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable
 FROM delivery_environments e
 JOIN delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id

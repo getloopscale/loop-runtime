@@ -41,14 +41,18 @@ CREATE TABLE delivery_cell_observations (
     -- The cell's observation sessions, counted from 1.
     observation_session BIGINT      NOT NULL CHECK (observation_session >= 1),
     report_seq          BIGINT      NOT NULL CHECK (report_seq >= 1),
+    -- The report that opened the session: an earlier one is of a session already ended,
+    -- even under the same session ID.
+    session_first_seq   BIGINT      NOT NULL CHECK (session_first_seq >= 1),
     -- The instant the latest report was taken: the end of the slice its statuses count.
     reported_at         TIMESTAMPTZ NOT NULL,
     -- The latest message of the latest report: what keeps the cell observed.
     seen_at             TIMESTAMPTZ NOT NULL,
     -- The session's observation timeout, set when it opened.
-    observation_timeout INTERVAL    NOT NULL CHECK (observation_timeout > interval '0'),
+    observation_timeout INTERVAL    NOT NULL
+        CHECK (observation_timeout > interval '0' AND observation_timeout <= interval '1 day'),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CHECK (seen_at >= reported_at)
+    CHECK (seen_at >= reported_at AND session_first_seq <= report_seq)
 );
 
 -- Every session ID a cell's agent opened, so a report of an ended session is told from a
@@ -68,8 +72,10 @@ ALTER TABLE delivery_cell_states
     ADD COLUMN unobservable_session  BIGINT,
     ADD COLUMN unobservable_seq      BIGINT,
     ADD COLUMN unobservable_reason   TEXT,
-    -- The progress deadline: the operation it counts for, the time consumed, and the last
-    -- report it counted.
+    -- The progress deadline: the operation it counts for, the time consumed, the last
+    -- report it counted, and the instant the interval it counts started; no instant once
+    -- a report that the environment could not be observed ended the interval, while the
+    -- last report counted stays.
     ADD COLUMN progress_operation_id UUID,
     ADD COLUMN progress_consumed     INTERVAL NOT NULL DEFAULT interval '0',
     ADD COLUMN progress_counted_session BIGINT,
@@ -85,7 +91,7 @@ ALTER TABLE delivery_cell_states
     ADD CONSTRAINT delivery_cell_states_unobservable_reason CHECK (unobservable_reason IN (
         'DUPLICATE_REGISTRATION', 'APP_NAMESPACE_AMBIGUOUS', 'RELEASE_MISSING', 'READ_FAILED')),
     ADD CONSTRAINT delivery_cell_states_progress_counted CHECK (
-        (progress_counted_session IS NULL) = (progress_counted_at IS NULL)
+        (progress_counted_at IS NULL OR progress_counted_session IS NOT NULL)
         AND progress_consumed >= interval '0');
 
 -- delivery_acknowledge_command of 000103, which also drops the components of the status
@@ -182,7 +188,8 @@ BEGIN
 END
 $$;
 
--- Opens one report of the cell's observation session. Outcomes:
+-- Opens one report of the cell's observation session, of a timeout above 0 and at most a
+-- day. Outcomes:
 --   opened    the report opened the cell's next observation session: its session ID is
 --             new, or the cell's latest message is older than the observation timeout;
 --   taken     the session's next report;
@@ -205,15 +212,15 @@ BEGIN
     IF num_nulls(p_cell_id, p_session_id, p_report_seq, p_observation_timeout_seconds) > 0 THEN
         RAISE EXCEPTION 'delivery_observe_cell takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 THEN
-        RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s positive',
+    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 OR p_observation_timeout_seconds > 86400 THEN
+        RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s above 0 and at most a day',
             p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
     END IF;
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote.
     INSERT INTO public.delivery_cell_observations AS o (cell_id, session_id, observation_session,
-        report_seq, reported_at, seen_at, observation_timeout, updated_at)
-    VALUES (p_cell_id, p_session_id, 1, p_report_seq, clock_timestamp(), clock_timestamp(),
+        report_seq, session_first_seq, reported_at, seen_at, observation_timeout, updated_at)
+    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, clock_timestamp(), clock_timestamp(),
         make_interval(secs => p_observation_timeout_seconds), clock_timestamp())
     ON CONFLICT (cell_id) DO NOTHING
     RETURNING * INTO obs;
@@ -223,7 +230,8 @@ BEGIN
         RETURN 'opened';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    now_ := GREATEST(clock_timestamp(), obs.reported_at);
+    -- The cell's instants never go back: a clock behind the latest message reports at it.
+    now_ := GREATEST(clock_timestamp(), obs.seen_at);
     silent := obs.seen_at < clock_timestamp() - obs.observation_timeout;
     IF obs.session_id = p_session_id THEN
         IF p_report_seq < obs.report_seq THEN
@@ -235,6 +243,7 @@ BEGIN
         SET observation_session = CASE WHEN silent THEN o.observation_session + 1 ELSE o.observation_session END,
             observation_timeout = CASE WHEN silent THEN make_interval(secs => p_observation_timeout_seconds)
                 ELSE o.observation_timeout END,
+            session_first_seq = CASE WHEN silent THEN p_report_seq ELSE o.session_first_seq END,
             report_seq = p_report_seq, reported_at = now_, seen_at = now_,
             updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
@@ -249,6 +258,7 @@ BEGIN
     END IF;
     UPDATE public.delivery_cell_observations o
     SET session_id = p_session_id, observation_session = o.observation_session + 1,
+        session_first_seq = p_report_seq,
         observation_timeout = make_interval(secs => p_observation_timeout_seconds),
         report_seq = p_report_seq, reported_at = now_, seen_at = now_,
         updated_at = clock_timestamp()
@@ -358,12 +368,12 @@ BEGIN
     UPDATE public.delivery_cell_states s
     SET progress_consumed = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN interval '0'
-            WHEN st.progress_counted_session = obs.observation_session
+            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
             THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
-            WHEN st.progress_counted_session = obs.observation_session
+            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
         progress_operation_id = op,
@@ -379,9 +389,11 @@ $$;
 -- stay. It ends the interval the deadline counts (ResetOnUnavailable): the environment is
 -- not decidable, and only a status of a later report counts again. A report later than
 -- the last one counted for the environment is taken even when a later report opened
--- since; the model's Blinds. Outcomes: taken, or stale (no acknowledgement of the
--- environment in the cell, another session, a report not opened yet, or one no later than
--- the last report counted for the environment).
+-- since; the model's Blinds. Only a message of the session's latest report, within the
+-- timeout, keeps the cell observed. Outcomes: taken, or stale (no acknowledgement of the
+-- environment in the cell, another session, a report of a session that ended under the
+-- same session ID, a report not opened yet, or one no later than the last report counted
+-- for the environment).
 CREATE FUNCTION delivery_report_unobservable(p_cell_id TEXT, p_environment_uid UUID,
     p_session_id UUID, p_report_seq BIGINT, p_reason TEXT)
 RETURNS TEXT
@@ -409,10 +421,11 @@ BEGIN
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
     IF NOT FOUND OR obs.session_id <> p_session_id OR p_report_seq > obs.report_seq
+       OR p_report_seq < obs.session_first_seq
        OR (st.progress_counted_session = obs.observation_session AND st.progress_counted_seq >= p_report_seq) THEN
         RETURN 'stale';
     END IF;
-    IF obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
+    IF p_report_seq = obs.report_seq AND obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
         UPDATE public.delivery_cell_observations o
         SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
@@ -421,7 +434,9 @@ BEGIN
     SET unobservable_session = obs.observation_session,
         unobservable_seq = CASE WHEN st.unobservable_session = obs.observation_session
             THEN GREATEST(st.unobservable_seq, p_report_seq) ELSE p_report_seq END,
-        unobservable_reason = p_reason, progress_counted_session = NULL, progress_counted_at = NULL,
+        unobservable_reason = CASE WHEN st.unobservable_session = obs.observation_session
+                AND st.unobservable_seq > p_report_seq THEN st.unobservable_reason ELSE p_reason END,
+        progress_counted_at = NULL,
         updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'taken';
