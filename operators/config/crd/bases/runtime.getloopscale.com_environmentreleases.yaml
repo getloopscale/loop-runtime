@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-    runtime.getloopscale.com/schema-generation: "1"
+    runtime.getloopscale.com/schema-generation: "2"
   name: environmentreleases.runtime.getloopscale.com
 spec:
   group: runtime.getloopscale.com

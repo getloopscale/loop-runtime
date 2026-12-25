@@ -1,6 +1,7 @@
 {
   "cellenvironments.runtime.getloopscale.com": [
-    "sha256:2a7cf6507356b50c3d7a7f0b59567e02037af56fab01d988704774603c5982a4"
+    "sha256:2a7cf6507356b50c3d7a7f0b59567e02037af56fab01d988704774603c5982a4",
+    "sha256:7dfbd7d132767295b08c399948948b6ce95e3b32aea6f995477f36c202fdd963"
   ],
   "clustercredentials.runtime.getloopscale.com": [
     "sha256:36cb58a7007e1147a74df22e758e2e160423f410c23aa57bdd97ab0892915b4d"
@@ -9,10 +10,12 @@
     "sha256:6b2835642705ed78a37a4a740de13b4cbf150a9b4b211f42ad084c64a1e72c41"
   ],
   "environmentregistrations.runtime.getloopscale.com": [
-    "sha256:fcf6dc67cee84aea14a252b5368862c1a955e22db9f3c3500343cefe0559ef71"
+    "sha256:fcf6dc67cee84aea14a252b5368862c1a955e22db9f3c3500343cefe0559ef71",
+    "sha256:a7f12f9a97ba681121371cec81086b114acf4491397b60e1373bdd03fdee6d90"
   ],
   "environmentreleases.runtime.getloopscale.com": [
-    "sha256:e8f1729a70e2b3360b1f591285cc160e1884456a92285a74eaec676de367f346"
+    "sha256:e8f1729a70e2b3360b1f591285cc160e1884456a92285a74eaec676de367f346",
+    "sha256:88921f2bede1b79fb83d762d287a86126ce1d9f14d6a02e5b8d6906b0998ae8d"
   ],
   "environments.runtime.getloopscale.com": [
     "sha256:5d8691d3c1a44fd6d4c5b741b331baefe1ebe6bb2faf9034b26826c9960e5c7e"
