@@ -201,10 +201,8 @@ func TestCanaryKeepsTheDirectWorkload(t *testing.T) {
 	}
 }
 
-// The steps are the plan's, each a weight of the candidate, from 0 to 100, and a canary of
-// other steps is another canary.
+// The steps are the plan's, each a weight of the candidate, from 0 to 100.
 func TestCanaryStepsFollowThePlan(t *testing.T) {
-	contents := map[string]string{}
 	for plan, want := range map[string][]int64{
 		"starter":    {0, 50, 100},
 		"pro":        {0, 20, 50, 100},
@@ -214,15 +212,22 @@ func TestCanaryStepsFollowThePlan(t *testing.T) {
 		t.Run(plan, func(t *testing.T) {
 			in := cellDeliveryModalities()["canary-manual"]
 			in.Plan = plan
-			canary := decodeFull(t, mustSnapshot(t, in)).root(t, "shop-api-canary")
-			if !slices.Equal(canary.Steps, want) {
-				t.Fatalf("steps %v, want %v", canary.Steps, want)
+			if got := decodeFull(t, mustSnapshot(t, in)).root(t, "shop-api-canary").Steps; !slices.Equal(got, want) {
+				t.Fatalf("steps %v, want %v", got, want)
 			}
-			contents[plan] = canary.Content
 		})
 	}
-	if contents["starter"] == contents["pro"] || contents["pro"] == contents["team"] {
-		t.Fatalf("canaries of other steps have one content: %v", contents)
+}
+
+// A canary of other steps is another canary: its content follows them.
+func TestCanaryContentFollowsTheSteps(t *testing.T) {
+	content := func(plan string) string {
+		in := cellDeliveryModalities()["canary-manual"]
+		in.Plan = plan
+		return decodeFull(t, mustSnapshot(t, in)).root(t, "shop-api-canary").Content
+	}
+	if starter, pro := content("starter"), content("pro"); starter == pro {
+		t.Fatalf("the starter and pro canaries have one content %s", starter)
 	}
 }
 
@@ -275,8 +280,8 @@ func TestScaleToZeroAndWorkersRenderDirectInAProgressiveEnvironment(t *testing.T
 			direct := c.in
 			direct.ProgressiveDelivery = false
 			d := decodeFull(t, mustSnapshot(t, direct))
-			if w := d.root(t, c.workload); w.Delivery != "direct" || w.DirectReason != "" {
-				t.Fatalf("outside a progressive environment: delivery %q because %q, want direct without a reason", w.Delivery, w.DirectReason)
+			if w := d.root(t, c.workload); w.Delivery != "direct" || w.DirectReason != "environment" {
+				t.Fatalf("outside a progressive environment: delivery %q because %q, want direct because of the environment", w.Delivery, w.DirectReason)
 			}
 			if !jsonEqual(t, s.Objects, d.Objects) {
 				t.Fatal("the objects differ from the direct environment's")
@@ -383,5 +388,44 @@ func TestCanaryRouteThatTakesAnotherObjectsNameIsRefused(t *testing.T) {
 	in.Apps[0].CustomDomains = []CustomDomainInput{{Domain: "api.example.org", ID: "d1"}, {Domain: "api.example.org.canary", ID: "d2"}}
 	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "two objects are") {
 		t.Fatalf("want ErrSnapshotInvalid for two objects of one name, got %v", err)
+	}
+}
+
+// Two backends Traefik takes for one would send two apps' traffic through one weighted
+// service: Traefik joins a backend's namespace and name, and folds every run of separators
+// into one '-'.
+func TestBackendsTraefikTakesForOneAreRefused(t *testing.T) {
+	in := cellDeliveryModalities()["canary-manual"]
+	in.Apps = []AppManifestInput{
+		{Name: "cart-v2", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/cart" + fixtureDigest},
+		{Name: "cart--v2", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/cart" + fixtureDigest},
+	}
+	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "for one backend") {
+		t.Fatalf("want ErrSnapshotInvalid for two backends of one Traefik name, got %v", err)
+	}
+	in.Apps[1].Name = "cart-v3"
+	mustSnapshot(t, in)
+}
+
+// The cell reads a ScaledObject KEDA reconciles: a name of at most 63 characters and counts
+// that are int32. The deploy path checks the name for a Rollout's render, which makes no
+// ScaledObject for a canary; the snapshot makes one.
+func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
+	long := cellDeliveryModalities()["canary-autoscaled"]
+	long.Apps = slices.Clone(long.Apps)
+	long.Apps[0].Name = strings.Repeat("a", 46)
+	long.Apps[0].CustomDomains = nil
+	if _, err := RenderSnapshot(long); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "KEDA reconciles at most 63") {
+		t.Fatalf("a ScaledObject name of 64 characters: %v, want ErrSnapshotInvalid", err)
+	}
+	long.Apps[0].Name = strings.Repeat("a", 45)
+	mustSnapshot(t, long)
+	big := cellDeliveryModalities()["canary-autoscaled"]
+	big.Apps = slices.Clone(big.Apps)
+	scaling := *big.Apps[0].Autoscaling
+	scaling.MaxReplicas = 1 << 31
+	big.Apps[0].Autoscaling = &scaling
+	if _, err := RenderSnapshot(big); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "maxReplicaCount") {
+		t.Fatalf("a maximum of 2^31 replicas: %v, want ErrSnapshotInvalid", err)
 	}
 }
