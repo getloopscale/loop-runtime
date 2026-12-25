@@ -8,6 +8,7 @@ DROP FUNCTION delivery_decide(UUID, UUID);
 DROP FUNCTION delivery_request_certification(UUID, FLOAT8);
 DROP FUNCTION delivery_required_components(BYTEA);
 DROP TABLE delivery_certification_requests;
+DROP SEQUENCE delivery_certification_versions;
 
 CREATE OR REPLACE FUNCTION delivery_observe_cell(p_cell_id TEXT, p_session_id UUID, p_report_seq BIGINT,
     p_observation_timeout_seconds FLOAT8)

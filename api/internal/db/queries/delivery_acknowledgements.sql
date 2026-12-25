@@ -30,7 +30,9 @@ SELECT delivery_report_unobservable(@cell_id::text, @environment_uid::uuid, @ses
 -- name: DeliveryCellObservation :one
 -- The cell's observation (migration 000105): its session, latest report, and whether the
 -- latest message of that report is within the session's observation timeout by the
--- cell's clock (the database's, never behind what the cell's row recorded, 000107).
+-- cell's clock (the database's, never behind what the cell's row recorded, 000107). A
+-- reader records nothing: a silence only a reader saw is not kept, and a decision reads
+-- the clock again under the cell's row.
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
     (o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout)::boolean AS available
 FROM delivery_cell_observations o

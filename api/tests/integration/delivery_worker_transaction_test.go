@@ -68,6 +68,9 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"observe":  `SELECT delivery_observe_cell('cell-0', '` + fixtureObservationSession + `', 1, 30)`,
 		"unobservable": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', '` + fixtureObservationSession +
 			`', 1, 'READ_FAILED')`,
+		"request certification": `SELECT delivery_request_certification('` + env.UID + `', 30)`,
+		"decide":                `SELECT delivery_decide('` + env.UID + `', '` + id + `')`,
+		"cancel":                `SELECT delivery_cancel('` + doutTenant + `', '` + env.UID + `', '` + op + `')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `SAVEPOINT second_call`); err != nil {

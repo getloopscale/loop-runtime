@@ -35,6 +35,16 @@
 
 BEGIN;
 
+-- The tables in the order the functions take their rows: a report running while this
+-- migration applies waits for it instead of closing a cycle with it.
+LOCK TABLE delivery_environments, delivery_revisions, delivery_cell_states, delivery_cell_observations
+    IN ACCESS EXCLUSIVE MODE;
+
+-- The versions certification requests move to. A sequence gives no value twice, also
+-- after a rollback, so a version a request handed out in a transaction that rolled back is
+-- never the version of a later request (see delivery_request_certification).
+CREATE SEQUENCE delivery_certification_versions AS BIGINT MINVALUE 1;
+
 ALTER TABLE delivery_cell_observations
     ADD COLUMN clock_high_water TIMESTAMPTZ;
 UPDATE delivery_cell_observations SET clock_high_water = GREATEST(seen_at, clock_timestamp());
@@ -109,12 +119,17 @@ BEGIN
         RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s above 0 and at most a day',
             p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
     END IF;
+    -- The cell's row in cells, before its observation: a certification request that finds
+    -- no observation waits on it for a first report still uncommitted (000107).
+    PERFORM 1 FROM public.cells c WHERE c.cell_id = p_cell_id FOR NO KEY UPDATE;
     -- The cell's first report. Of two first reports at once one inserts, and the other
-    -- waits for it and goes on below with the row it wrote.
+    -- waits for it and goes on below with the row it wrote. One instant for every column,
+    -- so the row holds clock_high_water >= seen_at >= reported_at.
+    now_ := clock_timestamp();
     INSERT INTO public.delivery_cell_observations AS o (cell_id, session_id, observation_session,
         report_seq, session_first_seq, reported_at, seen_at, clock_high_water, observation_timeout, updated_at)
-    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, clock_timestamp(), clock_timestamp(), clock_timestamp(),
-        make_interval(secs => p_observation_timeout_seconds), clock_timestamp())
+    VALUES (p_cell_id, p_session_id, 1, p_report_seq, p_report_seq, now_, now_, now_,
+        make_interval(secs => p_observation_timeout_seconds), now_)
     ON CONFLICT (cell_id) DO NOTHING
     RETURNING * INTO obs;
     IF FOUND THEN
@@ -388,6 +403,7 @@ DECLARE
     st  public.delivery_cell_states;
     obs public.delivery_cell_observations;
     q   public.delivery_certification_requests;
+    op  public.delivery_operations;
     now_ TIMESTAMPTZ;
     v   BIGINT;
 BEGIN
@@ -412,9 +428,17 @@ BEGIN
         RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::uuid, NULL::bigint, NULL::timestamptz, NULL::timestamptz;
         RETURN;
     END IF;
+    -- Only an operation of 000106 ends by a terminal: a revision recorded without one ends
+    -- by its settlement, and no request is issued for it.
+    SELECT * INTO op FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.operation_id = env.inflight_operation_id
+      AND o.state = 'in_flight';
+    IF NOT FOUND THEN
+        RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::uuid, NULL::bigint, NULL::timestamptz, NULL::timestamptz;
+        RETURN;
+    END IF;
     SELECT * INTO rev FROM public.delivery_revisions r
-    WHERE r.environment_uid = p_environment_uid AND r.operation_id = env.inflight_operation_id
-    ORDER BY r.revision DESC LIMIT 1;
+    WHERE r.environment_uid = p_environment_uid AND r.revision = op.revision;
     SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = rev.cell_id
     FOR UPDATE;
@@ -424,7 +448,13 @@ BEGIN
         RETURN;
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
-    IF FOUND THEN
+    IF NOT FOUND THEN
+        -- A first report of the cell still uncommitted holds the cell's row in cells: wait
+        -- for it, then read the observation it wrote.
+        PERFORM 1 FROM public.cells c WHERE c.cell_id = rev.cell_id FOR SHARE;
+        SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
+    END IF;
+    IF obs.cell_id IS NOT NULL THEN
         now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
         UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
     END IF;
@@ -434,19 +464,25 @@ BEGIN
         RETURN;
     END IF;
     SELECT * INTO q FROM public.delivery_certification_requests c
-    WHERE c.environment_uid = p_environment_uid AND c.operation_id = env.inflight_operation_id
+    WHERE c.environment_uid = p_environment_uid AND c.operation_id = op.operation_id
       AND c.observation_session = obs.observation_session AND c.valid_until >= now_
     ORDER BY c.issued_at DESC LIMIT 1;
     IF FOUND THEN
         RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
         RETURN;
     END IF;
-    UPDATE public.delivery_cell_states s SET status_version = s.status_version + 1, updated_at = clock_timestamp()
+    -- The version moves by a value of the sequence, never by 1: a request that rolled back
+    -- after a reader saw its version gave that version away, and a later request must not
+    -- hand it out again. The current version plus a value the sequence never gives twice is
+    -- above every version handed out before, the rolled back one included.
+    UPDATE public.delivery_cell_states s
+    SET status_version = s.status_version + nextval('public.delivery_certification_versions'),
+        updated_at = clock_timestamp()
     WHERE s.environment_uid = st.environment_uid AND s.cell_id = st.cell_id
     RETURNING s.status_version INTO v;
     INSERT INTO public.delivery_certification_requests AS c (environment_uid, tenant_id, operation_id, revision,
         cell_id, observation_session, status_version, issued_at, valid_until)
-    VALUES (p_environment_uid, env.tenant_id, env.inflight_operation_id, rev.revision, rev.cell_id,
+    VALUES (p_environment_uid, env.tenant_id, op.operation_id, rev.revision, rev.cell_id,
         obs.observation_session, v, now_, now_ + make_interval(secs => p_validity_seconds))
     RETURNING * INTO q;
     RETURN QUERY SELECT 'issued'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
@@ -547,6 +583,16 @@ BEGIN
             'the latest status is not of the current observation session'::text;
         RETURN;
     END IF;
+    -- The environment's latest word in the session is a status of the operation: an
+    -- unavailable report after it, or a status counted for another operation or session,
+    -- leaves the environment unobserved until a status of the operation counts again
+    -- (the progress deadline's decidable predicate).
+    IF st.progress_counted_at IS NULL OR st.progress_counted_session IS DISTINCT FROM obs.observation_session
+       OR st.progress_operation_id IS DISTINCT FROM q.operation_id THEN
+        RETURN QUERY SELECT 'observation_unavailable'::text, q.operation_id, q.revision,
+            format('environment %s has no status of the operation counted in the session since its last report', q.environment_uid);
+        RETURN;
+    END IF;
     IF st.status_base_version < q.status_version THEN
         RETURN QUERY SELECT 'not_ready'::text, q.operation_id, q.revision,
             'the latest status was accepted before the request'::text;
@@ -603,7 +649,8 @@ $$;
 -- Cancels the environment's operation (plan section 4.7; ActivationDecision.tla Cancel):
 -- the other outcome of the same conditional step, under the environment's lock. An
 -- operation no longer in flight answers stale with how it ended, and nothing changes.
--- The compensating revision of section 4.7 is not recorded yet.
+-- The command of the revision not acknowledged yet is superseded; the compensating
+-- revision of section 4.7 for one already acknowledged is not recorded yet.
 CREATE FUNCTION delivery_cancel(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID)
 RETURNS TABLE (outcome TEXT, operation_id UUID, revision BIGINT, reason TEXT)
 LANGUAGE plpgsql SECURITY DEFINER
@@ -639,6 +686,13 @@ BEGIN
         RETURN QUERY SELECT 'stale'::text, op.operation_id, op.revision, format('the operation ended as %s', op.state);
         RETURN;
     END IF;
+    -- The revision's command not acknowledged yet is not delivered any more: superseded,
+    -- its claim dropped, so a claim taken before cannot acknowledge it. A command already
+    -- acknowledged was written to the cell; its compensation (section 4.7) is not recorded
+    -- yet.
+    UPDATE public.delivery_commands c
+    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.environment_uid = p_environment_uid AND c.revision = op.revision AND c.state = 'pending';
     PERFORM public.delivery_finish_operation(p_tenant_id, p_environment_uid, p_operation_id, op.revision,
         'cancelled', 'CANCELLED_BY_USER', '');
     RETURN QUERY SELECT 'cancelled'::text, op.operation_id, op.revision, ''::text;
