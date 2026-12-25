@@ -429,10 +429,10 @@ BEGIN
         RETURN;
     END IF;
     -- Only an operation of 000106 ends by a terminal: a revision recorded without one ends
-    -- by its settlement, and no request is issued for it.
+    -- by its settlement, and no request is issued for it. The operation the environment
+    -- holds in flight is in flight: its terminal clears the environment's pointer.
     SELECT * INTO op FROM public.delivery_operations o
-    WHERE o.environment_uid = p_environment_uid AND o.operation_id = env.inflight_operation_id
-      AND o.state = 'in_flight';
+    WHERE o.environment_uid = p_environment_uid AND o.operation_id = env.inflight_operation_id;
     IF NOT FOUND THEN
         RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::uuid, NULL::bigint, NULL::timestamptz, NULL::timestamptz;
         RETURN;
