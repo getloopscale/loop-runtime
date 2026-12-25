@@ -64,6 +64,7 @@ func newWorkflowRunFixture(t *testing.T) workflowRunFixture {
 		for _, q := range []string{
 			`SET LOCAL session_replication_role = replica`,
 			`DELETE FROM platform_events WHERE tenant_id IN ($1, $2) AND idempotency_key LIKE 'run/%'`,
+			`DELETE FROM platform_events WHERE tenant_id IN ($1, $2) AND idempotency_key LIKE 'delivery/%'`,
 			`DELETE FROM workflow_run_reports_used WHERE run_id IN (SELECT run_id FROM workflow_runs WHERE tenant_id IN ($1, $2))`,
 			`DELETE FROM workflow_run_report_arrivals WHERE run_id IN (SELECT run_id FROM workflow_runs WHERE tenant_id IN ($1, $2))`,
 			`DELETE FROM workflow_run_outputs WHERE tenant_id IN ($1, $2)`,
@@ -72,6 +73,8 @@ func newWorkflowRunFixture(t *testing.T) workflowRunFixture {
 			`DELETE FROM workflow_runs WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM workflow_stages WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM workflows WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_certification_requests WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM delivery_operations WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
@@ -137,7 +140,7 @@ func (f workflowRunFixture) environment(t *testing.T, tenant, name string) (port
 	op := uuid.NewString()
 	rev, err := f.outbox.RecordRevision(ctx, &db.PgxTxAdapter{Tx: tx}, ports.DeliveryRevisionRequest{
 		TenantID: tenant, EnvironmentUID: env.UID, OperationID: op, OperationKind: ports.DeliveryOperationRunDefinition,
-		RequestDigest: store.SnapshotDigest([]byte("request:" + name)), Snapshot: []byte("definitions of " + name),
+		RequestDigest: store.SnapshotDigest([]byte("request:" + name)), Snapshot: snapshotOf("definitions of " + name),
 	})
 	if err != nil {
 		t.Fatalf("record revision of %s: %v", name, err)

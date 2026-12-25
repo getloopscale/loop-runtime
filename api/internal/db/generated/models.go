@@ -213,6 +213,8 @@ type DeliveryCellState struct {
 	ProgressCountedSeq       int64              `json:"progress_counted_seq"`
 	ProgressCountedAt        pgtype.Timestamptz `json:"progress_counted_at"`
 	StatusSession            *int64             `json:"status_session"`
+	EvidenceSession          *int64             `json:"evidence_session"`
+	EvidenceSeq              *int64             `json:"evidence_seq"`
 }
 
 type DeliveryCertificationRequest struct {
