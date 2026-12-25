@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/tenantprovisioning"
 )
 
@@ -37,6 +38,13 @@ type provisioningOwner struct {
 	userID, accountID string
 }
 
+// acceptedTenantCRs stands in for the Tenant CR manager: these suites prove what the
+// database holds, and the CR a signup creates is proved on an API server
+// (api/internal/k8s/tenancy, TestTenantCellOnAnAPIServer).
+type acceptedTenantCRs struct{}
+
+func (acceptedTenantCRs) EnsureTenant(context.Context, string, ports.TenantCRSpec) error { return nil }
+
 func provisioningHandler(t *testing.T) *tenantprovisioning.Handler {
 	t.Helper()
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
@@ -47,7 +55,7 @@ func provisioningHandler(t *testing.T) *tenantprovisioning.Handler {
 	engine := placement.NewRoundRobinEngine(router, &store.PostgresCellStore{DB: worker}, 0).
 		WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool))
 	return tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker}, engine,
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // provisioningOwnerFixture creates a user and the account it owns, the rows the console
