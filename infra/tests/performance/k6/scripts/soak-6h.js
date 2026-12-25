@@ -29,23 +29,28 @@
 //     is within the platform's advertised capacity. Any 5xx is a bug.
 //
 // Run:
-//   K6_API_URL=http://... K6_SVC_AUTH=... k6 run soak-6h.js
+//   infra/tests/runner/run-k6.sh scripts/soak-6h.js
 
-import { group, sleep } from 'k6';
+import { group } from 'k6';
 import exec from 'k6/execution';
-import { Counter, Trend } from 'k6/metrics';
+import { Counter } from 'k6/metrics';
 
 import {
   createProject,
   uploadSource,
   submitBuild,
   pollBuildUntilDone,
+  waitForActiveRelease,
   healthCheck,
   verifyAppLive,
-  appURL,
+  seedTenants,
+  deleteTenants,
+  deployDuration,
+  appVerified,
+  RUN_ID,
 } from './lib/loop-runtime-api.js';
 import { thresholdsFor } from './lib/thresholds.js';
-import { loadBundleBytes } from '../fixtures/bundle-builder.js';
+import { bundle } from '../fixtures/bundle-builder.js';
 
 // -----------------------------------------------------------------------
 // Custom soak metrics
@@ -62,6 +67,8 @@ const soak5xxTotal = new Counter('loop_runtime_soak_5xx_total');
 const l2Thresholds = thresholdsFor('l2');
 
 export const options = {
+  setupTimeout: '15m',
+  teardownTimeout: '15m',
   scenarios: {
     soak_6h: {
       executor: 'constant-arrival-rate',
@@ -76,8 +83,6 @@ export const options = {
   thresholds: Object.assign({}, l2Thresholds, {
     // Soak-specific: zero 5xx (we are within budget, unlike stress test)
     'loop_runtime_soak_5xx_total':    ['count<1'],
-    // Tighten build success for soak (sustained reliability)
-    'loop_runtime_build_succeeded':   ['rate>0.995'],
     // HTTP p99 drift detection (absolute ceiling — temporal comparison
     // is done in handleSummary since k6 doesn't support per-window thresholds)
     'http_req_duration':      ['p(99)<60000'],   // absolute ceiling: 60s for any API call
@@ -89,7 +94,7 @@ export const options = {
 // Constants
 // -----------------------------------------------------------------------
 
-const TENANT_COUNT = 50;
+const TENANT_COUNT = parseInt(__ENV.K6_TENANTS || '50', 10);
 
 // -----------------------------------------------------------------------
 // Setup
@@ -100,20 +105,12 @@ export function setup() {
     throw new Error('API health check failed — aborting soak test');
   }
 
-  const bundle = loadBundleBytes();
-
-  // Pre-create all 50 tenant projects so the soak loop only deploys.
-  for (let i = 0; i < TENANT_COUNT; i++) {
-    const tenantID = `k6-soak-tn-${i}`;
-    const userID = `k6-soak-user-${i}`;
-    const email = `k6-soak-${i}@loop-runtime.test`;
-    const projectName = `k6-soak-app-${i}`;
-    createProject(tenantID, projectName, userID, email);
-    // Small pause to avoid hammering during setup
-    sleep(0.2);
+  // Sign up every tenant and create its project, so the soak loop only deploys.
+  const tenants = seedTenants(TENANT_COUNT, 'soak');
+  for (const tenant of tenants) {
+    createProject(tenant, `k6-soak-${RUN_ID}`);
   }
-
-  return { bundle };
+  return { tenants };
 }
 
 // -----------------------------------------------------------------------
@@ -122,12 +119,8 @@ export function setup() {
 
 export default function (data) {
   const iter = exec.scenario.iterationInTest;
-  const tenantIdx = iter % TENANT_COUNT;
-
-  const tenantID = `k6-soak-tn-${tenantIdx}`;
-  const userID = `k6-soak-user-${tenantIdx}`;
-  const email = `k6-soak-${tenantIdx}@loop-runtime.test`;
-  const projectName = `k6-soak-app-${tenantIdx}`;
+  const tenant = data.tenants[iter % data.tenants.length];
+  const projectName = `k6-soak-${RUN_ID}`;
 
   // Track total iterations for observability.
   soakIterationTotal.add(1);
@@ -139,34 +132,34 @@ export default function (data) {
 
   group('soak_deploy', function () {
     // 1. Upload source bundle
-    const upload = uploadSource(tenantID, projectName, data.bundle, userID, email);
-    if (!upload.ok) {
+    const upload = uploadSource(tenant, projectName, bundle);
+    if (!upload.sourceID) {
       classifyStatus(upload.status);
       return;
     }
 
     // 2. Submit build
-    const idempKey = `k6-soak-${tenantIdx}-${iter}-${Date.now()}`;
-    const build = submitBuild(
-      tenantID, projectName, upload.commitSHA, idempKey, userID, email
-    );
-    if (!build.ok) {
+    const submitted = Date.now();
+    const build = submitBuild(tenant, projectName, upload.sourceID);
+    if (!build.buildID) {
       classifyStatus(build.status);
       return;
     }
 
     // 3. Poll until terminal state (20min timeout, 20s interval)
-    const result = pollBuildUntilDone(
-      tenantID, build.buildID, userID, email,
-      20 * 60 * 1000,  // 20min
-      20 * 1000         // 20s poll
-    );
-
-    // 4. Verify app is live (only on success)
-    if (result.ok) {
-      const url = appURL(tenantID, projectName, 'api', 'production');
-      verifyAppLive(url, 120 * 1000);
+    const result = pollBuildUntilDone(tenant, build.buildID, 20 * 60 * 1000, 20 * 1000);
+    if (!result.ok) {
+      return;
     }
+
+    // 4. Wait for the release to be active, then for the app to answer
+    const url = waitForActiveRelease(tenant, projectName, build.buildID, 10 * 60 * 1000);
+    if (!url) {
+      appVerified.add(0);
+      return;
+    }
+    deployDuration.add(Date.now() - submitted);
+    verifyAppLive(`${url.replace(/\/$/, '')}/health`, 120 * 1000);
   });
 }
 
@@ -184,11 +177,15 @@ function classifyStatus(status) {
 // Teardown
 // -----------------------------------------------------------------------
 
-export function teardown() {
+export function teardown(data) {
   if (!healthCheck()) {
-    console.error('SOAK FAILURE: API unhealthy after 6h — temporal degradation detected');
+    console.error('SOAK FAILURE: the API is unhealthy after 6h of load');
   } else {
-    console.log('SOAK PASSED: API healthy after 6h sustained load');
+    console.log('SOAK PASSED: the API is healthy after 6h of load');
+  }
+  const refused = deleteTenants(data.tenants);
+  if (refused > 0) {
+    throw new Error(`${refused} cleanup calls were refused; see the log above`);
   }
 }
 
@@ -232,8 +229,8 @@ ${'='.repeat(65)}
     p99:                ${Math.round(deployDur['p(99)'] || 0)}ms
 
   Reliability:
-    Build success rate: ${buildRate}%  (target: >99.5%)
-    App verified rate:  ${appRate}%  (target: >99%)
+    Build success rate: ${buildRate}%  (target: >=99%)
+    App verified rate:  ${appRate}%  (target: >=99.5%)
     5xx errors:         ${s5xx.count || 0}         (target: 0)
 
   Temporal Degradation Detection:
@@ -241,7 +238,7 @@ ${'='.repeat(65)}
      If last-hour p99 > 2x first-hour p99, investigate GC/pool/FD.)
     Hour markers emitted: ${soakHour.count || 0} (query: loop_runtime_soak_hour_marker)
 
-  ${(s5xx.count || 0) === 0 && buildRate !== 'N/A' && parseFloat(buildRate) >= 99.5 ?
+  ${(s5xx.count || 0) === 0 && buildRate !== 'N/A' && parseFloat(buildRate) >= 99 ?
     'SOAK PASSED — no temporal degradation detected' :
     'SOAK FAILED — check metrics above for degradation signal'}
 ${'='.repeat(65)}

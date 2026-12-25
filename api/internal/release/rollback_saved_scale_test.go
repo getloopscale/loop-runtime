@@ -44,6 +44,7 @@ func rollbackWithSavedScale(scaleErr error) (*RollbackOrchestrator, *recordingSa
 	rs.previousByEnv["tn-1-proj-1-production"] = target
 	scale := &recordingSavedScale{releases: rs, target: "rel-1", err: scaleErr}
 	return NewRollbackOrchestrator(RollbackOrchestratorDeps{
+		Renderer:   &fakeReleaseRenderer{},
 		Releases:   rs,
 		EnvTargets: newFakeRollbackEnvTargetStore(),
 		Locker:     &fakeRollbackLocker{},

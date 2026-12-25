@@ -43,7 +43,7 @@ const (
 	database  = "loop_runtime"
 	// The master user runs the migrations, and migration 000023 requires it to be named loop_runtime.
 	masterUser = "loop_runtime"
-	psqlImage  = "postgres:16.11-alpine"
+	psqlImage  = "mirror.gcr.io/library/postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 )
 
 // environment is what the emulator's harness exports in environment.sh, plus the image.
@@ -164,8 +164,7 @@ func prepareDatabase(t *testing.T, env environment, host, port, masterDSN string
 // kubeconfig: loop-runtime-api does not start without either.
 func installCell(t *testing.T, env environment) {
 	t.Helper()
-	crdChart := filepath.Join(repoRoot(t), "charts/loop-runtime-crds")
-	run(t, nil, "helm", "dependency", "build", crdChart)
+	crdChart := chartCopy(t, "loop-runtime-crds")
 	crds := run(t, nil, "helm", "template", "loop-runtime-crds", crdChart)
 	run(t, []byte(crds), "kubectl", "apply", "--server-side", "-f", "-")
 	run(t, nil, "kubectl", "wait", "crd", "clustercredentials.runtime.getloopscale.com", "--for=condition=Established", "--timeout=60s")
@@ -180,13 +179,15 @@ func installLoopRuntimeAPI(t *testing.T, env environment, apiDSN, workerDSN stri
 	t.Helper()
 	apply(t, "kubectl", "-n", namespace, "create", "secret", "generic", "loop-runtime-api-env",
 		"--from-literal=DATABASE_URL="+apiDSN, "--from-literal=LOOP_RUNTIME_WORKER_DATABASE_URL="+workerDSN)
+	// The API stops at startup without the token Secret it keeps the Argo CD token in, and may
+	// not create it (#1402): the install writes it, empty until a seed mints the token.
+	apply(t, "kubectl", "-n", namespace, "create", "secret", "generic", "loop-runtime-api-tokens")
 	registry, rest, found := strings.Cut(env.image, "/")
 	repository, tag, tagged := strings.Cut(rest, ":")
 	if !found || !tagged {
 		t.Fatalf("LOOP_RUNTIME_API_IMAGE %q is not <registry>/<repository>:<tag>", env.image)
 	}
-	chart := filepath.Join(repoRoot(t), "charts/loop-runtime-api")
-	run(t, nil, "helm", "dependency", "build", chart)
+	chart := chartCopy(t, "loop-runtime-api")
 	run(t, nil, "helm", "upgrade", "--install", "loop-runtime-api", chart, "-n", namespace,
 		"-f", filepath.Join(testdata(t), "values.yaml"),
 		"--set", "global.registry="+registry, "--set", "image.repository="+repository, "--set", "image.tag="+tag,

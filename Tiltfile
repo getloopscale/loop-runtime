@@ -165,7 +165,7 @@ docker_build(
     # from the build context and BuildKit fails with
     # "/operators/api/go.sum: not found". Cleanroom catch 2026-06-18 —
     # same stale-helper-post-architecture-refactor class as PR #88.
-    only=["api/", "pkg/", "go.work", "go.work.sum", "operators/api/", "operators/go.mod", "operators/go.sum", "infra/tests/go.mod", "infra/tests/go.sum", "infra/scripts/"],
+    only=["api/", "pkg/", "go.work", "go.work.sum", "THIRD_PARTY_NOTICES", "operators/api/", "operators/go.mod", "operators/go.sum", "infra/tests/go.mod", "infra/tests/go.sum", "infra/scripts/"],
     # gomod_token: BuildKit secret mount required by api/Dockerfile step 8/11
     # to fetch the PRIVATE github.com/getloopscale/contracts module at the version api/go.mod requires
     # (M5 decomposition). Without secret=..., Docker build fails with
@@ -188,7 +188,7 @@ docker_build(
 # file a Tiltfile dependency, and rewriting it on every load reloaded the Tiltfile,
 # which rewrote it again — "(Tiltfile)" never left in_progress (#403). The render is
 # deterministic, so an unchanged file now stays untouched.
-_API_RUNTIME_RENDER = "mkdir -p .tilt-rendered && helm dependency build charts/loop-runtime-api >/dev/null && helm template loop-runtime-api charts/loop-runtime-api -f infra/tilt/loop-runtime-api-values.yaml -s templates/configmap.yaml -s templates/secret.yaml -s templates/clusterrole.yaml -s templates/clusterrolebinding.yaml -n loop-runtime-system > .tilt-rendered/loop-runtime-api-runtime.yaml.next && { cmp -s .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml && rm -f .tilt-rendered/loop-runtime-api-runtime.yaml.next || mv .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml; }"
+_API_RUNTIME_RENDER = "mkdir -p .tilt-rendered && helm dependency build charts/loop-runtime-api >/dev/null && helm template loop-runtime-api charts/loop-runtime-api -f infra/tilt/loop-runtime-api-values.yaml -s templates/configmap.yaml -s templates/secret.yaml -s templates/clusterrole.yaml -s templates/clusterrolebinding.yaml -s templates/rbac-control-plane-namespace.yaml -n loop-runtime-system > .tilt-rendered/loop-runtime-api-runtime.yaml.next && { cmp -s .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml && rm -f .tilt-rendered/loop-runtime-api-runtime.yaml.next || mv .tilt-rendered/loop-runtime-api-runtime.yaml.next .tilt-rendered/loop-runtime-api-runtime.yaml; }"
 
 local_resource(
     "loop-runtime-api-runtime",
@@ -255,7 +255,7 @@ docker_build(
     "loop-runtime-tenant-operator",
     context=".",
     dockerfile="operators/Dockerfile.tenant-operator",
-    only=["operators/", "pkg/", "go.work", "go.work.sum"],
+    only=["operators/", "pkg/", "go.work", "go.work.sum", "THIRD_PARTY_NOTICES"],
 )
 k8s_yaml("infra/tilt/tenant-operator-deployment.yaml")
 k8s_resource(
@@ -269,7 +269,7 @@ docker_build(
     "loop-runtime-app-operator",
     context=".",
     dockerfile="operators/Dockerfile.app-operator",
-    only=["operators/", "pkg/", "go.work", "go.work.sum"],
+    only=["operators/", "pkg/", "go.work", "go.work.sum", "THIRD_PARTY_NOTICES"],
 )
 k8s_yaml("infra/tilt/app-operator-deployment.yaml")
 k8s_resource(
@@ -283,7 +283,7 @@ docker_build(
     "loop-runtime-preview-operator",
     context=".",
     dockerfile="operators/Dockerfile.preview-operator",
-    only=["operators/", "pkg/", "go.work", "go.work.sum"],
+    only=["operators/", "pkg/", "go.work", "go.work.sum", "THIRD_PARTY_NOTICES"],
 )
 k8s_yaml("infra/tilt/preview-operator-deployment.yaml")
 k8s_resource(
@@ -297,7 +297,7 @@ docker_build(
     "loop-runtime-platform-operator",
     context=".",
     dockerfile="operators/Dockerfile.platform-operator",
-    only=["operators/", "pkg/", "go.work", "go.work.sum"],
+    only=["operators/", "pkg/", "go.work", "go.work.sum", "THIRD_PARTY_NOTICES"],
 )
 k8s_yaml("infra/tilt/platform-operator-deployment.yaml")
 k8s_resource(
@@ -321,8 +321,8 @@ local_resource(
         VALUES ('github-paulohenriquevn', 'paulohenriquevn@gmail.com', 6766298, 'paulohenriquevn')
         ON CONFLICT (id) DO NOTHING;
 
-        INSERT INTO tenants (id, display_name, slug, owner_id)
-        VALUES ('acme', 'acme', 'acme', 'github-paulohenriquevn')
+        INSERT INTO tenants (id, display_name, slug, owner_id, cell_id)
+        VALUES ('acme', 'acme', 'acme', 'github-paulohenriquevn', 'cell-0')
         ON CONFLICT (id) DO NOTHING;
 
         INSERT INTO tenant_members (tenant_id, user_id, role)

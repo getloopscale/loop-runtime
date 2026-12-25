@@ -16,6 +16,7 @@ import (
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.clusterName`
 // +kubebuilder:printcolumn:name="Connected",type=boolean,JSONPath=`.status.connected`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
 type ClusterCredential struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -53,6 +54,16 @@ type ClusterCredentialSpec struct {
 	// +kubebuilder:validation:Pattern=`^cell-[a-z0-9-]+$`
 	// +kubebuilder:default="cell-0"
 	CellID string `json:"cellID,omitempty"`
+
+	// ArgoCDShard pins the cluster to one Argo CD application controller: the platform
+	// operator writes it to the `shard` key of the cluster's Argo CD Secret, which Argo CD
+	// reads before any sharding algorithm. Without it, each controller replica computes the
+	// owner from its own view of the cluster list, and two replicas can disagree so that no
+	// controller reconciles the cluster (#1002). It must be below the controller's replica
+	// count. Unset leaves the choice to the sharding algorithm.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	ArgoCDShard *int32 `json:"argoCDShard,omitempty"`
 }
 
 // CredentialScope defines which components can use a ClusterCredential.

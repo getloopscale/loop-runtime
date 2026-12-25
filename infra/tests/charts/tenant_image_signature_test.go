@@ -234,9 +234,23 @@ func TestStagingCell_RegistryTokenMinterRBACIsNarrow(t *testing.T) {
 // reads signatures anonymously, as every tenant namespace did before.
 func TestStagingCell_NoRegistryTokenUntilTheMinterImageIsPinned(t *testing.T) {
 	rendered := stagingCellWithMinterTag(t, "")
+	// The cell delivery roles (rbac-cell-delivery.yaml) render on every cell; any other
+	// ClusterRole here would be the minter's.
+	cellDeliveryRoles := map[string]bool{
+		"loop-runtime-delivery-agent": true, "loop-runtime-delivery-operator": true, "loop-runtime-cell-registry-writer": true,
+		"loop-runtime-delivery-operator-inventory": true,
+	}
 	for _, kind := range []string{"Deployment", "ExternalSecret", "ECRAuthorizationToken", "ClusterRole"} {
-		if found := renderedObjectsOfKind(t, rendered, kind); len(found) != 0 {
-			t.Errorf("without a pinned minter image the cell renders %d %s", len(found), kind)
+		var found []string
+		for _, obj := range renderedObjectsOfKind(t, rendered, kind) {
+			name, _ := dig(obj, "metadata", "name").(string)
+			if kind == "ClusterRole" && cellDeliveryRoles[name] {
+				continue
+			}
+			found = append(found, name)
+		}
+		if len(found) != 0 {
+			t.Errorf("without a pinned minter image the cell renders %s %v", kind, found)
 		}
 	}
 	policy := renderedObject(t, rendered, "ClusterImagePolicy", "loop-runtime-tenant-images")

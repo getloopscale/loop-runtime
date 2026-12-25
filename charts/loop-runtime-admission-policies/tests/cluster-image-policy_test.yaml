@@ -44,6 +44,8 @@ tests:
     set:
       clusterImagePolicy.enabled: true
       clusterImagePolicyKeyless.enabled: true
+      # Required since the keyless policy stopped defaulting to the public Sigstore issuer.
+      clusterImagePolicyKeyless.oidcIssuer: https://oidc.build.example.test
     asserts:
       - hasDocuments:
           count: 2  # warn + keyless

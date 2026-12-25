@@ -27,15 +27,19 @@ import "context"
 // during a single call to DeleteTenantsFKOrdered. Exposed for auditing
 // and for the AdminEvictHandler response.
 type TenantDeletionCounts struct {
+	// SourceArchives counts the source archives queued for removal.
+	SourceArchives     int64 `json:"source_archives"`
 	EnvironmentTargets int64 `json:"environment_targets"`
 	Releases           int64 `json:"releases"`
-	BuildApps          int64 `json:"build_apps"`
 	Builds             int64 `json:"builds"`
 	Projects           int64 `json:"projects"`
 	Subscriptions      int64 `json:"subscriptions"`
 	TenantMembers      int64 `json:"tenant_members"`
 	Tenants            int64 `json:"tenants"`
 	MeteringCursors    int64 `json:"metering_cursors"` // SC-5 (ADR-13) — compute-metering cursor GC
+	// RegistryRepositories counts the image repositories queued for the registry cleanup
+	// (#1018), not rows deleted.
+	RegistryRepositories int64 `json:"registry_repositories"`
 }
 
 // AdminTenantStore is the minimal contract consumed by the admin
@@ -57,9 +61,9 @@ type AdminTenantStore interface {
 	// pattern (ESCAPE '\' applied; ORDER BY id ASC; LIMIT 10_000).
 	// Caller validates the pattern is safe BEFORE invoking.
 	ListTenantIDsByPattern(ctx context.Context, pattern string) ([]string, error)
-	// DeleteTenantsFKOrdered runs the 8-step FK-safe cascade for the
-	// given tenant IDs (environment_targets → releases → build_apps →
-	// builds → projects → subscriptions → tenant_members → tenants).
+	// DeleteTenantsFKOrdered runs the FK-safe cascade for the given
+	// tenant IDs (environment_targets → releases → builds → projects →
+	// subscriptions → tenant_members → tenants).
 	// No-op for empty input.
 	DeleteTenantsFKOrdered(ctx context.Context, tenantIDs []string) (TenantDeletionCounts, error)
 }

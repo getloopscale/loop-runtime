@@ -1,5 +1,5 @@
 # sigstore/policy-controller values used by runtime helmfile.
-# CHG-2026-04-28-LAYERED-BOOTSTRAP — version 0.8.1 (validated existence in repo).
+# CHG-2026-04-28-LAYERED-BOOTSTRAP — version 0.10.1 (validated existence in repo).
 #
 # NOTE: the chart's values.schema.json rejects podSecurityContext and
 # containerSecurityContext at every path tried — chart ships hardened defaults

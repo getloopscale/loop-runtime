@@ -1,0 +1,57 @@
+# The metrics store of staging, on a host of its own (install.sh). It listens on the
+# store's end of the WireGuard tunnel only (wireguard.sh), never on a public address.
+#
+# Retention: staging writes about 2,600 samples a second (measured on the core
+# Prometheus on 2026-12-14), some 300 MB a day once compressed, more with the series
+# every 06:00 UTC rebuild renames. Thirty days fit in 10 to 15 GB; the size cap keeps
+# the store under 40 GB of the host's disk whatever the churn.
+#
+# The store evaluates every alert (render_rules.py) and sends them to the Alertmanager
+# beside it, which listens on the loopback only and delivers by email and ntfy
+# (infra/helm/monitoring/alertmanager.yml). Its credentials are files install.sh copies
+# from the staging host into secrets/, readable by the container's user alone.
+name: loop-runtime-metrics-store
+services:
+  prometheus:
+    image: quay.io/prometheus/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=40GB
+      - --web.listen-address=10.77.0.1:9090
+      - --web.enable-remote-write-receiver
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules:/etc/prometheus/rules:ro
+      - /var/lib/loop-runtime-metrics-store:/prometheus
+  # Probes the edge canary of each cell from this host, which is outside staging, through
+  # public DNS, TLS and the edge (prometheus.yml, job edge-canary).
+  blackbox-exporter:
+    image: quay.io/prometheus/blackbox-exporter:v0.25.0@sha256:b04a9fef4fa086a02fc7fcd8dcdbc4b7b35cc30cdee860fdc6a19dd8b208d63e
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+      - --web.listen-address=127.0.0.1:9115
+    volumes:
+      - ./blackbox.yml:/etc/blackbox/blackbox.yml:ro
+  alertmanager:
+    image: quay.io/prometheus/alertmanager:v0.28.1@sha256:27c475db5fb156cab31d5c18a4251ac7ed567746a2483ff264516437a39b15ba
+    network_mode: host
+    restart: unless-stopped
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --web.listen-address=127.0.0.1:9093
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./secrets:/etc/alertmanager/secrets:ro
+      - /var/lib/loop-runtime-alertmanager:/alertmanager

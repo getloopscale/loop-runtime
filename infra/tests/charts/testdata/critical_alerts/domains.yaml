@@ -1,0 +1,75 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool against
+# rules/domains.yml, which render_rules.py writes from the repository's rule sources. Each
+# case makes one critical (or page) alert fire, with the labels and annotations it
+# must carry, or keeps it silent on healthy series; every such alert needs both here.
+rule_files:
+  - rules/domains.yml
+evaluation_interval: 1m
+tests:
+  # LoopRuntimeCertificateExpiryUrgent: the certificate expires one day after the start.
+  - interval: 1m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '86400x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateExpiryUrgent
+        exp_alerts:
+          - exp_labels:
+              name: "acme-shop"
+              namespace: "loop-runtime-tn-acme"
+              severity: "critical"
+            exp_annotations:
+              description: "Certificate acme-shop in namespace loop-runtime-tn-acme expires in 22h 0m 0s."
+              runbook: "cert-manager should auto-renew 30 days before expiry. If this fires, renewal is broken. Check cert-manager logs, ClusterIssuer status, and DNS reachability. Escalate immediately."
+              summary: "TLS certificate expires in less than 7 days"
+  # LoopRuntimeCertificateExpiryUrgent stays silent: the certificate expires in about 90 days.
+  - interval: 1m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '7776000x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateExpiryUrgent
+        exp_alerts: []
+  # A certificate that expired still calls the phone.
+  - interval: 1m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '3600x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateExpiryUrgent
+        exp_alerts:
+          - exp_labels:
+              name: "acme-shop"
+              namespace: "loop-runtime-tn-acme"
+              severity: "critical"
+            exp_annotations:
+              description: "Certificate acme-shop in namespace loop-runtime-tn-acme expires in -1h 0m 0s."
+              runbook: "cert-manager should auto-renew 30 days before expiry. If this fires, renewal is broken. Check cert-manager logs, ClusterIssuer status, and DNS reachability. Escalate immediately."
+              summary: "TLS certificate expires in less than 7 days"
+  # cert-manager exports 0 for a certificate it has never issued (#608). That is a warning
+  # about the issuance, and the expiry alert stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'certmanager_certificate_expiration_timestamp_seconds{name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '0x200'
+      - series: 'certmanager_certificate_ready_status{condition="True",name="acme-shop",namespace="loop-runtime-tn-acme"}'
+        values: '0x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateExpiryUrgent
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: LoopRuntimeCertificateIssuanceFailed
+        exp_alerts:
+          - exp_labels:
+              condition: "True"
+              name: "acme-shop"
+              namespace: "loop-runtime-tn-acme"
+              severity: "warning"
+            exp_annotations:
+              description: "Certificate acme-shop in namespace loop-runtime-tn-acme has not been issued for 10+ minutes."
+              runbook: "Check cert-manager logs and the Certificate CR status. For HTTP-01: verify CNAME resolves through CF Tunnel. For DNS-01: verify Cloudflare API token. Run: kubectl describe certificate acme-shop -n loop-runtime-tn-acme"
+              summary: "TLS certificate issuance failed"

@@ -12,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
 
 // ClusterCredentialGVR is the GroupVersionResource for ClusterCredential CRDs.
@@ -56,14 +58,37 @@ func (s *K8sCellStore) LoadCells(ctx context.Context) ([]CellConfig, error) {
 		return nil, fmt.Errorf("k8s cell store: list ClusterCredentials: %w", err)
 	}
 
+	metrics.ClusterCredentialStatus.Reset()
+	metrics.ClusterCredentialArgoCDServer.Reset()
 	var cells []CellConfig
 	for _, item := range list.Items {
+		publishCredentialStatus(item)
 		cell, ok := extractCellConfig(item)
 		if ok {
 			cells = append(cells, cell)
 		}
 	}
 	return cells, nil
+}
+
+// publishCredentialStatus records whether a ClusterCredential is connected. LoadCells
+// leaves a disconnected cell out of its result, so the gauge is where it stays visible.
+func publishCredentialStatus(obj unstructured.Unstructured) {
+	cellID, _, _ := unstructured.NestedString(obj.Object, "spec", "cellID")
+	if cellID == "" {
+		return
+	}
+	status := 0.0
+	if connected, _, _ := unstructured.NestedBool(obj.Object, "status", "connected"); connected {
+		status = 1
+	}
+	metrics.ClusterCredentialStatus.WithLabelValues(cellID).Set(status)
+
+	argocd, _, _ := unstructured.NestedBool(obj.Object, "spec", "scope", "argocd")
+	server, _, _ := unstructured.NestedString(obj.Object, "spec", "apiServer")
+	if argocd && server != "" {
+		metrics.ClusterCredentialArgoCDServer.WithLabelValues(cellID, server).Set(1)
+	}
 }
 
 // extractCellConfig converts an unstructured ClusterCredential CR to CellConfig.

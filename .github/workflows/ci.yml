@@ -53,7 +53,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Which areas a pull request touched. Only the integration suite reads it.
+  # Which areas a pull request touched. The integration suite and the preprod pin check read it.
   changes:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -63,6 +63,11 @@ jobs:
       pull-requests: read
     outputs:
       integration: ${{ steps.filter.outputs.integration }}
+      preprod_pins: ${{ steps.filter.outputs.preprod_pins }}
+      formal: ${{ steps.filter.outputs.formal }}
+      clone_runner: ${{ steps.filter.outputs.clone_runner }}
+      source_images: ${{ steps.filter.outputs.source_images }}
+      operator_kind: ${{ steps.filter.outputs.operator_kind }}
     steps:
       - id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3 (SHA-pin; issue #233)
@@ -71,10 +76,65 @@ jobs:
             integration:
               - 'api/**'
               - 'pkg/**'
+              - 'cmd/loop-runtime-ops/internal/quality/renderschemagensql/**'
               - 'go.work'
               - 'go.work.sum'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+            preprod_pins:
+              - 'infra/helmfile/environments/preprod.yaml'
+              - 'infra/preprod/images.sh'
+              - '.github/workflows/preprod-images.yml'
+            formal:
+              - 'formal/**'
+              - '.github/workflows/formal.yml'
+            clone_runner:
+              - 'infra/images/clone-runner/**'
+              - 'api/cmd/source-unpack/**'
+              - 'api/internal/sourcearchive/**'
+              - 'api/internal/archive/**'
+              - 'api/go.mod'
+              - 'api/go.sum'
+              - 'pkg/go.mod'
+              - 'operators/api/go.mod'
+              - '.github/workflows/ci.yml'
+            source_images:
+              - 'api/**'
+              - 'pkg/**'
+              - 'operators/**'
+              - 'THIRD_PARTY_NOTICES'
+              - '.github/workflows/ci.yml'
+            operator_kind:
+              - 'operators/**'
+              - 'infra/tests/kind/operator-apply/**'
+              # install.sh renders the cell delivery RBAC from this chart.
+              - 'charts/loop-runtime-admission-policies/**'
+              - 'charts/loop-runtime-common/**'
+              - 'infra/helm/cert-manager/**'
+              - 'infra/helm/external-secrets/**'
+              - 'infra/helm/traefik/**'
+              - 'infra/helm/traefik-crds/**'
+              - 'infra/helm/argo-rollouts/**'
+              - 'infra/helm/keda/**'
+              - 'infra/helmfile/cell.helmfile.yaml.gotmpl'
+              - 'infra/helmfile/environments/preprod.charts.lock'
+              - 'taskfiles/staging.yml'
+              - 'infra/tools/tools.lock'
+              - 'infra/tools/install-tools.sh'
+              - '.github/actions/setup-go-cached/**'
+              - '.github/workflows/operator-apply-kind.yml'
+              - '.github/workflows/ci.yml'
+
+  # A pull request that changes preprod's image pins: each public image exists and this
+  # repository's are the newest builds. Only there: a build published after the pins must not
+  # block a pull request that does not touch them. release-artifacts.yml's preprod-pins job opens
+  # the pull request that moves them after every publish.
+  preprod-pins:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.preprod_pins == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/preprod-images.yml
 
   # The Go work that needs the private contracts module, one shard per runner.
   #
@@ -84,6 +144,8 @@ jobs:
   # `CI gate` accepts that skip by name, for a fork only.
   go:
     name: go (${{ matrix.shard }})
+    # The api shard runs the API RBAC envtest on the archive envtest-cache saved.
+    needs: [envtest-cache]
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
@@ -152,6 +214,26 @@ jobs:
           set -euo pipefail
           go build ./pkg/... ./api/... ./operators/... ./cmd/loop-runtime-ops/... ./infra/scripts/... ./infra/tests/...
 
+      # The licenses of the modules each shipped Go module links (go-licenses v2.0.1, whose
+      # classification puts GPL and LGPL under restricted and AGPL under forbidden): an early
+      # signal, in the workspace. Each image build checks again on the graph its binary is
+      # built from, before it saves the license texts. The code copied into the repository,
+      # which go-licenses cannot see, is the third-party-code gate's, in public-checks.
+      # No module is exempt: LoopScale takes no GPL, LGPL, AGPL or BSL code. GPL and LGPL are
+      # restricted and AGPL forbidden in go-licenses' table, and a license the table does not
+      # list, BUSL and SSPL among them, is unknown, which the flag below refuses too.
+      - name: Third-party licenses
+        if: matrix.shard == 'build'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/google/go-licenses/v2@v2.0.1
+          for module in pkg api operators cmd/loop-runtime-ops; do
+            (cd "$module" && "${RUNNER_TEMP}/bin/go-licenses" check ./... \
+              --disallowed_types=forbidden,restricted,unknown \
+              --ignore github.com/getloopscale/)
+          done
+
       - name: Vet every module
         if: matrix.shard == 'build'
         working-directory: loop-runtime
@@ -165,6 +247,57 @@ jobs:
         run: |
           set -euo pipefail
           go test -count=1 ./pkg/... ./api/...
+
+      # The API's RBAC on the core cluster (#1374): charts/loop-runtime-api rendered with the
+      # bootstrap values and applied to an envtest API server, and the API's own Kubernetes
+      # adapters run as its ServiceAccount. Same envtest archive and pins as
+      # operator-admission; helm from infra/tools/tools.lock.
+      - name: helm (from infra/tools/tools.lock, SHA-256 verified)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/helm.lock"
+          grep -P '^helm\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helm" version --short
+
+      - name: envtest archive (from the envtest-cache job)
+        if: matrix.shard == 'api'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ needs.envtest-cache.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: envtest binaries
+        if: matrix.shard == 'api'
+        env:
+          ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
+          ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
+          ENVTEST_DOWNLOAD: never
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+          echo "KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest" >>"${GITHUB_ENV}"
+
+      - name: API RBAC on core (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/k8s/apirbac/
+          go test -tags envtest -count=1 -v ./api/internal/k8s/apirbac/
+
+      # The submitter against the full Workflow CRD the build cluster runs (#1368).
+      - name: Workflow submitter on the Workflow CRD (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/builds/argo/
+          go test -tags envtest -count=1 -run '^TestWorkflowSubmitter_' ./api/internal/builds/argo/
 
       - name: Test cmd/loop-runtime-ops except the secret scan
         if: matrix.shard == 'ops'
@@ -187,25 +320,23 @@ jobs:
 
       # The chart tests render every chart with helm (on the runner image) and the staging
       # Helmfile with helmfile; 17 had broken while no workflow ran them (#80).
-      - name: helmfile (pinned, SHA-256 verified)
+      # helmfile at the version infra/tools/tools.lock pins, the one staging and preprod sync
+      # with (#647, #659); 1.5.1 refused the releases' continueOnError.
+      - name: helmfile (from infra/tools/tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
-        env:
-          HELMFILE_VERSION: 1.5.1
-          HELMFILE_SHA256: 4c0c92f711aaf95b953065a0a76c6adfd4f7fb9f8c7065db5c94d32a0caf288f
+        working-directory: loop-runtime
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/helmfile"
-          archive="helmfile_${HELMFILE_VERSION}_linux_amd64.tar.gz"
-          mkdir -p "${dir}"
-          curl -fsSL --retry 3 -o "${dir}/${archive}" \
-            "https://github.com/helmfile/helmfile/releases/download/v${HELMFILE_VERSION}/${archive}"
-          echo "${HELMFILE_SHA256}  ${dir}/${archive}" | sha256sum -c -
-          tar -xzf "${dir}/${archive}" -C "${dir}" helmfile
-          sudo install -m 0755 "${dir}/helmfile" /usr/local/bin/helmfile
-          helmfile --version
+          lock="${RUNNER_TEMP}/helmfile.lock"
+          grep -P '^helmfile\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helmfile" --version
           helm version --short
 
-      # The chart tests run the cells' recording rules through promtool and skip without it.
+      # The chart tests run the cells' recording rules and the canary analysis query through
+      # promtool. The canary analysis test fails without it; the recording-rule tests fail
+      # without it when CI is set.
       - name: promtool (pinned, SHA-256 verified)
         if: matrix.shard == 'infra'
         env:
@@ -223,15 +354,91 @@ jobs:
           sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
           promtool --version
 
+      # The charts' helm-unittest suites (charts/*/tests). They ran in no workflow, and three
+      # had gone stale against their charts before this step existed.
+      - name: helm-unittest suites of the charts (pinned, SHA-256 verified)
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime
+        env:
+          HELM_UNITTEST_VERSION: 1.3.0
+          HELM_UNITTEST_SHA256: 086174ce86e866266a70d1144764a8eac7dc04b9825141df09df0900773b040a
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/helm-unittest"
+          archive="helm-unittest-linux-amd64-${HELM_UNITTEST_VERSION}.tgz"
+          mkdir -p "${dir}"
+          curl -fsSL --retry 3 -o "${dir}/${archive}" \
+            "https://github.com/helm-unittest/helm-unittest/releases/download/v${HELM_UNITTEST_VERSION}/${archive}"
+          echo "${HELM_UNITTEST_SHA256}  ${dir}/${archive}" | sha256sum -c -
+          tar -xzf "${dir}/${archive}" -C "${dir}" untt-linux-amd64
+          mapfile -t charts < <(find charts -mindepth 2 -maxdepth 2 -type d -name tests -printf '%h\n' | sort)
+          if [ "${#charts[@]}" -eq 0 ]; then
+            echo "::error::no chart under charts/ has a tests/ directory; the step would prove nothing"
+            exit 1
+          fi
+          for chart in "${charts[@]}"; do
+            helm dependency build "${chart}" >/dev/null
+          done
+          "${dir}/untt-linux-amd64" "${charts[@]}"
+
+      # The chart tests render the metrics store's rule files with PyYAML
+      # (infra/staging/metrics-store/render_rules.py); install it when the runner image lacks it.
+      - name: PyYAML
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 -c 'import yaml'
+
+      # The chart tests render every third-party chart the helmfiles pin, downloaded from its
+      # upstream repository (third_party_charts_render_test.go). A version that is already
+      # here is not downloaded again.
+      - name: Cache the third-party charts
+        if: matrix.shard == 'infra'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/third-party-charts
+          key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
+          restore-keys: third-party-charts-
+
       # Without the `live` tag only the offline tests of the journeys run: they check the
       # probe app and the client the staging journeys use, so a broken fixture fails here
       # and not on the staging host.
-      - name: Test the charts, the infra unit tests and the journeys' offline tests
+      # The Docker-based tests pull their images from mirrors by digest
+      # (infra/tests/testimages). Docker Hub is made unreachable here so a test that pulls
+      # from it fails on the PR that adds it, not on a later PR the day Docker Hub answers
+      # 429 (#650).
+      - name: Make Docker Hub unreachable for the tests
+        if: matrix.shard == 'infra'
+        run: |
+          set -euo pipefail
+          for host in docker.io index.docker.io registry-1.docker.io auth.docker.io \
+            registry.hub.docker.com production.cloudflare.docker.com; do
+            echo "0.0.0.0 ${host}" | sudo tee -a /etc/hosts >/dev/null
+          done
+          if timeout 60 docker pull -q docker.io/library/hello-world:latest >/dev/null 2>&1; then
+            echo "::error::docker.io still answers, so the tests would not prove they avoid it"
+            exit 1
+          fi
+          echo "docker.io is unreachable"
+
+      # The journeys build only with the `live` tag, on the staging host. Vet every live
+      # package here too, so a change that breaks their build fails its PR and not every
+      # staging round after it (#1011 left unused imports that stopped the journeys).
+      - name: Build the live journeys
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime/infra/tests
+        run: go vet -tags live ./livetest/...
+
+      - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
-          go test -count=1 ./charts/ ./unit/ ./livetest/dogfood/
+          export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.
@@ -312,7 +519,8 @@ jobs:
 
     services:
       postgres:
-        image: postgres:16
+        # Docker Hub rate limits anonymous pulls on shared runners (#650).
+        image: mirror.gcr.io/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: loop_runtime_test
@@ -323,6 +531,22 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The tenant GitOps server, at the version infra/helm/gitea/values.yaml runs, for the
+      # pusher's tests in api/internal/gitops (#1368).
+      gitea:
+        image: docker.gitea.com/gitea:1.22.6@sha256:538658de667c5d098a274f2f63aa6ec891d88f670cdd5282cf27221ba747dda4
+        env:
+          GITEA__security__INSTALL_LOCK: "true"
+          GITEA__database__DB_TYPE: sqlite3
+          GITEA__server__ROOT_URL: http://localhost:3000/
+          GITEA__server__HTTP_PORT: "3000"
+        ports:
+          - 3000:3000
+        options: >-
+          --health-cmd "curl -fsS http://localhost:3000/api/healthz"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
 
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
@@ -363,6 +587,20 @@ jobs:
             -database "postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable" up
           echo "::endgroup::"
 
+      # schema.gen.sql is what sqlc compiles the models and queries against. Compared here
+      # with the database the chain above just built, so a migration without its schema
+      # change, or a hand edit that differs from the migrations, fails the pull request
+      # (#918). The dump runs inside the service container, with the server's own pg_dump.
+      - name: schema.gen.sql matches the migrations
+        working-directory: loop-runtime
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          go build -o "${RUNNER_TEMP}/loop-runtime-ops" ./cmd/loop-runtime-ops
+          "${RUNNER_TEMP}/loop-runtime-ops" quality render-schema-gen-sql \
+            --verify-container "$POSTGRES_CONTAINER" --verify-database loop_runtime_test
+
       # Asserted before the tests, so a migration that silently did less fails here with a
       # number rather than as a confusing error downstream.
       - name: Check the posture in the catalogue
@@ -398,6 +636,49 @@ jobs:
         run: |
           set -euo pipefail
           go test ./tests/integration/ -count=1 -v
+
+      # The api packages whose tests need PostgreSQL ask servicetest for it; listing the
+      # service here makes a missing URL fail them rather than skip, and
+      # infra/tests/unit/test_skips_test.go fails when a package that asks for it is not
+      # in this list (#1368). LOOP_RUNTIME_E2E_DATABASE_URL is the worker: the store's
+      # fixtures write rows of arbitrary tenants, which only its cross-tenant policies admit.
+      - name: Database tests of the api packages (fail if the database vanishes, never skip)
+        env:
+          LOOP_RUNTIME_TEST_SERVICES: postgres
+          DATABASE_URL: postgres://loop_runtime:loop_runtime@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_API_DATABASE_URL: postgres://loop_runtime_api:loop-runtime-api@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_WORKER_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_E2E_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_E2E_WORKER_DATABASE_URL: postgres://loop_runtime_worker:loop-runtime-worker@localhost:5432/loop_runtime_test?sslmode=disable
+          LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL: postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable
+        working-directory: loop-runtime/api
+        run: |
+          set -euo pipefail
+          go test -count=1 -p 1 ./internal/db/... ./internal/lock/...
+
+      # An admin with a token, and the organization the pusher writes to.
+      - name: Gitea user, token and organization for the GitOps pusher
+        env:
+          GITEA_CONTAINER: ${{ job.services.gitea.id }}
+        run: |
+          set -euo pipefail
+          docker exec -u git "$GITEA_CONTAINER" gitea admin user create --admin \
+            --username loop-runtime-ci --password "$(openssl rand -hex 16)" --email ci@loop-runtime.test --must-change-password=false
+          token=$(docker exec -u git "$GITEA_CONTAINER" gitea admin user generate-access-token \
+            --username loop-runtime-ci --token-name ci --scopes all --raw)
+          echo "::add-mask::${token}"
+          curl -fsS -X POST -H "Authorization: token ${token}" -H 'Content-Type: application/json' \
+            -d '{"username":"loop-runtime"}' http://localhost:3000/api/v1/orgs >/dev/null
+          echo "GITEA_TEST_TOKEN=${token}" >>"${GITHUB_ENV}"
+
+      - name: GitOps pusher against Gitea (fails if Gitea vanishes, never skips)
+        env:
+          LOOP_RUNTIME_TEST_SERVICES: gitea
+          GITEA_TEST_URL: http://localhost:3000
+        working-directory: loop-runtime/api
+        run: |
+          set -euo pipefail
+          go test -count=1 ./internal/gitops/
 
   # ---------------------------------------------------------------------------
   # The gate an outside contributor meets. It uses no secret, by construction: of the
@@ -438,9 +719,15 @@ jobs:
         working-directory: loop-runtime
         run: |
           set -euo pipefail
+          GOBIN="${RUNNER_TEMP}/bin" go install github.com/google/go-licenses/v2@v2.0.1
           for m in cmd/loop-runtime-ops operators operators/api tools/gen-service-auth-ed25519; do
             echo "::group::$m"
             (cd "$m" && go build ./... && go vet ./...)
+            # The licenses of the modules it links, as the go shard checks them, so a pull
+            # request from a fork, which skips that shard, meets the check too.
+            (cd "$m" && "${RUNNER_TEMP}/bin/go-licenses" check ./... \
+              --disallowed_types=forbidden,restricted,unknown \
+              --ignore github.com/getloopscale/)
             echo "::endgroup::"
           done
 
@@ -515,6 +802,422 @@ jobs:
           (cd cmd/loop-runtime-ops && go build -o /tmp/loop-runtime-ops .)
           /tmp/loop-runtime-ops quality dangling-script-refs --base-ref "$BASE_REF" --head-ref HEAD
           /tmp/loop-runtime-ops quality dangling-data-refs --base-ref "$BASE_REF" --head-ref HEAD
+          # Code copied from other projects (THIRD_PARTY_NOTICES), over the whole tree: it runs
+          # here so a pull request from a fork meets it too.
+          /tmp/loop-runtime-ops quality third-party-code
+
+  # The admission contract of cell delivery (#1066) against a real API server: the
+  # ValidatingAdmissionPolicies and RBAC of charts/loop-runtime-admission-policies,
+  # exercised by impersonating each identity, the write barrier of the cell operator
+  # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
+  # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
+  # that keeps a paused workload at its paused count (operators/internal/scalebounds), and the cell's delivery
+  # agent writing releases as its ServiceAccount (operators/internal/deliveryagent) and electing on
+  # one lease in the binary's manager (operators/cmd/cell-operator), and the health
+  # of a component by its role, with the template checked by a dry-run apply (operators/internal/health), and the
+  # policy that refuses a rollback of the CRDs, against a real helm rollback (operators/internal/crdgeneration). All run on the
+  # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
+  # 1.34.1 is the newest 1.34 envtest release). infra/tools/install-envtest.sh installs them from the
+  # release archive, checked against the SHA-512 pinned below and kept in the Actions cache, so
+  # no run reads the envtest index and a restored run asks GitHub Releases nothing (#1169).
+  # operators/internal/envtestguard proves that no envtest process outlives a test binary killed by a
+  # timeout or a signal.
+  # The packages run in shards on runners of their own: each package starts its own API
+  # servers and runs its mutants, and nine of them on one runner of four CPUs took the barrier
+  # package past the 600s a test binary has by default. The barrier package's mutants, 386s
+  # of its 410s on a green run that shared a runner, are split in four
+  # (MUTATIONTEST_SHARD, operators/internal/mutationtest): its shard 0 also runs every
+  # other test of the package, shards 1 to 3 only TestMutationsAreCaught (#1311). In three,
+  # the shard with the slowest mutants took 279s. The
+  # workloads packages run in two shards: scalebounds and releaseapply took 286s and 287s
+  # each on one runner of four CPUs.
+  # The controllers shards run every other package of the operators module that has tests:
+  # the controllers' envtest suites (tenant and platform, routes and apps, preview) and the
+  # unit tests of the binaries and helpers (#1368). internal/preview took 167s, internal/tenant
+  # 117s and internal/routes 106s on the test VPS.
+  # operators/internal/mutationtest/ci_shards_test.go fails when a test of the package, or a
+  # shard of its mutants, is in no shard, or a shard is missing from CI gate, and
+  # ci_coverage_test.go when a test of any package of the module runs in no CI job or in two.
+  # No secret: it runs on a fork too.
+  # The envtest archive, downloaded once per cache key and checked against the SHA-512 the
+  # repository pins (#1169). Every job that runs envtest needs this one and restores the
+  # archive with fail-on-cache-miss: a failed download fails this job alone, with the URL
+  # and the status, and the shards never download. The pins below are the one place the
+  # envtest version and hash live in ci.yml; infra/images/heavy-job/Dockerfile pins the
+  # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
+  envtest-cache:
+    name: envtest archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ENVTEST_K8S_VERSION: 1.34.1
+      # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz, as the envtest index at the
+      # controller-tools commit that published 1.34.1 (4ce4f2c70fbd01c6a816c2dd62764f777474c56a)
+      # gives it.
+      ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
+    outputs:
+      version: ${{ steps.pins.outputs.version }}
+      sha512: ${{ steps.pins.outputs.sha512 }}
+      key: ${{ steps.pins.outputs.key }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - id: pins
+        run: |
+          set -euo pipefail
+          {
+            echo "version=${ENVTEST_K8S_VERSION}"
+            echo "sha512=${ENVTEST_ARCHIVE_SHA512}"
+            echo "key=envtest-${ENVTEST_K8S_VERSION}-linux-amd64-${ENVTEST_ARCHIVE_SHA512}"
+          } >>"${GITHUB_OUTPUT}"
+
+      # Saved at the end of the job when the key missed and the archive checked out.
+      - name: envtest archive (cache)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ steps.pins.outputs.key }}
+
+      - name: Download and check the archive
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+
+  operator-admission:
+    name: Operator admission (envtest, ${{ matrix.shard }})
+    needs: [envtest-cache]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # Each shard reports itself in an output of its own, and CI gate requires both: the result
+    # of a matrix job aggregates its shards, and a shard that never ran must not pass for one
+    # that did.
+    outputs:
+      admission: ${{ steps.passed.outputs.admission }}
+      barrier-0: ${{ steps.passed.outputs.barrier-0 }}
+      barrier-1: ${{ steps.passed.outputs.barrier-1 }}
+      barrier-2: ${{ steps.passed.outputs.barrier-2 }}
+      barrier-3: ${{ steps.passed.outputs.barrier-3 }}
+      workloads: ${{ steps.passed.outputs.workloads }}
+      workloads-apply: ${{ steps.passed.outputs.workloads-apply }}
+      controllers-units: ${{ steps.passed.outputs.controllers-units }}
+      controllers-tenant: ${{ steps.passed.outputs.controllers-tenant }}
+      controllers-routes: ${{ steps.passed.outputs.controllers-routes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: admission
+            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/
+          - shard: barrier-0
+            packages: ./internal/barrier/
+            mutants: 0/4
+          - shard: barrier-1
+            packages: ./internal/barrier/
+            run: ^TestMutationsAreCaught$
+            mutants: 1/4
+          - shard: barrier-2
+            packages: ./internal/barrier/
+            run: ^TestMutationsAreCaught$
+            mutants: 2/4
+          - shard: barrier-3
+            packages: ./internal/barrier/
+            run: ^TestMutationsAreCaught$
+            mutants: 3/4
+          - shard: workloads
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
+          - shard: workloads-apply
+            packages: ./internal/health/ ./internal/releaseapply/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
+          - shard: controllers-units
+            packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
+          - shard: controllers-tenant
+            packages: ./internal/tenant/ ./internal/platform/
+          - shard: controllers-routes
+            packages: ./internal/routes/ ./internal/app/ ./internal/canary/ ./internal/cellrouting/
+    env:
+      GOWORK: "off"
+      ENVTEST_K8S_VERSION: ${{ needs.envtest-cache.outputs.version }}
+      ENVTEST_ARCHIVE_SHA512: ${{ needs.envtest-cache.outputs.sha512 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+          # releaseapply holds its status schema table to the one at each release tag
+          # (TestStatusSchemaFollowsThePublishedReleases); one commit of each tag is enough.
+          fetch-tags: true
+
+      - id: go
+        uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: operators/go.mod
+          # Restore only: public-checks owns this scope and builds operators with GOWORK=off too.
+          scope: public
+
+      - name: helm (from infra/tools/tools.lock, SHA-256 verified)
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/helm.lock"
+          grep -P '^helm\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+          "${RUNNER_TEMP}/tools/helm" version --short
+
+      # The archive envtest-cache saved; install-envtest.sh checks its SHA-512 again and
+      # downloads nothing.
+      - name: envtest archive (from the envtest-cache job)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ needs.envtest-cache.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: envtest binaries
+        env:
+          ENVTEST_DOWNLOAD: never
+        run: |
+          set -euo pipefail
+          bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+          echo "KUBEBUILDER_ASSETS=${RUNNER_TEMP}/envtest" >>"${GITHUB_ENV}"
+
+      # TestStatusSchemaFollowsThePublishedReleases reads what each release published from
+      # published_status_schemas.json, so it needs no git; here, with the tags, the file is
+      # held to them (#1482).
+      - name: The published status schemas are what the release tags hold
+        if: matrix.shard == 'workloads-apply'
+        working-directory: loop-runtime/operators/internal/releaseapply
+        run: go run ./genpublished -check
+
+      - name: Admission tests
+        working-directory: loop-runtime/operators
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          RUN: ${{ matrix.run }}
+          MUTATIONTEST_SHARD: ${{ matrix.mutants }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<<"${PACKAGES}"
+          go test -count=1 -v ${RUN:+-run "${RUN}"} "${packages[@]}"
+
+      - id: passed
+        name: Report the shard passed
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: echo "${SHARD}=passed" >>"${GITHUB_OUTPUT}"
+
+  # The k6 load test scripts: a type check against the k6 0.52 API (@types/k6) and a lint,
+  # so a script that calls a function the library no longer exports, or reads a field
+  # that is not there, fails here instead of in a run against staging (#527). No load
+  # runs in CI. The Node on the runner image is enough: nothing here depends on a version.
+  k6-scripts:
+    name: k6 scripts (type check and lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Type check and lint
+        working-directory: infra/tests/performance/k6
+        run: |
+          set -euo pipefail
+          node --version
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run check
+
+  # The clone-runner image, built from its Dockerfile as the release builds it,
+  # and source-unpack run inside it as the user the clone step runs as. The
+  # Go tests compile source-unpack with the whole module at hand; only this
+  # build proves the image's offline stage still has every package it needs.
+  clone-runner-image:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the image and run source-unpack --self-check as UID 1000
+        run: |
+          set -euo pipefail
+          docker build -f infra/images/clone-runner/Dockerfile -t clone-runner:ci .
+          docker run --rm --user 1000 --entrypoint source-unpack clone-runner:ci --self-check
+          # The MinIO lifecycle job runs its jq in this image.
+          docker run --rm --user 1000 --entrypoint jq clone-runner:ci --version
+
+  # The final images of the API (with the controller) and of the tenant operator,
+  # built from their Dockerfiles as the release builds them and run as their pods
+  # run them: the API and the controller run the source path (pack, verify,
+  # unpack) as UID 1000 on a read-only root with a writable /tmp, and the tenant
+  # operator starts and answers --help. A fork pull request receives no secret
+  # for the private module and skips it.
+  source-images:
+    needs: changes
+    if: >-
+      always() && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+      - name: Build the API image and run the source path in it
+        env:
+          GOMOD_SSH_KEY: ${{ secrets.GOMOD_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          docker buildx build -f api/Dockerfile --secret id=gomod_ssh_key,env=GOMOD_SSH_KEY -t loop-runtime-api:ci --load .
+          for binary in /loop-runtime-api /loop-runtime-controller; do
+            docker run --rm --user 1000 --read-only --tmpfs /tmp:uid=1000,mode=0700 \
+              --entrypoint "$binary" loop-runtime-api:ci --source-self-check
+          done
+      - name: Build the tenant operator image and start it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.tenant-operator -t loop-runtime-tenant-operator:ci --load .
+          docker run --rm --read-only loop-runtime-tenant-operator:ci --help
+      - name: Build the cell operator image and start the delivery agent in it
+        run: |
+          set -euo pipefail
+          docker buildx build -f operators/Dockerfile.cell-operator -t loop-runtime-cell-operator:ci --load .
+          # Without credentials the agent must refuse to start, and say why: the binary
+          # parsed its settings and reached the cell's credentials.
+          if out=$(docker run --rm --read-only loop-runtime-cell-operator:ci --controller=delivery-agent \
+              --cell-id=cell-0 --gateway-url=https://cells.invalid --credentials-dir=/nonexistent 2>&1); then
+            echo "the delivery agent started without credentials" >&2
+            exit 1
+          fi
+          grep -F "load the cell's credentials from /nonexistent" <<<"$out"
+          # With credentials mounted as the kubelet mounts the chart's Secret (root's
+          # files, mode 0440, directory and files in the pod's fsGroup 65532), the image's
+          # user reads them and the agent goes on to the cluster, which this container has
+          # none of.
+          creds=$(mktemp -d)
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+            -subj /CN=cell-0 -keyout "$creds/tls.key" -out "$creds/tls.crt" 2>/dev/null
+          cp "$creds/tls.crt" "$creds/ca.crt"
+          # The files first: once the directory is root's, the runner cannot list it.
+          chmod 0440 "$creds"/*
+          sudo chown 0:65532 "$creds" "$creds"/*
+          sudo chmod 0750 "$creds"
+          if out=$(docker run --rm --read-only --group-add 65532 -v "$creds:/var/run/loop-runtime/cell:ro" \
+              loop-runtime-cell-operator:ci --controller=delivery-agent --cell-id=cell-0 \
+              --gateway-url=https://cells.invalid --credentials-dir=/var/run/loop-runtime/cell 2>&1); then
+            echo "the delivery agent started without a cluster" >&2
+            exit 1
+          fi
+          if grep -F "load the cell's credentials" <<<"$out"; then
+            echo "the image's user could not read credentials mounted as the chart mounts them" >&2
+            exit 1
+          fi
+          grep -F "kubeconfig" <<<"$out"
+      # Each image carries the license texts THIRD_PARTY_NOTICES describes. The operator images
+      # are distroless, with no shell to look inside, so the directory is copied out.
+      - name: The images carry their license texts
+        run: |
+          set -euo pipefail
+          carries() {
+            local image=$1; shift
+            local dir cid
+            dir=$(mktemp -d)
+            cid=$(docker create "$image")
+            docker cp "$cid:/licenses" "$dir/licenses"
+            docker rm "$cid" >/dev/null
+            if ! cmp THIRD_PARTY_NOTICES "$dir/licenses/THIRD_PARTY_NOTICES"; then
+              echo "::error::$image carries a THIRD_PARTY_NOTICES other than the repository's" >&2
+              exit 1
+            fi
+            if ! grep -q "The Go Authors" "$dir/licenses/go/LICENSE"; then
+              echo "::error::$image carries no license of the Go standard library" >&2
+              exit 1
+            fi
+            for f in "$@"; do
+              if [ ! -s "$dir/licenses/$f" ]; then
+                echo "::error::$image has no /licenses/$f" >&2
+                exit 1
+              fi
+            done
+            echo "$image: $(find "$dir/licenses" -type f | wc -l) license files"
+          }
+          carries loop-runtime-api:ci modules/github.com/jackc/pgx/v5/LICENSE \
+            migrate/github.com/golang-migrate/migrate/v4/LICENSE
+          carries loop-runtime-tenant-operator:ci modules/k8s.io/client-go/LICENSE \
+            third_party/kubernetes/LICENSE third_party/kubernetes/METADATA
+          carries loop-runtime-cell-operator:ci modules/k8s.io/client-go/LICENSE \
+            modules/sigs.k8s.io/controller-runtime/LICENSE third_party/kubernetes/LICENSE
+
+  # TLA+ models of the customer delivery protocol (#1064) and of the source
+  # archive objects (#1072), checked by TLC through formal.yml on a pull request
+  # that changes them and on every push. The deep profile of the delivery models
+  # needs more memory and time than a hosted runner has; it runs by hand on a
+  # dedicated host, never here.
+  formal-models:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/formal.yml
+
+  # The operator guards that need real controllers (cert-manager, Traefik, the Argo
+  # analysis controller), against a kind cell, through operator-apply-kind.yml: on a pull
+  # request that changes the operator or the cell it is tested in, and on every push. They
+  # need no secret.
+  operator-kind:
+    needs: changes
+    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/operator-apply-kind.yml
+
+  # Every proof the failure matrix (infra/tests/failure-matrix.yaml) still owes cites an issue,
+  # and the issue must be open. The unit suite checks the matrix offline; this job reads the
+  # issues from GitHub, so it holds the only token of the check, and no answer fails it. Skipped
+  # on a fork pull request for the reason go is: the module workspace needs the deploy key.
+  matrix-issues:
+    name: failure matrix issues are open
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    env:
+      GOPRIVATE: github.com/getloopscale/contracts
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          path: loop-runtime
+
+      - uses: ./loop-runtime/.github/actions/private-go-workspace
+        with:
+          ssh-key: ${{ secrets.GOMOD_SSH_KEY }}
+          cache-scope: infra
+
+      - name: Check that every owed proof cites an open issue
+        working-directory: loop-runtime/infra/tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          go test -count=1 -tags matrixissues -run '^TestFailureMatrixOwedProofsCiteOpenIssues$' ./unit/
 
   # ---------------------------------------------------------------------------
   # ONE required check. A required check that is SKIPPED reports as passing, so this job
@@ -523,7 +1226,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, go, race, tenant-isolation, public-checks]
+    needs: [changes, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -536,19 +1239,109 @@ jobs:
           CHANGES: ${{ needs.changes.result }}
           INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
           GO: ${{ needs.go.result }}
+          MATRIX_ISSUES: ${{ needs.matrix-issues.result }}
           RACE: ${{ needs.race.result }}
           TENANT: ${{ needs.tenant-isolation.result }}
           PUBLIC: ${{ needs.public-checks.result }}
+          K6_SCRIPTS: ${{ needs.k6-scripts.result }}
+          FORMAL: ${{ needs.formal-models.result }}
+          FORMAL_CHANGED: ${{ needs.changes.outputs.formal }}
+          CLONE_RUNNER: ${{ needs.clone-runner-image.result }}
+          CLONE_RUNNER_CHANGED: ${{ needs.changes.outputs.clone_runner }}
+          SOURCE_IMAGES: ${{ needs.source-images.result }}
+          SOURCE_IMAGES_CHANGED: ${{ needs.changes.outputs.source_images }}
+          ENVTEST_CACHE: ${{ needs.envtest-cache.result }}
+          OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
+          OPERATOR_ADMISSION_ADMISSION: ${{ needs.operator-admission.outputs.admission }}
+          OPERATOR_ADMISSION_BARRIER_0: ${{ needs.operator-admission.outputs.barrier-0 }}
+          OPERATOR_ADMISSION_BARRIER_1: ${{ needs.operator-admission.outputs.barrier-1 }}
+          OPERATOR_ADMISSION_BARRIER_2: ${{ needs.operator-admission.outputs.barrier-2 }}
+          OPERATOR_ADMISSION_BARRIER_3: ${{ needs.operator-admission.outputs.barrier-3 }}
+          OPERATOR_ADMISSION_WORKLOADS: ${{ needs.operator-admission.outputs.workloads }}
+          OPERATOR_ADMISSION_WORKLOADS_APPLY: ${{ needs.operator-admission.outputs.workloads-apply }}
+          OPERATOR_ADMISSION_CONTROLLERS_UNITS: ${{ needs.operator-admission.outputs.controllers-units }}
+          OPERATOR_ADMISSION_CONTROLLERS_TENANT: ${{ needs.operator-admission.outputs.controllers-tenant }}
+          OPERATOR_ADMISSION_CONTROLLERS_ROUTES: ${{ needs.operator-admission.outputs.controllers-routes }}
+          OPERATOR_KIND: ${{ needs.operator-kind.result }}
+          OPERATOR_KIND_CHANGED: ${{ needs.changes.outputs.operator_kind }}
+          PINS_CHANGED: ${{ needs.changes.outputs.preprod_pins }}
+          PREPROD_PINS: ${{ needs.preprod-pins.result }}
         run: |
           set -euo pipefail
           fail=0
           bad() { echo "::error::$*"; fail=1; }
 
+          # envtest-cache needs no secret either. When it fails, every envtest shard is skipped:
+          # name the cause first.
+          [ "$ENVTEST_CACHE" = success ] || bad "envtest-cache is $ENVTEST_CACHE: the envtest archive could not be downloaded or checked, see its log"
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
+          # k6-scripts depends on no secret either.
+          [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          # The delivery protocol models: required where a pull request changes them,
+          # skipped where it does not, required on a push. They need no secret.
+          if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
+          elif [ "$IS_PR" = true ]; then
+            [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
+          else
+            [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
+          fi
+          # The clone-runner image: required where a pull request changes what it is
+          # built from, skipped where it does not, required on a push.
+          if [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER on a pull request that changes the image"
+          elif [ "$IS_PR" = true ]; then
+            [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
+          else
+            [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER"
+          fi
+          # The final images of the API, the controller and the tenant operator:
+          # required where a pull request changes their code, skipped where it does
+          # not or on a fork (no secret for the private module), required on a push.
+          if [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
+            if [ "$SOURCE_IMAGES" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::source-images skipped: a fork pull request receives no secret for the private module"
+            else
+              [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES on a pull request that changes the images"
+            fi
+          elif [ "$IS_PR" = true ]; then
+            [ "$SOURCE_IMAGES" = skipped ] || bad "source-images is $SOURCE_IMAGES where the images did not change"
+          else
+            [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES"
+          fi
+          # Nor does operator-admission.
+          [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
+          [ "$OPERATOR_ADMISSION_ADMISSION" = passed ] || bad "the admission shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
+          # The operator guards in kind: required where a pull request changes what they
+          # cover, skipped where it does not, required on a push. They need no secret.
+          # Only an explicit "false" from the classification lets it skip.
+          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
+          elif [ "$IS_PR" = true ]; then
+            [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
+          else
+            [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND"
+          fi
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
+          fi
+
+          # Required only where the pull request changes preprod's pins, and skipped elsewhere.
+          if [ "$IS_PR" = true ] && [ "$PINS_CHANGED" = true ]; then
+            [ "$PREPROD_PINS" = success ] || bad "preprod-pins is $PREPROD_PINS on a pull request that changes the pins"
+          elif [ "$PREPROD_PINS" != skipped ]; then
+            bad "preprod-pins is $PREPROD_PINS where the pins did not change"
           fi
 
           if [ "$GO" != success ]; then
@@ -556,6 +1349,14 @@ jobs:
               echo "::notice::go skipped: a fork pull request receives no secret for the private module"
             else
               bad "go is $GO"
+            fi
+          fi
+
+          if [ "$MATRIX_ISSUES" != success ]; then
+            if [ "$MATRIX_ISSUES" = skipped ] && [ "$IS_FORK" = true ]; then
+              echo "::notice::matrix-issues skipped: a fork pull request receives no secret for the private module"
+            else
+              bad "matrix-issues is $MATRIX_ISSUES"
             fi
           fi
 

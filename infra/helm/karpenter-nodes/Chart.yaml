@@ -1,0 +1,10 @@
+apiVersion: v2
+name: karpenter-nodes
+description: |
+  The EC2NodeClasses and NodePools Karpenter starts a cluster's nodes from
+  (getloopscale/infra-modules#81). infra-live's eks-cluster module decides the pools and creates
+  their AWS side; this chart turns its `autoscaling` output into the objects, and refuses a pool
+  the account's service control policies would refuse or that has no limit.
+type: application
+version: 0.1.0
+appVersion: "1.15.5"

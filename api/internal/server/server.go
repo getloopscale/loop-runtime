@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/auth/authhttp"
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/bootstrap"
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
@@ -22,7 +23,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
-	"github.com/getloopscale/loop-runtime/api/internal/projects"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/rollbackhttp"
@@ -53,6 +53,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
 	sourceroutes "github.com/getloopscale/loop-runtime/api/internal/source/sourcehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
 	pkgdomain "github.com/getloopscale/loop-runtime/pkg/domain"
@@ -76,11 +77,16 @@ type Config struct {
 	ContextLogger  *pkglogging.ContextLogger
 	DB             healthhttp.DBHealthChecker
 	HealthServices []healthhttp.ServiceHealthChecker
-	TokenValidator mwauth.TokenValidator
-	MemberStore    mwauth.MembershipStore
-	ProjectStore   ports.ProjectStore
-	TenantCRMgr    ports.TenantCRManager
-	ProjectDeleter projects.Deleter
+	// DeployDependencies holds the last check of the deploy path's dependencies: the deep
+	// health shows it and the deploy, rollback and promote routes refuse while one is down
+	// (#1016). Nil refuses nothing.
+	DeployDependencies *healthhttp.DependencyMonitor
+	TokenValidator     mwauth.TokenValidator
+	MemberStore        mwauth.MembershipStore
+	ProjectStore       ports.ProjectStore
+	TenantCRMgr        ports.TenantCRManager
+	// ProjectDeletions records the deletions DELETE /api/v1/projects/... asks for (#1011).
+	ProjectDeletions projectshttp.DeletionScheduler
 	// PlanTierStore wires the canonical tier resolver (subscriptions.plan
 	// active row → PlanTier enum per ADR D4 of plan
 	// 2026-06-15-code-review-49-findings-remediation). nil-safe — when
@@ -101,9 +107,12 @@ type Config struct {
 	// environments row writes. nil-safe: when nil, ProjectHandler.Create
 	// behaves identically to the pre-T4.1 handler (TestProjectCreate_BackwardCompatNoEnsurer).
 	ProjectEnvEnsurer promotehttp.EnvironmentEnsurer
-	SourceStore       source.SourceStore
-	ObjectUploader    sourceroutes.ObjectUploader // optional: upload bundles to S3/Spaces for build access
-	SourceBucket      string                      // S3 bucket name for source bundles (env: SOURCE_BUCKET)
+	// ObjectUploader and SourceArchives are both required for the source
+	// upload route: an upload is stored as an archive the build downloads and
+	// recorded under the id a deploy names.
+	ObjectUploader sourceroutes.ObjectUploader
+	SourceArchives sourcearchive.Registry
+	SourceBucket   string // S3 bucket name for source archives (env: SOURCE_BUCKET)
 	// EnvBlocklistMode is how a reserved services.json env key is handled on
 	// upload (config.Config.EnvBlocklistMode, env LOOP_RUNTIME_ENV_BLOCKLIST_MODE).
 	// The zero value enforces.
@@ -115,7 +124,17 @@ type Config struct {
 	CellPlacement    bootstrap.CellPlacementEngine // ADR-0008: Cell assignment for new tenants
 	// EdgeRoute serves /internal/edge/route (host -> cell for the edge). Nil when no
 	// edge token is configured or the route index could not be built.
-	EdgeRoute      http.Handler
+	EdgeRoute http.Handler
+	// PlanLimits serves /internal/v1/tenants/{tenantID}/plan-limits behind the workload
+	// authenticator (workloadauth.Require). Nil when no service account may read it.
+	PlanLimits http.Handler
+	// PlatformEvents serves POST /internal/v1/events behind the workload authenticator. Nil
+	// when no service account may post events.
+	PlatformEvents http.Handler
+	// TenantProvisioning serves POST /internal/v1/tenants behind the workload authenticator.
+	// Nil leaves the route unregistered.
+	TenantProvisioning http.Handler
+
 	CellDiscovery  healthhttp.CellDiscoveryChecker // MEET-053 A-04: optional — nil for StaticRouter
 	ShutdownCtx    context.Context
 	ShutdownCancel context.CancelFunc
@@ -240,6 +259,10 @@ type RouteGuards struct {
 	// pulls, build minutes) against per-plan caps. Nil passes through and
 	// records the decision as `disabled`.
 	CostEnforcer *policy.CostEnforcer
+	// Standing answers the billing standing of a tenant's Account; the routes that build,
+	// deploy or change what runs refuse a suspended Account with it. Set together with
+	// PlanLimiter; nil passes through.
+	Standing standing.Source
 	// UpgradeURL is where a plan-limit refusal points the user.
 	UpgradeURL string
 	// PGPoolGate refuses mutations while the database pool is saturated

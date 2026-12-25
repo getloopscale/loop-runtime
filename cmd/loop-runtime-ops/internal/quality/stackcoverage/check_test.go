@@ -51,8 +51,8 @@ var runtimeRegistry = map[string]RuntimeDescriptor{
 // reported 7 phantom violations against types nobody had deleted by mistake.
 func TestStrategiesDerivedFromRuntimeRegistry(t *testing.T) {
 	cfg := setup(t, registrySrc, map[string]string{
-		"node-app": "framework: node\n",
-		"py-app":   "framework: fastapi\n",
+		"node-app": "runtime: node\n",
+		"py-app":   "runtime: python\n",
 	})
 	o, err := Check(cfg)
 	if err != nil {
@@ -79,8 +79,8 @@ var _ = map[string]RuntimeDescriptor{"ruby": {Name: "ruby", Strategy: &RubyStrat
 		`	"python": {Name: "python", Strategy: &PythonStrategy{}},
 	"ruby":   {Name: "ruby", Strategy: &RubyStrategy{}},`)
 	cfg := setup(t, src, map[string]string{
-		"node-app": "framework: node\n",
-		"py-app":   "framework: fastapi\n",
+		"node-app": "runtime: node\n",
+		"py-app":   "runtime: python\n",
 	})
 	o, err := Check(cfg)
 	if err != nil {
@@ -99,8 +99,8 @@ var _ = map[string]RuntimeDescriptor{"ruby": {Name: "ruby", Strategy: &RubyStrat
 func TestRegistryTypeMissing_Fail(t *testing.T) {
 	src := replaceOnce(registrySrc, "type PythonStrategy struct{}\n", "")
 	cfg := setup(t, src, map[string]string{
-		"node-app": "framework: node\n",
-		"py-app":   "framework: fastapi\n",
+		"node-app": "runtime: node\n",
+		"py-app":   "runtime: python\n",
 	})
 	o, err := Check(cfg)
 	if err != nil {
@@ -116,30 +116,30 @@ func TestRegistryTypeMissing_Fail(t *testing.T) {
 // exact defect #255 is about.
 func TestNoRegistry_Error(t *testing.T) {
 	cfg := setup(t, "package argo\ntype NodeStrategy struct{}\n", map[string]string{
-		"node-app": "framework: node\n",
+		"node-app": "runtime: node\n",
 	})
 	if _, err := Check(cfg); err == nil {
 		t.Error("expected an error when runtimeRegistry is absent, not a vacuous pass")
 	}
 }
 
-// A fixture whose framework value is quoted still maps to its language.
-func TestFrameworkQuotesStripped(t *testing.T) {
+// A fixture whose runtime value is quoted still maps to its language.
+func TestRuntimeQuotesStripped(t *testing.T) {
 	cfg := setup(t, registrySrc, map[string]string{
-		"node-app": "framework: node\n",
-		"py-app":   "framework: \"django\"\n",
+		"node-app": "runtime: node\n",
+		"py-app":   "runtime: \"python\"\n",
 	})
 	o, err := Check(cfg)
 	if err != nil {
 		t.Fatalf("Check: %v", err)
 	}
 	if !o.Pass {
-		t.Errorf("quoted framework should still map; missing=%v", o.Missing)
+		t.Errorf("quoted runtime should still map; missing=%v", o.Missing)
 	}
 }
 
 func TestMissingLanguagesFile_Error(t *testing.T) {
-	cfg := setup(t, registrySrc, map[string]string{"node-app": "framework: node\n"})
+	cfg := setup(t, registrySrc, map[string]string{"node-app": "runtime: node\n"})
 	cfg.LanguagesFile = filepath.Join(cfg.Root, "nonexistent.go")
 	if _, err := Check(cfg); err == nil {
 		t.Error("expected error for missing languages.go")
@@ -147,7 +147,7 @@ func TestMissingLanguagesFile_Error(t *testing.T) {
 }
 
 func TestMissingFixturesDir_Error(t *testing.T) {
-	cfg := setup(t, registrySrc, map[string]string{"node-app": "framework: node\n"})
+	cfg := setup(t, registrySrc, map[string]string{"node-app": "runtime: node\n"})
 	cfg.FixturesDir = filepath.Join(cfg.Root, "nope")
 	if _, err := Check(cfg); err == nil {
 		t.Error("expected error for missing fixtures dir")
@@ -156,8 +156,8 @@ func TestMissingFixturesDir_Error(t *testing.T) {
 
 func TestFixtureWithoutLoopRuntimeYAMLIgnored(t *testing.T) {
 	cfg := setup(t, registrySrc, map[string]string{
-		"node-app": "framework: node\n",
-		"py-app":   "framework: fastapi\n",
+		"node-app": "runtime: node\n",
+		"py-app":   "runtime: python\n",
 	})
 	// A dir with no loopzero.yaml must neither crash nor affect the result.
 	if err := os.MkdirAll(filepath.Join(cfg.FixturesDir, "empty"), 0o755); err != nil {

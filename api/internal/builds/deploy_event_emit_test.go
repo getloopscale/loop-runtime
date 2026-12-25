@@ -45,7 +45,7 @@ func TestStageDeployFailed_EmitsCustomerSafePayload(t *testing.T) {
 	if cap.ev.EventType != "deploy.failed" {
 		t.Errorf("EventType = %q, want deploy.failed", cap.ev.EventType)
 	}
-	if cap.ev.TenantID != "tn-1" || cap.ev.ProjectID != "my-proj" || cap.ev.CorrelationID != "corr-1" {
+	if cap.ev.TenantID != "tn-1" || cap.ev.Payload["project"] != "my-proj" || cap.ev.CorrelationID != "corr-1" {
 		t.Errorf("scoping/correlation wrong: %+v", cap.ev)
 	}
 	if !strings.HasPrefix(cap.ev.TransitionID, "dpx-") {

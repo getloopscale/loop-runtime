@@ -7,7 +7,6 @@ package loopruntimeapipublished_test
 // (infra/helm/loop-runtime-api) used to guarantee, now expressed through typed values.
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
@@ -199,9 +198,11 @@ func TestAPIBootstrapInstall_PinsTheNodePortTheServerlbPublishes(t *testing.T) {
 	require.Equal(t, int32(30001), svc.Spec.Ports[0].NodePort, "k3d maps 30001 to host port 13001 (F-01)")
 }
 
-// The two grants the bootstrap install needs beyond the published RBAC are behind
-// values that default off, so an ArgoCD install keeps the narrower grant.
-func TestAPIInstall_ExtraGrantsAreOffByDefaultAndOnForTheBootstrap(t *testing.T) {
+// The Applications grant the bootstrap install needs beyond the published RBAC is behind a
+// value that defaults off, so an ArgoCD install keeps the narrower grant. The control-plane
+// Role is in both installs: the API's Secret and platform CR calls need it everywhere, and
+// infra/tests/charts pins its rules (#1374).
+func TestAPIInstall_ApplicationsGrantIsOffByDefaultAndTheControlPlaneRoleIsAlwaysOn(t *testing.T) {
 	t.Parallel()
 	hasApplications := func(out string) bool {
 		var role rbacV1.ClusterRole
@@ -215,21 +216,30 @@ func TestAPIInstall_ExtraGrantsAreOffByDefaultAndOnForTheBootstrap(t *testing.T)
 		}
 		return false
 	}
+	controlPlaneRole := func(out string) rbacV1.Role {
+		roles := chartrender.SplitYAMLByKind(out, "Role")
+		require.Len(t, roles, 1)
+		var role rbacV1.Role
+		require.NoError(t, yaml.Unmarshal([]byte(roles[0]), &role))
+		return role
+	}
 
 	published := renderInstall(t, "", nil)
 	require.False(t, hasApplications(published), "rbac.argocdApplications must default off")
-	require.Empty(t, chartrender.SplitYAMLByKind(published, "Role"), "rbac.controlPlaneSecrets must default off")
-
 	bootstrap := renderBootstrap(t, nil)
 	require.True(t, hasApplications(bootstrap), "the bootstrap API patches and deletes ArgoCD Applications")
-	roles := chartrender.SplitYAMLByKind(bootstrap, "Role")
-	require.Len(t, roles, 1)
-	var role rbacV1.Role
-	require.NoError(t, yaml.Unmarshal([]byte(roles[0]), &role))
-	require.Len(t, role.Rules, 1)
-	require.Equal(t, []string{"secrets"}, role.Rules[0].Resources)
-	require.NotContains(t, role.Rules[0].Verbs, "list", "the namespaced grant names what it needs, not a listing")
-	require.False(t, strings.Contains(roles[0], "ClusterRole"), "the secrets grant is namespaced, never cluster-wide")
+
+	for name, out := range map[string]string{"published": published, "bootstrap": bootstrap} {
+		role := controlPlaneRole(out)
+		for _, r := range role.Rules {
+			for _, res := range r.Resources {
+				if res == "secrets" {
+					require.NotContains(t, r.Verbs, "list", "%s: the namespaced grant names what it needs, not a listing", name)
+					require.NotContains(t, r.Verbs, "watch", "%s: the namespaced grant names what it needs, not a listing", name)
+				}
+			}
+		}
+	}
 }
 
 // `optional: true` is what lets a dependency vanish without startup saying anything

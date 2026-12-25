@@ -1,0 +1,46 @@
+# The identity of infra-live's preprod-clusters action `diagnose`: its IAM role reaches core,
+# build and the cells through an EKS access entry in the group loopscale:diagnose, and this is
+# all that group may do there. It reads the platform's state and nothing secret: no Secret, no
+# exec or attach, no logs, no port-forward, no write of any kind. install.sh applies it in the
+# stage middlewares. infra/tests/unit/preprod_diagnose_rbac_test.go holds it to that.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: loopscale-diagnose
+  labels: { app.kubernetes.io/part-of: loop-runtime }
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, endpoints, events, nodes, namespaces, persistentvolumeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, statefulsets, daemonsets]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes, middlewares]
+    verbs: [get, list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list, watch]
+  - apiGroups: [karpenter.sh]
+    resources: [nodepools, nodeclaims]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  # Which cell each tenant was placed on (spec.cellID). The CRD exists on core only; the rule
+  # grants nothing on the other clusters.
+  - apiGroups: [runtime.getloopscale.com]
+    resources: [tenants]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: loopscale-diagnose
+  labels: { app.kubernetes.io/part-of: loop-runtime }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: loopscale-diagnose }
+subjects:
+  - { apiGroup: rbac.authorization.k8s.io, kind: Group, name: "loopscale:diagnose" }

@@ -24,6 +24,8 @@
 -- every column list — sqlc enforces compile-time consistency.
 
 -- name: InsertRelease :one
+-- project_ref is the project of the release's build, which the build took from
+-- the project row of its name when it was submitted (#909, migration 000086).
 INSERT INTO releases (
   id,
   build_id,
@@ -42,9 +44,11 @@ INSERT INTO releases (
   image_digest,
   image_signature,
   image_signed_at,
-  image_attestation_rekor_url
+  image_attestation_rekor_url,
+  project_ref
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+  (SELECT b.project_ref FROM builds b WHERE b.id = $2 AND b.tenant_id = $3)
 )
 RETURNING *;
 
@@ -83,10 +87,13 @@ LIMIT 1;
 -- name: GetPreviousRelease :one
 -- Returns the most-recent SUPERSEDED-or-ROLLED-BACK release for a (tenant,
 -- project, env) tuple — the canonical "what should we rollback to?" query.
+-- Only the releases of the project that has the name now: a deleted project's
+-- releases keep the name in project_id but lost their project_ref (#909).
 SELECT * FROM releases
-WHERE tenant_id = $1
-  AND project_id = $2
-  AND environment = $3
+WHERE releases.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
+  AND environment = sqlc.arg(environment)
   AND status IN ('SUPERSEDED', 'ROLLED_BACK')
 ORDER BY created_at DESC
 LIMIT 1;
@@ -105,12 +112,15 @@ LIMIT 1;
 -- name: ListReleasesByEnv :many
 -- Paginated list of releases for a (tenant, project, env) tuple. Includes
 -- ARCHIVED unless caller filters. Limit is enforced at the caller.
+-- Same project scope as GetPreviousRelease: the rollback lookup by build id
+-- reads it, and must not find a deleted project's release (#909).
 SELECT * FROM releases
-WHERE tenant_id = $1
-  AND project_id = $2
-  AND environment = $3
+WHERE releases.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
+  AND environment = sqlc.arg(environment)
 ORDER BY created_at DESC
-LIMIT $4;
+LIMIT sqlc.arg('limit');
 
 -- name: SetReleaseGitCommit :one
 -- Records the git commit SHA on a release after the gitops push completes.

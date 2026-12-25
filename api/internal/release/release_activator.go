@@ -204,7 +204,6 @@ func (k ActivationKernel) Activate(
 	if _, err := k.Releases.UpdateStatus(ctx, tx, release.ID, string(statemachine.RPEventSyncCompleted)); err != nil {
 		return fmt.Errorf("activate release: transition to ACTIVE: %w", err)
 	}
-	recordActivationMetrics(release, durationSecs)
 
 	// Step 4: Emit deploy.live SSE event.
 	liveData := events.SafeJSONMarshal(map[string]interface{}{
@@ -226,6 +225,10 @@ func (k ActivationKernel) Activate(
 	if err := k.emitCompleted(ctx, release, apps, durationSecs); err != nil {
 		return err
 	}
+
+	// After the last step that can fail: a failed activation is rolled back and retried,
+	// and must not count as a deploy.
+	recordActivationMetrics(release, durationSecs)
 
 	// Step 7: Notify external systems (GitHub commit status, etc.)
 	// T6.4 of deep-review-remediation-plan (closes find_code_004 / CODE-004 MEDIUM).
@@ -273,10 +276,11 @@ func (k ActivationKernel) supersedePrevious(ctx context.Context, tx db.DBTX, rel
 	return nil
 }
 
-// recordActivationMetrics observes convergence (PENDING → ACTIVE, T1-8) and the
+// recordActivationMetrics counts the deploy and observes convergence (PENDING → ACTIVE, T1-8) and the
 // end-to-end deploy duration, which callers compute as time.Since(build.CreatedAt).
 // Deploy lead time is the same value in a separate histogram for SLO tracking.
 func recordActivationMetrics(release *db.Release, durationSecs int) {
+	metrics.DeploysTotal.WithLabelValues(release.TenantID, release.Environment, metrics.DeploySucceeded).Inc()
 	metrics.ReleaseConvergenceDuration.WithLabelValues(release.TenantID, release.Environment).
 		Observe(time.Since(release.CreatedAt).Seconds())
 	metrics.DeployDuration.WithLabelValues(release.TenantID, release.Environment).Observe(float64(durationSecs))
@@ -300,8 +304,6 @@ func (k ActivationKernel) stageDeploySucceeded(ctx context.Context, tx db.DBTX, 
 		TransitionID:  "dpx-" + uuid.NewString(),
 		EventType:     "deploy.succeeded",
 		TenantID:      release.TenantID,
-		ProjectID:     release.ProjectID,
-		DeployID:      deployID,
 		CorrelationID: release.CorrelationID,
 		Payload: map[string]any{
 			"event":       "deploy.succeeded",

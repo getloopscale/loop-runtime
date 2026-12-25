@@ -2,12 +2,14 @@ project: e2e-project
 
 apps:
   api:
+    runtime: node
+    start: node index.js
     type: server
-    framework: node
     path: apps/api
     port: 3000
 
   worker:
+    runtime: node
+    start: node index.js
     type: worker
-    framework: node
     path: apps/worker

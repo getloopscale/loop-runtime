@@ -54,10 +54,10 @@ func readStagingPillars(t *testing.T) stagingPillars {
 	return p
 }
 
-// validateJourneys is the default label filter of infra/staging/validate.sh, split on ||.
+// validateJourneys is the default label filter of infra/validate/validate.sh, split on ||.
 func validateJourneys(t *testing.T) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ var requiredScreens = map[string][]string{
 	"sandboxes":      {"Sandboxes", "Sandbox detail"},
 	"artifacts":      {"Artifacts", "Artifact detail", "Share"},
 	"memory":         {"Overview", "Memories", "Episodes", "Playground", "Entities", "Graph", "Skills", "Exports", "Webhooks"},
-	"knowledge-base": {"Overview", "Collections", "Connectors", "Documents", "Wiki", "Ask", "GraphRAG", "Analytics"},
+	"knowledge-base": {"Home", "Ask", "Spaces", "Space", "Find in a space", "Map of links", "Sources", "Insights"},
 	"prompts":        {"Overview", "Catalog", "New revision"},
 	"skills":         {"Overview", "Catalog", "Discovery", "New skill", "Distribution"},
 	"trust":          {"Overview", "Violations", "Guardrails", "Enforcement"},
@@ -216,7 +216,7 @@ func TestTheScreenPassRunsThePlaywrightImageOfItsPackage(t *testing.T) {
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(version) {
 		t.Fatalf("@playwright/test is %q, want an exact version", version)
 	}
-	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	script, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,11 +432,14 @@ func TestTheScreenPassPacesItsCallsWithinTheIdentityBudget(t *testing.T) {
 	}
 }
 
-// The screen pass opens the validation project's screens, and app-lifecycle step 8 deletes
-// that project. Which journey ran last used to decide whether it existed (#426), so the pass
-// sets it up itself before the first screen. The behaviour is in project.test.mjs; Node is
-// a prerequisite, as for the edge Worker tests, so its absence fails.
-func TestTheScreenPassSetsUpTheValidationProject(t *testing.T) {
+// The screen pass opens the {project} screens in a project of its own, with the probe app
+// deployed: it read the journeys' staging-validate before, which app-lifecycle deletes (#426,
+// #1038). The project lives as long as the whole pass: Playwright restarts its worker after a
+// failed screen and runs beforeAll and afterAll again there, so a setup in those hooks was
+// redone after each failure and its second run stopped every later screen (#1058). The global
+// setup runs once, and the teardown it returns runs once at the end. The behaviour is in
+// project.test.mjs; Node is a prerequisite, as for the edge Worker tests, so its absence fails.
+func TestTheScreenPassSetsUpAndRemovesItsOwnProjectOncePerPass(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal("node is not on PATH; it is a prerequisite for the screen pass tests")
@@ -445,11 +448,22 @@ func TestTheScreenPassSetsUpTheValidationProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project.test.mjs failed: %v\n%s", err, out)
 	}
-	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens/screens.spec.mjs"))
-	if err != nil {
-		t.Fatal(err)
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/screens", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
-	if !regexp.MustCompile(`(?s)test\.beforeAll\(.*?ensureProject\(`).Match(spec) {
-		t.Error("screens.spec.mjs does not call ensureProject in test.beforeAll")
+	m := regexp.MustCompile(`globalSetup:\s*'\./([\w-]+\.mjs)'`).FindStringSubmatch(read("playwright.config.mjs"))
+	if m == nil {
+		t.Fatal("playwright.config.mjs names no globalSetup: the pass's project would be set up again in every worker")
+	}
+	setup := read(m[1])
+	if !regexp.MustCompile(`(?s)export default async function.*?setUpProject\(.*?return async \(\) =>.*?tearDownProject\(`).MatchString(setup) {
+		t.Errorf("%s does not set up the project and return the teardown that deletes it", m[1])
+	}
+	if spec := read("screens.spec.mjs"); strings.Contains(spec, "setUpProject(") || strings.Contains(spec, "tearDownProject(") {
+		t.Error("screens.spec.mjs sets up or deletes the project itself, which Playwright repeats in every worker it starts")
 	}
 }

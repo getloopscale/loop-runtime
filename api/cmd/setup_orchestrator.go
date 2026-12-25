@@ -18,6 +18,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/logs/logshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projectmetrics/projectmetricshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/projects"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
 	"github.com/getloopscale/loop-runtime/api/internal/release/argocdhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/promotehttp"
 	"github.com/getloopscale/loop-runtime/api/internal/release/releaseadapter"
@@ -134,6 +135,8 @@ type OrchestratorDeps struct {
 	BuildListHandler    *buildshttp.BuildListHandler
 	BuildStatsHandler   *buildshttp.BuildStatsHandler // J-06 D2 — Overview deploys aggregate
 	ProjectDeleter      projects.Deleter
+	ProjectDeletions    projects.DeletionScheduler
+	TenantRepositories  registrycleanup.Repositories
 	ArgoCallbackHandler *argocdhttp.ArgoCallbackHandler
 	// ReleaseStatuses reads the deploy outcome of builds; nil when the release
 	// store cannot answer it.
@@ -142,6 +145,9 @@ type OrchestratorDeps struct {
 	DeployFailures buildshttp.DeployFailureLookup
 	// GitOpsPusher is nil in a boot that has no GitOps repository.
 	GitOpsPusher *gitops.GiteaGitOpsPusher
+	// ReleaseScaler delivers stored scaling configs; nil without GitOps.
+	// main gives it the cell capacity admission (#1027).
+	ReleaseScaler *scaling.ReleaseScaler
 }
 
 // setupOrchestrator creates the build orchestrator, logs, rollback, status,
@@ -161,6 +167,16 @@ func deployEnvironmentSecrets(k8sDeps *K8sDeps, logger *slog.Logger) deploycontr
 		return nil
 	}
 	return confirmation
+}
+
+// promotionSecretResyncer is how a promote writes the target environment's
+// stored secrets to its cluster. It is nil under the same conditions as the
+// resync of a deploy.
+func promotionSecretResyncer(stores *StoreDeps, k8sDeps *K8sDeps, logger *slog.Logger) release.PromotionSecretResyncer {
+	if resyncer := newSecretResyncer(stores, k8sDeps, logger); resyncer != nil {
+		return resyncer
+	}
+	return nil
 }
 
 // promotionAppExposer is how a promote makes its apps reachable in the target
@@ -194,8 +210,10 @@ func setupOrchestrator(
 	envEnsurer *environments.EnvironmentEnsurer,
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
+	promotedSecrets release.PromotionSecretResyncer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
+	tenantRepositories registrycleanup.Repositories,
 ) *OrchestratorDeps {
 	// The orchestrator builds its OWN project store for the deploy-time
 	// EnsureProject path (`loopscale deploy <new-name>`). It is wired through the same
@@ -222,8 +240,7 @@ func setupOrchestrator(
 	}
 
 	// One container delivery activator serves both build activation and
-	// rollback, so the two write through the same outbox and read manifests
-	// back with the same reader. It used to be built inside NewBuildOrchestrator
+	// rollback, so the two write through the same outbox. It used to be built inside NewBuildOrchestrator
 	// as a fallback, which hid a concrete sqlc store in the build package and
 	// left rollback on a separate inline copy of the same delivery steps.
 	delivery := release.NewContainerDeliveryActivator(release.ContainerDeliveryDeps{
@@ -233,7 +250,6 @@ func setupOrchestrator(
 		Sync:              workflows.SyncClient,
 		Locker:            stores.Locker,
 		GitOps:            workflows.GitOpsPusher,
-		GitReader:         workflows.GitOpsPusher,
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		// Sprint 6 / T3.1: per-app attestation persistence (signature + SBOM).
 		// T1.3b: the sqlc-backed wrapper preserves the ALL-signed atomicity
@@ -245,7 +261,7 @@ func setupOrchestrator(
 		Secrets:          deploySecrets,
 	})
 
-	var signedImages builds.SignedImageFinder = store.NewAppAttestationStoreSqlc(dbAdapter)
+	var imageRegistry builds.ImageRegistry
 	if cfg.TenantRegistryECR {
 		// The lifecycle policy of the tenant repositories expires old images; a reused
 		// digest the registry no longer holds is built again (#73).
@@ -255,23 +271,27 @@ func setupOrchestrator(
 			logger.Error("the tenant registry check cannot start", "error", err)
 			os.Exit(1)
 		}
-		signedImages = &imagecheck.PresentImages{Finder: signedImages, Registry: registry, RegistryURL: cfg.RegistryURL}
+		imageRegistry = &imagecheck.PresentImages{Registry: registry, RegistryURL: cfg.RegistryURL}
 	}
-	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
-		BuildStore:        stores.BuildStore,
-		ReleaseStore:      stores.ReleaseStore,
-		EnvTargetStore:    stores.EnvTargetStore,
-		ProjectStore:      buildProjectStore, // M5: cap-checker-wired store (closes #106)
-		EventStore:        stores.PgEventStore,
-		Workflow:          workflows.WorkflowSubmitter,
-		Sync:              workflows.SyncClient,
-		Locker:            stores.Locker,
-		GitOps:            workflows.GitOpsPusher,
-		Delivery:          delivery,
-		RegistryURL:       cfg.RegistryURL,
-		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
-		PlanCap:           planCap,
-		ScalingResolver:   scalingResolver, // B40
+	// Project deletions run in the deletion worker (#1011); the orchestrator refuses a deploy
+	// to a project or environment being deleted.
+	projectDeletionStore := &store.PostgresProjectDeletionStore{DB: dbAdapter}
+	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
+		// A build resolves its source reference to the archive it downloads.
+		Sources:         stores.SourceArchives,
+		Deletions:       projectDeletionStore,
+		BuildStore:      stores.BuildStore,
+		ReleaseStore:    stores.ReleaseStore,
+		EnvTargetStore:  stores.EnvTargetStore,
+		ProjectStore:    buildProjectStore, // M5: cap-checker-wired store (closes #106)
+		EventStore:      stores.PgEventStore,
+		Workflow:        workflows.WorkflowSubmitter,
+		Sync:            workflows.SyncClient,
+		Locker:          stores.Locker,
+		GitOps:          workflows.GitOpsPusher,
+		Delivery:        delivery,
+		PlanCap:         planCap,
+		ScalingResolver: scalingResolver, // B40
 		// T1.2 mitigation #3 of MEET-2026-05-12: per-sign cosign audit
 		// log. AuditLogger reuses WriteAuditLog as the canonical SQL.
 		AuditLogger: &store.AuditLogger{DB: dbAdapter},
@@ -285,10 +305,11 @@ func setupOrchestrator(
 		// J-16 slice 3 (MEET-2026-07-04-001): deploy.failed outbox emit on the
 		// build-completed FAILED path.
 		DeployEventStore: store.NewDeployEventStoreSqlc(),
-		// A second build of a commit reuses the images an earlier build of it
-		// signed: the commit-SHA tag is immutable, so a rebuild cannot be pushed.
-		SignedImages: signedImages,
-	})
+		// A second build of a commit and source archive reuses the images an
+		// earlier build of them signed, by digest, instead of building them again.
+		SignedImages:  store.NewAppAttestationStoreSqlc(dbAdapter),
+		ImageRegistry: imageRegistry,
+	}))
 
 	buildOrchestrator := &buildsadapter.BuildOrchestratorAdapter{
 		Orch:       orch,
@@ -337,17 +358,27 @@ func setupOrchestrator(
 			Locker:   stores.Locker,
 			GitOps:   workflows.GitOpsPusher,
 			Sync:     workflows.SyncClient,
+			// A sync another ArgoCD operation holds back waits here for the
+			// scale-sync loop (#686). Inserted under the caller's tenant.
+			Queue: &store.PostgresScaleSyncQueue{DB: dbAdapter},
+			// The tenant's plan, read the way the deploy and the domain provisioner
+			// read it, so a scale renders the deployed PriorityClass (#682). On the
+			// cross-tenant pool: an Account's plan may sit on a sibling tenant.
+			Plans: store.NewPlanLimitsStore(projectCap.crossTenant, cfg.BillingStanding),
 			Render: scaling.RenderSettings{
-				RegistryURL:         cfg.RegistryURL,
-				BaseDomain:          cfg.BaseDomain,
-				ClusterIssuer:       cfg.ClusterIssuer,
-				PrometheusAddress:   cfg.PrometheusAddress,
-				ProgressiveDelivery: cfg.ProgressiveDelivery,
-				LeanResources:       cfg.LeanResources,
+				RegistryURL:           cfg.RegistryURL,
+				BaseDomain:            cfg.BaseDomain,
+				ClusterIssuer:         cfg.ClusterIssuer,
+				CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+				PrometheusAddress:     cfg.PrometheusAddress,
+				ProgressiveDelivery:   cfg.ProgressiveDelivery,
+				LeanResources:         cfg.LeanResources,
 			},
 		}
-		// The rolled back manifests carry the replica count of the older
-		// release; the saved config goes back over them (#116).
+		// A rollback renders the older release for the environment as it is
+		// now (#625). The saved config is delivered once more at the end, for a
+		// scale saved while the rollback ran (#116).
+		rollbackDeps.Renderer = releaseScaler
 		rollbackDeps.SavedScale = releaseScaler
 	}
 	rollbackOrch := release.NewRollbackOrchestrator(rollbackDeps)
@@ -361,7 +392,7 @@ func setupOrchestrator(
 	promotionOrch := release.NewPromotionOrchestrator(release.PromotionOrchestratorDeps{
 		Releases:   stores.ReleaseStore,
 		EnvTargets: stores.EnvTargetStore,
-		GitReader:  workflows.GitOpsPusher,
+		Renderer:   releaseScaler,
 		GitPusher:  workflows.GitOpsPusher,
 		Sync:       workflows.SyncClient,
 		Locker:     stores.Locker,
@@ -374,6 +405,8 @@ func setupOrchestrator(
 		// Tilt dev where LOOP_RUNTIME_PUBLIC_DOMAIN is unset). Mirrors the canonical
 		// pattern already applied to ReleaseConvergenceLoop + SyncCallbackActivator.
 		Apps:         promotedApps,
+		SecretResync: promotedSecrets,
+		Secrets:      deploySecrets,
 		PublicDomain: cfg.PublicDomain,
 		Logger:       logger,
 	})
@@ -453,6 +486,7 @@ func setupOrchestrator(
 		return changed, err
 	}
 	scaleHandler := scalinghttp.NewScaleHandler(projectStore, scaleApply, cfg.KEDAEnabled)
+	scaleHandler.SetProgressiveDelivery(cfg.ProgressiveDelivery)
 	// Refuse a scale of an app the environment's active release does not declare:
 	// such a config scales nothing, yet the request answered 200.
 	scaleHandler.SetAppLookup(scaling.ReleaseAppLookup{Releases: stores.ReleaseStore})
@@ -506,8 +540,13 @@ func setupOrchestrator(
 		&buildsadapter.BuildStatsStoreAdapter{Store: store.NewBuildStoreSqlc(dbAdapter)},
 	)
 
-	// Project deleter — orchestrates project removal across DB, GitOps, and builds.
-	// WorkflowCanceller stops running Argo Workflows during deletion (DF-2.1).
+	// Project deleter: the deletion worker on the leader runs it for each recorded deletion,
+	// under the deletion's tenant (#1011). WorkflowCanceller stops running Argo Workflows
+	// during deletion (DF-2.1).
+	var projectRegistry projects.ProjectDeleteRegistry
+	if tenantRepositories != nil {
+		projectRegistry = registrycleanup.ProjectRegistry{Lister: projectDeletionStore, Repositories: tenantRepositories}
+	}
 	projectDeleter := projects.NewProjectDeleter(projects.ProjectDeleterDeps{
 		BuildStore:        stores.BuildStore,
 		EnvTargetStore:    stores.EnvTargetStore,
@@ -517,9 +556,10 @@ func setupOrchestrator(
 		Locker:            stores.Locker,
 		GitOps:            workflows.GitOpsPusher,
 		WorkflowCanceller: workflows.WorkflowSubmitter,
-		Sync:              workflows.SyncClient,
 		Environments:      projectEnvironments,
 		Repositories:      projectRepositories,
+		Registry:          projectRegistry,
+		Demands:           &store.PostgresEnvironmentDemandCleaner{DB: dbAdapter},
 	})
 
 	// ArgoCD sync callback activator — processes webhook from ArgoCD Notifications.
@@ -548,6 +588,7 @@ func setupOrchestrator(
 	argoCallbackHandler := argocdhttp.NewArgoCallbackHandler(syncCallbackActivator, logger, cfg.ArgoCallbackSecret)
 
 	return &OrchestratorDeps{
+		ReleaseScaler:       releaseScaler,
 		GitOpsPusher:        workflows.GitOpsPusher,
 		ReleaseStatuses:     releaseStatuses,
 		DeployFailures:      stores.PgEventStore,
@@ -563,6 +604,8 @@ func setupOrchestrator(
 		BuildListHandler:    buildListHandler,
 		BuildStatsHandler:   buildStatsHandler,
 		ProjectDeleter:      projectDeleter,
+		ProjectDeletions:    projects.DeletionScheduler{Store: projectDeletionStore, Targets: stores.EnvTargetStore},
+		TenantRepositories:  tenantRepositories,
 		ArgoCallbackHandler: argoCallbackHandler,
 	}
 }
@@ -577,4 +620,17 @@ func metricsPrometheusURL(cfg config.Config) string {
 		return cfg.DataPlanePollerPrometheusURL
 	}
 	return cfg.PrometheusAddress
+}
+
+// orchestratorDeps completes parts with every dependency the build orchestrator takes from
+// the configuration. A field of builds.BuildOrchestratorDeps that comes from the
+// configuration is set here and nowhere else, so the wiring test sees each one.
+func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) builds.BuildOrchestratorDeps {
+	parts.RegistryURL = cfg.RegistryURL
+	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
+	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
+	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
+	return parts
 }

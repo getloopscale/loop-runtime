@@ -5,9 +5,11 @@ package argo
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	forge "github.com/getloopscale/argo-workflows-go"
 	"github.com/getloopscale/argo-workflows-go/model"
@@ -193,6 +195,10 @@ func (b *WorkflowBuilder) Build(spec deploycontracts.WorkflowSpec) (*forge.Workf
 	if spec.Plan == nil || len(spec.Plan.Apps) == 0 {
 		return nil, fmt.Errorf("argo: WorkflowSpec.Plan must be non-nil with at least one app (legacy spec.Apps fallback deleted in T1.3 CR-2)")
 	}
+	if !sourcearchive.ValidDigest(spec.SourceDigest) || spec.SourceSize <= 0 || !sourcearchive.ValidObjectID(spec.SourceObjectID) {
+		return nil, fmt.Errorf("argo: WorkflowSpec needs the digest, size and object of its source archive, got %q, %d and %q",
+			spec.SourceDigest, spec.SourceSize, spec.SourceObjectID)
+	}
 	// Group apps by `ResolveStrategyForApp`: a monorepo with node and python
 	// cannot run one's Dockerfile generation over the other. (This used to
 	// describe a `UserDockerfileStrategy` group for `build: dockerfile` apps;
@@ -319,7 +325,7 @@ func (b *WorkflowBuilder) appDeliveryTemplates(spec deploycontracts.WorkflowSpec
 			InsecureSkipSCT:  b.infraParams.CosignInsecureSkipSCT, // T1.2 CR-1 fix
 			SignerImage:      b.infraParams.CosignImage,
 		}),
-		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA,
+		syftScanTemplate(spec.TenantID, spec.ProjectID, spec.CommitSHA, spec.BuildID,
 			appPlan.AppName, appPlan.ImageTag, b.infraParams.RegistryInsecure, b.infraParams.SyftImage,
 			b.infraParams.objectStore()),
 	}
@@ -426,14 +432,15 @@ func (b *WorkflowBuilder) newWorkflowCR(spec deploycontracts.WorkflowSpec, templ
 // restore-cache -> validate -> install -> build/scan -> dockerfile, then the
 // per-app delivery tasks hang off their group's dockerfile step.
 func (b *WorkflowBuilder) buildMainDAG(spec deploycontracts.WorkflowSpec, groups []languageGroup) (*forge.DAG, error) {
-	// The CWT downloads source from MinIO (production) or clones from Gitea
-	// (local dev): build-id is the commit SHA for the MinIO path, project-id
-	// the Gitea repo name. One clone is shared by every language.
+	// The CWT downloads the tenant's source archive by digest from object
+	// storage and refuses it unless its SHA-256 and length match: no Git, no
+	// repository. One download is shared by every language.
 	tasks := []*forge.Task{
 		cwtTask("clone-repo", "loop-runtime-clone", "clone-repo", nil, map[string]string{
-			"tenant-id":  spec.TenantID,
-			"project-id": spec.ProjectID,
-			"build-id":   spec.CommitSHA,
+			"tenant-id":     spec.TenantID,
+			"source-digest": spec.SourceDigest,
+			"source-object": spec.SourceObjectID,
+			"source-size":   strconv.FormatInt(spec.SourceSize, 10),
 		}),
 	}
 	for _, g := range groups {
@@ -446,7 +453,17 @@ func (b *WorkflowBuilder) buildMainDAG(spec deploycontracts.WorkflowSpec, groups
 		tasks = append(tasks, b.appDeliveryTasks(spec, groups, appPlan)...)
 	}
 
-	dag := &forge.DAG{Name: entrypointName}
+	// Every task is a target. Argo grades a DAG by its targets, its leaves by default, and
+	// an omitted target takes the phase of the branch above it. The SBOM step is a leaf
+	// that tolerates failure, so with the default targets a failed image step, omitting
+	// the SBOM after it, left the Workflow Succeeded (#1019). Naming every task makes a
+	// failed step fail the Workflow, while the SBOM's own failure is still tolerated by
+	// its continueOn.
+	names := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		names = append(names, task.Name)
+	}
+	dag := &forge.DAG{Name: entrypointName, Target: strings.Join(names, " ")}
 	if err := dag.AddTasks(tasks...); err != nil {
 		return nil, err
 	}

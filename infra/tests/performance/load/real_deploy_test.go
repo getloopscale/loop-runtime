@@ -4,10 +4,18 @@
 package load
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -62,7 +70,7 @@ func TestRealDeploy_L1_10Tenants(t *testing.T) {
 	t.Logf("  Domain:  %s", appDomain)
 	t.Logf("  Fixture: %s", fixturePath)
 
-	// Phase 1: Build the real git bundle from fixture (once, reused)
+	// Phase 1: pack the fixture as a tar.gz (once, reused)
 	harness, err := NewRealDeployHarness(RealDeployConfig{
 		APIURL:      apiURL,
 		AppDomain:   appDomain,
@@ -72,7 +80,7 @@ func TestRealDeploy_L1_10Tenants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create harness: %v", err)
 	}
-	t.Logf("  Bundle:  %d bytes (real git bundle from fixture)", len(harness.bundleBytes))
+	t.Logf("  Bundle:  %d bytes (tar.gz of the fixture)", len(harness.bundleBytes))
 
 	// Phase 2: Provision tenants (create via API, not SQL)
 	identities := make([]TenantIdentity, tenantCount)
@@ -644,23 +652,57 @@ func TestRealDeploy_L4_500Tenants(t *testing.T) {
 	}
 }
 
-// TestPrepareFixtureBundle_HelloServer verifies the bundle builder works
-// with the hello-server fixture. This is a unit-level test (no infra
-// needed) that proves the fixture → git bundle pipeline works.
-func TestPrepareFixtureBundle_HelloServer(t *testing.T) {
-	bundle, err := PrepareFixtureBundle("../../e2e/fixtures/hello-server")
+// The API takes a source as a tar.gz of the project tree and refuses anything
+// else, a Git bundle included. The fixture archive must hold the fixture's
+// files at its root and nothing of a repository.
+func TestTheFixtureArchiveIsATarGzOfTheProjectTree(t *testing.T) {
+	const fixture = "../../e2e/fixtures/hello-server"
+	archive, err := PrepareFixtureArchive(fixture)
 	if err != nil {
-		t.Fatalf("PrepareFixtureBundle: %v", err)
+		t.Fatalf("PrepareFixtureArchive: %v", err)
 	}
-	if len(bundle) < 100 {
-		t.Errorf("bundle too small: %d bytes (expected real git bundle)", len(bundle))
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatalf("the fixture archive is not gzip: %v", err)
 	}
-	// Git bundles start with "# v2 git bundle" or "# v3 git bundle"
-	header := string(bundle[:20])
-	if !containsString(header, "v2 git bundle") && !containsString(header, "v3 git bundle") {
-		t.Errorf("bundle does not start with git bundle header: %q", header)
+	tr := tar.NewReader(gz)
+	inArchive := map[string]string{}
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("the fixture archive is not a tar: %v", err)
+		}
+		if strings.HasPrefix(hdr.Name, ".git/") || hdr.Name == ".git" {
+			t.Errorf("the archive carries repository data: %s", hdr.Name)
+		}
+		if hdr.Typeflag == tar.TypeReg {
+			body, err := io.ReadAll(tr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inArchive[hdr.Name] = string(body)
+		}
 	}
-	t.Logf("bundle: %d bytes, header: %q", len(bundle), header)
+	err = filepath.WalkDir(fixture, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(fixture, path)
+		want, err := os.ReadFile(path) //nolint:gosec // a fixture of this repository
+		if err != nil {
+			return err
+		}
+		if got, ok := inArchive[filepath.ToSlash(rel)]; !ok || got != string(want) {
+			t.Errorf("%s: in the archive %v, same content %v", rel, ok, got == string(want))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func containsString(s, sub string) bool {

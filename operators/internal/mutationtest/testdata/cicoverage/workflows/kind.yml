@@ -1,0 +1,6 @@
+# A fixture for TestTheCoverageCheckFindsATestPackageOutsideEveryJob, not a workflow.
+jobs:
+  e2e:
+    steps:
+      - working-directory: checkout/module
+        run: go test -tags kind -count=1 ./kindonly/...

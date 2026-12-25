@@ -48,6 +48,9 @@ type GiteaGitOpsPusher struct {
 	baseURL string // kept for GetManifestsAtCommit
 	orgName string // kept for GetManifestsAtCommit
 	client  *http.Client
+	// writers holds one slot per tenant repository (repoSlots), so this replica's
+	// writes to one repository take turns instead of racing each other's pushes.
+	writers repoSlots
 }
 
 // gitRunner is the subset of gitclient.GitRunner the pusher drives.

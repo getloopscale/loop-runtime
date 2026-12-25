@@ -69,7 +69,7 @@ func TestDomainProvisioner_NSTimeoutSkipsADomainNoLongerPendingNS(t *testing.T) 
 		CreatedAt: time.Now().Add(-72 * time.Hour),
 	}}
 	provisioner := NewDomainProvisioner(store, &fakeDomainReleaseReader{}, &fakeDomainBuildReader{},
-		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{}, slog.Default(), DomainProvisionerConfig{}).
+		&fakeGitOpsProvisioner{}, &fakeLockerProvisioner{}, slog.Default(), DomainProvisionerConfig{Plans: fixedPlan("starter")}).
 		WithCFZone(&fakeCFZoneChecker{})
 
 	provisioner.processPendingNS(context.Background())

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,9 +18,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	runtime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // mintTokenJWT crafts a JWT-like token (alg=none) with given exp + iat
@@ -108,9 +111,15 @@ func newFakeArgoCD(t *testing.T) (*fakeArgoCD, *httptest.Server) {
 
 func newProvider(t *testing.T, baseURL string, secrets ...*corev1.Secret) *KubeMintingTokenProvider {
 	t.Helper()
-	objs := make([]runtime.Object, 0, len(secrets))
+	objs := make([]runtime.Object, 0, len(secrets)+1)
+	hasTokenSecret := false
 	for _, s := range secrets {
 		objs = append(objs, s)
+		hasTokenSecret = hasTokenSecret || s.Name == "loop-runtime-api-tokens"
+	}
+	if !hasTokenSecret {
+		// The install writes the token Secret; the provider only updates it.
+		objs = append(objs, tokenSecret(""))
 	}
 	clientset := fake.NewClientset(objs...)
 	p, err := NewKubeMintingTokenProvider(KubeMintingConfig{
@@ -308,7 +317,7 @@ func TestProvider_PersistsMintedTokenToSecret(t *testing.T) {
 	sec, err := p.cfg.KubeClient.CoreV1().Secrets("loop-runtime-system").Get(
 		context.Background(), "loop-runtime-api-tokens", metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("Secret not created: %v", err)
+		t.Fatalf("read the token Secret: %v", err)
 	}
 	if string(sec.Data["argocd-token"]) != currentToken(p) {
 		t.Fatalf("Secret data does not match in-memory token")
@@ -363,6 +372,9 @@ func TestProvider_SingleFlight_ConcurrentRefreshes(t *testing.T) {
 	// mints once and subsequent calls observe a fresh-enough token via the
 	// double-check guard inside mintAndPersist (success path stores a non-
 	// expiring token, so jwtIsValid returns true for the rest).
+	if fa.mints() == 0 {
+		t.Fatal("no Refresh minted: the test exercises nothing")
+	}
 	if fa.mints() > 3 {
 		t.Fatalf("single-flight not effective: mintCount=%d (expected ≤3)", fa.mints())
 	}
@@ -537,5 +549,149 @@ func TestKubeMintingProvider_StoppedBeforeFirstMintReturnsAnError(t *testing.T) 
 
 	if _, err := p.Token(); !errors.Is(err, ErrTokenProviderStopped) {
 		t.Fatalf("Token() err = %v, want ErrTokenProviderStopped", err)
+	}
+}
+
+// The install writes loop-runtime-api-tokens (the argocd-token seed), and the API may only get
+// and update it by name (#1402). Without it the provider is not built, so the caller keeps the
+// static token, and nothing is minted.
+func TestNewKubeMintingTokenProvider_RefusesAMissingTokenSecret(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
+	clientset := fake.NewClientset(credsSecret("bearer-x", "", ""))
+
+	_, err := NewKubeMintingTokenProvider(KubeMintingConfig{ArgoCDBaseURL: srv.URL, KubeClient: clientset})
+
+	if !errors.Is(err, ErrTokenSecretMissing) {
+		t.Fatalf("NewKubeMintingTokenProvider() = %v, want ErrTokenSecretMissing", err)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens for a provider that was not built", n)
+	}
+	for _, action := range clientset.Actions() {
+		if action.GetVerb() != "get" {
+			t.Errorf("the constructor sent %s %s; it only reads", action.GetVerb(), action.GetResource().Resource)
+		}
+	}
+}
+
+// A token Secret deleted after the provider started fails the next Refresh before ArgoCD
+// mints a token the provider could not keep, and the provider creates nothing.
+func TestProvider_RefreshChecksTheTokenSecretBeforeMinting(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
+	clientset := p.cfg.KubeClient.(*fake.Clientset)
+	if err := clientset.CoreV1().Secrets("loop-runtime-system").Delete(context.Background(), "loop-runtime-api-tokens", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete the token Secret: %v", err)
+	}
+	clientset.ClearActions()
+
+	err := p.Refresh()
+
+	if !errors.Is(err, ErrTokenSecretMissing) {
+		t.Fatalf("Refresh() = %v, want ErrTokenSecretMissing", err)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens the provider could not persist", n)
+	}
+	for _, action := range clientset.Actions() {
+		if action.GetVerb() == "create" {
+			t.Errorf("the provider created a %s; the API may not create Secrets", action.GetResource().Resource)
+		}
+	}
+	if got := currentToken(p); got != "" {
+		t.Errorf("the provider kept the token %q it could not persist", got)
+	}
+}
+
+// The Secret can go between the read and the update: that is the same missing Secret.
+func TestProvider_UpdateOfAVanishedTokenSecretIsTokenSecretMissing(t *testing.T) {
+	_, srv := newFakeArgoCD(t)
+	p := newProvider(t, srv.URL, credsSecret("bearer-x", "", ""))
+	clientset := p.cfg.KubeClient.(*fake.Clientset)
+	clientset.PrependReactor("update", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, k8serrors.NewNotFound(corev1.Resource("secrets"), "loop-runtime-api-tokens")
+	})
+
+	err := p.Refresh()
+
+	if !errors.Is(err, ErrTokenSecretMissing) {
+		t.Fatalf("Refresh() = %v, want ErrTokenSecretMissing", err)
+	}
+}
+
+// syncBuffer is a log sink the provider's goroutine and the test share.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// pre-core writes loop-runtime-api-tokens empty before the API starts, and the argocd-token
+// seed fills it after the core sync (#1402). In between the provider holds no token: its check
+// reports the wait and the log says why. Once the seed writes the token, the next tick adopts
+// it, with no restart and no mint.
+func TestProviderWaitsForTheSeedOnAnEmptyTokenSecretAndAdoptsItsToken(t *testing.T) {
+	fa, srv := newFakeArgoCD(t)
+	logs := &syncBuffer{}
+	clientset := fake.NewClientset(tokenSecret("")) // no refresh credentials, as on staging
+	p, err := NewKubeMintingTokenProvider(KubeMintingConfig{
+		ArgoCDBaseURL: srv.URL, KubeClient: clientset, Namespace: "loop-runtime-system",
+		PollInterval: 20 * time.Millisecond, Logger: slog.New(slog.NewTextHandler(logs, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewKubeMintingTokenProvider: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.Start(ctx)
+	defer p.Stop()
+
+	// Empty: not usable, and said so.
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(logs.String(), "token Secret present but empty, waiting for the argocd-token seed") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no wait-for-seed log line; logs:\n%s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := p.Check(ctx); !errors.Is(err, ErrTokenNotSeeded) {
+		t.Fatalf("Check() on the empty Secret = %v, want ErrTokenNotSeeded", err)
+	}
+	if got := p.loadCachedToken(); got != "" {
+		t.Fatalf("the provider holds %q from an empty Secret", got)
+	}
+
+	// The seed writes the token.
+	seeded := mintTokenJWT(t, "loop-runtime-api:apiKey", time.Now().Add(24*time.Hour).Unix(), time.Now().Unix())
+	if _, err := clientset.CoreV1().Secrets("loop-runtime-system").Update(ctx, tokenSecret(seeded), metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("seed the token: %v", err)
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for p.Check(ctx) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("the provider never adopted the seeded token; Check() = %v", p.Check(ctx))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := currentToken(p); got != seeded {
+		t.Errorf("Token() = %q, want the seeded token", got)
+	}
+	if n := fa.mints(); n != 0 {
+		t.Errorf("ArgoCD minted %d tokens; the seeded one is valid", n)
+	}
+	if p.Name() != "argocd-token" {
+		t.Errorf("Name() = %q, want argocd-token", p.Name())
 	}
 }

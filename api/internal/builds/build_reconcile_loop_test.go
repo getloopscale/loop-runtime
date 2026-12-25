@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
@@ -217,6 +218,7 @@ type fakeCompletionHandlerRL struct {
 	mu                    sync.Mutex
 	onBuildCompletedErr   error
 	onBuildCompletedCalls int
+	completedResult       deploycontracts.BuildCallbackRequest
 	retryErr              error
 	retryCalls            int
 	retryResult           deploycontracts.BuildCallbackRequest
@@ -226,10 +228,11 @@ type fakeCompletionHandlerRL struct {
 	findReleaseScope string
 }
 
-func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, _ deploycontracts.BuildCallbackRequest) error {
+func (f *fakeCompletionHandlerRL) OnBuildCompleted(_ context.Context, _ string, result deploycontracts.BuildCallbackRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.onBuildCompletedCalls++
+	f.completedResult = result
 	return f.onBuildCompletedErr
 }
 
@@ -357,7 +360,7 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		cfg.ClusterIssuer = "test-issuer" // B14
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	return NewBuildReconcileLoop(
+	loop := NewBuildReconcileLoop(
 		f.buildStore,
 		f.workflow,
 		f.orch,
@@ -368,6 +371,9 @@ func (f *reconcileLoopFakes) buildLoop(cfg BuildReconcileLoopConfig) *BuildRecon
 		logger,
 		cfg,
 	)
+	// A tenant with no subscription, as production answers one: starter.
+	loop.WithPlanLookup(&fakePlanLookup{})
+	return loop
 }
 
 func defaultBuild(id, status string) *db.Build {
@@ -786,7 +792,7 @@ func TestFailBuild_TransitionsToFailed_FromRunning(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "something went wrong")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "something went wrong")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -820,7 +826,7 @@ func TestFailBuild_TransitionsToFailed_FromQueued(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "orphaned build")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "orphaned build")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -853,7 +859,7 @@ func TestFailBuild_TransitionsToFailed_FromReleasing(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "release activation timed out")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "release activation timed out")
 
 	// Assert
 	current := fakes.buildStore.builds[b.ID]
@@ -886,7 +892,7 @@ func TestFailBuild_SkipsAlreadyTerminal(t *testing.T) {
 	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
 
 	// Act
-	loop.failBuild(context.Background(), b, "should not matter")
+	loop.failBuild(context.Background(), b, events.FailurePlatform, "should not matter")
 
 	// Assert: status unchanged
 	current := fakes.buildStore.builds[b.ID]

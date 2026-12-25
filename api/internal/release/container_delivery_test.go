@@ -139,16 +139,18 @@ type fakeEventStoreContainer struct {
 	events []struct {
 		BuildID   string
 		EventType string
+		Data      json.RawMessage
 	}
 	nextID int64
 }
 
-func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, _ json.RawMessage) (int64, error) {
+func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, data json.RawMessage) (int64, error) {
 	f.nextID++
 	f.events = append(f.events, struct {
 		BuildID   string
 		EventType string
-	}{buildID, eventType})
+		Data      json.RawMessage
+	}{buildID, eventType, data})
 	return f.nextID, nil
 }
 
@@ -211,14 +213,6 @@ func (f *fakeGitOpsContainer) Push(_ context.Context, _ deploycontracts.GitOpsPu
 }
 func (f *fakeGitOpsContainer) Remove(_ context.Context, _ deploycontracts.GitOpsRemoveOpts) (string, error) {
 	return "", nil
-}
-
-type fakeGitReaderContainer struct {
-	manifests []byte
-}
-
-func (f *fakeGitReaderContainer) GetManifestsAtCommit(_ context.Context, _, _, _, _ string) ([]byte, error) {
-	return f.manifests, nil
 }
 
 // --- Tests ---
@@ -341,19 +335,18 @@ func TestContainerDelivery_Activate_GitOpsPushFails(t *testing.T) {
 func TestContainerDelivery_Rollback_HappyPath(t *testing.T) {
 	gitops := &fakeGitOpsContainer{commitSHA: "rollback-sha"}
 	sync := &fakeSyncContainer{}
-	gitReader := &fakeGitReaderContainer{manifests: []byte("old-manifests")}
 
 	activator := NewContainerDeliveryActivator(ContainerDeliveryDeps{
-		Sync:      sync,
-		GitOps:    gitops,
-		GitReader: gitReader,
-		Locker:    &fakeLockerContainer{},
+		Sync:   sync,
+		GitOps: gitops,
+		Locker: &fakeLockerContainer{},
 	})
 
 	err := activator.Rollback(context.Background(), deploycontracts.RollbackDeliveryRequest{
 		TenantID:    "tn-1",
 		ProjectID:   "proj-1",
 		Environment: "production",
+		Manifests:   "manifests",
 		TargetRelease: &deploycontracts.RollbackTarget{
 			ID:        "rel-old",
 			GitCommit: "old-commit-sha",
@@ -527,19 +520,18 @@ func TestContainerDelivery_Activate_SyncTriggerAuthFailed_StaysPending(t *testin
 
 func TestContainerDelivery_Rollback_GitOpsPushFails(t *testing.T) {
 	gitops := &fakeGitOpsContainer{pushErr: fmt.Errorf("push failed")}
-	gitReader := &fakeGitReaderContainer{manifests: []byte("old-manifests")}
 
 	activator := NewContainerDeliveryActivator(ContainerDeliveryDeps{
-		Sync:      &fakeSyncContainer{},
-		GitOps:    gitops,
-		GitReader: gitReader,
-		Locker:    &fakeLockerContainer{},
+		Sync:   &fakeSyncContainer{},
+		GitOps: gitops,
+		Locker: &fakeLockerContainer{},
 	})
 
 	err := activator.Rollback(context.Background(), deploycontracts.RollbackDeliveryRequest{
 		TenantID:    "tn-1",
 		ProjectID:   "proj-1",
 		Environment: "production",
+		Manifests:   "manifests",
 		TargetRelease: &deploycontracts.RollbackTarget{
 			ID:        "rel-old",
 			GitCommit: "old-sha",
@@ -748,8 +740,27 @@ func TestPhaseACreateRelease_MultiApp_PrimaryOnly(t *testing.T) {
 	}
 }
 
-// AppendSideEffect — fix-all-platform-issues-plan T4.1 stub.
-func (f *fakeReleaseStoreContainer) AppendSideEffect(_ context.Context, _ db.DBTX, _ string, _ map[string]any) error {
+// AppendSideEffect merges patch into the release's side_effects, as the
+// store's jsonb || does.
+func (f *fakeReleaseStoreContainer) AppendSideEffect(_ context.Context, _ db.DBTX, id string, patch map[string]any) error {
+	release, ok := f.releases[id]
+	if !ok {
+		return nil
+	}
+	merged := map[string]any{}
+	if len(release.SideEffects) > 0 {
+		if err := json.Unmarshal(release.SideEffects, &merged); err != nil {
+			return err
+		}
+	}
+	for k, v := range patch {
+		merged[k] = v
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	release.SideEffects = raw
 	return nil
 }
 
@@ -764,13 +775,13 @@ func TestContainerSyncPolicy_TerminatesOnlyBeforeTheFinalStuckAttempt(t *testing
 
 var rollbackDeliveryRequest = deploycontracts.RollbackDeliveryRequest{
 	TenantID: "tn-1", ProjectID: "proj-1", Environment: "production",
-	TargetRelease: &deploycontracts.RollbackTarget{ID: "rel-old", GitCommit: "old"},
+	TargetRelease: &deploycontracts.RollbackTarget{ID: "rel-old", GitCommit: "old"}, Manifests: "manifests",
 }
 
 func rollbackActivator(sync *fakeSyncContainer) *ContainerDeliveryActivator {
 	return NewContainerDeliveryActivator(ContainerDeliveryDeps{
 		Sync: sync, GitOps: &fakeGitOpsContainer{commitSHA: "sha"},
-		GitReader: &fakeGitReaderContainer{manifests: []byte("m")}, Locker: &fakeLockerContainer{},
+		Locker: &fakeLockerContainer{},
 	})
 }
 

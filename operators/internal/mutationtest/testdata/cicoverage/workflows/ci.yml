@@ -1,0 +1,17 @@
+# A fixture for TestTheCoverageCheckFindsATestPackageOutsideEveryJob, not a workflow.
+jobs:
+  units:
+    strategy:
+      matrix:
+        include:
+          - shard: one
+            packages: ./inone/ ./twice/
+          - shard: two
+            packages: ./twice/ ./tagged/
+    steps:
+      - working-directory: checkout/module
+        run: |
+          read -ra packages <<<"${PACKAGES}"
+          go test -count=1 "${packages[@]}"
+  kind:
+    uses: ./.github/workflows/kind.yml

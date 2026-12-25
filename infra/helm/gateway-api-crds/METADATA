@@ -1,0 +1,15 @@
+name: gateway-api
+url: https://github.com/kubernetes-sigs/gateway-api
+version: v1.6.0
+commit: 89b3b0c3fa63f9342f43ba0fb2cf93d6aab53af7
+license: Apache-2.0
+license_file: LICENSE
+notice: none (the source repository ships no NOTICE file)
+copyright: Copyright The Kubernetes Authors
+
+copied:
+  templates/standard-install.yaml
+    from the release asset standard-install.yaml of v1.6.0
+
+modifications: none. The file is the release asset byte for byte, and
+infra/tests/charts/mcp_gateway_test.go pins its sha256.

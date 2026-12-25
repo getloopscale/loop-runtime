@@ -292,7 +292,7 @@ func (l StandardLabels) AsMap() map[string]string {
 }
 
 // ImageTag returns the container image reference for a built app.
-// Format: "{registry}/{tenant}/{project}-{app}:{commitSHA}"
+// Format: "{registry}/{tenant}/{project}-{app}:{tag}", where tag is BuildImageTag.
 //
 // ARCH-001 fix: This was duplicated in 4 independent sites (buildkit.go,
 // build_plan.go, build_reconcile_loop.go x2). A format change in one site
@@ -305,8 +305,18 @@ func (l StandardLabels) AsMap() map[string]string {
 // is correct only for: (a) build-time pull/push (BuildKit), (b) registry
 // path debugging, (c) fallback when digest is not available. For deploy
 // manifests, see ImageDigestRef.
-func ImageTag(registry, tenant, project, app, commitSHA string) string {
-	return fmt.Sprintf("%s/%s/%s-%s:%s", registry, tenant, project, app, commitSHA)
+func ImageTag(registry, tenant, project, app, tag string) string {
+	return fmt.Sprintf("%s/%s/%s-%s:%s", registry, tenant, project, app, tag)
+}
+
+// BuildImageTag is the tag a build pushes its app images under: the commit, then the
+// build. Tenant repositories have immutable tags, and a build whose image the reuse
+// decision refuses (another source archive under the same commit, no attestation, an
+// image the registry expired) builds it again: a tag of the commit alone would name the
+// earlier image, and the registry refuses the push. The build ID keeps the tag unique,
+// and a reused image is found by its digest, not by a tag.
+func BuildImageTag(commitSHA, buildID string) string {
+	return commitSHA + "-" + buildID
 }
 
 // ImageDigestRef returns the container image reference pinned to a

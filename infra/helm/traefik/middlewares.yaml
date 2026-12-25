@@ -3,7 +3,9 @@
 # CORRECTION (#59): this header used to say "applied to ALL tenant IngressRoutes",
 # and that was FALSE — and dangerous. Traced in
 # api/internal/manifests/renderer_ingress.go, tenant routes (primary and
-# custom domains) are rendered WITHOUT a `Middlewares` field. Nothing here is
+# custom domains) do not name the CSP middleware. Only `rate-limit` is applied to
+# every route, and only on the cells: their websecure entry point puts it in front
+# of each route (infra/helm/traefik/values-cell.yaml, #1324). Nothing else here is
 # applied automatically.
 #
 # Why the wrong sentence was dangerous, and not just inaccurate: an operator reading
@@ -13,8 +15,13 @@
 # the header would diverge from the body's `<script nonce="...">`, and the browser
 # would block every inline script IN SILENCE. No server error, no log.
 #
-# What the generated routes actually reference: `traefik-rate-limit@kubernetescrd`
-# and `traefik-body-limit@kubernetescrd`, by name.
+# What tenant app routes reference from here: `traefik/rate-limit` (#677), from
+# api/internal/manifests/renderer_ingress.go, which a route rendered before #1324
+# still names, so it runs that limit twice in a row until it is rendered again. Their
+# body cap is a middleware the API renders
+# beside each route with the tenant plan's cap (#678). Not `body-limit`: its buffering also
+# holds the response, so a streamed answer would reach the client only when it ends. The
+# public routes chart references both (infra/helm/public-routes).
 #
 # The invariant is locked by `loop-runtime-ops quality tenant-csp-passthrough`.
 ---
@@ -42,7 +49,12 @@ spec:
     # never sees and cannot explain. That is why rate-limit was attached first and
     # this one waited for the value to be right (SD-14.1, audit 2026-09-07).
     # The coupling is asserted by infra/tests/charts/edge_body_limit_test.go.
-    maxRequestBodyBytes: 524288000  # 500 MB
+    # The bound is the whole request the upload handler accepts (maxUploadBodySize in
+    # api/internal/source/sourcehttp/source.go): a 500 MiB archive plus services.json,
+    # the provenance fields and the multipart framing. Sized to the archive alone, the
+    # edge answered 413 to the largest upload the API accepts. Its test,
+    # TestTheEdgeAdmitsTheLargestUploadTheHandlerAccepts, keeps the two equal.
+    maxRequestBodyBytes: 524615936  # 500 MiB + 320 KiB
     maxResponseBodyBytes: 0  # unlimited response
 ---
 apiVersion: traefik.io/v1alpha1

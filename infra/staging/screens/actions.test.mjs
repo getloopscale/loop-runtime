@@ -160,6 +160,41 @@ test('a setup step saves a value of its answer for the steps after it', async ()
   assert.deepEqual(done[0], ['goto', 'https://console/sandboxes/sb-1'])
 })
 
+// The sandbox screens create their sandbox the way the deployment allows: the firecracker
+// driver boots its own root filesystem and answers 400 to a create that names an image.
+async function sandboxCreateBody(capabilities) {
+  const { pillars } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  const screen = pillars.find((p) => p.id === 'sandboxes').screens.find((s) => s.name === 'Sandboxes')
+  const sent = {}
+  const call = async (method, path, body) => {
+    if (method === 'GET' && path === '/v1/capabilities') return { status: 200, text: JSON.stringify(capabilities) }
+    sent[`${method} ${path}`] = body
+    return { status: 201, text: JSON.stringify({ id: 'sb-1' }) }
+  }
+  const vars = { run: 'a1' }
+  for (const step of screen.action.setup) await runApi(step, call, vars)
+  return sent['POST /v1/sandboxes']
+}
+
+test('the sandbox screens leave the image out where the deployment runs no images', async () => {
+  const body = await sandboxCreateBody({ capabilities: ['exec'], images: { supported: false } })
+  assert.ok(body, 'the setup creates a sandbox')
+  assert.equal(Object.hasOwn(body, 'image'), false, `the create names an image: ${JSON.stringify(body)}`)
+})
+
+test('the sandbox screens name the image where the deployment runs images', async () => {
+  const body = await sandboxCreateBody({ capabilities: ['exec'], images: { supported: true, allowed: ['python:3.12-slim'] } })
+  assert.equal(body.image, 'python:3.12-slim')
+})
+
+test('a body field sent only when a saved flag is true fails when the flag was never saved', async () => {
+  const call = async () => ({ status: 201, text: '{}' })
+  await assert.rejects(
+    runApi({ api: 'POST /v1/sandboxes', body: { image: 'x' }, sendIf: { image: 'images' } }, call, {}),
+    /\{images\} has no value/,
+  )
+})
+
 test('an answer quoted in an error has its secrets cut out', async () => {
   const call = async () => ({ status: 200, text: '{"password":"BHBteQTKVewOVeSRx29WjHDF05Rc","host":"db.example"}' })
   await assert.rejects(runApi({ api: 'POST /v1/dashboard/databases', status: [201] }, call, {}), (error) => {
@@ -206,13 +241,55 @@ test('every action in pillars.json is sound', () => {
 })
 
 // The API refuses an environment whose namespace, loop-runtime-<tenant>-<project>-<env>,
-// passes 63 characters (#434). Tenants are tn- and 16 hex characters, and the pass runs in
-// staging-validate, which leaves 13 for the environment's name.
-test('the Environments action names an environment the API accepts in staging-validate', () => {
+// passes 63 characters (#434, #1058). Tenants are tn- and 16 hex characters. Every project
+// the pass creates gets production; the environments the actions create belong to the
+// project of the screen they run on. The names come from pillars.json, so a new screen that
+// creates a project or an environment is checked too.
+test('every project and environment the pass creates fits the namespace the API accepts', () => {
   const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
-  const screen = pillars.pillars.flatMap((p) => p.screens).find((s) => s.name === 'Environments')
-  const typed = screen.action.steps.find((s) => s.fill !== undefined && s.creates).with
-  const name = expand(typed, { run: 'd08666c2' })
-  const namespace = `loop-runtime-tn-0123456789abcdef-staging-validate-${name}`
-  assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
+  const vars = new Proxy({ run: 'd08666c2', RUN: 'D08666C2' }, { get: (known, name) => known[name] ?? 'x' })
+  const passProject = expand(pillars.project, vars)
+  const environments = new Map([[passProject, new Set(['production'])]])
+  const created = (step, dialog, api) => {
+    if (step.fill !== undefined && step.creates && step.fill.within?.name === dialog) return expand(step.with, vars)
+    if (step.api !== undefined && api.test(step.api) && step.body?.name) return expand(step.body.name, vars)
+    return undefined
+  }
+  for (const screen of pillars.pillars.flatMap((p) => p.screens)) {
+    for (const step of [...(screen.action.setup ?? []), ...screen.action.steps]) {
+      const project = created(step, 'New project', /^POST \/engine\/api\/v1\/projects$/)
+      if (project) environments.set(project, new Set([...(environments.get(project) ?? []), 'production']))
+      const environment = created(step, 'New environment', /^POST \/engine\/api\/v1\/projects\/[^/]+\/environments$/)
+      if (environment) {
+        assert.ok(screen.path?.includes('{project}'), `${screen.name} creates an environment outside the pass project; name its project here`)
+        environments.get(passProject).add(environment)
+      }
+    }
+  }
+  assert.ok(environments.size > 1 && environments.get(passProject).size > 1, 'the test found no project or environment an action creates')
+  for (const [project, names] of environments) {
+    for (const name of names) {
+      const namespace = `loop-runtime-tn-0123456789abcdef-${project}-${name}`
+      assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
+    }
+  }
+})
+
+// #1038: the pass read the project staging-validate, which the app-lifecycle journey deletes.
+// It owns its project now: a name of this run with the screens- prefix, which no journey
+// touches and no other screen creates or deletes.
+test('the pass project is its own and no screen creates or deletes it', () => {
+  const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+  // Every other value an action names stands in as x.
+  const vars = new Proxy({ run: 'd08666c2', RUN: 'D08666C2' }, { get: (known, name) => known[name] ?? 'x' })
+  assert.equal(expand(pillars.project, vars), 'screens-d08666c2')
+  const project = expand(pillars.project, vars)
+  for (const screen of pillars.pillars.flatMap((p) => p.screens)) {
+    for (const step of [...screen.action.steps, ...(screen.action.cleanup ?? [])]) {
+      if (step.creates && step.fill?.within?.name === 'New project') assert.notEqual(expand(step.with, vars), project, `${screen.name} creates the pass project`)
+      if (step.api?.startsWith('DELETE /engine/api/v1/projects/')) {
+        assert.notEqual(expand(step.api, new Proxy({ project }, { get: (known, name) => known[name] ?? vars[name] })), `DELETE /engine/api/v1/projects/${project}`, `${screen.name} deletes the pass project`)
+      }
+    }
+  }
 })

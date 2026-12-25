@@ -2,7 +2,7 @@
 # Maintained by hand: the master table it was generated from is no longer in the
 # repository. Add a row when a chart starts rendering a variable.
 # Format: VAR|plane|req|chart-section
-# Row count: 215
+# Row count: 219
 #
 API_CROSS_CLUSTER_URL|CONFIG|N|loop-runtime-api
 APP_PUBLIC_URL|CONFIG|N|loop-console
@@ -109,9 +109,12 @@ LOOP_RUNTIME_COSIGN_INSECURE_SKIP_SCT_VERIFY|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COSIGN_KEYLESS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COSIGN_TUF_ROOT_PINNED|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_COST_AGGREGATOR_INTERVAL|CONFIG|N|loop-console
+LOOP_RUNTIME_CUSTOM_DOMAIN_TLS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_DISABLE_LEGACY_LOOPS|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_EDGE_CANARY_CELLS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_KVS_ARN|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_TENANT_REGISTRY_ECR|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_EDGE_ROUTE_TOKEN|SECRET|Y(edge)|loop-runtime-api
 LOOP_RUNTIME_ENV_BLOCKLIST_MODE|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_ENV_READINESS_CHECKER|CONFIG|N|loop-runtime-api
@@ -144,6 +147,7 @@ LOOP_RUNTIME_SERVICE_AUTH_ED25519_PUBLIC_PREVIOUS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_CURRENT|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_MCP_ED25519_PUBLIC_PREVIOUS|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_ADDR|CONFIG|N|loop-runtime-api
+LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_CA_FILE|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD|SECRET|when-nonce-redis|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE|CONFIG|N|loop-runtime-api
 LOOP_RUNTIME_SERVICE_AUTH_REQUIRE_SIGNATURE_V2|CONFIG|N|loop-runtime-api
@@ -164,12 +168,9 @@ MAX_CONCURRENT_BUILDS_PER_TENANT|CONFIG|N|loop-runtime-api
 MAX_TENANTS_PER_CELL|CONFIG|N|loop-runtime-api
 METRICS_PORT|CONFIG|N|loop-runtime-api
 MINIO_ACCESS_KEY|SECRET|Y|loop-runtime-api
-MINIO_ACCESS_KEY|SECRET|Y|loop-runtime-{app,platform,preview,tenant}-operator
 MINIO_CROSS_CLUSTER_ENDPOINT|CONFIG|N|loop-runtime-api
 MINIO_ENDPOINT|CONFIG|N|loop-runtime-api
-MINIO_ENDPOINT|CONFIG|N|loop-runtime-{app,platform,preview,tenant}-operator
 MINIO_SECRET_KEY|SECRET|Y|loop-runtime-api
-MINIO_SECRET_KEY|SECRET|Y|loop-runtime-{app,platform,preview,tenant}-operator
 OPENBAO_SPKI_PIN_SHA256|CONFIG|N|loop-runtime-api
 OPENBAO_TRANSIT_ENABLED|CONFIG|N|loop-runtime-api
 OPENBAO_VAULT_ADDR|CONFIG|when-transit|loop-runtime-api
@@ -198,8 +199,6 @@ SESSION_TOKEN_SECRET|SECRET|Y(≥32)|loop-console
 SOURCE_BUCKET|CONFIG|N|loop-runtime-api
 SOURCE_MAX_BUNDLE_SIZE|CONFIG|N|loop-runtime-api
 SOURCE_MULTIPART_MAX_MEMORY|CONFIG|N|loop-runtime-api
-SPACES_ACCESS_KEY_ID|SECRET|when-spaces|loop-runtime-{app,platform,preview,tenant}-operator
-SPACES_SECRET_ACCESS_KEY|SECRET|when-spaces|loop-runtime-{app,platform,preview,tenant}-operator
 SSE_HEARTBEAT_INTERVAL|CONFIG|N|loop-runtime-api
 SSE_MAX_CONCURRENT_STREAMS|CONFIG|N|loop-runtime-api
 SSE_POLL_INTERVAL|CONFIG|N|loop-runtime-api

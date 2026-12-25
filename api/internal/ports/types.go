@@ -23,6 +23,10 @@ import (
 // ErrDomainExists is returned when a domain is already registered (unique constraint violation).
 var ErrDomainExists = errors.New("domain already exists")
 
+// ErrDomainStatusChanged is returned when a write conditioned on the status a caller read
+// finds the domain in another status: a concurrent request moved it first.
+var ErrDomainStatusChanged = errors.New("the domain's status changed concurrently")
+
 // ErrEnvironmentExists is returned by EnvironmentManager.AddEnvironment when
 // the (project, environment) tuple is already present. Callers that only want
 // the environment to exist (the first-deploy ensurer) treat it as success; the
@@ -105,7 +109,9 @@ type DomainStore interface {
 	ListByTenant(ctx context.Context, tenantID string, filter DomainListFilter) ([]CustomDomain, int, error)
 	CountByTenant(ctx context.Context, tenantID string) (int, error)
 	TransitionStatus(ctx context.Context, domain, expectedStatus, newStatus string) error
-	UpdateVerified(ctx context.Context, domain string, verifiedAt time.Time) error
+	// UpdateVerified marks the registration read verified if it is still that registration
+	// (same ID) in the status read, and returns ErrDomainStatusChanged otherwise.
+	UpdateVerified(ctx context.Context, read CustomDomain, verifiedAt time.Time) error
 }
 
 // --- Teams ---
@@ -119,6 +125,18 @@ type TeamMemberInfo struct {
 	Email    string `json:"email"`
 	Role     string `json:"role"`
 	JoinedAt string `json:"joined_at"`
+}
+
+// TeamInviteInfo is a pending invite to a team, for an address with no user
+// yet (migration 000097). It holds a seat until it is accepted, revoked or
+// expires.
+type TeamInviteInfo struct {
+	ID        string `json:"id"`
+	Email     string `json:"email"`
+	Role      string `json:"role"`
+	InvitedAt string `json:"invited_at"`
+	ExpiresAt string `json:"expires_at"`
+	Expired   bool   `json:"expired"`
 }
 
 // TeamUserInfo represents a platform user (for add-member lookup).
@@ -297,6 +315,9 @@ type ProjectSummary struct {
 	// fixed for LastDeployAt).
 	LastReplicasReadyValue *int       `json:"last_replicas_ready_value,omitempty"`
 	LastReplicasReadyAt    *time.Time `json:"last_replicas_ready_at,omitempty"`
+	// Deletion is the running deletion of the project or of one of its environments, absent
+	// when none runs (#1011).
+	Deletion *ProjectDeletionStatus `json:"deletion,omitempty"`
 }
 
 // ProjectStore abstracts project persistence (DIP).

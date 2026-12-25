@@ -1,0 +1,45 @@
+# The Prometheus of a cluster whose series live in a metrics store outside the clusters,
+# for an environment that names one (`metricsStore:` in environments/<env>.yaml): merged
+# over values-prometheus.yaml on core, and the whole Prometheus of the build cluster and
+# of each cell.
+#
+# Agent mode: the server scrapes with the same jobs (values-prometheus-scrape-jobs.yaml
+# and, on core, extraScrapeConfigs) and sends every sample to the store with
+# remote_write, which the helmfile sets with the cluster's `cluster` external label. It
+# keeps a write-ahead log only, answers no queries and evaluates no rules: the store
+# evaluates the recording and alerting rules (infra/staging/metrics-store) and every
+# consumer queries the store.
+#
+# Chart 25.27.0 ships Prometheus v2.54.1, where agent mode is a feature flag. The
+# chart's default flags set --storage.tsdb.*, which agent mode refuses, so they are
+# replaced whole.
+server:
+  defaultFlagsOverride:
+    - --enable-feature=agent
+    - --config.file=/etc/config/prometheus.yml
+    - --storage.agent.path=/data
+    - --web.enable-lifecycle
+  persistentVolume:
+    enabled: false
+  # The write-ahead log holds what the store has not acknowledged yet. Two hours of a
+  # cluster's series fit in a few hundred megabytes.
+  emptyDir:
+    sizeLimit: 2Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+# Agent mode refuses a config with rule_files or alerting. The chart lists rule_files by
+# default and adds alerting when its Alertmanager is enabled. The rule files are removed
+# (null), not emptied: an empty map would merge with the groups an earlier values file
+# set.
+alertmanager:
+  enabled: false
+serverFiles:
+  prometheus.yml:
+    rule_files: null
+  alerting_rules.yml: null
+  recording_rules.yml: null

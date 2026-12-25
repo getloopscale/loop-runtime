@@ -11,6 +11,8 @@ data:
   HYDRA_CLIENT_ID: {{ .Values.config.hydraClientId | quote }}
   # KRATOS_ADMIN_URL / HYDRA_ADMIN_URL live in the Secret (find_infra_007).
   ENGINE_API_URL: {{ .Values.config.engineApiUrl | quote }}
+  # The projected token the console presents to the API's internal routes (#980).
+  ENGINE_IDENTITY_TOKEN_FILE: {{ printf "%s/token" .Values.engineIdentityToken.mountPath | quote }}
   LOOP_RUNTIME_ENV: {{ .Values.config.loopRuntimeEnv | quote }}
   # Plan J-09 T1.1 (2026-06-05) — GitHub App install handshake.
   GITHUB_APP_SLUG: {{ .Values.config.githubAppSlug | quote }}
@@ -23,6 +25,12 @@ data:
   {{- end }}
   {{- with .Values.config.jwtIssuer }}
   JWT_ISSUER: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.trustedProxyCidrs }}
+  TRUSTED_PROXY_CIDRS: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.stripeMode }}
+  STRIPE_MODE: {{ . | quote }}
   {{- end }}
   {{- with .Values.config.billingReturnUrl }}
   BILLING_RETURN_URL: {{ . | quote }}
@@ -55,4 +63,10 @@ data:
   {{- end }}
   {{- with .Values.config.consentAllowedResources }}
   CONSENT_ALLOWED_RESOURCES: {{ join "," . | quote }}
+  {{- end }}
+  {{- with .Values.config.earlyAccessGate }}
+  EARLY_ACCESS_GATE: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.config.earlyAccessFirstWave }}
+  EARLY_ACCESS_FIRST_WAVE: {{ . | quote }}
   {{- end }}

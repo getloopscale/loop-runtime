@@ -204,6 +204,17 @@
         }
       }
     },
+    "engineIdentityToken": {
+      "type": "object",
+      "description": "The projected service account token the console presents to the API's internal routes (#980).",
+      "additionalProperties": false,
+      "required": ["audience", "expirationSeconds", "mountPath"],
+      "properties": {
+        "audience": { "type": "string", "minLength": 1 },
+        "expirationSeconds": { "type": "integer", "minimum": 600 },
+        "mountPath": { "type": "string", "pattern": "^/" }
+      }
+    },
     "config": {
       "type": "object",
       "description": "Non-secret settings rendered into the ConfigMap. Only these keys reach the pod; any other key is refused rather than ignored.",
@@ -261,6 +272,16 @@
           "pattern": "^$|^https?://[^\\s]+$",
           "description": "Exact JWT issuer, compared byte for byte (JWT_ISSUER). Rendered only when set."
         },
+        "trustedProxyCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:]+/[0-9]{1,3}(,[0-9a-fA-F.:]+/[0-9]{1,3})*$",
+          "description": "Comma-separated CIDRs of the proxies in front of the console (TRUSTED_PROXY_CIDRS). Rendered only when set."
+        },
+        "stripeMode": {
+          "type": "string",
+          "enum": ["", "test", "live"],
+          "description": "Mode of the Stripe key (STRIPE_MODE): test refuses sk_live_ and rk_live_ keys at boot, live refuses test keys. Rendered only when set."
+        },
         "billingReturnUrl": {
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",
@@ -299,6 +320,16 @@
           "type": "string",
           "pattern": "^$|^https?://[^\\s]+$",
           "description": "Prometheus the cost aggregator reads; unset, the aggregator does not start (LOOP_RUNTIME_PROMETHEUS_URL)."
+        },
+        "earlyAccessGate": {
+          "type": "string",
+          "enum": ["", "true", "false"],
+          "description": "EARLY_ACCESS_GATE: \"true\" lets only addresses in early_access_grants create an account. Empty or \"false\" leaves signup open."
+        },
+        "earlyAccessFirstWave": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9][a-z0-9-]{0,62}$",
+          "description": "EARLY_ACCESS_FIRST_WAVE: the early access wave whose new accounts get the first wave's limits. Empty grants none."
         }
       }
     },
@@ -444,6 +475,14 @@
       "additionalProperties": false,
       "description": "Traefik IngressRoute to the Service (loop-runtime-common.ingressRoute). Off by default: a published chart does not assume an ingress controller.",
       "properties": {
+        "deniedPathPrefixes": {
+          "type": "array",
+          "description": "Paths no route carries to the Service; Traefik answers them 404 (the admin routes).",
+          "items": {
+            "type": "string",
+            "pattern": "^/"
+          }
+        },
         "enabled": {
           "type": "boolean"
         },

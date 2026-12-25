@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments/environmentshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/teams"
 	"github.com/getloopscale/loop-runtime/api/internal/teams/teamshttp"
 
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -46,9 +47,17 @@ import (
 	pkglogging "github.com/getloopscale/loop-runtime/pkg/logging"
 )
 
-// setupHealthServices creates deep health checkers for critical dependencies.
-func setupHealthServices(cfg config.Config) []healthhttp.ServiceHealthChecker {
+// setupHealthServices creates deep health checkers for critical dependencies. With a token
+// provider in workflows, its own check comes first: a provider that holds no token yet, on
+// the empty Secret pre-core wrote before the argocd-token seed, refuses deploys and degrades
+// the deep health, and the readiness probe stays out of it (#1016, #1402).
+func setupHealthServices(cfg config.Config, workflows *WorkflowDeps) []healthhttp.ServiceHealthChecker {
 	var healthServices []healthhttp.ServiceHealthChecker
+	if workflows != nil {
+		if token, ok := workflows.ArgoCDToken.(healthhttp.ServiceHealthChecker); ok {
+			healthServices = append(healthServices, token)
+		}
+	}
 	if cfg.ArgocdURL != "" {
 		healthServices = append(healthServices, healthhttp.NewHTTPServiceChecker(
 			"argocd", cfg.ArgocdURL+"/api/v1/applications", cfg.ArgocdToken, nil))
@@ -70,22 +79,27 @@ type serverWiring struct {
 	// crossTenant is the background pool (loop_runtime_worker), asserted able to
 	// cross tenants at boot. Tenant provisioning runs on it; nil without a
 	// database.
-	crossTenant    *db.PgxAdapter
-	dbDeps         *DatabaseDeps
-	stores         *StoreDeps
-	orchDeps       *OrchestratorDeps
-	ghDeps         *GitHubDeps
-	k8sDeps        *K8sDeps
-	cellRouter     placement.Router
-	cellStore      *store.PostgresCellStore
+	crossTenant *db.PgxAdapter
+	dbDeps      *DatabaseDeps
+	stores      *StoreDeps
+	orchDeps    *OrchestratorDeps
+	ghDeps      *GitHubDeps
+	k8sDeps     *K8sDeps
+	cellRouter  placement.Router
+	cellStore   *store.PostgresCellStore
+	// capacity measures the cells for placement and for the admission of
+	// deploys and scales (newCellCapacity). Nil builds one from crossTenant.
+	capacity       *placement.RoundRobinEngine
 	domainHandler  *domainshttp.DomainHandler
 	buildHandler   *buildshttp.BuildHandler
 	healthServices []healthhttp.ServiceHealthChecker
-	tokenValidator auth.TokenValidator
-	rateLimiter    *ratelimit.RateLimiter
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	logger         *slog.Logger
+	// deployDependencies is the check of healthServices the deploy routes read (#1016).
+	deployDependencies *healthhttp.DependencyMonitor
+	tokenValidator     auth.TokenValidator
+	rateLimiter        *ratelimit.RateLimiter
+	shutdownCtx        context.Context
+	shutdownCancel     context.CancelFunc
+	logger             *slog.Logger
 }
 
 // buildServerConfig assembles the server.Config from the dependency groups.
@@ -117,6 +131,7 @@ func baseServerConfig(w serverWiring) server.Config {
 		// correlation_id and, from the span OtelHTTP opened, trace_id.
 		ContextLogger:      pkglogging.NewContextLogger(w.logger, observability.TraceIDs),
 		HealthServices:     w.healthServices,
+		DeployDependencies: w.deployDependencies,
 		TokenValidator:     w.tokenValidator,
 		TenantCRMgr:        w.k8sDeps.TenantCRMgr,
 		TenantCellResolver: tenantCellResolver(w.cellStore),
@@ -189,6 +204,11 @@ func wireDatabaseDeps(sc *server.Config, w serverWiring) {
 	sc.ProjectStore = w.dbDeps.ProjectStore
 	sc.DB = w.dbDeps.DBHealth
 	sc.Guards.PlanLimiter = w.dbDeps.PlanLimiter
+	// The routes that build, deploy or change what runs refuse a suspended Account (#1388),
+	// reading the standing through the store the plan gates read the plan through.
+	if w.dbDeps.PlanLimits != nil {
+		sc.Guards.Standing = w.dbDeps.PlanLimits
+	}
 	if w.dbDeps.PlanLimiter != nil {
 		sc.Guards.PlanUsage = planUsage{
 			PostgresPlanUsageStore: store.NewPostgresPlanUsageStore(w.dbDeps.DBAdapter.Pool),
@@ -233,7 +253,7 @@ func wireStores(sc *server.Config, w serverWiring) {
 	if stores == nil {
 		return
 	}
-	sc.SourceStore = stores.SourceStore
+	sc.SourceArchives = stores.SourceArchives
 	sc.ObjectUploader = stores.ObjUploader
 	sc.SourceBucket = w.cfg.SourceBucket
 	sc.EnvBlocklistMode = source.EnvBlocklistMode(w.cfg.EnvBlocklistMode)
@@ -267,7 +287,7 @@ func wireOrchestrator(sc *server.Config, w serverWiring) {
 	sc.ScaleHandler = o.ScaleHandler
 	sc.BuildListHandler = o.BuildListHandler
 	sc.BuildStatsHandler = o.BuildStatsHandler
-	sc.ProjectDeleter = o.ProjectDeleter
+	sc.ProjectDeletions = o.ProjectDeletions
 }
 
 func wireGitHub(sc *server.Config, w serverWiring) {
@@ -298,10 +318,16 @@ func wireDatabaseHandlers(sc *server.Config, w serverWiring) {
 	if w.dbDeps != nil && w.dbDeps.PlanLimiter != nil {
 		billingHandler.WithCostSource(store.NewSQLCostStore(d))
 	}
+	if w.dbDeps != nil && w.dbDeps.PlanLimits != nil {
+		billingHandler.WithStanding(w.dbDeps.PlanLimits)
+	}
 	sc.BillingHandler = billingHandler
 	// One team store serves the team admin endpoints and the /whoami lookup.
 	teamStore := &store.PostgresTeamStore{DB: d}
-	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore)
+	// An address with no user yet is invited, and every seat is taken in the
+	// transaction that writes it (loop-console#880).
+	sc.TeamHandler = teamshttp.NewTeamHandler(teamStore).WithInvites(teamStore).
+		WithSeatLimit(seatCheck(w), w.cfg.BillingUpgradeURL)
 	sc.AuthUserLookup = teamStore
 	sc.ActiveTeamStore = store.NewPostgresActiveTeamStore(d)
 	sc.AuditHandler = audithttp.NewAuditHandler(&store.PostgresAuditStore{DB: d})
@@ -445,8 +471,11 @@ func wirePlacement(sc *server.Config, w serverWiring) {
 	if w.crossTenant == nil {
 		return
 	}
-	engine := placement.NewRoundRobinEngine(w.cellRouter, &store.PostgresCellStore{DB: w.crossTenant}, w.cfg.MaxTenantsPerCell)
-	sc.CellPlacement = engine.WithSerializer(placement.NewAdvisoryLockSerializer(w.crossTenant.Pool))
+	capacity := w.capacity
+	if capacity == nil {
+		capacity = newCellCapacity(w.shutdownCtx, w.cfg, w.crossTenant, w.logger)
+	}
+	sc.CellPlacement = capacity.WithRouter(w.cellRouter)
 	sc.BootstrapStore = &store.PostgresBootstrapStore{DB: w.crossTenant}
 	if checker, ok := w.cellRouter.(healthhttp.CellDiscoveryChecker); ok {
 		sc.CellDiscovery = checker
@@ -490,4 +519,16 @@ type planUsage struct {
 
 func (u planUsage) EnvironmentsBeyondProduction(ctx context.Context, tenantID, project string) (int, error) {
 	return u.environments.EnvironmentsBeyondProduction(ctx, tenantID, project)
+}
+
+// seatCheck holds a team to its plan's seat limit; nil, no check, without a
+// plan limiter (no database).
+func seatCheck(w serverWiring) teams.SeatCheck {
+	if w.dbDeps == nil || w.dbDeps.PlanLimiter == nil {
+		return nil
+	}
+	limiter := w.dbDeps.PlanLimiter
+	return func(ctx context.Context, tenantID string, inUse int) (enforcement.LimitResult, error) {
+		return limiter.CheckUsage(ctx, tenantID, "seats", func(context.Context, string) (int, error) { return inUse, nil })
+	}
 }

@@ -30,8 +30,11 @@ type RollbackService interface {
 
 // RollbackInput is the input for the rollback service from the handler.
 type RollbackInput struct {
-	TenantID      string
-	ProjectID     string
+	TenantID  string
+	ProjectID string
+	// ProjectRef is the id of the project row the rollback is for. A target
+	// release that does not belong to it is refused (#909).
+	ProjectRef    string
 	ProjectName   string
 	Environment   string
 	ToReleaseID   string
@@ -209,6 +212,7 @@ func (h *RollbackHandler) Create(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.Rollback(ctx, RollbackInput{
 		TenantID:      uc.TenantID,
 		ProjectID:     name, // Deploy uses project name as project_id in builds/releases
+		ProjectRef:    project.ID,
 		ProjectName:   name,
 		Environment:   env,
 		ToReleaseID:   req.ToReleaseID,

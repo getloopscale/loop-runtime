@@ -95,8 +95,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Running\"}",
-          "legendFormat": "Running"
+          "expr": "sum(argo_workflows_gauge{cluster=\"build\", phase=\"Running\"})",
+          "legendFormat": "Running",
+          "refId": "A"
         }
       ],
       "title": "Running Workflows",
@@ -142,8 +143,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Pending\"}",
-          "legendFormat": "Pending"
+          "expr": "sum(argo_workflows_gauge{cluster=\"build\", phase=\"Pending\"})",
+          "legendFormat": "Pending",
+          "refId": "A"
         }
       ],
       "title": "Pending Workflows",
@@ -185,8 +187,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Succeeded\"}",
-          "legendFormat": "Succeeded"
+          "expr": "sum(argo_workflows_gauge{cluster=\"build\", phase=\"Succeeded\"})",
+          "legendFormat": "Succeeded",
+          "refId": "A"
         }
       ],
       "title": "Succeeded Workflows",
@@ -232,8 +235,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Failed\"}",
-          "legendFormat": "Failed"
+          "expr": "sum(argo_workflows_gauge{cluster=\"build\", phase=\"Failed\"})",
+          "legendFormat": "Failed",
+          "refId": "A"
         }
       ],
       "title": "Failed Workflows",
@@ -279,8 +283,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Error\"}",
-          "legendFormat": "Error"
+          "expr": "sum(argo_workflows_gauge{cluster=\"build\", phase=\"Error\"})",
+          "legendFormat": "Error",
+          "refId": "A"
         }
       ],
       "title": "Error Workflows",
@@ -323,8 +328,9 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_is_leader",
-          "legendFormat": "Leader"
+          "expr": "max(argo_workflows_is_leader{cluster=\"build\"})",
+          "legendFormat": "Leader",
+          "refId": "A"
         }
       ],
       "title": "Controller Leader",
@@ -355,24 +361,9 @@
       "id": 7,
       "targets": [
         {
-          "expr": "argo_workflows_gauge{phase=\"Running\"}",
-          "legendFormat": "Running"
-        },
-        {
-          "expr": "argo_workflows_gauge{phase=\"Pending\"}",
-          "legendFormat": "Pending"
-        },
-        {
-          "expr": "argo_workflows_gauge{phase=\"Succeeded\"}",
-          "legendFormat": "Succeeded"
-        },
-        {
-          "expr": "argo_workflows_gauge{phase=\"Failed\"}",
-          "legendFormat": "Failed"
-        },
-        {
-          "expr": "argo_workflows_gauge{phase=\"Error\"}",
-          "legendFormat": "Error"
+          "expr": "sum by (phase) (argo_workflows_gauge{cluster=\"build\"})",
+          "legendFormat": "{{phase}}",
+          "refId": "A"
         }
       ],
       "title": "Workflows by Phase (over time)",
@@ -397,16 +388,14 @@
       "id": 8,
       "targets": [
         {
-          "expr": "sum(argo_workflows_pods_gauge)",
-          "legendFormat": "Active Pods"
+          "expr": "sum by (phase) (argo_workflows_pods_gauge{cluster=\"build\"})",
+          "legendFormat": "{{phase}} pods",
+          "refId": "A"
         },
         {
-          "expr": "sum(argo_workflows_pod_pending_count)",
-          "legendFormat": "Pending Pods"
-        },
-        {
-          "expr": "sum(argo_workflows_pod_missing) by (node_phase)",
-          "legendFormat": "Missing ({{node_phase}})"
+          "expr": "sum by (node_phase) (increase(argo_workflows_pod_missing{cluster=\"build\"}[5m]))",
+          "legendFormat": "Missing ({{node_phase}})",
+          "refId": "B"
         }
       ],
       "title": "Workflow Pods",
@@ -435,7 +424,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No reconciles in window"
         }
       },
       "gridPos": {
@@ -447,16 +437,19 @@
       "id": 9,
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_operation_duration_seconds_bucket[5m])) by (le))",
-          "legendFormat": "p50"
+          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_operation_duration_seconds_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p50",
+          "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_operation_duration_seconds_bucket[5m])) by (le))",
-          "legendFormat": "p95"
+          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_operation_duration_seconds_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p95",
+          "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(argo_workflows_operation_duration_seconds_bucket[5m])) by (le))",
-          "legendFormat": "p99"
+          "expr": "histogram_quantile(0.99, sum(rate(argo_workflows_operation_duration_seconds_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p99",
+          "refId": "C"
         }
       ],
       "title": "Operation Duration (reconcile loop)",
@@ -481,8 +474,9 @@
       "id": 10,
       "targets": [
         {
-          "expr": "rate(argo_workflows_operation_duration_seconds_count[5m])",
-          "legendFormat": "Operations/s"
+          "expr": "sum(rate(argo_workflows_operation_duration_seconds_count{cluster=\"build\"}[5m]))",
+          "legendFormat": "Operations/s",
+          "refId": "A"
         }
       ],
       "title": "Reconcile Operations Rate",
@@ -507,8 +501,9 @@
       "id": 11,
       "targets": [
         {
-          "expr": "argo_workflows_workers_busy_count",
-          "legendFormat": "Busy Workers"
+          "expr": "sum by (worker_type) (argo_workflows_workers_busy_count{cluster=\"build\"})",
+          "legendFormat": "{{worker_type}}",
+          "refId": "A"
         }
       ],
       "title": "Busy Workers",
@@ -533,16 +528,9 @@
       "id": 12,
       "targets": [
         {
-          "expr": "argo_workflows_error_count{cause=\"OperationPanic\"}",
-          "legendFormat": "Panics"
-        },
-        {
-          "expr": "argo_workflows_error_count{cause=\"CronWorkflowSubmissionError\"}",
-          "legendFormat": "Cron Submit Errors"
-        },
-        {
-          "expr": "argo_workflows_error_count{cause=\"CronWorkflowSpecError\"}",
-          "legendFormat": "Cron Spec Errors"
+          "expr": "sum by (cause) (increase(argo_workflows_error_count{cluster=\"build\"}[5m]))",
+          "legendFormat": "{{cause}}",
+          "refId": "A"
         }
       ],
       "title": "Controller Errors",
@@ -567,8 +555,9 @@
       "id": 13,
       "targets": [
         {
-          "expr": "argo_workflows_workflow_condition{status=\"true\"}",
-          "legendFormat": "{{ type }}"
+          "expr": "sum by (type) (argo_workflows_workflow_condition{cluster=\"build\", status=\"True\"})",
+          "legendFormat": "{{type}}",
+          "refId": "A"
         }
       ],
       "title": "Workflow Conditions",
@@ -609,8 +598,9 @@
       "id": 14,
       "targets": [
         {
-          "expr": "argo_workflows_queue_depth_gauge",
-          "legendFormat": "Queue Depth"
+          "expr": "sum by (queue_name) (argo_workflows_queue_depth_gauge{cluster=\"build\"})",
+          "legendFormat": "{{queue_name}}",
+          "refId": "A"
         }
       ],
       "title": "Queue Depth",
@@ -623,7 +613,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No queued items in window"
         }
       },
       "gridPos": {
@@ -635,16 +626,19 @@
       "id": 15,
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_queue_latency_bucket[5m])) by (le))",
-          "legendFormat": "p50"
+          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_queue_latency_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p50",
+          "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_queue_latency_bucket[5m])) by (le))",
-          "legendFormat": "p95"
+          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_queue_latency_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p95",
+          "refId": "B"
         },
         {
-          "expr": "histogram_quantile(0.99, sum(rate(argo_workflows_queue_latency_bucket[5m])) by (le))",
-          "legendFormat": "p99"
+          "expr": "histogram_quantile(0.99, sum(rate(argo_workflows_queue_latency_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p99",
+          "refId": "C"
         }
       ],
       "title": "Queue Latency (time in queue)",
@@ -657,7 +651,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No queued items in window"
         }
       },
       "gridPos": {
@@ -669,12 +664,14 @@
       "id": 16,
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_queue_duration_bucket[5m])) by (le))",
-          "legendFormat": "p50"
+          "expr": "histogram_quantile(0.50, sum(rate(argo_workflows_queue_duration_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p50",
+          "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_queue_duration_bucket[5m])) by (le))",
-          "legendFormat": "p95"
+          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_queue_duration_bucket{cluster=\"build\"}[5m])) by (le)) >= 0",
+          "legendFormat": "p95",
+          "refId": "B"
         }
       ],
       "title": "Queue Processing Duration",
@@ -699,12 +696,14 @@
       "id": 17,
       "targets": [
         {
-          "expr": "rate(argo_workflows_queue_adds_count[5m])",
-          "legendFormat": "Adds/s"
+          "expr": "sum by (queue_name) (rate(argo_workflows_queue_adds_count{cluster=\"build\"}[5m]))",
+          "legendFormat": "adds {{queue_name}}",
+          "refId": "A"
         },
         {
-          "expr": "rate(argo_workflows_queue_retries[5m])",
-          "legendFormat": "Retries/s"
+          "expr": "sum by (queue_name) (rate(argo_workflows_queue_retries{cluster=\"build\"}[5m]))",
+          "legendFormat": "retries {{queue_name}}",
+          "refId": "B"
         }
       ],
       "title": "Queue Adds & Retries Rate",
@@ -729,12 +728,14 @@
       "id": 18,
       "targets": [
         {
-          "expr": "argo_workflows_queue_unfinished_work",
-          "legendFormat": "Unfinished Work"
+          "expr": "sum by (queue_name) (argo_workflows_queue_unfinished_work{cluster=\"build\"})",
+          "legendFormat": "unfinished {{queue_name}}",
+          "refId": "A"
         },
         {
-          "expr": "argo_workflows_queue_longest_running",
-          "legendFormat": "Longest Running (s)"
+          "expr": "max by (queue_name) (argo_workflows_queue_longest_running{cluster=\"build\"})",
+          "legendFormat": "longest running (s) {{queue_name}}",
+          "refId": "B"
         }
       ],
       "title": "Queue Backlog",
@@ -775,8 +776,9 @@
       "id": 19,
       "targets": [
         {
-          "expr": "sum(rate(argo_workflows_k8s_request_total[5m])) by (status_code)",
-          "legendFormat": "{{ status_code }}"
+          "expr": "sum(rate(argo_workflows_k8s_request_total{cluster=\"build\"}[5m])) by (status_code)",
+          "legendFormat": "{{ status_code }}",
+          "refId": "A"
         }
       ],
       "title": "K8s API Request Rate (by status code)",
@@ -801,8 +803,9 @@
       "id": 20,
       "targets": [
         {
-          "expr": "sum(rate(argo_workflows_k8s_request_total[5m])) by (verb)",
-          "legendFormat": "{{ verb }}"
+          "expr": "sum(rate(argo_workflows_k8s_request_total{cluster=\"build\"}[5m])) by (verb)",
+          "legendFormat": "{{ verb }}",
+          "refId": "A"
         }
       ],
       "title": "K8s API Request Rate (by verb)",
@@ -815,7 +818,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No Kubernetes API requests in window"
         }
       },
       "gridPos": {
@@ -827,8 +831,9 @@
       "id": 21,
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_k8s_request_duration_bucket[5m])) by (le, kind))",
-          "legendFormat": "p95 {{ kind }}"
+          "expr": "histogram_quantile(0.95, sum(rate(argo_workflows_k8s_request_duration_bucket{cluster=\"build\"}[5m])) by (le, kind)) >= 0",
+          "legendFormat": "p95 {{ kind }}",
+          "refId": "A"
         }
       ],
       "title": "K8s API Latency p95 (by resource kind)",
@@ -853,8 +858,9 @@
       "id": 22,
       "targets": [
         {
-          "expr": "sum(rate(argo_workflows_k8s_request_total{status_code=~\"4..|5..\"}[5m])) by (kind, status_code)",
-          "legendFormat": "{{ kind }} {{ status_code }}"
+          "expr": "sum(rate(argo_workflows_k8s_request_total{cluster=\"build\", status_code=~\"4..|5..\"}[5m])) by (kind, status_code)",
+          "legendFormat": "{{ kind }} {{ status_code }}",
+          "refId": "A"
         }
       ],
       "title": "K8s API Errors (4xx/5xx by kind)",
@@ -895,8 +901,9 @@
       "id": 23,
       "targets": [
         {
-          "expr": "argo_workflows_process_runtime_go_goroutines",
-          "legendFormat": "Goroutines"
+          "expr": "max(argo_workflows_process_runtime_go_goroutines{cluster=\"build\"})",
+          "legendFormat": "Goroutines",
+          "refId": "A"
         }
       ],
       "title": "Goroutines",
@@ -921,16 +928,19 @@
       "id": 24,
       "targets": [
         {
-          "expr": "argo_workflows_process_runtime_go_mem_heap_alloc",
-          "legendFormat": "Heap Alloc"
+          "expr": "max(argo_workflows_process_runtime_go_mem_heap_alloc{cluster=\"build\"})",
+          "legendFormat": "Heap Alloc",
+          "refId": "A"
         },
         {
-          "expr": "argo_workflows_process_runtime_go_mem_heap_inuse",
-          "legendFormat": "Heap InUse"
+          "expr": "max(argo_workflows_process_runtime_go_mem_heap_inuse{cluster=\"build\"})",
+          "legendFormat": "Heap InUse",
+          "refId": "B"
         },
         {
-          "expr": "argo_workflows_process_runtime_go_mem_heap_idle",
-          "legendFormat": "Heap Idle"
+          "expr": "max(argo_workflows_process_runtime_go_mem_heap_idle{cluster=\"build\"})",
+          "legendFormat": "Heap Idle",
+          "refId": "C"
         }
       ],
       "title": "Memory (Heap)",
@@ -955,8 +965,9 @@
       "id": 25,
       "targets": [
         {
-          "expr": "rate(argo_workflows_process_runtime_go_gc_pause_total_ns[5m])",
-          "legendFormat": "GC Pause Rate (ns/s)"
+          "expr": "sum(rate(argo_workflows_process_runtime_go_gc_pause_total_ns{cluster=\"build\"}[5m]))",
+          "legendFormat": "GC Pause Rate (ns/s)",
+          "refId": "A"
         }
       ],
       "title": "GC Pause Rate",
@@ -977,7 +988,7 @@
               }
             ]
           },
-          "unit": "s"
+          "unit": "ms"
         }
       },
       "gridPos": {
@@ -998,12 +1009,14 @@
       },
       "targets": [
         {
-          "expr": "argo_workflows_runtime_uptime",
-          "legendFormat": "Uptime"
+          "expr": "max(argo_workflows_runtime_uptime{cluster=\"build\"})",
+          "legendFormat": "Uptime",
+          "refId": "A"
         }
       ],
       "title": "Controller Uptime",
-      "type": "stat"
+      "type": "stat",
+      "description": "Time since the controller started. argo_workflows_runtime_uptime counts milliseconds."
     },
     {
       "datasource": {
@@ -1012,7 +1025,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "decimals": 0
         }
       },
       "gridPos": {
@@ -1033,12 +1047,14 @@
       },
       "targets": [
         {
-          "expr": "sum(argo_workflows_total_count)",
-          "legendFormat": "Total Workflows (all time)"
+          "expr": "sum(increase(argo_workflows_total_count{cluster=\"build\", phase=~\"Succeeded|Failed|Error\"}[$__range]))",
+          "legendFormat": "Workflows finished",
+          "refId": "A"
         }
       ],
-      "title": "Total Workflows Processed",
-      "type": "stat"
+      "title": "Workflows Finished (time range)",
+      "type": "stat",
+      "description": "Workflows that reached Succeeded, Failed or Error in the selected time range. argo_workflows_total_count counts each phase a workflow enters, so summing every phase would count one workflow more than once."
     },
     {
       "datasource": {
@@ -1047,7 +1063,8 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "decimals": 0
         }
       },
       "gridPos": {
@@ -1068,12 +1085,14 @@
       },
       "targets": [
         {
-          "expr": "sum(argo_workflows_pods_total_count)",
-          "legendFormat": "Total Pods Created"
+          "expr": "sum(increase(argo_workflows_pods_total_count{cluster=\"build\", phase=~\"Succeeded|Failed\"}[$__range]))",
+          "legendFormat": "Pods finished",
+          "refId": "A"
         }
       ],
-      "title": "Total Pods Created",
-      "type": "stat"
+      "title": "Pods Finished (time range)",
+      "type": "stat",
+      "description": "Workflow pods that reached Succeeded or Failed in the selected time range."
     },
     {
       "datasource": {
@@ -1094,16 +1113,9 @@
       "id": 29,
       "targets": [
         {
-          "expr": "rate(argo_workflows_log_messages{level=\"error\"}[5m])",
-          "legendFormat": "Error"
-        },
-        {
-          "expr": "rate(argo_workflows_log_messages{level=\"warning\"}[5m])",
-          "legendFormat": "Warning"
-        },
-        {
-          "expr": "rate(argo_workflows_log_messages{level=\"info\"}[5m])",
-          "legendFormat": "Info"
+          "expr": "sum by (level) (rate(argo_workflows_log_messages{cluster=\"build\", level=~\"error|warning|info\"}[5m]))",
+          "legendFormat": "{{level}}",
+          "refId": "A"
         }
       ],
       "title": "Log Messages Rate",

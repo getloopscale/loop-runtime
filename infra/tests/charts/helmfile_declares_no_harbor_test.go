@@ -38,6 +38,7 @@ type listedRelease struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace"`
 	Chart     string `json:"chart"`
+	Version   string `json:"version"`
 	Installed bool   `json:"installed"`
 }
 
@@ -47,7 +48,8 @@ func TestNoPlatformHelmfileDeclaresAHarborRelease(t *testing.T) {
 			t.Run(env+"/"+helmfile, func(t *testing.T) {
 				t.Parallel()
 				out := helmfileRun(t, []string{"LOOP_RUNTIME_DB_PASSWORD=unused", "LOOP_RUNTIME_CELL_CONTEXT=k3d-loop-runtime-cell-0",
-					"LOOP_RUNTIME_CORE_API_ALB_DNS_NAME=unused", "LOOP_RUNTIME_CORE_API_INTERNAL_URL=https://unused"},
+					"LOOP_RUNTIME_CORE_API_ALB_DNS_NAME=unused", "LOOP_RUNTIME_CORE_API_INTERNAL_URL=https://unused",
+					"LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME=unused"},
 					"-f", "infra/helmfile/"+helmfile, "-e", env, "list", "--output=json")
 				var releases []listedRelease
 				if err := json.Unmarshal([]byte(out), &releases); err != nil {

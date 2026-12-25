@@ -599,7 +599,7 @@ func TestRepositories_Connect_InvalidDescriptorNamesTheFileItRead(t *testing.T) 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d", w.Code)
 	}
-	if !bytes.Contains(w.Body.Bytes(), []byte("loopzero.yaml declares no apps")) {
+	if !bytes.Contains(w.Body.Bytes(), []byte("loopzero.yaml is invalid: apps: missing required field. Docs: ")) {
 		t.Errorf("want the refusal to name loopzero.yaml, got %s", w.Body.String())
 	}
 }

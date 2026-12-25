@@ -18,27 +18,6 @@ spec:
     - name: loop-runtime.capacity
       interval: 1m
       rules:
-        # Alert 1: Gitea auth latency — symptom of CPU saturation before
-        # 401s start cascading. Catches bug #44 mode before workflows fail.
-        - alert: GiteaAuthLatencyHigh
-          expr: |
-            histogram_quantile(0.95,
-              sum by (le) (rate(gitea_http_request_duration_seconds_bucket[5m]))
-            ) > 2
-          for: 5m
-          labels:
-            severity: warning
-            component: gitea
-            task: T-07
-          annotations:
-            summary: "Gitea p95 auth latency > 2s"
-            runbook: "docs/runbooks.md"
-            description: |
-              Gitea is returning auth responses slower than 2s at p95.
-              This was the leading indicator of bug #44 (c=30 saturation).
-              Expected: HPA scales up gitea replicas. If HPA at max,
-              either bump maxReplicas or investigate DB/Redis backend.
-
         # Alert 2: Argo workflow 403 rate — ResourceQuota exceeded
         # (bug #41). Cell is saturated at current quota; either bump
         # quota or reduce concurrency upstream.
@@ -79,6 +58,31 @@ spec:
               1. Bump maxReplicas (if actual load >= current)
               2. Investigate downstream saturation (pod CPU limit too low)
               3. Profile — maybe a request pattern is pathological
+
+        # A container killed over its memory limit is ready again in seconds, so an alert on
+        # ready replicas misses it: Tempo died eight times in two and a half hours unseen.
+        # A customer's own app is left out; the LoopRuntimeApp alerts cover it. The threshold is
+        # 1.5 because increase() extrapolates a single restart to a little over 1.
+        - alert: LoopRuntimePlatformContainerOOMKilled
+          expr: |
+            (
+              max by (cluster, namespace, pod, container) (
+                increase(kube_pod_container_status_restarts_total[2h])
+              ) > 1.5
+              and
+              max by (cluster, namespace, pod, container) (
+                kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}
+              ) == 1
+            )
+            unless on (cluster, namespace)
+            kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
+          labels:
+            severity: warning
+            component: capacity
+          annotations:
+            summary: "Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.pod }} keeps running out of memory"
+            description: "It restarted at least twice in 2 hours on {{ $labels.cluster }}, the last time killed over its memory limit. Work it held in memory is lost each time."
+            runbook: "Compare its memory with its limit before raising the limit: kubectl -n {{ $labels.namespace }} describe pod {{ $labels.pod }}"
 
         # Alert 4: PVC pending > 2min — CSI provisioning is slow or rate
         # limited. Was the symptom in bugs #18, #40. With local-path
@@ -128,7 +132,7 @@ spec:
         - alert: BuildFailureRateHigh
           expr: |
             (
-              sum(rate(loop_runtime_builds_total{status="FAILED"}[5m]))
+              sum(rate(loop_runtime_builds_total{status="failed"}[5m]))
               /
               sum(rate(loop_runtime_builds_total[5m]))
             ) > 0.10
@@ -147,3 +151,37 @@ spec:
               - cosign sign-image (bug #39): TUF permission
               - restore-cache timeout: MinIO saturation
               - CELL_AT_CAPACITY: admission backpressure (not a bug)
+
+        # A cell close to the end of what it can reach (#1027). The API refuses a deploy,
+        # a scale or a signup its cell cannot reach with CELL_CAPACITY_EXHAUSTED; this fires
+        # first, while the cell still takes a small deploy, so an operator raises the
+        # NodePool limit or adds a cell before a customer is refused. 1000m and 1 GiB are
+        # five default apps (2 replicas of 100m and 128Mi each): one tenant's first deploy
+        # in the preprod capacity run. Every API replica exports the same sample, hence max.
+        - alert: LoopRuntimeCellHeadroomLow
+          expr: |
+            max by (cell) (loop_runtime_cell_reachable_cpu_millicores) < 1000
+            or
+            max by (cell) (loop_runtime_cell_reachable_memory_bytes) < 1073741824
+          for: 10m
+          labels:
+            severity: warning
+            component: capacity
+          annotations:
+            summary: "Cell {{ $labels.cell }} is running out of room for new pods"
+            description: "For 10 minutes {{ $labels.cell }} could reach less than 1000m of CPU or 1 GiB of memory beyond what its pods request. Deploys, scales and signups that need more are refused with CELL_CAPACITY_EXHAUSTED."
+            runbook_url: "docs/runbooks.md#cell-capacity"
+
+        # A request refused for lack of room on its cell (#1027): the customer saw a 503
+        # CELL_CAPACITY_EXHAUSTED. Any refusal is worth a look; the headroom alert above
+        # should have come first.
+        - alert: LoopRuntimeCellCapacityRefusals
+          expr: |
+            sum by (reason) (increase(loop_runtime_placement_capacity_refusals_total[10m])) > 0
+          labels:
+            severity: warning
+            component: capacity
+          annotations:
+            summary: "Requests refused for lack of cell capacity ({{ $labels.reason }})"
+            description: "In the last 10 minutes the API refused at least one {{ $labels.reason }} because the tenant's cell could not reach the CPU or memory it adds. Customers received 503 CELL_CAPACITY_EXHAUSTED."
+            runbook_url: "docs/runbooks.md#cell-capacity"

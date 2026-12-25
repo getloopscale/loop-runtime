@@ -45,11 +45,15 @@ func TestAnotherModuleCannotImportThisPackage(t *testing.T) {
 		}
 	}
 	write("go.mod", "module probe\n\ngo 1.26.1\n")
-	write("go.work", "go 1.26.11\n\nuse (\n\t.\n\t"+filepath.Join(repo, "api")+"\n)\n")
+	write("go.work", "go 1.26.12\n\nuse (\n\t.\n\t"+filepath.Join(repo, "api")+"\n)\n")
 	write("probe.go", "package probe\n\nimport _ \"github.com/getloopscale/loop-runtime/api/internal/events\"\n")
 
 	cmd := exec.Command("go", "build", "./...")
 	cmd.Dir = dir
+	// The probe finds its own workspace: a caller's GOWORK (off, or another go.work) would
+	// otherwise replace it, and the build would fail to resolve the import instead of
+	// meeting the internal rule. cmd.Environ keeps the PWD that matches cmd.Dir.
+	cmd.Env = append(cmd.Environ(), "GOWORK=auto")
 	out, err := cmd.CombinedOutput()
 
 	if err == nil {
@@ -59,7 +63,7 @@ func TestAnotherModuleCannotImportThisPackage(t *testing.T) {
 	// held", which is how a test like this becomes theatre. Falsified: with the
 	// package back under a public path, the build fails for a different reason
 	// and this line is what catches the difference.
-	if !strings.Contains(string(out), "internal package") {
+	if !strings.Contains(string(out), "use of internal package github.com/getloopscale/loop-runtime/api/internal/events not allowed") {
 		t.Errorf("the build failed for some reason OTHER than the internal rule, so this proves nothing about the boundary:\n%s", out)
 	}
 }

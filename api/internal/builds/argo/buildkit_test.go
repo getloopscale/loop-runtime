@@ -177,3 +177,31 @@ func TestBuildKit_RetryStrategy_RemainsBounded(t *testing.T) {
 		t.Errorf("ActiveDeadlineSeconds %ds too small vs single-attempt 900s max", *c.ActiveDeadlineSeconds)
 	}
 }
+
+// A build that writes without end must fail alone, not fill the build node. The workspace
+// is the workflow's PVC (workspacePVCSize), but BuildKit keeps its layer store under $HOME
+// in the container's writable layer, on the node's disk: the container declares its
+// ephemeral storage so the kubelet evicts that pod alone.
+func TestBuildKit_EphemeralStorageIsDeclared(t *testing.T) {
+	b := &WorkflowBuilder{
+		infraParams: InfraParams{RegistryURL: "registry.example.com", RegistryInsecure: false},
+	}
+	c, err := b.buildkitContainer(buildkitParams{
+		AppName:        "api",
+		ImageTag:       "registry.example.com/org/api:abc",
+		ContextPath:    "/workspace/context",
+		DockerfilePath: "/workspace/Dockerfile",
+	})
+	if err != nil {
+		t.Fatalf("buildkitContainer: %v", err)
+	}
+	if c.Resources == nil {
+		t.Fatal("no resources on the BuildKit step")
+	}
+	if got := c.Resources.Requests.EphemeralStorage; got != BuildKitEphemeralStorageRequest {
+		t.Errorf("requests.ephemeral-storage = %q, want %q", got, BuildKitEphemeralStorageRequest)
+	}
+	if got := c.Resources.Limits.EphemeralStorage; got != BuildKitEphemeralStorageLimit {
+		t.Errorf("limits.ephemeral-storage = %q, want %q", got, BuildKitEphemeralStorageLimit)
+	}
+}

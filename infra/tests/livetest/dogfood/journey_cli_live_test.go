@@ -5,7 +5,7 @@
 
 // The CLI journey: the `loopscale` package as published on npm, installed
 // into an empty directory and driven the way a user drives it, against the
-// environment the suite is pointed at (staging, from infra/staging/validate.sh).
+// environment the suite is pointed at (staging, from infra/validate/validate.sh).
 //
 // It fails when any of these stops working:
 //
@@ -36,7 +36,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -58,6 +57,9 @@ const (
 	cliRuntimeLogWindow = 25              // seconds one `logs --runtime` is left to stream
 	cliRuntimeLogWait   = 2 * time.Minute
 	cliProjectGone      = 5 * time.Minute
+	// cliDeleteTimeout covers `project delete`, which since loopscale 0.7.0 waits
+	// up to 10 minutes for a deletion the API runs in the background.
+	cliDeleteTimeout = 11 * time.Minute
 )
 
 // cliProjectList is what `project list --json` answers.
@@ -107,12 +109,16 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 		Fail(fmt.Sprintf("%s: %v", step, err))
 	}
 
-	// run runs the CLI with its own deadline and decodes its JSON answer.
-	run := func(step string, timeout time.Duration, out any, args ...string) {
+	// run runs the CLI with its own deadline and decodes its JSON answer. The
+	// result's Report goes in the message of any assertion on that answer, so a
+	// failed step shows what the CLI printed.
+	run := func(step string, timeout time.Duration, out any, args ...string) CLIResult {
 		GinkgoHelper()
 		runCtx, cancelRun := context.WithTimeout(ctx, timeout)
 		defer cancelRun()
-		must(step, cli.LoopscaleJSON(runCtx, out, args...))
+		result, err := cli.LoopscaleJSON(runCtx, out, args...)
+		must(step, err)
+		return result
 	}
 
 	status := func(step string) cliStatus {
@@ -140,9 +146,9 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 			Project string `json:"project"`
 			Status  string `json:"status"`
 		}
-		run(step+": loopscale project delete "+CLIProject+" --yes --json", cliCommandTimeout, &answer,
+		result := run(step+": loopscale project delete "+CLIProject+" --yes --json", cliDeleteTimeout, &answer,
 			"project", "delete", CLIProject, "--yes", "--json")
-		Expect(answer.Status).To(Equal("deleted"), step+": the CLI reports the project deleted")
+		Expect(answer.Status).To(Equal("deleted"), step+": the CLI reports the project deleted\n%s", result.Report())
 		must("", WaitFor(ctx, step+": `project list` no longer has "+CLIProject, cliProjectGone, pollInterval, func(context.Context) (bool, string) {
 			return !projectListed(step), "still listed"
 		}))
@@ -186,7 +192,7 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 			}
 			cleanup, cancelCleanup := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancelCleanup()
-			err := engine.json(cleanup, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(CLIProject), idempotencyKey(), nil, nil)
+			err := engine.DeleteProject(cleanup, CLIProject)
 			if err != nil && !IsNotFound(err) {
 				GinkgoWriter.Printf("cleanup: could not delete %s: %v\n", CLIProject, err)
 			}
@@ -241,9 +247,9 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 				URL    string `json:"url"`
 			} `json:"apps"`
 		}
-		run("step 4: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
-		Expect(deployed.Status).To(Equal("success"), "step 4: the deploy succeeds")
-		Expect(deployed.Apps).To(HaveLen(1), "step 4: the deploy reports the one app")
+		result := run("step 4: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
+		Expect(deployed.Status).To(Equal("success"), "step 4: the deploy succeeds\n%s", result.Report())
+		Expect(deployed.Apps).To(HaveLen(1), "step 4: the deploy reports the one app\n%s", result.Report())
 		Expect(deployed.Apps[0].Name).To(Equal(ProbeApp))
 		Expect(deployed.Apps[0].Status).To(Equal("deployed"))
 		appURL = deployed.Apps[0].URL
@@ -309,8 +315,8 @@ var _ = Describe("CLI", Ordered, Label("live", "dogfood", "cli"), func() {
 		// A deploy of an unchanged source reuses the active release, so the second
 		// deploy changes the source. The revision is fixed, so later runs reuse its image.
 		must("step 7: change the source", WriteCLIProject(cli.Dir, CLIProject, "second release"))
-		run("step 7: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
-		Expect(deployed.Status).To(Equal("success"), "step 7: the second deploy succeeds")
+		result := run("step 7: loopscale deploy --json", cliDeployTimeout, &deployed, "deploy", "--json")
+		Expect(deployed.Status).To(Equal("success"), "step 7: the second deploy succeeds\n%s", result.Report())
 		read := status("step 7")
 		Expect(read.ActiveRelease).ToNot(BeNil(), "step 7: `status` shows an active release")
 		release2 = read.ActiveRelease.ID

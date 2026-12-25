@@ -1,25 +1,60 @@
 # Blackbox Exporter values — Phase 1A observability gaps resolution.
 # Probes HTTP, DNS, and TCP endpoints for availability monitoring.
-modules:
-  http_2xx:
-    prober: http
-    timeout: 10s
-    http:
-      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
-      valid_status_codes: []  # defaults to 2xx
-      follow_redirects: true
-      preferred_ip_protocol: ip4
+# Under `config`, where the chart reads the modules.
+config:
+  modules:
+    http_2xx:
+      prober: http
+      timeout: 10s
+      http:
+        valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+        valid_status_codes: []  # defaults to 2xx
+        follow_redirects: true
+        preferred_ip_protocol: ip4
 
-  dns_resolve:
-    prober: dns
-    timeout: 5s
-    dns:
-      query_name: "kubernetes.default.svc.cluster.local"
-      query_type: "A"
-      preferred_ip_protocol: ip4
+    dns_resolve:
+      prober: dns
+      timeout: 5s
+      dns:
+        query_name: "kubernetes.default.svc.cluster.local"
+        query_type: "A"
+        preferred_ip_protocol: ip4
 
-  tcp_connect:
-    prober: tcp
-    timeout: 5s
-    tcp:
-      preferred_ip_protocol: ip4
+    tcp_connect:
+      prober: tcp
+      timeout: 5s
+      tcp:
+        preferred_ip_protocol: ip4
+
+    # OpenBao's /v1/sys/health. Its certificate comes from the secrets cluster's own issuer,
+    # which nothing on core trusts, and the probe sends no credential: it reads a public
+    # status, so the certificate is not verified. loop-runtime-api pins the key instead.
+    openbao_health:
+      prober: http
+      timeout: 5s
+      http:
+        valid_status_codes: [200]
+        preferred_ip_protocol: ip4
+        tls_config:
+          insecure_skip_verify: true
+
+    # A cell's edge canary (infra/helm/edge-canary), asked for at its public address: the
+    # certificate has to be valid, and the body has to be the canary's.
+    edge_canary:
+      prober: http
+      timeout: 10s
+      http:
+        valid_status_codes: [200]
+        fail_if_not_ssl: true
+        fail_if_body_not_matches_regexp:
+          - "^loop-runtime edge canary cell-[0-9]+$"
+        preferred_ip_protocol: ip4
+
+    # A public host's certificate (host:443), verified against the system's roots and the
+    # host's name. Only the handshake: the host may answer any status, or need a login.
+    tls_certificate:
+      prober: tcp
+      timeout: 10s
+      tcp:
+        tls: true
+        preferred_ip_protocol: ip4

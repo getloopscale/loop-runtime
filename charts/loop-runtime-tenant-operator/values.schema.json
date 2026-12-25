@@ -164,12 +164,9 @@
       "properties": {
         "create": {
           "type": "boolean"
-        },
-        "legacyClusterWideSecrets": {
-          "type": "boolean",
-          "description": "Cutover escape hatch: grants cluster-wide Secret read for an operator image that predates the scoped Secret cache. Default false."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "config": {
       "type": "object",
@@ -187,8 +184,13 @@
         "ingressNamespace": {
           "type": "string"
         },
-        "minioEndpoint": {
-          "type": "string"
+        "tenantDatabaseEgressCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
+        },
+        "tenantDatabaseInternalCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
         },
         "registryCidrs": {
           "type": "string"
@@ -235,19 +237,7 @@
         "giteaToken": {
           "type": "string"
         },
-        "minioAccessKey": {
-          "type": "string"
-        },
-        "minioSecretKey": {
-          "type": "string"
-        },
         "registryDockerConfig": {
-          "type": "string"
-        },
-        "spacesAccessKeyId": {
-          "type": "string"
-        },
-        "spacesSecretAccessKey": {
           "type": "string"
         }
       }

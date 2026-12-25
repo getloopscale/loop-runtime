@@ -16,7 +16,7 @@ import (
 // that prints the result.
 func componentCountSnippet(t *testing.T, sbomPath string) string {
 	t.Helper()
-	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	generatedPath := sbomLocalDir + "/sbom-api.cdx.json"
 
@@ -43,7 +43,7 @@ func runComponentCount(t *testing.T, sbomPath string) string {
 	t.Helper()
 	// The scanner image has python3 (through aws-cli) and no jq.
 	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed; the scanner image provides it")
+		t.Fatalf("python3 is required to run the scanner image's component count: %v", err)
 	}
 	out, err := exec.Command("sh", "-c", componentCountSnippet(t, sbomPath)).Output()
 	if err != nil {
@@ -100,7 +100,7 @@ func TestSBOMComponentCountIsZeroWhenTheFileIsNotJSON(t *testing.T) {
 
 // The scanner image does not ship jq, so the script must not depend on it.
 func TestSBOMComponentCountDoesNotNeedJq(t *testing.T) {
-	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "api",
+	s := syftScanTemplate("tn-1", "proj-1", "abc1234", "build-0123456789abcdef", "api",
 		"registry.example.com/org/app:abc", false, "", objectStore{})
 	for _, line := range strings.Split(s.Source, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {

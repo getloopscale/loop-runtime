@@ -16,11 +16,13 @@
 //     1. Build namespace: egress-restrict (blocks internet exfiltration from build pods).
 //     2. Runtime namespace: deny-all + allow-ingress-traefik + allow-egress (default-deny posture).
 //   - LoopRuntime's build policy protects against malicious Dockerfiles (spec §17.1).
-//   - No 0.0.0.0/0 CIDR is ever permitted in build or runtime egress rules.
+//   - No 0.0.0.0/0 CIDR is ever permitted in build egress rules. Runtime egress reaches the
+//     internet on TCP 80 and 443 only, with private ranges and the metadata address excepted.
 package tenant_test
 
 import (
 	"fmt"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -187,22 +189,12 @@ var _ = Describe("Golden: Network Policies", Ordered, func() {
 			}, timeout, interval).Should(Succeed())
 		})
 
-		It("should not contain any policy with unrestricted internet egress (0.0.0.0/0)", func() {
-			// Same security invariant as build namespace — no runtime policy should open the internet.
+		It("should reach the internet on TCP 80 and 443 only, never private ranges or the metadata address", func() {
 			ns := fmt.Sprintf("loop-runtime-%s-default-project-production", tenantName)
 			Eventually(func(g Gomega) {
 				var policies networkingv1.NetworkPolicyList
 				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace(ns))).To(Succeed())
-				for _, policy := range policies.Items {
-					for _, egressRule := range policy.Spec.Egress {
-						for _, toPeer := range egressRule.To {
-							if toPeer.IPBlock != nil {
-								g.Expect(toPeer.IPBlock.CIDR).NotTo(Equal("0.0.0.0/0"),
-									"policy %s must not allow unrestricted internet egress", policy.Name)
-							}
-						}
-					}
-				}
+				expectInternetEgressOnHTTPOnly(g, policies)
 			}, timeout, interval).Should(Succeed())
 		})
 
@@ -271,3 +263,41 @@ var _ = Describe("Golden: Network Policies", Ordered, func() {
 		})
 	})
 })
+
+// expectInternetEgressOnHTTPOnly holds the runtime egress rule #665 decided: an egress rule to
+// the internet (0.0.0.0/0 or ::/0) opens TCP 80 and 443 and nothing else, and excepts the
+// private ranges and the metadata address, so mail ports and the cluster stay closed. At least
+// one such rule exists for each family: tenant apps reach the internet.
+func expectInternetEgressOnHTTPOnly(g Gomega, policies networkingv1.NetworkPolicyList) {
+	mustExcept := map[string][]string{
+		"0.0.0.0/0": {"10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"},
+		"::/0":      {"fc00::/7", "fe80::/10"},
+	}
+	seen := map[string]bool{}
+	for _, policy := range policies.Items {
+		for _, rule := range policy.Spec.Egress {
+			for _, peer := range rule.To {
+				if peer.IPBlock == nil {
+					continue
+				}
+				want, internet := mustExcept[peer.IPBlock.CIDR]
+				if !internet {
+					continue
+				}
+				seen[peer.IPBlock.CIDR] = true
+				var ports []int32
+				for _, port := range rule.Ports {
+					g.Expect(port.Protocol).NotTo(BeNil(), "policy %s opens %s on a port with no protocol", policy.Name, peer.IPBlock.CIDR)
+					g.Expect(string(*port.Protocol)).To(Equal("TCP"), "policy %s opens %s on a protocol other than TCP", policy.Name, peer.IPBlock.CIDR)
+					g.Expect(port.Port).NotTo(BeNil(), "policy %s opens %s on every port", policy.Name, peer.IPBlock.CIDR)
+					ports = append(ports, port.Port.IntVal)
+				}
+				slices.Sort(ports)
+				g.Expect(ports).To(Equal([]int32{80, 443}), "policy %s opens %s on TCP ports %v", policy.Name, peer.IPBlock.CIDR, ports)
+				g.Expect(peer.IPBlock.Except).To(ContainElements(want), "policy %s opens %s without excepting %v", policy.Name, peer.IPBlock.CIDR, want)
+			}
+		}
+	}
+	g.Expect(seen).To(HaveKey("0.0.0.0/0"), "no egress rule to the IPv4 internet")
+	g.Expect(seen).To(HaveKey("::/0"), "no egress rule to the IPv6 internet")
+}

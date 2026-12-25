@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package releaseapply_test
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// The negative controls: each mutant breaks one guard of the production code and names the
+// tests that must fail with it, and what they must say (see package mutationtest).
+var mutants = []mutationtest.Mutant{
+	{Name: "a new intent starts effects before it is recorded", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "return Decision{Status: st, Persist: true}", To: "return Decision{Status: st, Persist: true, Effects: true}"}},
+		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded"},
+		Cause:    "want the intent recorded and no effect"},
+	{Name: "the reconciler starts effects without its finalizer", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "if release.DeletionTimestamp == nil && !slices.Contains(", To: "if false && !slices.Contains("}},
+		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted"},
+		Cause:    "want the finalizer alone"},
+	{Name: "the reconciler starts effects on the read that decided the intent", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
+		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted", "TestNewRevisionIsIntendedBeforeItsEffects"},
+		Cause:    "no effect"},
+	{Name: "the intent is written without the resourceVersion of the read", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\"uid\": string(release.UID), \"resourceVersion\": release.ResourceVersion,", To: "\"uid\": string(release.UID),"}},
+		CaughtBy: []string{"TestIntentOfAStaleReadIsRefused"},
+		Cause:    "want a conflict"},
+	{Name: "the status is written by a whole-object update", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {",
+			To: "release.Status = status\n\t_ = apply\n\tif err := c.Status().Update(ctx, release, client.FieldOwner(FieldManagerStatus)); err != nil {"}},
+		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
+		Cause:    "want the intent recorded and the other writer's condition kept"},
+	{Name: "a lower revision replaces the intent", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case c < 0:", To: "case c < 0 && false:"}},
+		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused"},
+		Cause:    "want it kept"},
+	{Name: "another snapshot under the intent's revision replaces it", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case c == 0 && want.SnapshotDigest != st.Intent.SnapshotDigest:", To: "case c == 0 && want.SnapshotDigest != st.Intent.SnapshotDigest && false:"}},
+		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused"},
+		Cause:    "the_same_revision_with_another_snapshot"},
+	{Name: "the intent is compared by revision alone", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case a.Epoch != b.Epoch:", To: "case false:"}},
+		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused", "TestNewRevisionInvalidatesReadiness"},
+		Cause:    "epoch"},
+	{Name: "a new intent keeps the observations of the previous revision", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tst.Components = nil\n", To: "\n"}},
+		CaughtBy: []string{"TestNewRevisionInvalidatesReadiness", "TestNewRevisionIsIntendedBeforeItsEffects"},
+		Cause:    "observation"},
+	{Name: "a new intent keeps Ready", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tsetCondition(&st, r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, ReasonRevisionAccepted,", To: "\t_ = fmt.Sprint(r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, ReasonRevisionAccepted,"}},
+		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded", "TestNewRevisionInvalidatesReadiness", "TestNewRevisionIsIntendedBeforeItsEffects"},
+		Cause:    "Ready"},
+	{Name: "a deleted release starts effects", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "return Decision{Status: st, Persist: changed}\n\t}\n\twant := IntentOf(r)", To: "return Decision{Status: st, Persist: changed, Effects: true}\n\t}\n\twant := IntentOf(r)"}},
+		CaughtBy: []string{"TestDeletionStartsNoEffect"},
+		Cause:    "want Deleting recorded and no effect"},
+	{Name: "a component of another revision certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "|| obs[0].Revision != st.Intent.Revision ||", To: "||"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
+		Cause:    "a_component_ready_for_the_previous_revision"},
+	{Name: "a status computed from another generation certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if st.ObservedGeneration != r.Generation || st.Intent == nil", To: "if st.Intent == nil"}},
+		CaughtBy: []string{"TestReadyNeedsTheObservedGenerationOfTheRelease"},
+		Cause:    "a status computed from generation 0"},
+	{Name: "a status whose intent is not the spec's certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil ||"}},
+		CaughtBy: []string{"TestReadyNeedsTheIntentOfTheSpec"},
+		Cause:    "revision 4 with the intent of revision 3"},
+	{Name: "a component that is not Ready certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case obs[0].State != loopruntimev1.ComponentReady:", To: "case obs[0].State == \"\":"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
+		Cause:    "a_server_ready_and_its_worker_progressing"},
+	{Name: "a declared component without an observation certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\t\tobs := byName[name]\n\t\tswitch {\n\t\tcase len(obs) != 1:", To: "\t\tobs := byName[name]\n\t\tif len(obs) == 0 {\n\t\t\tcontinue\n\t\t}\n\t\tswitch {\n\t\tcase len(obs) != 1:"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
+		Cause:    "a declared component not observed: Ready"},
+	{Name: "an observation the revision does not declare is ignored", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if !seen[name] {", To: "if false {"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
+		Cause:    "an_observed_component_the_revision_does_not_declare"},
+	{Name: "a revision without components certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if len(declared) == 0 {", To: "if false {"}},
+		CaughtBy: []string{"TestReadyNeedsEveryDeclaredComponentOfTheRevision"},
+		Cause:    "no_component_declared"},
+	{Name: "a message is bound in characters", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if len(s) <= n {", To: "if utf8.RuneCountInString(s) <= n {"}},
+		CaughtBy: []string{"TestStatusMessagesStayWithinTheirBound"},
+		Cause:    "want at most 1024 bytes"},
+	{Name: "the ellipsis is not counted in the bound", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "end := n - len(ellipsis)", To: "end := n"}},
+		CaughtBy: []string{"TestStatusMessagesStayWithinTheirBound"},
+		Cause:    "want at most 1024 bytes"},
+	{Name: "a refused spec keeps Ready", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\tchanged = setCondition(&st, r.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, reason, message) || changed\n", To: "\n"}},
+		CaughtBy: []string{"TestRefusedSpecWithdrawsReadiness"},
+		Cause:    "a refused spec kept Ready"},
+	{Name: "a refusal is never recorded", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "metav1.ConditionFalse, reason, message) || changed\n\treturn Decision{Status: st, Persist: changed}", To: "metav1.ConditionFalse, reason, message) || changed\n\treturn Decision{Status: st, Persist: changed && false}"}},
+		CaughtBy: []string{"TestRefusedSpecWithdrawsReadiness"},
+		Cause:    "want the refusal recorded"},
+	{Name: "an observation of another epoch certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "case obs[0].Epoch != st.Intent.Epoch || ", To: "case "}},
+		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
+		Cause:    "an observation of another epoch certified"},
+	{Name: "an observation of another generation certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: " || obs[0].Generation != st.Intent.Generation:", To: ":"}},
+		CaughtBy: []string{"TestReadyNeedsObservationsOfTheIntent"},
+		Cause:    "an observation of another generation certified"},
+	{Name: "a status of another observed revision certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: " || st.ObservedRevision != st.Intent.Revision {", To: " {"}},
+		CaughtBy: []string{"TestReadyNeedsTheObservedRevisionOfTheIntent"},
+		Cause:    "observed revision 1 certified revision 3"},
+	{Name: "a release being deleted certifies", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "if r.DeletionTimestamp != nil || st.Phase == loopruntimev1.ReleaseDeleting {", To: "if false {"}},
+		CaughtBy: []string{"TestDeletingReleaseIsNeverReady"},
+		Cause:    "certified: Ready"},
+	{Name: "a certified release stays Reconciling", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "\t\treconciling = metav1.ConditionFalse\n", To: "\n"}},
+		CaughtBy: []string{"TestCertifiedReleaseIsNotReconciling"},
+		Cause:    "want False"},
+	{Name: "the intent is compared with the spec by revision alone", Edits: []mutationtest.Edit{
+		{File: "state.go", From: "|| st.Intent == nil || *st.Intent != IntentOf(r) ||", To: "|| st.Intent == nil || st.Intent.Revision != r.Spec.Revision ||"}},
+		CaughtBy: []string{"TestReadyNeedsEveryFieldOfTheSpecsIntent"},
+		Cause:    "certified: Ready"},
+	{Name: "the status apply sends the conditions of other writers", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\treturn !slices.Contains(OperatorConditions, c.Type)\n", To: "\t\treturn false && !slices.Contains(OperatorConditions, c.Type)\n"}},
+		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
+		Cause:    "owns the other writer's condition"},
+	{Name: "the reconciler acts on a release a newer operator wrote", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\tnewerStatusSchemaRefusals.Inc()", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\tnewerStatusSchemaRefusals.Inc()"}},
+		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
+		Cause:    "effects started on a release a newer operator wrote"},
+	{Name: "the status is recorded over a newer status schema", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)"}},
+		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote", "TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
+		Cause:    "want ErrNewerStatusSchema before any"},
+	{Name: "the operator refuses the status of its own schema", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v >= loopruntimev1.EnvironmentReleaseStatusSchemaVersion {"}},
+		CaughtBy: []string{"TestOperatorKeepsOperatingOnTheStatusOfItsOwnSchema"},
+		Cause:    "RecordStatus on a status of this operator's schema"},
+	{Name: "the operator refuses only the schema right above its own", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "v > loopruntimev1.EnvironmentReleaseStatusSchemaVersion {", To: "v == loopruntimev1.EnvironmentReleaseStatusSchemaVersion+1 {"}},
+		CaughtBy: []string{"TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
+		Cause:    "status apply attempted after 1 status writes"},
+	{Name: "the status is written without its schema version", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tst[\"schemaVersion\"] = required\n", To: "\t_ = required\n"}},
+		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote"},
+		Cause:    "want 1, the schema of its fields"},
+	{Name: "the status requires the newest schema its writer knows", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "required := int64(1)", To: "required := knownSchema(since)"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "want 1"},
+	{Name: "the fields of list elements are not counted", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\tcase []any:\n\t\t\tfor _, child := range v {", To: "\t\tcase []any:\n\t\t\tfor _, child := range v[:0] {"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "a_field_of_schema_2_in_one_list_element"},
+	{Name: "a status field the table does not record is written", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\t\tif !ok {\n\t\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)", To: "\t\t\tif !ok && false {\n\t\t\t\treturn fmt.Errorf(\"%s: %w\", path, errUnknownStatusField)"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "want ErrUnknownStatusField"},
+	{Name: "an object of the status is not checked against the table", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\tif path != \"\" {\n\t\t\ts, ok := since[path]", To: "\t\tif _, object := v.(map[string]any); path != \"\" && !object {\n\t\t\ts, ok := since[path]"}},
+		CaughtBy: []string{"TestStatusRequiresTheLowestSchemaThatKnowsItsFields"},
+		Cause:    "an_empty_object_of_schema_2"},
+	{Name: "a refused release gets no event", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "r.Events.Eventf(release, nil, corev1.EventTypeWarning,", To: "_ = fmt.Sprint(release, nil, corev1.EventTypeWarning,"}},
+		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
+		Cause:    "no event on the refused release"},
+	{Name: "a refused release is not counted", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tnewerStatusSchemaRefusals.Inc()\n", To: "\n"}},
+		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
+		Cause:    "the refusal counter grew by 0"},
+	{Name: "the CRD lets a status write drop the schema version or the status", Edits: []mutationtest.Edit{
+		{File: "../../config/crd/bases/runtime.getloopscale.com_environmentreleases.yaml", From: "rule: '!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) ||", To: "rule: 'true ||"}},
+		CaughtBy: []string{"TestOperatorWithoutTheSchemaFenceIsRefusedByTheAPIServer"},
+		Cause:    "want the CRD to refuse it"},
+	{Name: "a status with a field no published release knows is written", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\tif required > writable {\n", To: "\tif required > writable && false {\n"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "want ErrUnreleasedStatusSchema for components[name=web].diagnosis.pod before any"},
+	{Name: "a status of the writable schema is refused", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "if s := since[paths[p]]; s > writable {", To: "if s := since[paths[p]]; s >= writable {"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "components[name=web].diagnosis, a field of status schema 1"},
+	{Name: "a field the status read holds is refused", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "\t\t\tif _, ok := held[p]; !ok {\n", To: "\t\t\tif _, ok := held[p]; !ok || ok {\n"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "a field of schema 2 the status read holds, with schema 1 writable"},
+	{Name: "a list element is not told apart by its key", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: "walk(path+\"[\"+elementKey(child, i)+\"]\", schemaPath+\"[]\", child)", To: "walk(path+\"[\"+elementKey(nil, i*0)+\"]\", schemaPath+\"[]\", child)"}},
+		CaughtBy: []string{"TestRecordStatusRefusesAFieldNoPublishedReleaseKnows"},
+		Cause:    "a field of schema 2 the status read holds on another component"},
+	{Name: "a schema version with a leading zero is read", Edits: []mutationtest.Edit{
+		{File: "schema.go", From: " || strconv.FormatInt(v, 10) != key {", To: " {"}},
+		CaughtBy: []string{"TestParseFieldSinceRefusesANonCanonicalVersion"},
+		Cause:    "want a failure"},
+	{Name: "the operator writes the newest schema it knows", Edits: []mutationtest.Edit{
+		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
+		CaughtBy: []string{"TestStatusSchemaFollowsThePublishedReleases"},
+		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 2, outside 1.."},
+	{Name: "a patch is no effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tcase http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:", To: "\tcase http.MethodPost, http.MethodPut, http.MethodDelete:"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "and the effect log does not"},
+	{Name: "a dry run is an effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tif dry {\n\t\treturn t.next.RoundTrip(req)", To: "\tif dry && false {\n\t\treturn t.next.RoundTrip(req)"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "nor a dry run"},
+	{Name: "a delete reads its dry run from the query", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tdry = len(sent.options.DryRun) > 0\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "and the effect log does not"},
+	{Name: "an effect does not read the preconditions it sends", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.PreconditionUID, e.PreconditionResourceVersion = sent.uid, sent.resourceVersion\n", To: "\t\t_ = sent.uid\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "update a: precondition"},
+	{Name: "a protobuf body is not read", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tcase runtime.ContentTypeProtobuf:\n\t\treturn decodeProtobuf(body)", To: "\tcase runtime.ContentTypeProtobuf:\n\t\treturn s, nil"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "creates of a"},
+	{Name: "an apply is recorded as a patch", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.Verb = VerbApply\n", To: "\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "effects apply b"},
+	{Name: "an effect does not name its attempt", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\te.Attempt, _ = barrier.AttemptIDOf(req.Context())\n", To: "\t_, _ = barrier.AttemptIDOf(req.Context())\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "create c: attempt"},
+	{Name: "an effect does not name its release", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.ReleaseUID, e.Revision = r.uid, r.revision\n", To: "\t\t_ = r\n"}},
+		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
+		Cause:    "creates of a"},
+	{Name: "an effect takes another controller's reference for its root", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "ref[\"controller\"] == true && ref[\"apiVersion\"] == loopruntimev1.GroupVersion.String() && ref[\"kind\"] == \"OwnershipRoot\"", To: "ref[\"controller\"] == true"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_foreign_controller"},
+	{Name: "a strategic merge patch that removes the root names it", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif _, directive := ref[\"$patch\"]; directive {", To: "\t\tif _, directive := ref[\"$patch\"]; directive && false {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "removes_the_root_reference"},
+	{Name: "a create is conditional on the UID it sends", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tcase e.Verb != VerbCreate:", To: "\tdefault:"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "copies_the_UID"},
+	{Name: "an eviction is not read as a delete", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: " || e.Subresource == \"eviction\"\n", To: "\n"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "an_eviction"},
+	{Name: "a namespace is its own namespace", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.Namespace = \"\"\n", To: "\n"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_delete_of_a_namespace"},
+	{Name: "a refused delete of a collection stored nothing", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif e.Verb == VerbDeleteCollection && e.Outcome == OutcomeRefused {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_delete_of_a_collection"},
+	{Name: "a 5xx is a refused effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400:"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_503"},
+	{Name: "a 408 is a refused effect", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "case code >= 400 && code < 500 && code != http.StatusRequestTimeout:", To: "case code >= 400 && code < 500:"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "a_408"},
+	{Name: "a write for no resource is sent unrecorded", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tif !info.IsResourceRequest {", To: "\tif false {"}},
+		CaughtBy: []string{"TestAWriteTheLogCannotReadIsNotSent"},
+		Cause:    "a_request_for_no_resource"},
+	{Name: "a create with a generated name is sent", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif sent.generateName != \"\" && sent.name == \"\" {", To: "\t\tif false {"}},
+		CaughtBy: []string{"TestAWriteTheLogCannotReadIsNotSent"},
+		Cause:    "a_create_with_a_generated_name"},
+	{Name: "the path of the server is not taken off", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tparsed.URL.Path = strings.TrimPrefix(path, t.prefix)\n", To: "\n"}},
+		CaughtBy: []string{"TestAServerUnderAPathIsRecorded"},
+		Cause:    "the effect log cannot read the write"},
+	{Name: "the log sits over the transports the config wraps", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tvar out http.RoundTripper = effectTransport{next: rt, log: log, prefix: prefix}\n\t\tif previous != nil {\n\t\t\tout = previous(out)\n\t\t}\n\t\treturn out", To: "\t\tif previous != nil {\n\t\t\trt = previous(rt)\n\t\t}\n\t\treturn effectTransport{next: rt, log: log, prefix: prefix}"}},
+		CaughtBy: []string{"TestEachRequestSentAgainIsAnEffect"},
+		Cause:    "want [503 indeterminate"},
+	{Name: "an effect without answer has no audit ID", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\te.AuditID = req.Header.Get(\"Audit-ID\")\n", To: "\n"}},
+		CaughtBy: []string{"TestAnAttemptWithoutAnswerIsIndeterminateUnderItsID"},
+		Cause:    "under its ID"},
+	{Name: "a delete without a body ignores its query", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\tif deleting && sent.options == nil && e.Subresource != \"eviction\" {", To: "\tif false && deleting && sent.options == nil && e.Subresource != \"eviction\" {"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "preconditions_in_its_query"},
+	{Name: "delete options are read in any case", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\treturn sigsjson.UnmarshalCaseSensitivePreserveInts(raw, s.options)", To: "\t_ = sigsjson.UnmarshalCaseSensitivePreserveInts\n\treturn json.Unmarshal(raw, s.options)"}},
+		CaughtBy: []string{"TestEffectReadsWhatTheWriteSends"},
+		Cause:    "in_the_wrong_case"},
+	{Name: "a refused write leaves its body open", Edits: []mutationtest.Edit{
+		{File: "effectlog.go", From: "\t\tif req.Body != nil {\n\t\t\t_ = req.Body.Close()\n\t\t}\n", To: "\n"}},
+		CaughtBy: []string{"TestARefusedWriteClosesItsBody"},
+		Cause:    "want it closed"},
+	{Name: "a root stored without its UID is created again", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\terr = a.Reader.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: name}, live)", To: "\terr = apierrors.NewNotFound(ownershipRoots.GroupResource(), name)"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "the next pass wrote the root again"},
+	{Name: "a root of another release is adopted", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif live.Spec != want.Spec {", To: "\t\tif live.Spec != want.Spec && false {"}},
+		CaughtBy: []string{"TestRootOfAnotherReleaseIsNotAdopted"},
+		Cause:    "the record adopted a root of another release"},
+	{Name: "an object of another owner is written", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn fmt.Errorf(\"%w: %s %s/%s is not controlled by root %s\", ErrNotOwned", To: "\tif true {\n\t\treturn nil\n\t}\n\treturn fmt.Errorf(\"%w: %s %s/%s is not controlled by root %s\", ErrNotOwned"}},
+		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
+		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "an object is applied with no check of its owner", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)", To: "\t\t_, err = w.Apply(ctx, obj, FieldManagerObjects)\n\t\t_ = owned"}},
+		CaughtBy: []string{"TestObjectOfAnotherOwnerIsNotWritten"},
+		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "a root's object is applied before the root's UID is on record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tif err := a.Roots.Ready(ctx, env, name, live.UID); err != nil {\n\t\t\treturn nil, err\n\t\t}\n\t\treturn live, nil", To: "\t\treturn live, nil"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "want the stored root's"},
+	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = w.ResolvePending"}},
+		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
+		Cause:    "attempts left open"},
+	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.Roots.Ready(ctx, env, name, want.UID); err != nil {\n\t\treturn nil, err\n\t}\n\treturn want, nil", To: "\t_ = a.Roots.Ready(ctx, env, name, want.UID)\n\treturn want, nil"}},
+		CaughtBy: []string{"TestNoObjectIsSentBeforeItsRootIsOnRecord"},
+		Cause:    "an object was written before its root was on record"},
+	{Name: "a definite answer whose resolution failed is dropped", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tfor _, ev := range barrier.Unresolved(err) {", To: "\tfor _, ev := range barrier.Unresolved(nil) {"}},
+		CaughtBy: []string{"TestARefusedCreateWhoseResolutionFailedIsResolved"},
+		Cause:    "attempts left open"},
+	{Name: "a stalled generation goes on", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif stalledByEffects(release) {", To: "\tif stalledByEffects(release) && false {"}},
+		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
+		Cause:    "a stalled generation wrote"},
+	{Name: "a field another manager owns is retried", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
+		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
+		Cause:    "want True with reason FieldOwned"},
+	{Name: "the release finalizer is fenced", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: ", {Name: \"not-the-release-finalizer\", Expression: notTheReleaseFinalizerCEL}}", To: "}"}},
+		CaughtBy: []string{"TestTheReconcilerPutsItsFinalizerThroughTheBarrier"},
+		Cause:    "does not start with \"barrier/\""},
+	{Name: "a label rides with the release finalizer", Edits: []mutationtest.Edit{
+		{File: "../barrier/cleanup.go", From: "\t`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && ` +\n", To: ""}},
+		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
+		Cause:    "finalizer added with a label without an attempt"},
+	{Name: "another finalizer rides with the release finalizer", Edits: []mutationtest.Edit{
+		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`object.metadata.finalizers.all(f, true || f == '"}},
+		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
+		Cause:    "finalizer added with another one without an attempt"},
+	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
+		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
+		Cause:    "was prepared before"},
+	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif len(open) > 0 {", To: "\tif len(open) > 0 && false {"}},
+		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
+		Cause:    "the next pass: create root web-r1"},
+	{Name: "an object of another root of the environment is taken over", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tref.UID == root.UID && ref.Name == root.Name {", To: "\t\t(ref.UID == root.UID || ref.UID != \"\") {"}},
+		CaughtBy: []string{"TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten"},
+		Cause:    "want True with reason ObjectNotOwned"},
+	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
+		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
+		Cause:    "ConfigMap \"web-config\" is invalid"},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	// The reconciler tests share one API server per run; one mutant at a time keeps the
+	// runs from competing for the runner's CPUs.
+	mutationtest.RunWith(t, mutationtest.Config{Parallel: 1}, mutants)
+}

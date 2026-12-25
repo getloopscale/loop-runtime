@@ -34,16 +34,18 @@ type fakeEventStoreContainer struct {
 	events []struct {
 		BuildID   string
 		EventType string
+		Data      json.RawMessage
 	}
 	nextID int64
 }
 
-func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, _ json.RawMessage) (int64, error) {
+func (f *fakeEventStoreContainer) Append(_ context.Context, buildID, eventType string, data json.RawMessage) (int64, error) {
 	f.nextID++
 	f.events = append(f.events, struct {
 		BuildID   string
 		EventType string
-	}{buildID, eventType})
+		Data      json.RawMessage
+	}{buildID, eventType, data})
 	return f.nextID, nil
 }
 
@@ -216,4 +218,14 @@ func (f *fakeEnvTargetStoreContainer) ListPermanent(_ context.Context, _ string)
 
 func (f *fakeEnvTargetStoreContainer) DeleteByKind(_ context.Context, _ db.DBTX, _, _, _, _ string) error {
 	return nil
+}
+
+func (f *fakeEventStoreContainer) dataOf(eventType string) []json.RawMessage {
+	var found []json.RawMessage
+	for _, e := range f.events {
+		if e.EventType == eventType {
+			found = append(found, e.Data)
+		}
+	}
+	return found
 }

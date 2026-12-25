@@ -6,9 +6,13 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	planpkg "github.com/getloopscale/contracts/plan"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db"
 )
 
 // fakeLimitsStore satisfies enforcement.LimitsStore for PlanReader tests.
@@ -105,13 +109,35 @@ func TestPlanReader_NilStore_ReturnsError(t *testing.T) {
 	}
 }
 
-// -----------------------------------------------------------------------------
-// Integration test placeholder
-// -----------------------------------------------------------------------------
+// GetCounter against PostgreSQL returns the counter whose period holds now(), and neither a
+// past period's counter nor another tenant's (servicetest, LOOP_RUNTIME_E2E_DATABASE_URL).
+func TestSQLCostStore_GetCounter_ReadsTheCounterOfTheCurrentPeriod(t *testing.T) {
+	ctx, pool := meteringPool(t)
+	const tenantID, other = "tn-cost-get", "tn-cost-get-other"
+	seedMeteringFixtureCommitted(t, ctx, pool, tenantID, "cell-cost-get", "now()")
+	seedMeteringFixtureCommitted(t, ctx, pool, other, "cell-cost-get-other", "now()")
+	seed := func(tenant string, startAgo, endIn time.Duration, value int64) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO cost_counters (tenant_id, plan_tier, metric, period_start, period_end, value)
+			VALUES ($1, 'pro', 'egress_bytes', now() - $2::interval, now() + $3::interval, $4)`,
+			tenant, fmt.Sprintf("%d seconds", int(startAgo.Seconds())), fmt.Sprintf("%d seconds", int(endIn.Seconds())), value); err != nil {
+			t.Fatalf("seed counter: %v", err)
+		}
+	}
+	seed(tenantID, 60*24*time.Hour, -30*24*time.Hour, 900) // last period, over
+	seed(tenantID, time.Hour, 24*time.Hour, 42)            // this period
+	seed(other, time.Hour, 24*time.Hour, 7)
 
-// TestSQLCostStore_GetCounter_Integration is the live-DB path covered
-// by api/tests/integration once migration 000017 is applied. Skipped
-// here because go test ./internal/db/... doesn't connect to PG.
-func TestSQLCostStore_GetCounter_Integration(t *testing.T) {
-	t.Skip("Integration: requires migration 000017 applied — covered by api/tests/integration/cost_store_integration_test.go")
+	s := NewSQLCostStore(&db.PgxAdapter{Pool: pool})
+	got, found, err := s.GetCounter(ctx, tenantID, planpkg.MetricEgressBytes)
+	if err != nil || !found {
+		t.Fatalf("GetCounter = %+v, %v, %v, want the current counter", got, found, err)
+	}
+	if got.Value != 42 || got.Plan != planpkg.PlanPro || got.TenantID != tenantID || got.PeriodEnd <= time.Now().Unix() {
+		t.Errorf("GetCounter = %+v, want value 42 on plan pro in a period that has not ended", got)
+	}
+
+	if _, found, err := s.GetCounter(ctx, tenantID, planpkg.MetricBuildMinutes); err != nil || found {
+		t.Errorf("a metric with no counter: found %v, err %v, want not found and no error", found, err)
+	}
 }

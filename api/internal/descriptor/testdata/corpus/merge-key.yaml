@@ -1,0 +1,6 @@
+base: &base
+  runtime: node
+apps:
+  web:
+    <<: *base
+    start: node server.js

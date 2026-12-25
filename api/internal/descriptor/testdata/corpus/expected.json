@@ -1,0 +1,952 @@
+{
+  "app-name-empty-null.yaml": {
+    "problems": [
+      "apps[\"\"]: expected mapping, got null",
+      "apps[\"\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-name-empty.yaml": {
+    "problems": [
+      "apps[\"\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-name-too-long.yaml": {
+    "problems": [
+      "apps.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: invalid name, must be at most 63 characters long, got 64"
+    ]
+  },
+  "app-name-uppercase.yaml": {
+    "problems": [
+      "apps.Web: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-name-with-dot.yaml": {
+    "problems": [
+      "apps[\"my.app\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-names-outside-the-basic-plane.yaml": {
+    "problems": [
+      "apps[\"Ａ\"]: expected mapping, got null",
+      "apps[\"Ａ\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen",
+      "apps[\"𐀀\"]: expected mapping, got null",
+      "apps[\"𐀀\"]: invalid name, must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen"
+    ]
+  },
+  "app-not-mapping.yaml": {
+    "problems": [
+      "apps.web: expected mapping, got string \"node server.js\""
+    ]
+  },
+  "app-null.yaml": {
+    "problems": [
+      "apps.web: expected mapping, got null"
+    ]
+  },
+  "app-unknown-field-far-from-any.yaml": {
+    "problems": [
+      "apps.web.prto: unknown field"
+    ]
+  },
+  "apps-empty.yaml": {
+    "problems": [
+      "apps: must not be empty"
+    ]
+  },
+  "apps-list.yaml": {
+    "problems": [
+      "apps: expected mapping, got list"
+    ]
+  },
+  "apps-missing.yaml": {
+    "problems": [
+      "apps: missing required field"
+    ]
+  },
+  "apps-too-many.yaml": {
+    "problems": [
+      "apps: must have at most 16 entries, got 17"
+    ]
+  },
+  "autoscaling-cooldown.yaml": {
+    "problems": [
+      "apps.web.autoscaling.cooldown: unknown field"
+    ]
+  },
+  "autoscaling-max-zero.yaml": {
+    "problems": [
+      "apps.web.autoscaling.max: must be at least 1, got 0"
+    ]
+  },
+  "autoscaling-min-above-default-max.yaml": {
+    "problems": [
+      "apps.web.autoscaling: max (3, the default) must be at least min (5)"
+    ]
+  },
+  "autoscaling-min-above-max.yaml": {
+    "problems": [
+      "apps.web.autoscaling: max (2) must be at least min (4)"
+    ]
+  },
+  "autoscaling-min-negative.yaml": {
+    "problems": [
+      "apps.web.autoscaling.min: must be at least 0, got -1"
+    ]
+  },
+  "autoscaling-not-mapping.yaml": {
+    "problems": [
+      "apps.web.autoscaling: expected mapping, got boolean true"
+    ]
+  },
+  "autoscaling-target-cpu-case.yaml": {
+    "problems": [
+      "apps.web.autoscaling.targetCpu: unknown field, did you mean \"targetCPU\"?"
+    ]
+  },
+  "autoscaling-target-cpu-too-high.yaml": {
+    "problems": [
+      "apps.web.autoscaling.targetCPU: must be at most 100, got 101"
+    ]
+  },
+  "document-comment-only.yaml": {
+    "problems": [
+      "document: expected mapping, got null"
+    ]
+  },
+  "document-empty.yaml": {
+    "problems": [
+      "document: expected mapping, got null"
+    ]
+  },
+  "document-list.yaml": {
+    "problems": [
+      "document: expected mapping, got list"
+    ]
+  },
+  "document-scalar.yaml": {
+    "problems": [
+      "document: expected mapping, got string \"just-a-string\""
+    ]
+  },
+  "healthcheck-control-character.yaml": {
+    "problems": [
+      "apps.web.healthcheck: must be an HTTP path that starts with / and has only visible ASCII characters, got string \"/a\\tb\""
+    ]
+  },
+  "healthcheck-empty.yaml": {
+    "problems": [
+      "apps.web.healthcheck: must be an HTTP path that starts with / and has only visible ASCII characters, got string \"\""
+    ]
+  },
+  "healthcheck-relative.yaml": {
+    "problems": [
+      "apps.web.healthcheck: must be an HTTP path that starts with / and has only visible ASCII characters, got string \"ready\""
+    ]
+  },
+  "healthcheck-space.yaml": {
+    "problems": [
+      "apps.web.healthcheck: must be an HTTP path that starts with / and has only visible ASCII characters, got string \"/a b\""
+    ]
+  },
+  "healthcheck-too-long.yaml": {
+    "problems": [
+      "apps.web.healthcheck: must be at most 512 characters long, got 513"
+    ]
+  },
+  "issue-healthcheck-case.yaml": {
+    "problems": [
+      "apps.web.healthCheck: unknown field, did you mean \"healthcheck\"?"
+    ]
+  },
+  "issue-quoted-port.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got string \"8080\""
+    ]
+  },
+  "issue-replica-typo.yaml": {
+    "problems": [
+      "apps.web.replica: unknown field, did you mean \"replicas\"?"
+    ]
+  },
+  "issue-top-level-typo.yaml": {
+    "problems": [
+      "apps: missing required field",
+      "aps: unknown field, did you mean \"apps\"?"
+    ]
+  },
+  "legacy-fields.yaml": {
+    "problems": [
+      "apps.web.build: unknown field",
+      "apps.web.dockerfile: unknown field",
+      "apps.web.env: unknown field",
+      "apps.web.framework: unknown field",
+      "apps.web.render: unknown field",
+      "ignore: unknown field",
+      "name: unknown field"
+    ]
+  },
+  "merge-key.yaml": {
+    "problems": [
+      "apps.web.runtime: missing required field",
+      "apps.web[\"\u003c\u003c\"]: unknown field",
+      "base: unknown field"
+    ]
+  },
+  "path-absolute.yaml": {
+    "problems": [
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"/srv/app\""
+    ]
+  },
+  "path-number.yaml": {
+    "problems": [
+      "apps.web.path: expected string, got integer 1"
+    ]
+  },
+  "path-space.yaml": {
+    "problems": [
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"my app\""
+    ]
+  },
+  "path-too-long.yaml": {
+    "problems": [
+      "apps.web.path: must be at most 255 characters long, got 256"
+    ]
+  },
+  "path-trailing-slash.yaml": {
+    "problems": [
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"services/api/\""
+    ]
+  },
+  "path-traversal.yaml": {
+    "problems": [
+      "apps.web.path: must be a relative path inside the repository, made of letters, digits, dots, hyphens and underscores, with no .. segment and no / at the end, got string \"apps/../../etc\""
+    ]
+  },
+  "port-boolean.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got boolean true"
+    ]
+  },
+  "port-fraction.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got number 8080.5"
+    ]
+  },
+  "port-infinite.yaml": {
+    "problems": [
+      "apps.web.port: must be a finite number, got .inf"
+    ]
+  },
+  "port-leading-zero.yaml": {
+    "problems": [
+      "apps.web.port: must be at least 1024, got 123"
+    ]
+  },
+  "port-mapping.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got mapping"
+    ]
+  },
+  "port-privileged.yaml": {
+    "problems": [
+      "apps.web.port: must be at least 1024, got 80"
+    ]
+  },
+  "port-too-high.yaml": {
+    "problems": [
+      "apps.web.port: must be at most 65535, got 70000"
+    ]
+  },
+  "port-underscore.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got string \"8_080\""
+    ]
+  },
+  "project-number.yaml": {
+    "problems": [
+      "project: expected string, got integer 123"
+    ]
+  },
+  "project-too-long.yaml": {
+    "problems": [
+      "project: must be at most 63 characters long, got 64"
+    ]
+  },
+  "project-unicode-long.yaml": {
+    "problems": [
+      "project: must be at most 63 characters long, got 70",
+      "project: must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen, got string \"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé...\""
+    ]
+  },
+  "project-uppercase.yaml": {
+    "problems": [
+      "project: must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen, got string \"My-App\""
+    ]
+  },
+  "replicas-string.yaml": {
+    "problems": [
+      "apps.web.replicas: expected integer, got string \"2\""
+    ]
+  },
+  "replicas-too-many.yaml": {
+    "problems": [
+      "apps.web.replicas: must be at most 100, got 101"
+    ]
+  },
+  "replicas-zero.yaml": {
+    "problems": [
+      "apps.web.replicas: must be at least 1, got 0"
+    ]
+  },
+  "rule-replicas-and-autoscaling.yaml": {
+    "problems": [
+      "apps.web: replicas and autoscaling exclude each other; keep replicas for a fixed count or autoscaling for a range"
+    ]
+  },
+  "rule-worker-port.yaml": {
+    "problems": [
+      "apps.jobs.port: a worker receives no traffic and takes no port; remove port or set type: server"
+    ]
+  },
+  "rule-worker-scale-to-zero.yaml": {
+    "problems": [
+      "apps.jobs.autoscaling.min: a worker cannot scale to zero, because no request wakes it; set min to 1 or more"
+    ]
+  },
+  "runtime-missing.yaml": {
+    "problems": [
+      "apps.web.runtime: missing required field"
+    ]
+  },
+  "runtime-number.yaml": {
+    "problems": [
+      "apps.web.runtime: expected string, got integer 18"
+    ]
+  },
+  "runtime-unknown.yaml": {
+    "problems": [
+      "apps.web.runtime: expected one of \"node\", \"python\", got string \"ruby\""
+    ]
+  },
+  "secrets-duplicate-numbers.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: expected string, got integer 1",
+      "apps.web.secrets[1]: expected string, got integer 1"
+    ]
+  },
+  "secrets-duplicate.yaml": {
+    "problems": [
+      "apps.web.secrets: must not repeat an entry, got \"API_KEY\" twice"
+    ]
+  },
+  "secrets-leading-underscore.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: must be a secret name of uppercase letters, digits and underscores, starting with a letter, got string \"_KEY\""
+    ]
+  },
+  "secrets-lowercase.yaml": {
+    "problems": [
+      "apps.web.secrets[1]: must be a secret name of uppercase letters, digits and underscores, starting with a letter, got string \"api_key\""
+    ]
+  },
+  "secrets-not-list.yaml": {
+    "problems": [
+      "apps.web.secrets: expected list, got string \"API_KEY\""
+    ]
+  },
+  "secrets-number.yaml": {
+    "problems": [
+      "apps.web.secrets[1]: expected string, got integer 42"
+    ]
+  },
+  "secrets-reserved.yaml": {
+    "problems": [
+      "apps.web.secrets[0]: is a variable the platform sets itself, so a secret of that name never reaches the app, got string \"PORT\""
+    ]
+  },
+  "secrets-too-many.yaml": {
+    "problems": [
+      "apps.web.secrets: must have at most 64 entries, got 65"
+    ]
+  },
+  "several-problems.yaml": {
+    "problems": [
+      "apps.web.port: expected integer, got string \"8080\"",
+      "apps.web.replica: unknown field, did you mean \"replicas\"?",
+      "apps.web.runtime: expected one of \"node\", \"python\", got string \"ruby\"",
+      "apps.web.start: missing required field",
+      "project: must use lowercase letters, digits and hyphens, start with a letter and not end with a hyphen, got string \"My_App\""
+    ]
+  },
+  "start-blank.yaml": {
+    "problems": [
+      "apps.web.start: must be a command, not only spaces, got string \"   \""
+    ]
+  },
+  "start-empty.yaml": {
+    "problems": [
+      "apps.web.start: must be a command, not only spaces, got string \"\""
+    ]
+  },
+  "start-list.yaml": {
+    "problems": [
+      "apps.web.start: expected string, got list"
+    ]
+  },
+  "start-missing.yaml": {
+    "problems": [
+      "apps.web.start: missing required field"
+    ]
+  },
+  "start-null.yaml": {
+    "problems": [
+      "apps.web.start: expected string, got null"
+    ]
+  },
+  "start-too-long.yaml": {
+    "problems": [
+      "apps.web.start: must be at most 1024 characters long, got 1025"
+    ]
+  },
+  "start-unicode-space.yaml": {
+    "problems": [
+      "apps.web.start: must be a command, not only spaces, got string \" 　\""
+    ]
+  },
+  "type-frontend.yaml": {
+    "problems": [
+      "apps.web.type: expected one of \"server\", \"worker\", got string \"frontend\""
+    ]
+  },
+  "type-yes.yaml": {
+    "problems": [
+      "apps.web.type: expected one of \"server\", \"worker\", got string \"yes\""
+    ]
+  },
+  "valid-anchor-on-start.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-anchors.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "admin": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        },
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-autoscaling-defaults.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": {
+            "min": 1,
+            "max": 3,
+            "targetCPU": 80
+          },
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-autoscaling-max-equals-min.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": {
+            "min": 2,
+            "max": 2,
+            "targetCPU": 80
+          },
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-bang-inside-start.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node -e \"console.log(1)\" ! \u0026x",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-comments.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-date-is-a-string.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "2001-12-14",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-dot-segments.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": "./services/.api",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-full-server.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "npm start",
+          "type": "server",
+          "path": "apps/web",
+          "port": 3000,
+          "healthcheck": "/ready",
+          "replicas": 2,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-hex-port.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-integral-float-port.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 3000,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-minimal.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-scale-to-zero.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": {
+            "min": 0,
+            "max": 5,
+            "targetCPU": 70
+          },
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-secrets.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": [
+            "DATABASE_URL",
+            "API_KEY"
+          ]
+        }
+      }
+    }
+  },
+  "valid-several-apps.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "api": {
+          "runtime": "node",
+          "start": "node api.js",
+          "type": "server",
+          "path": ".",
+          "port": 4000,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        },
+        "jobs": {
+          "runtime": "python",
+          "start": "python jobs.py",
+          "type": "worker",
+          "path": ".",
+          "port": 0,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        },
+        "web": {
+          "runtime": "node",
+          "start": "node web.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-verbatim-str-tag.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "valid-worker.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "my-app",
+      "apps": {
+        "jobs": {
+          "runtime": "python",
+          "start": "python worker.py",
+          "type": "worker",
+          "path": ".",
+          "port": 0,
+          "healthcheck": "/health",
+          "replicas": 1,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "version-2.yaml": {
+    "problems": [
+      "version: expected one of 1, got integer 2"
+    ]
+  },
+  "version-string.yaml": {
+    "problems": [
+      "version: expected integer, got string \"1\""
+    ]
+  },
+  "yaml-alias-cycle.yaml": {
+    "unreadable": true
+  },
+  "yaml-alias-expansion.yaml": {
+    "unreadable": true
+  },
+  "yaml-depth-at-limit.yaml": {
+    "problems": [
+      "extra: unknown field"
+    ]
+  },
+  "yaml-depth-past-limit.yaml": {
+    "unreadable": true
+  },
+  "yaml-depth-scalar-at-limit.yaml": {
+    "problems": [
+      "extra: unknown field"
+    ]
+  },
+  "yaml-depth-scalar-past-limit.yaml": {
+    "unreadable": true
+  },
+  "yaml-duplicate-key.yaml": {
+    "unreadable": true
+  },
+  "yaml-invalid-utf8.yaml": {
+    "unreadable": true
+  },
+  "yaml-line-separator-after-comment.yaml": {
+    "unreadable": true
+  },
+  "yaml-next-line-in-quoted-start.yaml": {
+    "unreadable": true
+  },
+  "yaml-paragraph-separator-before-block-scalar.yaml": {
+    "unreadable": true
+  },
+  "yaml-sequence-key.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "yaml-syntax-error.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-int-invalid.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-int-on-quoted.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "node server.js",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "yaml-tag-non-specific-after-anchor.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-after-bom.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-key.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-number.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-on-text.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-verbatim-escaped.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-non-specific-verbatim.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-null-on-empty-quoted.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-seq-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-str-on-number.yaml": {
+    "valid": {
+      "version": 1,
+      "project": "",
+      "apps": {
+        "web": {
+          "runtime": "node",
+          "start": "123",
+          "type": "server",
+          "path": ".",
+          "port": 8080,
+          "healthcheck": "/health",
+          "replicas": 0,
+          "autoscaling": null,
+          "secrets": []
+        }
+      }
+    }
+  },
+  "yaml-tag-unknown-on-mapping.yaml": {
+    "unreadable": true
+  },
+  "yaml-tag-unknown.yaml": {
+    "unreadable": true
+  },
+  "yaml-two-documents.yaml": {
+    "unreadable": true
+  },
+  "yaml-utf16be-with-bom.yaml": {
+    "unreadable": true
+  },
+  "yaml-utf16le-with-bom.yaml": {
+    "unreadable": true
+  }
+}

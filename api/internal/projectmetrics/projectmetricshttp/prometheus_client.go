@@ -3,10 +3,13 @@ package projectmetricshttp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +38,62 @@ func NewPrometheusClient(baseURL string, httpClient *http.Client) PrometheusQuer
 	}
 }
 
+// PrometheusUnreachableError is a query that got no HTTP answer: the name did not
+// resolve, the connection was refused or reset. Cause never carries the request URL.
+type PrometheusUnreachableError struct {
+	Cause error
+}
+
+func (e *PrometheusUnreachableError) Error() string {
+	return fmt.Sprintf("prometheus: unreachable: %v", e.Cause)
+}
+
+func (e *PrometheusUnreachableError) Unwrap() error { return e.Cause }
+
+// PrometheusResponseError is an HTTP answer that is not a query result: a status other
+// than 200 (a Prometheus agent refuses every query) or a body that does not decode.
+// BodyExcerpt is the start of the body with the query and its label values redacted.
+type PrometheusResponseError struct {
+	StatusCode  int
+	BodyExcerpt string
+}
+
+func (e *PrometheusResponseError) Error() string {
+	return fmt.Sprintf("prometheus: unexpected response, status %d: %s", e.StatusCode, e.BodyExcerpt)
+}
+
+// maxBodyExcerpt bounds how much of an error body reaches a log line.
+const maxBodyExcerpt = 512
+
+var promQLStringLiteral = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
+
+// scrubbedExcerpt reads the start of an error body and redacts the query and every
+// string literal in it (tenant_id, project, environment), which Prometheus may echo.
+func scrubbedExcerpt(body io.Reader, promQL string) string {
+	// Read well past the excerpt and cut after redacting, so a label value the cut would
+	// split is still whole when it is redacted.
+	raw, _ := io.ReadAll(io.LimitReader(body, 4*maxBodyExcerpt))
+	excerpt := strings.TrimSpace(string(raw))
+	// A JSON body holds the query JSON-escaped; read the error out of it first.
+	var apiErr struct {
+		ErrorType string `json:"errorType"`
+		Error     string `json:"error"`
+	}
+	if json.Unmarshal(raw, &apiErr) == nil && apiErr.Error != "" {
+		excerpt = strings.TrimSpace(apiErr.ErrorType + ": " + apiErr.Error)
+	}
+	excerpt = strings.ReplaceAll(excerpt, promQL, "<query>")
+	for _, m := range promQLStringLiteral.FindAllStringSubmatch(promQL, -1) {
+		if m[1] != "" {
+			excerpt = strings.ReplaceAll(excerpt, m[1], "<redacted>")
+		}
+	}
+	if len(excerpt) > maxBodyExcerpt {
+		excerpt = strings.ToValidUTF8(excerpt[:maxBodyExcerpt], "")
+	}
+	return excerpt
+}
+
 func (c *prometheusClient) QueryRange(ctx context.Context, promQL string, startUnix, endUnix int64, stepSeconds int) ([]PrometheusDataPoint, error) {
 	params := url.Values{}
 	params.Set("query", promQL)
@@ -51,16 +110,24 @@ func (c *prometheusClient) QueryRange(ctx context.Context, promQL string, startU
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		// Context cancellation/deadline surfaces here — return it verbatim so
-		// the handler can map it to 504. Otherwise a scrubbed generic error.
+		// the handler can map it to 504.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("prometheus: request failed")
+		// A *url.Error names the request URL, query included; its cause does not.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, &PrometheusUnreachableError{Cause: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("prometheus: unexpected status %d", resp.StatusCode)
+		return nil, &PrometheusResponseError{
+			StatusCode:  resp.StatusCode,
+			BodyExcerpt: scrubbedExcerpt(resp.Body, promQL),
+		}
 	}
 
 	var pr struct {
@@ -71,7 +138,7 @@ func (c *prometheusClient) QueryRange(ctx context.Context, promQL string, startU
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&pr); err != nil {
-		return nil, fmt.Errorf("prometheus: decode failed")
+		return nil, &PrometheusResponseError{StatusCode: resp.StatusCode, BodyExcerpt: "body is not a query_range result: " + err.Error()}
 	}
 	// Empty result (project < 24h old, no series) is NOT an error — the handler
 	// maps a nil/empty slice to `{ status: "collecting" }`.

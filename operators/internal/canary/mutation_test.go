@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package canary_test
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// The negative controls: each mutant breaks one guard of the canary, under the name of the
+// guard of formal/delivery/ApplyDesign.tla it implements, and names the tests that must fail.
+var mutants = []mutationtest.Mutant{
+	{Name: "GPublishBeforeAdvance: a step is published before the last one is certified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\tif o.Step == last {",
+			To: "\t\tif o.Step == last {"}},
+		CaughtBy: []string{"TestEveryStepIsCertifiedBeforeTheNext", "TestCanaryRecoversFromMissingWeightedService", "TestNewLeaderGoesOnFromTheStoredStep"}},
+	// Operator upgrade and rollback (formal/delivery/OperatorUpgrade.tla).
+	{Name: "a new leader's Start records a started promotion again", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif ok {\n\t\t\treturn s, nil\n\t\t}\n\t\treturn Started(id), nil", To: "\t\treturn Started(id), nil"}},
+		CaughtBy: []string{"TestNewLeaderGoesOnFromTheStoredStep"},
+		Cause:    "the new leader"},
+	{Name: "CheckLossless: an older operator decodes a newer operator's state into its own", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tdec.DisallowUnknownFields()\n", To: ""}},
+		CaughtBy: []string{"TestOlderOperatorRefusesAPromotionStateItCannotRead"},
+		Cause:    "was written back as"},
+	{Name: "GResumeExact: the recovery resumes on the frozen step before it is certified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\treturn Decision{Kind: Resume}",
+			To: "\t\treturn Decision{Kind: Resume}"}},
+		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestLossDuringTheStartBringsBackStepZero"}},
+	{Name: "VerifyEndpoints: the recovery verifies step 0 before it publishes the frozen step", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tif o.Step != s.Frozen {\n", To: "\t\tif o.Step != s.Frozen && o.Step != 0 {\n"}},
+		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestRecoveryVerifiesOnlyTheFrozenStep"}},
+	{Name: "GInvalidateOnLoss: evidence of another generation and object certifies", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "if e.Generation != s.Generation || e.UID != s.WeightedUID || !o.Present || o.UID != e.UID || o.Version != e.Version || o.Step != e.Step {", To: "if !o.Present || o.Step != e.Step {"}},
+		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestVerificationOfAReplacedObjectCertifiesNothing"},
+		Cause:    "of an older generation certified"},
+	{Name: "a loss freezes the step published, not the step certified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tn.Frozen = s.Verified\n", To: "\t\tn.Frozen = s.Verified + 1\n"}},
+		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestWeightsThatAreNoStepAreALoss"}},
+	{Name: "a loss in the middle of a recovery forgets the frozen step", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif s.Phase == PhaseProgress {\n\t\tn.Phase = PhaseRecovering\n", To: "\tif true {\n\t\tn.Phase = PhaseRecovering\n"}},
+		CaughtBy: []string{"TestLossDuringTheStartBringsBackStepZero"}},
+	{Name: "weights that are no step are taken as served", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " || o.Step < 0 || !s.published(o.Step) {", To: " || (o.Step >= 0 && !s.published(o.Step)) {"}},
+		CaughtBy: []string{"TestWeightsThatAreNoStepAreALoss"}},
+	{Name: "GSingleWeightWriter: a step the operator did not publish is verified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " || o.Step < 0 || !s.published(o.Step) {", To: " || o.Step < 0 {"}},
+		CaughtBy: []string{"TestStepTheOperatorDidNotPublishIsALoss"}},
+	{Name: "the last step certified ends the promotion and ignores a loss", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif s.WeightedUID == \"\" {\n\t\tswitch {", To: "\tif s.Phase == PhaseProgress && s.Verified == last && s.VerifiedGeneration == s.Generation {\n\t\treturn Decision{Kind: Wait}\n\t}\n\tif s.WeightedUID == \"\" {\n\t\tswitch {"}},
+		CaughtBy: []string{"TestLossAtTheLastStepIsRecovered"}},
+	{Name: "a step is certified on the evidence of another step", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " || o.Step != e.Step {", To: " {"}},
+		CaughtBy: []string{"TestCertificationNeedsTheStepThatIsPublished"}},
+	{Name: "a state change lands on a state that moved since the decision", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif cur != decided {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestChangeLandsOnlyOnTheStateItWasDecidedOn", "TestLateVerificationNeverOverwritesALaterCertification"}},
+	{Name: "the object is read once, after the state", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tif !sameVersion(first, obj) {\n", To: "\tif first != nil && false {\n"}},
+		CaughtBy: []string{"TestReconcileNeverRemovesAnObjectBoundMeanwhile"}},
+	{Name: "an object no state binds is adopted", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\t\terr = cl.remove(ctx, obj)\n", To: "\t\t\terr = c.commit(ctx, cl, cur0(ctx, cl), func(cur State) (State, error) { return cur.Bound(obj.GetUID()), nil })\n"}, {File: "canary.go", From: "// live is the cluster", To: "func cur0(ctx context.Context, cl cluster) State { s, _, _ := cl.state(ctx); return s }\n\n// live is the cluster"}},
+		CaughtBy: []string{"TestObjectCreatedButNotBoundIsRemoved"}},
+	{Name: "the verification certifies on the object it read before the routers", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "return cur.Certified(e, c.observe(after, s.Generation))", To: "_ = after\n\t\treturn cur.Certified(e, o)"}},
+		CaughtBy: []string{"TestVerificationOfAReplacedObjectCertifiesNothing"}},
+	{Name: "the promotion goes on with other objects than it started with", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tif id != s.Identity {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestChangedIdentityStopsThePromotion"}},
+	{Name: "a long namespace and name make a key the ConfigMap refuses", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tif len(k) <= validation.DNS1123SubdomainMaxLength {\n", To: "\tif len(k) <= 2*validation.DNS1123SubdomainMaxLength {\n"}},
+		CaughtBy: []string{"TestStateKeyIsAConfigMapKey"}},
+	{Name: "a certification holds for any version of the object", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " && s.VerifiedUID == o.UID && s.VerifiedVersion == o.Version\n", To: " && s.VerifiedUID == o.UID\n"}},
+		CaughtBy: []string{"TestCertificationHoldsForTheVersionItWasTakenOn"}},
+	{Name: "step 0 stays a publication of the recovery after the frozen step is certified", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "(step == 0 && s.VerifiedGeneration != s.Generation)", To: "step == 0"}},
+		CaughtBy: []string{"TestCertificationHoldsForTheVersionItWasTakenOn"}},
+	{Name: "a creation recorded and never bound is forgotten when its object is gone", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tcase s.Creating:\n\t\t\treturn Decision{Kind: RecordLoss}\n", To: ""}},
+		CaughtBy: []string{"TestCreationLostBeforeItsBindingIsALoss"}},
+	{Name: "a removal keeps the generation", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tn.Generation++\n\tn.Creating, n.Removing = false, uid\n", To: "\tn.Creating, n.Removing = false, uid\n"}},
+		CaughtBy: []string{"TestUnboundObjectIsRemovedNeverBound"}},
+	{Name: "a removal is carried out without being recorded", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif s.Removing != obj.GetUID() {\n", To: "\t\tif false {\n"}},
+		CaughtBy: []string{"TestRemovalNeverDeletesAnObjectBoundAfterTheSnapshot"}},
+	{Name: "the weights are the same in every generation", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "(100 - Steps[step]) * generation, p.Candidate: Steps[step] * generation}", To: "(100 - Steps[step]) + 0*generation, p.Candidate: Steps[step]}"}},
+		CaughtBy: []string{"TestWeightsTellTheGenerationsApart"}},
+	{Name: "the weighted object is created without the promotion's labels", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tfresh.SetLabels(maps.Clone(c.Promotion.Labels))\n", To: "\t_ = maps.Clone(c.Promotion.Labels)\n"}},
+		CaughtBy: []string{"TestCreatedObjectCarriesThePromotionLabels"}},
+	{Name: "the weights move without the routers serving the step they leave", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); err != nil {\n", To: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); false {\n\t\t\t_ = err\n"}},
+		CaughtBy: []string{"TestRecoveryProvesTheRecreatedObjectBeforeRepublishing", "TestStepThatStoppedBeingServedDoesNotAdvance"}},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	mutationtest.Run(t, mutants)
+}

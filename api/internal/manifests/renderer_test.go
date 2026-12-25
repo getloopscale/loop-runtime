@@ -12,13 +12,15 @@ import (
 
 func baseInput() RenderInput {
 	return RenderInput{
-		TenantID:          "acme",
-		ProjectID:         "webapp",
-		Environment:       "production",
-		BuildID:           "build-001",
-		ReleaseID:         "rel-001",
-		BaseDomain:        "getloopscale.app.com",
-		ClusterIssuerName: "test-issuer", // B14: RenderDocs refuses an empty issuer
+		Plan:                "starter",
+		AppRequestBodyLimit: 32 << 20,
+		TenantID:            "acme",
+		ProjectID:           "webapp",
+		Environment:         "production",
+		BuildID:             "build-001",
+		ReleaseID:           "rel-001",
+		BaseDomain:          "getloopscale.app.com",
+		ClusterIssuerName:   "test-issuer", // B14: RenderDocs refuses an empty issuer
 	}
 }
 
@@ -31,9 +33,9 @@ func TestRender_ServerApp_ProducesFiveDocuments(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Deployment + PDB + Service + Certificate + IngressRoute = 5
-	if len(docs) != 5 {
-		t.Fatalf("expected 5 YAML documents (Deployment, PDB, Service, Certificate, IngressRoute), got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + body-limit Middleware + IngressRoute = 6
+	if len(docs) != 6 {
+		t.Fatalf("expected 6 YAML documents (Deployment, PDB, Service, Certificate, Middleware, IngressRoute), got %d", len(docs))
 	}
 }
 
@@ -145,6 +147,7 @@ func TestRender_IngressRouteTLS_UsesSecretName(t *testing.T) {
 // failure mode is just recoverable now.
 func TestRender_ReturnsErrorOnEmptyClusterIssuerName(t *testing.T) {
 	input := RenderInput{
+		Plan:        "starter",
 		TenantID:    "acme",
 		ProjectID:   "webapp",
 		Environment: "production",
@@ -264,9 +267,9 @@ func TestRender_MultipleApps(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// server=5 + worker=2 + server=5 = 12
-	if len(docs) != 12 {
-		t.Fatalf("expected 12 YAML documents, got %d", len(docs))
+	// server=6 + worker=2 + server=6 = 14
+	if len(docs) != 14 {
+		t.Fatalf("expected 14 YAML documents, got %d", len(docs))
 	}
 
 	// All documents must be valid YAML
@@ -682,9 +685,9 @@ func TestRender_BackwardCompat_DefaultsApplied(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Must produce exactly 5 documents (Deployment + PDB + Service + Certificate + IngressRoute)
-	if len(docs) != 5 {
-		t.Fatalf("backward compat: expected 5 docs, got %d", len(docs))
+	// Must produce exactly 6 documents (Deployment + PDB + Service + Certificate + Middleware + IngressRoute)
+	if len(docs) != 6 {
+		t.Fatalf("backward compat: expected 6 docs, got %d", len(docs))
 	}
 
 	// All documents must be valid YAML
@@ -724,11 +727,11 @@ func TestRender_CustomDomain_AddsExtraIngressAndCert(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Base: Deployment + PDB + Service + Certificate + IngressRoute = 5
-	// Custom domain: +1 Certificate + 1 IngressRoute = 2
-	// Total: 7
-	if len(docs) != 7 {
-		t.Fatalf("expected 7 YAML documents (5 base + 2 custom domain), got %d", len(docs))
+	// Base: Deployment + PDB + Service + Certificate + Middleware + IngressRoute = 6
+	// Custom domain: +1 Certificate + 1 IngressRoute = 2 (it shares the app's Middleware)
+	// Total: 8
+	if len(docs) != 8 {
+		t.Fatalf("expected 8 YAML documents (6 base + 2 custom domain), got %d", len(docs))
 	}
 
 	// Verify custom domain Certificate
@@ -750,6 +753,59 @@ func TestRender_CustomDomain_AddsExtraIngressAndCert(t *testing.T) {
 	}
 	if !found {
 		t.Error("custom domain Certificate not found in rendered manifests")
+	}
+}
+
+// Where the edge terminates TLS for custom domains, the customer's name never resolves to
+// the cell, so a certificate the cell asked for could never be issued by a real ACME
+// issuer. The domain's route serves HTTPS with the certificate the cell already has, and
+// depends on nothing it would wait for (#991).
+func TestRender_CustomDomainServedThroughTheEdgeNeedsNoCertificateOnTheCell(t *testing.T) {
+	input := baseInput()
+	input.CustomDomainTLSAtEdge = true
+	input.Apps = []AppManifestInput{
+		{
+			Name:     "api",
+			Type:     "server",
+			Port:     8080,
+			ImageRef: "reg:5000/acme/webapp:abc123",
+			CustomDomains: []CustomDomainInput{
+				{Domain: "api.mycompany.com", ID: "dom-12345678"},
+			},
+		},
+	}
+
+	result, err := Render(input)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	var route *traefikIngressRoute
+	for _, doc := range strings.Split(result, "\n---\n") {
+		var head struct {
+			Kind     string      `json:"kind"`
+			Metadata k8sMetadata `json:"metadata"`
+		}
+		if err := sigsyaml.Unmarshal([]byte(doc), &head); err != nil {
+			t.Fatalf("a rendered document is not YAML: %v", err)
+		}
+		if head.Metadata.Name == "tls-cd-api-mycompany-com" || (head.Kind == "Certificate" && strings.Contains(doc, "api.mycompany.com")) {
+			t.Errorf("the cell asks for a certificate for the custom domain:\n%s", doc)
+		}
+		if head.Kind == "IngressRoute" && head.Metadata.Name == "cd-api-mycompany-com" {
+			route = &traefikIngressRoute{}
+			if err := sigsyaml.Unmarshal([]byte(doc), route); err != nil {
+				t.Fatalf("parse the custom domain IngressRoute: %v", err)
+			}
+		}
+	}
+	if route == nil {
+		t.Fatalf("no IngressRoute for the custom domain:\n%s", result)
+	}
+	if route.Spec.TLS == nil {
+		t.Fatal("the custom domain's route has no tls section, so Traefik would not serve it on websecure, where the origin ALB sends HTTPS")
+	}
+	if route.Spec.TLS.SecretName != "" {
+		t.Errorf("the custom domain's route waits for Secret %q, which nothing issues", route.Spec.TLS.SecretName)
 	}
 }
 
@@ -814,9 +870,9 @@ func TestRender_CustomDomain_NoCustomDomains_NoExtraDocs(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// No custom domains → 5 docs as before
-	if len(docs) != 5 {
-		t.Fatalf("expected 5 YAML documents without custom domains, got %d", len(docs))
+	// No custom domains → 6 docs
+	if len(docs) != 6 {
+		t.Fatalf("expected 6 YAML documents without custom domains, got %d", len(docs))
 	}
 }
 

@@ -1,0 +1,7 @@
+apps:
+  web:
+    runtime: node
+    start: node server.js
+  web:
+    runtime: node
+    start: node server.js

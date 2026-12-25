@@ -24,9 +24,11 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
@@ -100,21 +102,22 @@ type ScaleAppLookup interface {
 }
 
 // ScaleDeliverer carries the stored scaling config of an environment to its
-// running workloads. It reports false when nothing runs there yet.
+// running workloads, and reports what became of it.
 type ScaleDeliverer interface {
-	Deliver(ctx context.Context, tenantID, projectName, env string) (delivered bool, err error)
+	Deliver(ctx context.Context, tenantID, projectName, env string) (scaling.Delivery, error)
 }
 
 // ScaleHandler provides the HTTP handler for scaling operations.
 type ScaleHandler struct {
-	projects        ScaleProjectStore
-	appLookup       ScaleAppLookup // optional — nil skips the declared-app check
-	apply           ScaleApplyFunc // optional — when nil, falls back to stub-202 (legacy)
-	kedaEnabled     bool
-	planTierStore   pkgdomain.PlanTierStore // J-20 T1.1 — resolves tenant's canonical plan
-	podCostPerHour  float64                 // J-20 T1.1 EC-2 — server-authoritative cost rate
-	replicasChecker ScaleReplicasChecker    // Red Team #101 — max-replica plan cap; nil disables
-	deliverer       ScaleDeliverer          // optional: nil stores the config for the next deploy
+	projects            ScaleProjectStore
+	appLookup           ScaleAppLookup // optional — nil skips the declared-app check
+	apply               ScaleApplyFunc // optional — when nil, falls back to stub-202 (legacy)
+	kedaEnabled         bool
+	progressiveDelivery bool                    // the render mode the ScaledObject name check follows
+	planTierStore       pkgdomain.PlanTierStore // J-20 T1.1 — resolves tenant's canonical plan
+	podCostPerHour      float64                 // J-20 T1.1 EC-2 — server-authoritative cost rate
+	replicasChecker     ScaleReplicasChecker    // Red Team #101 — max-replica plan cap; nil disables
+	deliverer           ScaleDeliverer          // optional: nil stores the config for the next deploy
 	// Issue #137 — set by WaiveReplicaCapEnforcement so EnsureProductionWired
 	// can tell "deliberately without a cap" from "somebody dropped the wiring".
 	capEnforcementWaived bool
@@ -140,6 +143,14 @@ func NewScaleHandler(projects ScaleProjectStore, apply ScaleApplyFunc, kedaEnabl
 		kedaEnabled:    kedaEnabled,
 		podCostPerHour: enforcement.DefaultPodCostPerHour,
 	}
+}
+
+// SetProgressiveDelivery tells the handler the mode the release renders in
+// (Config.ProgressiveDelivery). It decides which autoscaled apps get a
+// ScaledObject, whose name the request is checked by; unset, every autoscaled
+// app is checked, the stricter answer.
+func (h *ScaleHandler) SetProgressiveDelivery(on bool) {
+	h.progressiveDelivery = on
 }
 
 // SetPlanTierStore wires the PlanTierStore used by Scale to resolve the
@@ -303,6 +314,13 @@ func (h *ScaleHandler) Scale(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decision := h.buildScaleResult(&req, hasFixed, planTier, uc.TenantID, name, uc.UserID)
+	// The check reads the config as a release renders it, equal bounds as fixed replicas.
+	c := decision.cfg
+	as := scaling.StoredAutoscaling(c.MinReplicas, c.MaxReplicas, c.ScaleToZero)
+	if nerr := scaling.CheckScaledObjectName(name, req.App, h.progressiveDelivery, as); nerr != nil {
+		httpio.WriteLoopRuntimeError(w, nerr)
+		return
+	}
 
 	// Plan T2.2 fallback: when no apply closure wired (tests), return stub
 	// 202 with the computed preview so callers still see canonical shape.
@@ -624,11 +642,20 @@ func buildAutoscaling(req *scaleRequest) *scaleAutoscaling {
 //   - "no_change": the stored config already matched, and it was delivered
 //     again, which repairs an earlier delivery that failed;
 //   - "saved": nothing runs in the environment yet (or this API has nothing to
-//     deliver with), so the next deploy is what reads the config.
+//     deliver with), so the next deploy is what reads the config;
+//   - "queued", with 202: the manifests are pushed, and another operation of
+//     the environment's ArgoCD Application held the sync back past the API's
+//     wait. The queue syncs them once that operation ends; nothing has to be
+//     sent again (#686).
 //
 // A delivery that fails is an error, never "applied": the config stays stored
 // and the same request can be sent again.
 func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *scaleDecision) {
+	if refusal := h.admit(r.Context(), d); refusal != nil {
+		w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		httpio.WriteLoopRuntimeError(w, refusal)
+		return
+	}
 	changed, err := h.apply(r.Context(), d.cfg)
 	if err != nil {
 		var te *loopruntimeerrors.LoopRuntimeError
@@ -639,14 +666,21 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 		return
 	}
-	delivered, derr := h.deliver(r.Context(), d)
+	delivery, derr := h.deliver(r.Context(), d)
 	if derr != nil {
+		if derr.Code == loopruntimeerrors.ErrCellCapacityExhausted.Code {
+			w.Header().Set("Retry-After", strconv.Itoa(int(placement.CapacityRetryAfter.Seconds())))
+		}
 		httpio.WriteLoopRuntimeError(w, derr)
 		return
 	}
+	code := http.StatusOK
 	switch {
-	case !delivered:
+	case delivery == scaling.DeliveryNone:
 		d.resp.Status = "saved"
+	case delivery == scaling.DeliveryQueued:
+		d.resp.Status = "queued"
+		code = http.StatusAccepted
 	case changed:
 		d.resp.Status = "applied"
 	default:
@@ -662,30 +696,70 @@ func (h *ScaleHandler) applyAndLog(w http.ResponseWriter, r *http.Request, d *sc
 		"scale_to_zero", d.scaleToZero,
 		"monthly_cost_usd", d.resp.MonthlyCostUSD,
 		"changed", changed,
-		"delivered", delivered,
+		"delivery", d.resp.Status,
 	)
-	httpio.WriteJSON(w, http.StatusOK, d.resp)
+	httpio.WriteJSON(w, code, d.resp)
+}
+
+// ScaleCapacityAdmitter admits a scale on the tenant's cell before it is saved
+// (*scaling.ReleaseScaler). A deliverer that implements it is asked first.
+type ScaleCapacityAdmitter interface {
+	AdmitScale(ctx context.Context, proposal scaling.ScaleProposal) error
+}
+
+// admit asks the deliverer, when it admits scales, whether the tenant's cell
+// reaches the scale, before anything is saved (#1027). It returns the answer
+// to a refusal. Any other failure of the check lets the scale through: the
+// delivery admits it again before pushing.
+func (h *ScaleHandler) admit(ctx context.Context, d *scaleDecision) *loopruntimeerrors.LoopRuntimeError {
+	admitter, ok := h.deliverer.(ScaleCapacityAdmitter)
+	if !ok {
+		return nil
+	}
+	c := d.cfg
+	err := admitter.AdmitScale(ctx, scaling.ScaleProposal{
+		TenantID: c.TenantID, ProjectID: c.ProjectID, Environment: c.Environment, AppName: c.AppName,
+		MinReplicas: c.MinReplicas, MaxReplicas: c.MaxReplicas,
+		TargetCPUPct: c.TargetCPUPct, TargetMemoryPct: c.TargetMemoryPct, ScaleToZero: c.ScaleToZero,
+	})
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was not saved, and the running app was not changed. "+problem.Message)
+	}
+	if err != nil {
+		slog.Warn("scale: capacity check failed; the delivery admits the scale before pushing",
+			"tenant_id", c.TenantID, "project", c.ProjectID, "environment", c.Environment, "app", c.AppName, "error", err)
+	}
+	return nil
 }
 
 // deliver carries the stored config to the running workloads and reports
 // whether there were any. It returns the error to answer with when the config
 // was stored and could not be delivered.
-func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (bool, *loopruntimeerrors.LoopRuntimeError) {
+func (h *ScaleHandler) deliver(ctx context.Context, d *scaleDecision) (scaling.Delivery, *loopruntimeerrors.LoopRuntimeError) {
 	if h.deliverer == nil {
-		return false, nil
+		return scaling.DeliveryNone, nil
 	}
-	delivered, err := h.deliverer.Deliver(ctx, d.cfg.TenantID, d.cfg.ProjectID, d.cfg.Environment)
+	delivery, err := h.deliverer.Deliver(ctx, d.cfg.TenantID, d.cfg.ProjectID, d.cfg.Environment)
 	if err == nil {
-		return delivered, nil
+		return delivery, nil
 	}
 	slog.Error("scale: config stored but not delivered to the running app",
 		"tenant_id", d.cfg.TenantID, "project", d.cfg.ProjectID, "environment", d.cfg.Environment,
 		"app", d.cfg.AppName, "error", err)
+	var capacity *placement.CapacityError
+	if errors.As(err, &capacity) {
+		problem := capacity.Problem()
+		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(problem.Code,
+			"The scale was saved but not applied to the running app, and nothing was pushed to it. "+problem.Message)
+	}
 	if errors.Is(err, scaling.ErrDeployInFlight) {
-		return false, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
+		return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrDeployInProgress.Code,
 			"the scale was saved, but a deploy of this environment is in progress, so it was not applied; send the request again when the deploy finishes")
 	}
-	return false, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrPlatformDegraded.Code,
+	return scaling.DeliveryNone, loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrPlatformDegraded.Code,
 		"the scale was saved but could not be applied to the running app; send the request again")
 }
 

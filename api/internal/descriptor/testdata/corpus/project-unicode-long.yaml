@@ -1,0 +1,5 @@
+project: éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé
+apps:
+  web:
+    runtime: node
+    start: node server.js

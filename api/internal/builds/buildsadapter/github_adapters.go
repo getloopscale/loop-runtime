@@ -58,8 +58,8 @@ type BuildSubmitterAdapter struct {
 }
 
 func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req github.WebhookBuildRequest) error {
-	if req.LoopRuntimeYaml == nil {
-		return fmt.Errorf("no loopzero.yaml parsed")
+	if req.Descriptor == nil {
+		return fmt.Errorf("auto-deploy: no deploy descriptor parsed for %s", req.RepoFullName)
 	}
 	// The SHA comes from the webhook payload; it is validated here, before it
 	// is sliced into the correlation id, so a malformed delivery is refused
@@ -69,16 +69,9 @@ func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req 
 			req.CommitSHA, req.RepoFullName, correlationSHAPrefixLen)
 	}
 
-	// Sponsor LIVE-caught 2026-06-18: this conversion previously lived
-	// inline here AND in services/preview_service.go appsFromLoopRuntimeYaml,
-	// with a comment "mirror of autodeploy_adapters.go" admitting the
-	// duplication. Canonical 2026-06-16 added `start` field extraction
-	// only to this path — preview path silently kept losing it, so PR
-	// previews failed at generate-dockerfile time while push deploys
-	// succeeded against the same loopzero.yaml. Single source of truth now
-	// lives in deploycontracts.ConvertLoopRuntimeYamlApps (with hermetic regression
-	// locks for every extracted field).
-	apps := deploycontracts.ConvertLoopRuntimeYamlApps(req.LoopRuntimeYaml.Apps)
+	// The push and the preview convert the descriptor the same way
+	// (deploycontracts.ConvertDescriptorApps).
+	apps := deploycontracts.ConvertDescriptorApps(req.Descriptor.Apps)
 
 	a.Logger.Info("auto-deploy: submitting build",
 		"project", req.ProjectName,
@@ -100,6 +93,8 @@ func (a *BuildSubmitterAdapter) SubmitBuildFromWebhook(ctx context.Context, req 
 		Apps:          apps,
 		CreatedBy:     fmt.Sprintf("github-push:%s", req.SenderLogin),
 		CorrelationID: fmt.Sprintf("gh-push-%s-%s", req.RepoFullName, req.CommitSHA[:correlationSHAPrefixLen]),
+		SourceDigest:  req.SourceDigest,
+		SourceSize:    req.SourceSize,
 	})
 	if err != nil {
 		return fmt.Errorf("build submit failed: %w", err)

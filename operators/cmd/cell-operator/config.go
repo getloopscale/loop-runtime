@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+)
+
+// ControllerDeliveryAgent is the cell's delivery agent. The cell operator that applies
+// the releases runs from the same binary under another ServiceAccount.
+const ControllerDeliveryAgent = "delivery-agent"
+
+// ControllerBarrierServer serves the cell's barrier, cleanup admission and namespace exclusion
+// webhooks (barrierserver, #1296).
+const ControllerBarrierServer = "barrier-server"
+
+// The files of the cell's credentials directory: the cell's key pair, as a
+// kubernetes.io/tls Secret holds it, and the bundle of the CA that issues the gateway's
+// certificate.
+const (
+	certFileName     = "tls.crt"
+	keyFileName      = "tls.key"
+	serverCAFileName = "ca.crt"
+)
+
+var errInvalidSetting = errors.New("invalid setting")
+
+type config struct {
+	controller        string
+	cellID            string
+	gatewayURL        string
+	credentialsDir    string
+	platformNamespace string
+	batch             int
+	pollInterval      time.Duration
+	maxBackoff        time.Duration
+	statusInterval    time.Duration
+	replyAttempts     int
+	requestTimeout    time.Duration
+	maxClaimBytes     int64
+	healthProbeAddr   string
+	metricsAddr       string
+
+	// The barrier server's settings.
+	operator        string
+	controllers     []string
+	systemCreators  []string
+	exclusionSystem []string
+	startupNS       []string
+	webhookAddr     string
+	tlsDir          string
+}
+
+// The barrier server's serving key pair, as a kubernetes.io/tls Secret holds it.
+func (c config) tlsCertFile() string { return filepath.Join(c.tlsDir, certFileName) }
+func (c config) tlsKeyFile() string  { return filepath.Join(c.tlsDir, keyFileName) }
+
+// listFlag is a comma separated list (usernames, namespaces).
+type listFlag struct{ items *[]string }
+
+func (f listFlag) String() string {
+	if f.items == nil {
+		return ""
+	}
+	return strings.Join(*f.items, ",")
+}
+
+func (f listFlag) Set(v string) error {
+	*f.items = nil
+	for _, u := range strings.Split(v, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			*f.items = append(*f.items, u)
+		}
+	}
+	return nil
+}
+
+func (c config) certFile() string     { return filepath.Join(c.credentialsDir, certFileName) }
+func (c config) keyFile() string      { return filepath.Join(c.credentialsDir, keyFileName) }
+func (c config) serverCAFile() string { return filepath.Join(c.credentialsDir, serverCAFileName) }
+
+// loadConfig reads the flags and refuses to start without what the controller needs.
+func loadConfig(args []string) (config, error) {
+	var cfg config
+	fs := flag.NewFlagSet("cell-operator", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+" or "+ControllerBarrierServer+".")
+	fs.StringVar(&cfg.cellID, "cell-id", "", "The cell this process runs in, as its certificate names it.")
+	fs.StringVar(&cfg.gatewayURL, "gateway-url", "", "The https URL of the API's cell gateway, without a path.")
+	fs.StringVar(&cfg.credentialsDir, "credentials-dir", "", "Directory holding the cell's "+certFileName+" and "+keyFileName+" and the gateway CA bundle "+serverCAFileName+".")
+	fs.StringVar(&cfg.platformNamespace, "platform-namespace", "loop-runtime-system", "Namespace of the cell's EnvironmentRegistrations and of the leader election lease.")
+	fs.IntVar(&cfg.batch, "batch", 16, "How many commands one claim asks for.")
+	fs.DurationVar(&cfg.pollInterval, "poll-interval", 5*time.Second, "Pause after a claim that brought fewer commands than the batch.")
+	fs.DurationVar(&cfg.maxBackoff, "max-backoff", time.Minute, "Longest pause after failed claims.")
+	fs.DurationVar(&cfg.statusInterval, "status-interval", 10*time.Second, "Pause between two reports of every release's status.")
+	fs.IntVar(&cfg.replyAttempts, "reply-attempts", 3, "How many times one reply is sent while its outcome is unknown.")
+	fs.DurationVar(&cfg.requestTimeout, "request-timeout", 30*time.Second, "Bound of one request to the gateway, its answer included, and of each request of the delivery agent and the status reporter to the API server.")
+	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
+	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
+	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
+	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
+	fs.StringVar(&cfg.operator, "operator", "", "Barrier server: the username of the cell operator, whose writes the barrier fences.")
+	fs.Var(listFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
+	fs.Var(listFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
+	fs.Var(listFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
+	cfg.startupNS = []string{"cert-manager"}
+	fs.Var(listFlag{&cfg.startupNS}, "startup-namespaces", "Barrier server: comma separated namespaces of what the server needs to start or renew its key pair, exempt from its registrations.")
+	fs.StringVar(&cfg.webhookAddr, "webhook-bind-address", ":9443", "Barrier server: the address the webhooks are served on, over TLS.")
+	fs.StringVar(&cfg.tlsDir, "tls-dir", "", "Barrier server: directory holding the serving "+certFileName+" and "+keyFileName+".")
+	if err := fs.Parse(args); err != nil {
+		return config{}, err
+	}
+	if fs.NArg() > 0 {
+		return config{}, fmt.Errorf("%w: unexpected arguments %q", errInvalidSetting, fs.Args())
+	}
+	switch cfg.controller {
+	case ControllerDeliveryAgent:
+	case ControllerBarrierServer:
+		return cfg, cfg.validateBarrierServer()
+	default:
+		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q and %q", errInvalidSetting, cfg.controller, ControllerDeliveryAgent, ControllerBarrierServer)
+	}
+	for name, value := range map[string]string{
+		"--cell-id": cfg.cellID, "--gateway-url": cfg.gatewayURL, "--credentials-dir": cfg.credentialsDir, "--platform-namespace": cfg.platformNamespace,
+	} {
+		if value == "" {
+			return config{}, fmt.Errorf("%w: %s is required", errInvalidSetting, name)
+		}
+	}
+	// The gateway refuses a claim above its max batch, which is at most 1000.
+	if cfg.batch < 1 || cfg.batch > 1000 {
+		return config{}, fmt.Errorf("%w: --batch %d is outside 1 to 1000", errInvalidSetting, cfg.batch)
+	}
+	if cfg.statusInterval <= 0 {
+		return config{}, fmt.Errorf("%w: --status-interval %s is not above 0", errInvalidSetting, cfg.statusInterval)
+	}
+	if cfg.requestTimeout <= 0 {
+		return config{}, fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, cfg.requestTimeout)
+	}
+	return cfg, nil
+}
+
+func (c config) validateBarrierServer() error {
+	for name, value := range map[string]string{
+		"--operator": c.operator, "--tls-dir": c.tlsDir, "--platform-namespace": c.platformNamespace, "--webhook-bind-address": c.webhookAddr,
+	} {
+		if value == "" {
+			return fmt.Errorf("%w: %s is required", errInvalidSetting, name)
+		}
+	}
+	if len(c.systemCreators) == 0 {
+		return fmt.Errorf("%w: --system-creators is required", errInvalidSetting)
+	}
+	return nil
+}

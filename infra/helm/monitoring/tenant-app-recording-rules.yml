@@ -1,0 +1,261 @@
+# The series the metrics store records per tenant app (infra/staging/metrics-store loads
+# this file as it is), from the series the Prometheus agent of each cell writes there.
+#
+# A tenant app is an Argo Rollout that LoopScale does not instrument: no Deployment
+# series describes its replicas and the app exports no request metric. What a cell does
+# hold is the readiness of each pod (kube-state-metrics) and every request the ingress
+# forwarded to a backend (Traefik), neither carrying the tenant. kube-state-metrics
+# exports the runtime.getloopscale.com labels of pods and Services (values-kube-state-metrics.yaml),
+# and the rules below join on them.
+#
+# The contract, which loop-runtime-api queries on the metrics store
+# (api/internal/projectmetrics/projectmetricshttp/metrics_proxy.go and
+# api/internal/environments/environmentsadapter/prometheus_readiness_source.go). Every
+# series carries `tenant_id`, `project`, `app` and `environment`:
+#
+#   loop_runtime_app:kube_pod_status_ready:sum
+#       pods of the app that are Ready
+#   loop_runtime_app:traefik_service_requests:rate5m
+#       requests per second the ingress forwarded to the app
+#   loop_runtime_app_status_class:traefik_service_requests:rate5m
+#       the same, by `status_class` of the answer ("2xx" ... "5xx")
+#   loop_runtime_app_le:traefik_service_request_duration_seconds_bucket:rate5m
+#       the request duration histogram, by `le`, for histogram_quantile
+#   loop_runtime_app:container_cpu_usage_seconds:rate5m
+#       CPU cores the app's containers use, summed over its pods
+#   loop_runtime_app:container_memory_working_set_bytes:sum
+#       working set of the app's containers in bytes, summed over its pods
+#   loop_runtime_app_resource:kube_pod_container_resource_limits:sum
+#       the limits of the app's containers summed over its pods, by `resource`
+#       ("cpu" in cores, "memory" in bytes), the ceiling the two series above fill
+#   loop_runtime_app:kube_pod_container_status_restarts:increase1h
+#       container restarts of the app's pods over the last hour
+#
+# The store holds the series of every cluster, each labelled with its `cluster` by the
+# agent that wrote it, and the same namespace and pod names can exist in two cells.
+# Every aggregation and join therefore keeps `cluster`, and every recorded series
+# carries it. The two `loop_runtime_pod:` and `loop_runtime_service:` series are the
+# join's right-hand sides.
+#
+# cAdvisor reports a pod three times: each container, the pod sandbox and the cgroup of
+# the whole pod. Only a container's series has a `container` label, so the usage rules
+# select `container!=""` and count nothing twice.
+#
+# The desired replica count is not recorded: it lives in the Rollout's spec, which
+# kube-state-metrics does not read without a custom resource state configuration.
+#
+# The second group, loop-runtime-cells, records per cell what load-aware placement reads;
+# its contract is written above the group.
+#
+# infra/tests/charts/tenant_app_metrics_test.go runs the rules over synthetic series
+# with promtool.
+groups:
+  - name: loop-runtime-tenant-apps
+    # Rules of a group are evaluated in order, so the joins below read the two
+    # label series recorded in the same evaluation.
+    rules:
+      # A pod of a tenant app, with the app's labels under the contract's names.
+      - record: loop_runtime_pod:kube_pod_labels:max
+        expr: |-
+          max by (cluster, namespace, pod, tenant_id, project, app, environment) (
+            label_replace(label_replace(label_replace(label_replace(
+              kube_pod_labels{label_runtime_getloopscale_com_tenant!="", label_runtime_getloopscale_com_project!="", label_runtime_getloopscale_com_app_name!="", label_runtime_getloopscale_com_environment!=""},
+              "tenant_id", "$1", "label_runtime_getloopscale_com_tenant", "(.+)"),
+              "project", "$1", "label_runtime_getloopscale_com_project", "(.+)"),
+              "app", "$1", "label_runtime_getloopscale_com_app_name", "(.+)"),
+              "environment", "$1", "label_runtime_getloopscale_com_environment", "(.+)")
+          )
+      # A Service of a tenant app (Argo Rollouts gives each app a stable and a canary
+      # one). Traefik names a backend `<namespace>-<Service>-<port>@kubernetescrd`;
+      # `traefik_backend` is that name up to the port, which the request rules derive
+      # from Traefik's `service` label to join on.
+      - record: loop_runtime_service:kube_service_labels:max
+        expr: |-
+          max by (cluster, traefik_backend, tenant_id, project, app, environment) (
+            label_join(
+              label_replace(label_replace(label_replace(label_replace(
+                kube_service_labels{label_runtime_getloopscale_com_tenant!="", label_runtime_getloopscale_com_project!="", label_runtime_getloopscale_com_app_name!="", label_runtime_getloopscale_com_environment!=""},
+                "tenant_id", "$1", "label_runtime_getloopscale_com_tenant", "(.+)"),
+                "project", "$1", "label_runtime_getloopscale_com_project", "(.+)"),
+                "app", "$1", "label_runtime_getloopscale_com_app_name", "(.+)"),
+                "environment", "$1", "label_runtime_getloopscale_com_environment", "(.+)"),
+              "traefik_backend", "-", "namespace", "service")
+          )
+      - record: loop_runtime_app:kube_pod_status_ready:sum
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment) (
+            kube_pod_status_ready{condition="true"}
+            * on (cluster, namespace, pod) group_left (tenant_id, project, app, environment)
+            loop_runtime_pod:kube_pod_labels:max
+          )
+      - record: loop_runtime_app:traefik_service_requests:rate5m
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment) (
+            label_replace(
+              rate(traefik_service_requests_total{service=~".+@kubernetescrd"}[5m]),
+              "traefik_backend", "$1", "service", "(.+)-[^-@]+@kubernetescrd")
+            * on (cluster, traefik_backend) group_left (tenant_id, project, app, environment)
+            loop_runtime_service:kube_service_labels:max
+          )
+      - record: loop_runtime_app_status_class:traefik_service_requests:rate5m
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment, status_class) (
+            label_replace(
+              label_replace(
+                rate(traefik_service_requests_total{service=~".+@kubernetescrd"}[5m]),
+                "traefik_backend", "$1", "service", "(.+)-[^-@]+@kubernetescrd"),
+              "status_class", "${1}xx", "code", "([0-9]).+")
+            * on (cluster, traefik_backend) group_left (tenant_id, project, app, environment)
+            loop_runtime_service:kube_service_labels:max
+          )
+      - record: loop_runtime_app_le:traefik_service_request_duration_seconds_bucket:rate5m
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment, le) (
+            label_replace(
+              rate(traefik_service_request_duration_seconds_bucket{service=~".+@kubernetescrd"}[5m]),
+              "traefik_backend", "$1", "service", "(.+)-[^-@]+@kubernetescrd")
+            * on (cluster, traefik_backend) group_left (tenant_id, project, app, environment)
+            loop_runtime_service:kube_service_labels:max
+          )
+      - record: loop_runtime_app:container_cpu_usage_seconds:rate5m
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment) (
+            sum by (cluster, namespace, pod) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))
+            * on (cluster, namespace, pod) group_left (tenant_id, project, app, environment)
+            loop_runtime_pod:kube_pod_labels:max
+          )
+      - record: loop_runtime_app:container_memory_working_set_bytes:sum
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment) (
+            sum by (cluster, namespace, pod) (container_memory_working_set_bytes{container!=""})
+            * on (cluster, namespace, pod) group_left (tenant_id, project, app, environment)
+            loop_runtime_pod:kube_pod_labels:max
+          )
+      - record: loop_runtime_app_resource:kube_pod_container_resource_limits:sum
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment, resource) (
+            sum by (cluster, namespace, pod, resource) (kube_pod_container_resource_limits{resource=~"cpu|memory"})
+            * on (cluster, namespace, pod) group_left (tenant_id, project, app, environment)
+            loop_runtime_pod:kube_pod_labels:max
+          )
+      - record: loop_runtime_app:kube_pod_container_status_restarts:increase1h
+        expr: |-
+          sum by (cluster, tenant_id, project, app, environment) (
+            sum by (cluster, namespace, pod) (increase(kube_pod_container_status_restarts_total[1h]))
+            * on (cluster, namespace, pod) group_left (tenant_id, project, app, environment)
+            loop_runtime_pod:kube_pod_labels:max
+          )
+
+  # What each cell can reach and what its pods ask, read by load-aware placement
+  # (api/internal/cellusage, getloopscale/loop-runtime#980 and #988) from the series of the
+  # cell's kube-state-metrics. Every series carries the cell's `cluster`. An app node is
+  # Ready, not cordoned and has no NoSchedule or NoExecute taint:
+  #
+  #   loop_runtime_cell_resource:kube_node_status_allocatable:sum
+  #       allocatable `cpu` (cores), `memory` (bytes) and `pods` of the cell's app nodes
+  #   loop_runtime_cell_resource:kube_nodepool_headroom:sum
+  #       `cpu` (cores) and `memory` (bytes) the cell's untainted Karpenter NodePools can
+  #       still add before their limits
+  #   loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum
+  #       `cpu` and `memory` requested by the containers of the Pending and Running pods,
+  #       by `state`: "scheduled" when an app node took the pod, "pending" when no node has
+  #   loop_runtime_cell:kube_pod_scheduled:count
+  #       Pending and Running pods an app node took, which use its pod slots
+  #   loop_runtime_cell:kube_state_metrics_sample:timestamp
+  #       the time, in seconds, of the cell's latest kube-state-metrics sample, which
+  #       placement compares with its bound before it trusts the numbers above
+  #
+  # Init containers are left out: the scheduler counts the larger of their requests and
+  # the containers' sum, and the platform's pods request nothing in init containers
+  # beyond what their containers ask.
+  - name: loop-runtime-cells
+    rules:
+      # 1 for a node that is Ready and not cordoned.
+      - record: loop_runtime_node:schedulable:max
+        expr: |-
+          max by (cluster, node) (kube_node_status_condition{condition="Ready", status="true"})
+            * on (cluster, node)
+          (1 - max by (cluster, node) (kube_node_spec_unschedulable))
+      # 1 for a node an app can be scheduled on: schedulable and with no NoSchedule or
+      # NoExecute taint. The sandbox node (loopsandbox=firecracker) and a control plane node
+      # offer nothing to apps, so they add nothing to a cell's headroom (#988).
+      - record: loop_runtime_node:app_schedulable:max
+        expr: |-
+          loop_runtime_node:schedulable:max
+            unless on (cluster, node)
+          kube_node_spec_taint{effect=~"NoSchedule|NoExecute"}
+      - record: loop_runtime_cell_resource:kube_node_status_allocatable:sum
+        expr: |-
+          sum by (cluster, resource) (
+            max by (cluster, node, resource) (kube_node_status_allocatable{resource=~"cpu|memory|pods"})
+              * on (cluster, node) group_left ()
+            loop_runtime_node:app_schedulable:max
+          )
+      # What each untainted Karpenter NodePool of a cell can still add before its limit,
+      # from the NodePool object as kube-state-metrics exports it (its custom resource
+      # state in values-kube-state-metrics.yaml). A pool with no usage yet has no
+      # status.resources entry and can add its whole limit; a pool past its limit adds
+      # nothing; a resource with no limit has no series and adds nothing. With it a cell
+      # whose pool is unused is not mistaken for a full one (#988).
+      - record: loop_runtime_cell_resource:kube_nodepool_headroom:sum
+        expr: |-
+          sum by (cluster, resource) (
+            clamp_min(
+              max by (cluster, nodepool, resource) (kube_nodepool_spec_limit{resource=~"cpu|memory"})
+                - on (cluster, nodepool, resource)
+              (
+                max by (cluster, nodepool, resource) (kube_nodepool_status_resources{resource=~"cpu|memory"})
+                  or on (cluster, nodepool, resource)
+                max by (cluster, nodepool, resource) (kube_nodepool_spec_limit{resource=~"cpu|memory"}) * 0
+              ),
+              0
+            )
+              unless on (cluster, nodepool)
+            kube_nodepool_spec_template_taint_info{effect=~"NoSchedule|NoExecute"}
+          )
+      # A pod that is Pending or Running, and so holds or wants resources.
+      - record: loop_runtime_pod:kube_pod_status_phase_active:max
+        expr: |-
+          max by (cluster, namespace, pod) (kube_pod_status_phase{phase=~"Pending|Running"} == 1)
+      # A pod a node took.
+      - record: loop_runtime_pod:kube_pod_info_scheduled:max
+        expr: |-
+          max by (cluster, namespace, pod) (kube_pod_info{node!=""})
+      # A pod an app node took.
+      - record: loop_runtime_pod:kube_pod_info_app_node:max
+        expr: |-
+          max by (cluster, namespace, pod) (
+            max by (cluster, namespace, pod, node) (kube_pod_info{node!=""})
+              * on (cluster, node) group_left ()
+            loop_runtime_node:app_schedulable:max
+          )
+      # Requests, by resource, of the active pods on app nodes (scheduled) and of the
+      # active pods no node took yet (pending).
+      - record: loop_runtime_cell_state_resource:kube_pod_container_resource_requests:sum
+        expr: |-
+          label_replace(
+            sum by (cluster, resource) (
+              sum by (cluster, namespace, pod, resource) (kube_pod_container_resource_requests{resource=~"cpu|memory"})
+                * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_status_phase_active:max
+                * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_info_app_node:max
+            ),
+            "state", "scheduled", "", "")
+          or
+          label_replace(
+            sum by (cluster, resource) (
+              (
+                sum by (cluster, namespace, pod, resource) (kube_pod_container_resource_requests{resource=~"cpu|memory"})
+                  * on (cluster, namespace, pod) group_left () loop_runtime_pod:kube_pod_status_phase_active:max
+              )
+              unless on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_scheduled:max
+            ),
+            "state", "pending", "", "")
+      - record: loop_runtime_cell:kube_pod_scheduled:count
+        expr: |-
+          count by (cluster) (
+            loop_runtime_pod:kube_pod_status_phase_active:max
+              * on (cluster, namespace, pod) loop_runtime_pod:kube_pod_info_app_node:max
+          )
+      - record: loop_runtime_cell:kube_state_metrics_sample:timestamp
+        expr: |-
+          max by (cluster) (timestamp(kube_node_status_allocatable{resource="cpu"}))

@@ -264,6 +264,7 @@ func TestPrivateModuleDockerfilesTakeTheGitHost(t *testing.T) {
 		"operators/Dockerfile.preview-operator",
 		"operators/Dockerfile.platform-operator",
 		"operators/Dockerfile.registry-token-minter",
+		"operators/Dockerfile.cell-operator",
 	} {
 		data, err := os.ReadFile(filepath.Join(repoRoot(), rel))
 		if err != nil {

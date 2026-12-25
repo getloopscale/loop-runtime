@@ -70,7 +70,9 @@ func (c *Client) QueryBuildLogs(ctx context.Context, buildID string, opts logs.L
 	}
 	query := fmt.Sprintf(`{%s}`, selector)
 	if opts.Step != "" {
-		query = fmt.Sprintf(`{%s, step="%s"}`, selector, opts.Step)
+		// Promtail writes a marker line's step into loop_runtime_step
+		// (infra/helm/promtail/values.yaml.gotmpl); no stream has a `step` label (#1020).
+		query = fmt.Sprintf(`{%s, loop_runtime_step="%s"}`, selector, opts.Step)
 	}
 
 	limit := 1000
@@ -121,7 +123,7 @@ func parseLokiStreams(resp lokiQueryResponse) ([]logs.LogEntry, error) {
 	}
 	var timed []timedEntry
 	for _, stream := range resp.Data.Result {
-		step := stream.Stream["step"]
+		step := stream.Stream["loop_runtime_step"]
 		if step == "" {
 			step = stream.Stream["container"]
 		}

@@ -20,13 +20,13 @@ import (
 func TestTheDatabaseCertificateIsWrittenAsTheTenantPoolersTLSSecret(t *testing.T) {
 	bin, log, lego := t.TempDir(), filepath.Join(t.TempDir(), "calls"), t.TempDir()
 	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("hostinger-test-token"), 0o600); err != nil {
+	if err := os.WriteFile(token, []byte("dns-test-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	fakeBin(t, bin, "lego", log, `mkdir -p "$EDGE_LEGO_DIR/certificates"
 echo cert > "$EDGE_LEGO_DIR/certificates/db.example.test.crt"
 echo key > "$EDGE_LEGO_DIR/certificates/db.example.test.key"
-[ "$HOSTINGER_API_TOKEN" = hostinger-test-token ] || { echo "lego got no token" >&2; exit 1; }`)
+[ "$CF_DNS_API_TOKEN" = dns-test-token ] || { echo "lego got no token" >&2; exit 1; }`)
 	fakeBin(t, bin, "kubectl", log, `[ "$5" = get ] && { echo 4242; exit 0; }; cat >/dev/null`)
 
 	out, err := runEdgeScript(t, "db-certificate.sh", bin,
@@ -39,7 +39,7 @@ echo key > "$EDGE_LEGO_DIR/certificates/db.example.test.key"
 	}
 	calls := readFile(t, log)
 	for _, want := range []string{
-		"lego run --dns hostinger --domains db.example.test --domains *.db.example.test",
+		"lego run --dns cloudflare --domains db.example.test --domains *.db.example.test",
 		"kubectl --context core -n loop-runtime-tenant-databases create secret tls tenant-postgres-public-tls --cert=" + lego + "/certificates/db.example.test.crt",
 		"kubectl --context core apply -f -",
 		// CloudNativePG does not notice a change to the Secret by itself (measured 2026-12-03:
@@ -51,8 +51,8 @@ echo key > "$EDGE_LEGO_DIR/certificates/db.example.test.key"
 			t.Errorf("no call %q in:\n%s", want, calls)
 		}
 	}
-	if strings.Contains(calls+out, "hostinger-test-token") {
-		t.Error("the Hostinger token reached a command line or the output")
+	if strings.Contains(calls+out, "dns-test-token") {
+		t.Error("the DNS token reached a command line or the output")
 	}
 }
 

@@ -101,7 +101,9 @@ func (q *Queries) CancelActiveBuildsByEnv(ctx context.Context, db DBTX, arg Canc
 
 const countBuildsByProject = `-- name: CountBuildsByProject :one
 SELECT COUNT(*) FROM builds
-WHERE tenant_id = $1 AND project_id = $2
+WHERE builds.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
 `
 
 type CountBuildsByProjectParams struct {
@@ -110,6 +112,7 @@ type CountBuildsByProjectParams struct {
 }
 
 // Total count for the project (used for pagination total in the wrapper).
+// Same project scope as ListBuildsByProject.
 func (q *Queries) CountBuildsByProject(ctx context.Context, db DBTX, arg CountBuildsByProjectParams) (int64, error) {
 	row := db.QueryRow(ctx, countBuildsByProject, arg.TenantID, arg.ProjectID)
 	var count int64
@@ -119,7 +122,10 @@ func (q *Queries) CountBuildsByProject(ctx context.Context, db DBTX, arg CountBu
 
 const countBuildsByProjectAndEnv = `-- name: CountBuildsByProjectAndEnv :one
 SELECT COUNT(*) FROM builds
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
+WHERE builds.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
+  AND environment = $3
 `
 
 type CountBuildsByProjectAndEnvParams struct {
@@ -156,7 +162,7 @@ func (q *Queries) CountTenantBuildsSince(ctx context.Context, db DBTX, arg Count
 }
 
 const findActiveBuildsByCell = `-- name: FindActiveBuildsByCell :many
-SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest FROM builds
+SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size FROM builds
 WHERE cell_id = $1
   AND status IN ('QUEUED', 'RUNNING', 'RELEASING')
 ORDER BY created_at ASC
@@ -197,6 +203,9 @@ func (q *Queries) FindActiveBuildsByCell(ctx context.Context, db DBTX, cellID st
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.BundleDigest,
+			&i.ProjectRef,
+			&i.SourceDigest,
+			&i.SourceSize,
 		); err != nil {
 			return nil, err
 		}
@@ -224,7 +233,7 @@ func (q *Queries) GetBuildApps(ctx context.Context, db DBTX, id string) ([]byte,
 }
 
 const getBuildByID = `-- name: GetBuildByID :one
-SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest FROM builds WHERE id = $1
+SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size FROM builds WHERE id = $1
 `
 
 // tenantpredicate:exempt
@@ -255,12 +264,15 @@ func (q *Queries) GetBuildByID(ctx context.Context, db DBTX, id string) (Build, 
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
 
 const getBuildByIDForTenant = `-- name: GetBuildByIDForTenant :one
-SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest FROM builds
+SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size FROM builds
 WHERE id = $1 AND tenant_id = $2
 `
 
@@ -294,6 +306,9 @@ func (q *Queries) GetBuildByIDForTenant(ctx context.Context, db DBTX, arg GetBui
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -335,11 +350,16 @@ INSERT INTO builds (
   status,
   correlation_id,
   created_by,
-  commit_sha
+  commit_sha,
+  source_digest,
+  source_size,
+  project_ref
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8
+  $1, $2, $3, $4, $5, $6, $7, $8,
+  $9::text, $10::bigint,
+  (SELECT p.id FROM projects p WHERE p.tenant_id = $2 AND p.name = $3)
 )
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type InsertBuildParams struct {
@@ -351,6 +371,8 @@ type InsertBuildParams struct {
 	CorrelationID string  `json:"correlation_id"`
 	CreatedBy     string  `json:"created_by"`
 	CommitSha     *string `json:"commit_sha"`
+	SourceDigest  *string `json:"source_digest"`
+	SourceSize    *int64  `json:"source_size"`
 }
 
 // queries/builds.sql — sqlc query definitions for the builds table.
@@ -373,6 +395,8 @@ type InsertBuildParams struct {
 // Idempotent on PK collision: 23505 unique_violation surfaces as
 // ErrDeployInProgress in the wrapper (matches legacy behavior). Status
 // defaults to BPhQueued (set by wrapper before invoking).
+// project_ref is the project row of that name as it stands now: the deploy
+// flow ensures it in the same transaction first (#908, migration 000085).
 func (q *Queries) InsertBuild(ctx context.Context, db DBTX, arg InsertBuildParams) (Build, error) {
 	row := db.QueryRow(ctx, insertBuild,
 		arg.ID,
@@ -383,6 +407,8 @@ func (q *Queries) InsertBuild(ctx context.Context, db DBTX, arg InsertBuildParam
 		arg.CorrelationID,
 		arg.CreatedBy,
 		arg.CommitSha,
+		arg.SourceDigest,
+		arg.SourceSize,
 	)
 	var i Build
 	err := row.Scan(
@@ -405,6 +431,9 @@ func (q *Queries) InsertBuild(ctx context.Context, db DBTX, arg InsertBuildParam
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -412,7 +441,9 @@ func (q *Queries) InsertBuild(ctx context.Context, db DBTX, arg InsertBuildParam
 const listBuildEnvsForProject = `-- name: ListBuildEnvsForProject :many
 SELECT environment
 FROM builds
-WHERE tenant_id = $1 AND project_id = $2
+WHERE builds.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
 GROUP BY environment
 ORDER BY MAX(created_at) DESC
 `
@@ -457,26 +488,30 @@ func (q *Queries) ListBuildEnvsForProject(ctx context.Context, db DBTX, arg List
 }
 
 const listBuildsByProject = `-- name: ListBuildsByProject :many
-SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest FROM builds
-WHERE tenant_id = $1 AND project_id = $2
+SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size FROM builds
+WHERE builds.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
 ORDER BY created_at DESC
-LIMIT $3 OFFSET $4
+LIMIT $4 OFFSET $3
 `
 
 type ListBuildsByProjectParams struct {
 	TenantID  string `json:"tenant_id"`
 	ProjectID string `json:"project_id"`
-	Limit     int32  `json:"limit"`
 	Offset    int32  `json:"offset"`
+	Limit     int32  `json:"limit"`
 }
 
 // Paginated list of builds for a (tenant, project) tuple, newest first.
+// Only the builds of the project that has the name now: a deleted project's
+// builds keep the name in project_id but lost their project_ref (#908).
 func (q *Queries) ListBuildsByProject(ctx context.Context, db DBTX, arg ListBuildsByProjectParams) ([]Build, error) {
 	rows, err := db.Query(ctx, listBuildsByProject,
 		arg.TenantID,
 		arg.ProjectID,
-		arg.Limit,
 		arg.Offset,
+		arg.Limit,
 	)
 	if err != nil {
 		return nil, err
@@ -505,6 +540,9 @@ func (q *Queries) ListBuildsByProject(ctx context.Context, db DBTX, arg ListBuil
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.BundleDigest,
+			&i.ProjectRef,
+			&i.SourceDigest,
+			&i.SourceSize,
 		); err != nil {
 			return nil, err
 		}
@@ -517,18 +555,21 @@ func (q *Queries) ListBuildsByProject(ctx context.Context, db DBTX, arg ListBuil
 }
 
 const listBuildsByProjectAndEnv = `-- name: ListBuildsByProjectAndEnv :many
-SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest FROM builds
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
+SELECT id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size FROM builds
+WHERE builds.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
+  AND environment = $3
 ORDER BY created_at DESC
-LIMIT $4 OFFSET $5
+LIMIT $5 OFFSET $4
 `
 
 type ListBuildsByProjectAndEnvParams struct {
 	TenantID    string `json:"tenant_id"`
 	ProjectID   string `json:"project_id"`
 	Environment string `json:"environment"`
-	Limit       int32  `json:"limit"`
 	Offset      int32  `json:"offset"`
+	Limit       int32  `json:"limit"`
 }
 
 // Paginated list filtered by environment. The wrapper picks this OR
@@ -538,8 +579,8 @@ func (q *Queries) ListBuildsByProjectAndEnv(ctx context.Context, db DBTX, arg Li
 		arg.TenantID,
 		arg.ProjectID,
 		arg.Environment,
-		arg.Limit,
 		arg.Offset,
+		arg.Limit,
 	)
 	if err != nil {
 		return nil, err
@@ -568,6 +609,9 @@ func (q *Queries) ListBuildsByProjectAndEnv(ctx context.Context, db DBTX, arg Li
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.BundleDigest,
+			&i.ProjectRef,
+			&i.SourceDigest,
+			&i.SourceSize,
 		); err != nil {
 			return nil, err
 		}
@@ -649,7 +693,7 @@ const updateBuildStatusOther = `-- name: UpdateBuildStatusOther :one
 UPDATE builds
 SET status = $1
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type UpdateBuildStatusOtherParams struct {
@@ -683,6 +727,9 @@ func (q *Queries) UpdateBuildStatusOther(ctx context.Context, db DBTX, arg Updat
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -692,7 +739,7 @@ UPDATE builds
 SET status = $1,
     started_at = NOW()
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type UpdateBuildStatusToRunningParams struct {
@@ -727,6 +774,9 @@ func (q *Queries) UpdateBuildStatusToRunning(ctx context.Context, db DBTX, arg U
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -736,7 +786,7 @@ UPDATE builds
 SET status = $1,
     started_at = NOW()
 WHERE id = $2 AND tenant_id = $3 AND status = $4
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type UpdateBuildStatusToRunningIfCurrentParams struct {
@@ -780,6 +830,9 @@ func (q *Queries) UpdateBuildStatusToRunningIfCurrent(ctx context.Context, db DB
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -790,7 +843,7 @@ SET status = $1,
     finished_at = NOW(),
     duration_seconds = COALESCE(EXTRACT(EPOCH FROM (NOW() - started_at))::int, 0)
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type UpdateBuildStatusToTerminalParams struct {
@@ -825,6 +878,9 @@ func (q *Queries) UpdateBuildStatusToTerminal(ctx context.Context, db DBTX, arg 
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }
@@ -835,7 +891,7 @@ SET status = $1,
     finished_at = NOW(),
     duration_seconds = COALESCE(EXTRACT(EPOCH FROM (NOW() - started_at))::int, 0)
 WHERE id = $2 AND tenant_id = $3 AND status = $4
-RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest
+RETURNING id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, apps_spec, workflow_id, error_message, duration_seconds, cell_id, processing_by, processing_since, created_at, started_at, finished_at, bundle_digest, project_ref, source_digest, source_size
 `
 
 type UpdateBuildStatusToTerminalIfCurrentParams struct {
@@ -877,6 +933,9 @@ func (q *Queries) UpdateBuildStatusToTerminalIfCurrent(ctx context.Context, db D
 		&i.StartedAt,
 		&i.FinishedAt,
 		&i.BundleDigest,
+		&i.ProjectRef,
+		&i.SourceDigest,
+		&i.SourceSize,
 	)
 	return i, err
 }

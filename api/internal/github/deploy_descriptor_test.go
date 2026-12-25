@@ -6,6 +6,9 @@ package github
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,7 +61,7 @@ func TestParseDeployDescriptor_RefusesWhatNoDeployCouldBuild(t *testing.T) {
 func TestHandlePush_DescriptorWithoutAppsSubmitsNoBuild(t *testing.T) {
 	submitter := &fakeBuildSubmitter{}
 	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{
-		ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter,
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources(), BuildSubmitter: submitter,
 	})
 
 	err := d.HandlePush(context.Background(), PushRequest{
@@ -77,7 +80,7 @@ func TestHandlePush_DescriptorWithoutAppsSubmitsNoBuild(t *testing.T) {
 func TestHandlePush_EmptyDescriptorSubmitsNoBuild(t *testing.T) {
 	submitter := &fakeBuildSubmitter{}
 	d := newTestDeployer(t, "\n", AutoDeployConfig{
-		ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter,
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources(), BuildSubmitter: submitter,
 	})
 
 	if err := d.HandlePush(context.Background(), PushRequest{
@@ -91,17 +94,18 @@ func TestHandlePush_EmptyDescriptorSubmitsNoBuild(t *testing.T) {
 	}
 }
 
-func TestPrepareSourceBundle_DescriptorWithoutAppsReturnsNoDescriptor(t *testing.T) {
-	uploader := &fakeObjectUploader{}
-	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: uploader})
+func TestPrepareSourceBundle_DescriptorWithoutAppsIsRefusedAndNothingStaged(t *testing.T) {
+	sources := newMemorySources()
+	d := newTestDeployer(t, "project: my-app\n", AutoDeployConfig{ObjectStore: &fakeObjectUploader{}, SourceArchives: sources})
 
-	y, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha4", 1, "tenant-1")
 
-	if err != nil || y != nil {
-		t.Fatalf("PrepareSourceBundle = (%+v, %v), want (nil, nil)", y, err)
+	var invalid *InvalidDeployDescriptorError
+	if !errors.As(err, &invalid) || prepared.Descriptor != nil {
+		t.Fatalf("PrepareSourceBundle = (%+v, %v), want the descriptor refused", prepared.Descriptor, err)
 	}
-	if uploader.uploadedKey != "tenant-1/source/sha4.bundle" {
-		t.Errorf("the bundle must still be staged; uploaded key = %q", uploader.uploadedKey)
+	if len(sources.records) != 0 {
+		t.Error("the archive of a commit whose descriptor is refused was staged")
 	}
 }
 
@@ -138,5 +142,67 @@ func TestParseDeployDescriptor_AcceptsNodeAndPythonAppsWithAStartCommand(t *test
 
 	if _, err := ParseDeployDescriptor([]byte(content)); err != nil {
 		t.Fatalf("ParseDeployDescriptor: %v", err)
+	}
+}
+
+// unreadableDescriptorTree serves a source tree from disk but fails every read
+// of the descriptor, as a disk or permission error would.
+type unreadableDescriptorTree struct{ fs.FS }
+
+var errDescriptorRead = errors.New("input/output error")
+
+func (t unreadableDescriptorTree) Open(name string) (fs.File, error) {
+	if slices.Contains(DeployDescriptorPaths, name) {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: errDescriptorRead}
+	}
+	return t.FS.Open(name)
+}
+
+func (t unreadableDescriptorTree) Lstat(name string) (fs.FileInfo, error) {
+	return fs.Lstat(t.FS, name)
+}
+
+func (t unreadableDescriptorTree) ReadLink(name string) (string, error) {
+	return fs.ReadLink(t.FS, name)
+}
+
+// A descriptor that is there and cannot be read is not an absent one. The
+// preview used to fall back to the apps of the last build on any error, so a
+// read failure built apps the pull request may not declare (#1375).
+func TestPrepareSourceBundle_ADescriptorThatCannotBeReadBuildsNoPreview(t *testing.T) {
+	sources := newMemorySources()
+	d := newTestDeployer(t, minimalLoopRuntimeYaml, AutoDeployConfig{
+		ObjectStore: &fakeObjectUploader{}, SourceArchives: sources,
+		SourceTree: func(dir string) fs.ReadLinkFS { return unreadableDescriptorTree{os.DirFS(dir)} },
+	})
+
+	prepared, err := d.PrepareSourceBundle(context.Background(), "owner/repo", "sha-unreadable", 1, "tenant-1")
+
+	if !errors.Is(err, errDescriptorRead) {
+		t.Fatalf("PrepareSourceBundle = (%+v, %v), want the read error", prepared.Descriptor, err)
+	}
+	if errors.Is(err, ErrNoDeployDescriptor) {
+		t.Error("a descriptor that cannot be read was reported as absent")
+	}
+	if len(sources.records) != 0 {
+		t.Error("the archive was staged for a preview whose descriptor could not be read")
+	}
+}
+
+// A descriptor that is a link is refused, whatever it points at: the archive
+// extractor refuses links, and the descriptor is read with fs.Lstat so a link
+// that got through is not followed.
+func TestDeployDescriptorIn_ALinkedDescriptorIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/actual.yaml", []byte(minimalLoopRuntimeYaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual.yaml", dir+"/"+DeployDescriptorPath); err != nil {
+		t.Fatal(err)
+	}
+	_, err := DeployDescriptorIn(dir)
+	var invalid *InvalidDeployDescriptorError
+	if !errors.As(err, &invalid) || invalid.Reason != "must be a regular file." {
+		t.Fatalf("DeployDescriptorIn(linked descriptor) = %v, want the regular file refusal", err)
 	}
 }

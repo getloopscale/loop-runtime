@@ -19,7 +19,6 @@ import (
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/golang-jwt/jwt/v5"
-	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -38,7 +37,8 @@ import (
 //     using credentials from a separate Secret (default:
 //     argocd-refresh-credentials with keys argocd-username + argocd-password
 //     OR argocd-account + argocd-account-token).
-//  5. Persists the new token back to the same K8s Secret AND updates the
+//  5. Persists the new token back to the same K8s Secret, which the install
+//     writes (the provider never creates it), AND updates the
 //     in-memory atomic value used by SyncClient on its hot path.
 //  6. Exposes Prometheus metrics:
 //     loop_runtime_argocd_token_age_seconds        — gauge, sec since last mint
@@ -151,6 +151,8 @@ type KubeMintingConfig struct {
 // token from the storage Secret. It does NOT mint on construction; the
 // caller must invoke Start(ctx) to begin the polling loop. If the token in
 // the Secret is invalid (expired or empty), Start will mint immediately.
+// A storage Secret that does not exist is ErrTokenSecretMissing: the install
+// writes it, and the provider never creates it.
 func NewKubeMintingTokenProvider(cfg KubeMintingConfig) (*KubeMintingTokenProvider, error) {
 	// Audit gap M02 #13 fix: typed LoopRuntimeError for constructor validation.
 	if cfg.ArgoCDBaseURL == "" {
@@ -203,9 +205,13 @@ func NewKubeMintingTokenProvider(cfg KubeMintingConfig) (*KubeMintingTokenProvid
 		httpClient:       httpClient,
 	}
 
-	// Seed from storage Secret if present. A missing/empty token is non-fatal;
-	// Start() will mint on first tick.
-	if seeded, issuedAt, err := p.readSecretToken(context.Background()); err == nil && seeded != "" {
+	// Seed from the storage Secret. An empty token is non-fatal: Start() mints
+	// on the first tick. A missing Secret is fatal: no mint could be kept.
+	seeded, issuedAt, err := p.readSecretToken(context.Background())
+	if errors.Is(err, ErrTokenSecretMissing) {
+		return nil, err
+	}
+	if err == nil && seeded != "" {
 		p.token.Store(seeded)
 		p.tokenIssued.Store(issuedAt)
 		updateAgeMetric(issuedAt)
@@ -356,9 +362,19 @@ func (p *KubeMintingTokenProvider) checkAndMaybeRefresh(ctx context.Context, tri
 	// closes after this very function's mintAndPersist call succeeds).
 	tok := p.loadCachedToken()
 	if tok == "" {
-		// No token at all — must mint to bootstrap.
+		// No token yet. The argocd-token seed may have written one since the last tick
+		// (pre-core creates the Secret empty before the API starts, #1402): adopt it, with
+		// no restart and no mint.
+		if p.adoptSecretToken(ctx) {
+			return
+		}
 		if err := p.mintAndPersist(ctx, trigger+"_empty"); err != nil {
-			p.log.Error("bootstrap token mint failed", "error", err)
+			if errors.Is(err, ErrTokenSecretMissing) {
+				p.log.Error("bootstrap token mint failed", "error", err)
+				return
+			}
+			p.log.Warn("argocd token Secret present but empty, waiting for the argocd-token seed",
+				"secret", p.cfg.Namespace+"/"+p.cfg.TokenSecretName, "mint_error", err)
 		}
 		return
 	}
@@ -404,6 +420,12 @@ func (p *KubeMintingTokenProvider) mintAndPersist(ctx context.Context, trigger s
 		// slow path can proceed. firstMintOnce makes this idempotent.
 		p.firstMintOnce.Do(func() { close(p.firstMint) })
 		return nil
+	}
+
+	// A token ArgoCD mints is only worth asking for if it can be kept.
+	if _, _, err := p.readSecretToken(ctx); err != nil {
+		metrics.ArgoCDTokenRefreshesTotal.WithLabelValues(trigger, "error").Inc()
+		return fmt.Errorf("read the token Secret: %w", err)
 	}
 
 	creds, err := p.readCredentials(ctx)
@@ -554,7 +576,7 @@ func (p *KubeMintingTokenProvider) readSecretToken(ctx context.Context) (string,
 	)
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
-			return "", 0, nil
+			return "", 0, p.tokenSecretMissing()
 		}
 		return "", 0, err
 	}
@@ -562,24 +584,52 @@ func (p *KubeMintingTokenProvider) readSecretToken(ctx context.Context) (string,
 	return tok, jwtIat(tok), nil
 }
 
-// writeSecretToken updates Secret in place via Update (creates if missing).
+// ErrTokenSecretMissing is returned when the token Secret does not exist. The install writes
+// it (the argocd-token seed); the API may only get and update it by name, and never creates
+// Secrets (#1402).
+var ErrTokenSecretMissing = errors.New("argocd token Secret does not exist")
+
+// adoptSecretToken takes the token the Secret holds when it is still valid, and reports
+// whether it did.
+func (p *KubeMintingTokenProvider) adoptSecretToken(ctx context.Context) bool {
+	tok, issuedAt, err := p.readSecretToken(ctx)
+	if err != nil || tok == "" || !jwtIsValid(tok, p.cfg.ProactiveRefreshThreshold) {
+		return false
+	}
+	p.token.Store(tok)
+	p.tokenIssued.Store(issuedAt)
+	updateAgeMetric(issuedAt)
+	p.firstMintOnce.Do(func() { close(p.firstMint) })
+	p.log.Info("adopted the argocd token the seed wrote", "secret", p.cfg.Namespace+"/"+p.cfg.TokenSecretName)
+	return true
+}
+
+// ErrTokenNotSeeded is the check's answer while the token Secret exists but holds no token:
+// pre-core created it empty, and the argocd-token seed has not written it yet (#1402).
+var ErrTokenNotSeeded = errors.New("argocd token Secret present but empty, waiting for the argocd-token seed")
+
+// Name is the dependency's name in the deep health and on the deploy routes.
+func (p *KubeMintingTokenProvider) Name() string { return "argocd-token" }
+
+// Check reports whether the provider holds a token.
+func (p *KubeMintingTokenProvider) Check(context.Context) error {
+	if p.loadCachedToken() == "" {
+		return fmt.Errorf("%w: %s/%s", ErrTokenNotSeeded, p.cfg.Namespace, p.cfg.TokenSecretName)
+	}
+	return nil
+}
+
+func (p *KubeMintingTokenProvider) tokenSecretMissing() error {
+	return fmt.Errorf("%w: %s/%s", ErrTokenSecretMissing, p.cfg.Namespace, p.cfg.TokenSecretName)
+}
+
+// writeSecretToken updates the token Secret in place. It never creates it.
 func (p *KubeMintingTokenProvider) writeSecretToken(ctx context.Context, token string) error {
 	sec, err := p.cfg.KubeClient.CoreV1().Secrets(p.cfg.Namespace).Get(
 		ctx, p.cfg.TokenSecretName, metav1.GetOptions{},
 	)
 	if k8serrors.IsNotFound(err) {
-		sec = &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      p.cfg.TokenSecretName,
-				Namespace: p.cfg.Namespace,
-			},
-			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{p.cfg.TokenSecretKey: []byte(token)},
-		}
-		_, err = p.cfg.KubeClient.CoreV1().Secrets(p.cfg.Namespace).Create(
-			ctx, sec, metav1.CreateOptions{},
-		)
-		return err
+		return p.tokenSecretMissing()
 	}
 	if err != nil {
 		return err
@@ -591,6 +641,9 @@ func (p *KubeMintingTokenProvider) writeSecretToken(ctx context.Context, token s
 	_, err = p.cfg.KubeClient.CoreV1().Secrets(p.cfg.Namespace).Update(
 		ctx, sec, metav1.UpdateOptions{},
 	)
+	if k8serrors.IsNotFound(err) {
+		return p.tokenSecretMissing()
+	}
 	return err
 }
 

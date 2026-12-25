@@ -1,0 +1,577 @@
+{
+  "kinds": [
+    {
+      "group": "apps",
+      "kind": "Deployment",
+      "resource": "deployments",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "Rollout",
+      "resource": "rollouts",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "",
+      "kind": "Service",
+      "resource": "services",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "keda.sh",
+      "kind": "ScaledObject",
+      "resource": "scaledobjects",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "http.keda.sh",
+      "kind": "InterceptorRoute",
+      "resource": "interceptorroutes",
+      "version": "v1beta1",
+      "namespaced": true
+    },
+    {
+      "group": "autoscaling",
+      "kind": "HorizontalPodAutoscaler",
+      "resource": "horizontalpodautoscalers",
+      "version": "v2",
+      "namespaced": true
+    },
+    {
+      "group": "traefik.io",
+      "kind": "IngressRoute",
+      "resource": "ingressroutes",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "traefik.io",
+      "kind": "Middleware",
+      "resource": "middlewares",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "traefik.io",
+      "kind": "TraefikService",
+      "resource": "traefikservices",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "cert-manager.io",
+      "kind": "Certificate",
+      "resource": "certificates",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisTemplate",
+      "resource": "analysistemplates",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "policy",
+      "kind": "PodDisruptionBudget",
+      "resource": "poddisruptionbudgets",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "batch",
+      "kind": "Job",
+      "resource": "jobs",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "networking.k8s.io",
+      "kind": "NetworkPolicy",
+      "resource": "networkpolicies",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "external-secrets.io",
+      "kind": "ExternalSecret",
+      "resource": "externalsecrets",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "",
+      "kind": "ConfigMap",
+      "resource": "configmaps",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "apps",
+      "kind": "ReplicaSet",
+      "resource": "replicasets",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "",
+      "kind": "Pod",
+      "resource": "pods",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "",
+      "kind": "Secret",
+      "resource": "secrets",
+      "version": "v1",
+      "namespaced": true
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisRun",
+      "resource": "analysisruns",
+      "version": "v1alpha1",
+      "namespaced": true
+    },
+    {
+      "group": "cert-manager.io",
+      "kind": "CertificateRequest",
+      "resource": "certificaterequests",
+      "version": "v1",
+      "namespaced": true
+    }
+  ],
+  "contracts": [
+    {
+      "group": "apps",
+      "kind": "Deployment",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "deployment-available"
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "Rollout",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "rollout-healthy"
+    },
+    {
+      "group": "",
+      "kind": "Service",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "keda.sh",
+      "kind": "ScaledObject",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "scaledobject-ready"
+    },
+    {
+      "group": "http.keda.sh",
+      "kind": "InterceptorRoute",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "interceptorroute-serving"
+    },
+    {
+      "group": "autoscaling",
+      "kind": "HorizontalPodAutoscaler",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "traefik.io",
+      "kind": "IngressRoute",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "traefik.io",
+      "kind": "Middleware",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "traefik.io",
+      "kind": "TraefikService",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "cert-manager.io",
+      "kind": "Certificate",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "certificate-ready"
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisTemplate",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "policy",
+      "kind": "PodDisruptionBudget",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
+      "group": "batch",
+      "kind": "Job",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "create-only",
+      "deletion": "foreground-no-pods",
+      "health": "job-terminal"
+    },
+    {
+      "group": "networking.k8s.io",
+      "kind": "NetworkPolicy",
+      "producer": "environment-controller",
+      "origin": "platform-controller",
+      "apply": "none",
+      "deletion": "never",
+      "health": "not-checked"
+    },
+    {
+      "group": "external-secrets.io",
+      "kind": "ExternalSecret",
+      "producer": "secret-sync",
+      "origin": "platform-controller",
+      "apply": "none",
+      "deletion": "never",
+      "health": "not-checked"
+    },
+    {
+      "group": "",
+      "kind": "ConfigMap",
+      "producer": "environment-controller",
+      "origin": "platform-controller",
+      "apply": "none",
+      "deletion": "never",
+      "health": "not-checked"
+    },
+    {
+      "group": "apps",
+      "kind": "ReplicaSet",
+      "producer": "kubernetes",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "apps",
+      "kind": "ReplicaSet",
+      "producer": "argo-rollouts",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "",
+      "kind": "Pod",
+      "producer": "kubernetes",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisRun",
+      "producer": "argo-rollouts",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "autoscaling",
+      "kind": "HorizontalPodAutoscaler",
+      "producer": "keda",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "",
+      "kind": "Secret",
+      "producer": "external-secrets",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "",
+      "kind": "Secret",
+      "producer": "cert-manager",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "cert-manager.io",
+      "kind": "CertificateRequest",
+      "producer": "cert-manager",
+      "origin": "derived",
+      "apply": "none",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    },
+    {
+      "group": "argoproj.io",
+      "kind": "AnalysisRun",
+      "producer": "cell-operator",
+      "origin": "operator",
+      "apply": "create-only",
+      "deletion": "by-owner",
+      "health": "not-checked"
+    }
+  ],
+  "operatorAccess": [
+    {
+      "group": "apps",
+      "resource": "deployments",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "rollouts",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "",
+      "resource": "services",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "keda.sh",
+      "resource": "scaledobjects",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "http.keda.sh",
+      "resource": "interceptorroutes",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "autoscaling",
+      "resource": "horizontalpodautoscalers",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "ingressroutes",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "middlewares",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "traefik.io",
+      "resource": "traefikservices",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "cert-manager.io",
+      "resource": "certificates",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "analysistemplates",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "policy",
+      "resource": "poddisruptionbudgets",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "batch",
+      "resource": "jobs",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "apps",
+      "resource": "replicasets",
+      "verbs": [
+        "get",
+        "list",
+        "watch"
+      ]
+    },
+    {
+      "group": "",
+      "resource": "pods",
+      "verbs": [
+        "get",
+        "list",
+        "watch"
+      ]
+    },
+    {
+      "group": "argoproj.io",
+      "resource": "analysisruns",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create"
+      ]
+    }
+  ]
+}

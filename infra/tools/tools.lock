@@ -1,0 +1,31 @@
+# The command-line tools of the platform's installs: the staging host (taskfiles/staging.yml),
+# the preprod runner's machine image built in getloopscale/infra-live, and every script that
+# needs them. One line per tool and platform, fields separated by a TAB:
+#
+#   name  version  platform  sha256  url  unpack
+#
+# unpack is `-` for a bare binary, `tar.gz:<path in the archive>`, or `zip:awscli` for the AWS
+# CLI's installer. infra/tools/install-tools.sh installs them, and refuses a download whose
+# sha256 differs. Each hash was checked on 2026-12-16 against the project's published
+# checksums (kubectl .sha256, helm .sha256sum, helmfile checksums.txt, cosign_checksums.txt,
+# yq checksums, jq sha256sum.txt, oras and trivy <name>_<version>_checksums.txt) and, for the
+# AWS CLI, which publishes none, computed from archives whose PGP signature verified with the
+# AWS CLI Team key FB5D B77F D5C1 18B8 0511 ADA8 A631 0ACC 4672 475C.
+kubectl	v1.37.4	linux/amd64	dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8	https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl	-
+kubectl	v1.37.4	linux/arm64	266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871	https://dl.k8s.io/release/v1.37.4/bin/linux/arm64/kubectl	-
+helm	v3.22.1	linux/amd64	896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea	https://get.helm.sh/helm-v3.22.1-linux-amd64.tar.gz	tar.gz:linux-amd64/helm
+helm	v3.22.1	linux/arm64	4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d	https://get.helm.sh/helm-v3.22.1-linux-arm64.tar.gz	tar.gz:linux-arm64/helm
+helmfile	1.8.7	linux/amd64	33ce9d7507fb631a59361fb78878e48050932326f26b8a1e3946d774b6623bc2	https://github.com/helmfile/helmfile/releases/download/v1.8.7/helmfile_1.8.7_linux_amd64.tar.gz	tar.gz:helmfile
+helmfile	1.8.7	linux/arm64	fe86044ea1499d1b2b4650ec73f8929371db162897c04b37263b3000e645bdd9	https://github.com/helmfile/helmfile/releases/download/v1.8.7/helmfile_1.8.7_linux_arm64.tar.gz	tar.gz:helmfile
+cosign	v2.6.5	linux/amd64	c3b4f5410e608af03a5eb0aaac84a4313d8da131248e08ff1759ac70c79d1644	https://github.com/sigstore/cosign/releases/download/v2.6.5/cosign-linux-amd64	-
+cosign	v2.6.5	linux/arm64	426193b4c5da4d4d643e822f48fe0cc8a476ca1782a272704831f5a0cef716d7	https://github.com/sigstore/cosign/releases/download/v2.6.5/cosign-linux-arm64	-
+yq	v4.54.3	linux/amd64	129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973	https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_amd64	-
+yq	v4.54.3	linux/arm64	89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67	https://github.com/mikefarah/yq/releases/download/v4.54.3/yq_linux_arm64	-
+jq	1.8.2	linux/amd64	b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f	https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64	-
+jq	1.8.2	linux/arm64	8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309	https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64	-
+aws	2.44.2	linux/amd64	42d4fca8d3bbab5de734bab00318ddda03d61a7f7dac6dfda7b683b704c1001d	https://awscli.amazonaws.com/awscli-exe-linux-x86_64-2.44.2.zip	zip:awscli
+aws	2.44.2	linux/arm64	cdd0573ef9b806a0509739f8bf4a500c6b754bfcebe72e3fe96c504e4634d56e	https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.44.2.zip	zip:awscli
+oras	1.4.0	linux/amd64	d8e1dce2fd8ce996f1d901845b688eb0cf505a6082897606f053825bb47935d1	https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz	tar.gz:oras
+oras	1.4.0	linux/arm64	0791fc200831563e498638d30e8ee8aac20ad1da2610760120fe3f770e12a8a4	https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz	tar.gz:oras
+trivy	0.70.0	linux/amd64	8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9	https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-64bit.tar.gz	tar.gz:trivy
+trivy	0.70.0	linux/arm64	2f6bb988b553a1bbac6bdd1ce890f5e412439564e17522b88a4541b4f364fc8d	https://github.com/aquasecurity/trivy/releases/download/v0.70.0/trivy_0.70.0_Linux-ARM64.tar.gz	tar.gz:trivy

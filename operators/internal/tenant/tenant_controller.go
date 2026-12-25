@@ -33,7 +33,6 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/conditions"
 	"github.com/getloopscale/loop-runtime/operators/internal/constants"
 	"github.com/getloopscale/loop-runtime/operators/internal/gitea"
-	miniop "github.com/getloopscale/loop-runtime/operators/internal/minio"
 	"github.com/getloopscale/loop-runtime/operators/internal/reconcileloop"
 	"github.com/getloopscale/loop-runtime/operators/internal/vault"
 	"github.com/getloopscale/loop-runtime/pkg/correlation"
@@ -60,7 +59,7 @@ var tenantSM = statemachine.NewTenantTypedMachine()
 //
 // ARCH-002: Field usage by sub-file:
 //   - tenant_controller.go: Client, Scheme (environment CRs)
-//   - tenant_build.go:      BuildClient, MinIOProvisioner, Credentials
+//   - tenant_build.go:      BuildClient, Credentials
 //   - tenant_gitops.go:     Client, GitProvisioner, ArgoCDProvisioner, GiteaURL, WorkloadClusterURL
 //   - tenant_credentials.go: BuildClient, Credentials (DOToken, RegistryDockerConfig)
 //   - tenant_priority.go:   RuntimeFactory
@@ -80,7 +79,7 @@ var tenantSM = statemachine.NewTenantTypedMachine()
 // +kubebuilder:rbac:groups="",namespace=loop-runtime-system,resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get;list;watch
 //
 // FB-#4 (live boot iter 12): tenant-operator's cellrouting.RuntimeClientFactory
 // LISTs ClusterCredentials to resolve cell→runtime-cluster mapping.
@@ -106,7 +105,6 @@ type TenantReconciler struct {
 	RuntimeFactory    cellrouting.RuntimeClientFactory // resolves the runtime cluster of the tenant cell
 	GitProvisioner    gitea.GitRepoProvisioner
 	ArgoCDProvisioner argocd.Provisioner
-	MinIOProvisioner  miniop.CredentialProvisioner // nil disables per-tenant MinIO credential isolation
 	// T3.3 of openbao-adoption v1.3: per-tenant Vault Transit key management.
 	// nil disables (vault disabled mode); reconcileTransitKey skips step + sets no condition.
 	VaultClient        vault.TenantTransitClient
@@ -120,10 +118,9 @@ type TenantReconciler struct {
 type TenantControllerConfig struct {
 	GiteaURL                string
 	WorkloadClusterURL      string
-	MinIOProvisioner        miniop.CredentialProvisioner // nil disables per-tenant MinIO credential isolation
-	Credentials             BuildCredentials             // storage + registry credentials
-	RegistryCIDRs           []string                     // CIDR ranges for container registry (RISK-007)
-	MaxConcurrentReconciles int                          // 0 defaults to 5 (MEET-052: backpressure for bulk deletion)
+	Credentials             BuildCredentials // storage + registry credentials
+	RegistryCIDRs           []string         // CIDR ranges for container registry (RISK-007)
+	MaxConcurrentReconciles int              // 0 defaults to 5 (MEET-052: backpressure for bulk deletion)
 }
 
 // runtimeClient resolves the runtime cluster of the tenant's cell.
@@ -497,7 +494,6 @@ func SetupTenantController(mgr ctrl.Manager, gitProvisioner gitea.GitRepoProvisi
 			RuntimeFactory:     runtimeFactory,
 			GitProvisioner:     gitProvisioner,
 			ArgoCDProvisioner:  argoCDProvisioner,
-			MinIOProvisioner:   cfg.MinIOProvisioner,
 			GiteaURL:           giteaURL,
 			WorkloadClusterURL: workloadClusterURL,
 			Credentials:        cfg.Credentials,

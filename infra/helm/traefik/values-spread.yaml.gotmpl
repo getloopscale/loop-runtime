@@ -1,0 +1,15 @@
+# The two replicas run on different nodes, so one node lost or overloaded leaves one serving.
+# Required by default, which clusters of two or more nodes (preprod, production) need. Staging's
+# clusters have one node each, and there the environment sets traefik.nodeSpread to preferred,
+# so the second replica is not left Pending.
+{{- $spread := .Values | get "traefik.nodeSpread" "required" }}
+{{- if not (has $spread (list "required" "preferred")) }}
+{{- fail (printf "traefik.nodeSpread is %q, want required or preferred" $spread) }}
+{{- end }}
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: {{ if eq $spread "required" }}DoNotSchedule{{ else }}ScheduleAnyway{{ end }}
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: traefik

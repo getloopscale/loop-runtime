@@ -17,6 +17,7 @@ func validUser() User {
 		Username:    "bootstrap",
 		AccountID:   "acct-bootstrap",
 		TenantID:    "tn-e2etest",
+		CellID:      "cell-0",
 		Role:        "owner",
 	}
 }
@@ -56,8 +57,26 @@ func TestSQLGivesTheTenantTheUsersAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(sql, "INSERT INTO tenants (id, slug, owner_id, display_name, account_id)") {
-		t.Errorf("tenant insert does not set account_id:\n%s", sql)
+	if !strings.Contains(sql, "INSERT INTO tenants (id, slug, owner_id, display_name, account_id, cell_id)") {
+		t.Errorf("tenant insert does not set account_id and cell_id:\n%s", sql)
+	}
+}
+
+// tenants.cell_id has no default since migration 000087 (#980): the seed names the
+// cell its tenant runs on, and refuses to render without one.
+func TestSQLPlacesTheTenantOnTheNamedCell(t *testing.T) {
+	sql, err := validUser().SQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sql, "a.id, 'cell-0' FROM accounts a") {
+		t.Errorf("tenant insert does not place the tenant on cell-0:\n%s", sql)
+	}
+
+	u := validUser()
+	u.CellID = ""
+	if _, err := u.SQL(); !errors.Is(err, ErrInvalid) {
+		t.Errorf("SQL() without a cell = %v, want ErrInvalid", err)
 	}
 }
 

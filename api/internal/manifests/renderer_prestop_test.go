@@ -40,7 +40,7 @@ import "testing"
 // Asserted on the shared pod-spec builder so it holds for both the Rollout
 // (progressive delivery) and the legacy Deployment — the race is identical.
 func TestPodSpecHasPreStopSleep(t *testing.T) {
-	ps := buildAppPodSpec(k8sContainer{Name: "app", Image: "example/app:v1"})
+	ps := buildAppPodSpec(renderScope{}, k8sContainer{Name: "app", Image: "example/app:v1"})
 
 	if len(ps.Containers) == 0 {
 		t.Fatalf("no containers in pod spec")

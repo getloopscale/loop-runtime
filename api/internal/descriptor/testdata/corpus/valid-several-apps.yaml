@@ -1,0 +1,13 @@
+project: my-app
+apps:
+  api:
+    runtime: node
+    start: node api.js
+    port: 4000
+  web:
+    runtime: node
+    start: node web.js
+  jobs:
+    runtime: python
+    start: python jobs.py
+    type: worker

@@ -1,0 +1,88 @@
+# operator-apply-kind: the guards of the cell operator that need real controllers, against a
+# cell in kind (operators/internal/kindtest, build tag kind). Kubernetes v1.34 and the
+# controllers of the cell helmfile the guards meet (cert-manager, Traefik with two replicas,
+# the Argo Rollouts controller that runs AnalysisRuns), each from the chart package whose
+# SHA-256 the repository pins (infra/tests/kind/operator-apply/install.sh).
+#
+# ci.yml calls it on every tier and `CI gate` requires it.
+name: operator-apply-kind
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    name: "operator guards against a kind cell"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOWORK: "off"
+      CLUSTER: operator-apply
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          path: loop-runtime
+
+      - uses: ./loop-runtime/.github/actions/setup-go-cached
+        with:
+          go-version-file: operators/go.mod
+          scope: public
+
+      # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's own lock
+      # (infra/tests/kind/operator-apply/kubectl.lock, the node's minor), SHA-256 verified by
+      # the same installer, ahead of the runner's own copies on PATH.
+      - name: Tools from the lock
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/kind-tools.lock"
+          grep -P '^(helm|yq)\t' infra/tools/tools.lock >"${lock}"
+          grep -P '^kubectl\t' infra/tests/kind/operator-apply/kubectl.lock >>"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      # The kind release staging runs, with its SHA-256 (taskfiles/staging.yml).
+      - name: Install kind
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          version=$(yq -e '.vars.KIND_VERSION' taskfiles/staging.yml)
+          sum=$(yq -e '.vars.KIND_SHA256' taskfiles/staging.yml)
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$version/kind-linux-amd64"
+          echo "$sum  $RUNNER_TEMP/kind" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/kind"
+          sudo mv "$RUNNER_TEMP/kind" /usr/local/bin/kind
+          kind version
+          for tool in kubectl helm yq; do
+            [ "$(command -v "$tool")" = "${RUNNER_TEMP}/tools/$tool" ] || { echo "$tool is not the locked one" >&2; exit 1; }
+          done
+          kubectl version --client
+          helm version
+
+      - name: Vet the kind tests
+        working-directory: loop-runtime/operators
+        run: go vet -tags kind ./internal/kindtest/...
+
+      - name: Cell in kind
+        working-directory: loop-runtime
+        run: bash infra/tests/kind/operator-apply/install.sh "$CLUSTER"
+
+      - name: Guards against the cell
+        working-directory: loop-runtime/operators
+        env:
+          KIND_NODE: ${{ env.CLUSTER }}-control-plane
+          KIND_AUDIT_LOG: /tmp/loop-runtime-kind-audit/audit.log
+        run: go test -tags kind -count=1 -timeout 15m -v ./internal/kindtest/...
+
+      - name: Cluster state after a failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide
+          kubectl get all,analysisruns.argoproj.io,traefikservices.traefik.io,ingressroutes.traefik.io,certificates.cert-manager.io -A
+          kubectl get validatingwebhookconfigurations
+          kubectl get events -A --sort-by=.lastTimestamp | tail -n 200
+          kubectl -n argo-rollouts logs deploy/argo-rollouts --tail=300
+          kubectl -n traefik logs deploy/traefik --tail=200

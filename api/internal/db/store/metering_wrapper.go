@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
@@ -49,11 +50,14 @@ type MeterInput struct {
 // SET LOCAL app.tenant_id=” RLS bypass is load-bearing, not incidental.
 type MeteringStore struct {
 	pool *pgxpool.Pool
+	// standing is the grace period policy the plan tier is read with, the one the renders
+	// and the gates read it with (PlanLimitsStore).
+	standing standing.Policy
 }
 
 // NewMeteringStore wraps the worker's dedicated pool.
-func NewMeteringStore(pool *pgxpool.Pool) *MeteringStore {
-	return &MeteringStore{pool: pool}
+func NewMeteringStore(pool *pgxpool.Pool, policy standing.Policy) *MeteringStore {
+	return &MeteringStore{pool: pool, standing: policy}
 }
 
 func (in MeterInput) sameParams() generated.MeterComputeParams {
@@ -279,15 +283,21 @@ func (s *MeteringStore) IsMeteringEnabled(ctx context.Context) (enabled bool, fo
 	return en, true, nil
 }
 
-// GetPlanTierForTenant returns the tenant's active billing plan tier, defaulting
-// to "starter" when no active subscription exists (EC-4 — a missing plan is not
-// fatal; the tenant is metered at the free tier). subscriptions has no RLS.
+// GetPlanTierForTenant returns the plan tier the tenant's Account's standing grants, the
+// plan the renders and the gates read (#1399): a trialing subscription is metered at its
+// plan, a canceled one at Starter, and an Account without a subscription at Starter (EC-4,
+// a missing plan is not fatal). The read needs the worker role: subscriptions is under Row
+// Level Security.
 func (s *MeteringStore) GetPlanTierForTenant(ctx context.Context, tenantID string) (string, error) {
-	tier, err := generated.New().GetPlanTierForTenant(ctx, s.pool, tenantID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "starter", nil
+	return s.planTier(s.pool.QueryRow(ctx, accountSubscriptionQuery, tenantID), tenantID)
+}
+
+func (s *MeteringStore) planTier(row scanner, tenantID string) (string, error) {
+	st, _, err := readAccountStanding(row, s.standing, tenantID)
+	if err != nil {
+		return "", fmt.Errorf("metering store: %w", err)
 	}
-	return tier, err
+	return st.Plan, nil
 }
 
 // GetCellForTenant returns the tenant's canonical cell placement (tenants.cell_id,

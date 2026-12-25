@@ -12,6 +12,10 @@ bases:
 
 ---
 helmDefaults:
+  # Helm keeps each retained revision of a release, values and manifest included, in a
+  # Secret of the release's namespace. Five is enough to roll back a bad sync and keeps
+  # less configuration history than Helm's default of 10.
+  historyMax: 5
   # This plane's cluster, declared where the plane lives.
   #
   # Without this line, a `helmfile sync` WITHOUT --kube-context inherits nothing
@@ -33,7 +37,7 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "argo" "grafana" "external-secrets" "eks" "prometheus-community" }}
+  {{- range list "argo" "grafana" "external-secrets" "eks" "prometheus-community" "karpenter" }}
   - name: {{ . }}
     url: {{ $.Values.chartMirror }}
     oci: true
@@ -48,7 +52,13 @@ repositories:
     url: https://charts.external-secrets.io
   - name: eks
     url: https://aws.github.io/eks-charts
-  # The federation Prometheus (profile.awsLoadBalancerController).
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81). ociChartCopies,
+  # which only the chart tests set, reads the copies chart-mirror.sh share keeps under the same
+  # digest (#1191).
+  - name: karpenter
+    url: {{ .Values | get "ociChartCopies" "public.ecr.aws/karpenter" }}
+    oci: true
+  # The Prometheus agent (metricsStore).
   - name: prometheus-community
     url: https://prometheus-community.github.io/helm-charts
 
@@ -69,7 +79,7 @@ releases:
   - name: argo-workflows
     namespace: argo
     chart: argo/argo-workflows
-    version: 1.0.5
+    version: 1.0.5{{ dig "chartDigests" "argo-workflows" "1.0.5" "" $.Values }}
     values:
       - ../helm/argo-workflows/values.yaml
 {{- if .Values.profile.awsSecretsManager }}
@@ -86,6 +96,7 @@ releases:
   # not found". In production, Pulumi build-bootstrap.ts used to deploy these;
   # after T1.1 deletion, this Helmfile release is the sole source.
   - name: loop-runtime-build-cwts
+    continueOnError: true
     namespace: argo
     chart: ../../charts/loop-runtime-build-cwts
     needs:
@@ -102,6 +113,10 @@ releases:
         cacheBucket: {{ .Values.artifactsBucket | quote }}
         minio:
           insecure: false
+{{- else }}
+        # In-cluster MinIO: the dependency cache has a bucket of its own, apart from the
+        # sources, which never expire by age.
+        cacheBucket: loop-runtime-build-cache
 {{- end }}
 {{- with .Values | get "emulator.endpoint" "" }}
 {{- $emulator := splitList ":" (urlParse .).host }}
@@ -138,46 +153,10 @@ releases:
       - name: workflow.serviceAccount.create
         value: "false"
 
-  # T0.2 Scenario B POC — CI infrastructure releases (post-MEET-2026-05-27).
-  # Per ADR-2026-05-27-T0.2-RATIFIED: Argo Workflows + Argo Events provide
-  # PR-time enforcement of `task quality:gates` via Gitea webhook → Sensor
-  # → quality-gate WorkflowTemplate. Boundary mitigation per D3: CI workflows
-  # in dedicated `argo-ci` namespace (NOT `argo` shared with tenant builds).
-
-  - name: argo-ci-namespace
-    namespace: argo-ci
-    chart: ../helm/argo-ci-namespace
-    # No needs — bootstraps the namespace itself.
-    values:
-      - ../helm/argo-ci-namespace/values.yaml
-
-  - name: argo-events
-    namespace: argo-events
-    chart: ../helm/argo-events
-    needs:
-      - argo/argo-workflows
-      - argo-ci/argo-ci-namespace
-    values:
-      - ../helm/argo-events/values.yaml
-
-  # FAANG-pattern split: EventBus CR in separate chart that depends on
-  # argo-events (controller + CRDs). Without this, helm install fails:
-  #   "no matches for kind EventBus in version argoproj.io/v1alpha1"
-  # because Helm renders+applies all release manifests BEFORE CRDs from
-  # the dependency chart are registered in K8s API discovery.
-  # Discovered LIVE during cleanroom iter 2026-05-27.
-  - name: argo-events-bus
-    namespace: argo-events
-    chart: ../helm/argo-events-bus
-    needs:
-      - argo-events/argo-events
-    values:
-      - ../helm/argo-events-bus/values.yaml
-{{- with .Values | get "defaultStorageClass" "" }}
-      - eventBus:
-          persistence:
-            storageClassName: {{ . | quote }}
-{{- end }}
+  # The CI proof of concept of 2026-05 (argo-ci-namespace, argo-events, argo-events-bus)
+  # was removed on 2026-12-17: it never got a Sensor or WorkflowTemplate, and argo-ci's
+  # NetworkPolicy would have cut a workflow off a private API server (#712).
+  # infra/tests/charts/helmfile_declares_no_idle_ci_test.go keeps it out.
 
   # loop-runtime-ci-workflows RETIRED on 2026-08-18 (B-019).
   #
@@ -203,7 +182,7 @@ releases:
   - name: loki
     namespace: monitoring
     chart: grafana/loki
-    version: 6.24.0
+    version: 6.24.0{{ dig "chartDigests" "loki" "6.24.0" "" $.Values }}
 {{- if .Values.profile.awsLoadBalancerController }}
     # The controller's webhook validates the loki-internal Ingress (values-alb.yaml).
     needs:
@@ -251,9 +230,10 @@ releases:
 {{- end }}
 
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
-    version: 6.16.6
+    version: 6.16.6{{ dig "chartDigests" "promtail" "6.16.6" "" $.Values }}
     # Read by ../helm/promtail/values.yaml.gotmpl: this Promtail runs in the same cluster
     # as the Loki above, so where the environment publishes that Loki through
     # crossCluster.lokiNodePort it pushes to the in-cluster Service, while the cells
@@ -275,7 +255,7 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.18.2
+    version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
     values:
       - ../helm/external-secrets/values.yaml
       - serviceAccount:
@@ -293,6 +273,7 @@ releases:
 {{- end }}
 
   - name: aws-secrets-manager
+    continueOnError: true
     namespace: external-secrets
     chart: ../helm/aws-secrets-manager
     needs:
@@ -306,6 +287,7 @@ releases:
   # The credential the build pushes tenant images with: an ECR token for the tenant
   # registry under infra-live's identity/build-registry-push role, refreshed by a CronJob.
   - name: ecr-registry-auth
+    continueOnError: true
     namespace: argo
     chart: ../helm/ecr-registry-auth
     values:
@@ -316,32 +298,118 @@ releases:
           awsCli: "{{ $.Values.platformImages.registry }}loopruntime-syft-scanner:{{ index $.Values.platformImages.tags "loopruntime-syft-scanner" }}"
 {{- end }}
 {{- end }}
+{{- /*
+  Where this cluster's agent writes: the store the environment names outside the clusters
+  (`metricsStore:`, staging), or else the store release on core (core.helmfile
+  metrics-store), through its internal ALB on AWS (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME,
+  which infra/staging/monitoring-addresses.sh reads after the core sync) or at the address
+  the environment names in `metricsStoreWriteUrl`.
+*/}}
+{{- $metricsWriteUrl := "" }}
+{{- with .Values | getOrNil "metricsStore" }}
+{{- $metricsWriteUrl = printf "http://%s:%v/api/v1/write" .address .port }}
+{{- else }}
 {{- if .Values.profile.awsLoadBalancerController }}
+{{- $metricsWriteUrl = printf "http://%s/api/v1/write" (env "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME" | required "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME is not set: the DNSName of core's metrics store ALB (Ingress monitoring/metrics-store-internal), which this cluster's Prometheus agent writes to") }}
+{{- else }}
+{{- $metricsWriteUrl = .Values | get "metricsStoreWriteUrl" "" | required "metricsStoreWriteUrl is not set in environments/<env>.yaml: the remote_write address of core's metrics store, which this cluster's Prometheus agent writes to" }}
+{{- end }}
+{{- end }}
 
-  # This cluster's metrics for the core Prometheus, which federates them through the
-  # internal ALB of ../helm/monitoring/values-prometheus-federation.yaml. The build
+  # This cluster's metrics, written to the environment's metrics store by a Prometheus
+  # in agent mode
+  # (../helm/monitoring/values-prometheus-agent.yaml), labelled cluster=build. The build
   # cluster runs no kube-state-metrics of its own, so the chart's is installed.
-  - name: prometheus-federation
+  - name: prometheus-agent
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
-    needs:
-      - kube-system/aws-load-balancer-controller
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     values:
-      - ../helm/monitoring/values-prometheus-federation.yaml
+      - ../helm/monitoring/values-prometheus-agent.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
       - kube-state-metrics:
           enabled: true
+        prometheus-pushgateway:
+          enabled: false
+        prometheus-node-exporter:
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+        server:
+          global:
+            external_labels:
+              cluster: build
+          remoteWrite:
+            - url: {{ $metricsWriteUrl | quote }}
+
+  # The federation Prometheus this cluster ran before the metrics store, which core
+  # scraped through an internal ALB. Helmfile deletes a release marked not installed
+  # before it syncs the others, so its node-exporter frees the host port before the
+  # agent's starts. Once every staging cluster has been rebuilt it is gone for good.
+  - name: prometheus-federation
+    continueOnError: true
+    namespace: monitoring
+    chart: prometheus-community/prometheus
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
+    installed: false
+{{- if .Values.profile.awsLoadBalancerController }}
 
   # The AWS Load Balancer Controller, with infra-live's `identity/build-lb-controller` role.
   - name: aws-load-balancer-controller
     namespace: kube-system
     chart: eks/aws-load-balancer-controller
-    version: 3.6.3
+    version: 3.6.3{{ dig "chartDigests" "aws-load-balancer-controller" "3.6.3" "" $.Values }}
     values:
       - ../helm/aws-load-balancer-controller/values.yaml.gotmpl
       - clusterName: {{ printf "%s-build" .Values.aws.namePrefix | quote }}
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: {{ printf "arn:aws:iam::%s:role/%s-build-lb-controller" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+{{- end }}
+{{- if .Values | get "profile.clusterAutoscaler" false }}
+
+  # Node autoscaling (getloopscale/infra-modules#81): Karpenter starts nodes for pending pods and
+  # gives them back once they are empty or underused, within the limits infra-live gives each
+  # node pool. Its AWS side and the pools come from LOOP_RUNTIME_AUTOSCALING.
+  # The class the autoscaler runs at (infra/helm/platform-priority-class). The cells install it for
+  # every platform pod; here it exists for Karpenter.
+  - name: platform-priority-class
+    namespace: kube-system
+    chart: ../helm/platform-priority-class
+    values:
+      - name: loop-runtime-platform
+
+  # The CRDs as a release of their own: Helm installs a chart's crds/ once and never upgrades them.
+  - name: karpenter-crd
+    namespace: kube-system
+    chart: karpenter/karpenter-crd
+    version: 1.15.5{{ dig "chartDigests" "karpenter-crd" "1.15.5" "" $.Values }}
+
+  # 1.15 is the Karpenter line that supports Kubernetes 1.37 (karpenter.sh compatibility matrix).
+  - name: karpenter
+    namespace: kube-system
+    chart: karpenter/karpenter
+    version: 1.15.5{{ dig "chartDigests" "karpenter" "1.15.5" "" $.Values }}
+    labels:
+      cluster: build
+    needs:
+      - kube-system/platform-priority-class
+      - kube-system/karpenter-crd
+    values:
+      - ../helm/karpenter/controller.yaml.gotmpl
+
+  - name: karpenter-nodes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/karpenter-nodes
+    labels:
+      cluster: build
+    needs:
+      - kube-system/karpenter
+    values:
+      - ../helm/karpenter/node-pools.yaml.gotmpl
 {{- end }}

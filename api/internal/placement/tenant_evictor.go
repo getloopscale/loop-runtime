@@ -40,13 +40,17 @@ type TenantLister interface {
 type TenantDeletionCounts struct {
 	EnvironmentTargets int64 `json:"environment_targets"`
 	Releases           int64 `json:"releases"`
-	BuildApps          int64 `json:"build_apps"`
 	Builds             int64 `json:"builds"`
 	Projects           int64 `json:"projects"`
 	Subscriptions      int64 `json:"subscriptions"`
 	TenantMembers      int64 `json:"tenant_members"`
 	Tenants            int64 `json:"tenants"`
 	MeteringCursors    int64 `json:"metering_cursors"`
+	// RegistryRepositories is how many image repositories were queued for the registry
+	// cleanup (#1018).
+	RegistryRepositories int64 `json:"registry_repositories"`
+	// SourceArchives is how many source archives were queued for removal from object storage.
+	SourceArchives int64 `json:"source_archives"`
 }
 
 // TenantDBDeleter abstracts the FK-ordered DB cleanup. Used by EvictTenants

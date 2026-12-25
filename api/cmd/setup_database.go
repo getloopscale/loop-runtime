@@ -12,12 +12,14 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // pgx stdlib driver for sql.Open("pgx", ...)
 
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 
+	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
@@ -138,15 +140,7 @@ func requestPoolConfig(cfg config.Config) db.PoolConfig {
 // backgroundPoolConfig is the sizing both pools share. The background pool
 // uses it as is: its role crosses tenants through named policies.
 func backgroundPoolConfig(cfg config.Config) db.PoolConfig {
-	return db.PoolConfig{
-		MaxConns:          cfg.DBMaxConns,
-		MinConns:          cfg.DBMinConns,
-		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
-		MaxConnLifetime:   cfg.DBMaxConnLifetime,
-		HealthCheckPeriod: cfg.DBHealthCheckTime,
-		ConnectTimeout:    cfg.DBConnectTimeout,
-		StatementTimeout:  cfg.DBStatementTimeout,
-	}
+	return backgroundloops.PoolConfig(cfg)
 }
 
 // wireCrossTenantLookups builds the lookups authentication makes before a team
@@ -158,14 +152,23 @@ func wireCrossTenantLookups(deps *DatabaseDeps, crossTenant db.DBTX) {
 	deps.MemberStore = &store.PostgresMembershipStore{DB: crossTenant}
 }
 
+// planStanding is the account standing the plan store answers, or nil without one. A nil
+// store must not become a non-nil interface holding a nil pointer.
+func planStanding(deps *DatabaseDeps) standing.Source {
+	if deps == nil || deps.PlanLimits == nil {
+		return nil
+	}
+	return deps.PlanLimits
+}
+
 // wirePlanEnforcement builds the plan-limits store and the limiter every plan
 // gate uses on the cross-tenant background pool. Over the request pool the
 // plan lookups see no subscription under fail-closed RLS and every tenant
 // would be capped as Starter (store.PlanLimitsStore records the measurement).
 // Quotas are not optional: main reaches this only with the background pool up,
 // and exits when that pool cannot be opened.
-func wirePlanEnforcement(deps *DatabaseDeps, crossTenant db.DBTX, logger *slog.Logger) {
-	deps.PlanLimits = store.NewPlanLimitsStore(crossTenant)
+func wirePlanEnforcement(deps *DatabaseDeps, crossTenant db.DBTX, policy standing.Policy, logger *slog.Logger) {
+	deps.PlanLimits = store.NewPlanLimitsStore(crossTenant, policy)
 	deps.PlanLimiter = enforcement.NewPlanLimiter(deps.PlanLimits, logger)
 	logger.Info("plan enforcement enabled")
 }

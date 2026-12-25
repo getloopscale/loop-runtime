@@ -1,0 +1,154 @@
+# TLA+ models checked by TLC: the customer delivery protocol (#1064) and the
+# cell operator's apply protocol (#1071) with formal/delivery/check.sh quick,
+# and the source archive objects (#1072) with
+# formal/sources/check.sh quick. ci.yml calls it for a pull request that changes
+# the models and for every push. Each group of models is its own job, in
+# parallel; the job "TLC (quick)" passes only when every group passed and each
+# group the scripts know left the proof that its job ran it to the end. The deep
+# profiles run by hand on a dedicated host (see each check.sh), never in a
+# workflow.
+name: Formal models
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  group:
+    name: TLC (quick, ${{ matrix.group }})
+    runs-on: ubuntu-latest
+    # Above the step's limit, so a stuck run still leaves time to upload its logs.
+    timeout-minutes: ${{ matrix.job-minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The step's minutes are about twice the job's measured time on
+          # ubuntu-latest (4 processors), setup included: 4m21s, 6m53s and 30s
+          # on run 51231687979. Sources keeps 5 minutes for the download of TLC
+          # and Java. The job has 3 more, to upload the logs of a stuck run.
+          - group: delivery
+            script: formal/delivery/check.sh
+            minutes: 10
+            job-minutes: 13
+          # StatusVersion: safety and liveness took about 6 minutes each on 4
+          # local workers.
+          - group: status-version
+            script: formal/delivery/check.sh
+            minutes: 25
+            job-minutes: 28
+          # The certification of ACTIVE: safety took 10m47s on run 51379563279
+          # (57,695,197 distinct states); the three liveness checks took 2m26s,
+          # 4m30s and 7m25s on the test runner host (4 workers on 2 processors).
+          - group: status-version-certification
+            script: formal/delivery/check.sh
+            minutes: 40
+            job-minutes: 43
+          # The decision that activates or cancels an operation: safety took 9s
+          # (450,442 distinct states) and liveness 7s on the test runner host
+          # (2 workers).
+          - group: activation-decision
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          # Postgres restore, cell rebuild and operator upgrade (phase 8 of
+          # #1062): about 2 minutes on 2 workers off CI, under 1 MB of states.
+          - group: evolution
+            script: formal/delivery/check.sh
+            minutes: 8
+            job-minutes: 11
+          - group: sources
+            script: formal/sources/check.sh
+            minutes: 5
+            job-minutes: 8
+          # Measured on run 51251074762 and on the first run of the pull request
+          # that moved the models to develop, the slower of the two: apply-protocol
+          # 33s, apply-design 10m57s, apply-design-scale 6m03s and
+          # apply-design-scale-pause-two 5m46s.
+          - group: apply-protocol
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: apply-design
+            script: formal/delivery/check.sh
+            minutes: 22
+            job-minutes: 25
+          - group: apply-design-scale
+            script: formal/delivery/check.sh
+            minutes: 11
+            job-minutes: 14
+          - group: apply-design-scale-pause-two
+            script: formal/delivery/check.sh
+            minutes: 12
+            job-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          # The head of a pull request, not the merge GitHub synthesizes, so the
+          # result belongs to the commit that lands.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0 (SHA-pin; issue #233)
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the models of the group
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          FORMAL_LOG_DIR: ${{ runner.temp }}/formal-logs
+          FORMAL_GROUP: ${{ matrix.script == 'formal/delivery/check.sh' && matrix.group || '' }}
+          SCRIPT: ${{ matrix.script }}
+        run: '"$SCRIPT" quick'
+      # Written only after the script passed: the job "TLC (quick)" requires one
+      # for each group the scripts know, whatever the matrix lists.
+      - name: Record that the group passed
+        env:
+          GROUP: ${{ matrix.group }}
+          SCRIPT: ${{ matrix.script }}
+          PASSED: ${{ runner.temp }}/formal-passed
+        run: |
+          set -euo pipefail
+          mkdir -p "$PASSED"
+          printf '%s quick %s\n' "$SCRIPT" "$GITHUB_SHA" >"$PASSED/$GROUP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: formal-passed-${{ matrix.group }}
+          path: ${{ runner.temp }}/formal-passed
+          # As long as a run's failed jobs can be re-run.
+          retention-days: 30
+          if-no-files-found: error
+      - name: Keep the TLC logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: formal-logs-${{ matrix.group }}
+          path: ${{ runner.temp }}/formal-logs
+          retention-days: 14
+
+  quick:
+    name: TLC (quick)
+    needs: group
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        if: needs.group.result == 'success'
+        with:
+          pattern: formal-passed-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/formal-passed
+      - name: Every group the scripts know passed
+        env:
+          GROUPS_RESULT: ${{ needs.group.result }}
+          PASSED: ${{ runner.temp }}/formal-passed
+        run: |
+          set -euo pipefail
+          [ "$GROUPS_RESULT" = success ] || { echo "a group of models did not pass: $GROUPS_RESULT"; exit 1; }
+          bash formal/passed-groups.sh "$PASSED"

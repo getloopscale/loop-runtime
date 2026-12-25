@@ -55,12 +55,6 @@ DELETE FROM releases
 WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]));
 
 -- tenantpredicate:exempt
--- name: AdminEvictBuildApps :execrows
--- Step 3 of 8 — build_apps reference builds; same sub-SELECT pattern.
-DELETE FROM build_apps
-WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]));
-
--- tenantpredicate:exempt
 -- name: AdminEvictBuilds :execrows
 -- Step 4 of 8 — builds directly tenant-owned.
 DELETE FROM builds
@@ -83,6 +77,14 @@ WHERE tenant_id = ANY($1::text[]);
 -- Step 7 of 8 — tenant_members directly tenant-owned.
 DELETE FROM tenant_members
 WHERE tenant_id = ANY($1::text[]);
+
+-- tenantpredicate:exempt
+-- name: AdminLockTenantsForEviction :many
+-- First step of an eviction: locks the tenants rows, in id order so two evictions cannot
+-- deadlock. A row inserted under a tenant (a source archive's reservation) takes a key
+-- share lock on it, so it waits for the eviction and then fails, and nothing the eviction
+-- listed can be added to behind it.
+SELECT id FROM tenants WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE;
 
 -- tenantpredicate:exempt
 -- name: AdminEvictTenants :execrows

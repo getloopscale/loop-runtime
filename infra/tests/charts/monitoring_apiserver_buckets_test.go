@@ -47,9 +47,9 @@ func metricDropRegexes(t *testing.T, job map[string]any) []*regexp.Regexp {
 
 // The API server's histogram buckets were 45% of the core Prometheus' head series, which
 // was OOMKilled at its 2Gi limit (getloopscale/loop-runtime#465). No rule, dashboard or
-// code reads them. Every Prometheus drops them at the scrape: core for its own API
-// server, each remote cluster for its own, so core does not federate them either. The
-// counters and the _sum and _count series stay.
+// code reads them. Every Prometheus drops them at the scrape, each for its own cluster's
+// API server, so they never reach the metrics store either. The counters and the _sum
+// and _count series stay.
 func TestPrometheusDropsTheAPIServerHistogramBuckets(t *testing.T) {
 	cases := []struct {
 		name, helmfile, env, release string
@@ -57,8 +57,8 @@ func TestPrometheusDropsTheAPIServerHistogramBuckets(t *testing.T) {
 	}{
 		{"core dev", "core.helmfile.yaml.gotmpl", "dev", "prometheus", nil},
 		{"core staging", "core.helmfile.yaml.gotmpl", "staging", "prometheus", stagingMonitoringOutputs()},
-		{"build staging", "build.helmfile.yaml.gotmpl", "staging", "prometheus-federation", stagingOutputs},
-		{"cell staging", "cell.helmfile.yaml.gotmpl", "staging", "prometheus-federation", stagingOutputs},
+		{"build staging", "build.helmfile.yaml.gotmpl", "staging", "prometheus-agent", stagingOutputs},
+		{"cell staging", "cell.helmfile.yaml.gotmpl", "staging", "prometheus-agent", stagingOutputs},
 	}
 	dropped := []string{
 		"apiserver_request_duration_seconds_bucket",

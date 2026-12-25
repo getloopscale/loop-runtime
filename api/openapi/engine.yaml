@@ -108,6 +108,7 @@ paths:
       - projects
       summary: Create a project
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create a project
 
@@ -127,9 +128,21 @@ paths:
       tags:
       - projects
       summary: Delete a project
+      description: >-
+        Records the deletion and answers at once; the deletion runs in the background and
+        is retried until it finishes. A repeated DELETE while it runs answers the same
+        deletion. Follow it at status_url until state is "deleted".
       responses:
-        '200':
-          description: delete a project
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/projects/{name}/status:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -153,6 +166,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "202":
           description: build accepted
           content:
@@ -160,6 +174,10 @@ paths:
               schema: {$ref: "#/components/schemas/Build"}
         "409":
           description: concurrent build rejected
+        "503":
+          description: "the tenant's cell cannot reach the CPU or memory the apps add (CELL_CAPACITY_EXHAUSTED); the problem names the cell and the shortfall, nothing was built, and Retry-After says when to try again"
+          headers:
+            Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 
   /api/v1/projects/{name}/builds:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -278,6 +296,7 @@ paths:
       - environments
       summary: Create an environment
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create an environment
 
@@ -318,6 +337,7 @@ paths:
       - domains
       summary: Add a custom domain
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: add a custom domain
 
@@ -356,6 +376,34 @@ paths:
             application/json:
               schema: {type: object, additionalProperties: true}
 
+  /api/v1/billing/standing:
+    get:
+      tags: [billing]
+      summary: Billing standing of the caller's account
+      description: >-
+        What the account's subscription allows its workloads to do. While a renewal is unpaid
+        the account is in its grace period until grace_ends_at, then suspended: builds,
+        deploys and changes to what runs answer 402 ACCOUNT_SUSPENDED until the payment goes
+        through.
+      responses:
+        "200":
+          description: the account's standing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, plan, grace_ends_at]
+                properties:
+                  state: {type: string, enum: [good, grace, suspended, lapsed]}
+                  plan: {type: string, description: the plan the account is entitled to}
+                  grace_ends_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: when an unpaid renewal suspends the account; null unless one is unpaid
+        "503":
+          description: the standing could not be read
+
   /api/v1/billing/portal:
     post:
       tags: [billing]
@@ -370,22 +418,89 @@ paths:
   /api/v1/teams/members:
     get:
       tags: [teams]
-      summary: List team members
+      summary: List team members and the team's pending invites
       responses:
         "200":
-          description: member list
+          description: >-
+            The members, and the invites not yet accepted or revoked (expired ones included,
+            marked expired, so they can be revoked or sent again).
           content:
             application/json:
               schema:
-                type: array
-                items: {type: object, additionalProperties: true}
+                type: object
+                required: [members]
+                properties:
+                  members:
+                    type: array
+                    items: {type: object, additionalProperties: true}
+                  invites:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, email, role, invited_at, expires_at, expired]
+                      properties:
+                        id: {type: string}
+                        email: {type: string}
+                        role: {type: string}
+                        invited_at: {type: string, format: date-time}
+                        expires_at: {type: string, format: date-time}
+                        expired: {type: boolean}
     post:
       tags:
       - teams
-      summary: Add a team member
+      summary: Add a team member, or invite an address with no user yet
+      description: >-
+        Names the person by username or by e-mail address. An address with no user gets an
+        invite instead (202): it holds a seat for seven days, can be revoked, and turns into a
+        membership when that person first signs in with the address verified. A pending,
+        unexpired invite counts as a seat for the plan's seat limit; inviting an address again
+        refreshes its invite, and adding the person an invite was for uses the invite's seat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Names the person by exactly one of username and email.
+              required: [role]
+              properties:
+                username: {type: string, pattern: '\S'}
+                email: {type: string, pattern: '^\s*[^@\s]+@[^@\s]+\s*$', maxLength: 320}
+                role: {type: string, enum: [admin, member]}
+              oneOf:
+              - required: [username]
+                not: {required: [email]}
+              - required: [email]
+                not: {required: [username]}
       responses:
-        '200':
-          description: add a team member
+        "201":
+          description: the user was added to the team
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [username, role]
+                properties:
+                  username: {type: string}
+                  role: {type: string}
+        "202":
+          description: the address has no user yet and was invited
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, invite_id, email, role, expires_at]
+                properties:
+                  status: {type: string, enum: [invited]}
+                  invite_id: {type: string}
+                  email: {type: string}
+                  role: {type: string}
+                  expires_at: {type: string, format: date-time}
+        "400": {description: "no identifier or both, an unknown role, or an address that is not one"}
+        "402": {description: "the plan's seat limit is reached: members and pending invites fill every seat"}
+        "409": {description: "ALREADY_MEMBER: the address became a member's while the request ran (the person signed in and accepted the invite)"}
+        "503": {description: "PLATFORM_DEGRADED: the plan's seat limit cannot be read right now"}
+        "404": {description: no user with that username}
 
   /api/v1/audit:
     get:
@@ -405,7 +520,7 @@ paths:
   /api/v1/source/upload:
     post:
       tags: [source]
-      summary: Upload a source bundle (multipart)
+      summary: Upload a source archive (multipart)
       requestBody:
         required: true
         content:
@@ -415,10 +530,33 @@ paths:
               additionalProperties: true
       responses:
         "200":
-          description: upload accepted
+          description: >-
+            The archive the platform stored, in canonical form. commit_sha is
+            ch-<source_digest>, the reference a build names; clients start no
+            build from an answer where it is not.
           content:
             application/json:
-              schema: {type: object, additionalProperties: true}
+              schema:
+                type: object
+                required: [commit_sha, source_digest, source_size, apps]
+                properties:
+                  commit_sha:
+                    type: string
+                    pattern: "^ch-[0-9a-f]{64}$"
+                  source_digest:
+                    type: string
+                    pattern: "^[0-9a-f]{64}$"
+                  source_size:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                  source_commit:
+                    type: string
+                  source_tree_modified:
+                    type: boolean
+                  apps:
+                    type: array
+                    items: {type: string}
         "400": {$ref: "#/components/responses/BadRequest"}
 
   /api/v1/admin/tenants/evict:
@@ -454,6 +592,26 @@ paths:
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
+
+  /api/v1/admin/tenants/{tenant}/builds/{id}/logs:
+    parameters:
+      - {name: tenant, in: path, required: true, schema: {type: string}}
+      - $ref: "#/components/parameters/BuildID"
+    get:
+      tags: [admin]
+      summary: A build's unfiltered logs (admin)
+      description: >-
+        Every container line of the build, the raw main-container output included, for
+        on-call. Needs the admin service secret and LOOP_RUNTIME_ADMIN_API; the public edge
+        refuses it. The user route refuses ?mode=debug (#1014).
+      responses:
+        "200":
+          description: unfiltered build logs
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: true}
+        "404":
+          description: no such build for the tenant, or the admin API is off
 
   /api/v1/builds/{id}/logs:
     parameters: [$ref: "#/components/parameters/BuildID"]
@@ -507,11 +665,22 @@ paths:
       tags: [domains]
       summary: Trigger domain verification
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200":
           description: verification result
           content:
             application/json:
               schema: {type: object, additionalProperties: true}
+        "409":
+          description: "CONCURRENT_MODIFICATION: the domain changed status (a DELETE moved it to removing) or was registered again while its TXT record was looked up; nothing was marked verified"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message]
+                properties:
+                  code: {type: string, enum: [CONCURRENT_MODIFICATION]}
+                  message: {type: string}
         "429": {description: rate limited}
 
   /api/v1/projects/{name}/connect:
@@ -534,6 +703,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200": {description: connected}
     delete:
       tags: [projects]
@@ -548,8 +718,32 @@ paths:
     delete:
       tags: [environments]
       summary: Delete a project environment
+      description: Records the deletion of one environment; see DELETE /api/v1/projects/{name}.
       responses:
-        "200": {description: deleted}
+        "202":
+          description: deletion accepted
+          headers:
+            Location:
+              description: the deletion's status path, /api/v1/project-deletions/{id}
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /api/v1/project-deletions/{id}:
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [projects]
+      summary: Get a project deletion
+      description: A finished deletion stays readable with state "deleted".
+      responses:
+        "200":
+          description: deletion
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ProjectDeletion"}
         "404": {$ref: "#/components/responses/NotFound"}
 
   /api/v1/projects/{name}/promote:
@@ -563,6 +757,7 @@ paths:
           application/json:
             schema: {type: object, additionalProperties: true}
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "200": {description: promoted}
         "409": {description: conflict}
 
@@ -576,6 +771,7 @@ paths:
         The cells finish the rollout afterwards; the project status shows the target as the
         active release when it completed, and the release rolled back from when it failed.
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "202": {description: "rollback started (status in_progress); rollback_id names its record"}
         "409": {description: no previous release}
 
@@ -607,8 +803,12 @@ paths:
             schema: {type: object, additionalProperties: true}
       responses:
         "200": {description: scaled}
-        "402": {description: plan upgrade required}
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         "404": {description: "project not found (PROJECT_NOT_FOUND), or an app the active release of the environment does not declare (APP_NOT_FOUND)"}
+        "503":
+          description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED); the scale was not saved, the running app is unchanged, and Retry-After says when to try again"
+          headers:
+            Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 
   /api/v1/projects/{project}/previews:
     parameters:
@@ -629,6 +829,7 @@ paths:
       - projects
       summary: Create a preview environment
       responses:
+        "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create a preview environment
 
@@ -653,6 +854,16 @@ paths:
       responses:
         '200':
           description: delete a preview environment
+
+  /api/v1/teams/invites/{inviteID}:
+    parameters:
+    - {name: inviteID, in: path, required: true, schema: {type: string}}
+    delete:
+      tags: [teams]
+      summary: Revoke a pending invite, which frees its seat
+      responses:
+        "204": {description: revoked}
+        "404": {description: the team has no pending invite with that id}
 
   /api/v1/teams/members/{username}:
     parameters:
@@ -825,8 +1036,9 @@ paths:
       - health
       summary: Deep health check
       description: >-
-        Superseded by /api/v1/health/ready, which answers identically. Kept because deployment
-        probes point at it; removal is a separate item after a deprecation deadline (B-123).
+        Every dependency: the database, the deploy path's (Argo CD, Gitea, as connected,
+        auth_failed or unreachable) and cell discovery; 503 when any is degraded. For operators
+        and the validation; the readiness probe is /api/v1/health/ready (#1016).
       responses:
         '200':
           description: deep health check
@@ -836,15 +1048,15 @@ paths:
       - health
       summary: Readiness — the service can take traffic
       description: >-
-        The ecosystem-canonical readiness name (loop-runtime-contracts/httpsurface, D5). Checks the
-        database and every registered service; 200 when all are healthy, 503 when any is degraded.
-        Shares the handler with /api/v1/health/deep, whose name describes how the check is
-        implemented rather than what it answers.
+        The readiness probe (loop-runtime-contracts/httpsurface, D5): the process and its database.
+        The deploy path's dependencies (Argo CD, Gitea) are not part of it, so a GitOps failure
+        degrades deploys, rollbacks and promotions, which answer 503 DEPLOY_DEPENDENCY_UNAVAILABLE,
+        and leaves the rest of the API serving. /api/v1/health/deep shows every dependency.
       responses:
         '200':
-          description: every dependency answered; safe to route traffic here
+          description: the database answers; safe to route traffic here
         '503':
-          description: a dependency is degraded; do not route traffic here
+          description: the database does not answer; do not route traffic here
   /api/v1/projects/{name}/build-envs:
     parameters:
     - name: name
@@ -1049,6 +1261,27 @@ components:
       schema: {type: string}
 
   responses:
+    PaymentRequired:
+      description: >-
+        Refused by the account's billing: ACCOUNT_SUSPENDED when its renewal is unpaid past
+        the grace period, PLAN_LIMIT_EXCEEDED when the plan's limit is reached. The message
+        says why and where to pay or upgrade. The refusal is never stored under the
+        Idempotency-Key, so the same request goes through once the account pays or upgrades.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, upgrade_url]
+            properties:
+              code: {type: string, enum: [ACCOUNT_SUSPENDED, PLAN_LIMIT_EXCEEDED]}
+              message: {type: string}
+              upgrade_url: {type: string, description: where the plan is changed or the renewal paid}
+              plan: {type: string}
+              state: {type: string, description: "ACCOUNT_SUSPENDED only: suspended"}
+              grace_ended_at: {type: string, format: date-time, description: "ACCOUNT_SUSPENDED only"}
+              limit: {type: string, description: "PLAN_LIMIT_EXCEEDED only: the metric"}
+              current: {type: integer, description: "PLAN_LIMIT_EXCEEDED only"}
+              max: {type: integer, description: "PLAN_LIMIT_EXCEEDED only"}
     Unauthorized:
       description: missing or invalid credentials
     NotFound:
@@ -1086,6 +1319,25 @@ components:
     Project:
       type: object
       additionalProperties: true
+    ProjectDeletion:
+      type: object
+      required: [id, project, environment, state, step, attempts, last_error, requested_at, updated_at, completed_at, status_url]
+      properties:
+        id: {type: string}
+        project: {type: string}
+        environment: {type: string, description: '"" for the whole project'}
+        state: {type: string, enum: [deleting, deleted]}
+        step:
+          type: string
+          description: >-
+            the step the deletion is at: stop_deploys, tenant_environments, gitops_paths,
+            project_links, registry_repositories or project_row; "" before the first attempt
+        attempts: {type: integer}
+        last_error: {type: string, description: the error of the last failed attempt while the deletion retries}
+        requested_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        completed_at: {type: string, format: date-time, nullable: true}
+        status_url: {type: string}
     Build:
       type: object
       additionalProperties: true

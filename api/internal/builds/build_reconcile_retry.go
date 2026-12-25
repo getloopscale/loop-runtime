@@ -12,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 )
@@ -53,7 +54,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		r.logger.Error("reconcile loop: activation exceeded max attempts, failing build",
 			"build_id", build.ID, "attempts", attempts, "max", maxActivationAttempts)
 		r.activationAttempts.Delete(build.ID)
-		r.failBuild(ctx, build, fmt.Sprintf("Release activation failed after %d attempts", maxActivationAttempts))
+		r.failBuild(ctx, build, events.FailureActivation, fmt.Sprintf("Release activation failed after %d attempts", maxActivationAttempts))
 		return
 	}
 
@@ -95,7 +96,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 			r.logger.Warn("reconcile loop: release in failed state, failing build",
 				"build_id", build.ID, "release_id", existingRelease.ID,
 				"release_status", existingRelease.Status)
-			r.failBuild(ctx, build, release.FormatBuildFailureReason(existingRelease))
+			r.failBuild(ctx, build, release.FailureReasonOf(existingRelease), release.FormatBuildFailureReason(existingRelease))
 			return
 		default:
 			// Release in transient state (READY, PENDING) — wait for it to resolve
@@ -116,7 +117,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	if len(apps) == 0 {
 		r.logger.Error("reconcile loop: RELEASING build has no stored apps, failing",
 			"build_id", build.ID)
-		r.failBuild(ctx, build, "Release activation failed: no apps spec stored")
+		r.failBuild(ctx, build, events.FailurePlatform, "Release activation failed: no apps spec stored")
 		return
 	}
 
@@ -124,7 +125,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
 			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
-			build.CommitSHA, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
+			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
 
@@ -161,33 +162,46 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	})
 	if err != nil {
 		r.logger.Error("reconcile loop: manifest building failed on retry", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, manifestFailureReason(err))
+		r.failBuild(ctx, build, events.FailureManifest, manifestFailureReason(err))
 		return
 	}
 
 	// Plan v1.2 T3.1 — propagate Render error instead of panicking the retry loop.
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed on retry", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read the tenant's plan on retry")
+		return
+	}
+	renderInput := manifests.RenderInput{
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
 		// argo-rollouts-progressive-delivery-plan T1.2.
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-		// T6.2 of deep-review-remediation-plan (closes find_code_006 / CODE-006 MEDIUM):
-		// populate tenant plan so canary steps match subscription tier.
-		// Pre-T6.2 every Pro/Team/Enterprise tenant silently received
-		// Starter canary (50/100 setWeight, no AnalysisRun).
-		Plan: r.resolvePlan(ctx, build.TenantID),
-	})
+		// The tenant's plan picks the canary steps and the pods' PriorityClass (#682),
+		// and its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed on retry", "build_id", build.ID, "error", renderErr)
-		r.failBuild(ctx, build, "Failed to render manifests on retry — platform configuration error")
+		r.failBuild(ctx, build, events.FailureManifest, "Failed to render manifests on retry — platform configuration error")
+		return
+	}
+	// Admitted again: what the first attempt reserved is the environment's
+	// demand now, so a retry of the same release adds nothing (#1027).
+	if code, refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
 		return
 	}
 
@@ -204,13 +218,13 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 }
 
 // failBuild transitions a build to FAILED inside the environment lock.
-func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, reason string) {
+func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, code events.FailureReason, reason string) {
 	metrics.BuildsTotal.WithLabelValues(build.TenantID, build.Environment, "failed").Inc()
 	metrics.BuildDuration.WithLabelValues(build.TenantID, build.Environment, "failed").Observe(time.Since(build.CreatedAt).Seconds())
 	metrics.BuildQueueDepth.Dec()
 
 	if _, err := r.finalizer().fail(ctx, build, buildFailure{
-		reason: reason, route: routeToFailed, stageDeployFailed: true,
+		reason: reason, code: code, route: routeToFailed, stageDeployFailed: true,
 	}); err != nil {
 		r.logger.Error("reconcile loop: failed to transition build",
 			"build_id", build.ID, "error", err)

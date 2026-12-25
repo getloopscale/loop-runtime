@@ -12,6 +12,14 @@ image:
 # (via loop-runtime-common.pdb library — see templates/pdb.yaml). Sustains chaos
 # test C01 hypothesis: "surviving pod never restarts during leader kill".
 replicaCount: 2
+
+# Replicas scaled on CPU, a share of resources.requests.cpu, between minReplicas and maxReplicas
+# (getloopscale/infra-modules#81). On, the Deployment leaves its replica count to the autoscaler.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
 revisionHistoryLimit: 3
 priorityClassName: system-cluster-critical
 
@@ -85,11 +93,42 @@ config:
   # CloudFront KeyValueStore ARN the edge reads the host to cell routes from. Empty
   # publishes none there (the Cloudflare KV, when configured, is used instead).
   edgeKvsArn: ""
+  # The cells that run an edge canary (infra/helm/edge-canary), separated by commas. The
+  # API publishes the route of each one. Empty publishes none.
+  edgeCanaryCells: ""
   # The tenant registry is ECR: a build asks it whether an image an earlier build signed
-  # still exists before reusing it, and builds the app again when it expired (#73). The
-  # API's role needs ecr:DescribeImages on the tenant repositories.
+  # still exists before reusing it, and builds the app again when it expired (#73). Every
+  # image a build pushes is held to the size cap of the tenant's plan, and one over it is
+  # deleted before any release (#681). The API's role needs ecr:DescribeImages,
+  # ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant repositories.
   tenantRegistryEcr: false
+  # With tenantRegistryEcr, the hourly sweep for image repositories of deleted projects
+  # only logs and counts what it would delete until this is false (#1018).
+  registrySweepDryRun: true
+  # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
+  # that may read a tenant's plan and limits from /internal/v1/tenants/{tenantID}/plan-limits
+  # with a projected token for the audience loop-runtime-api. Set, the API's service account
+  # is bound to system:auth-delegator to check those tokens. Empty turns the route off.
+  planLimitsReaders: ""
+  # The service accounts, as system:serviceaccount:<namespace>:<name> separated by commas,
+  # that may create a tenant at /internal/v1/tenants with a projected token for the audience
+  # loop-runtime-api: loop-console, at signup and team creation. The placement engine picks
+  # the tenant's cell. Set, the API's service account is bound to system:auth-delegator.
+  # Empty turns the route off, and nobody can sign up.
+  tenantProvisioners: ""
+  # The service accounts that may post events to /internal/v1/events, each with the event
+  # types it may post, e.g. {system:serviceaccount:<namespace>:<name>: [database.read_only]}.
+  # The console delivers them to the tenant's webhooks. Set, the API's service account is
+  # bound to system:auth-delegator to check the callers' projected tokens. Empty turns the
+  # route off.
+  platformEventSources: {}
   loopRuntimeClusterIssuer: "letsencrypt-prod"
+  # Required by the API, with no default here. Where TLS for a tenant's custom domain
+  # ends. cell: the cell's Traefik, with a cert-manager Certificate per domain. edge:
+  # loop-edge, where the customer's name points; the cell then asks for no certificate for
+  # it. The helmfile sets it for every environment from customDomainEdge.enabled. Empty:
+  # the variable is not set and the API refuses to start (#991).
+  customDomainTLS: ""
   loopRuntimePrometheusAddress: ""
   lokiUrl: "http://loki.monitoring:3100"
   loopRuntimeGrafanaBaseUrl: ""
@@ -212,6 +251,41 @@ secrets:
   # envFrom source, the ConfigMap included.
   keyRefs: []
 
+# Where the replicas share their rate limit counts, a Redis or Valkey (#430). With no host
+# each replica counts in its own memory and admits the whole budget by itself. When the
+# store fails, a request is counted in the replica's memory and
+# loop_runtime_api_rate_limit_store_errors_total grows.
+rateLimitStore:
+  host: ""
+  port: 6379
+  tls: true
+  # The AUTH token.
+  passwordSecret:
+    name: ""
+    key: token
+  # The authority the server's certificate chains to; without it, the system roots.
+  caConfigMap:
+    name: ""
+    key: ca.pem
+
+# Where the replicas remember the nonces of signed service requests, a Redis or Valkey
+# (#579). More than one replica needs it: without a host each replica remembers alone, and a
+# request used on one is accepted once more by every other. The API always connects over TLS
+# and verifies the certificate. While the store does not answer, signed requests are refused
+# with 503 and loop_runtime_service_auth_nonce_store_errors_total grows. These win over
+# config.loopRuntimeServiceAuthNonceRedisAddr and its password in the Secret.
+serviceAuthNonceStore:
+  host: ""
+  port: 6379
+  # The AUTH token.
+  passwordSecret:
+    name: ""
+    key: token
+  # The authority the server's certificate chains to; without it, the system roots.
+  caConfigMap:
+    name: ""
+    key: ca.pem
+
 kubeconfig:
   build:
     existingConfigMap: ""
@@ -235,6 +309,12 @@ tmpVolume:
 # chart does not assume an ingress controller. The Helmfile bootstrap turns it on.
 ingressRoute:
   enabled: false
+  # Paths no route carries to the Service: Traefik answers them 404. The admin routes are for
+  # operators on the cluster's network (a port-forward to the Service), never the internet,
+  # whether called on the API or through loop-console's /engine proxy (#1002).
+  deniedPathPrefixes:
+    - /api/v1/admin
+    - /engine/api/v1/admin
   host: ""
   entryPoints:
     - websecure
@@ -254,6 +334,10 @@ secretFetchLoadBalancer:
   # An HTTP 80 listener instead, for an ALB reached only through a TLS hop of its own
   # (staging's AWS emulator). Never on a network the bearer token could be read from.
   plaintextListener: false
+  # Tags the AWS Load Balancer Controller puts on the ALB, besides its own and its
+  # defaultTags. An environment that looks the ALB up by tag (to write the DNS record of
+  # the name its certificate carries) sets them here.
+  tags: {}
 
 reloader:
   enabled: false
@@ -312,26 +396,15 @@ vault:
 
 rbac:
   create: true
-  # T5.13 of plan 2026-06-02-openbao-adoption v1.3 — closes deep review
-  # finding #1 (cluster-wide secrets/configmaps grant = catastrophic blast
-  # radius). When true (default backward compat for unreleased clusters),
-  # loop-runtime-api retains cluster-wide secrets/configmaps RBAC for existing
-  # deploys. Flip to false only AFTER per-tenant Role rollout via
-  # tenant-controller reconcile (see operators/internal/tenant/tenant_rbac.go).
-  # Phased cutover: Day 0 deploy keeps current behavior; Day N flip to false.
-  legacyClusterWideSecrets: true
+  # The ClusterRole grants no Secret, ConfigMap or platform CR: those the API uses live in
+  # the release namespace and are granted by the Role in
+  # templates/rbac-control-plane-namespace.yaml, which rbac.create renders (#1374).
   # ArgoCD Applications: get/list/watch/patch/delete, cluster-wide. The API reads an
   # Application's labels to attribute a sync notification to its release, and the
   # administrative tenant eviction lists, de-finalizes and deletes a tenant's
   # Applications. Off by default, so an install that never granted it keeps its RBAC;
   # without it both paths answer Forbidden. The Helmfile bootstrap turns it on.
   argocdApplications: false
-  # A Role in the release namespace: secrets get/create/update/delete. The secret-sync
-  # broker writes and deletes one Secret per tenant secret there, and the ArgoCD token
-  # provider persists the token it mints. Namespaced, so a delete reaches one namespace;
-  # it keeps both paths working once legacyClusterWideSecrets is off. Off by default for
-  # the same reason as above; the Helmfile bootstrap turns it on.
-  controlPlaneSecrets: false
 
 startupProbe:
   enabled: true
@@ -349,17 +422,18 @@ livenessProbe:
   timeoutSeconds: 5
 
 readinessProbe:
-  # DEEP on purpose, and different from the liveness above (B-135).
+  # The database, and different from the liveness above (B-135).
   #
   # Both used to point at `/api/v1/health`, which answers 200 UNCONDITIONALLY. That leaves
   # the pod `Ready` with the database down — receiving traffic and returning errors on 27 of
   # the 36 surfaces. There was no observable state in which the instance was alive and OUT
   # of the Service, which is the one thing readiness is for.
   #
-  # `/api/v1/health/ready` already existed (`server/router.go` -> `DeepHealth`) and returns
-  # 503 when the database does not answer, when a declared service is unreachable, or when
-  # discovery finds ZERO cells — with zero cells the router resolves no destination and the
-  # instance serves NO deploy operation.
+  # `/api/v1/health/ready` (`HealthHandler.Ready`) answers 503 when the database does not
+  # answer. It checked Argo CD, Gitea and cell discovery too until #1016: Argo CD refusing the
+  # API's token on preprod then took every replica out of the Service and the whole API down,
+  # though only deploys need it. The deploy routes refuse on their own now, and
+  # `/api/v1/health/deep` keeps every check for operators.
   #
   # `periodSeconds` went from 10 to 15 (same as liveness): the deep probe does network I/O,
   # and the cost objection is recorded as an accepted risk in the amendment.
@@ -400,12 +474,13 @@ metrics:
 # Injected into the ConfigMap as LOOP_RUNTIME_DATA_PLANE_POLLER_*; the binary refuses
 # to start when enabled without an absolute http(s) prometheusUrl. The
 # loop-runtime-common NetworkPolicy helper adds the monitoring/prometheus:9090 egress
-# rule when enabled is true.
+# rule when enabled is true or prometheusUrl is set, because the Status page's metrics
+# query the same address.
 dataPlanePoller:
   enabled: false
-  # Prometheus base URL reachable from the api pod — the one scraping the
-  # cells' kube-state-metrics (e.g.
-  # http://prometheus-server.monitoring.svc.cluster.local:80).
+  # Prometheus base URL reachable from the api pod. It must answer queries: the
+  # environment's metrics store (core.helmfile sets
+  # http://metrics-store.monitoring.svc.cluster.local:9090), never a Prometheus agent.
   prometheusUrl: ""
   # Scrape cadence, a Go duration.
   interval: "30s"

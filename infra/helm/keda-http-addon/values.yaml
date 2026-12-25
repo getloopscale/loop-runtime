@@ -1,25 +1,25 @@
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
 #
-# KEDA HTTP Add-on values — every environment. Dev/prod layer
+# KEDA HTTP Add-on values for every environment. Dev and prod layer
 # values.production.yaml on top (cell.helmfile.yaml.gotmpl).
 #
-# The `keda-http-addon` release installs the UPSTREAM chart directly
-# (kedacore/keda-add-ons-http 0.8.0), so every key here is in that chart's
-# top-level shape. Everything below `images:` used to be nested under
-# `http-add-on:` and was ignored by the chart. Verify a change with:
-#   helm template keda-http-addon kedacore/keda-add-ons-http --version 0.8.0 -f values.yaml
+# The `keda-http-addon` release installs the upstream chart directly
+# (kedacore/keda-add-ons-http 0.16.0, the newest published) and runs the 0.16.1
+# images, so every key here is in that chart's top-level shape. Verify a change with:
+#   helm template keda-http-addon kedacore/keda-add-ons-http --version 0.16.0 -f values.yaml
 #
-# Requires: KEDA core (the `keda` release) must be installed first.
+# Requires: KEDA core (the `keda` release) and the `keda-http-addon-crds` release.
 
-# B63 (end-to-end-deploy-validation-plan T2.3) — gcr.io/kubebuilder/kube-rbac-proxy
-# was DEPRECATED by Google Cloud (October 2023). The image moved to
-# `quay.io/brancz/kube-rbac-proxy`. Override default to use the maintained
-# location. Same Bitnami-legacy-image-migration pattern as B19/B44/B47.
+# The images of add-on 0.16.1. Its changes from 0.16.0 are fixes in the binaries and
+# stricter InterceptorRoute validation; it asks for the same RBAC and reads the same
+# environment and flags. The CRDs of 0.16.1 come from the keda-http-addon-crds release,
+# so the chart's own (0.16.0) are not installed.
 images:
-  kubeRbacProxy:
-    name: quay.io/brancz/kube-rbac-proxy
-    tag: v0.18.0
+  tag: "0.16.1"
+
+crds:
+  install: false
 
 # ---------------------------------------------------------------------------
 # Interceptor -- reverse proxy that counts in-flight requests
@@ -28,6 +28,9 @@ interceptor:
   replicas:
     min: 1
     max: 1
+  # How long a request held for a workload at zero waits for a ready endpoint before
+  # the interceptor answers 504. The chart's default holds it with no deadline of its own.
+  readinessTimeout: 120s
   resources:
     requests:
       cpu: "50m"
@@ -37,7 +40,7 @@ interceptor:
       memory: "128Mi"
 
 # ---------------------------------------------------------------------------
-# Operator -- watches HTTPScaledObject CRDs
+# Operator -- watches InterceptorRoute CRDs
 # ---------------------------------------------------------------------------
 operator:
   resources:

@@ -73,7 +73,7 @@ func pushUnderQuota(t *testing.T, quota BuildQuota) (*WebhookBuildRequest, []Com
 	appClient.httpClient = redirectingClient(server.URL)
 	submitter := &fakeBuildSubmitter{}
 	deployer := NewAutoDeployer(AutoDeployConfig{
-		AppClient: appClient, ObjectStore: &fakeObjectUploader{}, BuildSubmitter: submitter,
+		AppClient: appClient, ObjectStore: &fakeObjectUploader{}, SourceArchives: newMemorySources(), BuildSubmitter: submitter,
 		BuildQuota: quota, Logger: slog.Default(),
 	})
 

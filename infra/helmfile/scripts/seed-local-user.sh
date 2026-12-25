@@ -109,10 +109,13 @@ log "seeding tenant=$TENANT_ID user=$USER_ID role=$ROLE"
 #    script only carries them to the in-cluster Postgres. Rendered first, so a
 #    refused field stops here instead of reaching psql.
 ACCOUNT_ID="${SEED_ACCOUNT_ID:-acct-bootstrap}"
+# tenants.cell_id has no default (migration 000087): the seed names the cell the
+# bootstrap tenant runs on, cell-0 unless SEED_CELL_ID says otherwise.
+CELL_ID="${SEED_CELL_ID:-cell-0}"
 SEED_SQL="$(loop_runtime_ops sql bootstrap-user \
   --user-id "$USER_ID" --email "$EMAIL" --display-name "$DISPLAY_NAME" \
   --username "$USERNAME" --account-id "$ACCOUNT_ID" \
-  --tenant-id "$TENANT_ID" --role "$ROLE")"
+  --tenant-id "$TENANT_ID" --cell-id "$CELL_ID" --role "$ROLE")"
 run_psql -c "$SEED_SQL" >/dev/null
 log "user, account, tenant and single membership ensured (owner=$USER_ID tenant=$TENANT_ID)"
 

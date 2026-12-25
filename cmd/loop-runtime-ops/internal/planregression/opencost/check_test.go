@@ -66,8 +66,8 @@ func TestOpenCostValues_ExternalPrometheus(t *testing.T) {
 	if !strings.Contains(content, "external:") {
 		t.Errorf("values.yaml should configure external Prometheus")
 	}
-	if !strings.Contains(content, "prometheus-server.monitoring.svc.cluster.local") {
-		t.Errorf("values.yaml should point external Prometheus to monitoring/prometheus")
+	if !strings.Contains(content, "metrics-store.monitoring.svc.cluster.local:9090") {
+		t.Errorf("values.yaml should point external Prometheus to the metrics store, monitoring/metrics-store")
 	}
 }
 
@@ -151,9 +151,9 @@ func TestValuesSchema_Valid(t *testing.T) {
 }
 
 // TestEnvStubs_AllEnvsHaveOpenCostFile — per-env override stubs exist
-// for all 5 environments (consistent with prometheus/grafana pattern).
+// for all 4 environments (consistent with prometheus/grafana pattern).
 func TestEnvStubs_AllEnvsHaveOpenCostFile(t *testing.T) {
-	envs := []string{"dev", "drill", "prod", "standalone", "standalone-multi"}
+	envs := []string{"dev", "prod", "standalone", "standalone-multi"}
 	for _, env := range envs {
 		p := filepath.Join(repoRoot, "infra/helmfile/values", env, "opencost.yaml.gotmpl")
 		abs, _ := filepath.Abs(p)

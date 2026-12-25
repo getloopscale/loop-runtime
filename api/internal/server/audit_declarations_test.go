@@ -47,6 +47,7 @@ var wantAuditIdentity = map[string]auditIdentity{
 	"POST /api/v1/teams/members":                           {"member.added", "member"},
 	"DELETE /api/v1/teams/members/{username}":              {"member.removed", "member"},
 	"PATCH /api/v1/teams/members/{username}":               {"member.role_changed", "member"},
+	"DELETE /api/v1/teams/invites/{inviteID}":              {"invite.revoked", "invite"},
 	"DELETE /api/v1/tenants/{id}":                          {"tenant.deleted", "tenant"},
 	"POST /api/v1/tenants/{id}/restore":                    {"tenant.restored", "tenant"},
 	"POST /api/v1/billing/portal":                          {"billing.portal_opened", "billing"},

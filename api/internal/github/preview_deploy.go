@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
 	"github.com/getloopscale/loop-runtime/api/internal/github/webhook"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 // PreviewLifecycleService is the slice of preview.PreviewService that the
@@ -41,11 +44,19 @@ type RepoLookup interface {
 // build orchestrator (resolves LanguageStrategy to language-aware
 // step names; LIVE catch 2026-06-07 J-23 bug #3).
 //
-// nil LoopRuntimeYamlMinimal returned = no loopzero.yaml in repo (preview build
+// nil Descriptor returned = no loopzero.yaml in repo (preview build
 // will fail noisily — log + warn upstream).
 // Subset of AutoDeployer; kept narrow for testability.
 type SourceBundlePreparer interface {
-	PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (*LoopRuntimeYamlMinimal, error)
+	PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (PreparedSource, error)
+}
+
+// PreparedSource is what PrepareSourceBundle staged: the deploy descriptor read
+// from the tree (nil when the commit has none) and the identity of the
+// archive, which the build must find when it resolves the commit.
+type PreparedSource struct {
+	Descriptor *descriptor.Descriptor
+	Archive    sourcearchive.Archive
 }
 
 // PreviewDeployer handles GitHub `pull_request` webhook events.
@@ -68,6 +79,7 @@ type PreviewDeployer struct {
 	previewService PreviewLifecycleService
 	repoStore      RepoLookup
 	bundlePrep     SourceBundlePreparer // optional but required for real builds
+	standing       standing.Source      // a suspended Account builds no preview; nil skips the check
 	logger         *slog.Logger
 }
 
@@ -87,6 +99,13 @@ func NewPreviewDeployer(svc PreviewLifecycleService, repoStore RepoLookup, logge
 // upload the source bundle to S3 before the preview build runs.
 func (d *PreviewDeployer) WithBundlePreparer(p SourceBundlePreparer) *PreviewDeployer {
 	d.bundlePrep = p
+	return d
+}
+
+// WithStanding wires the billing standing: a PR of a suspended Account builds no preview
+// (#1388), as POST /projects/{project}/previews refuses it.
+func (d *PreviewDeployer) WithStanding(source standing.Source) *PreviewDeployer {
+	d.standing = source
 	return d
 }
 
@@ -172,6 +191,18 @@ func (d *PreviewDeployer) handleCreate(
 		return nil
 	}
 
+	if d.standing != nil {
+		st, err := d.standing.AccountStanding(ctx, repo.TenantID)
+		if err != nil {
+			return fmt.Errorf("preview deploy: billing standing of tenant %s: %w", repo.TenantID, err)
+		}
+		if st.RefusesChanges() {
+			log.Warn("preview deploy: the account is suspended for an unpaid renewal, no preview is built",
+				"tenant_id", repo.TenantID, "grace_ended_at", st.GraceEndsAt)
+			return nil
+		}
+	}
+
 	req := ports.CreatePreviewRequest{
 		ProjectID:      repo.ProjectName,
 		PRNumber:       event.Number,
@@ -188,7 +219,7 @@ func (d *PreviewDeployer) handleCreate(
 	// ALSO returns the parsed loopzero.yaml so we can hand framework/path/build
 	// to the orchestrator (drives LanguageStrategy step naming).
 	if d.bundlePrep != nil {
-		loopRuntimeYaml, prepErr := d.bundlePrep.PrepareSourceBundle(ctx,
+		prepared, prepErr := d.bundlePrep.PrepareSourceBundle(ctx,
 			event.Repository.FullName, commit, event.Installation.ID, repo.TenantID,
 		)
 		if prepErr != nil {
@@ -196,8 +227,9 @@ func (d *PreviewDeployer) handleCreate(
 			return fmt.Errorf("preview deploy bundle: %w", prepErr)
 		}
 		log.Info("preview deploy: source bundle uploaded", "commit", short(commit))
-		if loopRuntimeYaml != nil {
-			req.LoopRuntimeYamlApps = loopRuntimeYaml.Apps
+		req.SourceDigest, req.SourceSize = prepared.Archive.Digest, prepared.Archive.Size
+		if loopRuntimeYaml := prepared.Descriptor; loopRuntimeYaml != nil {
+			req.DescriptorApps = previewApps(loopRuntimeYaml.Apps)
 			log.Info("preview deploy: loopzero.yaml apps inherited", "apps", len(loopRuntimeYaml.Apps))
 		}
 	} else {
@@ -258,4 +290,21 @@ func short(sha string) string {
 		return sha[:7]
 	}
 	return sha
+}
+
+// previewApps copies the apps of a descriptor into the shape the preview port
+// carries.
+func previewApps(apps map[string]descriptor.App) map[string]ports.DescriptorApp {
+	out := make(map[string]ports.DescriptorApp, len(apps))
+	for name, a := range apps {
+		p := ports.DescriptorApp{
+			Runtime: a.Runtime, Start: a.Start, Type: a.Type, Path: a.Path, Port: a.Port,
+			Healthcheck: a.Healthcheck, Replicas: a.Replicas, Secrets: a.Secrets,
+		}
+		if a.Autoscaling != nil {
+			p.Autoscaling = &ports.DescriptorAutoscaling{Min: a.Autoscaling.Min, Max: a.Autoscaling.Max, TargetCPU: a.Autoscaling.TargetCPU}
+		}
+		out[name] = p
+	}
+	return out
 }

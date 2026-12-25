@@ -123,6 +123,10 @@ postgres:
   # With `store` (a ClusterSecretStore) and `remoteSecret`, the release writes `secret` itself:
   # an ExternalSecret copies the ca.crt property of `remoteSecret`, and no other key.
   extraCAs: []
+  # Variables of `env` that hold the URI of another database the service opens on boot. An init
+  # container waits until each one opens, so a database its operator has not created yet delays
+  # the service instead of crashing it. loopdatabases names one per tenant cluster.
+  waitForURIs: []
   # Where the volume mounts, and PGDATA when the image expects a subdirectory of it.
   dataPath: /var/lib/postgresql/data
   pgdata: ""

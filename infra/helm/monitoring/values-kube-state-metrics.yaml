@@ -17,9 +17,65 @@ service:
 
 # The runtime.getloopscale.com labels the manifest renderer puts on a tenant app's pods and Services,
 # exported as kube_pod_labels and kube_service_labels (label_runtime_getloopscale_com_tenant, ...).
-# kube-state-metrics exports no object label unless it is listed. The cell's Prometheus
+# kube-state-metrics exports no object label unless it is listed. The metrics store
 # joins on them to record each app's ready replicas and request rate by tenant, project,
-# app and environment (values-tenant-app-recording-rules.yaml).
+# app and environment (tenant-app-recording-rules.yml).
+#
+# The namespace label tells a tenant app's namespace from a platform one: the workload
+# alerts (prometheusrule-warning.yaml) join on kube_namespace_labels. The environment label
+# marks a namespace the cell operator holds until its environment is proven empty: the
+# delivery alerts (prometheusrule-delivery.yaml) join on it.
 metricLabelsAllowlist:
+  - namespaces=[runtime.getloopscale.com/managed-by,runtime.getloopscale.com/environment]
   - pods=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
   - services=[runtime.getloopscale.com/tenant,runtime.getloopscale.com/project,runtime.getloopscale.com/app-name,runtime.getloopscale.com/environment]
+
+# Each Karpenter NodePool's limit, what its nodes hold and its taints, so placement counts the
+# capacity a cell can reach and not only the nodes it has now (#988). The metrics store records
+# loop_runtime_cell_resource:kube_nodepool_headroom:sum from them
+# (tenant-app-recording-rules.yml). They come from the NodePool object, the one Karpenter
+# enforces, so the API needs no copy of the limits and no call to the cell's API server.
+# Quantities ("6", "48Gi", "3500m") are exported in cores and bytes. A cluster without the
+# karpenter.sh CRDs (staging) exports nothing, and its cells reach only their nodes.
+customResourceState:
+  enabled: true
+  config:
+    spec:
+      resources:
+        - groupVersionKind:
+            group: karpenter.sh
+            version: v1
+            kind: NodePool
+          metricNamePrefix: kube_nodepool
+          labelsFromPath:
+            nodepool: [metadata, name]
+          metrics:
+            - name: spec_limit
+              help: The NodePool's limit, by resource, in cores or bytes.
+              each:
+                type: Gauge
+                gauge:
+                  path: [spec, limits]
+                  labelFromKey: resource
+            - name: status_resources
+              help: What the NodePool's nodes hold, by resource, in cores or bytes.
+              each:
+                type: Gauge
+                gauge:
+                  path: [status, resources]
+                  labelFromKey: resource
+            - name: spec_template_taint_info
+              help: A taint the NodePool puts on its nodes.
+              each:
+                type: Info
+                info:
+                  path: [spec, template, spec, taints]
+                  labelsFromPath:
+                    key: [key]
+                    effect: [effect]
+
+rbac:
+  extraRules:
+    - apiGroups: [karpenter.sh]
+      resources: [nodepools]
+      verbs: [list, watch]

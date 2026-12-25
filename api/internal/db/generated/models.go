@@ -17,6 +17,17 @@ type Account struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type AccountLimitOverride struct {
+	AccountID string             `json:"account_id"`
+	Metric    string             `json:"metric"`
+	HardLimit int32              `json:"hard_limit"`
+	Reason    string             `json:"reason"`
+	Source    string             `json:"source"`
+	GrantedBy string             `json:"granted_by"`
+	GrantedAt pgtype.Timestamptz `json:"granted_at"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
 type AccountMember struct {
 	AccountID string             `json:"account_id"`
 	UserID    string             `json:"user_id"`
@@ -94,19 +105,9 @@ type Build struct {
 	StartedAt       pgtype.Timestamptz `json:"started_at"`
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 	BundleDigest    *string            `json:"bundle_digest"`
-}
-
-type BuildApp struct {
-	ID          pgtype.UUID        `json:"id"`
-	BuildID     string             `json:"build_id"`
-	AppName     string             `json:"app_name"`
-	Status      string             `json:"status"`
-	DurationMs  *int32             `json:"duration_ms"`
-	Error       *string            `json:"error"`
-	ImageDigest *string            `json:"image_digest"`
-	Url         *string            `json:"url"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ProjectRef      *string            `json:"project_ref"`
+	SourceDigest    *string            `json:"source_digest"`
+	SourceSize      *int64             `json:"source_size"`
 }
 
 type Cell struct {
@@ -164,17 +165,172 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
-type DeployEvent struct {
-	ID            int64              `json:"id"`
-	TransitionID  string             `json:"transition_id"`
-	EventType     string             `json:"event_type"`
-	TenantID      string             `json:"tenant_id"`
-	ProjectID     string             `json:"project_id"`
-	DeployID      string             `json:"deploy_id"`
-	CorrelationID *string            `json:"correlation_id"`
-	Payload       []byte             `json:"payload"`
-	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
-	DrainedAt     pgtype.Timestamptz `json:"drained_at"`
+type DeliveryCellObservation struct {
+	CellID             string             `json:"cell_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	ObservationSession int64              `json:"observation_session"`
+	ReportSeq          int64              `json:"report_seq"`
+	SessionFirstSeq    int64              `json:"session_first_seq"`
+	ReportedAt         pgtype.Timestamptz `json:"reported_at"`
+	SeenAt             pgtype.Timestamptz `json:"seen_at"`
+	ObservationTimeout pgtype.Interval    `json:"observation_timeout"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+	ClockHighWater     pgtype.Timestamptz `json:"clock_high_water"`
+}
+
+type DeliveryCellObservationSession struct {
+	CellID             string             `json:"cell_id"`
+	SessionID          pgtype.UUID        `json:"session_id"`
+	ObservationSession int64              `json:"observation_session"`
+	OpenedAt           pgtype.Timestamptz `json:"opened_at"`
+}
+
+type DeliveryCellState struct {
+	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
+	CellID                   string             `json:"cell_id"`
+	TenantID                 string             `json:"tenant_id"`
+	AckedResourceUid         string             `json:"acked_resource_uid"`
+	AckedEpoch               int64              `json:"acked_epoch"`
+	AckedRevision            int64              `json:"acked_revision"`
+	StatusUid                *string            `json:"status_uid"`
+	StatusEpoch              *int64             `json:"status_epoch"`
+	StatusRevision           *int64             `json:"status_revision"`
+	StatusGeneration         *int64             `json:"status_generation"`
+	StatusObservedGeneration *int64             `json:"status_observed_generation"`
+	StatusReady              bool               `json:"status_ready"`
+	StatusDigest             *string            `json:"status_digest"`
+	StatusReceivedAt         pgtype.Timestamptz `json:"status_received_at"`
+	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
+	StatusVersion            int64              `json:"status_version"`
+	StatusBaseVersion        *int64             `json:"status_base_version"`
+	StatusComponents         []byte             `json:"status_components"`
+	UnobservableSession      *int64             `json:"unobservable_session"`
+	UnobservableSeq          *int64             `json:"unobservable_seq"`
+	UnobservableReason       *string            `json:"unobservable_reason"`
+	ProgressOperationID      pgtype.UUID        `json:"progress_operation_id"`
+	ProgressConsumed         pgtype.Interval    `json:"progress_consumed"`
+	ProgressCountedSession   *int64             `json:"progress_counted_session"`
+	ProgressCountedSeq       int64              `json:"progress_counted_seq"`
+	ProgressCountedAt        pgtype.Timestamptz `json:"progress_counted_at"`
+	StatusSession            *int64             `json:"status_session"`
+}
+
+type DeliveryCertificationRequest struct {
+	RequestID          pgtype.UUID        `json:"request_id"`
+	EnvironmentUid     pgtype.UUID        `json:"environment_uid"`
+	TenantID           string             `json:"tenant_id"`
+	OperationID        pgtype.UUID        `json:"operation_id"`
+	Revision           int64              `json:"revision"`
+	CellID             string             `json:"cell_id"`
+	ObservationSession int64              `json:"observation_session"`
+	StatusVersion      int64              `json:"status_version"`
+	IssuedAt           pgtype.Timestamptz `json:"issued_at"`
+	ValidUntil         pgtype.Timestamptz `json:"valid_until"`
+	ClosedAt           pgtype.Timestamptz `json:"closed_at"`
+}
+
+type DeliveryCommand struct {
+	ID                  pgtype.UUID        `json:"id"`
+	TenantID            string             `json:"tenant_id"`
+	EnvironmentUid      pgtype.UUID        `json:"environment_uid"`
+	CellID              string             `json:"cell_id"`
+	PlacementEpoch      int64              `json:"placement_epoch"`
+	Revision            int64              `json:"revision"`
+	RevisionCellID      string             `json:"revision_cell_id"`
+	Kind                string             `json:"kind"`
+	SnapshotDigest      string             `json:"snapshot_digest"`
+	State               string             `json:"state"`
+	ClaimID             pgtype.UUID        `json:"claim_id"`
+	ClaimExpiresAt      pgtype.Timestamptz `json:"claim_expires_at"`
+	Attempts            int32              `json:"attempts"`
+	NextAttemptAt       pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError           string             `json:"last_error"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
+	AckedResourceUid    *string            `json:"acked_resource_uid"`
+	AckedGeneration     *int64             `json:"acked_generation"`
+	AckedSnapshotDigest *string            `json:"acked_snapshot_digest"`
+}
+
+type DeliveryEnvironment struct {
+	EnvironmentUid        pgtype.UUID        `json:"environment_uid"`
+	TenantID              string             `json:"tenant_id"`
+	ProjectID             string             `json:"project_id"`
+	Environment           string             `json:"environment"`
+	CellID                string             `json:"cell_id"`
+	PlacementEpoch        int64              `json:"placement_epoch"`
+	LastRevision          int64              `json:"last_revision"`
+	InflightOperationID   pgtype.UUID        `json:"inflight_operation_id"`
+	InflightOperationKind *string            `json:"inflight_operation_kind"`
+	CreatedAt             pgtype.Timestamptz `json:"created_at"`
+	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
+	RecoveryMode          string             `json:"recovery_mode"`
+	ActiveRevision        *int64             `json:"active_revision"`
+}
+
+type DeliveryOperation struct {
+	EnvironmentUid       pgtype.UUID        `json:"environment_uid"`
+	OperationID          pgtype.UUID        `json:"operation_id"`
+	TenantID             string             `json:"tenant_id"`
+	OperationKind        string             `json:"operation_kind"`
+	Revision             int64              `json:"revision"`
+	ReleaseID            string             `json:"release_id"`
+	SourceEnvironmentUid pgtype.UUID        `json:"source_environment_uid"`
+	CorrelationID        *string            `json:"correlation_id"`
+	State                string             `json:"state"`
+	ReasonCode           string             `json:"reason_code"`
+	Reason               string             `json:"reason"`
+	TerminalEventKey     *string            `json:"terminal_event_key"`
+	TerminalEventID      *int64             `json:"terminal_event_id"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	FinishedAt           pgtype.Timestamptz `json:"finished_at"`
+}
+
+type DeliveryRestore struct {
+	RestoreGeneration int64              `json:"restore_generation"`
+	HistoryComplete   bool               `json:"history_complete"`
+	BeganAt           pgtype.Timestamptz `json:"began_at"`
+}
+
+type DeliveryRetiredUid struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	CellID         string             `json:"cell_id"`
+	TenantID       string             `json:"tenant_id"`
+	ResourceUid    string             `json:"resource_uid"`
+	RetiredAt      pgtype.Timestamptz `json:"retired_at"`
+}
+
+type DeliveryRevision struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	Revision       int64              `json:"revision"`
+	TenantID       string             `json:"tenant_id"`
+	PlacementEpoch int64              `json:"placement_epoch"`
+	CellID         string             `json:"cell_id"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	OperationKind  string             `json:"operation_kind"`
+	RequestDigest  string             `json:"request_digest"`
+	Snapshot       []byte             `json:"snapshot"`
+	SnapshotDigest string             `json:"snapshot_digest"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type EarlyAccessGrant struct {
+	EmailSha256 string             `json:"email_sha256"`
+	Wave        string             `json:"wave"`
+	GrantedAt   pgtype.Timestamptz `json:"granted_at"`
+}
+
+type EnvironmentDemand struct {
+	TenantID            string             `json:"tenant_id"`
+	ProjectID           string             `json:"project_id"`
+	Environment         string             `json:"environment"`
+	CellID              string             `json:"cell_id"`
+	CpuMillis           int64              `json:"cpu_millis"`
+	MemoryBytes         int64              `json:"memory_bytes"`
+	ReservedCpuMillis   int64              `json:"reserved_cpu_millis"`
+	ReservedMemoryBytes int64              `json:"reserved_memory_bytes"`
+	AdmittedAt          pgtype.Timestamptz `json:"admitted_at"`
 }
 
 type EnvironmentTarget struct {
@@ -383,6 +539,18 @@ type PlanLimit struct {
 	SoftLimit *int32 `json:"soft_limit"`
 }
 
+type PlatformEvent struct {
+	ID             int64              `json:"id"`
+	IdempotencyKey string             `json:"idempotency_key"`
+	EventType      string             `json:"event_type"`
+	TenantID       string             `json:"tenant_id"`
+	CorrelationID  *string            `json:"correlation_id"`
+	Payload        []byte             `json:"payload"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
+	DrainedAt      pgtype.Timestamptz `json:"drained_at"`
+	Source         string             `json:"source"`
+}
+
 type PreviewEnvironment struct {
 	ID             string             `json:"id"`
 	TenantID       string             `json:"tenant_id"`
@@ -422,6 +590,26 @@ type Project struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ProjectDeletion struct {
+	ID            pgtype.UUID        `json:"id"`
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	ProjectName   string             `json:"project_name"`
+	Environment   string             `json:"environment"`
+	Environments  []string           `json:"environments"`
+	State         string             `json:"state"`
+	Step          string             `json:"step"`
+	Attempts      int32              `json:"attempts"`
+	LastError     string             `json:"last_error"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LeaseUntil    pgtype.Timestamptz `json:"lease_until"`
+	RequestedBy   string             `json:"requested_by"`
+	CorrelationID string             `json:"correlation_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
+}
+
 type ProjectRepository struct {
 	ID             string             `json:"id"`
 	TenantID       string             `json:"tenant_id"`
@@ -434,6 +622,18 @@ type ProjectRepository struct {
 	AutoDeploy     bool               `json:"auto_deploy"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type RegistryRepositoryDeletion struct {
+	RepositoryPath string             `json:"repository_path"`
+	TenantID       string             `json:"tenant_id"`
+	ProjectName    string             `json:"project_name"`
+	Reason         string             `json:"reason"`
+	RequestedAt    pgtype.Timestamptz `json:"requested_at"`
+	Attempts       int32              `json:"attempts"`
+	NextAttemptAt  pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError      string             `json:"last_error"`
+	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
 }
 
 type Release struct {
@@ -458,6 +658,7 @@ type Release struct {
 	ImageSignedAt            pgtype.Timestamptz `json:"image_signed_at"`
 	CreatedAt                pgtype.Timestamptz `json:"created_at"`
 	ImageAttestationRekorUrl *string            `json:"image_attestation_rekor_url"`
+	ProjectRef               *string            `json:"project_ref"`
 }
 
 type ReleaseAppAttestation struct {
@@ -491,6 +692,17 @@ type Rollback struct {
 	CorrelationID string             `json:"correlation_id"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
+	ProjectRef    *string            `json:"project_ref"`
+}
+
+type ScaleSyncQueue struct {
+	TenantID      string             `json:"tenant_id"`
+	ProjectID     string             `json:"project_id"`
+	Environment   string             `json:"environment"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     string             `json:"last_error"`
 }
 
 type SchemaMigration struct {
@@ -508,6 +720,45 @@ type Secret struct {
 	EncryptedValue []byte             `json:"encrypted_value"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SourceArchive struct {
+	TenantID   string             `json:"tenant_id"`
+	SourceRef  string             `json:"source_ref"`
+	Digest     string             `json:"digest"`
+	SizeBytes  int64              `json:"size_bytes"`
+	Origin     string             `json:"origin"`
+	CommitSha  string             `json:"commit_sha"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+	ObjectID   pgtype.UUID        `json:"object_id"`
+}
+
+type SourceArchiveDeletion struct {
+	TenantID      string             `json:"tenant_id"`
+	Digest        string             `json:"digest"`
+	ObjectID      pgtype.UUID        `json:"object_id"`
+	RequestedAt   pgtype.Timestamptz `json:"requested_at"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastError     *string            `json:"last_error"`
+}
+
+type SourcePublication struct {
+	PublicationID pgtype.UUID        `json:"publication_id"`
+	TenantID      string             `json:"tenant_id"`
+	SourceRef     string             `json:"source_ref"`
+	Digest        string             `json:"digest"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type SourceUpload struct {
+	ID           int64              `json:"id"`
+	TenantID     string             `json:"tenant_id"`
+	SourceRef    string             `json:"source_ref"`
+	CommitSha    string             `json:"commit_sha"`
+	TreeModified bool               `json:"tree_modified"`
+	UploadedAt   pgtype.Timestamptz `json:"uploaded_at"`
 }
 
 type SseEvent struct {
@@ -544,6 +795,19 @@ type Subscription struct {
 	AccountID                string             `json:"account_id"`
 	AmountMinor              *int64             `json:"amount_minor"`
 	Currency                 *string            `json:"currency"`
+	DelinquentSince          pgtype.Timestamptz `json:"delinquent_since"`
+}
+
+type TeamInvite struct {
+	ID         pgtype.UUID        `json:"id"`
+	TenantID   string             `json:"tenant_id"`
+	Email      string             `json:"email"`
+	Role       string             `json:"role"`
+	InvitedBy  string             `json:"invited_by"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	AcceptedAt pgtype.Timestamptz `json:"accepted_at"`
+	AcceptedBy *string            `json:"accepted_by"`
 }
 
 type Tenant struct {

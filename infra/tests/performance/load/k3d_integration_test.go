@@ -13,6 +13,7 @@ package load
 import (
 	"bytes"
 	"context"
+	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
 	"os"
 	"os/exec"
 	"strings"
@@ -134,10 +135,13 @@ func TestK3d_InternalChartsAllInstall(t *testing.T) {
 				chartPath = "../../../helm/" + c.dir
 			} else {
 				// The charts/ charts include loop-runtime-common, which a clone does not carry
-				// built; Helmfile builds it before installing, and so does this.
-				if out, exit := runCommand(t, "helm", "dependency", "build", chartPath); exit != 0 {
-					t.Fatalf("helm dependency build %s failed (exit %d): %s", chartPath, exit, out)
+				// built; Helmfile builds it before installing, and so does this, on a copy
+				// outside the repository (pkg/chartcopy, #1503).
+				copied, err := chartcopy.Copy(t.TempDir(), chartPath)
+				if err != nil {
+					t.Fatal(err)
 				}
+				chartPath = copied
 			}
 			args := []string{
 				"--kube-context", ctx,
@@ -179,9 +183,13 @@ func TestK3d_AdmissionPoliciesChartInstalls(t *testing.T) {
 	// Create namespace
 	runCommand(t, "kubectl", "--context", ctx, "create", "namespace", ns)
 
-	// Install chart
+	// Install chart, from a copy outside the repository (pkg/chartcopy, #1503).
+	admissionPolicies, err := chartcopy.Copy(t.TempDir(), "../../../../charts/loop-runtime-admission-policies")
+	if err != nil {
+		t.Fatal(err)
+	}
 	out, exit := runCommand(t, "helm", "--kube-context", ctx,
-		"install", "ap-int", "../../../../charts/loop-runtime-admission-policies/",
+		"install", "ap-int", admissionPolicies,
 		"--namespace", ns,
 		"--set", "clusterImagePolicy.mode=warn",
 		"--set", "alerts.enabled=false",
@@ -339,7 +347,7 @@ func TestK3d_RegressionSuiteRunsAgainstClusterPartial(t *testing.T) {
 	// Must contain at least the framework PASS lines for the items
 	// covered by code (B6, B8-B10, B12-B15) — these always pass since
 	// they document existing test coverage.
-	for _, marker := range []string{"PASS  B6", "PASS  B8-B10", "PASS  B12", "PASS  B13-B15", "PASS  B18"} {
+	for _, marker := range []string{"PASS  B6", "PASS  B8-B10", "PASS  B12", "PASS  B13-B15"} {
 		if !strings.Contains(output, marker) {
 			t.Errorf("expected %q in regression output:\n%s", marker, output)
 		}

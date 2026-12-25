@@ -13,6 +13,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
@@ -38,15 +40,44 @@ type SyncTrigger interface {
 	TriggerSync(ctx context.Context, appName string) error
 }
 
+// ScaleSyncQueue holds the environments whose sync waits for a running ArgoCD
+// operation; ScaleSyncLoop drains it.
+type ScaleSyncQueue interface {
+	Enqueue(ctx context.Context, tenantID, project, env string) error
+}
+
+// Delivery is what became of a stored scaling config.
+type Delivery int
+
+const (
+	// DeliveryNone: nothing runs in the environment, so the next deploy reads
+	// the config.
+	DeliveryNone Delivery = iota
+	// DeliveryApplied: the manifests were pushed and their sync started.
+	DeliveryApplied
+	// DeliveryQueued: the manifests were pushed while another operation of the
+	// Application ran, and ScaleSyncLoop syncs them once it ends.
+	DeliveryQueued
+)
+
+// Bounds of the wait for a running operation inside the request. The CLI gives
+// up on a request after 30 seconds (loop-cli LOOPSCALE_API_TIMEOUT), so the wait
+// ends well before and a longer operation leaves the sync to the queue.
+const (
+	defaultOperationWait = 15 * time.Second
+	defaultRetryInterval = 3 * time.Second
+)
+
 // RenderSettings is the platform configuration every render of an
 // environment's manifests uses.
 type RenderSettings struct {
-	RegistryURL         string
-	BaseDomain          string
-	ClusterIssuer       string
-	PrometheusAddress   string
-	ProgressiveDelivery bool
-	LeanResources       bool
+	RegistryURL           string
+	BaseDomain            string
+	ClusterIssuer         string
+	CustomDomainTLSAtEdge bool // Config.CustomDomainTLSAtEdge (#991)
+	PrometheusAddress     string
+	ProgressiveDelivery   bool
+	LeanResources         bool
 }
 
 // ReleaseScaler delivers the stored scaling config of an environment to its
@@ -60,6 +91,30 @@ type ReleaseScaler struct {
 	GitOps   deploycontracts.GitOpsPusher
 	Sync     SyncTrigger
 	Render   RenderSettings
+	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
+	// canary steps (#682), and the plan's body cap on the routes (#678).
+	// Required: a render without it fails.
+	Plans manifests.TenantPlanSource
+
+	// Capacity admits what the delivery adds to the tenant's cell before the
+	// push (#1027): a scale the cell cannot reach is refused with a
+	// *placement.CapacityError and nothing reaches GitOps. Nil delivers
+	// unmeasured.
+	Capacity CapacityAdmitter
+
+	// Queue takes the sync a running ArgoCD operation holds back past
+	// OperationWait. Nil fails the delivery instead.
+	Queue ScaleSyncQueue
+	// OperationWait bounds how long a request waits for a running operation,
+	// trying the sync every RetryInterval. Zero means the defaults above.
+	OperationWait time.Duration
+	RetryInterval time.Duration
+}
+
+// CapacityAdmitter admits a change to an environment's pods on the tenant's
+// cell. Implemented by *placement.RoundRobinEngine.
+type CapacityAdmitter interface {
+	AdmitDemand(ctx context.Context, req placement.AdmitRequest) error
 }
 
 // gitOpsPushTimeout bounds the push, which runs outside the environment lock.
@@ -84,7 +139,13 @@ const inFlightLookback = 5
 // reads the config (ScalingResolver). While a deploy or rollback is in flight
 // the repository already holds manifests the running release did not render:
 // Deliver returns ErrDeployInFlight and pushes nothing.
-func (s *ReleaseScaler) Deliver(ctx context.Context, tenantID, project, env string) (bool, error) {
+//
+// ArgoCD refuses a sync while another operation of the Application runs, as
+// right after a custom domain change. Deliver then tries again until that
+// operation ends, within OperationWait, and past it queues the sync and
+// reports DeliveryQueued: the manifests are pushed, and ScaleSyncLoop syncs
+// them once the operation ends (#686).
+func (s *ReleaseScaler) Deliver(ctx context.Context, tenantID, project, env string) (Delivery, error) {
 	return s.deliver(ctx, tenantID, project, env, false)
 }
 
@@ -93,11 +154,14 @@ func (s *ReleaseScaler) Deliver(ctx context.Context, tenantID, project, env stri
 // they carry the replica count of their day, and this puts the saved config
 // back. With no config saved for any app of the running release it pushes
 // nothing and reports false, because those manifests already hold.
+//
+// A sync queued behind a running operation counts as delivered.
 func (s *ReleaseScaler) DeliverSaved(ctx context.Context, tenantID, project, env string) (bool, error) {
-	return s.deliver(ctx, tenantID, project, env, true)
+	delivery, err := s.deliver(ctx, tenantID, project, env, true)
+	return delivery != DeliveryNone, err
 }
 
-func (s *ReleaseScaler) deliver(ctx context.Context, tenantID, project, env string, onlyIfSaved bool) (bool, error) {
+func (s *ReleaseScaler) deliver(ctx context.Context, tenantID, project, env string, onlyIfSaved bool) (Delivery, error) {
 	var push *deploycontracts.GitOpsPushOpts
 	err := s.Locker.WithLock(ctx, tenantID, project, env, func(db.DBTX) error {
 		opts, saved, renderErr := s.renderRunningRelease(ctx, tenantID, project, env)
@@ -107,29 +171,74 @@ func (s *ReleaseScaler) deliver(ctx context.Context, tenantID, project, env stri
 		return renderErr
 	})
 	if err != nil {
-		return false, err
+		return DeliveryNone, err
 	}
 	if push == nil {
-		return false, nil
+		return DeliveryNone, nil
 	}
 
 	// Outside the lock, as the deploy does: it is network I/O.
 	pushCtx, cancel := context.WithTimeout(ctx, gitOpsPushTimeout)
 	defer cancel()
 	if _, err := s.GitOps.Push(pushCtx, *push); err != nil {
-		return false, fmt.Errorf("scaling: push manifests of %s/%s: %w", project, env, err)
+		return DeliveryNone, fmt.Errorf("scaling: push manifests of %s/%s: %w", project, env, err)
 	}
 
 	appName, err := naming.ArgoAppName(tenantID, project, env)
 	if err != nil {
-		return false, fmt.Errorf("scaling: argocd application name: %w", err)
+		return DeliveryNone, fmt.Errorf("scaling: argocd application name: %w", err)
 	}
 	// The Application has no automated sync: without this the push changes
 	// nothing on the cell.
-	if err := s.Sync.TriggerSync(ctx, appName); err != nil {
-		return false, fmt.Errorf("scaling: sync %s: %w", appName, err)
+	return s.syncOrQueue(ctx, tenantID, project, env, appName)
+}
+
+// syncOrQueue starts the sync of appName, waiting within OperationWait for an
+// operation of the Application that is already running, and queues the sync
+// when that operation outlasts the wait.
+func (s *ReleaseScaler) syncOrQueue(ctx context.Context, tenantID, project, env, appName string) (Delivery, error) {
+	wait, interval := s.OperationWait, s.RetryInterval
+	if wait <= 0 {
+		wait = defaultOperationWait
 	}
-	return true, nil
+	if interval <= 0 {
+		interval = defaultRetryInterval
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for {
+		err := s.Sync.TriggerSync(waitCtx, appName)
+		switch {
+		case err == nil:
+			return DeliveryApplied, nil
+		case ctx.Err() != nil:
+			return DeliveryNone, fmt.Errorf("scaling: sync %s: %w", appName, ctx.Err())
+		case waitCtx.Err() != nil:
+			// The wait ran out during a try: whether ArgoCD took the sync is
+			// unknown, and a second sync of the same revision changes nothing.
+			return s.queue(ctx, tenantID, project, env, appName)
+		case !errors.Is(err, loopruntimeerrors.ErrSyncOperationInProgress):
+			return DeliveryNone, fmt.Errorf("scaling: sync %s: %w", appName, err)
+		}
+		select {
+		case <-waitCtx.Done():
+			if ctx.Err() != nil {
+				return DeliveryNone, fmt.Errorf("scaling: sync %s: %w", appName, ctx.Err())
+			}
+			return s.queue(ctx, tenantID, project, env, appName)
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (s *ReleaseScaler) queue(ctx context.Context, tenantID, project, env, appName string) (Delivery, error) {
+	if s.Queue == nil {
+		return DeliveryNone, fmt.Errorf("scaling: sync %s: %w", appName, loopruntimeerrors.ErrSyncOperationInProgress)
+	}
+	if err := s.Queue.Enqueue(ctx, tenantID, project, env); err != nil {
+		return DeliveryNone, fmt.Errorf("scaling: queue the sync of %s: %w", appName, err)
+	}
+	return DeliveryQueued, nil
 }
 
 // renderRunningRelease renders the manifests of the environment's running
@@ -147,28 +256,94 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		return nil, false, err
 	}
 
+	input, anySaved, err := s.releaseRenderInput(ctx, release)
+	if err != nil {
+		return nil, false, err
+	}
+	rendered, err := manifests.Render(input)
+	if err != nil {
+		return nil, false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+	}
+	if s.Capacity != nil {
+		demand, err := manifests.Demand(input)
+		if err != nil {
+			return nil, false, fmt.Errorf("scaling: demand of release %s: %w", release.ID, err)
+		}
+		if err := s.Capacity.AdmitDemand(ctx, placement.AdmitRequest{
+			TenantID: tenantID, ProjectID: project, Environment: env,
+			Demand: placement.Demand(demand), Reason: placement.RefusalScale,
+		}); err != nil {
+			return nil, false, fmt.Errorf("scaling: admit %s/%s on the tenant's cell: %w", project, env, err)
+		}
+	}
+	return &deploycontracts.GitOpsPushOpts{
+		TenantID:      tenantID,
+		ProjectID:     project,
+		Environment:   env,
+		Manifests:     rendered,
+		BuildID:       release.BuildID,
+		ReleaseID:     release.ID,
+		CorrelationID: release.CorrelationID,
+	}, anySaved, nil
+}
+
+// RenderRelease renders the manifests release runs with in its own environment:
+// the apps of its build and the images it delivered, with the scaling saved and
+// the custom domains active in that environment. The release does not have to be
+// stored yet, so a promote renders the one it is about to create.
+func (s *ReleaseScaler) RenderRelease(ctx context.Context, release *db.Release) (string, error) {
+	input, _, err := s.releaseRenderInput(ctx, release)
+	if err != nil {
+		return "", err
+	}
+	rendered, err := manifests.Render(input)
+	if err != nil {
+		return "", fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+	}
+	return rendered, nil
+}
+
+// releaseRenderInput is what release renders with, and whether any app of the
+// release has a saved scaling config.
+func (s *ReleaseScaler) releaseRenderInput(ctx context.Context, release *db.Release) (manifests.RenderInput, bool, error) {
+	return s.releaseRenderInputWith(ctx, release, s.Configs)
+}
+
+// releaseRenderInputWith is releaseRenderInput with the scaling configs read
+// from configs.
+func (s *ReleaseScaler) releaseRenderInputWith(ctx context.Context, release *db.Release, configs ScalingConfigReader) (manifests.RenderInput, bool, error) {
+	tenantID, project, env := release.TenantID, release.ProjectID, release.Environment
 	build, err := s.Builds.GetByID(ctx, release.BuildID)
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: read build %s: %w", release.BuildID, err)
 	}
 	if build == nil {
-		return nil, false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: build %s of release %s not found", release.BuildID, release.ID)
 	}
 	apps, err := s.Builds.GetBuildApps(ctx, release.BuildID)
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: read apps of build %s: %w", release.BuildID, err)
 	}
-	stored, anySaved := StoredScaling{Configs: s.Configs}, false
+	// Pushed, an empty list would take every app of the environment down.
+	if len(apps) == 0 {
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: build %s of release %s lists no apps", release.BuildID, release.ID)
+	}
+	stored, anySaved := StoredScaling{Configs: configs}, false
 	for i := range apps {
 		var saved bool
 		if apps[i], saved, err = stored.ApplyToApp(ctx, tenantID, project, env, apps[i]); err != nil {
-			return nil, false, err
+			return manifests.RenderInput{}, false, err
 		}
 		anySaved = anySaved || saved
 	}
 	digests, err := releaseImageDigests(release, apps)
 	if err != nil {
-		return nil, false, err
+		return manifests.RenderInput{}, false, err
+	}
+	for _, app := range apps {
+		if digests[app.Name] == "" {
+			return manifests.RenderInput{}, false, loopruntimeerrors.NewReleaseImageNotRecorded(release.ID, app.Name)
+		}
 	}
 
 	manifestApps, err := deploycontracts.BuildManifestApps(ctx, deploycontracts.BuildManifestAppsInput{
@@ -182,32 +357,29 @@ func (s *ReleaseScaler) renderRunningRelease(ctx context.Context, tenantID, proj
 		DomainStore: s.Domains,
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: %w", err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: %w", err)
 	}
-	rendered, err := manifests.Render(manifests.RenderInput{
-		TenantID:            tenantID,
-		ProjectID:           project,
-		Environment:         env,
-		BuildID:             release.BuildID,
-		ReleaseID:           release.ID,
-		BaseDomain:          s.Render.BaseDomain,
-		ClusterIssuerName:   s.Render.ClusterIssuer,
-		Apps:                manifestApps,
-		PrometheusAddress:   s.Render.PrometheusAddress,
-		ProgressiveDelivery: s.Render.ProgressiveDelivery,
-		LeanResources:       s.Render.LeanResources,
-	})
+	// The plan the deploy rendered with, from the same source: the pod template,
+	// PriorityClass included, stays the deployed one and no pod restarts (#682).
+	plan, err := manifests.ResolveTenantPlan(ctx, s.Plans, tenantID)
 	if err != nil {
-		return nil, false, fmt.Errorf("scaling: render manifests of release %s: %w", release.ID, err)
+		return manifests.RenderInput{}, false, fmt.Errorf("scaling: %w", err)
 	}
-	return &deploycontracts.GitOpsPushOpts{
-		TenantID:      tenantID,
-		ProjectID:     project,
-		Environment:   env,
-		Manifests:     rendered,
-		BuildID:       release.BuildID,
-		ReleaseID:     release.ID,
-		CorrelationID: release.CorrelationID,
+	return manifests.RenderInput{
+		TenantID:              tenantID,
+		ProjectID:             project,
+		Environment:           env,
+		BuildID:               release.BuildID,
+		ReleaseID:             release.ID,
+		BaseDomain:            s.Render.BaseDomain,
+		ClusterIssuerName:     s.Render.ClusterIssuer,
+		CustomDomainTLSAtEdge: s.Render.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
+		PrometheusAddress:     s.Render.PrometheusAddress,
+		ProgressiveDelivery:   s.Render.ProgressiveDelivery,
+		LeanResources:         s.Render.LeanResources,
+		Plan:                  plan.Name,
+		AppRequestBodyLimit:   plan.AppRequestBodyLimit,
 	}, anySaved, nil
 }
 

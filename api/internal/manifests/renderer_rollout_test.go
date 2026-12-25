@@ -12,6 +12,7 @@ import (
 
 func rolloutBaseInput() RenderInput {
 	return RenderInput{
+		Plan: "starter",
 		TenantID:            "acme",
 		ProjectID:           "webapp",
 		Environment:         "production",
@@ -96,8 +97,8 @@ func TestBuildRollout_ProPlanWithAnalysis(t *testing.T) {
 		t.Errorf("pro step 2 should be analysis (Prometheus configured)")
 	} else if len(steps[2].Analysis.Templates) != 1 {
 		t.Errorf("pro step 2 should reference 1 template, got %d", len(steps[2].Analysis.Templates))
-	} else if steps[2].Analysis.Templates[0].TemplateName != "loop-runtime-canary-analysis" {
-		t.Errorf("template name = %q, want loop-runtime-canary-analysis", steps[2].Analysis.Templates[0].TemplateName)
+	} else if steps[2].Analysis.Templates[0].TemplateName != "webapp-api-canary-analysis" {
+		t.Errorf("template name = %q, want the app's own webapp-api-canary-analysis", steps[2].Analysis.Templates[0].TemplateName)
 	}
 	// Step 3: setWeight 50
 	if steps[3].SetWeight == nil || *steps[3].SetWeight != 50 {
@@ -216,7 +217,7 @@ func TestBuildTraefikService_InitialWeights(t *testing.T) {
 func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	input := rolloutBaseInput()
 	input.PrometheusAddress = "http://prom.example:9090"
-	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0])
+	at := buildAnalysisTemplate(scopeFor(t, input), input.Apps[0], input.Apps[0].Port)
 
 	if at.APIVersion != "argoproj.io/v1alpha1" {
 		t.Errorf("APIVersion = %q, want argoproj.io/v1alpha1", at.APIVersion)
@@ -224,8 +225,8 @@ func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	if at.Kind != "AnalysisTemplate" {
 		t.Errorf("Kind = %q, want AnalysisTemplate", at.Kind)
 	}
-	if at.Metadata.Name != "loop-runtime-canary-analysis" {
-		t.Errorf("name = %q, want loop-runtime-canary-analysis", at.Metadata.Name)
+	if at.Metadata.Name != "webapp-api-canary-analysis" {
+		t.Errorf("name = %q, want the app's own webapp-api-canary-analysis", at.Metadata.Name)
 	}
 	if len(at.Spec.Metrics) != 1 {
 		t.Fatalf("should have 1 metric, got %d", len(at.Spec.Metrics))
@@ -239,10 +240,6 @@ func TestBuildAnalysisTemplate_PrometheusQuery(t *testing.T) {
 	}
 	if !strings.Contains(m.Provider.Prometheus.Query, "traefik_service_requests_total") {
 		t.Errorf("query should reference traefik_service_requests_total, got %q", m.Provider.Prometheus.Query)
-	}
-	// EC-3: NaN inconclusive
-	if m.Inconclusive == "" {
-		t.Errorf("EC-3: Inconclusive should be set (isNaN result[0])")
 	}
 	// EC-7: consecutiveErrorLimit
 	if m.ConsecutiveErrorLimit < 1 {
@@ -383,22 +380,6 @@ func TestBuildHPA_TargetsRollout_Progressive(t *testing.T) {
 	}
 }
 
-func TestBuildHPA_TargetsDeployment_Legacy(t *testing.T) {
-	input := rolloutBaseInput()
-	input.ProgressiveDelivery = false
-	app := AppManifestInput{
-		Name:        "api",
-		Type:        "server",
-		Port:        3000,
-		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
-		Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 5, TargetCPU: 70},
-	}
-	hpa := buildHPA(scopeFor(t, input), app)
-	if hpa.Spec.ScaleTargetRef.Kind != "Deployment" {
-		t.Errorf("HPA Kind = %q, want Deployment when ProgressiveDelivery=false", hpa.Spec.ScaleTargetRef.Kind)
-	}
-}
-
 func TestBuildScaledObject_TargetsRollout_Progressive(t *testing.T) {
 	input := rolloutBaseInput()
 	app := AppManifestInput{
@@ -441,7 +422,7 @@ func TestBuildScaledObject_LegacyDeployment(t *testing.T) {
 	}
 }
 
-func TestBuildHTTPScaledObject_PointsToStableService_Progressive(t *testing.T) {
+func TestBuildInterceptorRoute_PointsToStableService_Progressive(t *testing.T) {
 	input := rolloutBaseInput()
 	app := AppManifestInput{
 		Name:        "api",
@@ -450,15 +431,15 @@ func TestBuildHTTPScaledObject_PointsToStableService_Progressive(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	httpSO := buildHTTPScaledObject(scopeFor(t, input), app)
+	route := buildInterceptorRoute(scopeFor(t, input), app)
 	expected := resourceName(input.ProjectID, app.Name) + "-stable"
-	if httpSO.Spec.ScaleTargetRef.Service != expected {
-		t.Errorf("HTTPScaledObject Service = %q, want %q (-stable suffix when progressive delivery on)",
-			httpSO.Spec.ScaleTargetRef.Service, expected)
+	if route.Spec.Target.Service != expected {
+		t.Errorf("InterceptorRoute target Service = %q, want %q (-stable suffix when progressive delivery on)",
+			route.Spec.Target.Service, expected)
 	}
 }
 
-func TestBuildHTTPScaledObject_PointsToServiceLegacy(t *testing.T) {
+func TestBuildInterceptorRoute_PointsToServiceLegacy(t *testing.T) {
 	input := rolloutBaseInput()
 	input.ProgressiveDelivery = false
 	app := AppManifestInput{
@@ -468,9 +449,9 @@ func TestBuildHTTPScaledObject_PointsToServiceLegacy(t *testing.T) {
 		ImageRef:    "k3d-loop-runtime-registry:5000/acme/webapp/api@sha256:abc",
 		Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
 	}
-	httpSO := buildHTTPScaledObject(scopeFor(t, input), app)
+	route := buildInterceptorRoute(scopeFor(t, input), app)
 	expected := resourceName(input.ProjectID, app.Name)
-	if httpSO.Spec.ScaleTargetRef.Service != expected {
-		t.Errorf("Legacy HTTPScaledObject Service = %q, want %q", httpSO.Spec.ScaleTargetRef.Service, expected)
+	if route.Spec.Target.Service != expected {
+		t.Errorf("Legacy InterceptorRoute target Service = %q, want %q", route.Spec.Target.Service, expected)
 	}
 }

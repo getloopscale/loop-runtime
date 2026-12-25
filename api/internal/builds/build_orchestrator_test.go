@@ -35,6 +35,11 @@ type fakeBuildStoreOrch struct {
 	createErr   error
 	getErr      error
 	updateErr   error
+	// failOnDoneContext makes the writes of a build fail on an ended context,
+	// as the database driver does.
+	failOnDoneContext bool
+	// readForTenantErr fails GetByIDForTenant, as a dropped connection does.
+	readForTenantErr error
 }
 
 func newFakeBuildStoreOrch() *fakeBuildStoreOrch {
@@ -72,6 +77,12 @@ func (f *fakeBuildStoreOrch) GetByID(ctx context.Context, id string) (*db.Build,
 // GetByIDForTenant — T0.4 of deep-review-2026-05-10-remediation-plan.
 // Emulates the production SQL filter for the unit-test scope.
 func (f *fakeBuildStoreOrch) GetByIDForTenant(ctx context.Context, tenantID, buildID string) (*db.Build, error) {
+	if f.failOnDoneContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if f.readForTenantErr != nil {
+		return nil, f.readForTenantErr
+	}
 	b, err := f.GetByID(ctx, buildID)
 	if err != nil || b == nil {
 		return b, err
@@ -107,6 +118,9 @@ func (f *fakeBuildStoreOrch) UpdateStatus(ctx context.Context, tx db.DBTX, id st
 }
 
 func (f *fakeBuildStoreOrch) UpdateStatusIfCurrent(ctx context.Context, buildID, _ string, from statemachine.BuildPhase, event string) (*db.Build, error) {
+	if f.failOnDoneContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if f.updateErr != nil {
 		return nil, f.updateErr
 	}
@@ -566,6 +580,7 @@ type orchestratorFakes struct {
 	sync           *fakeSyncClient
 	locker         *fakeEnvironmentLocker
 	gitops         *fakeGitOpsPusher
+	sources        *fakeSourceRegistry
 }
 
 func newOrchestratorFakes() *orchestratorFakes {
@@ -578,11 +593,13 @@ func newOrchestratorFakes() *orchestratorFakes {
 		sync:           &fakeSyncClient{},
 		locker:         &fakeEnvironmentLocker{},
 		gitops:         &fakeGitOpsPusher{},
+		sources:        newFakeSourceRegistry(),
 	}
 }
 
 func (f *orchestratorFakes) buildOrchestrator() *builds.BuildOrchestrator {
 	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        f.sources,
 		BuildStore:     f.buildStore,
 		ReleaseStore:   f.releaseStore,
 		EnvTargetStore: f.envTargetStore,
@@ -1866,6 +1883,7 @@ func TestBuildOrchestrator_SubmitBuild_LockReleasedBeforeWorkflowSubmit(t *testi
 	fakes := newOrchestratorFakes()
 	// Build orchestrator directly with tracking deps
 	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		Sources:        newFakeSourceRegistry(),
 		BuildStore:     fakes.buildStore,
 		ReleaseStore:   fakes.releaseStore,
 		EnvTargetStore: fakes.envTargetStore,

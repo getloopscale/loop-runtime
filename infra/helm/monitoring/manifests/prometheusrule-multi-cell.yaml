@@ -4,11 +4,9 @@
 # set lands metrics + alerts + runbook references AHEAD of cell-1
 # canary stages 1-2 (T5.6/T5.7) so on-call has signal from minute zero.
 #
-# Alerts here pair 1:1 with metrics emitted from
-# api/internal/metrics/cell_metrics.go (CellRoutingDecisions, CellHealth,
-# CellCapacityPods, ClusterCredentialStatus) and from the existing
-# Cell metrics (CellTenantCount, CellDiscoveryCount, OrphanedTenants —
-# from MEET-053 / ADR-0008).
+# The connectivity and discovery alerts read gauges loop-runtime-api sets from the
+# ClusterCredential objects (api/internal/placement). The capacity alerts count the tenant
+# pods kube-state-metrics reports on each cell.
 #
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
@@ -22,42 +20,8 @@ spec:
   groups:
     - name: loop-runtime.multi-cell
       rules:
-        # === Routing decisions ===
-        - alert: MultiCellRouterErrorRate
-          expr: |
-            sum by (cell) (rate(loop_runtime_cell_routing_decisions_total{decision="error"}[5m])) > 0.01
-          for: 5m
-          labels:
-            severity: critical
-            loop_runtime_component: cell-router
-          annotations:
-            summary: "Cell router emitting error decisions for {{ $labels.cell }}"
-            runbook: "docs/runbooks.md — halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
-            description: |
-              DynamicRouter.Resolve() returned error for cell {{ $labels.cell }}
-              at rate > 0.01/s for 5m. Either the cell_id is unknown to the
-              router (check ClusterCredential CR exists with status.connected=true)
-              or empty cell_ids are reaching Resolve() (caller bug).
-
-        # === Cell connectivity / health ===
-        - alert: CellUnhealthy
-          expr: loop_runtime_cell_health == 0
-          for: 2m
-          labels:
-            severity: critical
-            loop_runtime_component: cell-router
-          annotations:
-            summary: "Cell {{ $labels.cell }} unhealthy"
-            runbook: "docs/runbooks.md — halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
-            description: |
-              loop_runtime_cell_health for cell {{ $labels.cell }} has been 0 for 2m.
-              Either the ClusterCredential reports status.connected=false or
-              the active probe failed. Tenants pinned to this cell cannot
-              deploy. Confirm via:
-                kubectl get clustercredential -n loop-runtime-system -l runtime.getloopscale.com/cell={{ $labels.cell }} -o yaml
-
         - alert: ClusterCredentialDisconnected
-          expr: loop_runtime_cluster_credential_status{connected="false"} == 1
+          expr: loop_runtime_cluster_credential_status == 0
           for: 1m
           labels:
             severity: critical
@@ -72,35 +36,53 @@ spec:
               types. Verify backing cluster API server is reachable and
               kubeconfig credentials valid.
 
+        # An application controller reports argocd_cluster_info only for a cluster it owns.
+        # Two controllers that disagree on a cell's shard both ignore it (#1002).
+        - alert: ArgoCDClusterWithoutController
+          expr: |
+            max by (cell, server) (loop_runtime_cluster_credential_argocd_server)
+              unless on (server) max by (server) (argocd_cluster_info)
+          for: 10m
+          labels:
+            severity: critical
+            loop_runtime_component: argocd
+          annotations:
+            summary: "No Argo CD controller reconciles cell {{ $labels.cell }}"
+            runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md#argocdclusterwithoutcontroller"
+            description: |
+              Argo CD should manage cell {{ $labels.cell }} ({{ $labels.server }}), and no
+              application controller has reported it for 10 minutes. Its Applications get
+              no sync or health status, and no deploy on it becomes active.
+
         # === Capacity ===
         - alert: CellCapacityWarning
           expr: |
-            loop_runtime_cell_capacity_pods{cell!=""} > 800
+            sum by (cluster) (kube_pod_info{cluster=~"cell-.+",namespace=~"loop-runtime-tn-.+"}) > 800
           for: 10m
           labels:
             severity: warning
             loop_runtime_component: cell-router
           annotations:
-            summary: "Cell {{ $labels.cell }} approaching pod capacity"
+            summary: "Cell {{ $labels.cluster }} approaching pod capacity"
             runbook: "docs/runbooks.md — halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
             description: |
-              Cell {{ $labels.cell }} has {{ $value }} pods scheduled
+              Cell {{ $labels.cluster }} has {{ $value }} pods scheduled
               (warn threshold 800). Plan capacity expansion or freeze new
               tenant pinning to this cell. See cells table:
-                psql> UPDATE cells SET status='draining' WHERE cell_id='{{ $labels.cell }}';
+                psql> UPDATE cells SET status='draining' WHERE cell_id='{{ $labels.cluster }}';
 
         - alert: CellCapacityCritical
           expr: |
-            loop_runtime_cell_capacity_pods{cell!=""} > 1500
+            sum by (cluster) (kube_pod_info{cluster=~"cell-.+",namespace=~"loop-runtime-tn-.+"}) > 1500
           for: 5m
           labels:
             severity: critical
             loop_runtime_component: cell-router
           annotations:
-            summary: "Cell {{ $labels.cell }} at critical pod capacity"
+            summary: "Cell {{ $labels.cluster }} at critical pod capacity"
             runbook: "docs/runbooks.md — halt criteria per stage, and what to do when one is met (added 2026-09-07: mapped to the runbook that covers this domain, not written from scratch)"
             description: |
-              Cell {{ $labels.cell }} has {{ $value }} pods (critical
+              Cell {{ $labels.cluster }} has {{ $value }} pods (critical
               threshold 1500). New tenant pinning to this cell MUST stop
               immediately. Set cells.status='draining' and provision a
               new cell.

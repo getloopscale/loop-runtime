@@ -186,13 +186,6 @@ secrets:
       reason: >-
         The previous Ed25519 public key, present only during a rotation window. Absent
         outside one, by design.
-    - name: LOOP_RUNTIME_SERVICE_AUTH_NONCE_REDIS_PASSWORD
-      secretName: loop-runtime-service-auth-redis
-      key: password
-      optional: true
-      reason: >-
-        Password of the Redis replay-protection nonce store. Unused while the nonce store
-        address is empty (in-memory fallback, single replica).
 
 kubeconfig:
   clusterSecret:
@@ -222,11 +215,10 @@ tmpVolume:
 networkPolicy:
   enabled: false
 
-# The two grants the API's code paths need beyond the published defaults — see
-# rbac.argocdApplications and rbac.controlPlaneSecrets in values.yaml.
+# The grant the API's code paths need beyond the published defaults: see
+# rbac.argocdApplications in values.yaml.
 rbac:
   argocdApplications: true
-  controlPlaneSecrets: true
 
 # api.<domain> on the websecure entry point, with the edge rate and body limits and a
 # cert-manager certificate. The host was never parameterised by environment on this path

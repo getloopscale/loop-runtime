@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,10 @@ type fakeDomainStore struct {
 	transErr     error
 	updateVerErr error
 	getErr       error
+	// verifiedFrom is the status UpdateVerified was told the domain is in.
+	verifiedFrom string
+	// verifiedID is the registration UpdateVerified was told to mark verified.
+	verifiedID string
 }
 
 func (f *fakeDomainStore) Create(_ context.Context, _ *CustomDomain) error {
@@ -55,7 +61,9 @@ func (f *fakeDomainStore) TransitionStatus(_ context.Context, _, _, _ string) er
 	return f.transErr
 }
 
-func (f *fakeDomainStore) UpdateVerified(_ context.Context, _ string, _ time.Time) error {
+func (f *fakeDomainStore) UpdateVerified(_ context.Context, read CustomDomain, _ time.Time) error {
+	f.verifiedFrom = read.Status
+	f.verifiedID = read.ID
 	return f.updateVerErr
 }
 
@@ -285,6 +293,86 @@ func TestDomains_Verify_TXTMatch(t *testing.T) {
 	}
 	if resp.Status != "verified" {
 		t.Fatalf("want status verified, got %s", resp.Status)
+	}
+}
+
+// The TXT lookup can take seconds, and a DELETE can move the domain to removing meanwhile.
+// The handler marks it verified only from the status it read, and answers 409 when the row
+// moved on, instead of telling the caller provisioning is in progress for a deleted domain.
+func TestDomains_Verify_ADomainRemovedDuringTheLookupIsNotVerified(t *testing.T) {
+	store := &fakeDomainStore{
+		domain: &CustomDomain{
+			Domain:            "example.com",
+			Status:            "pending_verification",
+			VerificationToken: "REDACTED_SECRET_055",
+		},
+		updateVerErr: fmt.Errorf("domain store: verify example.com: %w", ports.ErrDomainStatusChanged),
+	}
+	h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	req = routestest.WithChiParam(req, "domain", "example.com")
+	w := httptest.NewRecorder()
+
+	h.Verify(w, req)
+
+	if store.verifiedFrom != "pending_verification" {
+		t.Errorf("UpdateVerified was told the domain is in %q, want the status the handler read", store.verifiedFrom)
+	}
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "CONCURRENT_MODIFICATION") {
+		t.Fatalf("want 409 CONCURRENT_MODIFICATION, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// A store failure is not a domain that moved on: the caller gets 500, not a 409 that tells it
+// to retry a write that may never succeed (#1384).
+func TestDomains_Verify_AStoreFailureIsNotAConflict(t *testing.T) {
+	store := &fakeDomainStore{
+		domain:       &CustomDomain{ID: "dom-1", Domain: "example.com", Status: "pending_verification", VerificationToken: "t"},
+		updateVerErr: errors.New("connection reset"),
+	}
+	h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	req = routestest.WithChiParam(req, "domain", "example.com")
+	w := httptest.NewRecorder()
+
+	h.Verify(w, req)
+
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "INTERNAL_ERROR") {
+		t.Fatalf("want 500 INTERNAL_ERROR, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// A verification that finds the TXT record marks the registration it read, from the status it
+// read: a retry from failed is told failed, not pending_verification.
+func TestDomains_Verify_MarksTheRegistrationAndStatusItRead(t *testing.T) {
+	for _, status := range []string{"pending_verification", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			store := &fakeDomainStore{domain: &CustomDomain{
+				ID:                "dom-read",
+				Domain:            "example.com",
+				Status:            status,
+				VerificationToken: "REDACTED_SECRET_055",
+			}}
+			h := NewDomainHandler(store, &fakeDomainVerifier{verified: true}, &fakeDomainValidator{}, "apps.dev.getloopscale.app")
+
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/domains/example.com/verify", nil)
+			req = routestest.WithAuth(req, routestest.DefaultUserContext())
+			req = routestest.WithChiParam(req, "domain", "example.com")
+			w := httptest.NewRecorder()
+
+			h.Verify(w, req)
+
+			if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"verified"`) {
+				t.Fatalf("want 200 verified, got %d body=%s", w.Code, w.Body.String())
+			}
+			if store.verifiedFrom != status || store.verifiedID != "dom-read" {
+				t.Errorf("UpdateVerified was told registration %q in %q, want dom-read in %q", store.verifiedID, store.verifiedFrom, status)
+			}
+		})
 	}
 }
 

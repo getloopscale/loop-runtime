@@ -177,6 +177,35 @@ func TestIdempotencyMiddleware(t *testing.T) {
 		}
 	})
 
+	// A 402 asks the client to pay or upgrade and send the request again: recorded, it
+	// would answer that retry with the refusal for the life of the key.
+	t.Run("a 402 is not recorded, so the retry after paying is served", func(t *testing.T) {
+		store := newFakeIdempotencyStore()
+		refuse := true
+		handler := policy.Idempotency(store)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if refuse {
+				w.WriteHeader(http.StatusPaymentRequired)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		}))
+		send := func() int {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{}`))
+			req.Header.Set("Idempotency-Key", "k-402")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Code
+		}
+
+		if code := send(); code != http.StatusPaymentRequired {
+			t.Fatalf("first answer %d, want 402", code)
+		}
+		refuse = false
+		if code := send(); code != http.StatusCreated {
+			t.Fatalf("the retry after paying answered %d, want 201", code)
+		}
+	})
+
 	t.Run("body larger than 10MB is refused, not processed truncated", func(t *testing.T) {
 		store := newFakeIdempotencyStore()
 		called := false

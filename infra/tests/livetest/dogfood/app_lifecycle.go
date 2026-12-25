@@ -14,19 +14,26 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
 // The building blocks of the app lifecycle journey
@@ -43,6 +50,9 @@ const (
 	ProbeApp = "app"
 	// ProbeEnvironment is where the journey deploys.
 	ProbeEnvironment = "production"
+	// PromotedEnvironment is where the journey promotes what it deployed. It
+	// does not exist until the promote creates it.
+	PromotedEnvironment = "promoted"
 	// ProbePort is the port the probe app listens on.
 	ProbePort = 3000
 
@@ -199,11 +209,25 @@ type Engine struct {
 	base   string
 	token  string
 	client *http.Client
+	// deletionPoll is how often DeleteProject reads a running deletion.
+	deletionPoll time.Duration
+}
+
+// EngineRefusal is a non-2xx answer of the engine: the request and what the API said.
+type EngineRefusal struct {
+	Method, Path string
+	Status       int
+	Body         string
+}
+
+func (r *EngineRefusal) Error() string {
+	return fmt.Sprintf("%s %s answered HTTP %d: %s", r.Method, r.Path, r.Status, r.Body)
 }
 
 // NewEngine returns a client for env's engine, authenticated with token.
 func NewEngine(env Env, token string) *Engine {
-	return &Engine{base: strings.TrimRight(env.CloudBaseURL, "/") + "/engine", token: token, client: env.HTTPClient}
+	return &Engine{base: strings.TrimRight(env.CloudBaseURL, "/") + "/engine", token: token, client: env.HTTPClient,
+		deletionPoll: 2 * time.Second}
 }
 
 // do sends one request and decodes a 2xx JSON answer into out (nil to ignore
@@ -229,7 +253,7 @@ func (e *Engine) do(ctx context.Context, method, path string, headers map[string
 		return fmt.Errorf("%s %s: read the answer: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fmt.Errorf("%s %s answered HTTP %d: %s", method, path, resp.StatusCode, truncate(string(raw), 400))
+		return &EngineRefusal{Method: method, Path: path, Status: resp.StatusCode, Body: truncate(string(raw), 400)}
 	}
 	if out == nil || len(raw) == 0 {
 		return nil
@@ -326,17 +350,18 @@ func (e *Engine) UploadSource(ctx context.Context, manifest, bundle []byte) (str
 	if err := form.Close(); err != nil {
 		return "", err
 	}
-	var answer struct {
-		CommitSHA string `json:"commit_sha"`
-	}
+	var answer json.RawMessage
 	headers := map[string]string{"Content-Type": form.FormDataContentType()}
 	if err := e.do(ctx, http.MethodPost, "/api/v1/source/upload", headers, &body, &answer); err != nil {
 		return "", err
 	}
-	if answer.CommitSHA == "" {
-		return "", fmt.Errorf("POST /api/v1/source/upload answered no commit_sha")
+	// A journey builds only a source the answer pins: ch- and the digest of the
+	// archive the API stored, with its size and apps.
+	sourceID, err := sourceupload.CheckAnswer(answer)
+	if err != nil {
+		return "", fmt.Errorf("POST /api/v1/source/upload: %w", err)
 	}
-	return answer.CommitSHA, nil
+	return sourceID, nil
 }
 
 func writePart(form *multipart.Writer, field, filename, contentType string, data []byte) error {
@@ -389,12 +414,81 @@ type ProjectStatus struct {
 	} `json:"active_release"`
 }
 
-// Status reads a project's status in an environment.
+// Status reads a project's status in an environment. The API reads it from env
+// and answers production for any other parameter (#639).
 func (e *Engine) Status(ctx context.Context, project, environment string) (ProjectStatus, error) {
 	var status ProjectStatus
-	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?environment=" + url.QueryEscape(environment)
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?env=" + url.QueryEscape(environment)
 	err := e.json(ctx, http.MethodGet, path, nil, nil, &status)
 	return status, err
+}
+
+// CreateProject creates a project and returns the team it belongs to. Unlike EnsureProject it
+// never deploys elsewhere: a refusal, by the plan or otherwise, is returned as it came.
+func (e *Engine) CreateProject(ctx context.Context, name string) (string, error) {
+	var created struct {
+		Team string `json:"team"`
+	}
+	if err := e.json(ctx, http.MethodPost, "/api/v1/projects", idempotencyKey(), map[string]string{"name": name}, &created); err != nil {
+		return "", err
+	}
+	if created.Team == "" {
+		return "", fmt.Errorf("POST /api/v1/projects answered no team for %s", name)
+	}
+	return created.Team, nil
+}
+
+// projectDeletion is the deletion a DELETE of a project answers with 202 (#1011).
+type projectDeletion struct {
+	State     string `json:"state"`
+	Step      string `json:"step"`
+	LastError string `json:"last_error"`
+	StatusURL string `json:"status_url"`
+}
+
+// DeleteProject deletes a project and, with it, its environments on every cell, and
+// returns once the deletion finished: the API answers 202 and deletes in the background,
+// retrying until it is done, so ctx bounds the wait. A project that is already gone (404)
+// counts as deleted, so a clean-up can run twice. An API that deletes before it answers
+// (200) is done at once.
+func (e *Engine) DeleteProject(ctx context.Context, name string) error {
+	var deletion projectDeletion
+	err := e.json(ctx, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(name), idempotencyKey(), nil, &deletion)
+	if err != nil || deletion.StatusURL == "" {
+		return ignoreGone(err)
+	}
+	for deletion.State != "deleted" {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the deletion of project %s did not finish (step %q, last error %q): %w",
+				name, deletion.Step, deletion.LastError, ctx.Err())
+		case <-time.After(e.deletionPoll):
+		}
+		var current projectDeletion
+		if err := e.json(ctx, http.MethodGet, deletion.StatusURL, nil, nil, &current); err != nil {
+			if ctx.Err() != nil {
+				continue // reported with the last state read
+			}
+			return fmt.Errorf("follow the deletion of project %s: %w", name, err)
+		}
+		current.StatusURL = deletion.StatusURL
+		deletion = current
+	}
+	return nil
+}
+
+// DeleteTenant asks for the deletion of a team. A team that is already gone (404) counts
+// as deleted.
+func (e *Engine) DeleteTenant(ctx context.Context, id string) error {
+	return ignoreGone(e.json(ctx, http.MethodDelete, "/api/v1/tenants/"+url.PathEscape(id), idempotencyKey(), nil, nil))
+}
+
+func ignoreGone(err error) error {
+	var refusal *EngineRefusal
+	if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // SetSecret sets one secret of an app. The value is sent and never echoed.
@@ -404,11 +498,58 @@ func (e *Engine) SetSecret(ctx context.Context, project, environment, app, name,
 	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
 }
 
+// Promote promotes the active release of an environment to another one and
+// returns the id of the release it created there.
+func (e *Engine) Promote(ctx context.Context, project, from, to string) (string, error) {
+	var answer struct {
+		NewRelease string `json:"new_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/promote"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"from": from, "to": to}, &answer); err != nil {
+		return "", err
+	}
+	if answer.NewRelease == "" {
+		return "", fmt.Errorf("POST %s answered no new_release", path)
+	}
+	return answer.NewRelease, nil
+}
+
+// Rollback brings the previous release of an environment back and returns its
+// id. The answer comes before the cells run it: the release is the active one
+// once the rollback completed.
+func (e *Engine) Rollback(ctx context.Context, project, environment string) (string, error) {
+	var answer struct {
+		ReactivatedRelease string `json:"reactivated_release"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/rollback"
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), map[string]string{"environment": environment}, &answer); err != nil {
+		return "", err
+	}
+	if answer.ReactivatedRelease == "" {
+		return "", fmt.Errorf("POST %s answered no reactivated_release", path)
+	}
+	return answer.ReactivatedRelease, nil
+}
+
 // Scale sets the replica count of an app.
 func (e *Engine) Scale(ctx context.Context, project, environment, app string, replicas int) error {
+	_, err := e.ScaleAnswer(ctx, project, environment, app, replicas)
+	return err
+}
+
+// ScaleAnswer is Scale, and returns the status the API answered: "applied",
+// "no_change", "saved", or "queued" when another Argo CD operation of the
+// environment held the sync back and the API queued it (#686).
+func (e *Engine) ScaleAnswer(ctx context.Context, project, environment, app string, replicas int) (string, error) {
+	var answer struct {
+		Status string `json:"status"`
+	}
 	path := "/api/v1/projects/" + url.PathEscape(project) + "/scale"
 	body := map[string]any{"environment": environment, "app": app, "replicas": replicas}
-	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
+	if err := e.json(ctx, http.MethodPost, path, idempotencyKey(), body, &answer); err != nil {
+		return "", err
+	}
+	return answer.Status, nil
 }
 
 // Autoscale saves an autoscaling range for an app, with CPU and memory
@@ -509,6 +650,73 @@ func CallApp(ctx context.Context, client *http.Client, appURL, pathAndQuery stri
 	return status, err
 }
 
+// BurstApp sends n GETs of pathAndQuery to the app from workers goroutines at once and
+// counts the statuses. A transport error ends it: a refusal for the rate is a status, not a
+// failed connection.
+func BurstApp(ctx context.Context, client *http.Client, appURL, pathAndQuery string, n, workers int) (map[int]int, error) {
+	target := strings.TrimRight(appURL, "/") + pathAndQuery
+	client = keepConnectionPerWorker(client, workers)
+	defer client.CloseIdleConnections()
+	jobs := make(chan struct{}, n)
+	for range n {
+		jobs <- struct{}{}
+	}
+	close(jobs)
+	var (
+		mu       sync.Mutex
+		statuses = map[int]int{}
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range jobs {
+				status, _, err := getApp(ctx, client, target)
+				mu.Lock()
+				if err != nil && firstErr == nil {
+					firstErr = err
+				}
+				if err == nil {
+					statuses[status]++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return statuses, fmt.Errorf("burst to %s: %w", target, firstErr)
+	}
+	return statuses, nil
+}
+
+// keepConnectionPerWorker returns a copy of client whose transport keeps one connection for
+// each of workers. The default transport keeps two per host, so the other workers open
+// a new TLS connection for nearly every request, and on a loaded host the burst never
+// reaches the rate a rate limit refuses (staging, 09ff36b: 162 a second).
+func keepConnectionPerWorker(client *http.Client, workers int) *http.Client {
+	base, ok := client.Transport.(*http.Transport)
+	if client.Transport == nil {
+		base, ok = http.DefaultTransport.(*http.Transport)
+	}
+	if !ok {
+		return client
+	}
+	transport := base.Clone()
+	transport.MaxIdleConnsPerHost = workers
+	// No more connections than workers: a dial that loses the race to a freed connection
+	// would otherwise be closed for want of an idle slot.
+	transport.MaxConnsPerHost = workers
+	if transport.MaxIdleConns != 0 && transport.MaxIdleConns < workers {
+		transport.MaxIdleConns = workers
+	}
+	copied := *client
+	copied.Transport = transport
+	return &copied
+}
+
 func getApp(ctx context.Context, client *http.Client, target string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -521,6 +729,19 @@ func getApp(ctx context.Context, client *http.Client, target string) (int, []byt
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, raw, err
+}
+
+// allowedImagePrefix finds the prefix in a registry policy's CEL rule,
+// `c.image.startsWith("<prefix>")`, with either quote.
+var allowedImagePrefix = regexp.MustCompile(`image\.startsWith\(["']([^"']+)["']\)`)
+
+// AllowedImagePrefix returns the image prefix a cell's registry policy admits, from the
+// policy's CEL expression; "" when the expression names none.
+func AllowedImagePrefix(expression string) string {
+	if m := allowedImagePrefix.FindStringSubmatch(expression); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // Kubectl runs kubectl with args and returns its standard output.
@@ -619,4 +840,250 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+// DatabaseEntryEnv names the platform's database entry as host:port, the address a
+// customer's app opens its database connections to. Empty where the environment has no
+// public database entry.
+const DatabaseEntryEnv = "LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY"
+
+// DialAnswer is what the probe app's /dial route says about one connection it tried.
+type DialAnswer struct {
+	Connected bool    `json:"connected"`
+	Error     *string `json:"error"`
+	MS        int     `json:"ms"`
+}
+
+// TimedOut reports a connection the network dropped, the way a NetworkPolicy refuses one,
+// as opposed to one a host answered and refused.
+func (a DialAnswer) TimedOut() bool {
+	return !a.Connected && a.Error != nil && *a.Error == "ETIMEDOUT"
+}
+
+func (a DialAnswer) String() string {
+	if a.Connected {
+		return fmt.Sprintf("connected in %d ms", a.MS)
+	}
+	reason := "no error code"
+	if a.Error != nil {
+		reason = *a.Error
+	}
+	return fmt.Sprintf("not connected (%s) after %d ms", reason, a.MS)
+}
+
+// ProbeDial asks the probe app to open a connection to host:port from inside its pod, with
+// a TLS handshake when useTLS is set, and returns what it saw.
+func ProbeDial(ctx context.Context, client *http.Client, appURL, host string, port int, useTLS bool) (DialAnswer, error) {
+	var answer DialAnswer
+	query := url.Values{"host": {host}, "port": {strconv.Itoa(port)}}
+	if useTLS {
+		query.Set("tls", "1")
+	}
+	status, raw, err := getApp(ctx, client, strings.TrimRight(appURL, "/")+"/dial?"+query.Encode())
+	if err != nil {
+		return answer, err
+	}
+	if status != http.StatusOK {
+		return answer, fmt.Errorf("GET /dial for %s:%d on the app answered HTTP %d", host, port, status)
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return answer, fmt.Errorf("GET /dial for %s:%d on the app: the answer is not JSON: %w", host, port, err)
+	}
+	return answer, nil
+}
+
+// SplitHostPort reads a host:port value, such as DatabaseEntryEnv's.
+func SplitHostPort(value string) (string, int, error) {
+	host, rawPort, err := net.SplitHostPort(value)
+	if err != nil {
+		return "", 0, err
+	}
+	port, err := strconv.Atoi(rawPort)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("%q has no valid port", value)
+	}
+	return host, port, nil
+}
+
+// ClusterNodeAddress returns the internal address of the first node of a cluster: an
+// address in the VPC that no tenant app may reach.
+func ClusterNodeAddress(ctx context.Context, kubectl Kubectl, kubeContext string) (string, error) {
+	out, err := kubectl(ctx, "--context", kubeContext, "get", "nodes", "-o",
+		`jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}`)
+	if err != nil {
+		return "", err
+	}
+	address := strings.TrimSpace(out)
+	if net.ParseIP(address) == nil {
+		return "", fmt.Errorf("the first node of %s has no internal address: %q", kubeContext, address)
+	}
+	return address, nil
+}
+
+// ServiceNodePort returns the node port a Service publishes for one of its ports.
+func ServiceNodePort(ctx context.Context, kubectl Kubectl, kubeContext, namespace, service string, port int) (int, error) {
+	out, err := kubectl(ctx, "--context", kubeContext, "-n", namespace, "get", "service", service, "-o",
+		fmt.Sprintf("jsonpath={.spec.ports[?(@.port==%d)].nodePort}", port))
+	if err != nil {
+		return 0, err
+	}
+	nodePort, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil || nodePort == 0 {
+		return 0, fmt.Errorf("service %s/%s on %s publishes no node port for %d: %q", namespace, service, kubeContext, port, out)
+	}
+	return nodePort, nil
+}
+
+// PoolerTargetEnv says where the tenant database pooler sits inside the network, the address
+// the app lifecycle journey checks a tenant app cannot reach. "traefik-node-port" is the node
+// port Traefik publishes the pooler on, at a node of the cluster (staging). "pooler-pod" is the
+// address of a pooler pod, which on the VPC CNI is an address in the VPC (preprod, where
+// Traefik publishes no database port).
+const PoolerTargetEnv = "LOOP_RUNTIME_DOGFOOD_POOLER_TARGET"
+
+// tenantPoolerName is the Service of the tenant pooler, and its EndpointSlices' label value.
+const tenantPoolerName = "tenant-postgres-1-pooler"
+
+// PoolerAddress returns the host and port where target (the value of PoolerTargetEnv) finds
+// the tenant pooler on kubeContext.
+func PoolerAddress(ctx context.Context, kubectl Kubectl, kubeContext, target string) (string, int, error) {
+	switch target {
+	case "traefik-node-port":
+		node, err := ClusterNodeAddress(ctx, kubectl, kubeContext)
+		if err != nil {
+			return "", 0, err
+		}
+		port, err := ServiceNodePort(ctx, kubectl, kubeContext, "traefik", "traefik", 5432)
+		if err != nil {
+			return "", 0, err
+		}
+		return node, port, nil
+	case "pooler-pod":
+		out, err := kubectl(ctx, "--context", kubeContext, "-n", tenantDatabasesNamespace, "get", "endpointslices",
+			"-l", "kubernetes.io/service-name="+tenantPoolerName, "-o",
+			`jsonpath={.items[0].ports[0].port}{range .items[*].endpoints[*]} {.addresses[0]}{end}`)
+		if err != nil {
+			return "", 0, err
+		}
+		fields := strings.Fields(out)
+		if len(fields) < 2 {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no pod address: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		port, err := strconv.Atoi(fields[0])
+		if err != nil || port < 1 || port > 65535 {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no valid port: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		if net.ParseIP(fields[1]) == nil {
+			return "", 0, fmt.Errorf("the pooler %s/%s on %s has no valid pod address: %q", tenantDatabasesNamespace, tenantPoolerName, kubeContext, out)
+		}
+		return fields[1], port, nil
+	default:
+		return "", 0, fmt.Errorf("%s is %q: it must be traefik-node-port or pooler-pod", PoolerTargetEnv, target)
+	}
+}
+
+// ProbeFill asks the probe app to write mb MiB to its /tmp and returns the pod that took
+// the request. The app answers before it writes.
+func ProbeFill(ctx context.Context, client *http.Client, appURL string, mb int) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(appURL, "/")+"/fill?mb="+strconv.Itoa(mb), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		return "", fmt.Errorf("POST /fill on the app answered HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+	}
+	var answer struct {
+		Pod string `json:"pod"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Pod == "" {
+		return "", fmt.Errorf("POST /fill on the app: no pod in the answer %q", truncate(string(raw), 200))
+	}
+	return answer.Pod, nil
+}
+
+// PodState is what the journey reads of one pod.
+type PodState struct {
+	Name     string
+	Phase    string
+	Reason   string
+	Message  string
+	Node     string
+	Restarts int
+	// PriorityClass is the pod's spec.priorityClassName.
+	PriorityClass string
+}
+
+// AppPods lists the pods of an app (label app=<name>) in a namespace of one cell.
+func AppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app string) ([]PodState, error) {
+	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "pods", "-l", "app="+app, "-o", "json")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Spec struct {
+				NodeName          string `json:"nodeName"`
+				PriorityClassName string `json:"priorityClassName"`
+			} `json:"spec"`
+			Status struct {
+				Phase             string `json:"phase"`
+				Reason            string `json:"reason"`
+				Message           string `json:"message"`
+				ContainerStatuses []struct {
+					RestartCount int `json:"restartCount"`
+				} `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("pods of %s in %s on %s: %w", app, namespace, cell, err)
+	}
+	pods := make([]PodState, 0, len(list.Items))
+	for _, item := range list.Items {
+		pod := PodState{
+			Name: item.Metadata.Name, Phase: item.Status.Phase, Reason: item.Status.Reason,
+			Message: item.Status.Message, Node: item.Spec.NodeName,
+			PriorityClass: item.Spec.PriorityClassName,
+		}
+		for _, c := range item.Status.ContainerStatuses {
+			pod.Restarts += c.RestartCount
+		}
+		pods = append(pods, pod)
+	}
+	return pods, nil
+}
+
+// TenantPriorityClass returns the PriorityClass a tenant's app pods run at: the class of the
+// plan on its Tenant CR, in the core cluster (getloopscale/loop-runtime#682).
+func TenantPriorityClass(ctx context.Context, kubectl Kubectl, coreContext, tenantID string) (string, error) {
+	out, err := kubectl(ctx, "--context", coreContext, "-n", "loop-runtime-system", "get",
+		"tenants.runtime.getloopscale.com", tenantID, "-o", "jsonpath={.spec.plan}")
+	if err != nil {
+		return "", err
+	}
+	plan := strings.TrimSpace(out)
+	if plan == "" {
+		return "", fmt.Errorf("the Tenant CR %s has no plan", tenantID)
+	}
+	return apiv1.PlanTier(plan).PriorityClass().Name, nil
+}
+
+// EvictedForDisk reports a pod the kubelet evicted because it used more disk than declared:
+// a scratch volume past its sizeLimit or a container past its ephemeral storage limit.
+func (p PodState) EvictedForDisk() bool {
+	return p.Phase == "Failed" && p.Reason == "Evicted" &&
+		(strings.Contains(p.Message, "exceeds the limit") || strings.Contains(p.Message, "ephemeral-storage") ||
+			strings.Contains(p.Message, "ephemeral local storage"))
 }

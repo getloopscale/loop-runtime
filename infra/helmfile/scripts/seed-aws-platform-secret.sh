@@ -22,13 +22,15 @@ log() { printf '[seed-aws-platform-secret] %s\n' "$*" >&2; }
 command -v aws >/dev/null || { log "ERROR: aws CLI not on PATH"; exit 2; }
 command -v python3 >/dev/null || { log "ERROR: python3 not on PATH"; exit 2; }
 command -v openssl >/dev/null || { log "ERROR: openssl not on PATH"; exit 2; }
+ops_dir=""
 
 current="$(aws secretsmanager get-secret-value --secret-id "$SECRET_ID" --query SecretString --output text)"
 
 # key=generator. hex32 is 32 random bytes as hex (the API's AES key format, and a safe
 # password alphabet for URIs); alnum32 is 32 characters for the Ory cookie/cipher keys,
 # which require at least 32; placeholder marks a credential a third party issues;
-# ed25519 is a signing key pair, made by openssl.
+# ed25519 is a signing key pair, made by openssl; noreply-email is hex32 at the reserved
+# .invalid domain (RFC 2606), an address no mail can reach.
 generated="$(CURRENT="$current" python3 -I - <<'PY'
 import base64, json, os, secrets, string, subprocess, sys
 
@@ -40,6 +42,10 @@ wanted = {
     "api-argo-callback-secret": "hex32",
     "api-secret-encryption-key": "hex32",
     "service-auth-secret": "hex32",
+    # The operator secret of loop-runtime-api's admin routes (X-Service-Auth on
+    # /api/v1/admin/*), apart from the one loop-console holds. The validation run pins a
+    # tenant on every cell with it.
+    "api-admin-service-auth-secret": "hex32",
     "edge-route-token": "hex32",
     "session-token-secret": "hex32",
     "kratos-secret-default": "alnum32",
@@ -85,6 +91,19 @@ wanted = {
     "loopdatabases-provisioner-password": "hex32",
     # The database proxy's credential for loopdatabases' lookup route (loop-databases#5).
     "loopdatabases-proxy-key": "hex32",
+    # LoopSandbox: its PostgreSQL password, the key that seals snapshots and paused
+    # sandboxes, and the key that seals the secrets tenants store.
+    "loopsandbox-db-password": "hex32",
+    "loopsandbox-snapshot-key": "hex32",
+    "loopsandbox-secrets-key": "hex32",
+    # Grafana's admin login, email and password, where the environment serves Grafana at
+    # a public host (environments/<env>.yaml grafana.publicHost). Grafana takes the email
+    # as a login too, so it is random rather than its default admin@localhost. A host
+    # that keeps its own values in platform-issued-keys.json writes them over these after
+    # the seed.
+    "grafana-admin-user": "hex32",
+    "grafana-admin-email": "noreply-email",
+    "grafana-admin-password": "hex32",
     # OpenAI issues the key loopmem and looprag embed with. Until the operator puts the
     # real one in the secret, the first embedding call fails with OpenAI's own refusal.
     "data-plane-openai-api-key": "placeholder",
@@ -101,6 +120,11 @@ wanted = {
     # (getloopscale/loop-runtime#399); its public half goes to
     # service-auth-mcp-ed25519-public-key.
     "service-auth-mcp-ed25519-private-key": "ed25519",
+    # Argo CD's argocd-secret (#1002): the key its server signs sessions and tokens with,
+    # and the admin password. The bcrypt hash Argo CD reads of that password is made
+    # below, by loop-runtime-ops, because Python's standard library has no bcrypt.
+    "argocd-server-secretkey": "hex32",
+    "argocd-admin-password": "hex32",
 }
 
 
@@ -134,6 +158,8 @@ for key, kind in wanted.items():
         doc[key] = secrets.token_hex(32)
     elif kind == "ed25519":
         doc[key] = ed25519_private_key()
+    elif kind == "noreply-email":
+        doc[key] = secrets.token_hex(32) + "@users.noreply.invalid"
     else:
         doc[key] = "".join(secrets.choice(alphabet) for _ in range(32))
     added.append(key)
@@ -149,6 +175,30 @@ print(json.dumps({"added": added, "doc": doc}))
 PY
 )"
 
+# The admin password's bcrypt hash and the time it was set, kept as a pair with the
+# password: made when the hash is missing or no longer matches (an operator rotated the
+# password). The password goes to loop-runtime-ops on its standard input only.
+ops="${LOOP_RUNTIME_OPS:-}"
+if [[ -z "$ops" ]]; then
+  command -v go >/dev/null || { log "ERROR: go not on PATH, and LOOP_RUNTIME_OPS names no loop-runtime-ops"; exit 2; }
+  ops_dir="$(mktemp -d)"
+  trap 'rm -rf "$ops_dir"' EXIT
+  ops="$ops_dir/loop-runtime-ops"
+  (cd "$(dirname "$0")/../../../cmd/loop-runtime-ops" && GOWORK=off go build -buildvcs=false -o "$ops" .)
+fi
+field() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)["doc"].get(sys.argv[1], ""))' "$1" <<<"$generated"; }
+admin_hash="$(field argocd-admin-password-bcrypt)"
+if [[ -z "$admin_hash" ]] || ! field argocd-admin-password | tr -d '\n' | "$ops" argocd-admin-hash --check "$admin_hash"; then
+  admin_hash="$(field argocd-admin-password | tr -d '\n' | "$ops" argocd-admin-hash)"
+  generated="$(ADMIN_HASH="$admin_hash" MTIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" python3 -I -c '
+import json, os, sys
+g = json.load(sys.stdin)
+g["doc"]["argocd-admin-password-bcrypt"] = os.environ["ADMIN_HASH"]
+g["doc"]["argocd-admin-password-mtime"] = os.environ["MTIME"]
+g["added"] += ["argocd-admin-password-bcrypt", "argocd-admin-password-mtime"]
+print(json.dumps(g))' <<<"$generated")"
+fi
+
 added="$(python3 -I -c 'import json,sys; print(" ".join(json.load(sys.stdin)["added"]))' <<<"$generated")"
 if [[ -z "$added" ]]; then
   log "$SECRET_ID already holds every key; nothing to do"
@@ -156,7 +206,7 @@ if [[ -z "$added" ]]; then
 fi
 
 tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+trap 'rm -f "$tmp"; rm -rf "${ops_dir:-}"' EXIT
 chmod 600 "$tmp"
 python3 -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["doc"]))' <<<"$generated" >"$tmp"
 aws secretsmanager put-secret-value --secret-id "$SECRET_ID" --secret-string "file://$tmp" >/dev/null

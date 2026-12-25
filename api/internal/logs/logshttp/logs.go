@@ -11,6 +11,7 @@ package logshttp
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/logs"
 
@@ -118,10 +120,6 @@ var errLogsUnavailable = loopruntimeerrors.NewLoopRuntimeError("LOGS_UNAVAILABLE
 type LogsHandler struct {
 	builds  LogBuildStore
 	querier LogQuerier
-	// debugAuthorized decides whether a request may use ?mode=debug (plan
-	// J-17 Layer 3). Nil refuses everyone: dashboard user JWTs never enable
-	// debug, only an operator the router vouches for.
-	debugAuthorized func(*http.Request) bool
 }
 
 // NewLogsHandler creates a new LogsHandler.
@@ -132,12 +130,72 @@ func NewLogsHandler(builds LogBuildStore, querier LogQuerier) *LogsHandler {
 	}
 }
 
-// WithDebugAuthorizer returns a copy of the handler that admits ?mode=debug
-// for the requests authorized reports true for.
-func (h *LogsHandler) WithDebugAuthorizer(authorized func(*http.Request) bool) *LogsHandler {
-	withDebug := *h
-	withDebug.debugAuthorized = authorized
-	return &withDebug
+// logQueryOpts reads tail, step and since from the query.
+func logQueryOpts(r *http.Request) LogQueryOpts {
+	opts := LogQueryOpts{}
+	if tailStr := r.URL.Query().Get("tail"); tailStr != "" {
+		if limit, parseErr := strconv.Atoi(tailStr); parseErr == nil && limit > 0 {
+			opts.Limit = limit
+		}
+	}
+	if step := r.URL.Query().Get("step"); step != "" {
+		opts.Step = step
+	}
+	// Beta Logs Gate Criterion 7 — `since` query param. Accepts both
+	// raw seconds ("3600") and Go duration syntax ("24h", "7d" via "168h").
+	// "d" is normalized to "24h" before time.ParseDuration so the
+	// operator runbook can document "--since 7d" without users having
+	// to know Go's `time.ParseDuration` quirks (Go doesn't natively
+	// support "d" — minutes/hours only).
+	if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
+		if secs := parseSinceParam(sinceStr); secs > 0 {
+			opts.SinceSeconds = secs
+		}
+	}
+	return opts
+}
+
+// AdminGet handles GET /api/v1/admin/tenants/{tenant}/builds/{id}/logs: a build's
+// unfiltered output, every container line including the raw main-container stdout, for
+// operators. The router puts it behind the admin service secret; apiEnabled is
+// LOOP_RUNTIME_ADMIN_API. The lookup runs within the tenant's scope, because the admin
+// route has no user context and the request pool's row security needs one.
+func (h *LogsHandler) AdminGet(apiEnabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !apiEnabled {
+			httpio.WriteCodeErrorJSON(w, http.StatusNotFound, "NOT_FOUND", "Endpoint not available.")
+			return
+		}
+		tenantID, buildID := chi.URLParam(r, "tenant"), chi.URLParam(r, "id")
+		if tenantID == "" || buildID == "" {
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("tenant and build ID are required"))
+			return
+		}
+		ctx := dbtx.WithTenantScope(r.Context(), tenantID)
+		build, err := h.builds.GetByIDForTenant(ctx, tenantID, buildID)
+		if errors.Is(err, loopruntimeerrors.ErrBuildNotFound) || (err == nil && build == nil) {
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrBuildNotFound)
+			return
+		}
+		if err != nil {
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
+			return
+		}
+		opts := logQueryOpts(r)
+		opts.Debug = true
+		entries, err := h.querier.QueryBuildLogs(ctx, buildID, opts)
+		if err != nil {
+			slog.ErrorContext(ctx, "admin build logs query failed", "build_id", buildID, "error", err)
+			httpio.WriteLoopRuntimeError(w, errLogsUnavailable)
+			return
+		}
+		if entries == nil {
+			entries = []LogEntry{}
+		}
+		httpio.WriteJSON(w, http.StatusOK, logsResponse{
+			BuildID: build.ID, Status: build.Status, Entries: entries, TotalLines: len(entries),
+		})
+	}
 }
 
 // Get handles GET /api/v1/builds/{id}/logs.
@@ -167,40 +225,14 @@ func (h *LogsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse query parameters
-	opts := LogQueryOpts{}
-	if tailStr := r.URL.Query().Get("tail"); tailStr != "" {
-		if limit, parseErr := strconv.Atoi(tailStr); parseErr == nil && limit > 0 {
-			opts.Limit = limit
-		}
-	}
-	if step := r.URL.Query().Get("step"); step != "" {
-		opts.Step = step
-	}
-	// Beta Logs Gate Criterion 7 — `since` query param. Accepts both
-	// raw seconds ("3600") and Go duration syntax ("24h", "7d" via "168h").
-	// "d" is normalized to "24h" before time.ParseDuration so the
-	// operator runbook can document "--since 7d" without users having
-	// to know Go's `time.ParseDuration` quirks (Go doesn't natively
-	// support "d" — minutes/hours only).
-	if sinceStr := r.URL.Query().Get("since"); sinceStr != "" {
-		if secs := parseSinceParam(sinceStr); secs > 0 {
-			opts.SinceSeconds = secs
-		}
-	}
-
-	// Plan J-17 Layer 3 (2026-06-06): operator-only debug mode bypasses
-	// the user-facing filter. `?mode=debug` returns every container line
-	// including raw main-container stdout. Gated by the same LOOP_RUNTIME_ADMIN_API
-	// + X-Service-Auth pattern used by admin endpoints — a dashboard user
-	// JWT cannot enable it.
+	// The unfiltered output (plan J-17 Layer 3) is for operators, on the admin route
+	// (AdminGet), which the public edge refuses. This route refuses it to everyone, an
+	// operator's secret included (#1014).
 	if r.URL.Query().Get("mode") == "debug" {
-		if h.debugAuthorized == nil || !h.debugAuthorized(r) {
-			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrForbidden)
-			return
-		}
-		opts.Debug = true
+		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrForbidden)
+		return
 	}
+	opts := logQueryOpts(r)
 
 	// Query logs from Loki
 	entries, err := h.querier.QueryBuildLogs(r.Context(), buildID, opts)

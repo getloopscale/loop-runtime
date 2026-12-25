@@ -17,6 +17,8 @@
 # no policy-controller, producing orphaned resources.
 
 vaps:
+  # Cell delivery runs on cells only.
+  cellDelivery: false
   # The only policy this install exists for.
   protectPlatformDeletes: true
   # ADR D3 — Warn until T2.3 flips it, gated on the observation window.
@@ -103,8 +105,8 @@ clusterImagePolicy:
 # The `vap-delete-guardrail` gate therefore asserts "no cosign POLICY objects" (which would
 # be functional) rather than "no cosign-related object at all".
 
-# The chart's PrometheusRules cover cosign/sigstore, none of which run on core.
-# The D4 alert ships separately in task T2.1. `alerts.enabled: false` also leaves
+# No Prometheus on core reads a PrometheusRule: the metrics stores render the chart's alerts,
+# the delete guardrail's included, from its defaults. `alerts.enabled: false` also leaves
 # `alerts.sigstoreEnabled` at its default (false), so no sigstore rule or CronJob renders.
 #
 # This overlay used to carry a top-level `sigstoreEnabled: false` as well. No template

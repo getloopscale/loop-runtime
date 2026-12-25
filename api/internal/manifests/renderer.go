@@ -27,51 +27,15 @@ import (
 	"strings"
 )
 
-// K8sDoc is a single Kubernetes manifest document with metadata extracted
-// from the YAML header. Plan v1.2 T4.1 — typed output so downstream
-// consumers (kubeconform, drift detection, dispatch by Kind) can act on
-// structured fields instead of re-parsing the joined string.
+// K8sDoc is a single Kubernetes manifest document with the identity
+// IdentifyDocument reads from its structured fields. Plan v1.2 T4.1: typed
+// output so downstream consumers (kubeconform, drift detection, dispatch by
+// Kind) can act on structured fields instead of re-parsing the joined string.
 type K8sDoc struct {
 	Kind      string
 	Name      string
 	Namespace string
 	YAML      string
-}
-
-// kindFromYAML is a best-effort one-pass scanner that extracts `kind: X`
-// from the first 8 lines of a manifest body. K8sDoc carries the result so
-// downstream filters can skip the doc-parse round trip.
-func kindFromYAML(doc string) string {
-	return scanField(doc, "kind:")
-}
-
-func nameFromYAML(doc string) string {
-	return scanField(doc, "  name:")
-}
-
-func namespaceFromYAML(doc string) string {
-	return scanField(doc, "  namespace:")
-}
-
-func scanField(doc, prefix string) string {
-	// Scan up to the first 16 lines (covers apiVersion/kind/metadata block).
-	limit := 16
-	rest := doc
-	for i := 0; i < limit && rest != ""; i++ {
-		idx := strings.IndexByte(rest, '\n')
-		var line string
-		if idx < 0 {
-			line = rest
-			rest = ""
-		} else {
-			line = rest[:idx]
-			rest = rest[idx+1:]
-		}
-		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(line[len(prefix):])
-		}
-	}
-	return ""
 }
 
 // Concat joins K8sDoc.YAML payloads into a single multi-document YAML
@@ -173,19 +137,31 @@ type RenderInput struct {
 	// Configurable defaults (arch-cp-006). Zero values fall back to built-in defaults.
 	// B14 (MEET-2026-04-23-058): ClusterIssuerName is REQUIRED — no fallback.
 	// Set from Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER). Empty = RenderDocs error.
-	ClusterIssuerName    string // Required — no default; RenderDocs returns an error when empty
-	GatewayNamespace     string // Default: "loop-runtime-system"
-	DefaultCPURequest    string // Default: "100m"
-	DefaultMemoryRequest string // Default: "128Mi"
-	DefaultCPULimit      string // Default: "500m"
-	DefaultMemoryLimit   string // Default: "512Mi"
+	ClusterIssuerName string // Required — no default; RenderDocs returns an error when empty
+	GatewayNamespace  string // Default: "loop-runtime-system"
+
+	// CustomDomainTLSAtEdge is true where loop-edge terminates TLS for custom domains
+	// (Config.CustomDomainTLS "edge"). The customer's name then resolves to the edge, never
+	// to the cell, so the cell asks for no certificate for it: the domain's route serves the
+	// hop from the cell's origin load balancer with the certificate the cell already has.
+	CustomDomainTLSAtEdge bool
+	DefaultCPURequest     string // Default: "100m"
+	DefaultMemoryRequest  string // Default: "128Mi"
+	DefaultCPULimit       string // Default: "500m"
+	DefaultMemoryLimit    string // Default: "512Mi"
 
 	// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery fields.
 	//
 	// Plan is the tenant subscription plan ("starter", "pro", "team",
-	// "enterprise") used to select canary strategy steps (D2). Empty
-	// defaults to "starter" (most conservative).
+	// "enterprise"). It selects the canary strategy steps (D2) and the
+	// PriorityClass of the app pods (#682). Required: callers get it from
+	// ResolvePlan, the one source every render path reads.
 	Plan string
+
+	// AppRequestBodyLimit is the largest request body, in bytes, an app route of this tenant
+	// takes (getloopscale/loop-runtime#678), or NoRequestBodyLimit. Required when an app has
+	// a public route: callers get it from ResolveTenantPlan, with the plan.
+	AppRequestBodyLimit int64
 
 	// PrometheusAddress is the Prometheus URL the AnalysisTemplate queries
 	// (D6). Must be reachable from the workload cluster — for k3d local
@@ -216,14 +192,39 @@ type RenderInput struct {
 // B14 (MEET-2026-04-23-058): ClusterIssuerName is required. Callers MUST
 // populate it from Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER).
 func RenderDocs(input RenderInput) ([]K8sDoc, error) {
-	if input.ClusterIssuerName == "" {
-		return nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
-	}
-	scope, err := newRenderScope(input)
+	perApp, shared, err := renderAppDocs(input)
 	if err != nil {
 		return nil, err
 	}
-	var raw []string
+	var docs []K8sDoc
+	for _, d := range perApp {
+		docs = append(docs, d...)
+	}
+	return append(docs, shared...), nil
+}
+
+// renderAppDocs renders every app of the input, the documents of each app apart, and the
+// documents the environment's apps share (the interceptor's Service), in the order
+// RenderDocs emits them. A render that names one object twice, within an app or across two,
+// is refused before anything is written.
+func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
+	if input.ClusterIssuerName == "" {
+		return nil, nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
+	}
+	if input.Plan == "" {
+		return nil, nil, fmt.Errorf("manifests.Render: Plan is required: resolve it with ResolvePlan, so every render of a release names the same PriorityClass (#682)")
+	}
+	for _, app := range input.Apps {
+		if app.Type != ServiceTypeWorker && input.AppRequestBodyLimit == 0 {
+			return nil, nil, fmt.Errorf("manifests.Render: AppRequestBodyLimit is required for the route of app %q: resolve it with ResolveTenantPlan (#678)", app.Name)
+		}
+	}
+	scope, err := newRenderScope(input)
+	if err != nil {
+		return nil, nil, err
+	}
+	perApp := make([][]K8sDoc, 0, len(input.Apps))
+	var all []K8sDoc
 	for _, app := range input.Apps {
 		// T3.3 (plan simplify-deploy-loopzerokit-only v2.0): frontend/static delivery
 		// removed — the fixed stack is server|worker only (D5). Unknown/empty
@@ -232,22 +233,40 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 		if app.Type == ServiceTypeWorker {
 			render = renderWorkerApp
 		}
-		docs, err := render(scope, app)
+		raw, err := render(scope, app)
 		if err != nil {
-			return nil, fmt.Errorf("manifests: app %q: %w", app.Name, err)
+			return nil, nil, fmt.Errorf("manifests: app %q: %w", app.Name, err)
 		}
-		raw = append(raw, docs...)
+		docs := make([]K8sDoc, 0, len(raw))
+		for _, body := range raw {
+			docs = append(docs, K8sDoc{YAML: body})
+		}
+		perApp = append(perApp, docs)
+		all = append(all, docs...)
 	}
-	docs := make([]K8sDoc, 0, len(raw))
-	for _, body := range raw {
-		docs = append(docs, K8sDoc{
-			Kind:      kindFromYAML(body),
-			Name:      nameFromYAML(body),
-			Namespace: namespaceFromYAML(body),
-			YAML:      body,
-		})
+	sharedRaw, err := buildEnvironmentRouting(scope)
+	if err != nil {
+		return nil, nil, fmt.Errorf("manifests: environment routing: %w", err)
 	}
-	return docs, nil
+	shared := make([]K8sDoc, 0, len(sharedRaw))
+	for _, body := range sharedRaw {
+		shared = append(shared, K8sDoc{YAML: body})
+	}
+	all = append(all, shared...)
+	// Identity comes from each document's structured fields, and a render
+	// that names one object twice is refused before anything is written.
+	ids, err := CheckUniqueObjects(all)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := 0
+	for _, docs := range append(perApp, shared) {
+		for j := range docs {
+			docs[j].Kind, docs[j].Name, docs[j].Namespace = ids[i].Kind, ids[i].Name, ids[i].Namespace
+			i++
+		}
+	}
+	return perApp, shared, nil
 }
 
 // Render generates Kubernetes manifests (Deployment, Service, IngressRoute)
@@ -261,6 +280,23 @@ func Render(input RenderInput) (string, error) {
 	}
 	return Concat(docs), nil
 }
+
+// Disk an app may use on its node (getloopscale/loop-runtime#671). The root filesystem is
+// read only, so an app writes to /tmp and to its log, both on the node's disk. Without a
+// bound, one app fills the disk and the kubelet evicts its neighbours; with one, the
+// kubelet evicts that pod alone (observed on staging on 2026-12-16: an emptyDir over its
+// sizeLimit was evicted in about 35 seconds).
+//
+// The values are a first, conservative bound, to calibrate with usage measured per tenant:
+// 512Mi of /tmp matches the loopsandbox's ceiling for one tmpfs mount
+// (loopsandbox internal/runtime/container/config.go), and the 1Gi limit leaves room for
+// the container's logs beside a full /tmp. The operator's LimitRange gives the same
+// default to any container that does not declare it (TenantLimitDefaultEphemeralStorage).
+const (
+	AppTmpSizeLimit            = "512Mi"
+	AppEphemeralStorageRequest = "64Mi"
+	AppEphemeralStorageLimit   = "1Gi"
+)
 
 // --- Default resolution helpers (arch-cp-006) ---
 

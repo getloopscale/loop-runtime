@@ -1,8 +1,19 @@
-# Health probes: Traefik chart includes default livenessProbe and readinessProbe
-# on the traefik container (HTTP GET /ping on port 9000). These are built into
-# the chart and do not need explicit configuration in values.yaml.
-# livenessProbe: chart default (GET /ping)
-# readinessProbe: chart default (GET /ping)
+# --- Staying up on a slow host ---
+#
+# On 2026-12-21 the staging host ran at a load of 31 and both core replicas missed three
+# liveness probes of 2 s in the same minute. The kubelet restarted them together, and the
+# console and the API had no ingress for seconds (a cut build stream, 504s from the load
+# balancer). A slow Traefik is not a dead one, so the probes wait longer before acting, and the
+# CPU is not capped. The replicas are spread across nodes by values-spread.yaml.gotmpl.
+
+# Liveness restarts a Traefik that has not answered /ping for a minute (6 x 10 s, 5 s each).
+livenessProbe:
+  timeoutSeconds: 5
+  failureThreshold: 6
+# Readiness takes a replica out of the load balancer after 30 s of missed pings, not one.
+readinessProbe:
+  timeoutSeconds: 5
+  failureThreshold: 3
 
 # --- High Availability ---
 deployment:
@@ -11,30 +22,18 @@ deployment:
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
-  # Pin to policy/v1 — policy/v1beta1 was removed in K8s 1.25.
-  # CHG-2026-04-28-LAYERED-BOOTSTRAP iter 11: kubeconform validate:helmfile-templates
-  # caught traefik 28.3.0 chart defaulting to policy/v1beta1 when Capabilities are
-  # not provided (e.g. helmfile template without live cluster).
-  apiVersion: policy/v1
 
-affinity:
-  podAntiAffinity:
-    preferredDuringSchedulingIgnoredDuringExecution:
-      - weight: 100
-        podAffinityTerm:
-          topologyKey: kubernetes.io/hostname
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: traefik
-
-# --- Resources (sized for multi-tenant workloads with access logs + metrics) ---
+# --- Resources ---
+# Observed over three days on staging (core, cell-0, cell-1): CPU p95 21m and peak 35m per pod,
+# memory peak 160Mi. The CPU request keeps about three times the peak; there is no CPU limit, so
+# a burst is never throttled into missed probes. Memory is not compressible, so its limit
+# equals its request (Guaranteed for memory), above the observed peak.
 resources:
-  limits:
-    cpu: "500m"
-    memory: "256Mi"
   requests:
     cpu: "100m"
-    memory: "128Mi"
+    memory: "256Mi"
+  limits:
+    memory: "256Mi"
 
 # Hardened securityContext (INF-G08 + plan ADR D7).
 # Traefik binds port 8000/8443 (internal), with Service mapping 80/443. NET_BIND_SERVICE
@@ -58,7 +57,22 @@ securityContext:
       - ALL
 
 service:
-  type: LoadBalancer
+  spec:
+    type: LoadBalancer
+
+# The API, on an entry point that listens on the pod's loopback only (routerapi,
+# 127.0.0.1:9001, in additionalArguments) and serves /api alone. The cell operator reads each
+# replica's /api/rawdata through a port forward before it retires a Service, to know no replica
+# still routes to it: only a client allowed to create pods/portforward in this namespace
+# reaches it, and nothing reaches it over the network. The chart needs api.dashboard on to
+# render the route; the route leaves /dashboard out.
+api:
+  dashboard: true
+ingressRoute:
+  dashboard:
+    enabled: true
+    matchRule: PathPrefix(`/api`)
+    entryPoints: ["routerapi"]
 
 providers:
   kubernetesIngress:
@@ -69,23 +83,35 @@ providers:
 
 # --- Entrypoints ---
 ports:
+  # The internal entry point of /ping and the probes. 9000 as in the 28.x chart; the chart moved
+  # its default to 8080.
+  traefik:
+    port: 9000
   web:
     port: 8000
     expose:
       default: true
     exposedPort: 80
     protocol: TCP
-    # Redirect HTTP → HTTPS
-    redirectTo:
-      port: websecure
+    http:
+      # Redirect HTTP to HTTPS, as the 28.x chart's redirectTo did (not permanent).
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+      # Traefik 3.7.12+ warns at boot for an entry point without it. keep is the default and
+      # what every earlier release did: headers whose names differ only in `_` or `-` pass.
+      aliasHeadersStrategy: keep
   websecure:
     port: 8443
     expose:
       default: true
     exposedPort: 443
     protocol: TCP
-    tls:
-      enabled: true
+    http:
+      tls:
+        enabled: true
+      aliasHeadersStrategy: keep
   metrics:
     port: 9100
     expose:
@@ -113,6 +139,7 @@ ports:
 # readTimeout=60s (request body), web entryPoint=10s (ACME HTTP-01 + 80→443
 # redirect), and dialTimeout=30s preserved — none of those affect streaming.
 additionalArguments:
+  - "--entryPoints.routerapi.address=127.0.0.1:9001/tcp"
   - "--entryPoints.websecure.transport.respondingTimeouts.readTimeout=60s"
   - "--entryPoints.websecure.transport.respondingTimeouts.writeTimeout=300s"
   - "--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=600s"
@@ -130,24 +157,21 @@ metrics:
     addServicesLabels: true
 
 # --- Logging ---
-logs:
-  general:
-    format: json
-  access:
-    enabled: true
-    format: json
-    filters:
-      statusCodes:
-        - "400-599"
-      retryAttempts: true
-    fields:
-      headers:
-        defaultMode: drop
-        names:
-          Host: keep
-          X-Correlation-ID: keep
-          User-Agent: keep
-          # The chain of proxies in front of Traefik (Caddy and the ALB on staging,
-          # CloudFront and the ALB in production). The rate limits key on the client
-          # address picked from it (#393), and the log shows which address that is.
-          X-Forwarded-For: keep
+log:
+  format: json
+# Every request is logged. The 28.x chart read no `filters` under its `logs.access`, so the
+# "400-599" filter these values carried never applied, and nothing downstream expects it to.
+accessLog:
+  enabled: true
+  format: json
+  fields:
+    headers:
+      defaultMode: drop
+      names:
+        Host: keep
+        X-Correlation-ID: keep
+        User-Agent: keep
+        # The chain of proxies in front of Traefik (Caddy and the ALB on staging,
+        # CloudFront and the ALB in production). The rate limits key on the client
+        # address picked from it (#393), and the log shows which address that is.
+        X-Forwarded-For: keep

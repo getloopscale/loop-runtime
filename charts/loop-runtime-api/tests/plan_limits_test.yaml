@@ -1,0 +1,43 @@
+# helm-unittest: the plan limits route (getloopscale/loop-databases#18). The API checks a
+# caller's projected token with a TokenReview, which its service account may create only
+# through system:auth-delegator, and only when some service account may read the route.
+
+suite: plan limits route
+templates:
+  - clusterrolebinding-auth-delegator.yaml
+  - configmap.yaml
+
+tests:
+  - it: binds no TokenReview permission when nobody may read the route
+    template: clusterrolebinding-auth-delegator.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: binds the API's service account to system:auth-delegator when a reader is set
+    template: clusterrolebinding-auth-delegator.yaml
+    set:
+      config.planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ClusterRoleBinding
+      - equal:
+          path: roleRef.name
+          value: system:auth-delegator
+      - equal:
+          path: subjects[0].kind
+          value: ServiceAccount
+      - equal:
+          path: subjects[0].namespace
+          value: NAMESPACE
+
+  - it: hands the readers to the API
+    template: configmap.yaml
+    set:
+      config.planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
+    asserts:
+      - equal:
+          path: data.LOOP_RUNTIME_PLAN_LIMITS_READERS
+          value: system:serviceaccount:loop-runtime-data-plane:loopdatabases

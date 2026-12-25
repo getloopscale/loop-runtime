@@ -76,6 +76,18 @@ assembled, or when the decision gate has not been recorded.
 
 **A quarterly drill is mandatory**, with a broader annual DR exercise.
 
+### No root token left (OpenBao unsealed)
+
+The init ceremony revokes the root token. When an administrator needs one again:
+
+1. Record the decision and retrieve 3 recovery keys, as in phases 1 and 2 above.
+2. `infra/scripts/openbao/root-token-from-recovery-keys.sh /dev/shm/root-token`, with the keys
+   on standard input, one per line. It needs `kubectl exec` on the active OpenBao pod
+   (`OPENBAO_CONTEXT`, `OPENBAO_POD`).
+3. Do the work with the token, then `bao token revoke -self` and delete the file.
+
+Every staging deploy runs this with staging's own keys (`infra/staging/openbao-recovery-check.sh`).
+
 ## Vault / OpenBao supporting procedures
 
 | Procedure | Shape |
@@ -363,9 +375,8 @@ tunnel pod.
 
 ## Tenant correctness — quiet and expensive
 
-`LoopRuntimeMisplacedTenant` (5m) · `LoopRuntimeCellPinnerCRPatchDiverged` (2m) ·
-`LoopRuntimeTenantDeletionStuck` (5m) · `LoopRuntimeSBOMGenerationStalled` (5m) ·
-`LoopRuntimeWorkqueueTerminalWriteFailed` (2m).
+`MisplacedTenantDetected` (5m) · `LoopRuntimeCellPinnerCRPatchDiverged` (2m) ·
+`LoopRuntimeTenantDeletionStuck` (5m) · `LoopRuntimeSBOMGenerationStalled` (5m).
 
 These do not page loudly and cost the most when ignored — a misplaced tenant means routing
 and the database disagree about where a customer lives.
@@ -377,6 +388,23 @@ and the database disagree about where a customer lives.
 | `TenantReconcileBacklog` (5m) | `workqueue_depth{name=~"tenant\|environment\|application\|exposure"} > 50` | operator logs — a backlog is usually one slow reconcile blocking a queue, not global load |
 | `BuildFailureRateHigh` (5m) | >10% of builds FAILED over 5m | recent Argo Workflow failures; check whether one step (clone, sign, push) dominates |
 | `LoopRuntimeBuildQueueSlow` (5m) | `loop_runtime_build_queue_depth > 5` | `maxConcurrentBuildsPerCell` is 20 — a depth of 5 is early, not saturated |
+
+## Cell capacity
+
+The API admits every signup, deploy and scale against what the tenant's cell can still
+reach: the free CPU and memory of its last usage sample, minus what was admitted after
+that sample. A request that does not fit gets `503 CELL_CAPACITY_EXHAUSTED` with
+`Retry-After: 120` and a message naming the cell and the shortfall, before anything is
+written to GitOps.
+
+| Alert | Fires on | First look |
+|---|---|---|
+| `LoopRuntimeCellHeadroomLow` (10m) | `max by (cell) (loop_runtime_cell_reachable_cpu_millicores) < 1000` or memory under 1 GiB | which tenants grew on that cell (`environment_demands` by `cell_id`, newest `admitted_at`); raise the NodePool CPU limit of the cell or open a new cell before customers are refused |
+| `LoopRuntimeCellCapacityRefusals` | any increase of `loop_runtime_placement_capacity_refusals_total{reason}` in 10m | the API log line `placement: capacity refused` names the cell and the demand; `reason` says whether a signup, a deploy or a scale was refused. Same fix as above |
+
+The gauges come from the usage sampler. When no fresh sample exists, admission lets
+requests through and logs a warning, so a silent gauge with no refusals can mean the
+sampler stopped: check `loop_runtime_cell_reachable_cpu_millicores` has recent points.
 
 ## Sigstore storage
 
@@ -512,6 +540,64 @@ Rollback is the same values toggle.
 
 Separate runbooks covered delivery-security alerts and OpenBao audit alerts. Both are in git
 at the SHA above.
+
+OpenBao audits every request on two devices: `stdout`, which Promtail ships to Loki as
+`{loop_runtime_component="vault-audit"}`, and `file`, at `/openbao/audit/audit.log` on a volume
+of its own. It serves while one of them can record, and answers nothing when neither can.
+Values and tokens are HMACs in both. Below, `kubectl` means
+`kubectl --context <secrets cluster> -n secrets-system`.
+
+### VaultAuditDeviceWriteFailing
+
+1. `kubectl logs openbao-0 -c openbao | grep 'backend failed to log'` names the device.
+2. `kubectl exec openbao-0 -c openbao -- df -h /openbao/audit`. On a full volume, read why
+   rotation stopped (`kubectl logs openbao-0 -c audit-rotate`), copy the oldest
+   `audit.log.<n>` off the volume and delete it. OpenBao writes again on the next request,
+   with no restart.
+
+### VaultAuditFileDeviceMissing
+
+1. `kubectl logs openbao-0 -c openbao | grep 'sanity check failed'` says why the file could not
+   be opened at start.
+2. Make `/openbao/audit` writable by uid 100, then `kubectl delete pod openbao-0`. The KMS seal
+   unseals the new pod; requests fail until it has.
+
+### When Promtail ships no audit entry (VaultAuditLogStalled)
+
+1. `kubectl --context <secrets cluster> -n monitoring get pods -l app.kubernetes.io/name=promtail`
+   and the log of the one on OpenBao's node.
+2. The entries missing from Loki are in `/openbao/audit/audit.log` and its rotated files.
+
+## ArgoCDClusterWithoutController
+
+A cell's ClusterCredential asks Argo CD to manage it, and no application controller reports
+`argocd_cluster_info` for its API server: no controller reconciles the cell, and its
+Applications have no sync or health status. Deploys to that cell never become active.
+
+1. Each controller's view: `kubectl --context core -n argocd logs argocd-application-controller-<n>
+   | grep -E 'shard|Ignoring cluster'`. Every controller should name the same shard for the
+   cell, and one of them should not ignore it.
+2. The pin: the cell's Secret `argocd/cluster-<cell>` carries `shard`, below the controllers'
+   replica count, written from the ClusterCredential's `spec.argoCDShard`.
+3. Controllers that started with a split view keep it: `kubectl --context core -n argocd
+   rollout restart statefulset/argocd-application-controller`. In preprod, use the
+   `preprod-clusters` action `experiment` with `argocd-controller-restart`.
+
+## LoopRuntimeDeployDependencyDown
+
+No loop-runtime-api replica has reached a dependency of the deploy path (`argocd` or
+`gitea`) for 5 minutes. Deploys, rollbacks and promotions answer 503
+`DEPLOY_DEPENDENCY_UNAVAILABLE`; sign-in, projects, logs and the rest keep serving, because
+readiness checks only the database (#1016).
+
+1. What the API saw: `GET /api/v1/health/deep` shows each dependency as `connected`,
+   `auth_failed` or `unreachable`.
+2. `auth_failed`: the token the API sends was refused. For Argo CD, check the account and
+   token in the API's `ARGOCD_TOKEN` against `argocd-cm` and `argocd-secret`; for Gitea, the
+   API's `GITEA_TOKEN`.
+3. `unreachable`: check the dependency's pods and Service from core, and the network path
+   from the API's namespace.
+4. The alert clears 30 seconds after the dependency answers again; nothing has to restart.
 
 ## Related
 

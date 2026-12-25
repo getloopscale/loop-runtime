@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/planlimits"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
@@ -26,16 +28,75 @@ import (
 // tenants, so the Account plan of any sibling tenant is another tenant's row.
 // Measured against the migrated schema: a "pro" Account read "" through
 // loop_runtime_api and "pro" through loop_runtime_worker, for both lookups.
+//
+// The plan is the one the Account's standing grants (api/internal/billing/standing): a
+// subscription in Stripe's retries keeps its plan, a canceled one is Starter.
 type PlanLimitsStore struct {
 	DB db.DBTX
+	// Standing is the grace period policy the plan and the standing are evaluated with.
+	Standing standing.Policy
 }
 
 // NewPlanLimitsStore builds the adapter over a cross-tenant connection.
-func NewPlanLimitsStore(crossTenant db.DBTX) *PlanLimitsStore {
-	return &PlanLimitsStore{DB: crossTenant}
+func NewPlanLimitsStore(crossTenant db.DBTX, policy standing.Policy) *PlanLimitsStore {
+	return &PlanLimitsStore{DB: crossTenant, Standing: policy}
 }
 
-var _ enforcement.LimitsStore = (*PlanLimitsStore)(nil)
+var (
+	_ enforcement.LimitsStore           = (*PlanLimitsStore)(nil)
+	_ enforcement.AccountLimitOverrides = (*PlanLimitsStore)(nil)
+	_ planlimits.Store                  = (*PlanLimitsStore)(nil)
+	_ standing.Source                   = (*PlanLimitsStore)(nil)
+)
+
+// activeOverrides is the filter of the unexpired overrides of the Account of
+// tenant $1 (account_limit_overrides, migration 000096).
+const activeOverrides = ` FROM account_limit_overrides
+	WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1)
+	  AND (expires_at IS NULL OR expires_at > now())`
+
+// GetAccountLimitOverride answers the active override of metric for the
+// tenant's Account, and false when it has none or the one it has expired.
+func (s *PlanLimitsStore) GetAccountLimitOverride(ctx context.Context, tenantID, metric string) (int, bool, error) {
+	if s == nil || s.DB == nil {
+		return 0, false, fmt.Errorf("plan limits store: no database configured")
+	}
+	var limit int
+	err := s.DB.QueryRow(ctx, "SELECT hard_limit"+activeOverrides+" AND metric = $2", tenantID, metric).Scan(&limit)
+	if errors.Is(err, db.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("plan limits store: %s override for tenant %s: %w", metric, tenantID, err)
+	}
+	return limit, true, nil
+}
+
+// ListAccountLimitOverrides answers every active override of the tenant's
+// Account, by metric.
+func (s *PlanLimitsStore) ListAccountLimitOverrides(ctx context.Context, tenantID string) (map[string]int64, error) {
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("plan limits store: no database configured")
+	}
+	rows, err := s.DB.Query(ctx, "SELECT metric, hard_limit"+activeOverrides, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+	}
+	defer rows.Close()
+	overrides := map[string]int64{}
+	for rows.Next() {
+		var metric string
+		var limit int64
+		if err := rows.Scan(&metric, &limit); err != nil {
+			return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+		}
+		overrides[metric] = limit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("plan limits store: overrides for tenant %s: %w", tenantID, err)
+	}
+	return overrides, nil
+}
 
 // GetTenantPlan returns the plan a tenant is on: the plan of its Account's
 // active subscription, or ("", nil) when there is none: the onboarding
@@ -50,30 +111,33 @@ func (s *PlanLimitsStore) GetTenantPlan(ctx context.Context, tenantID string) (s
 }
 
 // GetAccountPlanByTenant resolves the plan of the tenant's Account (M4; one
-// subscription per Account since M2 — UNIQUE(account_id)), joining through
-// tenants.account_id (NOT NULL since M3 000044). Like GetTenantPlan, an
-// Account with no active subscription answers ("", nil): the Starter cap,
-// never an outage.
+// subscription per Account since M2, UNIQUE(account_id)), joining through
+// tenants.account_id (NOT NULL since M3 000044). It is the plan the Account's standing
+// grants. An Account with no subscription answers ("", nil): the Starter cap, never an
+// outage.
 func (s *PlanLimitsStore) GetAccountPlanByTenant(ctx context.Context, tenantID string) (string, error) {
-	return s.plan(ctx, "account plan", tenantID,
-		`SELECT plan FROM subscriptions
-		 WHERE account_id = (SELECT account_id FROM tenants WHERE id = $1)
-		   AND status IN ('active', 'trialing') LIMIT 1`)
+	st, found, err := s.accountStanding(ctx, tenantID)
+	if err != nil || !found {
+		return "", err
+	}
+	return st.Plan, nil
 }
 
-func (s *PlanLimitsStore) plan(ctx context.Context, what, tenantID, query string) (string, error) {
+// AccountStanding answers the standing of the tenant's Account.
+func (s *PlanLimitsStore) AccountStanding(ctx context.Context, tenantID string) (standing.Standing, error) {
+	st, _, err := s.accountStanding(ctx, tenantID)
+	return st, err
+}
+
+func (s *PlanLimitsStore) accountStanding(ctx context.Context, tenantID string) (standing.Standing, bool, error) {
 	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("plan limits store: no database configured")
+		return standing.Standing{}, false, fmt.Errorf("plan limits store: no database configured")
 	}
-	var plan string
-	err := s.DB.QueryRow(ctx, query, tenantID).Scan(&plan)
-	if errors.Is(err, db.ErrNoRows) {
-		return "", nil
-	}
+	st, found, err := readAccountStanding(s.DB.QueryRow(ctx, accountSubscriptionQuery, tenantID), s.Standing, tenantID)
 	if err != nil {
-		return "", fmt.Errorf("plan limits store: %s for tenant %s: %w", what, tenantID, err)
+		return standing.Standing{}, false, fmt.Errorf("plan limits store: %w", err)
 	}
-	return plan, nil
+	return st, found, nil
 }
 
 // GetLimits returns the (hard, soft) caps of a plan for a metric: a NULL
@@ -103,4 +167,43 @@ func (s *PlanLimitsStore) GetLimits(ctx context.Context, plan, metric string) (i
 		softVal = int(*soft)
 	}
 	return hardVal, softVal, nil
+}
+
+// TenantExists says whether a tenant row exists. Like the plan lookups it needs the
+// cross-tenant connection: `tenants` is under Row Level Security.
+func (s *PlanLimitsStore) TenantExists(ctx context.Context, tenantID string) (bool, error) {
+	if s == nil || s.DB == nil {
+		return false, fmt.Errorf("plan limits store: no database configured")
+	}
+	var exists bool
+	if err := s.DB.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM tenants WHERE id = $1)", tenantID).Scan(&exists); err != nil {
+		return false, fmt.Errorf("plan limits store: tenant %s: %w", tenantID, err)
+	}
+	return exists, nil
+}
+
+// ListLimits returns every limit of a plan, by metric, with NULL as nil (no limit). A plan
+// with no rows is an empty map.
+func (s *PlanLimitsStore) ListLimits(ctx context.Context, plan string) (map[string]planlimits.Limit, error) {
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("plan limits store: no database configured")
+	}
+	rows, err := s.DB.Query(ctx, "SELECT metric, hard_limit, soft_limit FROM plan_limits WHERE plan = $1", plan)
+	if err != nil {
+		return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+	}
+	defer rows.Close()
+	limits := map[string]planlimits.Limit{}
+	for rows.Next() {
+		var metric string
+		var limit planlimits.Limit
+		if err := rows.Scan(&metric, &limit.Hard, &limit.Soft); err != nil {
+			return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+		}
+		limits[metric] = limit
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("plan limits store: limits of plan %s: %w", plan, err)
+	}
+	return limits, nil
 }

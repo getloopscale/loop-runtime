@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -41,8 +40,7 @@ func newRuntimeFake(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 
 func managerOn(dyn *dynamicfake.FakeDynamicClient) *SecretK8sManager {
 	return &SecretK8sManager{
-		mgmtClient: fake.NewClientset(), runtimeDynamic: dyn, mgmtNamespace: "loop-runtime-system",
-		tenantCells: fixedCell("cell-0"), runtimeCellID: "cell-0",
+		runtimeDynamic: dyn, tenantCells: fixedCell("cell-0"), runtimeCellID: "cell-0",
 	}
 }
 
@@ -116,7 +114,7 @@ func TestEverySecretOfAnAppIsAnEntryOfOneExternalSecret(t *testing.T) {
 
 	// Act
 	for _, name := range []string{"PROBE_SECRET", "SECOND_SECRET"} {
-		if err := mgr.CreateSecret(context.Background(), shopSecret("api", name), "v"); err != nil {
+		if err := mgr.CreateSecret(context.Background(), shopSecret("api", name)); err != nil {
 			t.Fatalf("CreateSecret %s: %v", name, err)
 		}
 	}
@@ -162,7 +160,7 @@ func TestEnvironmentWideAndAppSecretsHaveSeparateExternalSecrets(t *testing.T) {
 
 	// Act
 	for _, ref := range []ports.SecretRef{shopSecret("", "SHARED_KEY"), shopSecret("api", "DB_URL")} {
-		if err := mgr.CreateSecret(context.Background(), ref, "v"); err != nil {
+		if err := mgr.CreateSecret(context.Background(), ref); err != nil {
 			t.Fatalf("CreateSecret %s: %v", ref.Name, err)
 		}
 	}
@@ -192,7 +190,7 @@ func TestWritingASecretReplacesThePerSecretExternalSecretsOfItsTarget(t *testing
 	mgr := managerOn(dyn)
 
 	// Act
-	if err := mgr.CreateSecret(context.Background(), shopSecret("api", "THIRD_SECRET"), "v"); err != nil {
+	if err := mgr.CreateSecret(context.Background(), shopSecret("api", "THIRD_SECRET")); err != nil {
 		t.Fatalf("CreateSecret: %v", err)
 	}
 
@@ -222,7 +220,7 @@ func TestDeletingASecretRemovesItsEntryFromTheExternalSecret(t *testing.T) {
 	dyn := newRuntimeFake()
 	mgr := managerOn(dyn)
 	for _, name := range []string{"PROBE_SECRET", "SECOND_SECRET"} {
-		if err := mgr.CreateSecret(context.Background(), shopSecret("api", name), "v"); err != nil {
+		if err := mgr.CreateSecret(context.Background(), shopSecret("api", name)); err != nil {
 			t.Fatalf("CreateSecret %s: %v", name, err)
 		}
 	}
@@ -247,7 +245,7 @@ func TestDeletingTheLastSecretOfATargetRemovesItsExternalSecret(t *testing.T) {
 	// Arrange
 	dyn := newRuntimeFake()
 	mgr := managerOn(dyn)
-	if err := mgr.CreateSecret(context.Background(), shopSecret("api", "PROBE_SECRET"), "v"); err != nil {
+	if err := mgr.CreateSecret(context.Background(), shopSecret("api", "PROBE_SECRET")); err != nil {
 		t.Fatalf("CreateSecret: %v", err)
 	}
 

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +55,11 @@ type ReleaseConvergenceStore interface {
 	GetByIDTx(ctx context.Context, tx db.DBTX, id string) (*db.Release, error)
 }
 
+// GitManifestReader reads manifests from the history of the GitOps repository.
+type GitManifestReader interface {
+	GetManifestsAtCommit(ctx context.Context, tenantID, projectID, env, commitSHA string) ([]byte, error)
+}
+
 // ReleaseConvergenceLoop asynchronously verifies that PENDING releases
 // converge (ArgoCD syncs and apps become healthy).
 //
@@ -90,6 +94,11 @@ type ReleaseConvergenceLoop struct {
 	// MEET-2026-03-31-023 T1-5: track sync retrigger attempts per release.
 	// Prevents infinite retry loops (max 3 retriggers per release).
 	syncRetriggers sync.Map // releaseID → int
+
+	// unhealthy is the last health verdict of each ACTIVE release, the state behind the
+	// drift and divergence gauges. Only healthCheckActiveReleases, which never overlaps
+	// itself, reads or writes it.
+	unhealthy map[healthKey]bool
 
 	// latest reads the newest release of an environment (set via
 	// WithLatestReleases). Nil skips the check for an overtaken release.
@@ -385,7 +394,10 @@ func (r *ReleaseConvergenceLoop) cancelOvertaken(ctx context.Context, release, n
 		"release_id", release.ID, "build_id", release.BuildID, "newer_release_id", newer.ID, "newer_build_id", newer.BuildID)
 	// deploy.sync_failed is the terminal event the CLI and the console already
 	// end a deploy on; the reason says this one did not fail on its own.
-	data := events.SafeJSONMarshal(map[string]interface{}{"status": "failed", "reason": reason, "superseded_by": newer.BuildID})
+	data := events.SafeJSONMarshal(map[string]interface{}{
+		"deploy_id": deriveDeployID(release.ID), "status": "failed", "reason": reason,
+		"reason_code": events.FailureSuperseded, "superseded_by": newer.BuildID,
+	})
 	if _, err := r.eventStore.Append(ctx, release.BuildID, "deploy.sync_failed", data); err != nil {
 		r.logger.Error("failed to emit deploy.sync_failed event", "release_id", release.ID, "error", err)
 	}
@@ -404,7 +416,8 @@ func (r *ReleaseConvergenceLoop) handleSyncTimeout(ctx context.Context, release 
 		"release_id", release.ID, "build_id", release.BuildID,
 		"elapsed", elapsed, "timeout", r.cfg.SyncTimeout)
 	deploycontracts.TerminateStuckSync(ctx, r.sync_, argoAppName, r.logger.With("release_id", release.ID, "reason", "sync_timeout"))
-	r.failRelease(ctx, release, r.syncTimeoutReason(ctx, release, argoAppName))
+	reason, outcome, code := r.syncTimeoutReason(ctx, release, argoAppName)
+	r.failRelease(ctx, release, reason, outcome, code)
 }
 
 // deployedAppNames lists the Kubernetes workload names ArgoCD health is filtered
@@ -560,7 +573,10 @@ func (r *ReleaseConvergenceLoop) activateRelease(ctx context.Context, release *d
 		"release_id", release.ID, "build_id", release.BuildID)
 }
 
-func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason string) {
+// failRelease ends a release as SYNC_FAILED. outcome is the metrics.DeploysTotal status:
+// metrics.DeployFailed or metrics.DeployAppUnhealthy. code is the reason_code both
+// terminal events carry.
+func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Release, reason, outcome string, code events.FailureReason) {
 	err := r.locker.WithLock(ctx, release.TenantID, release.ProjectID, release.Environment, func(tx db.DBTX) error {
 		_, err := r.releaseStore.UpdateStatus(ctx, tx, release.ID, string(statemachine.RPEventSyncFailed))
 		return err
@@ -572,6 +588,7 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 		return
 	}
 
+	metrics.DeploysTotal.WithLabelValues(release.TenantID, release.Environment, outcome).Inc()
 	r.logger.Warn("release convergence: release failed",
 		"release_id", release.ID, "reason", reason)
 	notifyDeployFailed(ctx, DeployFailure{
@@ -580,8 +597,10 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 
 	// Emit SSE event
 	failedData := events.SafeJSONMarshal(map[string]interface{}{
-		"status": "failed",
-		"reason": reason,
+		"deploy_id":   deriveDeployID(release.ID),
+		"status":      "failed",
+		"reason":      reason,
+		"reason_code": code,
 	})
 	if _, err := r.eventStore.Append(ctx, release.BuildID, "deploy.sync_failed", failedData); err != nil {
 		r.logger.Error("failed to emit deploy.sync_failed event", "release_id", release.ID, "error", err)
@@ -596,10 +615,15 @@ func (r *ReleaseConvergenceLoop) failRelease(ctx context.Context, release *db.Re
 	// canary-specific event surfaces reason + weight + step for Pro/Team
 	// canary visibility.
 	if isRolloutBackedRelease(release) {
-		abortReason := classifyAbortReason(reason)
+		// The loop fails a release only when its pods did not become healthy in
+		// time, so the abort is pod-unhealthy whatever the text says: the text
+		// names the app and its probe path, and no word in them may pick the
+		// cause. The loop does not observe the canary's step or weight, so the
+		// event leaves both out rather than report 0.
 		abortedEv := RolloutAbortedEvent{
-			Reason:  abortReason,
-			Message: reason,
+			Reason:     "pod-unhealthy",
+			ReasonCode: events.FailurePodUnhealthy,
+			Message:    reason,
 		}
 		if emitErr := EmitRolloutAborted(ctx, r.logger, r.eventStore, release.BuildID, abortedEv); emitErr != nil {
 			// Logged inside EmitRolloutAborted; intentionally not failing
@@ -639,25 +663,6 @@ func isRolloutBackedRelease(release *db.Release) bool {
 		}
 	}
 	return false
-}
-
-// classifyAbortReason — maps a free-text reason from the convergence loop to
-// the documented rollout.aborted reason enum (analysis-failed | pod-unhealthy |
-// user-aborted | progress-deadline-exceeded). Best-effort; default is
-// pod-unhealthy because the convergence loop's primary failure path is
-// "release did not become healthy within sync timeout".
-func classifyAbortReason(reason string) string {
-	r := strings.ToLower(reason)
-	switch {
-	case strings.Contains(r, "analysis"):
-		return "analysis-failed"
-	case strings.Contains(r, "deadline") || strings.Contains(r, "progress"):
-		return "progress-deadline-exceeded"
-	case strings.Contains(r, "user") || strings.Contains(r, "cancel") || strings.Contains(r, "abort"):
-		return "user-aborted"
-	default:
-		return "pod-unhealthy"
-	}
 }
 
 // convergenceSyncPolicy is the stuck-operation rule the convergence loop applies
@@ -748,7 +753,13 @@ func (r *ReleaseConvergenceLoop) healthCheckActiveReleases(ctx context.Context) 
 		return
 	}
 
+	verdicts := make(map[healthKey]bool, len(releases))
 	for _, rel := range releases {
+		// A release that cannot be judged in this pass keeps its last verdict.
+		key := healthKey{tenant: rel.TenantID, project: rel.ProjectID, environment: rel.Environment}
+		if last, known := r.unhealthy[key]; known {
+			verdicts[key] = last
+		}
 		argoAppName, nameErr := naming.ArgoAppName(rel.TenantID, rel.ProjectID, rel.Environment)
 		if nameErr != nil {
 			r.logger.Error("release convergence: argocd application name",
@@ -780,17 +791,51 @@ func (r *ReleaseConvergenceLoop) healthCheckActiveReleases(ctx context.Context) 
 			continue
 		}
 
+		verdicts[key] = !healthy
 		if !healthy {
-			metrics.ReleaseStateDivergence.WithLabelValues(rel.TenantID, rel.ProjectID, rel.Environment).Set(1)
-			metrics.DriftDetected.WithLabelValues(rel.TenantID, rel.Environment).Set(1)
 			// Phase 4A: False success — release was ACTIVE but is now unhealthy.
 			metrics.FalseSuccessTotal.WithLabelValues(rel.TenantID, rel.Environment).Inc()
 			r.logger.Warn("health check: ACTIVE release is unhealthy in ArgoCD",
 				"release_id", rel.ID, "tenant", rel.TenantID,
 				"project", rel.ProjectID, "env", rel.Environment)
-		} else {
-			metrics.ReleaseStateDivergence.WithLabelValues(rel.TenantID, rel.ProjectID, rel.Environment).Set(0)
-			metrics.DriftDetected.WithLabelValues(rel.TenantID, rel.Environment).Set(0)
 		}
 	}
+	r.publishHealth(verdicts)
+}
+
+// healthKey names the environment of a project, which has one ACTIVE release.
+type healthKey struct{ tenant, project, environment string }
+
+// environmentKey names an environment of a tenant, which several projects share.
+type environmentKey struct{ tenant, environment string }
+
+// publishHealth sets the gauges to the verdicts of one pass and removes the series of
+// the releases that are no longer ACTIVE. Without the removal a project deleted while it
+// was unhealthy kept the critical drift alert firing until the API restarted (#534).
+func (r *ReleaseConvergenceLoop) publishHealth(verdicts map[healthKey]bool) {
+	drift := map[environmentKey]bool{}
+	for key, unhealthy := range verdicts {
+		metrics.ReleaseStateDivergence.WithLabelValues(key.tenant, key.project, key.environment).Set(gaugeValue(unhealthy))
+		env := environmentKey{tenant: key.tenant, environment: key.environment}
+		drift[env] = drift[env] || unhealthy
+	}
+	for env, unhealthy := range drift {
+		metrics.DriftDetected.WithLabelValues(env.tenant, env.environment).Set(gaugeValue(unhealthy))
+	}
+	for key := range r.unhealthy {
+		if _, active := verdicts[key]; !active {
+			metrics.ReleaseStateDivergence.DeleteLabelValues(key.tenant, key.project, key.environment)
+		}
+		if _, active := drift[environmentKey{tenant: key.tenant, environment: key.environment}]; !active {
+			metrics.DriftDetected.DeleteLabelValues(key.tenant, key.environment)
+		}
+	}
+	r.unhealthy = verdicts
+}
+
+func gaugeValue(on bool) float64 {
+	if on {
+		return 1
+	}
+	return 0
 }

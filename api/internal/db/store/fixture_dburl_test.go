@@ -3,18 +3,17 @@
 
 package store
 
-import "os"
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
+)
 
 // fixtureDBURL is where the store's database tests seed and run. Their fixtures write
 // rows of arbitrary tenants with no tenant scope, which under fail-closed RLS only the
-// cross-tenant worker role admits — the owner lost its maintenance policies in 000064
-// (#387). DATABASE_URL remains the fallback for a database without the role split.
-func fixtureDBURL() string {
-	if u := os.Getenv("LOOP_RUNTIME_WORKER_DATABASE_URL"); u != "" {
-		return u
-	}
-	if u := os.Getenv("DATABASE_URL"); u != "" {
-		return u
-	}
-	return "postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable"
+// cross-tenant worker role admits: the owner lost its maintenance policies in 000064
+// (#387).
+func fixtureDBURL(t testing.TB) string {
+	t.Helper()
+	return servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_WORKER_DATABASE_URL")
 }

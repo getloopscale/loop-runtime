@@ -6,6 +6,8 @@ package builds
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -15,6 +17,9 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
 
 // BuildCompletionHandler abstracts the methods that BuildReconcileLoop calls on
@@ -43,6 +48,8 @@ type BuildReconcileLoopConfig struct {
 	// B14 (MEET-2026-04-23-058): required, no fallback default. Sourced from
 	// Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER).
 	ClusterIssuer string
+	// CustomDomainTLSAtEdge is Config.CustomDomainTLSAtEdge (#991).
+	CustomDomainTLSAtEdge bool
 	// PrometheusAddress is the Prometheus URL canary AnalysisTemplate queries
 	// (argo-rollouts-progressive-delivery-plan T1.2 / D6). Empty disables
 	// Prometheus-based canary analysis steps. Sourced from
@@ -110,17 +117,10 @@ type ApplicationCRInput struct {
 	ServicePort int32
 }
 
-// TenantPlanLookup resolves a tenant's subscription plan. Returns the
-// plan string ("starter", "pro", "team", "enterprise") or empty string +
-// nil error when no subscription row exists (caller treats as starter).
-//
-// T6.2 of deep-review-remediation-plan (closes find_code_006 / CODE-006 MEDIUM):
-// previously RenderInput.Plan was never populated by the retry path,
-// causing every Pro/Team/Enterprise tenant to silently receive Starter
-// canary steps (50/100 setWeight, no AnalysisRun).
-type TenantPlanLookup interface {
-	GetTenantPlan(ctx context.Context, tenantID string) (string, error)
-}
+// TenantPlanLookup resolves a tenant's subscription plan and the plan's limits.
+// manifests.ResolveTenantPlan reads it, the one place every render path gets the
+// plan (#682) and the routes' body cap (#678) from.
+type TenantPlanLookup = manifests.TenantPlanSource
 
 type BuildReconcileLoop struct {
 	buildStore  db.BuildStore
@@ -129,9 +129,18 @@ type BuildReconcileLoop struct {
 	locker      deploycontracts.EnvironmentLocker
 	domainStore deploycontracts.CustomDomainQuerier // MEET-034: custom domains in manifests
 	appCRMgr    ApplicationCREnsurer
-	// T6.2: optional plan lookup. Nil-safe — falls back to empty string
-	// which RenderInput defaults to "starter" (most conservative canary).
+	// planLookup answers the tenant's plan both render paths use. Required:
+	// without it every build completion fails instead of deploying at the
+	// wrong priority (#682).
 	planLookup TenantPlanLookup
+	// imageSizeCap holds each image the build pushed to the plan's size cap
+	// before the release (#681). Nil when the tenant registry is not ECR
+	// (local development); production wires it with the ECR registry.
+	imageSizeCap ImageSizeCap
+	// capacity admits what a release adds to the tenant's cell before it is
+	// written to GitOps (#1027). Nil admits every release unmeasured (tests
+	// and boots without a database).
+	capacity   CapacityAdmitter
 	eventStore interface {
 		Append(ctx context.Context, buildID string, eventType string, data json.RawMessage) (int64, error)
 	}
@@ -235,30 +244,113 @@ func (r *BuildReconcileLoop) WithCellLister(lister deploycontracts.CellLister) {
 	r.cellLister = lister
 }
 
-// WithPlanLookup attaches an optional TenantPlanLookup. T6.2 of
-// deep-review-remediation-plan (closes find_code_006). When wired,
-// retry-path RenderInput.Plan is populated from the tenant's subscription
-// row so Pro/Team/Enterprise canary steps are honored. When nil, plan
-// stays empty and RenderInput defaults to "starter".
+// ImageSizeCap holds the image a build pushed to the size cap of the tenant's
+// plan (#681). Check returns a refusal for an image over the cap, which it has
+// already deleted from the registry with its signature unless reused is true,
+// or "" for one under it; an error means the image could not be measured or
+// the cap could not be read.
+type ImageSizeCap interface {
+	Check(ctx context.Context, tenantID, projectID, app, digest string, reused bool) (refusal string, err error)
+}
+
+// WithImageSizeCap attaches the cap. backgroundloops wires imagecheck.SizeCap
+// when the tenant registry is ECR.
+func (r *BuildReconcileLoop) WithImageSizeCap(sizeCap ImageSizeCap) {
+	r.imageSizeCap = sizeCap
+}
+
+// imageSizeRefusal checks every image of the build against the plan's size
+// cap and returns the code and the reason to fail the build with, or "" when every
+// image is within it. Only an image over the cap is IMAGE_SIZE_EXCEEDED; one that
+// could not be measured is PLATFORM_ERROR. Reused images are checked too, as reused, so the cap refuses one
+// over a smaller plan's cap without deleting what a release may run.
+func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Build, apps []deploycontracts.AppRelease) (events.FailureReason, string) {
+	if r.imageSizeCap == nil {
+		return "", ""
+	}
+	for _, app := range apps {
+		if app.ImageDigestSHA256 == "" {
+			r.logger.Error("reconcile loop: an image has no digest to measure",
+				"build_id", build.ID, "app", app.Name)
+			return events.FailurePlatform, fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
+		}
+		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, app.ImageReused)
+		if refusal != "" {
+			if err != nil {
+				r.logger.Error("reconcile loop: an image over the size cap was not deleted",
+					"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
+			}
+			return events.FailureImageSize, refusal
+		}
+		if err != nil {
+			r.logger.Error("reconcile loop: image size check failed",
+				"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
+			return events.FailurePlatform, fmt.Sprintf("The size of the image of app %q could not be checked against the plan's limit. Retry the build.", app.Name)
+		}
+	}
+	return "", ""
+}
+
+// CapacityAdmitter admits a change to an environment's pods on the tenant's
+// cell, reserving what it adds, or refuses it with a *placement.CapacityError.
+// Implemented by *placement.RoundRobinEngine.
+type CapacityAdmitter interface {
+	AdmitDemand(ctx context.Context, req placement.AdmitRequest) error
+}
+
+// WithCapacity attaches the admission of each release against the tenant's
+// cell (#1027).
+func (r *BuildReconcileLoop) WithCapacity(capacity CapacityAdmitter) {
+	r.capacity = capacity
+}
+
+// capacityRefusal admits the pods input renders on the tenant's cell and
+// returns the code and the reason the build fails with when the cell cannot reach
+// them, or "". Only the cell's refusal is CELL_CAPACITY_EXCEEDED; a demand or an
+// admission that could not be read is PLATFORM_ERROR.
+func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Build, input manifests.RenderInput) (events.FailureReason, string) {
+	if r.capacity == nil {
+		return "", ""
+	}
+	demand, err := manifests.Demand(input)
+	if err != nil {
+		r.logger.Error("reconcile loop: release demand not measured", "build_id", build.ID, "error", err)
+		return events.FailurePlatform, "Failed to measure the CPU and memory of the release: platform configuration error"
+	}
+	err = r.capacity.AdmitDemand(ctx, placement.AdmitRequest{
+		TenantID: build.TenantID, ProjectID: build.ProjectID, Environment: build.Environment,
+		Demand: placement.Demand(demand), Reason: placement.RefusalDeploy,
+	})
+	var refusal *placement.CapacityError
+	switch {
+	case err == nil:
+		return "", ""
+	case errors.As(err, &refusal):
+		r.logger.Warn("reconcile loop: the tenant's cell cannot reach the release", "build_id", build.ID, "error", err)
+		return events.FailureCellCapacity, refusal.Problem().Message
+	default:
+		r.logger.Error("reconcile loop: capacity admission failed", "build_id", build.ID, "error", err)
+		return events.FailurePlatform, "The capacity of the cell could not be checked before the release. Retry the deploy."
+	}
+}
+
+// WithPlanLookup attaches the TenantPlanLookup the render paths read the
+// tenant's plan from. Production wires store.PlanLimitsStore on the
+// background pool (backgroundloops). The plan picks the canary steps and the
+// pods' PriorityClass (#682).
 func (r *BuildReconcileLoop) WithPlanLookup(lookup TenantPlanLookup) {
 	r.planLookup = lookup
 }
 
-// resolvePlan looks up the tenant plan if planLookup is wired, otherwise
-// returns "" (RenderInput defaults to starter). Errors are logged but
-// don't fail the build — degraded mode (use starter steps) is correct
-// fallback for an unrecoverable plan lookup.
-func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) string {
-	if r.planLookup == nil {
-		return ""
+// resolvePlan is manifests.ResolveTenantPlan over the loop's lookup. A failed
+// lookup is an error: the build fails rather than deploy the app at the
+// starter priority, or with a body cap the next render would change.
+func (r *BuildReconcileLoop) resolvePlan(ctx context.Context, tenantID string) (manifests.TenantPlan, error) {
+	var plans manifests.TenantPlanSource
+	if r.planLookup != nil {
+		plans = r.planLookup
 	}
-	plan, err := r.planLookup.GetTenantPlan(ctx, tenantID)
-	if err != nil {
-		r.logger.Warn("reconcile loop: plan lookup failed — falling back to starter canary steps",
-			"tenant_id", tenantID, "error", err)
-		return ""
-	}
-	return plan
+	return manifests.ResolveTenantPlan(ctx, plans, tenantID)
 }
 
 // Start runs the reconcile loop until the context is cancelled.

@@ -1,8 +1,6 @@
-# staging overlay for ory-kratos: DSN and secrets from the ory-kratos-credentials Secret
-# aws-secrets-manager writes (database `kratos` on RDS, keys from the platform secret).
-secret:
-  enabled: false
-  nameOverride: ory-kratos-credentials
+# staging overlay for ory-kratos. Its DSN and secrets come from the ory-kratos-credentials
+# Secret (the base values read it outside local profiles), which aws-secrets-manager writes
+# (database `kratos` on RDS, keys from the platform secret).
 kratos:
   config:
     session:

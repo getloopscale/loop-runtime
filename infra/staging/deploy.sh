@@ -24,9 +24,13 @@
 #   4. Runs `task staging:platform` at that commit with those pins, applies the commit's
 #      edge Caddyfile when it differs from the installed one, and reports staging/deploy
 #      success or failure on the commit.
-#   5. After a successful deploy, validates the commit with infra/staging/validate.sh of
-#      its own checkout, which reports staging/validate. A failed validation fails the
-#      run; the commit stays handled, so it is not validated again.
+#   5. After a successful deploy, hands the commit to its validation: writes it to
+#      $STATE_DIR/validate-next and starts loop-runtime-staging-validate.service, which runs
+#      infra/staging/validate.sh of the checkout under the same lock, with a time limit of its
+#      own (validate-deployed.sh, #1123). The validation reports staging/validate; the commit
+#      stays handled, so it is not deployed again. A handled head whose deploy succeeded and
+#      that has no staging/validate at all is handed to its validation again
+#      (validation_missing).
 #
 # Everything outside the host is reached through variables, so a test can stand in for
 # GitHub, the registry and the platform task.
@@ -56,8 +60,11 @@ RUN_GRACE_SECONDS="${DEPLOY_RUN_GRACE_SECONDS:-900}"
 # test fails when staging pins an image that is neither here nor in release-artifacts.yml.
 EXTERNAL_IMAGES="loopconsole loopconsole-dashboard looptrace loopmem looprag loopguardrails loopprompt loopstore loopskills loopdatabases loopsandbox"
 STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
-# The validation of a deployed commit, given its SHA. Empty: the checkout's validate.sh.
+# What starts the validation of a deployed commit, given its SHA. Empty: start_validation, which
+# hands the commit to loop-runtime-staging-validate.service.
 VALIDATE_CMD="${DEPLOY_VALIDATE_CMD:-}"
+SYSTEMCTL="${DEPLOY_SYSTEMCTL:-systemctl}"
+VALIDATE_UNIT=loop-runtime-staging-validate.service
 # How many develop commits, from the head back, are searched for an image's newest build.
 PIN_SEARCH_DEPTH="${DEPLOY_PIN_SEARCH_DEPTH:-50}"
 # The edge Caddyfile `task staging:edge` installed, and the command that applies a new
@@ -74,6 +81,9 @@ EMULATOR_CA="${DEPLOY_EMULATOR_CA:-/var/lib/aws-emulator/.aws/emulator/9597/ca.p
 EDGE_SETUP_CMD="${DEPLOY_EDGE_SETUP_CMD:-task staging:edge}"
 DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
 DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
+# The command that loads the commit's alert rules into the metrics store, run from the checkout.
+# Empty: the checkout's infra/staging/metrics-store/push-rules.sh.
+METRICS_STORE_CMD="${DEPLOY_METRICS_STORE_CMD:-}"
 # Where `task staging:nightly` installs the scripts the nightly rebuild and the alarms run. A
 # deploy replaces them with the commit's copies; a directory that does not exist is skipped.
 HOST_SCRIPTS_DIR="${DEPLOY_HOST_SCRIPTS_DIR:-/usr/local/lib/loop-runtime-staging}"
@@ -117,10 +127,67 @@ status() {
     || fail "could not post staging/deploy $2 on $1"
 }
 
+# start_validation <sha>: hands the deployed commit to the validation unit and starts it without
+# waiting. The unit waits for the lock this run holds, which it releases when it exits.
+# Each step returns its own failure: the caller's || turns off set -e inside the function.
+start_validation() {
+  echo "$1" >"$STATE_DIR/validate-next.new" || return 1
+  mv -f "$STATE_DIR/validate-next.new" "$STATE_DIR/validate-next" || return 1
+  $SYSTEMCTL start --no-block "$VALIDATE_UNIT" || return 1
+  log "${1:0:7}: handed to $VALIDATE_UNIT"
+}
+
+# hand_to_validation <sha>: starts the validation of a deployed commit (VALIDATE_CMD, by default
+# start_validation). A commit whose checkout has no validate.sh is not validated.
+hand_to_validation() {
+  local cmd=$VALIDATE_CMD
+  if [[ -z "$cmd" ]]; then
+    if [[ ! -f "$CHECKOUT/infra/staging/validate.sh" ]]; then
+      log "${1:0:7} has no infra/staging/validate.sh; not validated"
+      return 0
+    fi
+    cmd=start_validation
+  fi
+  $cmd "$1" || fail "${1:0:7}: its validation could not be started (exit $?)"
+}
+
+# validation_missing <sha>: whether the commit's last staging/deploy is success and it has no
+# staging/validate at all, by the combined status, which holds the newest status of each context
+# however many statuses the commit has. That is a deploy whose validation never started: the rebuild took the
+# lock before the validation unit, or the unit could not start. A validation that started posts
+# pending first, and failure on any exit, so a commit with any staging/validate is left alone.
+# The combined status is paged, 100 contexts at most a page, so every page is read until
+# total_count contexts were. Every jq step fails the run on an answer it cannot read: the
+# function runs inside an if, where set -e does not stop it, and a run that read nothing cannot
+# say the validation is not missing.
+validation_missing() {
+  local page=1 answer statuses='[]' total missing
+  while :; do
+    answer=$(github "$GITHUB_API/repos/$REPO/commits/$1/status?per_page=100&page=$page") \
+      || fail "could not read the statuses of ${1:0:7}"
+    total=$(jq -e '.total_count | numbers' <<<"$answer") \
+      || fail "the statuses of ${1:0:7} are not a combined status: ${answer:0:200}"
+    statuses=$(jq -c --argjson more "$(jq -c '.statuses' <<<"$answer")" '. + $more' <<<"$statuses") \
+      || fail "the statuses of ${1:0:7} could not be read"
+    (( $(jq 'length' <<<"$statuses") < total )) || break
+    [[ "$(jq '.statuses | length' <<<"$answer")" -gt 0 ]] || fail "the statuses of ${1:0:7} end before their total_count of $total"
+    page=$(( page + 1 ))
+  done
+  missing=$(jq -r '((first(.[] | select(.context == "staging/deploy")) | .state) == "success"
+    and (any(.[]; .context == "staging/validate") | not))' <<<"$statuses") \
+    || fail "the statuses of ${1:0:7} could not be read"
+  [[ "$missing" == true ]]
+}
+
 sha=$(git ls-remote "$REMOTE" "refs/heads/$BRANCH" | cut -f1)
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "no head for $BRANCH on $REMOTE (got '$sha')"
 short=${sha:0:7}
 if [[ -f "$STATE_DIR/handled" && "$(<"$STATE_DIR/handled")" == "$sha" ]]; then
+  if validation_missing "$sha"; then
+    log "$short was deployed and has no staging/validate; handing it to its validation"
+    hand_to_validation "$sha"
+    exit 0
+  fi
   log "$short already handled"
   exit 0
 fi
@@ -179,7 +246,9 @@ fi
 # Each is replaced through a temporary file in the same directory, so a run that starts
 # meanwhile reads either the old copy or the new one.
 if [[ -d "$HOST_SCRIPTS_DIR" ]]; then
-  for script in github-token.sh rebuild.sh alarm.sh; do
+  # deploy.sh too: the copy the timer runs checks a handled head for a missing validation
+  # before it hands over to the commit's own script (validation_missing).
+  for script in github-token.sh rebuild.sh alarm.sh validate-deployed.sh deploy.sh; do
     from="$CHECKOUT/infra/staging/$script"
     to="$HOST_SCRIPTS_DIR/$script"
     [[ -f "$from" ]] || continue
@@ -252,6 +321,9 @@ stamp() {
 }
 
 deploy_log="$LOGS/$sha.log"
+# Created private before anything writes to it: systemd runs this with umask 022,
+# and the log holds the output of the whole bring-up (#633).
+install -m 600 /dev/null "$deploy_log"
 log "deploying $short (log: $deploy_log)"
 if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATFORM_CMD) 2>&1 | stamp >"$deploy_log"; then
   echo "$next" >"$pins"
@@ -297,16 +369,24 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
       fail "$short: the database entry did not apply; see $deploy_log"
     fi
   fi
+  # The metrics store runs on a host of its own, outside the platform sync and the rebuild. A
+  # merged rule was evaluated there only once somebody ran install.sh, and nothing said so
+  # (#599). Sent on every deploy, so the store never keeps another commit's rules.
+  if [[ -z "$METRICS_STORE_CMD" ]]; then
+    if [[ ! -f "$CHECKOUT/infra/staging/metrics-store/push-rules.sh" ]]; then
+      status "$sha" failure "the commit has no script to load its alert rules"
+      fail "$short has no infra/staging/metrics-store/push-rules.sh; its alert rules were not loaded"
+    fi
+    METRICS_STORE_CMD="env RETRY_PAUSE_SECONDS=10 bash $CHECKOUT/infra/staging/retry.sh bash $CHECKOUT/infra/staging/metrics-store/push-rules.sh"
+  fi
+  log "$short: loading the commit's alert rules into the metrics store"
+  if ! (cd "$CHECKOUT" && $METRICS_STORE_CMD) >>"$deploy_log" 2>&1; then
+    status "$sha" failure "the metrics store did not load the alert rules"
+    fail "$short: the metrics store did not load the commit's alert rules; see $deploy_log"
+  fi
   status "$sha" success "deployed $short"
   log "$short deployed"
-  if [[ -z "$VALIDATE_CMD" ]]; then
-    if [[ ! -f "$CHECKOUT/infra/staging/validate.sh" ]]; then
-      log "$short has no infra/staging/validate.sh; not validated"
-      exit 0
-    fi
-    VALIDATE_CMD="bash $CHECKOUT/infra/staging/validate.sh"
-  fi
-  $VALIDATE_CMD "$sha" || fail "$short: the validation exited $?; see $LOGS/$sha.validate.log"
+  hand_to_validation "$sha"
 else
   code=$?
   echo "$sha" >"$STATE_DIR/handled"

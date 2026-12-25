@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ import (
 // The Grafana the helmfiles install shows the repository's dashboards: the core helmfile
 // installs charts/loop-runtime-monitoring, one ConfigMap per infra/helm/monitoring/dashboards
 // file labelled grafana_dashboard=1, and Grafana's dashboard sidecar loads every ConfigMap
-// with that label. Before this, values-grafana.yaml had no sidecar and no helmfile
+// with that label. Before this, values-grafana.yaml.gotmpl had no sidecar and no helmfile
 // installed the chart, so staging's Grafana started with no dashboard at all.
 
 func TestCoreHelmfileInstallsEveryRepositoryDashboard(t *testing.T) {
@@ -54,17 +55,23 @@ func TestCoreHelmfileInstallsEveryRepositoryDashboard(t *testing.T) {
 }
 
 func TestGrafanaLoadsTheLabelledDashboardsWithTheirDatasources(t *testing.T) {
-	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "grafana", stagingOutputs...)
+	// Grafana gets its Loki datasource once the build sync names the Loki ALB.
+	withLoki := append(append([]string{}, stagingOutputs...), "LOOP_RUNTIME_LOKI_ALB_DNS_NAME=loki.example")
+	values := helmfileValues(t, "core.helmfile.yaml.gotmpl", "staging", "grafana", withLoki...)
 	if dig(values, "sidecar", "dashboards", "enabled") != true || dig(values, "sidecar", "dashboards", "label") != "grafana_dashboard" || dig(values, "sidecar", "dashboards", "labelValue") != "1" {
 		t.Errorf("Grafana's dashboard sidecar does not load grafana_dashboard=1 ConfigMaps: %v", dig(values, "sidecar"))
 	}
-	// The dashboards name their datasources by uid.
+	// The dashboards name their datasources by uid, whichever provisioning file of the
+	// chart's datasources holds each (Loki is in loki.yaml, from the core helmfile).
 	uids := map[string]string{}
-	list, _ := dig(values, "datasources", "datasources.yaml", "datasources").([]any)
-	for _, item := range list {
-		ds := item.(map[string]any)
-		uid, _ := ds["uid"].(string)
-		uids[ds["type"].(string)] = uid
+	files, _ := dig(values, "datasources").(map[string]any)
+	for file := range files {
+		list, _ := dig(values, "datasources", file, "datasources").([]any)
+		for _, item := range list {
+			ds := item.(map[string]any)
+			uid, _ := ds["uid"].(string)
+			uids[ds["type"].(string)] = uid
+		}
 	}
 	for kind, want := range map[string]string{"prometheus": "prometheus", "loki": "loki", "tempo": "tempo"} {
 		if uids[kind] != want {
@@ -108,4 +115,238 @@ func TestEveryDatasourceVariableADashboardUsesIsDeclared(t *testing.T) {
 			}
 		}
 	}
+}
+
+type dashboardFile struct {
+	UID        string `json:"uid"`
+	Title      string `json:"title"`
+	Templating struct {
+		List []struct {
+			Name       string `json:"name"`
+			Type       string `json:"type"`
+			Multi      bool   `json:"multi"`
+			IncludeAll bool   `json:"includeAll"`
+			Query      any    `json:"query"`
+			Definition string `json:"definition"`
+		} `json:"list"`
+	} `json:"templating"`
+	Panels []dashboardPanel `json:"panels"`
+}
+
+type dashboardPanel struct {
+	Title       string `json:"title"`
+	Type        string `json:"type"`
+	FieldConfig struct {
+		Defaults struct {
+			NoValue string `json:"noValue"`
+		} `json:"defaults"`
+	} `json:"fieldConfig"`
+	Targets []struct {
+		Expr string `json:"expr"`
+	} `json:"targets"`
+	Panels []dashboardPanel `json:"panels"`
+}
+
+func readDashboard(t *testing.T, name string) dashboardFile {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../helm/monitoring/dashboards", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dashboard dashboardFile
+	if err := json.Unmarshal(data, &dashboard); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return dashboard
+}
+
+// dashboardExprs returns every PromQL target of the dashboard, including those of panels
+// nested in collapsed rows, keyed by panel title.
+func dashboardExprs(panels []dashboardPanel) map[string][]string {
+	exprs := map[string][]string{}
+	for _, panel := range panels {
+		for _, target := range panel.Targets {
+			if target.Expr != "" {
+				exprs[panel.Title] = append(exprs[panel.Title], target.Expr)
+			}
+		}
+		for title, nested := range dashboardExprs(panel.Panels) {
+			exprs[title] = append(exprs[title], nested...)
+		}
+	}
+	return exprs
+}
+
+// The Grafana sidecar provisions dashboards by uid: two files with one uid make one of them
+// vanish, and a file that does not parse is skipped without an error anyone sees.
+func TestEveryDashboardParsesWithAUniqueUID(t *testing.T) {
+	files, err := filepath.Glob("../../helm/monitoring/dashboards/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no dashboards found: %v", err)
+	}
+	owners := map[string]string{}
+	for _, file := range files {
+		dashboard := readDashboard(t, filepath.Base(file))
+		if dashboard.UID == "" {
+			t.Errorf("%s has no uid", filepath.Base(file))
+			continue
+		}
+		if other, taken := owners[dashboard.UID]; taken {
+			t.Errorf("%s and %s share the uid %q", other, filepath.Base(file), dashboard.UID)
+		}
+		owners[dashboard.UID] = filepath.Base(file)
+	}
+}
+
+// Staging and production run four clusters that remote_write into one store, and every
+// series carries a cluster label. The Clusters Overview dashboard is where an operator
+// compares them, so it offers every cluster kube-state-metrics reports and every query
+// honours the selection.
+func TestClustersOverviewFiltersEveryQueryByCluster(t *testing.T) {
+	dashboard := readDashboard(t, "clusters-overview.json")
+	if dashboard.UID != "loop-runtime-clusters-overview" {
+		t.Errorf("uid is %q, want loop-runtime-clusters-overview", dashboard.UID)
+	}
+	found := false
+	for _, variable := range dashboard.Templating.List {
+		if variable.Name != "cluster" {
+			continue
+		}
+		found = true
+		if variable.Type != "query" || !variable.Multi || !variable.IncludeAll {
+			t.Errorf("cluster variable: type %q multi %v includeAll %v, want a multi-select query variable with All", variable.Type, variable.Multi, variable.IncludeAll)
+		}
+		query := variable.Definition
+		if q, ok := variable.Query.(map[string]any); ok {
+			query, _ = q["query"].(string)
+		} else if q, ok := variable.Query.(string); ok {
+			query = q
+		}
+		if strings.ReplaceAll(query, " ", "") != "label_values(kube_node_info,cluster)" {
+			t.Errorf("cluster variable query is %q, want label_values(kube_node_info, cluster)", query)
+		}
+	}
+	if !found {
+		t.Fatal("clusters-overview.json declares no cluster variable")
+	}
+	exprs := dashboardExprs(dashboard.Panels)
+	if len(exprs) == 0 {
+		t.Fatal("clusters-overview.json has no queries")
+	}
+	for title, list := range exprs {
+		for _, expr := range list {
+			if !strings.Contains(expr, `cluster=~"$cluster"`) {
+				t.Errorf("panel %q does not filter by the cluster variable: %s", title, expr)
+			}
+		}
+	}
+}
+
+// System Home must only select scrape jobs the helmfile Prometheus or the staging metrics
+// store declare. Its API, Gitea and Argo Workflows tiles once selected jobs that only the
+// local k3d stack had, and its ArgoCD tile looked for the controller outside the argocd
+// namespace, so all four showed "No data" on staging (#519).
+func TestSystemHomeSelectsOnlyDeclaredScrapeJobs(t *testing.T) {
+	declared := map[string]bool{}
+	jobName := regexp.MustCompile(`(?m)^\s*-?\s*job_name:\s*([A-Za-z0-9_.-]+)\s*$`)
+	for _, file := range []string{
+		"../../helm/monitoring/values-prometheus.yaml",
+		"../../helm/monitoring/values-prometheus-scrape-jobs.yaml",
+		"../../staging/metrics-store/prometheus.yml",
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range jobName.FindAllStringSubmatch(string(data), -1) {
+			declared[match[1]] = true
+		}
+	}
+	if !declared["loop-runtime-api-metrics"] || !declared["kubernetes-pods"] {
+		t.Fatalf("scrape job names not found where expected: %v", declared)
+	}
+
+	jobSelector := regexp.MustCompile(`job(=~|=)"([^"]*)"`)
+	dashboard := readDashboard(t, "home.json")
+	for title, list := range dashboardExprs(dashboard.Panels) {
+		for _, expr := range list {
+			for _, match := range jobSelector.FindAllStringSubmatch(expr, -1) {
+				operator, value := match[1], match[2]
+				if operator == "=" {
+					if !declared[value] {
+						t.Errorf("panel %q selects job %q, which no scrape config declares: %s", title, value, expr)
+					}
+					continue
+				}
+				pattern, err := regexp.Compile("^(?:" + value + ")$")
+				if err != nil {
+					t.Errorf("panel %q: bad job regex %q: %v", title, value, err)
+					continue
+				}
+				matched := false
+				for job := range declared {
+					matched = matched || pattern.MatchString(job)
+				}
+				if !matched {
+					t.Errorf("panel %q selects job=~%q, which matches no declared scrape job: %s", title, value, expr)
+				}
+			}
+			if strings.Contains(expr, `app="loop-runtime-api"`) {
+				t.Errorf("panel %q selects app=\"loop-runtime-api\", a label no scrape job sets: %s", title, expr)
+			}
+			if strings.Contains(expr, "argocd-") && !strings.Contains(expr, `namespace="argocd"`) {
+				t.Errorf("panel %q looks for Argo CD pods outside the argocd namespace: %s", title, expr)
+			}
+		}
+	}
+}
+
+// histogram_quantile over a window with no observations returns NaN, which Grafana prints
+// as "NaN", and `or vector(0)` does not replace it because the series exists. Where the
+// buckets are missing, `or vector(0)` prints 0, a duration nobody measured. Every quantile
+// query drops NaN with `>= 0` (a duration is never negative, and NaN fails every
+// comparison), so an empty window returns no series and the panel shows its noValue text
+// instead. System Home's Deploy Duration p95 printed NaN on staging whenever no build had
+// finished in the last five minutes (#521).
+func TestHistogramQuantilePanelsShowNoValueInsteadOfNaN(t *testing.T) {
+	files, err := filepath.Glob("../../helm/monitoring/dashboards/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no dashboards found: %v", err)
+	}
+	dropsNaN := regexp.MustCompile(`>=\s*0\s*$`)
+	var walk func(file string, panels []dashboardPanel)
+	walk = func(file string, panels []dashboardPanel) {
+		for _, panel := range panels {
+			quantile := false
+			for _, target := range panel.Targets {
+				if !strings.Contains(target.Expr, "histogram_quantile") {
+					continue
+				}
+				quantile = true
+				if !dropsNaN.MatchString(target.Expr) {
+					t.Errorf("%s, panel %q: the quantile does not drop NaN with a trailing >= 0: %s", file, panel.Title, target.Expr)
+				}
+				if strings.Contains(target.Expr, "vector(0)") {
+					t.Errorf("%s, panel %q: the quantile falls back to vector(0), a duration nobody measured: %s", file, panel.Title, target.Expr)
+				}
+			}
+			if quantile && strings.TrimSpace(panel.FieldConfig.Defaults.NoValue) == "" {
+				t.Errorf("%s, panel %q: a quantile panel without a noValue text shows a bare \"No data\" for an empty window", file, panel.Title)
+			}
+			walk(file, panel.Panels)
+		}
+	}
+	for _, file := range files {
+		walk(filepath.Base(file), readDashboard(t, filepath.Base(file)).Panels)
+	}
+
+	for _, panel := range readDashboard(t, "home.json").Panels {
+		if panel.Title == "Deploy Duration p95" {
+			if got := panel.FieldConfig.Defaults.NoValue; !strings.Contains(strings.ToLower(got), "no builds") {
+				t.Errorf("Deploy Duration p95 noValue is %q, want it to say there were no builds", got)
+			}
+			return
+		}
+	}
+	t.Error("home.json has no Deploy Duration p95 panel")
 }

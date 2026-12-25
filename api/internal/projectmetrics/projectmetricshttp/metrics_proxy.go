@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -69,6 +70,13 @@ type StatusProjectStore interface {
 type MetricsProxyHandler struct {
 	projects   StatusProjectStore
 	promClient PrometheusQueryClient
+	log        *slog.Logger
+}
+
+// WithLogger sets where the handler logs a failed upstream query; slog.Default otherwise.
+func (h *MetricsProxyHandler) WithLogger(log *slog.Logger) *MetricsProxyHandler {
+	h.log = log
+	return h
 }
 
 // NewMetricsProxyHandler creates a new MetricsProxyHandler.
@@ -98,7 +106,8 @@ type metricsRangeResponse struct {
 //
 //	Cross-tenant returns 404 NOT_FOUND (existence-leak-prevention).
 //
-// Prometheus call: 5s timeout per EC-5; timeout → HTTP 504; error → HTTP 502.
+// Prometheus call: 5s timeout per EC-5; timeout → HTTP 504; unreachable or a
+// response that is not a query result → HTTP 502, logged with the reason.
 // Empty result → 200 OK with `{ status: "collecting", data: [] }` per EC-8.
 func (h *MetricsProxyHandler) Get(w http.ResponseWriter, r *http.Request) {
 	uc := auth.GetUserContext(r.Context())
@@ -174,16 +183,7 @@ func (h *MetricsProxyHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 	data, err := h.promClient.QueryRange(ctx, promQL, start, end, step)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			httpio.WriteJSON(w, http.StatusGatewayTimeout, map[string]string{
-				"error":       "prometheus_unreachable",
-				"retry_after": "30",
-			})
-			return
-		}
-		httpio.WriteJSON(w, http.StatusBadGateway, map[string]string{
-			"error": "prometheus_invalid_response",
-		})
+		h.writeQueryError(w, r, err, name, environment, signal)
 		return
 	}
 
@@ -206,8 +206,46 @@ func (h *MetricsProxyHandler) Get(w http.ResponseWriter, r *http.Request) {
 	httpio.WriteJSON(w, http.StatusOK, resp)
 }
 
-// The series a cell's Prometheus records per tenant app and the core Prometheus
-// federates (infra/helm/monitoring/values-tenant-app-recording-rules.yaml). Each
+// writeQueryError logs why a query failed upstream and answers whether Prometheus was
+// out of reach (504 on timeout, 502 otherwise) or answered something that is not a query
+// result (502). The error carries no query: the clients scrub it (prometheus_client.go).
+func (h *MetricsProxyHandler) writeQueryError(w http.ResponseWriter, r *http.Request, err error, project, environment, signal string) {
+	log := h.log
+	if log == nil {
+		log = slog.Default()
+	}
+	log = log.With("project", project, "environment", environment, "signal", signal)
+	var unreachable *PrometheusUnreachableError
+	var response *PrometheusResponseError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		log.WarnContext(r.Context(), "metrics proxy: Prometheus did not answer in time", "error", err)
+		httpio.WriteJSON(w, http.StatusGatewayTimeout, map[string]string{
+			"error":       "prometheus_unreachable",
+			"retry_after": "30",
+		})
+	case errors.As(err, &unreachable):
+		log.WarnContext(r.Context(), "metrics proxy: Prometheus is unreachable", "error", unreachable.Cause)
+		httpio.WriteJSON(w, http.StatusBadGateway, map[string]string{
+			"error":       "prometheus_unreachable",
+			"retry_after": "30",
+		})
+	case errors.As(err, &response):
+		log.WarnContext(r.Context(), "metrics proxy: Prometheus answered something that is not a query result",
+			"status", response.StatusCode, "body", response.BodyExcerpt)
+		httpio.WriteJSON(w, http.StatusBadGateway, map[string]string{
+			"error": "prometheus_invalid_response",
+		})
+	default:
+		log.WarnContext(r.Context(), "metrics proxy: the Prometheus query failed", "error", err)
+		httpio.WriteJSON(w, http.StatusBadGateway, map[string]string{
+			"error": "prometheus_invalid_response",
+		})
+	}
+}
+
+// The series the metrics store records per tenant app
+// (infra/helm/monitoring/tenant-app-recording-rules.yml). Each
 // carries tenant_id, project, app and environment. A tenant app is an Argo
 // Rollout that LoopScale does not instrument, so its replicas come from pod
 // readiness and its traffic from the cell's ingress (getloopscale/loop-runtime#107).

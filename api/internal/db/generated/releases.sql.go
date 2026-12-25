@@ -15,7 +15,7 @@ const appendReleaseSideEffect = `-- name: AppendReleaseSideEffect :one
 UPDATE releases
 SET side_effects = COALESCE(side_effects, '{}'::jsonb) || $1::jsonb
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url
+RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref
 `
 
 type AppendReleaseSideEffectParams struct {
@@ -53,6 +53,7 @@ func (q *Queries) AppendReleaseSideEffect(ctx context.Context, db DBTX, arg Appe
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
@@ -104,7 +105,7 @@ func (q *Queries) CancelReleasesByEnv(ctx context.Context, db DBTX, arg CancelRe
 
 const findActiveReleasesByCell = `-- name: FindActiveReleasesByCell :many
 SELECT DISTINCT ON (tenant_id, project_id, environment)
-       id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url
+       id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref
 FROM releases
 WHERE ($1::text = '' OR cell_id = $1)
   AND status = 'ACTIVE'
@@ -146,6 +147,7 @@ func (q *Queries) FindActiveReleasesByCell(ctx context.Context, db DBTX, cellID 
 			&i.ImageSignedAt,
 			&i.CreatedAt,
 			&i.ImageAttestationRekorUrl,
+			&i.ProjectRef,
 		); err != nil {
 			return nil, err
 		}
@@ -158,7 +160,7 @@ func (q *Queries) FindActiveReleasesByCell(ctx context.Context, db DBTX, cellID 
 }
 
 const findPendingReleasesByCell = `-- name: FindPendingReleasesByCell :many
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE ($1::text = '' OR cell_id = $1)
   AND status = 'PENDING'
 ORDER BY created_at ASC
@@ -201,6 +203,7 @@ func (q *Queries) FindPendingReleasesByCell(ctx context.Context, db DBTX, cellID
 			&i.ImageSignedAt,
 			&i.CreatedAt,
 			&i.ImageAttestationRekorUrl,
+			&i.ProjectRef,
 		); err != nil {
 			return nil, err
 		}
@@ -213,7 +216,7 @@ func (q *Queries) FindPendingReleasesByCell(ctx context.Context, db DBTX, cellID
 }
 
 const findPendingReleasesByTenantEnv = `-- name: FindPendingReleasesByTenantEnv :many
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE tenant_id = $1
   AND environment = $2
   AND status = 'PENDING'
@@ -260,6 +263,7 @@ func (q *Queries) FindPendingReleasesByTenantEnv(ctx context.Context, db DBTX, a
 			&i.ImageSignedAt,
 			&i.CreatedAt,
 			&i.ImageAttestationRekorUrl,
+			&i.ProjectRef,
 		); err != nil {
 			return nil, err
 		}
@@ -272,7 +276,7 @@ func (q *Queries) FindPendingReleasesByTenantEnv(ctx context.Context, db DBTX, a
 }
 
 const getActiveByEnv = `-- name: GetActiveByEnv :one
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE tenant_id = $1
   AND project_id = $2
   AND environment = $3
@@ -315,12 +319,13 @@ func (q *Queries) GetActiveByEnv(ctx context.Context, db DBTX, arg GetActiveByEn
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
 
 const getLatestByBuildID = `-- name: GetLatestByBuildID :one
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE build_id = $1
 ORDER BY created_at DESC
 LIMIT 1
@@ -356,14 +361,16 @@ func (q *Queries) GetLatestByBuildID(ctx context.Context, db DBTX, buildID strin
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
 
 const getPreviousRelease = `-- name: GetPreviousRelease :one
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
-WHERE tenant_id = $1
-  AND project_id = $2
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
+WHERE releases.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
   AND environment = $3
   AND status IN ('SUPERSEDED', 'ROLLED_BACK')
 ORDER BY created_at DESC
@@ -378,6 +385,8 @@ type GetPreviousReleaseParams struct {
 
 // Returns the most-recent SUPERSEDED-or-ROLLED-BACK release for a (tenant,
 // project, env) tuple — the canonical "what should we rollback to?" query.
+// Only the releases of the project that has the name now: a deleted project's
+// releases keep the name in project_id but lost their project_ref (#909).
 func (q *Queries) GetPreviousRelease(ctx context.Context, db DBTX, arg GetPreviousReleaseParams) (Release, error) {
 	row := db.QueryRow(ctx, getPreviousRelease, arg.TenantID, arg.ProjectID, arg.Environment)
 	var i Release
@@ -403,12 +412,13 @@ func (q *Queries) GetPreviousRelease(ctx context.Context, db DBTX, arg GetPrevio
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
 
 const getReleaseByID = `-- name: GetReleaseByID :one
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases WHERE id = $1
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases WHERE id = $1
 `
 
 // tenantpredicate:exempt
@@ -439,12 +449,13 @@ func (q *Queries) GetReleaseByID(ctx context.Context, db DBTX, id string) (Relea
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
 
 const getReleaseByIDForTenant = `-- name: GetReleaseByIDForTenant :one
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE id = $1 AND tenant_id = $2
 `
 
@@ -479,6 +490,7 @@ func (q *Queries) GetReleaseByIDForTenant(ctx context.Context, db DBTX, arg GetR
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
@@ -503,11 +515,13 @@ INSERT INTO releases (
   image_digest,
   image_signature,
   image_signed_at,
-  image_attestation_rekor_url
+  image_attestation_rekor_url,
+  project_ref
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+  (SELECT b.project_ref FROM builds b WHERE b.id = $2 AND b.tenant_id = $3)
 )
-RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url
+RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref
 `
 
 type InsertReleaseParams struct {
@@ -555,6 +569,8 @@ type InsertReleaseParams struct {
 //
 // The M07 bug-class column `image_attestation_rekor_url` is included in
 // every column list — sqlc enforces compile-time consistency.
+// project_ref is the project of the release's build, which the build took from
+// the project row of its name when it was submitted (#909, migration 000086).
 func (q *Queries) InsertRelease(ctx context.Context, db DBTX, arg InsertReleaseParams) (Release, error) {
 	row := db.QueryRow(ctx, insertRelease,
 		arg.ID,
@@ -599,6 +615,7 @@ func (q *Queries) InsertRelease(ctx context.Context, db DBTX, arg InsertReleaseP
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
@@ -736,9 +753,10 @@ func (q *Queries) ListReleaseStatusesByEnv(ctx context.Context, db DBTX, arg Lis
 }
 
 const listReleasesByEnv = `-- name: ListReleasesByEnv :many
-SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url FROM releases
-WHERE tenant_id = $1
-  AND project_id = $2
+SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
+WHERE releases.tenant_id = $1
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = $1 AND p.name = $2)
   AND environment = $3
 ORDER BY created_at DESC
 LIMIT $4
@@ -753,6 +771,8 @@ type ListReleasesByEnvParams struct {
 
 // Paginated list of releases for a (tenant, project, env) tuple. Includes
 // ARCHIVED unless caller filters. Limit is enforced at the caller.
+// Same project scope as GetPreviousRelease: the rollback lookup by build id
+// reads it, and must not find a deleted project's release (#909).
 func (q *Queries) ListReleasesByEnv(ctx context.Context, db DBTX, arg ListReleasesByEnvParams) ([]Release, error) {
 	rows, err := db.Query(ctx, listReleasesByEnv,
 		arg.TenantID,
@@ -789,6 +809,7 @@ func (q *Queries) ListReleasesByEnv(ctx context.Context, db DBTX, arg ListReleas
 			&i.ImageSignedAt,
 			&i.CreatedAt,
 			&i.ImageAttestationRekorUrl,
+			&i.ProjectRef,
 		); err != nil {
 			return nil, err
 		}
@@ -804,7 +825,7 @@ const setReleaseGitCommit = `-- name: SetReleaseGitCommit :one
 UPDATE releases
 SET git_commit = $1
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url
+RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref
 `
 
 type SetReleaseGitCommitParams struct {
@@ -840,6 +861,7 @@ func (q *Queries) SetReleaseGitCommit(ctx context.Context, db DBTX, arg SetRelea
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }
@@ -848,7 +870,7 @@ const updateReleaseStatus = `-- name: UpdateReleaseStatus :one
 UPDATE releases
 SET status = $1
 WHERE id = $2 AND tenant_id = $3
-RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url
+RETURNING id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref
 `
 
 type UpdateReleaseStatusParams struct {
@@ -885,6 +907,7 @@ func (q *Queries) UpdateReleaseStatus(ctx context.Context, db DBTX, arg UpdateRe
 		&i.ImageSignedAt,
 		&i.CreatedAt,
 		&i.ImageAttestationRekorUrl,
+		&i.ProjectRef,
 	)
 	return i, err
 }

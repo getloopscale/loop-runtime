@@ -58,8 +58,6 @@ func stageDeployFailed(ctx context.Context, tx db.DBTX, deployEventStore store.D
 		TransitionID:  "dpx-" + uuid.NewString(),
 		EventType:     "deploy.failed",
 		TenantID:      b.TenantID,
-		ProjectID:     b.ProjectID,
-		DeployID:      deployID,
 		CorrelationID: b.CorrelationID,
 		Payload:       payload,
 	})

@@ -38,6 +38,7 @@ func undeliveredSecretsOrchestrator(status string) (*BuildOrchestrator, *fakeBui
 	events := &fakeEventStoreContainer{}
 	delivery := &undeliveredSecretsDelivery{}
 	return NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: builds, ReleaseStore: newFakeReleaseStoreContainer(),
 		EnvTargetStore: newFakeEnvTargetStoreContainer(), Locker: &fakeLockerContainer{},
 		Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: events,

@@ -30,7 +30,7 @@ type DomainHealthStore interface {
 	FindStalePending(ctx context.Context, maxAge time.Duration) ([]ports.CustomDomain, error)
 	FindStaleProvisioning(ctx context.Context, maxAge time.Duration) ([]ports.CustomDomain, error)
 	FindActiveWithTLSExpiry(ctx context.Context, withinDays int) ([]ports.CustomDomain, error)
-	UpdateVerified(ctx context.Context, domain string, verifiedAt time.Time) error
+	UpdateVerified(ctx context.Context, read ports.CustomDomain, verifiedAt time.Time) error
 	UpdateCNAMECheck(ctx context.Context, domain string, checkTime time.Time, consecutiveFailures int) error
 	UpdateFailure(ctx context.Context, domain, status, reason string) error
 	UpdateTLS(ctx context.Context, domain, tlsStatus string, expiresAt *time.Time) error
@@ -64,6 +64,20 @@ type DomainHealthChecker struct {
 	// certificateInterval is how often a routed domain without a recorded certificate is
 	// looked up at the edge.
 	certificateInterval time.Duration
+	// txt answers the TXT lookups of the auto-verify; net.DefaultResolver unless a test
+	// sets another (WithTXTResolver).
+	txt TXTResolver
+}
+
+// TXTResolver looks up the TXT records of a name. *net.Resolver satisfies it.
+type TXTResolver interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// WithTXTResolver makes the auto-verify look TXT records up through r.
+func (h *DomainHealthChecker) WithTXTResolver(r TXTResolver) *DomainHealthChecker {
+	h.txt = r
+	return h
 }
 
 // WithDeployedApps lets the checker fail a domain whose app is no longer part
@@ -120,6 +134,7 @@ func NewDomainHealthChecker(
 	// Empty means every cell (backgroundloops.Deps) — how the API runs its loops (#450).
 	cellID := cfg.CellID
 	return &DomainHealthChecker{
+		txt:                 net.DefaultResolver,
 		store:               store,
 		cnameTarget:         cfg.CNAMETarget,
 		graceDays:           graceDays,
@@ -220,7 +235,7 @@ func (h *DomainHealthChecker) autoVerifyPending(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		verified, err := verifyTXT(ctx, d.Domain, d.VerificationToken)
+		verified, err := verifyTXT(ctx, h.txt, d.Domain, d.VerificationToken)
 		if err != nil {
 			// CODE-006 fix: log DNS errors instead of swallowing silently
 			h.logger.Warn("domain health: auto-verify DNS lookup failed", "domain", d.Domain, "error", err)
@@ -233,7 +248,11 @@ func (h *DomainHealthChecker) autoVerifyPending(ctx context.Context) {
 				continue
 			}
 			now := time.Now().UTC()
-			if err := h.store.UpdateVerified(ctx, d.Domain, now); err != nil {
+			// For the registration and status read before the TXT lookup: a DELETE meanwhile
+			// keeps the row in removing, and a new registration of the name is left alone.
+			if err := h.store.UpdateVerified(ctx, d, now); errors.Is(err, ports.ErrDomainStatusChanged) {
+				h.logger.Info("domain health: auto-verify skipped, status moved on during the lookup", "domain", d.Domain)
+			} else if err != nil {
 				h.logger.Error("domain health: auto-verify update failed", "error", err, "domain", d.Domain)
 			} else {
 				h.logger.Info("domain health: auto-verified", "domain", d.Domain)
@@ -280,8 +299,10 @@ func (h *DomainHealthChecker) checkCNAME(ctx context.Context) {
 
 		// CNAME missing — increment consecutive failures
 		// F-004: emit CNAME check failure metric
-		metrics.DomainCNAMECheckFailures.WithLabelValues(d.TenantID).Inc()
+		metrics.DomainCNAMECheckFailures.Inc()
 		failures := d.CNAMEConsecutiveFailures + 1
+		h.logger.Warn("domain health: CNAME check failed",
+			"domain", d.Domain, "tenant_id", d.TenantID, "consecutive_failures", failures)
 		if err := h.store.UpdateCNAMECheck(ctx, d.Domain, now, failures); err != nil {
 			h.logger.Error("domain health: CNAME check update failed", "error", err, "domain", d.Domain)
 			continue
@@ -368,6 +389,7 @@ func (h *DomainHealthChecker) checkProvisioningTimeout(ctx context.Context) {
 			"Provisioning timed out after 1 hour. Run `loopscale deploy` to retry."); err != nil {
 			h.logger.Error("domain health: provisioning timeout transition failed", "error", err, "domain", d.Domain)
 		} else {
+			metrics.DomainProvisioningTimeouts.Inc()
 			h.logger.Warn("domain health: domain provisioning timed out", "domain", d.Domain)
 		}
 	}
@@ -400,9 +422,9 @@ func (h *DomainHealthChecker) checkTLSExpiry(ctx context.Context) {
 
 // verifyTXT checks DNS TXT records.
 // CODE-007 fix: distinguishes NXDOMAIN from transient DNS errors.
-func verifyTXT(ctx context.Context, domain, expectedToken string) (bool, error) {
+func verifyTXT(ctx context.Context, resolver TXTResolver, domain, expectedToken string) (bool, error) {
 	txtName := VerificationTXTName(domain)
-	records, err := net.DefaultResolver.LookupTXT(ctx, txtName)
+	records, err := resolver.LookupTXT(ctx, txtName)
 	if err != nil {
 		// CODE-007 fix: NXDOMAIN is not an error — record just doesn't exist yet
 		var dnsErr *net.DNSError

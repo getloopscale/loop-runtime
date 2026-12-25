@@ -27,14 +27,6 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["tenants", "clustercredentials"]
     verbs: ["get", "list", "watch"]
-  {{- if .Values.rbac.legacyClusterWideSecrets }}
-  # Cutover escape hatch (values.yaml rbac.legacyClusterWideSecrets): an
-  # operator image that predates the scoped Secret cache lists Secrets in
-  # every namespace. Read only; off by default.
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  {{- end }}
 
   # --- Namespaces: create/manage preview namespaces ---
   - apiGroups: [""]

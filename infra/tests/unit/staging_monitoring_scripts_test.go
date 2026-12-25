@@ -89,10 +89,9 @@ func exported(t *testing.T, output, variable string) string {
 }
 
 const (
-	lokiALB  = "internal-k8s-monitori-lokiinte-0123456789.us-east-1.elb.amazonaws.com"
-	buildALB = "internal-k8s-monitori-promethe-1111111111.us-east-1.elb.amazonaws.com"
-	cell0ALB = "internal-k8s-monitori-promethe-2222222222.us-east-1.elb.amazonaws.com"
-	cell1ALB = "internal-k8s-monitori-promethe-3333333333.us-east-1.elb.amazonaws.com"
+	lokiALB        = "internal-k8s-monitori-lokiinte-0123456789.us-east-1.elb.amazonaws.com"
+	cell0OriginALB = "k8s-traefik-traefike-2222222222.us-east-1.elb.amazonaws.com"
+	cell1OriginALB = "k8s-traefik-traefike-3333333333.us-east-1.elb.amazonaws.com"
 )
 
 func TestMonitoringAddressesExportsTheLokiALB(t *testing.T) {
@@ -130,20 +129,25 @@ func TestMonitoringAddressesExportsTheCoreAPISecretFetchALB(t *testing.T) {
 	}
 }
 
-func TestMonitoringAddressesExportsEveryRemoteClusterMetricsALB(t *testing.T) {
+// The build cluster's and the cells' Prometheus agents write to the metrics store on core
+// through the internal ALB of Ingress monitoring/metrics-store-internal, read after the
+// core sync, in an AWS environment that names no store outside the clusters (#524).
+func TestMonitoringAddressesExportsTheMetricsStoreALB(t *testing.T) {
+	const storeALB = "internal-k8s-monitori-metricss-5555555555.us-east-1.elb.amazonaws.com"
 	f := newFakeCluster(t, fakeIngressKubectl)
-	f.publish("build", "prometheus-federation", buildALB)
-	f.publish("cell-0", "prometheus-federation", cell0ALB)
-	f.publish("cell-1", "prometheus-federation", cell1ALB)
+	f.publish("core", "metrics-store-internal", storeALB)
 
-	out, stderr, err := f.run("monitoring-addresses.sh", "metrics", "--wait", "5")
+	out, stderr, err := f.run("monitoring-addresses.sh", "metrics-store", "--wait", "5")
 
 	if err != nil {
-		t.Fatalf("monitoring-addresses.sh metrics: %v\n%s", err, stderr)
+		t.Fatalf("monitoring-addresses.sh metrics-store: %v\n%s", err, stderr)
 	}
-	want := "build=" + buildALB + ",cell-0=" + cell0ALB + ",cell-1=" + cell1ALB
-	if got := exported(t, out, "LOOP_RUNTIME_METRICS_ALB_DNS_NAMES"); got != want {
-		t.Errorf("LOOP_RUNTIME_METRICS_ALB_DNS_NAMES = %q, want %q", got, want)
+	if got := exported(t, out, "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME"); got != storeALB {
+		t.Errorf("LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME = %q, want %q", got, storeALB)
+	}
+	calls, _ := os.ReadFile(filepath.Join(f.state, "calls"))
+	if !strings.Contains(string(calls), "--context core -n monitoring get ingress metrics-store-internal") {
+		t.Errorf("the store's Ingress was not read from core's monitoring namespace: %s", calls)
 	}
 }
 
@@ -153,23 +157,22 @@ func TestMonitoringAddressesExportsEveryRemoteClusterMetricsALB(t *testing.T) {
 // plain, double-quoted, with nothing for an interpreter to unescape.
 func TestMonitoringAddressesPrintsTheNamesWithoutEscapes(t *testing.T) {
 	f := newFakeCluster(t, fakeIngressKubectl)
-	f.publish("build", "prometheus-federation", buildALB)
-	f.publish("cell-0", "prometheus-federation", cell0ALB)
-	f.publish("cell-1", "prometheus-federation", cell1ALB)
+	f.publish("cell-0", "traefik-edge", cell0OriginALB)
+	f.publish("cell-1", "traefik-edge", cell1OriginALB)
 	f.publish("build", "loki-internal", lokiALB)
 
-	metrics, stderr, err := f.run("monitoring-addresses.sh", "metrics")
+	origins, stderr, err := f.run("monitoring-addresses.sh", "cell-origins")
 	if err != nil {
-		t.Fatalf("monitoring-addresses.sh metrics: %v\n%s", err, stderr)
+		t.Fatalf("monitoring-addresses.sh cell-origins: %v\n%s", err, stderr)
 	}
 	loki, stderr, err := f.run("monitoring-addresses.sh", "loki")
 	if err != nil {
 		t.Fatalf("monitoring-addresses.sh loki: %v\n%s", err, stderr)
 	}
 
-	wantMetrics := `export LOOP_RUNTIME_METRICS_ALB_DNS_NAMES="build=` + buildALB + `,cell-0=` + cell0ALB + `,cell-1=` + cell1ALB + "\"\n"
-	if metrics != wantMetrics {
-		t.Errorf("metrics output = %q, want %q", metrics, wantMetrics)
+	wantOrigins := `export LOOP_RUNTIME_CELL_ORIGINS="cell-0=` + cell0OriginALB + `,cell-1=` + cell1OriginALB + "\"\n"
+	if origins != wantOrigins {
+		t.Errorf("cell-origins output = %q, want %q", origins, wantOrigins)
 	}
 	wantLoki := `export LOOP_RUNTIME_LOKI_ALB_DNS_NAME="` + lokiALB + "\"\n"
 	if loki != wantLoki {
@@ -181,10 +184,9 @@ func TestMonitoringAddressesPrintsTheNamesWithoutEscapes(t *testing.T) {
 // exports nothing and succeeds, so the first core sync renders without the addresses.
 func TestMonitoringAddressesExportsNothingWhileAnALBIsMissing(t *testing.T) {
 	f := newFakeCluster(t, fakeIngressKubectl)
-	f.publish("build", "prometheus-federation", buildALB)
-	f.publish("cell-0", "prometheus-federation", cell0ALB)
+	f.publish("cell-0", "traefik-edge", cell0OriginALB)
 
-	for _, what := range []string{"loki", "metrics"} {
+	for _, what := range []string{"loki", "cell-origins"} {
 		out, stderr, err := f.run("monitoring-addresses.sh", what)
 		if err != nil {
 			t.Fatalf("monitoring-addresses.sh %s: %v\n%s", what, err, stderr)
@@ -214,16 +216,15 @@ func TestMonitoringAddressesWaitsForTheALB(t *testing.T) {
 
 func TestMonitoringAddressesWaitFailsNamingTheIngress(t *testing.T) {
 	f := newFakeCluster(t, fakeIngressKubectl)
-	f.publish("build", "prometheus-federation", buildALB)
-	f.publish("cell-0", "prometheus-federation", cell0ALB)
+	f.publish("cell-0", "traefik-edge", cell0OriginALB)
 
-	out, stderr, err := f.run("monitoring-addresses.sh", "metrics", "--wait", "0")
+	out, stderr, err := f.run("monitoring-addresses.sh", "cell-origins", "--wait", "0")
 
 	if err == nil {
-		t.Fatalf("monitoring-addresses.sh metrics --wait succeeded with cell-1's ALB missing; printed %q", out)
+		t.Fatalf("monitoring-addresses.sh cell-origins --wait succeeded with cell-1's ALB missing; printed %q", out)
 	}
-	if !strings.Contains(stderr, "monitoring/prometheus-federation on cell-1") {
-		t.Errorf("stderr = %q, want it to name Ingress monitoring/prometheus-federation on cell-1", stderr)
+	if !strings.Contains(stderr, "traefik/traefik-edge on cell-1") {
+		t.Errorf("stderr = %q, want it to name Ingress traefik/traefik-edge on cell-1", stderr)
 	}
 }
 
@@ -294,8 +295,8 @@ func TestRestartUninjectedPodsFailsWhenThePodsCannotBeListed(t *testing.T) {
 	}
 }
 
-// The platform task runs both scripts, and syncs the core Promtail, Prometheus and
-// loop-runtime-api again once the remote clusters publish their ALBs.
+// The platform task runs both scripts, and syncs the core Promtail, loop-runtime-api and Grafana
+// again once the build cluster publishes the Loki ALB.
 func TestStagingPlatformSyncsCoreMonitoringAfterTheRemoteClusters(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
 	if err != nil {
@@ -308,8 +309,7 @@ func TestStagingPlatformSyncsCoreMonitoringAfterTheRemoteClusters(t *testing.T) 
 		"infra/helmfile/build.helmfile.yaml.gotmpl",
 		"monitoring-addresses.sh loki --wait",
 		"infra/helmfile/cell.helmfile.yaml.gotmpl",
-		"monitoring-addresses.sh metrics --wait",
-		"helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl",
+		"helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl",
 	}
 	at := 0
 	for _, step := range order {

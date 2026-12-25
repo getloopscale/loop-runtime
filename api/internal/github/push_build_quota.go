@@ -17,10 +17,12 @@ type BuildQuota interface {
 }
 
 // BuildQuotaResult is the plan's answer for one build. When Allowed is false,
-// Message is the refusal in the words the deploy route's 402 uses, and
-// UpgradeURL is where the plan is changed.
+// Message is the refusal the commit status carries, Code the 402 code of the
+// same refusal on the deploy route, and UpgradeURL is where the plan is changed
+// or the renewal paid.
 type BuildQuotaResult struct {
 	Allowed    bool
+	Code       string
 	Message    string
 	UpgradeURL string
 }
@@ -39,7 +41,7 @@ func (d *AutoDeployer) refusedByBuildQuota(ctx context.Context, log *slog.Logger
 	if result.Allowed {
 		return false, nil
 	}
-	log.Warn("auto-deploy: the plan's build limit is reached, nothing was built", "tenant_id", req.TenantID)
+	log.Warn("auto-deploy: the push was refused, nothing was built", "tenant_id", req.TenantID, "code", result.Code)
 	d.markCommitOverBuildQuota(log, req, owner, repo, result)
 	return true, nil
 }

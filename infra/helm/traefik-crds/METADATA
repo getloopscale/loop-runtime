@@ -1,0 +1,15 @@
+name: traefik-helm-chart
+url: https://github.com/traefik/traefik-helm-chart
+version: v43.3.0
+commit: cc77fe9e1bc19d86491a98beab7e7bbe64166711
+license: Apache-2.0
+license_file: LICENSE
+notice: none (the source repository ships no NOTICE file)
+copyright: Copyright Traefik Labs
+
+copied:
+  files/traefik.io_*.yaml (10 files)
+    from traefik/crds/ of the chart at v43.3.0
+
+modifications: none. The files are byte for byte the chart's, and
+infra/tests/charts/app_body_limit_test.go pins their sha256.

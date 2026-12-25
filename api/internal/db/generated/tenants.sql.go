@@ -11,21 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const adminEvictBuildApps = `-- name: AdminEvictBuildApps :execrows
-DELETE FROM build_apps
-WHERE build_id IN (SELECT id FROM builds WHERE tenant_id = ANY($1::text[]))
-`
-
-// tenantpredicate:exempt
-// Step 3 of 8 — build_apps reference builds; same sub-SELECT pattern.
-func (q *Queries) AdminEvictBuildApps(ctx context.Context, db DBTX, dollar_1 []string) (int64, error) {
-	result, err := db.Exec(ctx, adminEvictBuildApps, dollar_1)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const adminEvictBuilds = `-- name: AdminEvictBuilds :execrows
 DELETE FROM builds
 WHERE tenant_id = ANY($1::text[])
@@ -149,6 +134,35 @@ func (q *Queries) AdminEvictTenants(ctx context.Context, db DBTX, dollar_1 []str
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const adminLockTenantsForEviction = `-- name: AdminLockTenantsForEviction :many
+SELECT id FROM tenants WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE
+`
+
+// tenantpredicate:exempt
+// First step of an eviction: locks the tenants rows, in id order so two evictions cannot
+// deadlock. A row inserted under a tenant (a source archive's reservation) takes a key
+// share lock on it, so it waits for the eviction and then fails, and nothing the eviction
+// listed can be added to behind it.
+func (q *Queries) AdminLockTenantsForEviction(ctx context.Context, db DBTX, dollar_1 []string) ([]string, error) {
+	rows, err := db.Query(ctx, adminLockTenantsForEviction, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const cancelPendingDeletion = `-- name: CancelPendingDeletion :exec

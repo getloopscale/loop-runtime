@@ -1,0 +1,5 @@
+project: my-app
+aps:
+  web:
+    runtime: node
+    start: node server.js

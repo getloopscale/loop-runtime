@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// infra/staging/validate.sh is run against a GitHub served by the test, with a token
+// infra/validate/validate.sh is run against a GitHub served by the test, with a token
 // command and a suite command that stand in for the Kratos seed and the dogfood suite.
 
 const validatedSHA = "0123456789abcdef0123456789abcdef01234567"
@@ -44,7 +44,7 @@ func newValidateHarness(t *testing.T) *validateHarness {
 	t.Helper()
 	for _, tool := range []string{"curl", "jq"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("infra/staging/validate.sh needs %s on PATH: %v", tool, err)
+			t.Fatalf("infra/validate/validate.sh needs %s on PATH: %v", tool, err)
 		}
 	}
 	h := &validateHarness{t: t, state: filepath.Join(t.TempDir(), "state"), tokenExit: "0", planExit: "0", bindExit: "0", suiteExit: "0", screensExit: "0"}
@@ -93,6 +93,7 @@ func (h *validateHarness) validate(args ...string) (string, error) {
 		"VALIDATE_TOKEN_CMD="+tokenCmd,
 		"VALIDATE_PLAN_CMD="+planCmd,
 		"VALIDATE_BIND_CMD="+bindCmd,
+		"VALIDATE_CLEAR_CMD=true",
 		"VALIDATE_SUITE_CMD="+suiteCmd,
 		"VALIDATE_SCREENS_CMD="+screensCmd,
 	)
@@ -257,7 +258,7 @@ func TestStagingValidateRefusesAnArgumentThatIsNotACommit(t *testing.T) {
 }
 
 func TestStagingValidateFailsAJourneyFilterThatSelectsNothing(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,15 +267,15 @@ func TestStagingValidateFailsAJourneyFilterThatSelectsNothing(t *testing.T) {
 	}
 }
 
-func TestStagingDeployUnitLeavesTimeForTheValidation(t *testing.T) {
+func TestStagingDeployUnitLeavesTimeForThePlatformSync(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-staging-deploy.service"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A platform sync takes about ten minutes and the suite may take up to its 30 minute
-	// go test timeout, so the unit allows an hour.
+	// A platform sync took up to 2049 s from 2026-12-19 to 2026-12-22; the validation has a unit
+	// of its own (#1123).
 	if !strings.Contains(string(data), "TimeoutStartSec=60min") {
-		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a deploy and its validation")
+		t.Errorf("loop-runtime-staging-deploy.service does not allow 60 minutes for a platform sync")
 	}
 }
 
@@ -287,33 +288,33 @@ func TestTheValidateSuiteLogsItsSummaryWhenItPasses(t *testing.T) {
 	}
 }
 
-// runGroupBody is the run_group function of infra/staging/validate.sh, which runs one group
+// runGroupBody is the run_group function of infra/validate/validate.sh, which runs one group
 // of journeys with the suite run_suite built.
 func runGroupBody(t *testing.T) string {
 	t.Helper()
 	script, _ := validateScript(t)
 	body := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
 	if body == "" {
-		t.Fatal("no run_group in infra/staging/validate.sh")
+		t.Fatal("no run_group in infra/validate/validate.sh")
 	}
 	return body
 }
 
-// validateScript is infra/staging/validate.sh, and runSuiteBody its run_suite function.
+// validateScript is infra/validate/validate.sh, and runSuiteBody its run_suite function.
 func validateScript(t *testing.T) (script, runSuiteBody string) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/staging/validate.sh"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra/validate/validate.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	script = string(data)
 	start := strings.Index(script, "run_suite() {")
 	if start < 0 {
-		t.Fatal("no run_suite in infra/staging/validate.sh")
+		t.Fatal("no run_suite in infra/validate/validate.sh")
 	}
 	end := strings.Index(script[start:], "\n}")
 	if end < 0 {
-		t.Fatal("run_suite in infra/staging/validate.sh has no end")
+		t.Fatal("run_suite in infra/validate/validate.sh has no end")
 	}
 	return script, script[start : start+end]
 }
@@ -326,7 +327,7 @@ func TestStagingValidateSelectsTheAppLifecycleJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -365,6 +366,40 @@ func TestStagingValidateGivesTheSuiteTheCells(t *testing.T) {
 	}
 }
 
+// The app lifecycle journey reads which source archive a build downloaded from the
+// build's Workflow, so the suite needs the context of the build cluster.
+func TestValidateGivesTheSuiteTheBuildCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`(?m)^\s*export LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT=build$`).MatchString(body) {
+		t.Errorf("run_suite does not name the build cluster in LOOP_RUNTIME_DOGFOOD_BUILD_CONTEXT:\n%s", body)
+	}
+}
+
+// The policy probes journey reads every cluster, so the suite needs their contexts, and each
+// environment names all five clusters.
+func TestValidateGivesTheSuiteEveryCluster(t *testing.T) {
+	_, body := validateScript(t)
+	if !regexp.MustCompile(`LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS="\$CLUSTER_CONTEXTS"`).MatchString(body) {
+		t.Errorf("run_suite does not name every cluster in LOOP_RUNTIME_DOGFOOD_CLUSTER_CONTEXTS:\n%s", body)
+	}
+	for _, environment := range []string{"staging", "preprod"} {
+		raw, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "validate", "environments", environment+".sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := regexp.MustCompile(`(?m)^CLUSTER_CONTEXTS="(?:\$\{VALIDATE_CLUSTER_CONTEXTS:-)?([^"}]*)\}?"$`).FindSubmatch(raw)
+		if line == nil {
+			t.Errorf("%s.sh sets no CLUSTER_CONTEXTS", environment)
+			continue
+		}
+		for _, cluster := range []string{"core", "build", "cell-0", "cell-1", "secrets"} {
+			if !regexp.MustCompile(`(^|\s)` + cluster + `(\s|$)`).Match(line[1]) {
+				t.Errorf("%s.sh: CLUSTER_CONTEXTS %q leaves out %s", environment, line[1], cluster)
+			}
+		}
+	}
+}
+
 // A build and two rollouts through canary steps take minutes. The suite's go test
 // timeout has to hold the journey, and the deploy unit has to hold the suite.
 func TestStagingValidateLeavesTimeForTheAppLifecycleJourney(t *testing.T) {
@@ -395,7 +430,7 @@ func TestStagingValidateSelectsTheArtifactsJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -437,11 +472,11 @@ func TestStagingValidateSeedsTheMemberIdentity(t *testing.T) {
 	script, _ := validateScript(t)
 	start := strings.Index(script, "seed_token() {")
 	if start < 0 {
-		t.Fatal("no seed_token in infra/staging/validate.sh")
+		t.Fatal("no seed_token in infra/validate/validate.sh")
 	}
 	body := script[start : start+strings.Index(script[start:], "\n}")]
-	if !strings.Contains(body, "staging-validate-member@getloopscale.com") {
-		t.Error("seed_token does not seed staging-validate-member@getloopscale.com, so the team roles journey has no member to act as")
+	if !strings.Contains(body, `seed_identity "$LOOP_RUNTIME_DOGFOOD_MEMBER_EMAIL"`) {
+		t.Error("seed_token does not seed the member identity, so the team roles journey has no member to act as")
 	}
 	if !strings.Contains(body, `"$MEMBER_SESSION"`) {
 		t.Error("seed_token does not write the member's session where the suite reads it ($MEMBER_SESSION)")
@@ -452,7 +487,7 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	script, _ := validateScript(t)
 	journeys := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if journeys == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	selected := false
 	for _, label := range strings.Split(journeys[1], "||") {
@@ -478,6 +513,28 @@ func TestStagingValidateSelectsTheTeamRolesJourney(t *testing.T) {
 	}
 }
 
+// The early access waves journey runs on every validation: it is the one that proves the
+// first wave's limits and the team invites on the deployed console and engine.
+func TestStagingValidateSelectsTheEarlyAccessWavesJourney(t *testing.T) {
+	_, journeys := journeyGroupFilters(t)
+	if !slices.Contains(journeys, "early-access-waves") {
+		t.Errorf("JOURNEYS %v does not select early-access-waves", journeys)
+	}
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_early_access_waves_live_test.go"))
+	if err != nil {
+		t.Fatalf("no spec for the early access waves journey: %v", err)
+	}
+	if !regexp.MustCompile(`Label\([^)]*"early-access-waves"`).Match(spec) {
+		t.Error("journey_early_access_waves_live_test.go carries no early-access-waves label: the filter would select nothing of it")
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_early_access_waves_live_test.go is not gated by the live build tag")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the early access waves journey calls Skip: a step that cannot run must fail, not pass as skipped")
+	}
+}
+
 // journeyGroup is one line of JOURNEY_GROUPS: the identity it acts as and its labels.
 type journeyGroup struct {
 	identity string
@@ -491,14 +548,14 @@ func journeyGroupFilters(t *testing.T) (groups []journeyGroup, journeys []string
 	script, _ := validateScript(t)
 	m := regexp.MustCompile(`(?m)^JOURNEYS="\$\{VALIDATE_JOURNEYS:-([^}]*)\}"`).FindStringSubmatch(script)
 	if m == nil {
-		t.Fatal("infra/staging/validate.sh declares no default JOURNEYS")
+		t.Fatal("infra/validate/validate.sh declares no default JOURNEYS")
 	}
 	for _, label := range strings.Split(m[1], "||") {
 		journeys = append(journeys, strings.TrimSpace(label))
 	}
 	g := regexp.MustCompile(`(?s)\nJOURNEY_GROUPS=\(\n(.*?)\n\)`).FindStringSubmatch(script)
 	if g == nil {
-		t.Fatal("infra/staging/validate.sh declares no JOURNEY_GROUPS array")
+		t.Fatal("infra/validate/validate.sh declares no JOURNEY_GROUPS array")
 	}
 	for _, line := range strings.Split(g[1], "\n") {
 		line = strings.TrimSpace(line)
@@ -593,7 +650,7 @@ func TestStagingValidateBindsTheFixtureToTheSampleJourneysIdentity(t *testing.T)
 	script, _ := validateScript(t)
 	m := regexp.MustCompile(`(?m)^FIXTURE_IDENTITY=(\S+)$`).FindStringSubmatch(script)
 	if m == nil {
-		t.Fatal("infra/staging/validate.sh sets no FIXTURE_IDENTITY")
+		t.Fatal("infra/validate/validate.sh sets no FIXTURE_IDENTITY")
 	}
 	groups, _ := journeyGroupFilters(t)
 	for _, g := range groups {
@@ -620,7 +677,7 @@ func TestStagingValidateRunsTheJourneyGroupsSideBySide(t *testing.T) {
 	}
 	group := regexp.MustCompile(`(?s)run_group\(\) \{.*?\n\}`).FindString(script)
 	if group == "" {
-		t.Fatal("no run_group in infra/staging/validate.sh")
+		t.Fatal("no run_group in infra/validate/validate.sh")
 	}
 	for _, want := range []string{"-ginkgo.label-filter=", "-ginkgo.fail-on-empty", "-test.v", "LOOP_RUNTIME_DOGFOOD_JWT_PATH=", "LOOP_RUNTIME_DOGFOOD_SESSION_PATH="} {
 		if !strings.Contains(group, want) {

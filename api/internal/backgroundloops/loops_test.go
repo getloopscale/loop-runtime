@@ -9,11 +9,15 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
+	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type stubCellLister struct{}
@@ -49,6 +53,23 @@ func TestBuildReturnsEveryLoopEitherBinaryRuns(t *testing.T) {
 	}
 }
 
+// The provisioner is woken by the domain work channel only where there is a database to
+// listen on; a pool is lazy, so building the loops connects nothing.
+func TestBuildAddsTheDomainWorkListenerWithAWorkerPool(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://worker@127.0.0.1:1/loop_runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	names := loopNames(Build(config.Config{BaseDomain: "example.test"}, Deps{WorkerPool: &db.PgxAdapter{Pool: pool}},
+		slog.New(slog.NewTextHandler(io.Discard, nil))))
+
+	if !slices.Contains(names, "domain-work-listener") {
+		t.Fatalf("loops = %v, want domain-work-listener with a worker pool", names)
+	}
+}
+
 func TestBuildAddsOrphanDetectorOnlyWithACellLister(t *testing.T) {
 	// Arrange
 	var lister deploycontracts.CellLister = stubCellLister{}
@@ -59,6 +80,16 @@ func TestBuildAddsOrphanDetectorOnlyWithACellLister(t *testing.T) {
 	// Assert
 	if !slices.Contains(names, "orphan-detector") {
 		t.Fatalf("loops = %v, want orphan-detector when a CellLister is wired", names)
+	}
+}
+
+// A scale saved while another ArgoCD operation runs is queued, and only this
+// loop syncs it once that operation ends (#686).
+func TestBuildAddsTheScaleSyncLoopWithASyncClient(t *testing.T) {
+	names := loopNames(buildWith(t, Deps{Sync: &orchestrationbreaker.CircuitBreakerSyncClient{}}))
+
+	if !slices.Contains(names, "scale-sync") {
+		t.Fatalf("loops = %v, want scale-sync when a sync client is wired", names)
 	}
 }
 
@@ -99,5 +130,34 @@ func TestNewReadinessSourceBuildsAPrometheusSourceWhenThePollerIsOn(t *testing.T
 func TestCNAMETargetIsTheCnameLabelUnderTheBaseDomain(t *testing.T) {
 	if got := CNAMETarget(config.Config{BaseDomain: "apps.example.test"}); got != "cname.apps.example.test" {
 		t.Fatalf("CNAMETarget = %q", got)
+	}
+}
+
+type stubObjectRemover struct{}
+
+func (stubObjectRemover) Remove(context.Context, string, string) error { return nil }
+
+func (stubObjectRemover) ListPage(context.Context, string, string, string, int) ([]string, error) {
+	return nil, nil
+}
+
+func (stubObjectRemover) AbortUploads(context.Context, string, time.Time, func(string) bool) (int, error) {
+	return 0, nil
+}
+
+// Source archives are collected by reference only where an object store is
+// wired to remove them; nothing else expires them.
+func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
+	without := loopNames(buildWith(t, Deps{}))
+	with := loopNames(buildWith(t, Deps{SourceObjects: stubObjectRemover{}}))
+
+	if slices.Contains(without, "source-archive-collector") {
+		t.Errorf("loops without an object store = %v, want no collector", without)
+	}
+	if !slices.Contains(with, "source-archive-collector") || !slices.Contains(with, "source-archive-reconciler") {
+		t.Errorf("loops with an object store = %v, want the source archive collector and reconciler", with)
+	}
+	if slices.Contains(without, "source-archive-reconciler") {
+		t.Errorf("loops without an object store = %v, want no reconciler", without)
 	}
 }

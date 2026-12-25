@@ -21,6 +21,18 @@ spec:
             description: "API request latency (p99) has been above 5 seconds for 5 minutes."
             runbook: "Check downstream dependencies (Gitea, Argo, PostgreSQL). Scaling API pods only helps if API itself is the bottleneck."
 
+        # #430: the API replicas share their rate limit counts in Valkey. While the store
+        # fails, each replica counts alone and admits the whole budget by itself.
+        - alert: LoopRuntimeRateLimitStoreFailing
+          expr: sum(rate(loop_runtime_api_rate_limit_store_errors_total[5m])) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "API rate limits are counted per replica: the shared store is failing"
+            description: "loop-runtime-api could not reach its rate limit store for 10 minutes. Each replica counts in its own memory, so a client can get up to the number of replicas times its budget."
+            runbook: "Check the platform Valkey (data/valkey) and the API logs for 'rate limits: the shared store failed'. Verify the loop-runtime-api-store Secret and, on staging, the loop-runtime-api-store-emulator-ca ConfigMap."
+
         - alert: LoopRuntimeBuildQueueBacklog
           expr: loop_runtime_build_queue_depth > 10
           for: 5m
@@ -60,14 +72,15 @@ spec:
             description: "ArgoCD application count exceeds 400. Reconciliation degradation likely."
             runbook: "Implement application controller sharding (--application-namespaces). Scale controller resources."
 
+        # The last bucket of the histogram is 16 s, so a higher limit could never be reached.
         - alert: LoopRuntimeArgoCDSyncSlow
-          expr: histogram_quantile(0.95, sum(rate(argocd_app_reconcile_duration_seconds_bucket[5m])) by (le)) > 30
+          expr: histogram_quantile(0.95, sum(rate(argocd_app_reconcile_bucket[5m])) by (le)) > 10
           for: 5m
           labels:
             severity: warning
           annotations:
-            summary: "ArgoCD sync duration p95 exceeds 30s"
-            description: "ArgoCD application reconciliation is taking longer than 30 seconds (p95)."
+            summary: "ArgoCD reconciliation p95 exceeds 10s"
+            description: "ArgoCD application reconciliation is taking longer than 10 seconds (p95)."
             runbook: "Check ArgoCD controller resources and application count. May indicate capacity issues."
 
         # MEET-2026-03-31-023 T0-3: Build stuck in RELEASING state.
@@ -105,16 +118,6 @@ spec:
             description: "The build reconcile loop may have crashed or be stuck. Check API pod logs."
             runbook: "Check API pod health and logs. Restart API pod if loop is stuck."
 
-        - alert: LoopRuntimeMinIODown
-          expr: up{job=~".*minio.*"} == 0
-          for: 2m
-          labels:
-            severity: warning
-          annotations:
-            summary: "MinIO is down"
-            description: "MinIO has been unreachable for more than 2 minutes. Build cache unavailable. Source uploads will fail."
-            runbook: "Check MinIO pod status. Verify PVC. Builds will run without cache (slower but not blocked)."
-
         # WS.1: Service auth secret approaching 90-day rotation deadline.
         # Fires at 80 days (6912000s) to give operators 10 days to rotate.
         - alert: LoopRuntimeServiceAuthSecretExpiring
@@ -141,19 +144,21 @@ spec:
     # Workload Protection Alerts (MEET-2026-03-30-021)
     # ═══════════════════════════════════════════════════
 
+    # Four of these describe a customer's own app, so they are info: visible in Alertmanager,
+    # sent to nobody. An app that crashes for 30 minutes is LoopRuntimeAppCrashLoopCritical.
     - name: loop-runtime.workload.warning
       rules:
         # F1-C4: CrashLoopBackOff for 5+ minutes (reduced from 10m per SRE review)
         - alert: LoopRuntimeAppCrashLoop
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "App pod {{ $labels.pod }} in {{ $labels.namespace }} stuck in CrashLoopBackOff"
             description: "Pod has been crash-looping for 5+ minutes. Resources consumed without serving traffic."
@@ -162,33 +167,39 @@ spec:
         # Image pull failure for 5+ minutes
         - alert: LoopRuntimeAppImagePullFailed
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="ImagePullBackOff"}
               or
               kube_pod_container_status_waiting_reason{reason="ErrImagePull"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "App pod {{ $labels.pod }} in {{ $labels.namespace }} cannot pull image"
             description: "Image pull failing for 5+ minutes. Possible causes: wrong image tag, registry auth, network."
             runbook: "Verify image exists in registry. Check registry credentials. Redeploy with correct image."
 
+        # An app's web process is an Argo Rollout and its workers are Deployments.
         # F1-C4: Replica mismatch for 5+ minutes (reduced from 15m per SRE review)
         - alert: LoopRuntimeAppReplicaMismatch
           expr: |
             (
-              kube_deployment_spec_replicas
-              - kube_deployment_status_replicas_ready
-            ) * on(namespace) group_left()
+              (kube_deployment_spec_replicas - kube_deployment_status_replicas_ready)
+              or
+              label_replace(
+                max by (cluster, namespace, name) (rollout_info_replicas_desired)
+                - max by (cluster, namespace, name) (rollout_info_replicas_available),
+                "deployment", "$1", "name", "(.+)"
+              )
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 5m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} has unavailable replicas"
             description: "Desired replicas != ready replicas for 5+ minutes. App may be partially down."
@@ -199,7 +210,7 @@ spec:
           expr: |
             increase(
               kube_pod_container_status_restarts_total[30m]
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 10
           for: 5m
@@ -213,16 +224,23 @@ spec:
         # F1-C5: ProgressDeadlineExceeded — primary signal for stuck deploys
         - alert: LoopRuntimeAppDeployStuck
           expr: |
-            kube_deployment_status_condition{condition="Progressing",status="false"}
-            * on(namespace) group_left()
+            (
+              kube_deployment_status_condition{condition="Progressing",status="false"}
+              or
+              label_replace(
+                max by (cluster, namespace, name) (rollout_info{phase=~"Timeout|Abort|Error|InvalidSpec"}),
+                "deployment", "$1", "name", "(.+)"
+              )
+            )
+            * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 1m
           labels:
-            severity: warning
+            severity: info
           annotations:
             summary: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} failed to progress"
-            description: "Deployment hit progressDeadlineSeconds (210s). New pods could not become ready."
+            description: "The new version of the app did not come up: it passed its progress deadline or its rollout was aborted."
             runbook: "Check pod events and logs. Likely causes: image crash, failing health check, insufficient resources. Use `loopscale rollback` to revert."
 
     - name: loop-runtime.workload.critical
@@ -230,9 +248,9 @@ spec:
         # F1-C6: CrashLoopBackOff persisting for 30+ minutes — critical escalation
         - alert: LoopRuntimeAppCrashLoopCritical
           expr: |
-            max by (namespace, pod) (
+            max by (cluster, namespace, pod) (
               kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"}
-            ) * on(namespace) group_left()
+            ) * on(cluster, namespace) group_left()
             kube_namespace_labels{label_runtime_getloopscale_com_managed_by="environment-controller"}
             > 0
           for: 30m
@@ -305,14 +323,25 @@ spec:
             description: "More than 5 builds waiting in QUEUED state for over 5 minutes."
 
         # MEET-040: Traefik error rate monitoring.
+        # A ratio alone is noise at low traffic: at staging's 0.046 requests per second, two
+        # 5xx in a few minutes stayed above 5% for the whole `for:`. So the alert also needs
+        # at least 10 5xx in the window: a few failed requests are not a rate a person can act
+        # on. At 3 requests per second, 5% of the window is 45 errors, so the floor never hides
+        # a real error rate there; below about 0.7 requests per second, only a burst of 5xx warns.
         - alert: LoopRuntimeTraefikHighErrorRate
-          expr: sum(rate(traefik_service_requests_total{code=~"5.."}[5m])) / sum(rate(traefik_service_requests_total[5m])) > 0.05
+          expr: |
+            (
+              sum(rate(traefik_service_requests_total{code=~"5.."}[5m]))
+                / sum(rate(traefik_service_requests_total[5m])) > 0.05
+            )
+            and
+            sum(increase(traefik_service_requests_total{code=~"5.."}[5m])) >= 10
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: "Traefik 5xx error rate > 5%"
-            description: "Traefik is returning 5xx errors on more than 5% of requests for 5+ minutes."
+            description: "Traefik is returning 5xx errors on more than 5% of requests, at least 10 in 5 minutes, for 5+ minutes."
             runbook: "Check backend service health. Review Traefik access logs. Check IngressRoute configuration for misrouted paths."
 
         - alert: LoopRuntimeBuildTenantSaturated

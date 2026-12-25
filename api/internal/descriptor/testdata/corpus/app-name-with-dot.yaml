@@ -1,0 +1,4 @@
+apps:
+  my.app:
+    runtime: node
+    start: node server.js

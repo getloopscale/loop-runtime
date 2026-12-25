@@ -30,7 +30,7 @@ import (
 // diverges.
 //
 // The declaration is NOT an interface per plane. The shape B-060's DoD
-// proposed copying — the `gitea`/`argocd`/`minio` provisioners —
+// proposed copying — the `gitea`/`argocd` provisioners —
 // is a narrow facade over an EXTERNAL service, and each one already exists.
 // Repeating it here would produce single-implementer interfaces over
 // internal code, the anti-pattern `rules/architecture.md` and Rule 11 name.
@@ -41,8 +41,6 @@ import (
 type plane string
 
 const (
-	// BUILD — what builds and stores artefacts: the tenant's bundle bucket.
-	planeBuild plane = "BUILD"
 	// CONTROL — what declares the desired state: the git repository and the
 	// ArgoCD project that syncs it.
 	planeControl plane = "CONTROL"
@@ -57,7 +55,6 @@ const (
 // Keys are struct field names; a test checks that every client field of the
 // struct appears here, so a new client cannot arrive without a plane.
 var planeOfClient = map[string]plane{
-	"MinIOProvisioner":  planeBuild,
 	"GitProvisioner":    planeControl,
 	"ArgoCDProvisioner": planeControl,
 	"VaultClient":       planeSecrets,
@@ -66,23 +63,22 @@ var planeOfClient = map[string]plane{
 // planesOfFile declares the planes each file of the package may touch,
 // measured on 2026-08-18 from the real `r.<Client>` uses.
 //
-// Two files cross planes, on purpose — the list says why, because "crosses
+// One file crosses planes, on purpose — the list says why, because "crosses
 // everything" with no written reason is the same as not declaring:
-//
-//   - `tenant_controller.go` is the orchestrator: it holds the clients and
-//     calls the steps. Crossing planes is its job.
-//   - `tenant_deletion.go` is the teardown: deleting a tenant undoes what each
-//     plane created, so it crosses by symmetry with creation.
+// `tenant_controller.go` is the orchestrator: it holds the clients and calls
+// the steps. Crossing planes is its job. The build namespace has no plane
+// client since the per-tenant MinIO provisioner left: builds reach object
+// storage through the workflow ServiceAccount, not through this operator.
 //
 // A file with no client is pure logic and declares an empty list — also a
 // checked claim: if it starts calling a client, the test fails until someone
 // decides which plane that belongs to.
 var planesOfFile = map[string][]plane{
 	"registry_auth_merge.go":   {},
-	"tenant_build.go":          {planeBuild},
-	"tenant_controller.go":     {planeBuild, planeControl, planeSecrets},
+	"tenant_build.go":          {},
+	"tenant_controller.go":     {planeControl, planeSecrets},
 	"tenant_credentials.go":    {},
-	"tenant_deletion.go":       {planeBuild, planeControl},
+	"tenant_deletion.go":       {planeControl},
 	"tenant_gitops.go":         {planeControl},
 	"tenant_priority.go":       {},
 	"misplaced_tenant_scan.go": {},
@@ -101,7 +97,7 @@ func declares(declared []plane, p plane) bool {
 // servicePackages are the operator's external-client packages. A
 // `TenantReconciler` field whose type comes from one of them IS a plane client.
 var servicePackages = map[string]bool{
-	"argocd": true, "gitea": true, "minio": true, "miniop": true,
+	"argocd": true, "gitea": true,
 	"vault": true,
 }
 

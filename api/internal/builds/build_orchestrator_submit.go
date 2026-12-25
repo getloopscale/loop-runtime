@@ -5,13 +5,19 @@ package builds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
+	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
@@ -49,13 +55,50 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		))
 	defer span.End()
 
+	// The reference is resolved before anything is reserved, so one with no
+	// archive is refused with no build row behind it. The build row records the
+	// archive it resolves to; the archive the build downloads is the one the
+	// reference resolves to again once the row is committed (below), and it must
+	// be the same bytes.
+	expected, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err != nil {
+		return nil, err
+	}
+	// A redeploy names the archive of the build it repeats, and a GitHub push or
+	// preview names the archive it packed: a reference that resolves to other
+	// bytes no longer holds that source.
+	if req.SourceDigest != "" && !sameArchive(expected, req.SourceDigest, req.SourceSize) {
+		return nil, loopruntimeerrors.ErrSourceNotFound
+	}
+
+	// The images an earlier build of this commit signed, and that the tenant
+	// registry still holds. Asking the registry is a network call, so it runs
+	// here, before the environment lock; under the lock the database is read
+	// again and only an image found both times is reused (#820).
+	heldImages, err := o.heldSignedImages(ctx, req, expected.Digest)
+	if err != nil {
+		return nil, err
+	}
+
 	// Phase 1 (INSIDE lock): reserve build slot as QUEUED
 	var buildID string
 	// reusedImages holds, per app, the signed image an earlier build of this
 	// commit already pushed; those apps are not rebuilt.
 	var reusedImages map[string]db.ReusedImage
 
-	err := o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+	err = o.locker.WithLock(ctx, req.TenantID, req.ProjectID, req.Environment, func(tx db.DBTX) error {
+		// Step 1: a build that started after a deletion stopped the deploys would put back
+		// what the deletion removes (#1011). Inside the lock, which the deletion also takes.
+		if o.deletions != nil {
+			deleting, err := o.deletions.ProjectBeingDeleted(ctx, req.TenantID, req.ProjectID, req.Environment)
+			if err != nil {
+				return wrapSubmitBuildError(StageCheckActiveBuilds, err)
+			}
+			if deleting {
+				return loopruntimeerrors.ErrProjectBeingDeleted
+			}
+		}
+
 		// Step 2: concurrent build check INSIDE the lock (Rule 6)
 		hasActive, err := o.buildStore.HasActiveBuild(ctx, tx, req.TenantID, req.ProjectID, req.Environment)
 		if err != nil {
@@ -90,33 +133,16 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// it via the *LoopRuntimeError ladder branch with its own code, not as
 		// SubmitBuildError. The wrap helper EC-3 guard also short-circuits
 		// any *LoopRuntimeError that reaches it (defense-in-depth).
-		if err := enforceScaling(ctx, req.Apps, o.planCap, req.TenantID, o.kedaEnabled); err != nil {
+		if err := enforceScaling(ctx, req.ProjectID, req.Apps, o.planCap, req.TenantID, o.kedaEnabled, o.progressiveDelivery); err != nil {
 			return err
 		}
 
-		// Step 2.5: ensure project exists in projects table (idempotent).
-		// After `loopscale project delete` + redeploy, the build succeeds but the
-		// project doesn't appear in `loopscale project list` because it was hard-deleted.
-		if o.projectStore != nil {
-			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
-				trace.WithAttributes(
-					attribute.String("loop-runtime.tenant", req.TenantID),
-					attribute.String("loop-runtime.project", req.ProjectID),
-				))
-			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
-				ensureSpan.RecordError(err)
-				ensureSpan.SetStatus(codes.Error, err.Error())
-				ensureSpan.End()
-				return wrapSubmitBuildError(StageEnsureProject, err)
-			}
-			ensureSpan.End()
-		}
-
-		// Step 2.6: find the images earlier builds of this commit already built
-		// and signed. The tag is the commit SHA and tenant repositories have
-		// immutable tags, so rebuilding such an image cannot be pushed; the
-		// build reuses it instead.
-		reusedImages, err = o.findSignedImages(ctx, tx, req)
+		// Step 2.6: find the images earlier builds of this commit and source
+		// archive already built and signed; the build reuses them by digest. An
+		// app with none is built again under a tag of this build
+		// (naming.BuildImageTag), which no earlier image holds. Database only:
+		// the registry answer comes from before the lock.
+		reusedImages, err = o.findSignedImages(ctx, tx, req, expected.Digest, heldImages)
 		if err != nil {
 			return wrapSubmitBuildError(StageFindSignedImages, err)
 		}
@@ -129,6 +155,8 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			CommitSHA:     req.CommitSHA,
 			CreatedBy:     req.CreatedBy,
 			CorrelationID: req.CorrelationID,
+			SourceDigest:  expected.Digest,
+			SourceSize:    expected.Size,
 		}
 		if err := o.buildStore.Create(ctx, tx, build); err != nil {
 			return wrapSubmitBuildError(StageCreateBuild, err)
@@ -170,10 +198,62 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			return wrapSubmitBuildError(StageSetAppsSpec, err)
 		}
 
+		// Step 4: ensure project exists in projects table (idempotent).
+		// After `loopscale project delete` + redeploy, the build succeeds but the
+		// project doesn't appear in `loopscale project list` because it was hard-deleted.
+		//
+		// Last on purpose: adding a NEW project takes the account's advisory lock
+		// until this transaction commits, so every other deploy of the account
+		// that adds a project waits for it. Nothing slow, such as the registry
+		// check of Step 2.6, may run after it (#1424).
+		if o.projectStore != nil {
+			ensureCtx, ensureSpan := otel.Tracer("loop-runtime-api").Start(ctx, "loop-runtime.api.project.ensure",
+				trace.WithAttributes(
+					attribute.String("loop-runtime.tenant", req.TenantID),
+					attribute.String("loop-runtime.project", req.ProjectID),
+				))
+			if err := o.projectStore.EnsureProject(ensureCtx, tx, req.TenantID, req.ProjectID, req.CreatedBy); err != nil {
+				ensureSpan.RecordError(err)
+				ensureSpan.SetStatus(codes.Error, err.Error())
+				ensureSpan.End()
+				return wrapSubmitBuildError(StageEnsureProject, err)
+			}
+			ensureSpan.End()
+		}
+
 		return nil
 	})
 
 	if err != nil {
+		return nil, err
+	}
+
+	// The committed build row now names the reference and its archive, and the
+	// collector keeps the archive a build names, checked under the archive's
+	// lock. Resolving again under that lock, after the commit and outside the
+	// environment lock, settles the order without a time window: either the
+	// collector ran first and the reference no longer resolves, or resolves to
+	// another archive published since, so the build fails here; or this
+	// resolution ran first and the collector, which comes after it, sees the
+	// build. Between the first resolution and the build row only the grace
+	// window of unused archives stood in the way.
+	source, err := o.resolveSource(ctx, req.TenantID, req.CommitSHA)
+	if err == nil && !sameArchive(source, expected.Digest, expected.Size) {
+		err = loopruntimeerrors.ErrSourceChanged
+	}
+	if err != nil {
+		if code := sourceFailureCode(err); code == events.FailureSourceUnavailable {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
+		} else {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s could not be read again before the build was recorded. Retry the deploy.", req.CommitSHA))
+		}
+		return nil, err
+	}
+	// The build waited QUEUED while its source resolved again, which waits for
+	// a collector holding the archive's lock; the reaper or a cancellation may
+	// have ended it meanwhile. A build this submission no longer owns starts no
+	// workflow.
+	if err := o.requireStillQueued(ctx, buildID, req.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -192,12 +272,12 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			// BRC-001 fix: fail the QUEUED build immediately so the environment
 			// is unblocked. Previously, the build sat QUEUED until the reaper
 			// fired (5min timeout), blocking all deploys to this environment.
-			o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("app normalization failed: %v", normErr))
+			o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureAppSpecInvalid, fmt.Sprintf("app normalization failed: %v", normErr))
 			return nil, wrapSubmitBuildError(StageNormalizeApp, fmt.Errorf("normalize app %q: %w", a.Name, normErr))
 		}
 		units = append(units, unit)
 	}
-	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, o.registryURL)
+	plan := deploycontracts.CreateBuildPlan(units, req.TenantID, req.ProjectID, req.CommitSHA, buildID, o.registryURL)
 	for i := range plan.Apps {
 		if img, ok := reusedImages[plan.Apps[i].AppName]; ok {
 			plan.Apps[i].ReusedDigest = img.Digest
@@ -205,23 +285,26 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	}
 
 	wfSpec := deploycontracts.WorkflowSpec{
-		BuildID:       buildID,
-		TenantID:      req.TenantID,
-		ProjectID:     req.ProjectID,
-		Environment:   req.Environment,
-		CommitSHA:     req.CommitSHA,
-		NoCache:       req.NoCache,
-		Apps:          req.Apps,
-		Plan:          &plan,
-		CorrelationID: req.CorrelationID,
-		Namespace:     "argo",
+		BuildID:        buildID,
+		TenantID:       req.TenantID,
+		ProjectID:      req.ProjectID,
+		Environment:    req.Environment,
+		CommitSHA:      req.CommitSHA,
+		SourceDigest:   source.Digest,
+		SourceSize:     source.Size,
+		SourceObjectID: source.ObjectID,
+		NoCache:        req.NoCache,
+		Apps:           req.Apps,
+		Plan:           &plan,
+		CorrelationID:  req.CorrelationID,
+		Namespace:      "argo",
 	}
 	workflowID, submitErr := o.workflow.Submit(ctx, wfSpec)
 	if submitErr != nil {
 		// Workflow submit failed -- immediately fail the build so the environment
 		// is unblocked. The build reaper is a safety net (5min QUEUED timeout)
 		// but immediate failure gives better UX.
-		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("Workflow submission failed: %v", submitErr))
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("Workflow submission failed: %v", submitErr))
 		return nil, wrapSubmitBuildError(StageSubmitWorkflow, submitErr)
 	}
 
@@ -238,6 +321,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	// a single conditional UPDATE (WHERE status=QUEUED) instead of a nil-tx
 	// read-modify-write that could split fetch+update across two pooled
 	// connections and clobber a concurrent lock-holder's terminal write.
+	started := false
 	if b, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, req.TenantID, statemachine.BPhQueued, string(statemachine.BPEventStarted)); err != nil {
 		slog.Error("submit build: failed to transition to RUNNING",
 			"build_id", buildID, "error", err)
@@ -247,21 +331,27 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// already advanced the build past QUEUED. The reconcile backstop owns it.
 		slog.Debug("submit build: build advanced past QUEUED before RUNNING flip — reconcile backstop owns it",
 			"build_id", buildID)
+	} else {
+		started = true
 	}
 
-	// Emit SSE build.started -- include app names for CLI per-app rendering (F-01)
-	appNames := make([]string, len(req.Apps))
-	for i, a := range req.Apps {
-		appNames[i] = a.Name
-	}
-	eventData := events.SafeJSONMarshal(map[string]interface{}{
-		"build_id": buildID,
-		"status":   "running",
-		"apps":     appNames,
-	})
-	if _, err := o.eventStore.Append(ctx, buildID, "build.started", eventData); err != nil {
-		slog.Error("submit build: failed to emit SSE event",
-			"build_id", buildID, "error", err)
+	// Emit SSE build.started -- include app names for CLI per-app rendering
+	// (F-01) -- only when this submission moved the build to RUNNING: a build
+	// another actor ended never ran.
+	if started {
+		appNames := make([]string, len(req.Apps))
+		for i, a := range req.Apps {
+			appNames[i] = a.Name
+		}
+		eventData := events.SafeJSONMarshal(map[string]interface{}{
+			"build_id": buildID,
+			"status":   "running",
+			"apps":     appNames,
+		})
+		if _, err := o.eventStore.Append(ctx, buildID, "build.started", eventData); err != nil {
+			slog.Error("submit build: failed to emit SSE event",
+				"build_id", buildID, "error", err)
+		}
 	}
 
 	// Plan deploy-timeline-canonical-5-phases T5.1 — spawn the per-deploy
@@ -279,7 +369,6 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		o.deployTimelineSpawn(context.Background(), buildID)
 	}
 
-	metrics.DeploysTotal.WithLabelValues(req.TenantID, req.Environment, "submitted").Inc()
 	metrics.BuildQueueDepth.Inc()
 
 	span.SetAttributes(attribute.String("loop-runtime.build_id", buildID))
@@ -291,16 +380,51 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 	}, nil
 }
 
+// heldSignedImages returns, outside any lock, the signed images earlier builds
+// of the request's commit pushed that the tenant registry still holds, keyed by
+// app name. It returns none when no registry is wired: findSignedImages then
+// takes every recorded image as held.
+func (o *BuildOrchestrator) heldSignedImages(ctx context.Context, req deploycontracts.SubmitBuildRequest, sourceDigest string) (map[string]db.ReusedImage, error) {
+	if o.signedImages == nil || o.imageRegistry == nil || req.CommitSHA == "" {
+		return nil, nil
+	}
+	// Outside the lock no transaction sets the tenant for Row Level Security:
+	// the read relies on the tenant scope of ctx, which resolveSource, also
+	// outside the lock, already needs.
+	recorded, err := o.signedImages.FindSignedImages(ctx, nil, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
+	if err != nil {
+		return nil, wrapSubmitBuildError(StageFindSignedImages, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err))
+	}
+	if len(recorded) == 0 {
+		return nil, nil
+	}
+	held, err := o.imageRegistry.HeldImages(ctx, req.TenantID, req.ProjectID, recorded)
+	if err != nil {
+		return nil, wrapSubmitBuildError(StageCheckImageRegistry, fmt.Errorf("check the signed images of commit %s in the tenant registry: %w", req.CommitSHA, err))
+	}
+	return held, nil
+}
+
 // findSignedImages returns the signed images earlier builds of the request's
-// commit already pushed, keyed by app name. It returns none when no finder is
-// wired or the request names no commit.
-func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest) (map[string]db.ReusedImage, error) {
+// commit pushed, keyed by app name, read on tx. With a registry wired it keeps
+// only the images held reports with the same digest: one recorded after the
+// registry was asked, or recorded again with another digest, is built again.
+// It returns none when no finder is wired or the request names no commit.
+func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, req deploycontracts.SubmitBuildRequest, sourceDigest string, held map[string]db.ReusedImage) (map[string]db.ReusedImage, error) {
 	if o.signedImages == nil || req.CommitSHA == "" {
 		return nil, nil
 	}
-	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA)
+	images, err := o.signedImages.FindSignedImages(ctx, tx, req.TenantID, req.ProjectID, req.CommitSHA, sourceDigest)
 	if err != nil {
 		return nil, fmt.Errorf("find signed images of commit %s: %w", req.CommitSHA, err)
+	}
+	if o.imageRegistry == nil {
+		return images, nil
+	}
+	for app, img := range images {
+		if h, ok := held[app]; !ok || h.Digest != img.Digest {
+			delete(images, app)
+		}
 	}
 	return images, nil
 }
@@ -312,10 +436,17 @@ func (o *BuildOrchestrator) findSignedImages(ctx context.Context, tx db.DBTX, re
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059) Constraint 6: the check MUST
 // live in SubmitBuild so both CLI and GitHub App auto-deploy paths are covered.
 // A nil checker disables enforcement (dev / legacy callsites).
-func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker PlanCapChecker, tenantID string, kedaEnabled bool) error {
+func enforceScaling(ctx context.Context, projectID string, apps []deploycontracts.AppSpec, checker PlanCapChecker, tenantID string, kedaEnabled, progressive bool) error {
 	for _, a := range apps {
 		hasReplicas := a.Replicas > 0
 		hasAutoscaling := a.Autoscaling != nil
+
+		if hasAutoscaling {
+			as := &manifests.AutoscalingConfig{MinReplicas: a.Autoscaling.MinReplicas, MaxReplicas: a.Autoscaling.MaxReplicas}
+			if err := scaling.CheckScaledObjectName(projectID, a.Name, progressive, as); err != nil {
+				return err
+			}
+		}
 
 		// KEDA gate: scale-to-zero (min=0) requires KEDA to be enabled on the cluster.
 		if hasAutoscaling && a.Autoscaling.MinReplicas == 0 && a.Autoscaling.MaxReplicas > 0 && !kedaEnabled {
@@ -360,6 +491,10 @@ func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker
 			metrics.PlanLimitViolations.WithLabelValues("max_replicas_per_service", plan).Inc()
 			return loopruntimeerrors.NewReplicasExceedPlan(plan, cap, requested, a.Name)
 		}
+		// Scale to zero needs the plan the scale request asks for (enforcement.AssertKEDAAllowed).
+		if hasAutoscaling && a.Autoscaling.MinReplicas == 0 && enforcement.AssertKEDAAllowed(plan) != nil {
+			return loopruntimeerrors.NewPlanUpgradeRequired("pro", plan, "KEDA scale-to-zero")
+		}
 	}
 	return nil
 }
@@ -381,10 +516,21 @@ func enforceScaling(ctx context.Context, apps []deploycontracts.AppSpec, checker
 // here is intentional (ADR 2026-07-03-m9-5b); a transactional outbox emit would
 // require a tx, reversing that ADR. Do NOT "fix" this into an emit — the
 // exclusion is the ratified design, not a gap.
-func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenantID, reason string) {
-	if _, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventFailed)); err != nil {
+func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, tenantID string, code events.FailureReason, reason string) {
+	// The request may have ended (the client left, or the second resolution
+	// outlived it); the build it created is failed anyway, on a context of its
+	// own that keeps the request's values and a bound of its own.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), failQueuedBuildTimeout)
+	defer cancel()
+	failed, err := o.buildStore.UpdateStatusIfCurrent(ctx, buildID, tenantID, statemachine.BPhQueued, string(statemachine.BPEventFailed))
+	if err != nil {
 		slog.Error("submit build: failed to mark QUEUED build as FAILED",
 			"build_id", buildID, "error", err)
+		return
+	}
+	if failed == nil {
+		// Another actor (the reaper, a cancellation) ended the build first; its
+		// reason and its event stand.
 		return
 	}
 	if err := o.buildStore.SetErrorMessage(ctx, nil, buildID, reason); err != nil {
@@ -394,12 +540,72 @@ func (o *BuildOrchestrator) failQueuedBuild(ctx context.Context, buildID, tenant
 
 	// Emit SSE build.failed so CLI gets notified
 	eventData := events.SafeJSONMarshal(map[string]string{
-		"build_id": buildID,
-		"status":   "failed",
-		"error":    reason,
+		"build_id":    buildID,
+		"status":      "failed",
+		"reason":      reason,
+		"reason_code": string(code),
+		"error":       reason,
 	})
 	if _, err := o.eventStore.Append(ctx, buildID, "build.failed", eventData); err != nil {
 		slog.Error("submit build: failed to emit build.failed SSE event",
 			"build_id", buildID, "error", err)
 	}
+}
+
+// failQueuedBuildTimeout bounds the writes that fail a build after its request ended.
+const failQueuedBuildTimeout = 10 * time.Second
+
+// requireStillQueued returns ErrBuildAlreadyCompleted, with the reason, when
+// the build is no longer QUEUED: another actor ended it. When the build cannot
+// be read (the request ended, the connection dropped), nothing says another
+// actor ended it, so this submission fails it, from QUEUED only: an actor that
+// ended it first keeps its outcome.
+func (o *BuildOrchestrator) requireStillQueued(ctx context.Context, buildID, tenantID string) error {
+	b, err := o.buildStore.GetByIDForTenant(ctx, tenantID, buildID)
+	if err != nil {
+		o.failQueuedBuild(ctx, buildID, tenantID, events.FailureBuildSubmit, fmt.Sprintf("the build could not be read back before its workflow: %v", err))
+		return wrapSubmitBuildError(StageCreateBuild, fmt.Errorf("read build %s before its workflow: %w", buildID, err))
+	}
+	if b == nil || b.Status != string(statemachine.BPhQueued) {
+		status := "gone"
+		if b != nil {
+			status = b.Status
+		}
+		return loopruntimeerrors.NewLoopRuntimeError(loopruntimeerrors.ErrBuildAlreadyCompleted.Code,
+			fmt.Sprintf("Build %s was ended (%s) before its workflow started, by a cancellation or the queue timeout. Deploy again.", buildID, status))
+	}
+	return nil
+}
+
+// sameArchive reports whether rec is the archive of that digest and size; the
+// object holding it may differ, after a collection and a republish.
+func sameArchive(rec sourcearchive.Record, digest string, size int64) bool {
+	return rec.Digest == digest && rec.Size == size
+}
+
+// resolveSource finds the archive the build of a source reference downloads. A
+// reference with no archive is the caller's mistake (nothing was uploaded or
+// staged under it) and is refused before a build exists.
+func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref string) (sourcearchive.Record, error) {
+	if o.sources == nil {
+		return sourcearchive.Record{}, errors.New("submit build: the orchestrator has no source registry")
+	}
+	rec, err := o.sources.Lookup(ctx, tenantID, ref)
+	if errors.Is(err, sourcearchive.ErrNotRecorded) {
+		return sourcearchive.Record{}, loopruntimeerrors.ErrSourceNotFound
+	}
+	if err != nil {
+		return sourcearchive.Record{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
+	}
+	return rec, nil
+}
+
+// sourceFailureCode is the reason_code of a source that failed its second
+// resolution: SOURCE_UNAVAILABLE only when it changed or is gone, PLATFORM_ERROR
+// when the registry could not be read.
+func sourceFailureCode(err error) events.FailureReason {
+	if errors.Is(err, loopruntimeerrors.ErrSourceChanged) || errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+		return events.FailureSourceUnavailable
+	}
+	return events.FailurePlatform
 }

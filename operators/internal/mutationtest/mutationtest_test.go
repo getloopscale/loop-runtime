@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package mutationtest_test
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// A mutant counts as caught only when the run failed in each test it names, for its cause.
+// A run that failed for any other reason, the API server of envtest not starting for one, is
+// a problem of the run.
+func TestOnlyTheNamedFailureCatchesAMutant(t *testing.T) {
+	m := mutationtest.Mutant{Name: "a guard removed", CaughtBy: []string{"TestGuard"}, Cause: "want refused"}
+	failed := errors.New("exit status 1")
+	for _, tc := range []struct {
+		name   string
+		out    string
+		err    error
+		caught bool
+	}{
+		{"the named test fails for the cause", "--- FAIL: TestGuard (0.10s)\n    guard_test.go:12: allowed, want refused\nFAIL\n", failed, true},
+		{"the tests pass", "ok  \tpkg\t0.1s\n", nil, false},
+		{"the mutant does not build", "FAIL\tpkg [build failed]\n", failed, false},
+		{"envtest does not start", "start envtest: unable to start control plane itself: failed to start the controlplane. retried 5 times\nFAIL\tpkg\t60.0s\n", failed, false},
+		{"another test fails", "--- FAIL: TestOther (0.10s)\n    other_test.go:3: want refused\nFAIL\n", failed, false},
+		{"a test whose name starts with the named one fails", "--- FAIL: TestGuardian (0.10s)\n    guard_test.go:12: want refused\nFAIL\n", failed, false},
+		{"the named test fails for another reason", "--- FAIL: TestGuard (0.10s)\n    guard_test.go:9: timed out waiting for the namespace\nFAIL\n", failed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			problems := mutationtest.Judge(m, []byte(tc.out), tc.err)
+			if caught := len(problems) == 0; caught != tc.caught {
+				t.Fatalf("caught %v, want %v: %s", caught, tc.caught, strings.Join(problems, "; "))
+			}
+		})
+	}
+}
+
+// The n shards of a table run each of its mutants exactly once, and a malformed shard is an
+// error, never a run of no mutant or of all of them.
+func TestShardsRunEveryMutantOnce(t *testing.T) {
+	for _, count := range []int{1, 2, 3, 7} {
+		for m := range 100 {
+			runs := 0
+			for index := range count {
+				if mutationtest.InShard(m, index, count) {
+					runs++
+				}
+			}
+			if runs != 1 {
+				t.Errorf("mutant %d runs in %d of %d shards, want 1", m, runs, count)
+			}
+		}
+	}
+	for value, want := range map[string][2]int{"": {0, 1}, "0/3": {0, 3}, "2/3": {2, 3}} {
+		index, count, err := mutationtest.Shard(value)
+		if err != nil || index != want[0] || count != want[1] {
+			t.Errorf("Shard(%q) = %d, %d, %v, want %d, %d", value, index, count, err, want[0], want[1])
+		}
+	}
+	for _, value := range []string{"3/3", "-1/3", "1/0", "1", "a/3", "1/b", "1/3/4"} {
+		if _, _, err := mutationtest.Shard(value); err == nil {
+			t.Errorf("Shard(%q) is no error, want one", value)
+		}
+	}
+}

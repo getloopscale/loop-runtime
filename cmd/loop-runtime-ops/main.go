@@ -32,12 +32,13 @@ USAGE:
 
 SUBCOMMANDS:
   quality <gate> [flags]               Run a CI quality gate (see quality --help)
-  pulumi archive [flags]               Export Pulumi stack state to S3 archive
   drill <subcommand> [flags]           Drill/DR pure-logic helpers (see drill --help)
   restore database [flags]             Put one customer database back as it was at a past time
+  grant parameter [flags]              Keep a role allowed to SET a parameter on a database cluster
   chaos <subcommand> [flags]           Chaos runner pure-logic helpers (see chaos --help)
   seed <name> [flags]                  Canonical post-Cleanroom seeds (see seed --help)
   dsn <field>                          Print one part of a Postgres DSN read on stdin
+  argocd-admin-hash [--check <hash>]   Hash Argo CD's admin password read on stdin (bcrypt)
   creds env                            Print the credentials file as shell exports (Kratos inputs)
   sql <script> [flags]                 Render a seed script for psql (see sql --help)
   kubeconform-schemas [--check]        Derive the runtime.getloopscale.com kubeconform schemas from the CRDs
@@ -64,12 +65,12 @@ func run(args []string) int {
 		return 0
 	case "quality":
 		return qualitycli.Main(args[1:], os.Stdout, os.Stderr)
-	case "pulumi":
-		return runPulumi(args[1:])
 	case "drill":
 		return runDrill(args[1:])
 	case "restore":
 		return runRestore(args[1:])
+	case "grant":
+		return runGrant(args[1:])
 	case "chaos":
 		return runChaos(args[1:])
 	case "leak":
@@ -78,6 +79,8 @@ func run(args []string) int {
 		return runSeed(args[1:])
 	case "dsn":
 		return runDSNMain(args[1:])
+	case "argocd-admin-hash":
+		return runArgoCDAdminHashMain(args[1:])
 	case "creds":
 		return runCredsMain(args[1:])
 	case "sql":

@@ -118,6 +118,6 @@ spec:
             loop_runtime_alert_class: observability
           annotations:
             summary: "TUF expiry metric absent > 72h"
-            description: "Metric tuf_root_expiry_timestamp has been absent for 72h. The daily CronJob tuf-expiry-emitter is likely failing — check its CronJob status in argo-ci-namespace OR sigstore-system. Without this metric, TUF expiry alerts (LoopRuntimeTufRootExpirySoon, LoopRuntimeTufRootExpiryCritical) cannot fire."
+            description: "Metric tuf_root_expiry_timestamp has been absent for 72h. The daily CronJob tuf-expiry-emitter is likely failing — check its CronJob status in sigstore-system. Without this metric, TUF expiry alerts (LoopRuntimeTufRootExpirySoon, LoopRuntimeTufRootExpiryCritical) cannot fire."
             runbook_url: "https://github.com/getloopscale/loop-runtime/blob/develop/docs/runbooks.md"
 {{- end }}

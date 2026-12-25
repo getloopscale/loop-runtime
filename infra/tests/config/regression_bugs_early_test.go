@@ -21,16 +21,6 @@ import (
 )
 
 // runRegressionScript invokes regression-checks.sh and returns combined output.
-func TestB18RuntimeMaxNodesConfig(t *testing.T) {
-	data, err := os.ReadFile("../../pulumi/Pulumi.dev.yaml")
-	if err != nil {
-		t.Fatalf("read Pulumi.dev.yaml: %v", err)
-	}
-	if !strings.Contains(string(data), "runtimeMaxNodes: \"8\"") {
-		t.Errorf("B18 regression: runtimeMaxNodes is not 8 in Pulumi.dev.yaml")
-	}
-}
-
 func TestB16ClusterImagePolicyChartExists(t *testing.T) {
 	chartFile := "../../../charts/loop-runtime-admission-policies/Chart.yaml"
 	if _, err := os.Stat(chartFile); err != nil {
@@ -201,7 +191,7 @@ func TestB28GiteaHaConditional(t *testing.T) {
 // set it. Self-hosting and local profiles run single-replica on commodity hardware.
 func assertHighAvailabilityOnlyInCloudProfiles(t *testing.T, bug string) {
 	t.Helper()
-	for _, env := range []string{"dev", "prod", "standalone", "standalone-multi", "standalone-public", "drill"} {
+	for _, env := range []string{"dev", "prod", "standalone", "standalone-multi", "standalone-public"} {
 		raw, err := os.ReadFile("../../helmfile/environments/" + env + ".yaml")
 		if err != nil {
 			t.Fatalf("%s: read %s env: %v", bug, env, err)

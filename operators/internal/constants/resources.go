@@ -10,10 +10,6 @@ import "github.com/getloopscale/loop-runtime/pkg/gitearepo"
 // CWTs and other components reference these by name — changing them is a breaking change.
 
 const (
-	// SecretMinIOCredentials is the per-tenant Secret with S3/MinIO credentials.
-	// CWTs reference this via envFrom in Argo Workflow templates.
-	SecretMinIOCredentials = "loop-runtime-minio-credentials" //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
-
 	// SecretBuildKitRegistryConfig is the Docker config.json for BuildKit registry auth.
 	SecretBuildKitRegistryConfig = "buildkit-registry-config" //nolint:gosec // G101 false positive: Secret resource NAME, not credential value
 
@@ -32,15 +28,12 @@ const (
 // Keys inside Secret.Data maps. Must match what consumers expect.
 
 const (
-	KeyDockerConfigJSON   = "config.json"
-	KeyGiteaToken         = "GITEA_TOKEN"
-	KeyArgoCDToken        = "ARGOCD_TOKEN" //nolint:gosec // G101 false positive: env var KEY name, not credential value
-	KeyKubeconfig         = "kubeconfig"
-	KeyUsername           = "username"
-	KeyPassword           = "password"
-	KeyAWSAccessKeyID     = "AWS_ACCESS_KEY_ID"
-	KeyAWSSecretAccessKey = "AWS_SECRET_ACCESS_KEY" //nolint:gosec // G101 false positive: env var KEY name, not credential value
-	KeyMinIOEndpoint      = "MINIO_ENDPOINT"
+	KeyDockerConfigJSON = "config.json"
+	KeyGiteaToken       = "GITEA_TOKEN"
+	KeyArgoCDToken      = "ARGOCD_TOKEN" //nolint:gosec // G101 false positive: env var KEY name, not credential value
+	KeyKubeconfig       = "kubeconfig"
+	KeyUsername         = "username"
+	KeyPassword         = "password"
 )
 
 // --- ServiceAccount Names ---
@@ -122,20 +115,6 @@ const (
 	// MaxConsecutiveProbeFailures is the number of consecutive probe failures
 	// after which an ExposedRoute is marked as Failed.
 	MaxConsecutiveProbeFailures = 5
-)
-
-// --- PriorityClass Configuration ---
-// Plan-based scheduling priority for tenant workloads.
-// Higher values = higher priority. Only Enterprise can preempt others.
-
-const (
-	PriorityClassStarter    = "loop-runtime-tenant-starter"
-	PriorityClassGrowth     = "loop-runtime-tenant-growth"
-	PriorityClassEnterprise = "loop-runtime-tenant-enterprise"
-
-	PriorityValueStarter    int32 = 100
-	PriorityValueGrowth     int32 = 500
-	PriorityValueEnterprise int32 = 1000
 )
 
 // --- Default Service URLs ---

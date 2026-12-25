@@ -5,12 +5,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/backgroundloops"
+	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -20,6 +22,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/registrycleanup"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 )
 
 // setupCellRouter creates the DynamicRouter — the ONE router used in
@@ -104,6 +108,30 @@ func setupReadinessSource(cfg config.Config, logger *slog.Logger) environments.R
 	return source
 }
 
+// setupImageSizeCap builds the size cap the build loop holds each pushed image
+// to (#681), and refuses to start without it when the tenant registry is ECR:
+// a build loop without the cap would release images of any size.
+func setupImageSizeCap(ctx context.Context, cfg config.Config, bgAdapter *db.PgxAdapter, logger *slog.Logger) builds.ImageSizeCap {
+	sizeCap, err := backgroundloops.NewImageSizeCap(ctx, cfg, bgAdapter, logger)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return sizeCap
+}
+
+// setupTenantRepositories builds the deleter of tenant image repositories, and refuses to
+// start without it when the tenant registry is ECR: deleted projects would keep their
+// images (#1018).
+func setupTenantRepositories(ctx context.Context, cfg config.Config, logger *slog.Logger) registrycleanup.Repositories {
+	repositories, err := backgroundloops.NewTenantRepositories(ctx, cfg)
+	if err != nil {
+		logger.Error("refusing to start", "error", err)
+		os.Exit(1)
+	}
+	return repositories
+}
+
 // startLeaderLoops starts the background loop graph (backgroundloops.Build)
 // over the BACKGROUND pool, each loop bound to ctx: they stop when the
 // election cancels it (lease fenced or shutdown). `bgAdapter` and `stores`
@@ -119,6 +147,8 @@ func startLeaderLoops(
 	cellRouter placement.Router,
 	cfZoneClient *cfzone.Client,
 	readinessSource environments.ReplicasReadySource,
+	imageSizeCap builds.ImageSizeCap,
+	capacity *placement.RoundRobinEngine,
 	cfg config.Config,
 	logger *slog.Logger,
 ) {
@@ -138,6 +168,22 @@ func startLeaderLoops(
 		Orchestrator:    orchDeps.Orchestrator,
 		CFZone:          cfZoneClient,
 		ReadinessSource: readinessSource,
+		ImageSizeCap:    imageSizeCap,
+	}
+	if orchDeps != nil {
+		deps.ProjectDeleter = orchDeps.ProjectDeleter
+		deps.TenantRepositories = orchDeps.TenantRepositories
+	}
+	if capacity != nil {
+		deps.Capacity = capacity
+	}
+	if stores.ObjUploader != nil {
+		remover, ok := stores.ObjUploader.(sourcearchive.ObjectLister)
+		if !ok {
+			logger.Error("the object store cannot list and remove objects; source archives will not be collected", "type", fmt.Sprintf("%T", stores.ObjUploader))
+		} else {
+			deps.SourceObjects, deps.SourceBucket = remover, cfg.SourceBucket
+		}
 	}
 	if lister, ok := cellRouter.(deploycontracts.CellLister); ok {
 		deps.CellLister = lister

@@ -54,7 +54,7 @@ var (
 	// MEET-052: Tenant deletion per-step metrics.
 
 	// TenantDeletionStepDuration measures the duration of each cleanup step
-	// during tenant deletion (argocd, build-ns, minio, gitea).
+	// during tenant deletion (argocd, build-ns, gitea).
 	TenantDeletionStepDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "loop_runtime_tenant_deletion_step_duration_seconds",
@@ -113,6 +113,36 @@ var (
 		},
 		[]string{"cluster", "result"},
 	)
+
+	// PostgresParameterGrantReady is 1 while a PostgresParameterGrant's role holds its
+	// privilege, as of the last check (operators/internal/platform).
+	PostgresParameterGrantReady = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "loop_runtime_postgres_parameter_grant_ready",
+			Help: "1 when the role of a PostgresParameterGrant holds SET on its parameter at the last check, else 0.",
+		},
+		[]string{"namespace", "grant"},
+	)
+
+	// PostgresParameterGrantFailures counts checks that left the grant not in place.
+	// reason is the Ready condition's: RoleMissing or Failed.
+	PostgresParameterGrantFailures = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "loop_runtime_postgres_parameter_grant_failures_total",
+			Help: "Checks of a PostgresParameterGrant that ended with the privilege not in place, by reason.",
+		},
+		[]string{"namespace", "grant", "reason"},
+	)
+
+	// PostgresParameterGrantCorrections counts checks that found the privilege missing and
+	// granted it again: drift, such as a manual REVOKE.
+	PostgresParameterGrantCorrections = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "loop_runtime_postgres_parameter_grant_corrections_total",
+			Help: "Checks of a PostgresParameterGrant that found the privilege missing and granted it.",
+		},
+		[]string{"namespace", "grant"},
+	)
 )
 
 func init() {
@@ -126,6 +156,9 @@ func init() {
 		MisplacedTenantTotal,
 		// Op B (plan 2026-05-25-live-ca-fetch-clustercredential):
 		ClusterCredentialCAFetchTotal,
+		PostgresParameterGrantReady,
+		PostgresParameterGrantFailures,
+		PostgresParameterGrantCorrections,
 	)
 }
 

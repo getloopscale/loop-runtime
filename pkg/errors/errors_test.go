@@ -100,6 +100,7 @@ func TestPredefinedErrors(t *testing.T) {
 		{"ErrReleaseNotFound", ErrReleaseNotFound, "RELEASE_NOT_FOUND"},
 		{"ErrNoActiveRelease", ErrNoActiveRelease, "NO_ACTIVE_RELEASE"},
 		{"ErrNoPreviousRelease", ErrNoPreviousRelease, "NO_PREVIOUS_RELEASE"},
+		{"ErrReleaseImageNotRecorded", ErrReleaseImageNotRecorded, "RELEASE_IMAGE_NOT_RECORDED"},
 		{"ErrBuildAlreadyCompleted", ErrBuildAlreadyCompleted, "BUILD_ALREADY_COMPLETED"},
 		{"ErrDeployInProgress", ErrDeployInProgress, "DEPLOY_IN_PROGRESS"},
 		{"ErrInvalidName", ErrInvalidName, "INVALID_NAME"},

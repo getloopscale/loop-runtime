@@ -1,0 +1,133 @@
+{{- if .Values.vaps.crdForwardOnly }}
+# ValidatingAdmissionPolicy: the CRDs of runtime.getloopscale.com only move forward.
+#
+# WHY THIS EXISTS (#1339)
+#
+# Every CRD of the group carries `runtime.getloopscale.com/schema-generation`, a positive
+# integer that rises with every change of its spec (the +kubebuilder:metadata marker on the
+# type; operators/internal/crdgeneration fails the build when the spec changes and the
+# generation does not). Writing an older schema over a newer one makes the API server prune,
+# from every stored object, the fields the older schema does not know, on the next write of
+# each object. Status fields a newer operator wrote are lost that way (see
+# EnvironmentReleaseStatusSchemaVersion in operators/api/v1/delivery_types.go), and nothing
+# brings them back. `helm rollback` of the CRD release, a sync from an old checkout and a
+# `kubectl apply` of an old file all do that write. This policy refuses it at the API server,
+# whoever sends it.
+#
+# WHY IT DOES NOT LIVE IN THE CRD CHART
+#
+# A guard shipped by loop-runtime-crds would be rolled back with it: the older chart version
+# has no policy, and Helm deletes it in the same rollback that rewrites the schemas. Here it
+# is in another release, which a rollback of the CRD release does not touch.
+#
+# THE RULES
+#
+#   - CREATE needs the annotation. Without that rule a CRD could leave the ratchet by
+#     omitting it, and an UPDATE from that CRD would have nothing to compare with.
+#   - UPDATE keeps or raises it. Dropping it, lowering it or making it unreadable is refused.
+#   - UPDATE that keeps it keeps the spec. A merge patch from an older manifest that does not
+#     carry the annotation (a second helm rollback, a client-side kubectl apply) leaves the
+#     live annotation in place and writes the older spec under it: comparing the numbers alone
+#     would accept that. CEL compares the two specs as values, so a newer spec has to raise
+#     the generation, and the ratchet in operators/internal/crdgeneration makes every change of
+#     a spec in the source raise it.
+#   - A CRD written before this policy existed has no annotation. An UPDATE of it is accepted
+#     without one, so the first upgrade adopts it, and the apiextensions finalizer can still
+#     remove a CRD being deleted. Adopting it with an unreadable value is refused; an unreadable
+#     value it already had may stay.
+#
+# THE STATUS SUBRESOURCE IS MATCHED TOO
+#
+# A write of customresourcedefinitions/status changes the CRD's annotations on Kubernetes 1.34:
+# with only the main resource matched, TestStatusWriteKeepsTheGeneration in
+# operators/internal/crdgeneration lowers the generation that way. The rules above hold there
+# as well; the API server's own status writes, the apiextensions finalizer's among them, keep
+# the annotation and the spec, and pass.
+#
+# NO IDENTITY IS EXEMPT
+#
+# The writers of these CRDs are Helm and kubectl, run by whoever deploys: there is no
+# controller to exempt, and an exempt identity would be the way around the rule.
+#
+# ONE COPY PER RELEASE
+#
+# The names carry the release name. A single-cluster install runs both the core release
+# (admission-policies-mgmt) and the cell release (admission-policies) on one cluster, and a
+# cluster-scoped object two releases render under one name fails the second install. Two
+# copies enforce the same rules.
+#
+# THE WAY OUT
+#
+# Going back to an older schema on purpose, knowing what it prunes, means deleting every
+# binding named loop-runtime-crd-forward-only-*, writing the CRD, and syncing the admission
+# releases again to restore them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-crd-forward-only-{{ .Release.Name }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apiextensions.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["customresourcedefinitions", "customresourcedefinitions/status"]
+  matchConditions:
+    - name: only-runtime-getloopscale-com
+      expression: object.spec.group == 'runtime.getloopscale.com'
+  variables:
+    - name: key
+      expression: "'runtime.getloopscale.com/schema-generation'"
+    - name: present
+      expression: has(object.metadata.annotations) && variables.key in object.metadata.annotations
+    # The write leaves the annotation as it was: an unreadable value from before the policy may
+    # stay, so the finalizer's status write can still remove a CRD that carries one.
+    - name: kept
+      expression: >-
+        variables.present && request.operation == 'UPDATE' && has(oldObject.metadata.annotations)
+        && variables.key in oldObject.metadata.annotations
+        && oldObject.metadata.annotations[variables.key] == object.metadata.annotations[variables.key]
+    # 0 when the annotation is missing or is not a positive integer of at most 18 digits.
+    - name: generation
+      expression: >-
+        variables.present && object.metadata.annotations[variables.key].matches('^[1-9][0-9]{0,17}$')
+        ? int(object.metadata.annotations[variables.key]) : 0
+    - name: previous
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.metadata.annotations)
+        && variables.key in oldObject.metadata.annotations
+        && oldObject.metadata.annotations[variables.key].matches('^[1-9][0-9]{0,17}$')
+        ? int(oldObject.metadata.annotations[variables.key]) : 0
+  validations:
+    - expression: >-
+        variables.generation > 0
+        || (request.operation == 'UPDATE' && variables.previous == 0 && (!variables.present || variables.kept))
+      messageExpression: >-
+        'CRD ' + object.metadata.name + ' needs the annotation ' + variables.key
+        + ' set to a positive integer: generate it from the operators/api types'
+      reason: Invalid
+    - expression: variables.generation == 0 || variables.generation >= variables.previous
+      messageExpression: >-
+        'CRD ' + object.metadata.name + ' is at schema generation ' + string(variables.previous)
+        + ' and this write would take it back to ' + string(variables.generation)
+        + ': an older schema prunes the fields it does not know from the stored objects'
+      reason: Forbidden
+    - expression: >-
+        variables.previous == 0 || variables.generation != variables.previous
+        || object.spec == oldObject.spec
+      messageExpression: >-
+        'CRD ' + object.metadata.name + ' would change its spec under schema generation '
+        + string(variables.previous) + ': a newer spec raises the generation, and an older one'
+        + ' prunes the fields it does not know from the stored objects'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-crd-forward-only-{{ .Release.Name }}
+spec:
+  policyName: loop-runtime-crd-forward-only-{{ .Release.Name }}
+  validationActions:
+    - Deny
+{{- end }}

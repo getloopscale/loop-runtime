@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# clone-runner-check.sh <build context> <environment file> [state values file]
+#
+# Runs the clone runner the environment pins once with `source-unpack --self-check`, on the
+# build cluster, before an install moves anything. The API publishes sources that only a
+# runner with source-unpack can open, and the core sync, which upgrades the API, runs before
+# the build sync, whose release hook (charts/loop-runtime-build-cwts, runner-check-hook.yaml)
+# would refuse that runner only after the API had moved. This runs the hook's own Job, with
+# the image the build helmfile would select: the registry of the environment and the tag of
+# the state values file (the pins a staging deploy layers over the environment) or else of
+# the environment.
+#
+# A build cluster with no argo namespace has no build release yet: nothing in place depends
+# on the runner, and the release hook checks it on that first install. Only that answer
+# counts as absent; any other failure to read the cluster, another NotFound included, fails
+# the check.
+set -euo pipefail
+
+context=${1:?usage: clone-runner-check.sh <build context> <environment file> [state values file]}
+env_file=${2:?usage: clone-runner-check.sh <build context> <environment file> [state values file]}
+state_values=${3:-}
+attempts=${CLONE_RUNNER_CHECK_ATTEMPTS:-72}
+
+log() { printf 'clone-runner-check: %s\n' "$*" >&2; }
+fail() { log "$*"; exit 1; }
+
+image=$("$(dirname "$0")/clone-runner-image.sh" "$env_file" "$state_values")
+
+present=$("$(dirname "$0")/build-release-present.sh" "$context") || fail "cannot tell whether $context has a build release"
+if [[ "$present" == no ]]; then
+  log "no build release on $context yet; its release hook checks $image"
+  exit 0
+fi
+
+# The chart's own hook Job, run as a Job of this check alone (run-own-job.sh): two deploys
+# checking at once each read their own result, and a Job left by an earlier check is never
+# read as this one.
+log "checking $image on $context"
+helm template clone-runner-check charts/loop-runtime-build-cwts \
+  --show-only templates/runner-check-hook.yaml --set-string "images.cloneRunner=$image" \
+  | OWN_JOB_ATTEMPTS="$attempts" "$(dirname "$0")/run-own-job.sh" "$context" argo "$image" \
+  || fail "$image cannot unpack sources: pin a runner with source-unpack before the platform moves"
+log "$image unpacks sources"

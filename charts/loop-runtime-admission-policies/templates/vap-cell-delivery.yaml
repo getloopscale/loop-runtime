@@ -1,0 +1,710 @@
+{{- if .Values.vaps.cellDelivery }}
+{{- $agent := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.agentServiceAccount }}
+{{- $operator := printf "system:serviceaccount:loop-runtime-system:%s" .Values.cellDelivery.operatorServiceAccount }}
+# The delivery contract of a cell (#1066). Every write to an EnvironmentRelease,
+# and every write the cell operator makes to a tenant object, is checked against
+# the CellEnvironment named `environment` in the namespace of the request. The
+# tenant controller writes that parameter from the environment's registration.
+#
+# The bindings resolve the parameter in the request's namespace (paramRef.name
+# without a namespace) and deny when it is missing, for every identity. The
+# release binding selects every namespace: a release belongs nowhere else. The
+# binding of the operator's writes selects the delivery namespaces by the label
+# the tenant controller sets when it creates them, because it matches kinds
+# every other namespace holds too; a third policy, with no parameter, refuses
+# any operator write outside a namespace with that label, so removing the label
+# takes authority away and never adds it. Tenants have no write access to
+# namespaces.
+# The parameter lives in the namespace it authorizes, so it is deleted with it:
+# a namespace deleted and created again under the same name has no parameter,
+# and every write is denied until the tenant controller authorizes it again.
+# (CEL cannot compare the namespace UID: namespaceObject.metadata exposes no
+# uid. The operator checks spec.namespaceUID before it writes.)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-environment-release
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: CellEnvironment
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["environmentreleases", "environmentreleases/status"]
+  # The API server resolves the parameter before it evaluates matchConditions
+  # (Observed on Kubernetes 1.34.1: a missing parameter denies even the
+  # namespace controller). So the in-tree actors below skip the validations
+  # only while the parameter exists, and namespace teardown depends on the
+  # tenant controller holding a finalizer on the CellEnvironment until no
+  # object these policies match is left in the namespace (B33).
+  matchConditions:
+    - name: exclude-in-tree-controllers
+      expression: >-
+        !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager'
+  variables:
+    - name: release
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: specChanged
+      expression: "request.operation == 'CREATE' || (request.operation == 'UPDATE' && object.spec != oldObject.spec)"
+    - name: metadataBytes
+      expression: >-
+        (has(object.metadata.labels) ? object.metadata.labels.map(k, size(bytes(k)) + size(bytes(object.metadata.labels[k]))).sum() : 0) +
+        (has(object.metadata.annotations) ? object.metadata.annotations.map(k, size(bytes(k)) + size(bytes(object.metadata.annotations[k]))).sum() : 0)
+    - name: metadataChanged
+      expression: >-
+        request.operation == 'CREATE' ||
+        (request.operation == 'UPDATE' &&
+          ((has(object.metadata.labels) ? object.metadata.labels : {}) != (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) ||
+           (has(object.metadata.annotations) ? object.metadata.annotations : {}) != (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})))
+    - name: finalizersChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) !=
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+  validations:
+    - expression: "params.spec.role == 'App'"
+      message: "An EnvironmentRelease belongs in an App namespace of its environment."
+      reason: Forbidden
+    - expression: "variables.release.spec.identity == params.spec.identity"
+      message: "The release names another tenant, project or environment than the namespace's registration."
+      reason: Forbidden
+    - expression: "!variables.specChanged || object.spec.epoch == params.spec.epoch"
+      messageExpression: "'The release is for epoch ' + string(object.spec.epoch) + ' but the cell authorizes epoch ' + string(params.spec.epoch) + '.'"
+      reason: Forbidden
+    - expression: "request.operation != 'UPDATE' || !variables.specChanged || object.spec.revision > oldObject.spec.revision"
+      message: "A changed release spec must carry a higher revision."
+      reason: Invalid
+    # The status bounds of the release (operators/api/v1, MaxReleaseMetadataBytes) keep the
+    # whole object under one etcd request only while its labels and annotations stay within
+    # this budget, counted in UTF-8 bytes of keys and values: JSON can escape each byte to six.
+    # Only a write that changes them is checked, so a release stored before this rule can
+    # still lose its finalizers.
+    - expression: "!variables.metadataChanged || variables.metadataBytes <= 32768"
+      messageExpression: "'The labels and annotations of a release hold ' + string(variables.metadataBytes) + ' bytes; at most 32768 fit beside the largest spec and status.'"
+      reason: Invalid
+    - expression: "request.userInfo.username != '{{ $agent }}' || request.operation != 'CREATE' || !has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0"
+      message: "The delivery agent does not set finalizers; the cell operator owns them."
+      reason: Forbidden
+    - expression: "request.userInfo.username != '{{ $agent }}' || !variables.finalizersChanged"
+      message: "The delivery agent does not change finalizers; the cell operator owns them."
+      reason: Forbidden
+    - expression: "request.userInfo.username != '{{ $operator }}' || !variables.specChanged"
+      message: "The cell operator does not change a release spec; the delivery agent owns it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-environment-release
+spec:
+  policyName: loop-runtime-environment-release
+  validationActions: [Deny]
+  # Not in a namespace created again for cleanup (#1202): its CellEnvironment went with the
+  # namespace, and the namespace controller must still delete a release stored under its name
+  # after it went. No one writes there (loop-runtime-cleanup-namespaces-take-no-objects).
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: DoesNotExist
+  paramRef:
+    name: environment
+    parameterNotFoundAction: Deny
+---
+# What the cell operator writes into a tenant namespace. Only the operator's own
+# requests match: the controllers that derive objects from these (Rollouts,
+# KEDA, cert-manager) keep their own permissions.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-writes
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: CellEnvironment
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["services"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["deployments"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["jobs"]
+      - apiGroups: ["policy"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["poddisruptionbudgets"]
+      - apiGroups: ["autoscaling"]
+        apiVersions: ["v2", "v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["horizontalpodautoscalers"]
+      - apiGroups: ["argoproj.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["rollouts", "analysistemplates"]
+      - apiGroups: ["keda.sh"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["scaledobjects"]
+      - apiGroups: ["http.keda.sh"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["interceptorroutes"]
+      - apiGroups: ["traefik.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ingressroutes", "middlewares", "traefikservices"]
+      - apiGroups: ["cert-manager.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["certificates"]
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ownershiproots"]
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  variables:
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: pod
+      expression: >-
+        request.operation == 'DELETE' ? null :
+        has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) ? object.spec.template.spec : null
+    - name: containers
+      expression: >-
+        variables.pod == null ? [] :
+        variables.pod.containers + (has(variables.pod.initContainers) ? variables.pod.initContainers : [])
+    - name: secrets
+      expression: "has(params.spec.references.secrets) ? params.spec.references.secrets : []"
+    - name: resource
+      expression: "request.resource.resource"
+  validations:
+    - expression: >-
+        variables.labels[?'runtime.getloopscale.com/tenant-uid'].orValue('') == params.spec.identity.tenantUID &&
+        variables.labels[?'runtime.getloopscale.com/project-uid'].orValue('') == params.spec.identity.projectUID &&
+        variables.labels[?'runtime.getloopscale.com/environment-uid'].orValue('') == params.spec.identity.environmentUID
+      message: "The object is not labelled with the tenant, project and environment UIDs of the namespace's registration."
+      reason: Forbidden
+    - expression: "(request.resource.resource == 'jobs') == (params.spec.role == 'Run')"
+      message: "Jobs go to the environment's Run namespace and nothing else does."
+      reason: Forbidden
+    - expression: "variables.containers.all(c, c.image.matches('@sha256:[0-9a-f]{64}$'))"
+      message: "Every container image is referenced by digest."
+      reason: Forbidden
+    - expression: >-
+        variables.pod == null || (
+          !(has(variables.pod.hostNetwork) && variables.pod.hostNetwork) &&
+          !(has(variables.pod.hostPID) && variables.pod.hostPID) &&
+          !(has(variables.pod.hostIPC) && variables.pod.hostIPC) &&
+          !(has(variables.pod.volumes) && variables.pod.volumes.exists(v, has(v.hostPath))))
+      message: "A tenant pod shares nothing with its node: no host network, PID, IPC or path."
+      reason: Forbidden
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) || (
+          !(has(c.securityContext.privileged) && c.securityContext.privileged) &&
+          !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+          !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0)))
+      message: "A tenant container runs without privilege, privilege escalation or added capabilities."
+      reason: Forbidden
+    # The route of an app at zero reaches the KEDA HTTP interceptor through an ExternalName
+    # Service of its own namespace named interceptor (InterceptorService in
+    # api/internal/manifests/renderer_ingress.go), the one ExternalName Service the Traefik of a
+    # cell follows. Any other external name would make Traefik a proxy to a host of the tenant's
+    # choosing, and the name is what the rules on routes, TraefikServices and Middlewares read
+    # as the interceptor: so a Service is ExternalName exactly when it is named interceptor, and
+    # then its external name is the interceptor's (#1324).
+    - expression: >-
+        request.resource.resource != 'services' || request.operation == 'DELETE' || (
+          (object.metadata.name == 'interceptor') == (has(object.spec.type) && object.spec.type == 'ExternalName') &&
+          (!has(object.spec.type) || object.spec.type != 'ExternalName' ||
+            (has(object.spec.externalName) && object.spec.externalName == 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local')))
+      message: "A Service is ExternalName exactly when it is named interceptor, and then its external name is keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local."
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'certificates' || request.operation == 'DELETE' ||
+        (has(object.spec.dnsNames) && object.spec.dnsNames.all(h, has(params.spec.hosts) && h in params.spec.hosts))
+      message: "A certificate asks only for hosts of the environment's registration."
+      reason: Forbidden
+    # The interceptor picks an InterceptorRoute by the X-LoopScale-Route header alone. A rule
+    # with hosts would win over every route of that host (keda-add-ons-http 0.16.1,
+    # pkg/routing/tablememory.go Route tries the exact host before the catch-all), a header
+    # without a value would match any request that carries it, and a value of another route
+    # would take its requests. So a route has one rule: no hosts, no paths, the header naming
+    # its own namespace and name.
+    - expression: >-
+        request.resource.resource != 'interceptorroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.rules) && size(object.spec.rules) == 1 &&
+          (!has(object.spec.rules[0].hosts) || size(object.spec.rules[0].hosts) == 0) &&
+          (!has(object.spec.rules[0].paths) || size(object.spec.rules[0].paths) == 0) &&
+          has(object.spec.rules[0].headers) && size(object.spec.rules[0].headers) == 1 &&
+          object.spec.rules[0].headers[0].name == 'X-LoopScale-Route' &&
+          has(object.spec.rules[0].headers[0].value) &&
+          object.spec.rules[0].headers[0].value == request.namespace + '/' + object.metadata.name)
+      message: "An InterceptorRoute has one rule, the X-LoopScale-Route header with its own namespace and name, and no hosts or paths."
+      reason: Forbidden
+    # The edge writes the route header with a Middleware of the app's namespace: it names only
+    # a route of that namespace. A Middleware named *-route is a route header Middleware, the
+    # one a route to the interceptor must end with, so it writes the header.
+    - expression: >-
+        request.resource.resource != 'middlewares' || request.operation == 'DELETE' || (
+          (!has(object.spec.headers) || !has(object.spec.headers.customRequestHeaders) ||
+            object.spec.headers.customRequestHeaders.all(k, k.lowerAscii() != 'x-loopscale-route' ||
+              object.spec.headers.customRequestHeaders[k].startsWith(request.namespace + '/'))) &&
+          (!object.metadata.name.endsWith('-route') || (
+            has(object.spec.headers) && has(object.spec.headers.customRequestHeaders) &&
+            'X-LoopScale-Route' in object.spec.headers.customRequestHeaders)))
+      message: "A Middleware writes X-LoopScale-Route only with a route of its own namespace, and a Middleware named *-route writes it."
+      reason: Forbidden
+    # A route of an IngressRoute takes Middlewares of its own namespace or the shared ones in
+    # traefik, never another environment's: Traefik allows references across namespaces, and a
+    # tenant's route header Middleware would send another host to that tenant's app. A route to
+    # the interceptor ends with its namespace's route header Middleware, so the client's
+    # X-LoopScale-Route never reaches the interceptor. The renderer routes to it through the
+    # namespace's interceptor Service; a route rendered before that leads to the keda Service
+    # itself, and both are the interceptor (#1324).
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r,
+          (!has(r.middlewares) || r.middlewares.all(m, !m.name.contains('@') &&
+            (!has(m.namespace) || m.namespace in ['', request.namespace, 'traefik']))) &&
+          (!has(r.services) || !r.services.exists(svc, svc.name == 'interceptor' ||
+            (svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda')) || (
+            has(r.middlewares) && size(r.middlewares) > 0 &&
+            r.middlewares[size(r.middlewares) - 1].name.endsWith('-route') &&
+            (!has(r.middlewares[size(r.middlewares) - 1].namespace) ||
+              r.middlewares[size(r.middlewares) - 1].namespace in ['', request.namespace])))))
+      message: "An IngressRoute takes Middlewares of its own namespace or traefik, and a route to the interceptor ends with its namespace's route header Middleware."
+      reason: Forbidden
+    # Only an IngressRoute route reaches the interceptor, where the rule above holds it to the
+    # route header Middleware. A TraefikService (weighted, highest random weight, mirroring,
+    # failover) or a Middleware (an errors page, a tap) that leads to it would hand the
+    # interceptor a request with the client's X-LoopScale-Route, which picks any app.
+    - expression: >-
+        !(request.resource.resource in ['traefikservices', 'middlewares']) || request.operation == 'DELETE' || !(
+          (has(object.spec.weighted) && (has(object.spec.weighted.services) && object.spec.weighted.services.exists(svc, has(svc.name) && (svc.name == 'interceptor' || (svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))))) ||
+          (has(object.spec.highestRandomWeight) && (has(object.spec.highestRandomWeight.services) && object.spec.highestRandomWeight.services.exists(svc, has(svc.name) && (svc.name == 'interceptor' || (svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))))) ||
+          (has(object.spec.mirroring) && has(object.spec.mirroring.name) && (object.spec.mirroring.name == 'interceptor' || (object.spec.mirroring.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.mirroring.namespace) && object.spec.mirroring.namespace == 'keda'))) ||
+          (has(object.spec.mirroring) && (has(object.spec.mirroring.mirrors) && object.spec.mirroring.mirrors.exists(svc, has(svc.name) && (svc.name == 'interceptor' || (svc.name == 'keda-add-ons-http-interceptor-proxy' && has(svc.namespace) && svc.namespace == 'keda'))))) ||
+          (has(object.spec.failover) && (has(object.spec.failover.service) && has(object.spec.failover.service.name) && (object.spec.failover.service.name == 'interceptor' || (object.spec.failover.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.service.namespace) && object.spec.failover.service.namespace == 'keda')))) ||
+          (has(object.spec.failover) && (has(object.spec.failover.fallback) && has(object.spec.failover.fallback.name) && (object.spec.failover.fallback.name == 'interceptor' || (object.spec.failover.fallback.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.failover.fallback.namespace) && object.spec.failover.fallback.namespace == 'keda')))) ||
+          (has(object.spec.errors) && (has(object.spec.errors.service) && has(object.spec.errors.service.name) && (object.spec.errors.service.name == 'interceptor' || (object.spec.errors.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.errors.service.namespace) && object.spec.errors.service.namespace == 'keda')))) ||
+          (has(object.spec.tap) && has(object.spec.tap.request) && (has(object.spec.tap.request.service) && has(object.spec.tap.request.service.name) && (object.spec.tap.request.service.name == 'interceptor' || (object.spec.tap.request.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.request.service.namespace) && object.spec.tap.request.service.namespace == 'keda')))) ||
+          (has(object.spec.tap) && has(object.spec.tap.response) && (has(object.spec.tap.response.service) && has(object.spec.tap.response.service.name) && (object.spec.tap.response.service.name == 'interceptor' || (object.spec.tap.response.service.name == 'keda-add-ons-http-interceptor-proxy' && has(object.spec.tap.response.service.namespace) && object.spec.tap.response.service.namespace == 'keda')))))
+      message: "Only an IngressRoute route leads to the KEDA HTTP interceptor or the interceptor Service; a TraefikService or Middleware does not."
+      reason: Forbidden
+    # Traefik serves a route for whatever host its match names, so a route that claims another
+    # tenant's host takes that tenant's requests before any header reaches the interceptor. The
+    # renderer writes one Host(`<host>`) per route, for a host of the registration (its *.apps
+    # host and its custom domains), and nothing else: HostRegexp, HostSNI, a route with no host
+    # and a host joined to another rule are refused (#1274).
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r,
+          has(r.match) && has(params.spec.hosts) && params.spec.hosts.exists(h, r.match == 'Host(`' + h + '`)')))
+      message: "Every route of an IngressRoute matches exactly Host(`<host>`) for a host of the environment's registration."
+      reason: Forbidden
+    # Traefik reaches across namespaces (allowCrossNamespace, which the interceptor route needs),
+    # so a route or a TraefikService could lead to another environment's Service. Each leads to
+    # its own namespace, and an IngressRoute route also to the interceptor, which the rules
+    # above hold to the route header. The barrier checks the same (roots.LiveRoutes); this keeps
+    # the policy whole on its own (#1274). An empty namespace is the parent's, as Traefik reads
+    # it, and a name with a provider (name@provider) is refused: Traefik resolves it in that
+    # provider, past the namespace field.
+    - expression: >-
+        request.resource.resource != 'ingressroutes' || request.operation == 'DELETE' ||
+        (has(object.spec.routes) && object.spec.routes.all(r, !has(r.services) || r.services.all(svc,
+          !svc.name.contains('@') && (
+          !has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace ||
+          (svc.namespace == 'keda' && svc.name == 'keda-add-ons-http-interceptor-proxy' &&
+            (!has(svc.kind) || svc.kind == 'Service'))))))
+      message: "An IngressRoute route leads to Services of its own namespace or to the KEDA HTTP interceptor."
+      reason: Forbidden
+    - expression: >-
+        request.resource.resource != 'traefikservices' || request.operation == 'DELETE' || (
+          (!has(object.spec.weighted) || !has(object.spec.weighted.services) ||
+            object.spec.weighted.services.all(svc, !svc.name.contains('@') &&
+              (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))) &&
+          (!has(object.spec.highestRandomWeight) || !has(object.spec.highestRandomWeight.services) ||
+            object.spec.highestRandomWeight.services.all(svc, !svc.name.contains('@') &&
+              (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))) &&
+          (!has(object.spec.mirroring) || (
+            !object.spec.mirroring.name.contains('@') &&
+            (!has(object.spec.mirroring.namespace) || object.spec.mirroring.namespace == '' ||
+              object.spec.mirroring.namespace == request.namespace) &&
+            (!has(object.spec.mirroring.mirrors) ||
+              object.spec.mirroring.mirrors.all(svc, !svc.name.contains('@') &&
+                (!has(svc.namespace) || svc.namespace == '' || svc.namespace == request.namespace))))) &&
+          (!has(object.spec.failover) || (
+            (!has(object.spec.failover.service) || (!object.spec.failover.service.name.contains('@') &&
+              (!has(object.spec.failover.service.namespace) || object.spec.failover.service.namespace == '' ||
+                object.spec.failover.service.namespace == request.namespace))) &&
+            (!has(object.spec.failover.fallback) || (!object.spec.failover.fallback.name.contains('@') &&
+              (!has(object.spec.failover.fallback.namespace) || object.spec.failover.fallback.namespace == '' ||
+                object.spec.failover.fallback.namespace == request.namespace))))))
+      message: "A TraefikService leads only to Services of its own namespace."
+      reason: Forbidden
+    # A Middleware reaches other services and Middlewares too: the service of an errors page
+    # and of a tap, and the Middlewares of a chain. Each stays in its own namespace (a chain
+    # also takes the shared Middlewares of traefik), and a name with a provider is refused,
+    # as for the routes (#1324).
+    - expression: >-
+        request.resource.resource != 'middlewares' || request.operation == 'DELETE' || (
+          (!has(object.spec.errors) || !has(object.spec.errors.service) || (
+            !object.spec.errors.service.name.contains('@') &&
+            (!has(object.spec.errors.service.namespace) || object.spec.errors.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.tap) || !has(object.spec.tap.request) || !has(object.spec.tap.request.service) || (
+            !object.spec.tap.request.service.name.contains('@') &&
+            (!has(object.spec.tap.request.service.namespace) || object.spec.tap.request.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.tap) || !has(object.spec.tap.response) || !has(object.spec.tap.response.service) || (
+            !object.spec.tap.response.service.name.contains('@') &&
+            (!has(object.spec.tap.response.service.namespace) || object.spec.tap.response.service.namespace in ['', request.namespace]))) &&
+          (!has(object.spec.chain) || !has(object.spec.chain.middlewares) ||
+            object.spec.chain.middlewares.all(m, !m.name.contains('@') &&
+              (!has(m.namespace) || m.namespace in ['', request.namespace, 'traefik']))))
+      message: "A Middleware leads only to Services of its own namespace and to Middlewares of its own namespace or traefik, never by provider name."
+      reason: Forbidden
+    # The registration's execution profile, limits and authorized references (§6.1).
+    - expression: >-
+        variables.pod == null || (
+          has(variables.pod.serviceAccountName) &&
+          variables.pod.serviceAccountName == params.spec.executionProfile.serviceAccountName)
+      message: "A tenant pod runs as the ServiceAccount of the environment's execution profile."
+      reason: Forbidden
+    - expression: >-
+        variables.pod == null || (
+          has(variables.pod.priorityClassName) &&
+          variables.pod.priorityClassName == params.spec.executionProfile.priorityClassName)
+      message: "A tenant pod runs at the PriorityClass of the environment's execution profile."
+      reason: Forbidden
+    - expression: >-
+        variables.containers.all(c,
+          has(c.resources) && has(c.resources.limits) &&
+          'cpu' in c.resources.limits && 'memory' in c.resources.limits && 'ephemeral-storage' in c.resources.limits &&
+          quantity(string(c.resources.limits['cpu'])).compareTo(quantity(string(params.spec.limits.containerCPU))) <= 0 &&
+          quantity(string(c.resources.limits['memory'])).compareTo(quantity(string(params.spec.limits.containerMemory))) <= 0 &&
+          quantity(string(c.resources.limits['ephemeral-storage'])).compareTo(quantity(string(params.spec.limits.containerEphemeralStorage))) <= 0)
+      message: "Every tenant container sets CPU, memory and ephemeral storage limits within the environment's limits."
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'DELETE' || (
+          (!(variables.resource in ['deployments', 'rollouts']) || !has(object.spec.replicas) ||
+            object.spec.replicas <= params.spec.limits.maxReplicas) &&
+          (variables.resource != 'scaledobjects' ||
+            (has(object.spec.maxReplicaCount) && object.spec.maxReplicaCount <= params.spec.limits.maxReplicas)) &&
+          (variables.resource != 'horizontalpodautoscalers' || object.spec.maxReplicas <= params.spec.limits.maxReplicas))
+      message: "No workload or scaler goes above the environment's replica limit."
+      reason: Forbidden
+    - expression: >-
+        variables.pod == null || (
+          variables.containers.all(c,
+            (!has(c.envFrom) || c.envFrom.all(e, !has(e.secretRef) || e.secretRef.name in variables.secrets)) &&
+            (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) ||
+              e.valueFrom.secretKeyRef.name in variables.secrets))) &&
+          (!has(variables.pod.volumes) || variables.pod.volumes.all(v, !has(v.secret) || v.secret.secretName in variables.secrets)) &&
+          (!has(variables.pod.imagePullSecrets) || variables.pod.imagePullSecrets.all(r, r.name in variables.secrets)))
+      message: "A tenant pod loads only the Secrets the environment's registration authorizes."
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (variables.resource != 'certificates' || object.spec.secretName in variables.secrets) &&
+        (variables.resource != 'ingressroutes' || !has(object.spec.tls) || !has(object.spec.tls.secretName) ||
+          object.spec.tls.secretName in variables.secrets)
+      message: "Certificates and routes name only the Secrets the environment's registration authorizes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-writes
+spec:
+  policyName: loop-runtime-cell-operator-writes
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        {{ .Values.cellDelivery.namespaceLabel }}: "true"
+  paramRef:
+    name: environment
+    parameterNotFoundAction: Deny
+---
+# The cell operator writes only into delivery namespaces, its barrier's write
+# record (ConfigMaps barrier-<environment> in loop-runtime-system, created and
+# updated, never deleted), and the release of its hold in a namespace created again
+# for cleanup (#1202; the barrier's cleanup webhook lets only finalizer removals there).
+# An ownership root is the cell operator's alone: everything a unit of a revision runs hangs
+# from it, and its foreground deletion retires the unit. Anyone else creating one could hang
+# objects from a root the operator never recorded; anyone else deleting one would remove a
+# serving unit's objects through the garbage collector. The garbage collector and the
+# namespace controller (kube-system) still write its finalizers and delete it with its
+# namespace, and nothing in kube-system ever creates one: a root that exists was created by
+# the cell operator, which may adopt one whose spec is its revision's. No parameter, so it
+# holds in every namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-ownership-roots
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["ownershiproots"]
+  matchConditions:
+    - name: exclude-in-tree-controllers-but-on-create
+      expression: >-
+        request.operation == 'CREATE' ||
+        (!request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager')
+  validations:
+    - expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes an ownership root."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-ownership-roots
+spec:
+  policyName: loop-runtime-ownership-roots
+  validationActions: [Deny]
+---
+# No parameter, so it holds in every namespace, the ones without a CellEnvironment
+# included.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["", "apps", "batch", "policy", "autoscaling", "argoproj.io", "keda.sh", "http.keda.sh", "traefik.io", "cert-manager.io", "runtime.getloopscale.com", "rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["*"]
+        scope: Namespaced
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        (has(namespaceObject.metadata.labels) &&
+        namespaceObject.metadata.labels[?'{{ .Values.cellDelivery.namespaceLabel }}'].orValue('') == 'true') ||
+        (has(namespaceObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in namespaceObject.metadata.labels &&
+        request.operation == 'UPDATE' && request.resource.group == 'rbac.authorization.k8s.io' &&
+        request.resource.resource == 'rolebindings' && object.metadata.name == 'loop-runtime-delivery-operator-inventory') ||
+        (request.namespace == 'loop-runtime-system' && request.resource.group == '' &&
+        request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
+        object.metadata.name.startsWith('barrier-'))
+      message: "The cell operator writes only into the delivery namespaces the tenant controller created."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-namespaces
+spec:
+  policyName: loop-runtime-cell-operator-namespaces
+  validationActions: [Deny]
+---
+# The only RoleBinding the cell operator writes is the hold of a delivery namespace
+# (barrier.Writer.Hold): the inventory ClusterRole bound to the operator itself. It may bind
+# that ClusterRole, so without this policy it could grant the listing to anyone; the
+# namespaces policy above keeps the hold in delivery namespaces.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-holds
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+        scope: Namespaced
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        object.metadata.name == 'loop-runtime-delivery-operator-inventory' &&
+        object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'loop-runtime-delivery-operator-inventory' &&
+        has(object.subjects) && size(object.subjects) == 1 &&
+        object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == '{{ .Values.cellDelivery.operatorServiceAccount }}' &&
+        object.subjects[0].namespace == 'loop-runtime-system'
+      message: "The cell operator binds only the inventory ClusterRole, to itself, in the hold of a delivery namespace."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-holds
+spec:
+  policyName: loop-runtime-cell-operator-holds
+  validationActions: [Deny]
+---
+# The cell operator creates and deletes only namespaces marked for cleanup, and never one with
+# the environment's label or the delivery label (#1202): a namespace of an environment gone with something stored
+# under its name, created again only to be deleted. Which names may be is the barrier's
+# cleanup webhook's to decide, against the environment's record; this policy holds the
+# labels, which a policy can read.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cell-operator-cleanup-namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "DELETE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: cell-operator-only
+      expression: "request.userInfo.username == '{{ $operator }}'"
+  validations:
+    - expression: >-
+        request.operation == 'CREATE' ?
+        (has(object.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
+         !('runtime.getloopscale.com/environment' in object.metadata.labels) &&
+         !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)) :
+        (has(oldObject.metadata.labels) && 'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+         !('runtime.getloopscale.com/environment' in oldObject.metadata.labels) &&
+         !('{{ .Values.cellDelivery.namespaceLabel }}' in oldObject.metadata.labels))
+      message: "The cell operator creates and deletes only namespaces marked for cleanup, never one of an environment."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cell-operator-cleanup-namespaces
+spec:
+  policyName: loop-runtime-cell-operator-cleanup-namespaces
+  validationActions: [Deny]
+---
+# A namespace marked for cleanup never takes the delivery label, by anyone: it would open the
+# cell operator's writes in it again (loop-runtime-cell-operator-namespaces). And the cleanup
+# label is never added, removed or changed by an update: a namespace carries it only from the
+# operator's CREATE (#1249). The object selector matches an update
+# whose old or new namespace carries the label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cleanup-namespaces-stay-closed
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    objectSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
+  validations:
+    - expression: "!has(object.metadata.labels) || !('{{ .Values.cellDelivery.namespaceLabel }}' in object.metadata.labels)"
+      message: "A namespace created again for cleanup never takes the delivery label."
+      reason: Forbidden
+    - expression: >-
+        has(oldObject.metadata.labels) && has(object.metadata.labels) &&
+        'barrier.runtime.getloopscale.com/cleanup' in oldObject.metadata.labels &&
+        'barrier.runtime.getloopscale.com/cleanup' in object.metadata.labels &&
+        object.metadata.labels['barrier.runtime.getloopscale.com/cleanup'] == oldObject.metadata.labels['barrier.runtime.getloopscale.com/cleanup']
+      message: "The cleanup label is set only when the cell operator creates a namespace, and never changes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cleanup-namespaces-stay-closed
+spec:
+  policyName: loop-runtime-cleanup-namespaces-stay-closed
+  validationActions: [Deny]
+---
+# Nothing is created in a namespace created again for cleanup, by anyone (#1202): what is in
+# it was stored under its name before, and is there only for the namespace controller to
+# delete. The barrier's cleanup webhook also refuses every update there but the removal of
+# finalizers.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-cleanup-namespaces-take-no-objects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: Exists
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["*"]
+        scope: Namespaced
+  validations:
+    - expression: "false"
+      message: "The namespace was created again for cleanup only: nothing is created in it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-cleanup-namespaces-take-no-objects
+spec:
+  policyName: loop-runtime-cleanup-namespaces-take-no-objects
+  validationActions: [Deny]
+---
+# No one creates or changes an HTTPScaledObject. KEDA HTTP add-on 0.16.1 still turns each one
+# into a route of its interceptor (pkg/routing/table.go, refreshMemory), and a route with hosts
+# wins over the header routes the platform writes (pkg/routing/tablememory.go, Route). The CRD
+# stays installed because the add-on's informers need it. Deleting one is allowed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["http.keda.sh"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["httpscaledobjects"]
+  validations:
+    # An update of one being deleted (its finalizers going) is let through.
+    - expression: "request.operation == 'UPDATE' && has(oldObject.metadata.deletionTimestamp)"
+      message: "HTTPScaledObjects are not used: the platform routes scale-to-zero apps with InterceptorRoutes."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-no-httpscaledobjects
+spec:
+  policyName: loop-runtime-no-httpscaledobjects
+  validationActions: [Deny]
+{{- end }}

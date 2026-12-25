@@ -25,8 +25,9 @@
 // operators TWICE, and its `images` job fans them out over the reusable
 // build-publish.yml:
 //
-//   - the `plan.filter` step (dorny/paths-filter) keys change-detection per image.
-//     That is what decides whether a push to develop builds a given operator at all.
+//   - the FILTERS of the `plan.set` step key change detection per image
+//     (.github/scripts/artifacts_plan.py). That is what decides whether a push to develop
+//     builds a given operator at all.
 //   - the `plan.set` step's ALL matrix pairs each image with its Dockerfile. That is
 //     what a release tag builds, and what the reusable workflow receives.
 //
@@ -68,7 +69,7 @@ var splitOperatorDockerfiles = map[string]string{
 
 // nonImageChangeFilters are paths-filter keys that legitimately have no matrix
 // entry. `charts` selects the chart-publishing half of the pipeline, not an image;
-// the `plan.set` step reads it with `jq 'index("charts")'` rather than through ALL.
+// artifacts_plan.py reads it as the chart switch rather than through ALL.
 // Anything else appearing there means a filter that builds nothing, so the set is
 // closed on purpose and a new member has to be declared rather than assumed benign.
 var nonImageChangeFilters = map[string]bool{"charts": true}
@@ -81,11 +82,9 @@ type releaseArtifactsPlan struct {
 	Jobs struct {
 		Plan struct {
 			Steps []struct {
-				ID   string `yaml:"id"`
-				Run  string `yaml:"run"`
-				With struct {
-					Filters string `yaml:"filters"`
-				} `yaml:"with"`
+				ID  string            `yaml:"id"`
+				Run string            `yaml:"run"`
+				Env map[string]string `yaml:"env"`
 			} `yaml:"steps"`
 		} `yaml:"plan"`
 	} `yaml:"jobs"`
@@ -116,7 +115,7 @@ func planStepByID(t *testing.T, plan releaseArtifactsPlan, id string) (run, filt
 	t.Helper()
 	for _, s := range plan.Jobs.Plan.Steps {
 		if s.ID == id {
-			return s.Run, s.With.Filters
+			return s.Run, s.Env["FILTERS"]
 		}
 	}
 	t.Fatalf("%s: job `plan` has no step with id %q — re-point this test at the step that owns the image list now", releaseArtifactsWorkflow, id)
@@ -184,9 +183,9 @@ func TestSplitOperators_ReleaseWorkflowBuildsAllFour(t *testing.T) {
 // never selected on a develop push, and a filter key with no image builds nothing.
 func TestSplitOperators_ChangeFilterMatchesReleaseMatrix(t *testing.T) {
 	plan := loadReleaseArtifactsPlan(t)
-	_, filtersYAML := planStepByID(t, plan, "filter")
+	_, filtersYAML := planStepByID(t, plan, "set")
 	if filtersYAML == "" {
-		t.Fatalf("%s: the `filter` step declares no `filters` — change detection is gone", releaseArtifactsWorkflow)
+		t.Fatalf("%s: the `set` step declares no FILTERS — change detection is gone", releaseArtifactsWorkflow)
 	}
 	var filters map[string][]string
 	if err := yaml.Unmarshal([]byte(filtersYAML), &filters); err != nil {

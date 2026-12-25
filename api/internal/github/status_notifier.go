@@ -104,10 +104,12 @@ func (n *StatusNotifier) deployURL(ctx context.Context, tenantID, projectName, b
 // a commit status; a longer one is refused and the status is not set.
 const commitStatusDescriptionLimit = 140
 
-// fitCommitStatusDescription cuts a description to what GitHub accepts.
+// fitCommitStatusDescription cuts a description to what GitHub accepts, at a
+// whole character.
 func fitCommitStatusDescription(description string) string {
-	if len(description) > commitStatusDescriptionLimit {
-		return description[:commitStatusDescriptionLimit-3] + "..."
+	runes := []rune(description)
+	if len(runes) > commitStatusDescriptionLimit {
+		return string(runes[:commitStatusDescriptionLimit-3]) + "..."
 	}
 	return description
 }

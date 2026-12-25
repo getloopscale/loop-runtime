@@ -21,20 +21,43 @@ answers different questions.
 ## Quick Start
 
 ```bash
-# Install k6 (>= 0.52)
-brew install k6   # or: go install go.k6.io/k6@latest
+# A short L1 on staging, as a Job in the core cluster: 2 real tenants, one deploy each
+K6_KUBE_CONTEXT=core task test:load:l1 TENANTS=2
 
-# Run L1 smoke against dev cluster (in-cluster Job)
-task test:load:l1
-
-# Run API benchmark locally
-export K6_API_URL=https://api.dev.getloopscale.com
-export K6_SVC_AUTH=dev-service-auth-secret-default
-k6 run scripts/api-endpoints.js
-
-# Run soak test locally (6h — use screen/tmux)
-k6 run scripts/soak-6h.js
+# The same script from your machine, against the public endpoints
+k6 run -e K6_TENANTS=2 -e K6_HEALTH_URL=https://api.staging.getloopscale.com/api/v1/health \
+  scripts/l1-10-tenants.js
 ```
+
+Running from your machine needs `fixtures/bundle.tar.gz` and `fixtures/services.json`,
+which `run-k6.sh` makes from `infra/tests/livetest/dogfood/fixtures/env-probe`.
+
+## Tenants and auth
+
+Every test tenant is a real account, made the way a customer makes one (#527):
+
+1. Kratos' browser registration flow at `K6_AUTH_URL`, with an address at Resend's
+   delivery sink (`delivered+k6-<run>-<label>@resend.dev`).
+2. The registration signs the account in, and its Kratos session cookie is the credential
+   from there on, the one the dashboard uses.
+3. The first call creates the team; the first project creates its Tenant CR.
+
+Every call then carries that cookie: the API through the console's `/engine` proxy
+(`K6_API_URL`, the CLI's `LOOPSCALE_URL`), sandboxes, API keys and RAG on `K6_APP_URL`.
+The console checks the session with Kratos on every call, so that time is part of each
+measured latency. A session lasts 24 hours. Nothing is seeded in the database and no Secret
+is read. Each script's `teardown()` deletes its projects and then its tenants as their owner
+(`DELETE /api/v1/tenants/{id}`, kept for a grace period before the purge), and fails the run
+when a deletion is refused.
+
+| Variable | Default |
+|---|---|
+| `K6_API_URL` | `$K6_APP_URL/engine` |
+| `K6_HEALTH_URL` | the API Service in the cluster, port 3001 |
+| `K6_AUTH_URL` | `https://auth.staging.getloopscale.com` |
+| `K6_APP_URL` | `https://app.staging.getloopscale.com` |
+| `K6_TENANTS` | each script's own |
+| `K6_RUN_ID` | a timestamp; names the run's accounts and projects |
 
 ## Test Suite
 
@@ -60,32 +83,38 @@ increasing load.
 | `sse-deploy-stream.js` | 15 min | constant-arrival-rate | Validate SSE streaming during deploys |
 | `chaos-load.js` | 25 min | ramping-arrival-rate | Measure resilience under active chaos experiments |
 | `api-endpoints.js` | 5 min | constant-arrival-rate | Pure HTTP latency benchmark at 100 RPS |
+| `sandbox-churn.js` | 10 min | constant-arrival-rate | Sandboxes created, used once and deleted (6 a minute) |
+| `rag-ingest.js` | 10 min | constant-arrival-rate | RAG documents embedded until ready (4 a minute, real embeddings) |
 
 ### Shared Libraries
 
 | File | Purpose |
 |------|---------|
 | `scripts/lib/loop-runtime-api.js` | Shared API client (auth, request helpers, custom metrics) |
-| `scripts/lib/thresholds.js` | SLO thresholds — the `cell-budget.md` they were derived from exists in no commit |
+| `scripts/lib/thresholds.js` | Load targets and the nominal load, each with its origin |
+| `scripts/lib/source-answer.js` | The source id of an upload answer that pins the stored archive (`ch-<source_digest>`, size and apps) |
 
 ### Fixtures
 
 | File | Purpose |
 |------|---------|
-| `fixtures/bundle-builder.js` | Loads git bundle for upload (from `/fixtures/bundle.bin` or env) |
+| `fixtures/bundle-builder.js` | Reads `bundle.tar.gz` beside it, the app every deploy uploads |
 
 ## Thresholds (SLOs)
 
-Every script enforces thresholds hardcoded in `scripts/lib/thresholds.js`. They were described as derived from `cell-budget` until 2026-09-11; that file exists in no commit.
-A failed threshold fails the k6 exit code → fails the Job → fails CI.
+Every script enforces the thresholds in `scripts/lib/thresholds.js`, and each number there names its origin: decision B5 of the AWS pre-production plan (deploy p95 and nominal load), a Sloth SLO in `infra/sloth/`, or no recorded decision (a guard, not a target). `infra/tests/unit/load_targets_match_slos_test.go` fails when a shared target and its SLO differ.
+A failed threshold fails the k6 exit code, which fails the Job.
 
 ```js
 // Base thresholds (all levels)
-http_req_failed:            rate < 1%
-http_req_duration:          p50 < 2s, p95 < 10s, p99 < 30s
-loop_runtime_build_succeeded:       rate > 99%
-loop_runtime_app_verified:          rate > 99%
-loop_runtime_deploy_duration_ms:    p95 < 600s
+loop_runtime_deploy_duration_ms:    p95 < 300s     // B5, SLO deploy-latency-5m
+loop_runtime_build_succeeded:       rate >= 99%    // SLO build-pipeline-success
+loop_runtime_app_verified:          rate >= 99.5%  // SLO deploy-success-rate
+loop_runtime_api_server_error:      rate <= 0.1%   // SLO api-availability
+http_req_failed:                    rate < 1%      // guard
+http_req_duration:                  p50 < 2s, p95 < 10s, p99 < 30s  // guard
+
+// Nominal load (B5): 50 tenants, each pushing every 10 minutes (L2)
 
 // API-specific (api-endpoints.js)
 loop_runtime_api_health_duration:   p99 < 100ms
@@ -131,9 +160,13 @@ the k6 generator the bottleneck?"**:
 ### Job Template (L1-L3, stress)
 
 ```bash
-# The run-k6.sh script handles ConfigMap creation, Job lifecycle, and log streaming
-task test:load:l1   # or l2, l3, stress, soak, sse, chaos, api
+# run-k6.sh builds a k6 archive of the script (its imports and the app bundle in one
+# tar), keeps it in the ConfigMap k6-suite, starts the Job and follows its logs
+task test:load:l1   # or l2, l3, stress, soak, sse, chaos, api, sandbox, rag
 ```
+
+`K6_KUBE_CONTEXT` picks the cluster (staging: `core`), `K6_NAMESPACE` the namespace
+(default `loop-runtime-system`). The k6 0.52 binary must be on the PATH (`K6_BIN`).
 
 ### k6 Operator (L3+ distributed)
 
@@ -173,11 +206,12 @@ kubectl -n loop-runtime-system get cronjob k6-soak-weekly
 
 ### Prometheus Remote Write
 
-All scripts output metrics to Prometheus via `--out experimental-prometheus-rw`.
-Configuration:
+All scripts output metrics to Prometheus via `--out experimental-prometheus-rw`, as
+`k6_*` series with a `testid` label set to the run id. They go to the environment's
+metrics store through the Service `monitoring/metrics-store`:
 
 ```
-K6_PROMETHEUS_RW_SERVER_URL=http://prometheus-server.loop-runtime-system.svc.cluster.local/api/v1/write
+K6_PROMETHEUS_RW_SERVER_URL=http://metrics-store.monitoring.svc.cluster.local:9090/api/v1/write
 K6_PROMETHEUS_RW_TREND_STATS=p(50),p(95),p(99)
 K6_PROMETHEUS_RW_PUSH_INTERVAL=5s  (30s for soak)
 ```
@@ -222,6 +256,9 @@ The script measures 3 phases:
 
 ## CI Integration
 
+The `k6-scripts` job of `ci.yml` type checks the scripts against `@types/k6` 0.52 and
+lints them (`npm run check` here). It runs no load.
+
 | Trigger | What Runs | Gate |
 |---------|-----------|------|
 | PR (api/operators/pkg) | Go harness L1 smoke (8 min max) | Block merge on failure |
@@ -242,6 +279,8 @@ task test:load:soak      # 6h soak (memory/FD leak detection)
 task test:load:sse       # SSE streaming (deploy events, 15 min)
 task test:load:chaos     # Chaos + load combined (25 min)
 task test:load:api       # API latency benchmark (100 RPS, 5 min)
+task test:load:sandbox   # sandbox create churn (10 min)
+task test:load:rag       # RAG ingest (10 min)
 task test:load:all       # Sequential: L1 → L2 → L3 → stress → API
 
 task k6:operator:install    # Install k6 Operator (one-time)
@@ -268,15 +307,19 @@ k6/
 │   ├── soak-6h.js                    ← 6h soak (leak detection)
 │   ├── sse-deploy-stream.js          ← SSE streaming validation
 │   ├── chaos-load.js                 ← Chaos + load combined
-│   └── api-endpoints.js              ← Pure HTTP benchmark
+│   ├── api-endpoints.js              ← Pure HTTP benchmark
+│   ├── sandbox-churn.js              ← sandbox create churn
+│   └── rag-ingest.js                 ← RAG ingest
 ├── fixtures/
-│   └── bundle-builder.js             ← Git bundle fixture loader
+│   └── bundle-builder.js             ← reads the app bundle run-k6.sh builds
 ├── manifests/
 │   ├── rbac.yaml                     ← ServiceAccount + Role
 │   ├── soak-cronjob.yaml            ← Weekly soak CronJob
 │   ├── soak-alerts.yaml             ← PrometheusRule (leak detection)
 │   ├── testrun-l3-distributed.yaml  ← k6 Operator TestRun (4 pods)
-│   └── testrun-l4-distributed.yaml  ← k6 Operator TestRun (8 pods)
+│   ├── testrun-l4-distributed.yaml  ← k6 Operator TestRun (8 pods)
+│   └── testrun-l5-distributed.yaml  ← k6 Operator TestRun (16 pods)
+├── package.json, jsconfig.json, eslint.config.js  ← the CI type check and lint
 └── job-template.yaml                 ← Job template for run-k6.sh
 ```
 

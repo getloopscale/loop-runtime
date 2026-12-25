@@ -271,7 +271,7 @@ func TestWritingASecretAsksExternalSecretsForASyncEachTime(t *testing.T) {
 	m := managerOn(dyn)
 	tokens := map[string]bool{}
 	for _, name := range []string{"API_KEY", "API_KEY", "DB_URL"} {
-		if err := m.CreateSecret(context.Background(), shopSecret("api", name), "v"); err != nil {
+		if err := m.CreateSecret(context.Background(), shopSecret("api", name)); err != nil {
 			t.Fatalf("CreateSecret %s: %v", name, err)
 		}
 		es := externalSecretsIn(t, dyn)[naming.UserSecretName(shopTenant, shopProject, shopEnv, "api")]

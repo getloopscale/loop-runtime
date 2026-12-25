@@ -18,6 +18,13 @@ import (
 // line, every lib/ script call it made ("<script> <args...>").
 func bootstrapRun(t *testing.T) []string {
 	t.Helper()
+	return bootstrapRunWith(t, "3", "cell-0 cell-1")
+}
+
+// bootstrapRunWith runs post-core with Argo CD's application controllers at `replicas` and
+// the cells in `cells`. Each recorded call ends with the ARGOCD_SHARD it was given.
+func bootstrapRunWith(t *testing.T, replicas, cells string) []string {
+	t.Helper()
 	root := t.TempDir()
 	scripts := filepath.Join(root, "infra", "helmfile", "scripts")
 	lib := filepath.Join(scripts, "lib")
@@ -34,7 +41,7 @@ func bootstrapRun(t *testing.T) []string {
 	writeExec(t, filepath.Join(scripts, "bootstrap-aws-clusters.sh"), string(src))
 
 	calls := filepath.Join(root, "calls.log")
-	recorder := "#!/usr/bin/env bash\necho \"$(basename \"$0\") $*\" >>" + calls + "\n"
+	recorder := "#!/usr/bin/env bash\necho \"$(basename \"$0\") $* ARGOCD_SHARD=${ARGOCD_SHARD-unset}\" >>" + calls + "\n"
 	for _, name := range []string{"argocd-register.sh", "clustercredential-create.sh"} {
 		writeExec(t, filepath.Join(lib, name), recorder)
 	}
@@ -45,12 +52,14 @@ func bootstrapRun(t *testing.T) []string {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeExec(t, filepath.Join(bin, "kubectl"), "#!/usr/bin/env bash\ncat >/dev/null 2>&1 || true\necho apiVersion: v1\n")
+	writeExec(t, filepath.Join(bin, "kubectl"), "#!/usr/bin/env bash\n"+
+		"case \"$*\" in *\"get statefulset argocd-application-controller\"*) echo "+replicas+"; exit ;; esac\n"+
+		"cat >/dev/null 2>&1 || true\necho apiVersion: v1\n")
 	// go build -o <bin> .: leaves a loop-runtime-ops that does nothing.
 	writeExec(t, filepath.Join(bin, "go"), "#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then printf '#!/usr/bin/env bash\\n' >\"$2\"; chmod +x \"$2\"; fi; shift; done\n")
 
 	cmd := exec.Command("bash", filepath.Join(scripts, "bootstrap-aws-clusters.sh"), "post-core")
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CELL_CONTEXTS=cell-0 cell-1")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CELL_CONTEXTS="+cells)
 	cmd.Stdin = strings.NewReader("")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bootstrap-aws-clusters.sh post-core: %v\n%s", err, out)
@@ -170,5 +179,45 @@ func TestDataPlaneKeysPhaseSeedsTheConsoleKeysOnTheCoreCluster(t *testing.T) {
 		"loop-runtime-ops prefix=unset core=core seed loopprompt-span-export"
 	if got := opsPhaseRun(t, "data-plane-keys"); got != want {
 		t.Errorf("data-plane-keys ran %q, want %q", got, want)
+	}
+}
+
+// shardsOf maps each cluster the bootstrap registers in Argo CD to the shard it was given.
+func shardsOf(t *testing.T, calls []string) map[string]string {
+	t.Helper()
+	shards := map[string]string{}
+	for _, c := range calls {
+		f := strings.Fields(c)
+		if len(f) < 2 || (f[0] != "argocd-register.sh" && f[0] != "clustercredential-create.sh") {
+			continue
+		}
+		shards[f[1]] = strings.TrimPrefix(f[len(f)-1], "ARGOCD_SHARD=")
+	}
+	return shards
+}
+
+// Every cluster is pinned to one Argo CD application controller. Left to the sharding
+// algorithm, two controllers disagreed on cell-1's shard and none reconciled it (#1002).
+// The capacity rule: a shard is below the controllers' replica count, and while there are no
+// more clusters than replicas each cluster has a controller of its own. Past that, clusters
+// share controllers in turn (index mod replicas); raise the replicas in
+// infra/helm/argocd/values.yaml before a controller holds more than it can reconcile.
+func TestEveryClusterIsPinnedToItsOwnArgoCDController(t *testing.T) {
+	shards := shardsOf(t, bootstrapRunWith(t, "3", "cell-0 cell-1"))
+	want := map[string]string{"build": "0", "cell-0": "1", "cell-1": "2"}
+	for cluster, shard := range want {
+		if shards[cluster] != shard {
+			t.Errorf("%s: shard %q, want %q; all: %v", cluster, shards[cluster], shard, shards)
+		}
+	}
+}
+
+func TestShardsStayBelowTheControllerReplicasWhenClustersOutnumberThem(t *testing.T) {
+	shards := shardsOf(t, bootstrapRunWith(t, "2", "cell-0 cell-1 cell-2"))
+	want := map[string]string{"build": "0", "cell-0": "1", "cell-1": "0", "cell-2": "1"}
+	for cluster, shard := range want {
+		if shards[cluster] != shard {
+			t.Errorf("%s: shard %q, want %q; all: %v", cluster, shards[cluster], shard, shards)
+		}
 	}
 }

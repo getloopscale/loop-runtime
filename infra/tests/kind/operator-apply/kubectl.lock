@@ -1,0 +1,6 @@
+# The kubectl of the operator apply kind job, of the kind node's minor (kind.yaml,
+# v1.34.11): the lock's kubectl (infra/tools/tools.lock) is three minors ahead of it, outside
+# the one minor of skew kubectl supports. Same format as infra/tools/tools.lock; each hash was
+# checked on 2026-12-21 against the published kubectl .sha256.
+kubectl	v1.34.11	linux/amd64	8efbb9435132a190920eb65a47a8c1ecf755ad85ab57a600c9bedbab460bb7a8	https://dl.k8s.io/release/v1.34.11/bin/linux/amd64/kubectl	-
+kubectl	v1.34.11	linux/arm64	5b045a4712674c88a56fd98eef4285689738b7fbe8735e1b9ee3509521af5cb4	https://dl.k8s.io/release/v1.34.11/bin/linux/arm64/kubectl	-

@@ -5,6 +5,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "priorityClassName": {
+      "type": "string",
+      "description": "The PriorityClass of the chart's pods. On a cell it is the platform class, above every tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default priority."
+    },
     "registries": {
       "type": "object",
       "additionalProperties": false,
@@ -71,6 +75,12 @@
             "Fail",
             "Ignore"
           ]
+        },
+        "crdForwardOnly": {
+          "type": "boolean"
+        },
+        "cellDelivery": {
+          "type": "boolean"
         }
       }
     },
@@ -320,6 +330,193 @@
             "type": "string",
             "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
           }
+        },
+        "platformNetworkpolicyWriters": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "description": "ServiceAccounts in loop-runtime-system that write the cells for the operator; only loop-runtime-protect-platform-networkpolicies exempts them, so they keep correcting the policies the operator owns."
+        }
+      }
+    },
+    "cellDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "agentServiceAccount",
+        "operatorServiceAccount",
+        "registryWriterServiceAccount",
+        "namespaceLabel",
+        "routerNamespace"
+      ],
+      "properties": {
+        "agentServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "operatorServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "registryWriterServiceAccount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "namespaceLabel": {
+          "type": "string",
+          "minLength": 1
+        },
+        "routerNamespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The cell's delivery agent (cell-operator --controller=delivery-agent)",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "cellID": {
+              "type": "string",
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "description": "The cell this release is installed in, as its certificate names it."
+            },
+            "gatewayURL": {
+              "type": "string",
+              "pattern": "^$|^https://[^\\s/?#@]+$",
+              "description": "The https URL of the API's cell gateway, without a path."
+            },
+            "credentialsSecret": {
+              "type": "string",
+              "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+            },
+            "replicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "registry": {
+                  "type": "string"
+                },
+                "repository": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tag": {
+                  "type": "string"
+                },
+                "digest": {
+                  "type": "string",
+                  "pattern": "^$|^sha256:[a-f0-9]{64}$"
+                },
+                "pullPolicy": {
+                  "type": "string",
+                  "enum": [
+                    "Always",
+                    "IfNotPresent",
+                    "Never"
+                  ]
+                }
+              },
+              "required": [
+                "repository"
+              ]
+            },
+            "resources": {
+              "type": "object",
+              "description": "Container resources of the agent."
+            }
+          },
+          "required": [
+            "enabled",
+            "cellID",
+            "gatewayURL",
+            "credentialsSecret",
+            "replicas",
+            "image",
+            "resources"
+          ]
+        }
+      }
+    },
+    "cellBarrier": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The cell's barrier server (cell-operator --controller=barrier-server) and its webhook registrations, which fail closed (#1296).",
+      "required": [
+        "enabled",
+        "replicas",
+        "minAvailable",
+        "exclusionSystem",
+        "image",
+        "resources"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 3,
+          "description": "At least three: every registration fails closed, and two pods must stay through a node's loss."
+        },
+        "minAvailable": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "exclusionSystem": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^system:(serviceaccount:[a-z0-9-]+:[a-z0-9-]+|kube-controller-manager)$"
+          }
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "registry": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^$|^sha256:[a-f0-9]{64}$"
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "required": [
+            "repository"
+          ]
+        },
+        "resources": {
+          "type": "object",
+          "description": "Container resources of the agent."
         }
       }
     }

@@ -13,6 +13,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/preview/previewadapter"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/billinghttp"
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -30,6 +32,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/integrations/integrationshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositoriesadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/pkg/enforcement"
 )
 
@@ -137,7 +140,7 @@ func setupGitHub(
 	}
 	var autoDeployer *github.AutoDeployer
 	if ghAppClient != nil && buildSub != nil {
-		autoDeployer = github.NewAutoDeployer(autoDeployConfig(cfg, ghAppClient, stores.ObjUploader, buildSub, buildQuota, logger))
+		autoDeployer = github.NewAutoDeployer(autoDeployConfig(cfg, ghAppClient, stores.ObjUploader, stores.SourceArchives, buildSub, buildQuota, logger))
 		// Wire connect-then-deploy onto the RepositoryHandler so POST
 		// /api/v1/projects/{name}/connect dispatches an immediate HEAD
 		// deploy after a successful link.
@@ -210,7 +213,10 @@ func setupGitHub(
 		logger.Error("preview service init failed — PR webhooks disabled", "error", psErr)
 	} else {
 		previewDeployer := github.NewPreviewDeployer(previewSvc, &repositoriesadapter.ConnectedRepoAdapter{Store: repoStore}, logger).
-			WithBundlePreparer(autoDeployer) // shares the same bundle-prep logic
+			WithBundlePreparer(autoDeployer). // shares the same bundle-prep logic
+			// A suspended Account builds no preview, as the route refuses it (#1388). On the
+			// cross-tenant pool, as every plan lookup.
+			WithStanding(store.NewPlanLimitsStore(crossTenant, cfg.BillingStanding))
 		wh.OnPullRequest(previewDeployer.HandlePR)
 	}
 	wh.OnInstallation(newInstallationHandler(repoStore, logger))
@@ -258,12 +264,14 @@ func newRepositoryStore(crossTenant db.DBTX) *store.PostgresRepositoryStore {
 	return &store.PostgresRepositoryStore{DB: crossTenant}
 }
 
-// autoDeployConfig is the push deploy's configuration. It uploads source bundles to
-// cfg.SourceBucket, the bucket a CLI upload uses, instead of the auto-deployer's default.
-func autoDeployConfig(cfg config.Config, app *github.AppClient, objects github.ObjectUploader, builds github.BuildSubmitter, quota github.BuildQuota, logger *slog.Logger) github.AutoDeployConfig {
+// autoDeployConfig is the push deploy's configuration. It stores source archives in
+// cfg.SourceBucket, the bucket a CLI upload uses, instead of the auto-deployer's default,
+// and records them in the registry builds resolve through.
+func autoDeployConfig(cfg config.Config, app *github.AppClient, objects github.ObjectUploader, sources sourcearchive.Registry, builds github.BuildSubmitter, quota github.BuildQuota, logger *slog.Logger) github.AutoDeployConfig {
 	return github.AutoDeployConfig{
 		AppClient:      app,
 		ObjectStore:    objects,
+		SourceArchives: sources,
 		BuildSubmitter: builds,
 		BuildQuota:     quota,
 		SourceBucket:   cfg.SourceBucket,
@@ -271,24 +279,37 @@ func autoDeployConfig(cfg config.Config, app *github.AppClient, objects github.O
 	}
 }
 
-// pushBuildQuota gates a push on the plan's builds per month with the limiter
-// and the usage count the deploy route's gate reads.
+// pushBuildQuota gates a push on the Account's billing standing and on the plan's
+// builds per month, with the standing, the limiter and the usage count the deploy
+// route's gates read.
 type pushBuildQuota struct {
+	standing   standing.Source
 	limiter    *enforcement.PlanLimiter
 	builds     enforcement.UsageCounter
 	upgradeURL string
 }
 
 // newPushBuildQuota returns nil without a limiter: a boot with no database has
-// no plan to enforce, the rule the route's middleware follows.
-func newPushBuildQuota(limiter *enforcement.PlanLimiter, builds enforcement.UsageCounter, upgradeURL string) github.BuildQuota {
+// no plan to enforce, the rule the route's middleware follows. The standing is
+// required with the limiter: both come from the plan store.
+func newPushBuildQuota(source standing.Source, limiter *enforcement.PlanLimiter, builds enforcement.UsageCounter, upgradeURL string) github.BuildQuota {
 	if limiter == nil || builds == nil {
 		return nil
 	}
-	return pushBuildQuota{limiter: limiter, builds: builds, upgradeURL: upgradeURL}
+	if source == nil {
+		panic("newPushBuildQuota: a plan limiter without the account standing would build for a suspended account")
+	}
+	return pushBuildQuota{standing: source, limiter: limiter, builds: builds, upgradeURL: upgradeURL}
 }
 
 func (q pushBuildQuota) CheckBuildQuota(ctx context.Context, tenantID string) (github.BuildQuotaResult, error) {
+	st, err := q.standing.AccountStanding(ctx, tenantID)
+	if err != nil {
+		return github.BuildQuotaResult{}, err
+	}
+	if st.RefusesChanges() {
+		return github.BuildQuotaResult{Code: billinghttp.AccountSuspendedCode, Message: billinghttp.AccountSuspendedSummary, UpgradeURL: q.upgradeURL}, nil
+	}
 	result, err := q.limiter.CheckUsage(ctx, tenantID, "builds_per_month", q.builds)
 	if err != nil {
 		return github.BuildQuotaResult{}, err
@@ -296,7 +317,7 @@ func (q pushBuildQuota) CheckBuildQuota(ctx context.Context, tenantID string) (g
 	if result.Allowed {
 		return github.BuildQuotaResult{Allowed: true}, nil
 	}
-	return github.BuildQuotaResult{Message: policy.PlanLimitMessage(result), UpgradeURL: q.upgradeURL}, nil
+	return github.BuildQuotaResult{Code: "PLAN_LIMIT_EXCEEDED", Message: policy.PlanLimitMessage(result), UpgradeURL: q.upgradeURL}, nil
 }
 
 // commitStatusDomain is the domain the commit status's app link is composed on:

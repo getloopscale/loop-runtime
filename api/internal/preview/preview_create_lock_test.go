@@ -103,7 +103,7 @@ func submittedApps(t *testing.T, req ports.CreatePreviewRequest, lookup PreviewB
 
 func TestCreatePreview_BuildUsesAppsFromThePRLoopRuntimeYaml(t *testing.T) {
 	req := newRequest()
-	req.LoopRuntimeYamlApps = map[string]map[string]interface{}{"web": {"type": "server", "port": 3000}}
+	req.DescriptorApps = map[string]ports.DescriptorApp{"web": {Type: "server", Runtime: "node", Start: "node server.js", Port: 3000}}
 
 	apps, env := submittedApps(t, req, fakeBuildApps{apps: []deploycontracts.AppSpec{{Name: "stale"}}})
 

@@ -7,7 +7,7 @@
 # release kubectl binaries (1.34 to 1.37) failed the Trivy HIGH gate on golang.org/x/net and
 # x/text; the module's own go.mod pins fixed versions of both.
 # Runs as the distroless non-root user (65532).
-FROM mirror.gcr.io/library/golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS builder
+FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS builder
 WORKDIR /workspace
 
 ENV GOWORK=off
@@ -39,6 +39,16 @@ RUN --mount=type=cache,target=/root/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     cd cmd/loop-runtime-ops && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /loop-runtime-ops .
 
+# The license texts the image carries, as THIRD_PARTY_NOTICES describes: the Go modules the
+# binary links (go-licenses), the Go standard library, and the code copied into this repository.
+RUN --mount=type=cache,target=/root/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    GOBIN=/usr/local/bin go install github.com/google/go-licenses/v2@v2.0.1 \
+    && cd cmd/loop-runtime-ops && go-licenses check . --disallowed_types=forbidden,restricted,unknown --ignore github.com/getloopscale/ \
+    && go-licenses save . --save_path /licenses/modules --ignore github.com/getloopscale/ \
+    && mkdir -p /licenses/go && cp "$(go env GOROOT)/LICENSE" /licenses/go/LICENSE
+COPY THIRD_PARTY_NOTICES /licenses/THIRD_PARTY_NOTICES
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:f5b485ea962d9bd1186b2f6b3a061191539b905b82ec395de78cbfae51f20e35
 
 LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runtime"
@@ -46,5 +56,6 @@ LABEL org.opencontainers.image.title="loopruntime-ops"
 LABEL org.opencontainers.image.description="LoopRuntime operations CLI, for database restores"
 
 COPY --from=builder /loop-runtime-ops /usr/local/bin/loop-runtime-ops
+COPY --from=builder /licenses /licenses
 
 ENTRYPOINT ["loop-runtime-ops"]

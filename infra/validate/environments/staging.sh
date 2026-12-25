@@ -1,0 +1,146 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # validate.sh reads these
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# What infra/validate/validate.sh runs against on staging. It runs on the staging host, after
+# every deploy.
+STATE_DIR="${DEPLOY_STATE_DIR:-/var/lib/loop-runtime-staging/deploy}"
+TOKEN_FILE="${DEPLOY_STATUS_TOKEN_FILE:-/etc/loop-runtime-staging/github-status-token}"
+STATUS_URL_BASE="${DEPLOY_STATUS_URL_BASE:-https://staging.getloopscale.com}"
+REPORT=commit-status
+LOG_PLACE="its validate log on the staging host"
+KUBECONFIG_FILE="${VALIDATE_KUBECONFIG:-/var/lib/loop-runtime-staging/kubeconfig}"
+EMULATOR_DIR="${VALIDATE_EMULATOR_DIR:-/var/lib/aws-emulator/.aws/emulator/9597}"
+
+# Every journey runs on staging.
+LEFT_OUT=()
+ONLY_JOURNEY=""
+
+# The staging host runs out of memory when every group starts its first deploy at once: on
+# e7ac663 the load reached 66 on 8 cores a minute after seven groups started, and on b3a890a
+# the API and Kratos answered 502 and 504 until the journeys failed. Four at a time were
+# still too many: on 8ae53b5 the load reached 95, available memory fell to 1.1 GB and 13
+# specs failed on 502 answers.
+JOURNEY_GROUPS_MAX_PARALLEL=2
+# How long each group takes here, by measured rounds: the groups run longest first by it, and the
+# round's budget, the time limit of loop-runtime-staging-validate.service, comes from it
+# (infra/staging/journey-plan.sh, #1123).
+JOURNEY_DURATIONS=staging-journey-durations.json
+# The host also runs the whole platform. Every 5xx the screen pass met came with memory and
+# IO stalls, never with the load alone. On 2026-12-23, 6 runs passed at loads up to 12.9 and
+# 539c0e65b was refused at 14.5, all with IO pressure at or below 2.22% over five minutes, while
+# the 23 saturated windows and 2 passes with 5xx of 2026-12-19 to 2026-12-23 never dropped
+# below 6%. Measured as node-exporter's stall counters over five minutes, standing in for the
+# kernel's avg300 (#1113). The pass waits for both to be below these, in percent of the last
+# five minutes (host-pressure.sh).
+SCREENS_MAX_MEMORY_PRESSURE=2
+SCREENS_MAX_IO_PRESSURE=5
+
+IDENTITY=staging-validate
+# The account people sign in to the staging console with. The rebuild empties Kratos, so
+# every run seeds it from the password file on the host, which only root reads (#706).
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL:-admin@getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE="${LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE:-/etc/loop-runtime-staging/staging-admin-password}"
+LOOP_RUNTIME_DOGFOOD_CLOUD_URL="${LOOP_RUNTIME_DOGFOOD_CLOUD_URL:-https://cloud.staging.getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_APP_URL="${LOOP_RUNTIME_DOGFOOD_APP_URL:-https://app.staging.getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_AUTH_URL="${LOOP_RUNTIME_DOGFOOD_AUTH_URL:-https://auth.staging.getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_MCP_URL="${LOOP_RUNTIME_DOGFOOD_MCP_URL:-https://mcp.staging.getloopscale.com/mcp}"
+LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL="${LOOP_RUNTIME_DOGFOOD_DEEP_HEALTH_URL:-https://api.staging.getloopscale.com/api/v1/health/deep}"
+# The Prometheus every staging cluster writes to (infra/staging/metrics-store), through the
+# host's WireGuard.
+LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL="${LOOP_RUNTIME_DOGFOOD_METRICS_STORE_URL:-http://10.77.0.1:9090}"
+METRICS_STORE_FORWARD=""
+# The volumes are local-path, which the kubelet does not measure.
+LOOP_RUNTIME_DOGFOOD_VOLUME_STATS=absent
+# The S3 host of the edge, its bucket and the one origin it answers CORS for
+# (EDGE_S3_* in taskfiles/staging.yml).
+LOOP_RUNTIME_DOGFOOD_S3_HOST="${LOOP_RUNTIME_DOGFOOD_S3_HOST:-s3.staging.getloopscale.app}"
+LOOP_RUNTIME_DOGFOOD_S3_BUCKET="${LOOP_RUNTIME_DOGFOOD_S3_BUCKET:-loop-runtime-staging-workspace-files-000000000000}"
+LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN="${LOOP_RUNTIME_DOGFOOD_S3_CORS_ORIGIN:-https://app.staging.getloopscale.com}"
+# The edge passes presigned object requests to the AWS emulator, which serves every API.
+LOOP_RUNTIME_DOGFOOD_S3_ORIGIN=emulator-edge
+# The prefix of the tenant image repositories (tenantRegistry.repositoryPrefix in
+# infra/helmfile/environments/staging.yaml). image-size-cap lists its app's repository with
+# the emulator credentials kube_env exports, which this host already uses for kubectl.
+LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX="${LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX:-loop-runtime-tenants}"
+# Customer databases are reached as a customer does, at the address the console hands out.
+LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
+# OpenBao's init file, which infra/staging/openbao.sh writes on the host: openbao-provisioning
+# acts as its root token.
+LOOP_RUNTIME_DOGFOOD_OPENBAO_INIT_FILE="${OPENBAO_INIT_FILE:-/var/lib/loop-runtime-staging/openbao-init.json}"
+# The metadata service, then the host, the emulator, the Docker bridge and a cluster's API.
+LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="${LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS:-169.254.169.254:80 10.40.0.1:8090 10.40.0.1:22 172.29.0.1:9597 172.17.0.1:22 172.18.0.1:6443}"
+# The sandbox service runs its sandboxes as containers (infra/staging/sandbox/compose.yaml).
+LOOP_RUNTIME_DOGFOOD_SANDBOX_DRIVER=container
+
+GITHUB_APP_FILE="${VALIDATE_GITHUB_APP_FILE:-/etc/loop-runtime-staging/github-app.json}"
+LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO:-getloopscale/staging-fixture-app}"
+LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE:-ssh://git@github.com}"
+LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE="${LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE:-/etc/loop-runtime-staging/fixture-deploy-key}"
+LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR="${LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR:-1}"
+LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-runtime-staging/stripe.json}"
+# Two records of usetheo.dev are fixed and were created by hand:
+#   <domain>                    CNAME  the edge (cname.staging.getloopscale.com)
+#   _loopscale-verify.<domain>  CNAME  $LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD in the platform zone
+# The token has Zone Read and DNS Edit on the platform zone alone and works only from this
+# host's addresses.
+LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.usetheo.dev}"
+LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
+LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
+LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-staging/cloudflare-dns-token}"
+# On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
+LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"
+CELL_CONTEXTS="${VALIDATE_CELL_CONTEXTS:-cell-0 cell-1}"
+# Every cluster, for the policy probes journey.
+CLUSTER_CONTEXTS="${VALIDATE_CLUSTER_CONTEXTS:-core build cell-0 cell-1 secrets}"
+# The database entry customers' apps connect to (tenantPostgres.proxy.publicHost in
+# infra/helmfile/environments/staging.yaml): the app lifecycle journey checks an app reaches it.
+LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY="${LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY:-db.staging.getloopscale.app:5432}"
+# Where the app lifecycle journey checks an app cannot reach the tenant pooler: Traefik
+# publishes it on a node port of EDGE_FLEET_CONTEXT, an address in the host's network.
+LOOP_RUNTIME_DOGFOOD_POOLER_TARGET=traefik-node-port
+
+# secret_files: the files of the host that hold a secret the run reads, one per line; redact
+# takes their values out of the service logs a failed round keeps.
+secret_files() {
+  printf '%s\n' "$TOKEN_FILE" "$GITHUB_APP_FILE" "$LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE" "$LOOP_RUNTIME_DOGFOOD_STRIPE_FILE" \
+    "$LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE" "$LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_PASSWORD_FILE"
+}
+
+# The host has every file already, and keeps its logs.
+prepare() { :; }
+finish() { :; }
+
+# kube_env: what kubectl needs to reach the emulator's EKS clusters.
+kube_env() {
+  export KUBECONFIG="$KUBECONFIG_FILE" AWS_CONFIG_FILE="$EMULATOR_DIR/config" \
+    AWS_SHARED_CREDENTIALS_FILE="$EMULATOR_DIR/emulator_credentials" AWS_CA_BUNDLE="$EMULATOR_DIR/ca.pem" \
+    AWS_ENDPOINT_URL=https://localhost:9597 AWS_REGION=us-east-1
+}
+
+# db_conn: the address of the worker role, one field per line (host, port, user,
+# password, database, sslmode), read from the cluster. It reaches psql in the
+# environment, never on a command line.
+db_conn() {
+  local uri
+  uri=$(kubectl --context core -n loop-runtime-system get secret loop-runtime-db-credentials \
+    -o jsonpath='{.data.worker-uri}' | base64 -d) || return 1
+  [[ -n "$uri" ]] || { echo "the secret loop-runtime-db-credentials has no worker-uri" >&2; return 1; }
+  DB_URI="$uri" python3 -c '
+import os
+from urllib.parse import parse_qs, unquote, urlsplit
+u = urlsplit(os.environ["DB_URI"])
+mode = parse_qs(u.query).get("sslmode", ["prefer"])[0]
+for part in (u.hostname, u.port or 5432, unquote(u.username or ""), unquote(u.password or ""), u.path.lstrip("/"), mode):
+    print(part)'
+}
+
+# run_sql <psql arguments>: the SQL of standard input, on the platform's database.
+run_sql() {
+  local -a conn
+  mapfile -t conn < <(db_conn) || return 1
+  [[ ${#conn[@]} -eq 6 ]] || { echo "could not read the database address" >&2; return 1; }
+  PGHOST="${conn[0]}" PGPORT="${conn[1]}" PGUSER="${conn[2]}" PGPASSWORD="${conn[3]}" PGDATABASE="${conn[4]}" \
+    PGSSLMODE="${conn[5]}" PGCONNECT_TIMEOUT=10 psql --no-psqlrc -At -v ON_ERROR_STOP=1 "$@"
+}

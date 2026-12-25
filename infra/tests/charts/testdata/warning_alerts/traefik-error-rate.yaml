@@ -1,0 +1,48 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool.
+# LoopRuntimeTraefikHighErrorRate compared the 5xx ratio with 5% and nothing else, so at
+# staging's 0.046 requests per second a couple of 5xx in a few minutes were enough to warn a
+# person. It now also needs a minimum count of 5xx in the window.
+rule_files:
+  - rules/warning.yml
+evaluation_interval: 1m
+tests:
+  # Low traffic: three requests a minute, and two 5xx three minutes apart. The ratio is above
+  # 5% for the whole `for:`, and the alert stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{code="200",service="console@kubernetescrd"}'
+        values: '0+3x40'
+      - series: 'traefik_service_requests_total{code="503",service="console@kubernetescrd"}'
+        values: '0x9 1x2 2x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoopRuntimeTraefikHighErrorRate
+        exp_alerts: []
+  # Real traffic: 200 requests a minute and 20 5xx a minute, about 9%.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{code="200",service="api@kubernetescrd"}'
+        values: '0+200x40'
+      - series: 'traefik_service_requests_total{code="502",service="api@kubernetescrd"}'
+        values: '0x4 0+20x35'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeTraefikHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+            exp_annotations:
+              summary: "Traefik 5xx error rate > 5%"
+              description: "Traefik is returning 5xx errors on more than 5% of requests, at least 10 in 5 minutes, for 5+ minutes."
+              runbook: "Check backend service health. Review Traefik access logs. Check IngressRoute configuration for misrouted paths."
+  # Real traffic below the ratio: 200 requests a minute and 4 5xx a minute, about 2%.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_service_requests_total{code="200",service="api@kubernetescrd"}'
+        values: '0+200x40'
+      - series: 'traefik_service_requests_total{code="502",service="api@kubernetescrd"}'
+        values: '0x4 0+4x35'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoopRuntimeTraefikHighErrorRate
+        exp_alerts: []

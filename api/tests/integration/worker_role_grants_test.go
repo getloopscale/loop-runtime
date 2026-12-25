@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/lock"
@@ -28,10 +26,10 @@ import (
 //	DATABASE_URL=<loop_runtime_api> LOOP_RUNTIME_WORKER_DATABASE_URL=<loop_runtime_worker> \
 //	LOOP_RUNTIME_OWNER_DATABASE_URL=<loop-runtime> go test ./tests/integration/ -run WorkerRole -v
 
-// requireTheWorkerRolesOwnPrivileges skips unless the worker DSN connects as a
+// requireTheWorkerRolesOwnPrivileges fails unless the worker DSN connects as a
 // role whose table privileges are what the migrations granted: a superuser, a
 // BYPASSRLS role or the tables' owner passes every check below whatever the
-// grants are.
+// grants are, so a run against one would prove nothing and must not pass.
 func requireTheWorkerRolesOwnPrivileges(t *testing.T) {
 	t.Helper()
 	_ = testPool(t) // skips when PostgreSQL is unreachable
@@ -45,7 +43,7 @@ func requireTheWorkerRolesOwnPrivileges(t *testing.T) {
 	}
 	if unconstrained {
 		// Such a role cannot reproduce https://github.com/getloopscale/loop-runtime/issues/385.
-		t.Skip("LOOP_RUNTIME_WORKER_DATABASE_URL is not the constrained cross-tenant role; point it at loop_runtime_worker")
+		t.Fatal("LOOP_RUNTIME_WORKER_DATABASE_URL is not the constrained cross-tenant role; point it at loop_runtime_worker")
 	}
 }
 
@@ -71,49 +69,28 @@ func TestWorkerRoleProvisionsTheAccountOnTheBootstrapPath(t *testing.T) {
 
 // Release activation (convergence loop) and the reconcile / reaper
 // deploy.failed emit stage the outbox row inside the environment lock's
-// transaction on the background pool: INSERT on `deploy_events` plus the
+// transaction on the background pool: INSERT on `platform_events` plus the
 // BIGSERIAL's sequence.
 func TestWorkerRoleWritesTheDeployOutboxInsideTheEnvironmentLock(t *testing.T) {
 	requireTheWorkerRolesOwnPrivileges(t)
 	seed := openSeed(t)
 	const owner, acct, tn1, tn2 = "rls-outbox-uid", "acct-rls-outbox", "tn-rls-outbox-a", "tn-rls-outbox-b"
 	projectCapSeed(t, seed, owner, acct, tn1, tn2, "starter")
-	t.Cleanup(func() { projectCapCleanup(t, seed, owner) }) // deploy_events cascades with the tenant
+	t.Cleanup(func() { projectCapCleanup(t, seed, owner) }) // platform_events cascades with the tenant
 	ctx := context.Background()
 
 	_, err := lock.WithEnvironmentLock(ctx, workerPool(t), tn1, "outbox-project", "production",
 		func(tx lock.Tx) (struct{}, error) {
 			return struct{}{}, store.NewDeployEventStoreSqlc().AppendDeployEvent(ctx, &db.PgxTxAdapter{Tx: tx}, store.DeployEvent{
 				TransitionID: "tr-rls-outbox-385", EventType: "deploy.succeeded", TenantID: tn1,
-				ProjectID: "outbox-project", DeployID: "rel-rls-outbox", Payload: map[string]any{"status": "live"},
+				Payload: map[string]any{"status": "live"},
 			})
 		})
 
 	if err != nil {
 		t.Fatalf("deploy outbox write on the worker role: %v", err)
 	}
-	if got := deployEventsOf(t, tn1); got != 1 {
+	if got := platformEventsOf(t, tn1); got != 1 {
 		t.Fatalf("deploy events recorded for %s = %d; want 1", tn1, got)
 	}
-}
-
-// deployEventsOf reads the outbox through the request role scoped to the
-// tenant: loop_runtime_worker only writes it, and the drain belongs to the control
-// plane.
-func deployEventsOf(t *testing.T, tenant string) int {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := poolFor(t, dbURL()).BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenant); err != nil {
-		t.Fatalf("scope to %s: %v", tenant, err)
-	}
-	var n int
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM deploy_events WHERE tenant_id = $1", tenant).Scan(&n); err != nil {
-		t.Fatalf("count deploy events: %v", err)
-	}
-	return n
 }

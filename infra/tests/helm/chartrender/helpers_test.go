@@ -202,9 +202,9 @@ func TestNewOptions_rejects_gotmpl_values(t *testing.T) {
 	if err != nil {
 		t.Fatalf("repo root: %v", err)
 	}
-	gotmplPath := filepath.Join(root, "infra", "helmfile", "values", "drill", "loop-runtime-api.yaml.gotmpl")
+	gotmplPath := filepath.Join(root, "infra", "helmfile", "values", "staging", "loop-runtime-api.yaml.gotmpl")
 	if _, err := os.Stat(gotmplPath); err != nil {
-		t.Skipf("gotmpl file not present: %v", err)
+		t.Fatalf("the staging values template must exist to exercise the refusal: %v", err)
 	}
 
 	_, err = NewOptions(chartPath, gotmplPath)

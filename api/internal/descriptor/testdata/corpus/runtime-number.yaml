@@ -1,0 +1,4 @@
+apps:
+  web:
+    runtime: 18
+    start: node server.js

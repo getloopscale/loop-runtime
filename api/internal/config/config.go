@@ -2,7 +2,8 @@
 // Copyright 2025-2026 The LoopRuntime Authors
 
 // Package config centralizes all environment-based configuration for the LoopRuntime API.
-// Every value has a sensible default for local k3d development.
+// Every value has a sensible default for local k3d development (LOOP_RUNTIME_ENV=development,
+// which must be set explicitly).
 // In production (LOOP_RUNTIME_ENV=production), security-sensitive values MUST be set explicitly.
 package config
 
@@ -12,10 +13,13 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/pkg/gitearepo"
 )
 
@@ -39,7 +43,7 @@ const (
 	devDefaultMinIOAccessKey = "loop-runtime-admin"
 	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
 	devDefaultMinIOSecretKey = "loop-runtime-dev-password"
-	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
+	//nolint:gosec // G101: dev default, refused outside development by validateArgoCallbackSecret
 	devDefaultArgoCallbackSecret = "loop-runtime-dev-callback-secret"
 	//nolint:gosec // G101: dev default, refused in production by validateProductionCredentials
 	devDefaultBootstrapSecret = "loop-runtime-dev-bootstrap-secret"
@@ -49,6 +53,9 @@ const (
 type Config struct {
 	// loadErrors are the variables Load could not parse; Validate reports them.
 	loadErrors []error
+	// loaded is set by Load: the configuration of a process starting from its environment,
+	// where Validate also refuses what no process may start with (validateProgressiveDelivery).
+	loaded bool
 
 	// Server
 	Port        string
@@ -227,6 +234,11 @@ type Config struct {
 	// Certificates. REQUIRED per-environment (prod: letsencrypt-prod; dev: loop-runtime-ca-issuer).
 	// Set via LOOP_RUNTIME_CLUSTER_ISSUER env var. Empty = Validate() fatal at startup.
 	ClusterIssuer string
+	// CustomDomainTLS is LOOP_RUNTIME_CUSTOM_DOMAIN_TLS: where TLS for a custom domain ends.
+	// "edge" where loop-edge serves custom domains, "cell" where the cell's Traefik does
+	// with a cert-manager Certificate per domain. Required: every API renders custom
+	// domains. Read through CustomDomainTLSAtEdge (#991).
+	CustomDomainTLS string
 
 	// argo-rollouts-progressive-delivery-plan T1.2 (D6) — Prometheus URL for
 	// canary AnalysisTemplate queries. Must be reachable from workload
@@ -239,7 +251,7 @@ type Config struct {
 
 	// ProgressiveDelivery selects Rollout (canary) manifests over the legacy
 	// Deployment (argo-rollouts-progressive-delivery D8). On by default; set
-	// LOOP_RUNTIME_PROGRESSIVE_DELIVERY to "false" or "0" to revert to the legacy
+	// LOOP_RUNTIME_PROGRESSIVE_DELIVERY to "false" or "0" selects the legacy
 	// Deployment during an incident rollback.
 	ProgressiveDelivery bool
 
@@ -370,6 +382,9 @@ type Config struct {
 	// ":6060"), reachable by port-forward and never by the public ingress.
 	PprofEnabled bool
 	PprofAddr    string
+	// CellGateway serves the cells' delivery agents over mutual TLS
+	// (LOOP_RUNTIME_CELL_GATEWAY_*); an empty Addr leaves it off.
+	CellGateway CellGatewayConfig
 	// EnvReadinessChecker makes EnsureEnvironment poll the Environment CR
 	// until status.phase is Active (LOOP_RUNTIME_ENV_READINESS_CHECKER "true").
 	EnvReadinessChecker bool
@@ -382,19 +397,50 @@ type Config struct {
 	// EdgeRouteToken is the bearer the edge presents to /internal/edge/route
 	// (LOOP_RUNTIME_EDGE_ROUTE_TOKEN); empty disables the route.
 	EdgeRouteToken string
+	// PlanLimitsReaders is LOOP_RUNTIME_PLAN_LIMITS_READERS: the service accounts, as
+	// system:serviceaccount:<namespace>:<name> separated by commas, that may read a tenant's
+	// plan and limits from /internal/v1/tenants/{tenantID}/plan-limits. Empty disables the
+	// route.
+	PlanLimitsReaders []string
+	// TenantProvisioners is LOOP_RUNTIME_TENANT_PROVISIONERS: the service accounts, as
+	// system:serviceaccount:<namespace>:<name> separated by commas, that may create a tenant
+	// at /internal/v1/tenants (loop-console, at signup and team creation). Empty disables
+	// the route.
+	TenantProvisioners []string
+	// PlatformEventSourcesJSON is LOOP_RUNTIME_PLATFORM_EVENT_SOURCES, read and checked by
+	// PlatformEventSources: who may post which events to /internal/v1/events.
+	PlatformEventSourcesJSON string
 	// EdgeKVSARN is the CloudFront KeyValueStore the edge's CloudFront Function reads
 	// the host to cell routes from (LOOP_RUNTIME_EDGE_KVS_ARN); empty publishes none there.
 	EdgeKVSARN string
+	// EdgeCanaryCells is LOOP_RUNTIME_EDGE_CANARY_CELLS: the cells that run an edge canary,
+	// separated by commas. Read through EdgeCanaryCellIDs (#557).
+	EdgeCanaryCells string
 	// TenantRegistryECR says the tenant registry is ECR (LOOP_RUNTIME_TENANT_REGISTRY_ECR=true).
 	// A build then asks it whether an image an earlier build signed still exists before
-	// reusing it (#73). The API's role needs ecr:DescribeImages on the tenant repositories.
+	// reusing it (#73), and every image a build pushes is held to the size cap of the
+	// tenant's plan, an image over it deleted (#681). The API's role needs
+	// ecr:DescribeImages, ecr:BatchGetImage and ecr:BatchDeleteImage on the tenant
+	// repositories.
 	TenantRegistryECR bool
+	// RegistrySweepDryRun keeps the sweep for repositories of deleted projects to reporting
+	// what it would delete (#1018): LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN, on unless "false".
+	// A project's deletion and a team's purge delete their repositories either way.
+	RegistrySweepDryRun bool
 	// TrustedProxyCIDRs lists the proxies whose X-Forwarded-For the pre-auth
 	// IP rate limit honours (LOOP_RUNTIME_TRUSTED_PROXY_CIDRS, comma-separated).
 	TrustedProxyCIDRs string
 	// BillingUpgradeURL is the upgrade link a quota refusal points to
 	// (BILLING_UPGRADE_URL).
 	BillingUpgradeURL string
+	// BillingStanding is the policy every reader of an Account's plan and standing uses. Its
+	// grace period is how long an Account whose renewal failed keeps running before it is
+	// suspended, counted from when the subscription became past_due or unpaid
+	// (LOOP_RUNTIME_BILLING_GRACE_PERIOD, #1388). The default, 14 days, covers Stripe's
+	// Smart Retries, which retry a failed payment for up to 2 weeks by default
+	// (https://docs.stripe.com/billing/revenue-recovery/smart-retries). A grace period that
+	// is not positive is a load error, so Validate refuses to start.
+	BillingStanding standing.Policy
 
 	// Roadmap 07 — Backpressure and Admission Control.
 	//
@@ -469,7 +515,9 @@ func Load() Config {
 		// Server
 		Port:        envOr("PORT", "3001"),
 		MetricsPort: envOr("METRICS_PORT", "9090"),
-		Env:         envOr("LOOP_RUNTIME_ENV", "development"),
+		// No default: a process that names no mode is not local development, and
+		// validateEnv refuses to start it.
+		Env: os.Getenv("LOOP_RUNTIME_ENV"),
 
 		TracingEnabled:             envBool("LOOP_RUNTIME_TRACING_ENABLED", true),
 		OTelEndpoint:               os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
@@ -548,6 +596,7 @@ func Load() Config {
 		ArtifactsFrameAncestors: envOr("LOOP_RUNTIME_ARTIFACTS_FRAME_ANCESTORS", os.Getenv("CORS_ALLOWED_ORIGIN")),
 		GrafanaBaseURL:          os.Getenv("LOOP_RUNTIME_GRAFANA_BASE_URL"),
 		ClusterIssuer:           os.Getenv("LOOP_RUNTIME_CLUSTER_ISSUER"),
+		CustomDomainTLS:         os.Getenv("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS"),
 		PrometheusAddress:       os.Getenv("LOOP_RUNTIME_PROMETHEUS_ADDRESS"),
 		ProgressiveDelivery:     progressiveDeliveryEnabled(os.Getenv("LOOP_RUNTIME_PROGRESSIVE_DELIVERY")),
 		LeanResources:           leanResourcesEnabled(os.Getenv("LOOP_RUNTIME_LEAN_RESOURCES")),
@@ -561,7 +610,7 @@ func Load() Config {
 		ArgocdToken:         os.Getenv("ARGOCD_TOKEN"),
 		MinIOAccessKey:      envOr("MINIO_ACCESS_KEY", objectStoreDefault(awsRole, devDefaultMinIOAccessKey)),
 		MinIOSecretKey:      envOr("MINIO_SECRET_KEY", objectStoreDefault(awsRole, devDefaultMinIOSecretKey)),
-		ArgoCallbackSecret:  envOr("LOOP_RUNTIME_ARGO_CALLBACK_SECRET", devDefaultArgoCallbackSecret),
+		ArgoCallbackSecret:  os.Getenv("LOOP_RUNTIME_ARGO_CALLBACK_SECRET"),
 		BootstrapSecret:     envOr("LOOP_RUNTIME_BOOTSTRAP_SECRET", devDefaultBootstrapSecret),
 		SecretEncryptionKey: os.Getenv("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY"), // SEC-001: empty = no encryption (dev only)
 
@@ -635,16 +684,32 @@ func Load() Config {
 		// any background loops (controller binary runs them instead).
 		DisableLegacyLoops: os.Getenv("LOOP_RUNTIME_DISABLE_LEGACY_LOOPS") == "true",
 
-		PprofEnabled:        pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
-		PprofAddr:           envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
-		EnvReadinessChecker: os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
-		BrokerToken:         os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
-		BrokerTokens:        os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
-		EdgeRouteToken:      os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
-		EdgeKVSARN:          os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
-		TenantRegistryECR:   os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
-		TrustedProxyCIDRs:   os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
-		BillingUpgradeURL:   os.Getenv("BILLING_UPGRADE_URL"),
+		PprofEnabled: pprofEnabled(os.Getenv("LOOP_RUNTIME_PPROF_ENABLED")),
+		PprofAddr:    envOr("LOOP_RUNTIME_PPROF_ADDR", ":6060"),
+		CellGateway: CellGatewayConfig{
+			Addr:             os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_ADDR"),
+			CertFile:         os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE"),
+			KeyFile:          os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE"),
+			ClientCAFile:     os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE"),
+			TrustDomain:      os.Getenv("LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN"),
+			Lease:            l.duration("LOOP_RUNTIME_CELL_GATEWAY_LEASE", 60*time.Second),
+			MaxBatch:         l.int("LOOP_RUNTIME_CELL_GATEWAY_MAX_BATCH", 16),
+			MaxConnectionAge: l.duration("LOOP_RUNTIME_CELL_GATEWAY_MAX_CONNECTION_AGE", 5*time.Minute),
+		},
+		EnvReadinessChecker:      os.Getenv("LOOP_RUNTIME_ENV_READINESS_CHECKER") == "true",
+		BrokerToken:              os.Getenv("LOOP_RUNTIME_BROKER_TOKEN"),
+		BrokerTokens:             os.Getenv("LOOP_RUNTIME_BROKER_TOKENS"),
+		EdgeRouteToken:           os.Getenv("LOOP_RUNTIME_EDGE_ROUTE_TOKEN"),
+		PlanLimitsReaders:        listEnv("LOOP_RUNTIME_PLAN_LIMITS_READERS"),
+		TenantProvisioners:       listEnv("LOOP_RUNTIME_TENANT_PROVISIONERS"),
+		PlatformEventSourcesJSON: os.Getenv("LOOP_RUNTIME_PLATFORM_EVENT_SOURCES"),
+		EdgeKVSARN:               os.Getenv("LOOP_RUNTIME_EDGE_KVS_ARN"),
+		EdgeCanaryCells:          os.Getenv("LOOP_RUNTIME_EDGE_CANARY_CELLS"),
+		TenantRegistryECR:        os.Getenv("LOOP_RUNTIME_TENANT_REGISTRY_ECR") == "true",
+		RegistrySweepDryRun:      os.Getenv("LOOP_RUNTIME_REGISTRY_SWEEP_DRY_RUN") != "false",
+		TrustedProxyCIDRs:        os.Getenv("LOOP_RUNTIME_TRUSTED_PROXY_CIDRS"),
+		BillingUpgradeURL:        os.Getenv("BILLING_UPGRADE_URL"),
+		BillingStanding:          l.billingStanding("LOOP_RUNTIME_BILLING_GRACE_PERIOD", 14*24*time.Hour),
 
 		// Roadmap 07 — Backpressure & Admission Control.
 		AdmissionControl:             os.Getenv("LOOP_RUNTIME_ADMISSION_CONTROL") == "true",
@@ -676,7 +741,13 @@ func Load() Config {
 	if cfg.RegistryURL == "" && cfg.Env == "development" {
 		cfg.RegistryURL = "k3d-loop-runtime-registry:5000"
 	}
+	// The development callback secret is public, so only explicit local development
+	// falls back to it. Anywhere else an unset secret stays empty and Validate refuses it.
+	if cfg.ArgoCallbackSecret == "" && cfg.Env == "development" {
+		cfg.ArgoCallbackSecret = devDefaultArgoCallbackSecret
+	}
 	cfg.loadErrors = l.errs
+	cfg.loaded = true
 	return cfg
 }
 
@@ -737,10 +808,28 @@ func (c Config) Validate() error {
 	if err := c.validateEnv(); err != nil {
 		return err
 	}
+	if err := c.validateProgressiveDelivery(); err != nil {
+		return err
+	}
+	if err := validateServiceAccounts("LOOP_RUNTIME_PLAN_LIMITS_READERS", c.PlanLimitsReaders); err != nil {
+		return err
+	}
+	if err := validateServiceAccounts("LOOP_RUNTIME_TENANT_PROVISIONERS", c.TenantProvisioners); err != nil {
+		return err
+	}
+	if _, err := c.PlatformEventSources(); err != nil {
+		return err
+	}
 	if err := c.validateEnvBlocklistMode(); err != nil {
 		return err
 	}
 	if err := c.validateClusterIssuer(); err != nil {
+		return err
+	}
+	if err := c.validateCustomDomainTLS(); err != nil {
+		return err
+	}
+	if err := c.CellGateway.validate(); err != nil {
 		return err
 	}
 	if err := c.validateRegistryURLs(); err != nil {
@@ -753,6 +842,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validateTLSPosture(); err != nil {
+		return err
+	}
+	if err := c.validateArgoCallbackSecret(); err != nil {
 		return err
 	}
 	if err := c.validateProductionCredentials(); err != nil {
@@ -801,7 +893,27 @@ func (c Config) validateDataPlanePoller() error {
 // validateEnv enforces the LOOP_RUNTIME_ENV allowlist (Sprint A T2.1, closes
 // sec-008). MUST run first — all downstream IsProduction() checks
 // trust c.Env after this gate.
+// ErrDirectDeliveryRefused is the refusal of LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false.
+// Without progressive delivery the renderer scales an autoscaled app with its canonical
+// ScaledObject, and the delivery path that runs today cannot move an app from the HPA of its
+// own it had before: KEDA's admission webhook refuses the ScaledObject while that HPA exists,
+// and Argo CD prunes the HPA only after (PruneLast). The refusal goes when the cell operator
+// prunes the conflicting autoscaler before it creates the new one (#1212).
+var ErrDirectDeliveryRefused = errors.New("LOOP_RUNTIME_PROGRESSIVE_DELIVERY=false is refused until the cell operator prunes before it creates (#1212)")
+
+// validateProgressiveDelivery refuses to start a process loaded without progressive delivery
+// (#1212). Both binaries that render (the API and the controller) validate what Load returns.
+func (c Config) validateProgressiveDelivery() error {
+	if c.loaded && !c.ProgressiveDelivery {
+		return ErrDirectDeliveryRefused
+	}
+	return nil
+}
+
 func (c Config) validateEnv() error {
+	if c.Env == "" {
+		return fmt.Errorf("LOOP_RUNTIME_ENV is not set; set it to development, staging or production (only development allows the public development defaults)")
+	}
 	if !isValidEnv(c.Env) {
 		return fmt.Errorf("LOOP_RUNTIME_ENV=%q invalid; allowed: development, staging, production", c.Env)
 	}
@@ -848,6 +960,23 @@ func (c Config) validateClusterIssuer() error {
 	return nil
 }
 
+// validateCustomDomainTLS requires LOOP_RUNTIME_CUSTOM_DOMAIN_TLS to be "cell" or "edge",
+// with no default: where the edge serves custom domains, a missing or misspelt value would
+// keep asking the cell for certificates nothing can issue, and every custom domain would
+// answer 404 (#991).
+func (c Config) validateCustomDomainTLS() error {
+	switch c.CustomDomainTLS {
+	case "cell", "edge":
+		return nil
+	}
+	return fmt.Errorf("LOOP_RUNTIME_CUSTOM_DOMAIN_TLS is %q: set edge where loop-edge terminates TLS for custom domains, or cell where the cell's Traefik does", c.CustomDomainTLS)
+}
+
+// CustomDomainTLSAtEdge reports whether loop-edge terminates TLS for custom domains.
+func (c Config) CustomDomainTLSAtEdge() bool {
+	return c.CustomDomainTLS == "edge"
+}
+
 // validateTimeouts runs MEET-2026-03-31-023 T2-13 cross-field
 // timeout-ordering rules. Hard errors in production for release/sync
 // inversion (would reap before sync completes); soft warn for build
@@ -871,13 +1000,29 @@ func (c Config) validateTimeouts() error {
 	return nil
 }
 
-// validateSecretEncryptionKey enforces SEC-001 — encryption key is
-// mandatory in production. Also warns when dev callback secret is in
-// use outside production.
-func (c Config) validateSecretEncryptionKey() error {
-	if c.ArgoCallbackSecret == "loop-runtime-dev-callback-secret" && !c.IsProduction() {
-		slog.Warn("using default callback secret — only acceptable for local development")
+// validateArgoCallbackSecret refuses to start outside local development without a
+// callback secret of the environment's own. The Argo CD callback endpoint trusts
+// whoever presents this secret, and the development value is published in the
+// repository.
+func (c Config) validateArgoCallbackSecret() error {
+	if c.Env == "development" {
+		if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
+			slog.Warn("using the development Argo callback secret, which is only acceptable for local development")
+		}
+		return nil
 	}
+	if c.ArgoCallbackSecret == "" {
+		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET is required when LOOP_RUNTIME_ENV=%s; only development may run without one", c.Env)
+	}
+	if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
+		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET is the public development value, which is refused when LOOP_RUNTIME_ENV=%s; set a secret of this environment's own", c.Env)
+	}
+	return nil
+}
+
+// validateSecretEncryptionKey enforces SEC-001: the encryption key is
+// mandatory in production.
+func (c Config) validateSecretEncryptionKey() error {
 	if c.SecretEncryptionKey == "" {
 		if c.IsProduction() {
 			return fmt.Errorf("LOOP_RUNTIME_SECRET_ENCRYPTION_KEY is required in production — secrets must be encrypted at rest")
@@ -921,9 +1066,6 @@ func (c Config) validateProductionCredentials() error {
 	}
 	if c.BootstrapSecret == devDefaultBootstrapSecret {
 		return fmt.Errorf("LOOP_RUNTIME_BOOTSTRAP_SECRET using default dev value in production — override via LOOP_RUNTIME_BOOTSTRAP_SECRET env var")
-	}
-	if c.ArgoCallbackSecret == devDefaultArgoCallbackSecret {
-		return fmt.Errorf("LOOP_RUNTIME_ARGO_CALLBACK_SECRET using default dev value in production — override via LOOP_RUNTIME_ARGO_CALLBACK_SECRET env var")
 	}
 	return nil
 }
@@ -1117,6 +1259,15 @@ func (l *envLoader) int(key string, defaultValue int) int {
 
 // duration returns the variable as a Go duration ("30s", "5m", "1h"), or
 // defaultValue when it is unset. A bare number has no unit and is rejected.
+// billingStanding reads the grace period of the billing standing policy.
+func (l *envLoader) billingStanding(key string, defaultValue time.Duration) standing.Policy {
+	policy, err := standing.NewPolicy(l.duration(key, defaultValue))
+	if err != nil {
+		l.errs = append(l.errs, fmt.Errorf("%s: %w", key, err))
+	}
+	return policy
+}
+
 func (l *envLoader) duration(key string, defaultValue time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -1176,4 +1327,82 @@ func envBool(key string, defaultValue bool) bool {
 	}
 	slog.Warn("invalid bool in environment variable — using default", "key", key, "value", v, "default", defaultValue)
 	return defaultValue
+}
+
+// EdgeCanaryCellIDs returns the cells of EdgeCanaryCells, without blanks.
+func (c Config) EdgeCanaryCellIDs() []string {
+	var cells []string
+	for _, cell := range strings.Split(c.EdgeCanaryCells, ",") {
+		if cell = strings.TrimSpace(cell); cell != "" {
+			cells = append(cells, cell)
+		}
+	}
+	return cells
+}
+
+// listEnv reads a comma-separated variable: entries trimmed, empty ones dropped. Unset is nil.
+func listEnv(name string) []string {
+	var out []string
+	for _, item := range strings.Split(os.Getenv(name), ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// serviceAccountName is the username Kubernetes gives a service account's token.
+var serviceAccountName = regexp.MustCompile(`^system:serviceaccount:[a-z0-9]([-a-z0-9]*[a-z0-9])?:[a-z0-9]([-.a-z0-9]*[a-z0-9])?$`)
+
+// validateServiceAccounts refuses an entry of the variable name that is not a service
+// account: the internal routes admit workloads only, and a typo would lock the service out
+// with no error at boot.
+func validateServiceAccounts(name string, accounts []string) error {
+	for _, account := range accounts {
+		if !serviceAccountName.MatchString(account) {
+			return fmt.Errorf("config: %s: %q is not system:serviceaccount:<namespace>:<name>", name, account)
+		}
+	}
+	return nil
+}
+
+// CellGatewayConfig is the cell gateway's listener and credentials. The files are written
+// by the cell identity issuer and reloaded when they change.
+type CellGatewayConfig struct {
+	Addr         string
+	CertFile     string
+	KeyFile      string
+	ClientCAFile string
+	TrustDomain  string
+	Lease        time.Duration
+	MaxBatch     int
+	// MaxConnectionAge bounds how long one cell connection is served before the cell
+	// opens a new one.
+	MaxConnectionAge time.Duration
+}
+
+func (g CellGatewayConfig) validate() error {
+	if g.Addr == "" {
+		return nil
+	}
+	var missing []string
+	for name, v := range map[string]string{
+		"LOOP_RUNTIME_CELL_GATEWAY_CERT_FILE": g.CertFile, "LOOP_RUNTIME_CELL_GATEWAY_KEY_FILE": g.KeyFile,
+		"LOOP_RUNTIME_CELL_GATEWAY_CLIENT_CA_FILE": g.ClientCAFile, "LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN": g.TrustDomain,
+	} {
+		if v == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		sort.Strings(missing)
+		return fmt.Errorf("config: LOOP_RUNTIME_CELL_GATEWAY_ADDR is set but %s is not", strings.Join(missing, ", "))
+	}
+	if g.Lease < time.Second || g.MaxBatch < 1 || g.MaxBatch > 1000 {
+		return fmt.Errorf("config: cell gateway lease %s must be at least 1s and max batch %d within 1 to 1000", g.Lease, g.MaxBatch)
+	}
+	if g.MaxConnectionAge < time.Second {
+		return fmt.Errorf("config: cell gateway max connection age %s must be at least 1s", g.MaxConnectionAge)
+	}
+	return nil
 }

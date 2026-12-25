@@ -1,0 +1,25 @@
+# On core only, where the metrics store runs: the query API of monitoring/metrics-store,
+# through the API server's service proxy on its port 9090, and no other Service of the
+# namespace. A GET on services/proxy is a read of the store; the store's write path is
+# remote write, which this proxy rule does not reach because the verb is get only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loopscale-diagnose-metrics-query
+  namespace: monitoring
+  labels: { app.kubernetes.io/part-of: loop-runtime }
+rules:
+  - apiGroups: [""]
+    resources: [services/proxy]
+    resourceNames: ["metrics-store:9090"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loopscale-diagnose-metrics-query
+  namespace: monitoring
+  labels: { app.kubernetes.io/part-of: loop-runtime }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: loopscale-diagnose-metrics-query }
+subjects:
+  - { apiGroup: rbac.authorization.k8s.io, kind: Group, name: "loopscale:diagnose" }

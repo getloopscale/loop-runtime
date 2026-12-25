@@ -21,7 +21,7 @@ import (
 
 // The `sample` project of the journeys j06 to j25: the fixture repository on GitHub,
 // connected through the staging GitHub App and deployed on push, the way a customer's
-// repository is (#414). infra/staging/validate.sh binds the App's installation to the
+// repository is (#414). infra/validate/validate.sh binds the App's installation to the
 // validation tenant before the suite runs; everything after that goes through the API.
 
 const (
@@ -34,6 +34,12 @@ const (
 
 	// FixtureRepoEnv names the fixture repository, owner/name.
 	FixtureRepoEnv = "LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO"
+	// FixtureRemoteEnv names the server the fixture is cloned from and pushed to, as an
+	// ssh:// address. GitHub also answers SSH on port 443 of ssh.github.com, for a machine
+	// with no way out on port 22.
+	FixtureRemoteEnv = "LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE"
+	// IdentityEmailEnv names the validation identity's address.
+	IdentityEmailEnv = "LOOP_RUNTIME_DOGFOOD_IDENTITY_EMAIL"
 	// FixtureKeyFileEnv names the file of the deploy key that can push to the fixture.
 	FixtureKeyFileEnv = "LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE"
 	// FixturePreviewPREnv names the number of the fixture's pull request that stays
@@ -59,13 +65,17 @@ type Fixture struct {
 	Repo      string
 	KeyFile   string
 	PreviewPR int
+	// Remote is the server of Repo, such as ssh://git@github.com, and AuthorEmail who the
+	// commits are from.
+	Remote, AuthorEmail string
 	// PreviewBranch is the head branch of the pull request PreviewPR.
 	PreviewBranch string
 }
 
 // LoadFixture reads the fixture from the environment validate.sh sets.
 func LoadFixture() (Fixture, error) {
-	f := Fixture{Repo: os.Getenv(FixtureRepoEnv), KeyFile: os.Getenv(FixtureKeyFileEnv), PreviewBranch: "preview"}
+	f := Fixture{Repo: os.Getenv(FixtureRepoEnv), KeyFile: os.Getenv(FixtureKeyFileEnv),
+		Remote: os.Getenv(FixtureRemoteEnv), AuthorEmail: os.Getenv(IdentityEmailEnv), PreviewBranch: "preview"}
 	if f.Repo == "" || !strings.Contains(f.Repo, "/") {
 		return Fixture{}, fmt.Errorf("%s is %q: it must name the fixture repository as owner/name", FixtureRepoEnv, f.Repo)
 	}
@@ -74,6 +84,12 @@ func LoadFixture() (Fixture, error) {
 	}
 	if _, err := os.Stat(f.KeyFile); err != nil {
 		return Fixture{}, fmt.Errorf("the fixture's deploy key: %w", err)
+	}
+	if !strings.HasPrefix(f.Remote, "ssh://") {
+		return Fixture{}, fmt.Errorf("%s is %q: it must be the ssh:// address of the fixture's server", FixtureRemoteEnv, f.Remote)
+	}
+	if !strings.Contains(f.AuthorEmail, "@") {
+		return Fixture{}, fmt.Errorf("%s is %q: it must be the address the fixture's commits are from", IdentityEmailEnv, f.AuthorEmail)
 	}
 	pr, err := strconv.Atoi(os.Getenv(FixturePreviewPREnv))
 	if err != nil || pr <= 0 {
@@ -92,20 +108,8 @@ func PushFixtureCommit(ctx context.Context, f Fixture, branch, marker string) (s
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes", f.KeyFile)
-	git := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+ssh,
-			"GIT_AUTHOR_NAME=staging-validate", "GIT_AUTHOR_EMAIL=staging-validate@getloopscale.com",
-			"GIT_COMMITTER_NAME=staging-validate", "GIT_COMMITTER_EMAIL=staging-validate@getloopscale.com")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return "", fmt.Errorf("git %s: %w: %s", args[0], err, truncate(string(out), 400))
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	if _, err := git("clone", "--quiet", "--depth=1", "--branch", branch, "git@github.com:"+f.Repo+".git", "."); err != nil {
+	git := fixtureGit(ctx, f, dir)
+	if _, err := git("clone", "--quiet", "--depth=1", "--branch", branch, f.Remote+"/"+f.Repo+".git", "."); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(dir, fixtureMarkerFile), []byte(marker+"\n"), 0o644); err != nil {
@@ -121,6 +125,74 @@ func PushFixtureCommit(ctx context.Context, f Fixture, branch, marker string) (s
 		return "", err
 	}
 	return git("rev-parse", "HEAD")
+}
+
+// PushFixtureBranch creates branch on the fixture from base, with files written over
+// base's tree in one commit, and returns the commit. A branch of that name is replaced.
+// DeleteFixtureBranch removes it.
+func PushFixtureBranch(ctx context.Context, f Fixture, base, branch string, files map[string]string) (string, error) {
+	dir, err := os.MkdirTemp("", "fixture-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	git := fixtureGit(ctx, f, dir)
+	if _, err := git("clone", "--quiet", "--depth=1", "--branch", base, f.Remote+"/"+f.Repo+".git", "."); err != nil {
+		return "", err
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		if _, err := git("add", name); err != nil {
+			return "", err
+		}
+	}
+	if _, err := git("commit", "--quiet", "-m", "Validation branch "+branch); err != nil {
+		return "", err
+	}
+	if _, err := git("push", "--quiet", "--force", "origin", "HEAD:refs/heads/"+branch); err != nil {
+		return "", err
+	}
+	return git("rev-parse", "HEAD")
+}
+
+// DeleteFixtureBranch removes branch from the fixture. A branch already gone is not
+// an error.
+func DeleteFixtureBranch(ctx context.Context, f Fixture, branch string) error {
+	dir, err := os.MkdirTemp("", "fixture-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	git := fixtureGit(ctx, f, dir)
+	if _, err := git("init", "--quiet"); err != nil {
+		return err
+	}
+	out, err := git("ls-remote", "--heads", f.Remote+"/"+f.Repo+".git", branch)
+	if err != nil || out == "" {
+		return err
+	}
+	_, err = git("push", "--quiet", f.Remote+"/"+f.Repo+".git", ":refs/heads/"+branch)
+	return err
+}
+
+// fixtureGit runs git in dir as the fixture's author, over SSH with its deploy key.
+func fixtureGit(ctx context.Context, f Fixture, dir string) func(args ...string) (string, error) {
+	author, _, _ := strings.Cut(f.AuthorEmail, "@")
+	ssh := fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes", f.KeyFile)
+	return func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_SSH_COMMAND="+ssh,
+			"GIT_AUTHOR_NAME="+author, "GIT_AUTHOR_EMAIL="+f.AuthorEmail,
+			"GIT_COMMITTER_NAME="+author, "GIT_COMMITTER_EMAIL="+f.AuthorEmail)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w: %s", args[0], err, truncate(string(out), 400))
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
 }
 
 // Connection is a project's repository link (GET /api/v1/projects/{name}/connect).

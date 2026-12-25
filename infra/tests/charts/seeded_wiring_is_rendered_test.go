@@ -42,8 +42,10 @@ const coreAPIFromCell = "http://host.k3d.internal:13001"
 // The in-cluster push URL of a Promtail that runs next to its Loki.
 const colocatedLokiPushURL = "http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push"
 
-// helmfileCoreEnv is what the core helmfile's releases require to render at all.
-var helmfileCoreEnv = []string{"LOOP_RUNTIME_DB_PASSWORD=render-test"}
+// helmfileCoreEnv is what the core helmfile's releases require to render at all. The
+// database host is the managed database's, which every environment without the in-cluster
+// postgresql release names (../../helm/gitea/values-database.yaml.gotmpl).
+var helmfileCoreEnv = []string{"LOOP_RUNTIME_DB_PASSWORD=render-test", "LOOP_RUNTIME_DB_HOST=db.example"}
 
 func configMapData(t *testing.T, rendered, name string) map[string]any {
 	t.Helper()

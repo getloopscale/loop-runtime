@@ -164,12 +164,9 @@
       "properties": {
         "create": {
           "type": "boolean"
-        },
-        "legacyClusterWideSecrets": {
-          "type": "boolean",
-          "description": "Cutover escape hatch: grants cluster-wide Secret read for an operator image that predates the scoped Secret cache. Default false."
         }
-      }
+      },
+      "additionalProperties": false
     },
     "config": {
       "type": "object",
@@ -177,6 +174,14 @@
       "properties": {
         "ingressNamespace": {
           "type": "string"
+        },
+        "tenantDatabaseEgressCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
+        },
+        "tenantDatabaseInternalCidrs": {
+          "type": "string",
+          "pattern": "^$|^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$"
         },
         "loopRuntimePprofAddr": {
           "type": "string"

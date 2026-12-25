@@ -52,3 +52,13 @@ var (
 		Help: "Total number of SSE events emitted to clients.",
 	}, []string{"event_type"})
 )
+
+// RateLimitStoreErrorsTotal counts the rate limit decisions the shared store
+// could not make (#430). Each one was counted in the replica's own memory
+// instead, so while it grows the replicas admit up to their number times the
+// configured limit. Labelled by counter (identity-read, identity-write, address,
+// domain-verify-write), a fixed set.
+var RateLimitStoreErrorsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_api_rate_limit_store_errors_total",
+	Help: "Rate limit decisions the shared store could not make; each was counted in the replica's own memory.",
+}, []string{"counter"})

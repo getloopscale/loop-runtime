@@ -29,7 +29,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/repositories/repositorieshttp"
 	"github.com/getloopscale/loop-runtime/api/internal/scaling/scalinghttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets/secretshttp"
-	"github.com/getloopscale/loop-runtime/api/internal/source"
+	"github.com/getloopscale/loop-runtime/api/internal/source/sourcehttp"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 	"github.com/getloopscale/loop-runtime/api/internal/sse"
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
 	"github.com/getloopscale/loop-runtime/api/internal/surfaces"
@@ -42,7 +43,8 @@ import (
 // Registration-only stubs: each embeds its interface, so it satisfies it
 // while no method is ever called — these tests only mount routes.
 type (
-	stubSourceStore      struct{ source.SourceStore }
+	stubObjectUploader   struct{ sourcehttp.ObjectUploader }
+	stubSourceArchives   struct{ sourcearchive.Registry }
 	stubProjectStore     struct{ ports.ProjectStore }
 	stubTenantCRManager  struct{ ports.TenantCRManager }
 	stubEventStore       struct{ sse.EventStore }
@@ -63,7 +65,8 @@ func fullProtectedConfig() Config {
 	return Config{
 		TokenValidator:            fixedTokenValidator{},
 		MemberStore:               fixedMembership{},
-		SourceStore:               stubSourceStore{},
+		ObjectUploader:            stubObjectUploader{},
+		SourceArchives:            stubSourceArchives{},
 		ProjectStore:              stubProjectStore{},
 		TenantCRMgr:               stubTenantCRManager{},
 		EventStore:                stubEventStore{},
@@ -127,11 +130,12 @@ type protectedFamily struct {
 }
 
 var protectedFamilies = []protectedFamily{
-	{surfaces.SourceUpload, func(c *Config) { c.SourceStore = nil }, []string{
+	{surfaces.SourceUpload, func(c *Config) { c.SourceArchives = nil }, []string{
 		"POST /api/v1/source/upload"}},
 	{surfaces.Projects, func(c *Config) { c.ProjectStore = nil }, []string{
 		"GET /api/v1/projects", "GET /api/v1/projects/{name}", "POST /api/v1/projects",
-		"DELETE /api/v1/projects/{name}", "DELETE /api/v1/projects/{name}/environments/{env}"}},
+		"DELETE /api/v1/projects/{name}", "DELETE /api/v1/projects/{name}/environments/{env}",
+		"GET /api/v1/project-deletions/{id}"}},
 	{surfaces.EventsStream, func(c *Config) { c.EventStore = nil }, []string{
 		"GET /api/v1/builds/{id}/stream", "GET /api/v1/projects/{name}/builds/stream"}},
 	{surfaces.Secrets, func(c *Config) { c.Secrets.EnvLocker = nil }, []string{
@@ -144,7 +148,9 @@ var protectedFamilies = []protectedFamily{
 	{surfaces.BuildSBOM, func(c *Config) { c.BuildSBOMHandler = nil }, []string{
 		"GET /api/v1/builds/{id}/sbom", "GET /api/v1/builds/{id}/sbom/{app}/download"}},
 	{surfaces.BuildLogs, func(c *Config) { c.LogsHandler = nil }, []string{
-		"GET /api/v1/builds/{id}/logs"}},
+		"GET /api/v1/builds/{id}/logs",
+		// The operator's unfiltered view of the same logs (#1014).
+		"GET /api/v1/admin/tenants/{tenant}/builds/{id}/logs"}},
 	{surfaces.LogStream, func(c *Config) { c.LogStreamHandler = nil }, []string{
 		"GET /api/v1/builds/{id}/logs/stream", "GET /api/v1/projects/{name}/logs/stream"}},
 	{surfaces.ProjectStatus, func(c *Config) { c.StatusHandler = nil }, []string{
@@ -163,11 +169,12 @@ var protectedFamilies = []protectedFamily{
 		"POST /api/v1/projects/{name}/promote"}},
 	{surfaces.Teams, func(c *Config) { c.TeamHandler = nil }, []string{
 		"GET /api/v1/teams/members", "POST /api/v1/teams/members",
-		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}"}},
+		"DELETE /api/v1/teams/members/{username}", "PATCH /api/v1/teams/members/{username}",
+		"DELETE /api/v1/teams/invites/{inviteID}"}},
 	{surfaces.TenantDeletion, func(c *Config) { c.TenantDeletionStore = nil }, []string{
 		"DELETE /api/v1/tenants/{id}", "POST /api/v1/tenants/{id}/restore"}},
 	{surfaces.Billing, func(c *Config) { c.BillingHandler = nil }, []string{
-		"GET /api/v1/billing", "POST /api/v1/billing/portal"}},
+		"GET /api/v1/billing", "GET /api/v1/billing/standing", "POST /api/v1/billing/portal"}},
 	{surfaces.Environments, func(c *Config) { c.EnvironmentHandler = nil }, []string{
 		"GET /api/v1/environments", "GET /api/v1/environments/{name}", "POST /api/v1/environments",
 		"DELETE /api/v1/environments/{name}"}},

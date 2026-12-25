@@ -66,6 +66,7 @@ func TestReconcile_ReusedImageIsRecordedOnTheReleaseAndAttestation(t *testing.T)
 	attestations := &recordingAttestationStore{}
 	audit := &captureAuditLogger{}
 	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
 		BuildStore: buildStore, ReleaseStore: releases, EnvTargetStore: envTargets,
 		EventStore: events, Workflow: &fakeWorkflowRL{}, Sync: &fakeSyncContainer{},
 		Locker: &fakeLockerContainer{}, GitOps: &fakeGitOpsContainer{commitSHA: "gitops-sha"},
@@ -84,6 +85,7 @@ func TestReconcile_ReusedImageIsRecordedOnTheReleaseAndAttestation(t *testing.T)
 		&fakeDomainQuerier{}, &fakeAppCRMgr{}, events,
 		slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
 		BuildReconcileLoopConfig{RegistryURL: "registry.test", BaseDomain: "test.local", ClusterIssuer: "test-issuer"})
+	loop.WithPlanLookup(&fakePlanLookup{})
 
 	loop.reconcileBuild(context.Background(), b)
 

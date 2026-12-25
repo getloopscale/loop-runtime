@@ -20,6 +20,8 @@
 -- Idempotent on PK collision: 23505 unique_violation surfaces as
 -- ErrDeployInProgress in the wrapper (matches legacy behavior). Status
 -- defaults to BPhQueued (set by wrapper before invoking).
+-- project_ref is the project row of that name as it stands now: the deploy
+-- flow ensures it in the same transaction first (#908, migration 000085).
 INSERT INTO builds (
   id,
   tenant_id,
@@ -28,9 +30,14 @@ INSERT INTO builds (
   status,
   correlation_id,
   created_by,
-  commit_sha
+  commit_sha,
+  source_digest,
+  source_size,
+  project_ref
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8
+  $1, $2, $3, $4, $5, $6, $7, $8,
+  sqlc.narg(source_digest)::text, sqlc.narg(source_size)::bigint,
+  (SELECT p.id FROM projects p WHERE p.tenant_id = $2 AND p.name = $3)
 )
 RETURNING *;
 
@@ -148,18 +155,25 @@ SELECT COALESCE(apps_spec, '[]'::jsonb) FROM builds WHERE id = $1;
 
 -- name: ListBuildsByProject :many
 -- Paginated list of builds for a (tenant, project) tuple, newest first.
+-- Only the builds of the project that has the name now: a deleted project's
+-- builds keep the name in project_id but lost their project_ref (#908).
 SELECT * FROM builds
-WHERE tenant_id = $1 AND project_id = $2
+WHERE builds.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
 ORDER BY created_at DESC
-LIMIT $3 OFFSET $4;
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: ListBuildsByProjectAndEnv :many
 -- Paginated list filtered by environment. The wrapper picks this OR
 -- ListBuildsByProject based on whether env is empty.
 SELECT * FROM builds
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
+WHERE builds.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
+  AND environment = sqlc.arg(environment)
 ORDER BY created_at DESC
-LIMIT $4 OFFSET $5;
+LIMIT sqlc.arg('limit') OFFSET sqlc.arg('offset');
 
 -- name: CountTenantBuildsSince :one
 -- Plan enforcement: builds a tenant started since the given instant (the
@@ -169,13 +183,19 @@ WHERE tenant_id = $1 AND created_at >= $2;
 
 -- name: CountBuildsByProject :one
 -- Total count for the project (used for pagination total in the wrapper).
+-- Same project scope as ListBuildsByProject.
 SELECT COUNT(*) FROM builds
-WHERE tenant_id = $1 AND project_id = $2;
+WHERE builds.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id));
 
 -- name: CountBuildsByProjectAndEnv :one
 -- Total count filtered by environment.
 SELECT COUNT(*) FROM builds
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3;
+WHERE builds.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
+  AND environment = sqlc.arg(environment);
 
 -- tenantpredicate:exempt
 -- name: FindActiveBuildsByCell :many
@@ -222,7 +242,9 @@ RETURNING COALESCE(workflow_id, '') AS workflow_id;
 -- Empty result → empty []string (not nil) per Rule 5 contract.
 SELECT environment
 FROM builds
-WHERE tenant_id = $1 AND project_id = $2
+WHERE builds.tenant_id = sqlc.arg(tenant_id)
+  AND project_ref = (SELECT p.id FROM projects p
+                      WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.name = sqlc.arg(project_id))
 GROUP BY environment
 ORDER BY MAX(created_at) DESC;
 

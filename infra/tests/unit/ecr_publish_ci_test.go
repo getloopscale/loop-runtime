@@ -35,6 +35,7 @@ var engineImageDockerfiles = map[string]string{
 	"loopruntime-platform-operator": "operators/Dockerfile.platform-operator",
 	// The cells' per-tenant registry token minter (#56).
 	"loopruntime-registry-token-minter": "operators/Dockerfile.registry-token-minter",
+	"loopruntime-cell-operator":         "operators/Dockerfile.cell-operator",
 	"loopruntime-minio":                 "infra/images/minio/Dockerfile",
 	"loopruntime-clone-runner":          "infra/images/clone-runner/Dockerfile",
 	"loopruntime-syft-scanner":          "infra/images/syft-scanner/Dockerfile",
@@ -56,6 +57,7 @@ type workflowFile struct {
 		} `yaml:"workflow_call"`
 	} `yaml:"on"`
 	Jobs map[string]struct {
+		If          string            `yaml:"if"`
 		Permissions map[string]string `yaml:"permissions"`
 		With        map[string]any    `yaml:"with"`
 		Steps       []workflowStep    `yaml:"steps"`

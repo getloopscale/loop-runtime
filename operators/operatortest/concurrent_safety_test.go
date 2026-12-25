@@ -88,37 +88,3 @@ func TestFakeArgoCDProvisioner_ConcurrentAccess(t *testing.T) {
 		t.Errorf("expected %d DeleteApplications calls, got %d", goroutines*opsPerGoroutine, totalDelete)
 	}
 }
-
-func TestFakeMinIOProvisioner_ConcurrentAccess(t *testing.T) {
-	prov := NewFakeMinIOProvisioner()
-	ctx := context.Background()
-
-	const goroutines = 10
-	const opsPerGoroutine = 50
-
-	var wg sync.WaitGroup
-	wg.Add(goroutines)
-
-	for i := 0; i < goroutines; i++ {
-		go func(id int) {
-			defer wg.Done()
-			for j := 0; j < opsPerGoroutine; j++ {
-				tenantID := fmt.Sprintf("tenant-%d-%d", id, j)
-				_, _, _ = prov.EnsureTenantCredentials(ctx, tenantID)
-				_ = prov.DeleteTenantCredentials(ctx, tenantID)
-			}
-		}(i)
-	}
-	wg.Wait()
-
-	// Verify no panic and calls counted (use thread-safe getters)
-	totalEnsure := prov.GetEnsureCalls()
-	totalDelete := prov.GetDeleteCalls()
-
-	if totalEnsure != goroutines*opsPerGoroutine {
-		t.Errorf("expected %d EnsureTenantCredentials calls, got %d", goroutines*opsPerGoroutine, totalEnsure)
-	}
-	if totalDelete != goroutines*opsPerGoroutine {
-		t.Errorf("expected %d DeleteTenantCredentials calls, got %d", goroutines*opsPerGoroutine, totalDelete)
-	}
-}

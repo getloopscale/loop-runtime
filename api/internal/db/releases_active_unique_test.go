@@ -28,14 +28,13 @@ package db
 //      DetectsExistingViolations).
 //
 // Per D6 ADR of the plan, this is an integration test against a real
-// PostgreSQL instance with migration 000022 applied. Skips gracefully
-// when PG is unreachable OR the index has not yet been created.
+// PostgreSQL instance with migration 000022 applied (servicetest); it fails
+// when PG is unreachable or the index is missing.
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -43,25 +42,24 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
 // releasesUniqueDBURL mirrors secretL19DBURL. Kept inline (NOT in a
 // shared helper) so the test file is self-contained — explicit per
 // plan T5.1 acceptance criteria.
-// releasesUniqueDBURL is the cross-tenant worker role when LOOP_RUNTIME_WORKER_DATABASE_URL is
-// set: these fixtures write rows of arbitrary tenants with no tenant scope, which under
-// fail-closed RLS only the *_worker_cross_tenant policies admit — the owner lost its
-// maintenance policies in 000064 (#387).
-func releasesUniqueDBURL() string {
-	if u := os.Getenv("LOOP_RUNTIME_WORKER_DATABASE_URL"); u != "" {
-		return u
-	}
-	return secretL19DBURL()
+// releasesUniqueDBURL is the cross-tenant worker role: these fixtures write rows of arbitrary
+// tenants with no tenant scope, which under fail-closed RLS only the *_worker_cross_tenant
+// policies admit; the owner lost its maintenance policies in 000064 (#387).
+func releasesUniqueDBURL(t testing.TB) string {
+	t.Helper()
+	return servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_WORKER_DATABASE_URL")
 }
 
 func releasesUniquePool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	return releasesPoolAt(t, releasesUniqueDBURL())
+	return releasesPoolAt(t, releasesUniqueDBURL(t))
 }
 
 func releasesPoolAt(t *testing.T, url string) *pgxpool.Pool {
@@ -70,18 +68,18 @@ func releasesPoolAt(t *testing.T, url string) *pgxpool.Pool {
 	defer cancel()
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
-		t.Skipf("T5.1 test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("T5.1 test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool
 }
 
-// requireReleasesUniqueIndex skips when migration 000022 has not been
-// applied (the partial unique index doesn't exist yet).
+// requireReleasesUniqueIndex fails when the partial unique index of migration 000022 is
+// missing.
 func requireReleasesUniqueIndex(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -94,10 +92,10 @@ func requireReleasesUniqueIndex(t *testing.T, pool *pgxpool.Pool) {
 			  AND indexname = 'idx_releases_active_unique'
 		)`).Scan(&exists)
 	if err != nil {
-		t.Skipf("T5.1 test skipped: cannot query pg_indexes: %v", err)
+		t.Fatalf("cannot query pg_indexes: %v", err)
 	}
 	if !exists {
-		t.Skipf("T5.1 test skipped: idx_releases_active_unique missing (run migration 000022)")
+		t.Fatalf("idx_releases_active_unique missing (run migration 000022)")
 	}
 }
 
@@ -280,10 +278,7 @@ func TestReleases_PreFlightCheck_DetectsExistingViolations(t *testing.T) {
 	// Dropping the index is DDL (the owner's), and the seed rows need a role RLS
 	// admits unscoped; only a superuser is both, so the test runs on the audit
 	// superuser the integration job already provides.
-	superURL := os.Getenv("LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL")
-	if superURL == "" {
-		t.Skip("needs LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL to drop the index and seed rows under RLS — https://github.com/getloopscale/loop-runtime/issues/387")
-	}
+	superURL := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL")
 	pool := releasesPoolAt(t, superURL)
 	requireReleasesUniqueIndex(t, pool)
 	ctx := context.Background()

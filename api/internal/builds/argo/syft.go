@@ -22,9 +22,12 @@ const (
 	// cosign-attest pod failed with "ERROR: SBOM file not found at
 	// /tmp/sbom-X.cdx.json (syft step did not produce output)" — SBOM was
 	// in /tmp of syft pod (gone after pod cleanup), not in shared PVC.
-	sbomLocalDir       = workspaceMountPath
-	sbomFormatCDXJSON  = "cyclonedx-json"
-	sbomS3PathTemplate = "sbom/%s/%s/%s/%s.cdx.json" // tenant/project/commit/app
+	sbomLocalDir      = workspaceMountPath
+	sbomFormatCDXJSON = "cyclonedx-json"
+	// tenant/project/commit/build/app: each build pushes its own image (naming.BuildImageTag),
+	// so two builds of one commit keep two SBOMs, and neither overwrites the one the other's
+	// release serves.
+	sbomS3PathTemplate = "sbom/%s/%s/%s/%s/%s.cdx.json"
 )
 
 // syftScanTemplate generates an inline container template that scans a
@@ -51,12 +54,12 @@ const (
 // workflow_builder.go where the sbom-{app} task is added with
 // ContinueOn{Failed: true}. SBOM failure must NOT block the deploy.
 func syftScanTemplate(
-	tenantID, projectID, commitSHA, appName, imageTag string,
+	tenantID, projectID, commitSHA, buildID, appName, imageTag string,
 	insecureRegistry bool, scannerImage string, store objectStore,
 ) *forge.Script {
 	metadataFile := metadataFileFor(appName)
 	sbomLocalPath := fmt.Sprintf("%s/sbom-%s.cdx.json", sbomLocalDir, appName)
-	s3Key := fmt.Sprintf(sbomS3PathTemplate, tenantID, projectID, commitSHA, appName)
+	s3Key := fmt.Sprintf(sbomS3PathTemplate, tenantID, projectID, commitSHA, buildID, appName)
 
 	const (
 		outS3KeyPath          = "/tmp/sbom-s3-key.txt"
@@ -159,7 +162,7 @@ echo "SBOM generated and uploaded successfully"
 		},
 		Env: syftEnv(store),
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},
@@ -172,8 +175,10 @@ echo "SBOM generated and uploaded successfully"
 		// 512Mi request gives headroom without bloating cluster scheduling.
 		// Future v1.1: tune per-app via loopzero.yaml resource hints.
 		Resources: &forge.ResourceRequirements{
-			Requests: forge.ResourceList{CPU: "100m", Memory: "512Mi"},
-			Limits:   forge.ResourceList{CPU: "500m", Memory: "2Gi"},
+			// Syft unpacks the image it scans under /tmp: the image BuildKit
+			// produced, so the same disk bound.
+			Requests: forge.ResourceList{CPU: "100m", Memory: "512Mi", EphemeralStorage: BuildKitEphemeralStorageRequest},
+			Limits:   forge.ResourceList{CPU: "500m", Memory: "2Gi", EphemeralStorage: BuildKitEphemeralStorageLimit},
 		},
 		SecurityContext: &model.SecurityContext{
 			RunAsUser:    forge.Ptr(rootlessUID),

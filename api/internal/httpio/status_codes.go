@@ -20,6 +20,8 @@ var apiStatusByCode = map[string]int{
 	"USER_NOT_FOUND":        http.StatusNotFound, // teams/teamshttp
 	"MEMBER_NOT_FOUND":      http.StatusNotFound, // teams/teamshttp
 	"TEAM_MEMBER_NOT_FOUND": http.StatusNotFound, // teams/teamshttp (remove)
+	"INVITE_NOT_FOUND":      http.StatusNotFound, // teams/teamshttp (revoke an invite)
+	"ALREADY_MEMBER":        http.StatusConflict, // teams/teamshttp (invite an address a member has)
 	"APP_NOT_FOUND":         http.StatusNotFound, // scaling/scalinghttp — app the project does not declare
 	"INVALID_ENVIRONMENT":   http.StatusBadRequest,
 	"INVALID_CALLBACK":      http.StatusBadRequest, // builds — build completion callback
@@ -45,6 +47,8 @@ var apiStatusByCode = map[string]int{
 	// GET /builds/{id}/logs — the log backend could not be reached. 503, not
 	// 200-with-no-entries: an outage must not read as "this build has no logs".
 	"LOGS_UNAVAILABLE": http.StatusServiceUnavailable, // logs/logshttp
+	// Autoscaling of an app whose ScaledObject name KEDA cannot reconcile (#1214).
+	"SCALED_OBJECT_NAME_TOO_LONG": http.StatusBadRequest, // scaling — deploy and scale request
 	// POST /builds: a services.json healthcheck that is not an HTTP path (#404).
 	"INVALID_HEALTHCHECK": http.StatusBadRequest, // builds/buildshttp
 }

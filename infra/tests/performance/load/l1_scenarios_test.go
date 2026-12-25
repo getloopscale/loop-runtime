@@ -14,7 +14,7 @@ import (
 
 // L1 test scenarios from docs/plans/scale-50k-plan.md Phase 1.2.
 //
-// All scenarios use the RealDeployHarness (real git bundles, real builds,
+// All scenarios use the RealDeployHarness (tar.gz sources from fixtures, real builds,
 // real app verification). Every deploy is verified with HTTP 200 on the
 // app URL.
 //

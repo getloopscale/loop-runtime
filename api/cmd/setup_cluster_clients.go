@@ -15,7 +15,6 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/builds/stepwatch"
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/k8s"
-	"github.com/getloopscale/loop-runtime/api/internal/sse"
 )
 
 // Cluster clients the API server wires outside the background loop graph:
@@ -55,7 +54,7 @@ func buildMgmtDynamicClient(cfg config.Config, logger *slog.Logger) dynamic.Inte
 // before silent token expiry breaks visibility.
 //
 // Lifecycle: started before the HTTP server, cancelled at shutdown.
-func startArgoStepWatcher(ctx context.Context, cfg config.Config, eventStore sse.EventStore, logger *slog.Logger) {
+func startArgoStepWatcher(ctx context.Context, cfg config.Config, eventStore stepwatch.StepEventStore, logger *slog.Logger) {
 	if eventStore == nil {
 		logger.Warn("argo step watcher: event store nil, skipping")
 		return
@@ -119,10 +118,8 @@ func startArgoStepWatcher(ctx context.Context, cfg config.Config, eventStore sse
 	// per-tenant namespaces was incorrect — workflows have ALWAYS lived in
 	// argo, only the build PODS run per-tenant. KISS + least privilege.
 	source := buildsadapter.NewK8sWorkflowNodeSource(dyn, "argo", 2*time.Second, logger)
-	// terminalIDs is nil — first-tick startup may emit duplicate step events
-	// for already-running workflows; the watcher's internal lastPhase dedup
-	// catches duplicates from tick 2 onwards. A future enhancement can wire
-	// a BuildStore-backed TerminalBuildIDStore for cleaner cold start.
+	// terminalIDs is nil: at startup the watcher offers the store the steps of every
+	// workflow it finds, and the store refuses the ones the stream already holds.
 	watcher := stepwatch.NewArgoStepWatcher(source, eventStore, nil, logger)
 	source.WithWatchErrorHandler(watcher.ReportWatchError)
 

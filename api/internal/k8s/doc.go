@@ -20,7 +20,7 @@
 //
 //   - k8s/tenancy    — the Tenant CR and tenant eviction
 //   - k8s/workload   — the LoopRuntimeApplication and PreviewEnvironment CRs
-//   - k8s/secretsync — K8s Secrets on mgmt plus ExternalSecret CRs on runtime
+//   - k8s/secretsync — ExternalSecret CRs on runtime, resolved by the broker webhook
 //
 // That sentence is what the old criterion could not say. "It uses client-go" admits
 // tenant_cr_manager.go, application_cr_manager.go and secret_k8s_manager.go alike;

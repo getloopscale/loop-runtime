@@ -32,29 +32,45 @@ vars:
   IAC_ROOT: /opt/staging-iac
   IAC_BRANCH: develop
   IAC_DIR: /opt/staging-iac/infra-live/staging/us-east-1/staging
-  # The emulator release the environment runs, and the SHA-256 of its Linux binary.
-  EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
   # The emulator release the environment runs, and the SHA-256 of its two Linux binaries.
-  EMULATOR_VERSION: v0.4.3-rc.7
-  EMULATOR_SHA256: 5635af5c7c277c11e4161a4ee5a30ff99ee03c40e5a00aa25425eab94a3d6581
-  PROVISIONER_SHA256: 659dd38a95f658a8cf9fca2e02e624013338794b1e65dc6e928c96832d7d4937
+  # .github/workflows/aws-emulator-e2e.yml reads EMULATOR_REPOSITORY, EMULATOR_VERSION,
+  # EMULATOR_SHA256, KIND_VERSION and KIND_SHA256 from here, so CI runs the release staging
+  # runs (#957).
+  EMULATOR_REPOSITORY: paulohenriquevn/aws-emulator
+  EMULATOR_VERSION: v0.5.5
+  EMULATOR_SHA256: 08588a3a4ee3463c1025750721c74e896dd15991c4bac54fab0ce5714dd47f75
+  PROVISIONER_SHA256: 3eba328d1ff9887b126af3231fc51f45afbd0cc6ae4184add9f81d353be7645e
   EMULATOR_DIR: /opt/aws-emulator/{{.EMULATOR_VERSION}}
-  # Tool versions. kind and helm are the ones the emulator's own CI runs its harness with.
-  KIND_VERSION: v0.31.0
+  # Tool versions of the host alone. kubectl, helm, helmfile, cosign, yq, jq and the AWS CLI
+  # come from infra/tools/tools.lock, the preprod runner's as well (#647). kind is the release
+  # the pinned emulator's EKS provisioner is built with (fork/eks-provisioner/go.mod), so the
+  # host's CLI reads the clusters the provisioner makes (#694).
+  KIND_VERSION: v0.33.0
+  # Every binary the host downloads is checked against a SHA-256 pinned here before it is
+  # installed (#958); a checksum file fetched from the same release would not catch a
+  # replaced release. Each value was checked on 2026-12-19 against the project's published
+  # checksums: kind-linux-amd64.sha256sum, caddy's checksums.txt (SHA-512), lego's
+  # checksums.txt, terraform's SHA256SUMS, terragrunt's SHA256SUMS and kubectl.sha256.
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  # The Kubernetes minor the staging clusters run; infra/staging/cluster-version-check.sh fails
+  # the deploy when they run another one.
+  STAGING_KUBERNETES_VERSION: "1.34"
+  # STAGING_KUBECTL_EXCEPTION (#658): the lock's kubectl follows production, v1.37.4, which does
+  # not support a 1.34 server (kubectl allows one minor of skew). Until the staging clusters move
+  # to 1.37, the host keeps this kubectl and installs everything else from the lock. A unit test
+  # fails once STAGING_KUBERNETES_VERSION reaches 1.36 with this exception still here.
   KUBECTL_VERSION: v1.35.0
-  HELM_VERSION: v3.22.1
-  HELMFILE_VERSION: v1.8.4
+  KUBECTL_SHA256: a2e984a18a0c063279d692533031c1eff93a262afcc0afdc517375432d060989
   # The versions infra-live's CI plans and applies with.
   TERRAFORM_VERSION: 1.14.6
+  TERRAFORM_SHA256: 364c6ee08b0cb8fcbb28a115aacb2aa48e88abc56c149170bd65c2f75d98ea8d
   TERRAGRUNT_VERSION: v1.0.8
+  TERRAGRUNT_SHA256: 1ef75087d0a5db968a5e1801f40a7bf5ebdc145ad89ae72c584201fa301d15f4
   # Caddy is the public edge, in place of CloudFront and ACM.
   CADDY_VERSION: v2.10.0
+  CADDY_SHA256: 43f22cf5b4dffb123c3c984023f0817f44d9ace93749d64cfffe124016595722
   LEGO_VERSION: v5.6.0
-  # infra/staging/deploy.sh reads the image pins of the staging environment with it.
-  YQ_VERSION: v4.54.1
-  # seed-aws-cosign-key.sh generates the build's signing key pair with it; the version the
-  # loop-runtime-cosign-signer image signs with.
-  COSIGN_VERSION: v2.6.5
+  LEGO_SHA256: f02fc11b6f56b97e387fa7caa0268f86f5a336953b22458e6430e4651fea439a
   # The emulator listens on the gateway of its own Docker network; each VPC Terraform
   # creates gets a Docker network with the VPC's CIDR, which falls in 10.0.0.0/8.
   EMULATOR_SUBNET: 172.29.0.0/16
@@ -65,8 +81,9 @@ vars:
   # with a route are public: the API, login (auth., the public-routes release) and the
   # console (app. and cloud., routed once profile.loopRuntimeCloud is on; until then Traefik
   # answers them 404) and the host shared artifacts are served from (artifacts., under the
-  # tenant content zone, routed to the API). Grafana, ArgoCD and Gitea never are.
-  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,mcp.staging.getloopscale.com,artifacts.staging.getloopscale.app
+  # tenant content zone, routed to the API) and Grafana (grafana., behind its own login).
+  # Prometheus, ArgoCD and Gitea never are.
+  EDGE_HOSTS: api.staging.getloopscale.com,auth.staging.getloopscale.com,app.staging.getloopscale.com,cloud.staging.getloopscale.com,mcp.staging.getloopscale.com,grafana.staging.getloopscale.com,artifacts.staging.getloopscale.app
   EDGE_CLUSTER: loop-runtime-staging-core
   EDGE_APPS_DOMAIN: apps.staging.getloopscale.app
   EDGE_APPS_KVS: loop-runtime-staging-app-routes
@@ -104,92 +121,60 @@ tasks:
     internal: true
     cmds:
       - apt-get update -qq
-      - DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git jq curl openssl unzip ca-certificates tcpdump postgresql-client python3 >/dev/null
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl openssl unzip ca-certificates tcpdump postgresql-client python3 >/dev/null
       - docker version --format '{{"{{"}}.Server.Version{{"}}"}}'
 
   host:tools:
     internal: true
     cmds:
+      - task: host:kind
       - |
         set -euo pipefail
         install_binary() { install -m 0755 "$1" "/usr/local/bin/$2"; }
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-        if [ "$(kind version -q 2>/dev/null || true)" != "{{.KIND_VERSION}}" ]; then
-          curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
-          install_binary "$tmp/kind" kind
-        fi
-        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
-          curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
-          curl -fsSLo "$tmp/kubectl.sha256" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl.sha256"
-          echo "$(cat "$tmp/kubectl.sha256")  $tmp/kubectl" | sha256sum --check --quiet
-          install_binary "$tmp/kubectl" kubectl
-        fi
-        if ! helm version --short 2>/dev/null | grep -q "^{{.HELM_VERSION}}"; then
-          curl -fsSLo "$tmp/helm.tgz" "https://get.helm.sh/helm-{{.HELM_VERSION}}-linux-amd64.tar.gz"
-          curl -fsSLo "$tmp/helm.tgz.sha256sum" "https://get.helm.sh/helm-{{.HELM_VERSION}}-linux-amd64.tar.gz.sha256sum"
-          (cd "$tmp" && sed "s#helm-{{.HELM_VERSION}}-linux-amd64.tar.gz#helm.tgz#" helm.tgz.sha256sum | sha256sum --check --quiet)
-          tar -xzf "$tmp/helm.tgz" -C "$tmp" && install_binary "$tmp/linux-amd64/helm" helm
-        fi
-        if ! helmfile version 2>/dev/null | grep -q "{{.HELMFILE_VERSION}}"; then
-          version={{.HELMFILE_VERSION}}
-          curl -fsSLo "$tmp/helmfile.tgz" "https://github.com/helmfile/helmfile/releases/download/$version/helmfile_${version#v}_linux_amd64.tar.gz"
-          tar -xzf "$tmp/helmfile.tgz" -C "$tmp" helmfile && install_binary "$tmp/helmfile" helmfile
-        fi
         if ! caddy version 2>/dev/null | grep -q "^{{.CADDY_VERSION}}"; then
           version={{.CADDY_VERSION}}
           base=https://github.com/caddyserver/caddy/releases/download/$version
           curl -fsSLo "$tmp/caddy.tgz" "$base/caddy_${version#v}_linux_amd64.tar.gz"
-          curl -fsSLo "$tmp/caddy.sums" "$base/caddy_${version#v}_checksums.txt"
-          echo "$(awk -v f="caddy_${version#v}_linux_amd64.tar.gz" '$2 == f {print $1}' "$tmp/caddy.sums")  $tmp/caddy.tgz" | sha512sum --check --quiet
+          echo "{{.CADDY_SHA256}}  $tmp/caddy.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/caddy.tgz" -C "$tmp" caddy && install_binary "$tmp/caddy" caddy
         fi
         version={{.LEGO_VERSION}}
         if ! lego --version 2>/dev/null | grep -q "^lego version ${version#v} "; then
           base=https://github.com/go-acme/lego/releases/download/$version
           curl -fsSLo "$tmp/lego.tgz" "$base/lego_${version}_linux_amd64.tar.gz"
-          curl -fsSLo "$tmp/lego.sums" "$base/lego_${version#v}_checksums.txt"
-          echo "$(awk -v f="lego_${version}_linux_amd64.tar.gz" '$2 == f {print $1}' "$tmp/lego.sums")  $tmp/lego.tgz" | sha256sum --check --quiet
+          echo "{{.LEGO_SHA256}}  $tmp/lego.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/lego.tgz" -C "$tmp" lego && install_binary "$tmp/lego" lego
         fi
         if ! terraform version 2>/dev/null | grep -q "^Terraform v{{.TERRAFORM_VERSION}}$"; then
           base=https://releases.hashicorp.com/terraform/{{.TERRAFORM_VERSION}}
           curl -fsSLo "$tmp/terraform.zip" "$base/terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip"
-          curl -fsSLo "$tmp/terraform.sums" "$base/terraform_{{.TERRAFORM_VERSION}}_SHA256SUMS"
-          echo "$(awk '$2 == "terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip" {print $1}' "$tmp/terraform.sums")  $tmp/terraform.zip" | sha256sum --check --quiet
+          echo "{{.TERRAFORM_SHA256}}  $tmp/terraform.zip" | sha256sum --check --quiet
           unzip -oq "$tmp/terraform.zip" terraform -d "$tmp" && install_binary "$tmp/terraform" terraform
         fi
         if ! terragrunt --version 2>/dev/null | grep -q "{{.TERRAGRUNT_VERSION}}$"; then
           base=https://github.com/gruntwork-io/terragrunt/releases/download/{{.TERRAGRUNT_VERSION}}
           curl -fsSLo "$tmp/terragrunt" "$base/terragrunt_linux_amd64"
-          curl -fsSLo "$tmp/terragrunt.sums" "$base/SHA256SUMS"
-          echo "$(awk '$2 == "terragrunt_linux_amd64" {print $1}' "$tmp/terragrunt.sums")  $tmp/terragrunt" | sha256sum --check --quiet
+          echo "{{.TERRAGRUNT_SHA256}}  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
-        if ! yq --version 2>/dev/null | grep -q "version {{.YQ_VERSION}}$"; then
-          base=https://github.com/mikefarah/yq/releases/download/{{.YQ_VERSION}}
-          curl -fsSLo "$tmp/yq" "$base/yq_linux_amd64"
-          curl -fsSLo "$tmp/yq.sums" "$base/checksums"
-          curl -fsSLo "$tmp/yq.order" "$base/checksums_hashes_order"
-          # checksums has one line per file: the name, then one hash per line of the order file.
-          column=$(( $(grep -nx 'SHA-256' "$tmp/yq.order" | cut -d: -f1) + 1 ))
-          echo "$(awk -v c="$column" '$1 == "yq_linux_amd64" {print $c}' "$tmp/yq.sums")  $tmp/yq" | sha256sum --check --quiet
-          install_binary "$tmp/yq" yq
+        # STAGING_KUBECTL_EXCEPTION (#658): kubectl stays the host's own, at KUBECTL_VERSION.
+        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
+          curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
+          echo "{{.KUBECTL_SHA256}}  $tmp/kubectl" | sha256sum --check --quiet
+          install_binary "$tmp/kubectl" kubectl
         fi
-        if ! cosign version 2>/dev/null | grep -q "GitVersion: *{{.COSIGN_VERSION}}$"; then
-          base=https://github.com/sigstore/cosign/releases/download/{{.COSIGN_VERSION}}
-          curl -fsSLo "$tmp/cosign" "$base/cosign-linux-amd64"
-          curl -fsSLo "$tmp/cosign.sums" "$base/cosign_checksums.txt"
-          echo "$(awk '$2 == "cosign-linux-amd64" {print $1}' "$tmp/cosign.sums")  $tmp/cosign" | sha256sum --check --quiet
-          install_binary "$tmp/cosign" cosign
-        fi
-        if ! command -v aws >/dev/null; then
-          curl -fsSLo "$tmp/awscli.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
-          unzip -q "$tmp/awscli.zip" -d "$tmp" && "$tmp/aws/install"
-        fi
+        # The tools preprod installs with, from the same lock and installer (#647), minus kubectl.
+        mkdir -p {{.STAGING_ROOT}}
+        grep -vP '^kubectl\t' infra/tools/tools.lock > {{.STAGING_ROOT}}/tools.lock
+        bash infra/tools/install-tools.sh {{.STAGING_ROOT}}/tools.lock /usr/local/bin
       - kind version
       - kubectl version --client
       - helm version --short
       - helmfile version
+      - cosign version
+      - yq --version
+      - jq --version
       - aws --version
       - terraform version
       - terragrunt --version
@@ -247,6 +232,19 @@ tasks:
       - chmod 0755 {{.EMULATOR_DIR}}/aws-emulator-fork-linux-x64 {{.EMULATOR_DIR}}/eks-provisioner-linux-x64
       - ln -sfn {{.EMULATOR_DIR}} /opt/aws-emulator/current
 
+  host:kind:
+    internal: true
+    desc: The kind CLI of KIND_VERSION, which staging:down lists and deletes the clusters with
+    status:
+      - test "$(kind version -q 2>/dev/null || true)" = "{{.KIND_VERSION}}"
+    cmds:
+      - |
+        set -euo pipefail
+        tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+        curl -fsSLo "$tmp/kind" "https://github.com/kubernetes-sigs/kind/releases/download/{{.KIND_VERSION}}/kind-linux-amd64"
+        echo "{{.KIND_SHA256}}  $tmp/kind" | sha256sum --check --quiet
+        install -m 0755 "$tmp/kind" /usr/local/bin/kind
+
   host:units:
     internal: true
     desc: The emulator and its EKS provisioner as systemd services
@@ -267,10 +265,11 @@ tasks:
   emulator:
     desc: Start the emulator and its EKS provisioner, empty
     cmds:
-      # `down` just stopped the emulator, so a new EMULATOR_VERSION or unit reaches the
-      # host here: the nightly rebuild runs `up`, never staging:host.
+      # `down` just stopped the emulator, so a new EMULATOR_VERSION, unit or KIND_VERSION
+      # reaches the host here: the nightly rebuild runs `up`, never staging:host.
       - task: host:emulator
       - task: host:units
+      - task: host:kind
       - systemctl start aws-emulator.service aws-emulator-eks.service
       - |
         for _ in $(seq 60); do
@@ -338,6 +337,7 @@ tasks:
       # host:tools only downloads what is missing or at another version.
       - task: host:tools
       - task: platform:kubeconfig
+      - bash infra/staging/cluster-version-check.sh {{.STAGING_KUBERNETES_VERSION}} core build cell-0 cell-1 secrets
       - |
         set -euo pipefail
         eval "$(task staging:platform:outputs)"
@@ -445,13 +445,20 @@ tasks:
         kubectl --context core create namespace loop-runtime-tenant-databases --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
         kubectl --context core -n loop-runtime-tenant-databases create configmap loopdatabases-proxy-emulator-ca \
           --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
-        # The monitoring of the four clusters goes through internal ALBs whose DNSNames
-        # exist only once the sync that creates each Ingress is done: the build cluster's
-        # Loki (for the Promtail of core and the cells) and the federation Prometheus of
-        # the build cluster and of each cell (for the core Prometheus). What a previous
-        # deploy published is read first, so the core Prometheus keeps federating during
-        # the syncs; a rebuild has none yet.
-        eval "$(bash infra/staging/monitoring-addresses.sh metrics)"
+        # The same authority for loop-runtime-api, whose replicas share their rate limit counts
+        # in that Valkey (loop-runtime#430).
+        kubectl --context core -n loop-runtime-system create configmap loop-runtime-api-store-emulator-ca \
+          --from-file=ca.pem="$AWS_CA_BUNDLE" --dry-run=client -o yaml | kubectl --context core apply -f - >/dev/null
+        # Gitea's volume on EBS (#530): the snapshot controller before the driver's chart, and
+        # the class of the claim a deploy finds, which cannot change until the next rebuild.
+        bash infra/staging/gitea-volume.sh snapshot-controller core
+        LOOP_RUNTIME_GITEA_CLAIM_CLASS="$(bash infra/staging/gitea-volume.sh claim-class core)"
+        export LOOP_RUNTIME_GITEA_CLAIM_CLASS
+        # The logs of the four clusters go to the build cluster's Loki through an internal
+        # ALB whose DNSName exists only once the build sync that creates its Ingress is
+        # done. What a previous deploy published is read first; a rebuild has none yet.
+        # The metrics need no address: every cluster's Prometheus agent writes to the
+        # metrics store at the fixed address environments/staging.yaml names.
         # loop-runtime-api reads the build cluster's Loki through the same ALB as Promtail.
         eval "$(bash infra/staging/monitoring-addresses.sh loki)"
         # infra/staging/deploy.sh pins the images of the commit it deploys through
@@ -464,8 +471,30 @@ tasks:
         # every chart repository first: 14 refreshes of about 6 s on 77f3c2b. They are
         # refreshed once here, and every sync below skips the refresh.
         bash infra/staging/retry.sh helm repo update
+        # The cells' Traefik CRDs before the API that renders body caps with
+        # disableResponseBuffer, which an older CRD drops without an error (#678).
+        bash infra/staging/traefik-crds.sh cell-0 cell-1
+        # The cells' rate limit before their Traefik, whose websecure entry point puts it in
+        # front of every route: a missing middleware disables them all (#1324).
+        bash infra/staging/cell-middlewares.sh infra/helmfile/environments/staging.yaml cell-0 cell-1
+        # Every tenant host that answers, and every tenant router each cell's Traefik replica
+        # serves, before the deploy touches the API or the cells: a change to either that stops
+        # serving routes stops the deploy after the cells' sync (#1324).
+        continuity="$(mktemp -d)"
+        bash infra/staging/route-continuity.sh record "$continuity" cell-0 cell-1
+        # The runner the build sync will select must unpack the sources the API publishes,
+        # checked before the core sync upgrades the API. Then the clone templates go first,
+        # alone, and are proved installed: the API never runs ahead of templates that cannot
+        # open its sources, and a template that did not install stops the deploy here.
+        bash infra/helmfile/scripts/clone-runner-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
+        if [ "$(bash infra/helmfile/scripts/build-release-present.sh build)" = yes ]; then
+          bash infra/staging/retry.sh helmfile --selector name=loop-runtime-build-cwts -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        fi
+        bash infra/helmfile/scripts/clone-runner-installed-check.sh --before-api build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         bash infra/staging/retry.sh helmfile --selector 'name!=promtail,name!=loop-edge' -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         bash infra/staging/retry.sh helmfile -f infra/helmfile/build.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        # The clone templates the build sync installed run the runner checked above.
+        bash infra/helmfile/scripts/clone-runner-installed-check.sh build infra/helmfile/environments/staging.yaml ${STAGING_STATE_VALUES:+"$STAGING_STATE_VALUES"}
         eval "$(bash infra/staging/monitoring-addresses.sh loki --wait 600)"
         # The cells' broker store calls loop-runtime-api's secret-fetch endpoint through core's
         # internal ALB, which the core sync above made.
@@ -476,9 +505,18 @@ tasks:
         for cell in cell-0 cell-1; do
           LOOP_RUNTIME_CELL_CONTEXT=$cell bash infra/staging/retry.sh helmfile -f infra/helmfile/cell.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
         done
-        eval "$(bash infra/staging/monitoring-addresses.sh metrics --wait 600)"
-        # loop-runtime-api again, for a rebuild: its first core sync ran before the Loki ALB existed.
-        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus --selector name=loop-runtime-api -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        # Every tenant route served before the deploy is still served after the cells' sync.
+        bash infra/staging/route-continuity.sh check "$continuity"
+        # loop-runtime-api and Grafana again, for a rebuild: their first core sync ran before
+        # the Loki ALB existed, and both read Loki through it.
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=loop-runtime-api --selector name=grafana -f infra/helmfile/core.helmfile.yaml.gotmpl -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        # The secrets cluster's Promtail and Prometheus agent, which ship OpenBao's audit
+        # trail and its counters (#553): after the build sync, for the Loki ALB. Then the
+        # trail is proved: a marker's read reaches Loki and its value does not.
+        bash infra/staging/retry.sh helmfile --selector name=promtail --selector name=prometheus-agent -f infra/helmfile/secrets.helmfile.yaml.gotmpl --kube-context secrets -e staging ${STAGING_STATE_VALUES:+--state-values-file "$STAGING_STATE_VALUES"} sync --skip-refresh
+        bash infra/staging/openbao-audit-check.sh
+        # The way back in when no root token is left: the recovery keys produce one (#573).
+        bash infra/staging/openbao-recovery-check.sh
         # loop-edge, the fleet that serves custom domains in production. On staging the host's
         # Caddy holds the public ports, so the fleet gets no load balancer; it runs so that
         # every deploy proves its image, its shared certificate store and its proxying.
@@ -505,6 +543,8 @@ tasks:
       # loop-console's key and address for each data-plane service it fronts. Last, once
       # the API and loop-console are Ready: the seed restarts loop-console and waits for it.
       - bash infra/helmfile/scripts/bootstrap-aws-clusters.sh data-plane-keys
+      # A cell that runs the KEDA HTTP add-on has its CRDs at the tag of its images.
+      - bash infra/staging/keda-http-addon-crd-check.sh cell-0 cell-1
       # Last: every Deployment a release owns has finished its rollout. Most releases sync
       # without waiting, so a pod stuck on its image went unseen while the deploy was
       # green (#431). Every dependency exists by now, so nothing is waited for early.
@@ -607,7 +647,7 @@ tasks:
         exit 1
 
   deploy:
-    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh)
+    desc: Install the timer that deploys every new head of develop (infra/staging/deploy.sh) and the unit that validates it
     # The pull model: nothing on GitHub reaches this host. The timer reads develop, and
     # reports back as the staging/deploy commit status with an installation token of the
     # staging GitHub App (infra/staging/github-token.sh), whose key is kept only here:
@@ -627,11 +667,17 @@ tasks:
           if [ -e "$file" ]; then chmod 600 "$file"; fi
         done
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
-        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh /usr/local/lib/loop-runtime-staging/
-        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer /etc/systemd/system/
+        install -m 0755 infra/staging/deploy.sh infra/staging/github-token.sh infra/staging/validate-deployed.sh /usr/local/lib/loop-runtime-staging/
+        # The validation unit has no timer: the deploy starts it (#1123).
+        install -m 0644 infra/staging/systemd/loop-runtime-staging-deploy.service infra/staging/systemd/loop-runtime-staging-deploy.timer \
+          infra/staging/systemd/loop-runtime-staging-validate.service /etc/systemd/system/
         systemctl daemon-reload
-        systemctl enable --now loop-runtime-staging-deploy.timer
-        systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        # STAGING_DEPLOY_TIMER=stopped installs the units and leaves the timer as it is, for a
+        # round started by hand while the timers are held.
+        if [ "${STAGING_DEPLOY_TIMER:-start}" = start ]; then
+          systemctl enable --now loop-runtime-staging-deploy.timer
+          systemctl list-timers loop-runtime-staging-deploy.timer --no-pager
+        fi
 
   nightly:
     desc: Install the nightly rebuild, the hourly disk check and the daily token check, all alarming through GitHub issues
@@ -710,7 +756,7 @@ tasks:
         install -d -m 0755 /usr/local/lib/loop-runtime-staging
         install -m 0755 infra/staging/edge/apps-certificate.sh infra/staging/edge/apps-origins.sh /usr/local/lib/loop-runtime-staging/
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}} EDGE_LEGO_DIR=/var/lib/loop-runtime-edge-certificate \
-          EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/hostinger-api-token EDGE_CERT_EMAIL=ops@getloopscale.com \
+          EDGE_DNS_TOKEN_FILE=/etc/loop-runtime-edge/cloudflare-dns-token EDGE_CERT_EMAIL=ops@getloopscale.com \
           /usr/local/lib/loop-runtime-staging/apps-certificate.sh
         # The workspace files bucket, the only one the S3 site serves (infra-live,
         # _envcommon/storage-s3.hcl). Its name carries the account id.
@@ -828,7 +874,10 @@ tasks:
   down:
     desc: Stop the emulator and remove the clusters, networks and containers it ran
     cmds:
-      # The sandbox service first: its API is published on the gateway of a VPC network
+      # Velero first, while the emulator still serves the S3 its backups are written to: the
+      # rebuild starts the minute the 6-hourly schedules fire (#707).
+      - bash infra/staging/velero-drain.sh
+      # Then the sandbox service: its API is published on the gateway of a VPC network
       # removed below, and its sandboxes are containers nothing else would remove.
       - bash infra/staging/sandbox.sh down
       - systemctl stop aws-emulator-eks.service aws-emulator.service

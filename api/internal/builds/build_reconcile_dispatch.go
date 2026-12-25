@@ -42,6 +42,7 @@ func (r *BuildReconcileLoop) reconcile(ctx context.Context) {
 	}
 
 	var builds []db.Build
+	readEveryCell := true
 	for _, cellID := range cellIDs {
 		cid := cellID
 		if cid == "" {
@@ -51,16 +52,19 @@ func (r *BuildReconcileLoop) reconcile(ctx context.Context) {
 		if err != nil {
 			r.logger.Error("reconcile loop: failed to find active builds",
 				"error", err, "cell_id", cid)
+			readEveryCell = false
 			continue
 		}
 		builds = append(builds, cellBuilds...)
 	}
-	if len(builds) == 0 {
-		return // avoid nil dereference below when builds is empty
+	// MEET-2026-03-31-023 T1-8: Record successful tick timestamp. A tick that finds no
+	// build is one: the loop is alive with nothing to do (#534).
+	if readEveryCell {
+		metrics.ReconcileLoopLastSuccess.WithLabelValues("build").SetToCurrentTime()
 	}
-
-	// MEET-2026-03-31-023 T1-8: Record successful tick timestamp.
-	metrics.ReconcileLoopLastSuccess.WithLabelValues("build").SetToCurrentTime()
+	if len(builds) == 0 {
+		return
+	}
 
 	// Count active builds per tenant for backpressure.
 	tenantActive := make(map[string]int)
@@ -103,6 +107,7 @@ func (r *BuildReconcileLoop) reconcile(ctx context.Context) {
 			continue
 		}
 		tenantActive[build.TenantID]++
+		metrics.ExportReleaseFailures(build.TenantID, build.Environment)
 
 		b := build // capture loop variable
 

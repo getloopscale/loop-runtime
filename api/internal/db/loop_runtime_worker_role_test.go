@@ -42,21 +42,22 @@ import (
 
 // loopRuntimeWorkerDBURL reuses the same connection-string convention as
 // secretL19DBURL / releasesUniqueDBURL.
-func loopRuntimeWorkerDBURL() string {
-	return secretL19DBURL()
+func loopRuntimeWorkerDBURL(t testing.TB) string {
+	t.Helper()
+	return secretL19DBURL(t)
 }
 
 func loopRuntimeWorkerPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, loopRuntimeWorkerDBURL())
+	pool, err := pgxpool.New(ctx, loopRuntimeWorkerDBURL(t))
 	if err != nil {
-		t.Skipf("T3.1 test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("T3.1 test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool
@@ -70,10 +71,10 @@ func requireLoopRuntimeWorkerRole(t *testing.T, pool *pgxpool.Pool) {
 	err := pool.QueryRow(ctx,
 		`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_worker')`).Scan(&exists)
 	if err != nil {
-		t.Skipf("T3.1 test skipped: cannot query pg_roles: %v", err)
+		t.Fatalf("cannot query pg_roles: %v", err)
 	}
 	if !exists {
-		t.Skipf("T3.1 test skipped: loop_runtime_worker role missing (run migration 000023)")
+		t.Fatalf("loop_runtime_worker role missing (run migration 000023)")
 	}
 }
 
@@ -118,7 +119,6 @@ func TestWorkerRole_GrantsInvariant_AllTablesAccessible(t *testing.T) {
 	grantedTables := []string{
 		"app_scaling_config",
 		"audit_log",
-		"build_apps",
 		"builds",
 		"cells",
 		"circuit_breakers",
@@ -212,7 +212,7 @@ func TestRLS_WorkerRole_TenantIsolation(t *testing.T) {
 	err := pool.QueryRow(ctx,
 		`SELECT relrowsecurity FROM pg_class WHERE relname = 'releases'`).Scan(&rlsEnabled)
 	if err != nil || !rlsEnabled {
-		t.Skipf("T3.1 RLS test skipped: RLS not enabled on releases (migration 000009)")
+		t.Fatalf("RLS not enabled on releases (migration 000009)")
 	}
 
 	tx := beginAsWorker(t, ctx, pool)
@@ -382,14 +382,14 @@ func beginAsWorker(t *testing.T, ctx context.Context, pool *pgxpool.Pool) pgx.Tx
 	// loop_runtime_worker the test cannot seed under production's role split
 	// (https://github.com/getloopscale/loop-runtime/issues/387).
 	if _, err := tx.Exec(ctx, "SET LOCAL ROLE loop_runtime_worker"); err != nil {
-		t.Skipf("T3.1 RLS test skipped: SET ROLE loop_runtime_worker failed (set LOOP_RUNTIME_WORKER_DATABASE_URL, or grant membership: GRANT loop_runtime_worker TO loop_runtime;): %v", err)
+		t.Fatalf("SET ROLE loop_runtime_worker failed (set LOOP_RUNTIME_WORKER_DATABASE_URL, or grant membership: GRANT loop_runtime_worker TO loop_runtime;): %v", err)
 	}
 	if err := tx.QueryRow(ctx, "SELECT current_user").Scan(&currentUser); err != nil {
 		t.Fatalf("current_user: %v", err)
 	}
 	if currentUser != "loop_runtime_worker" {
 		// Same missing precondition (https://github.com/getloopscale/loop-runtime/issues/387).
-		t.Skipf("T3.1 RLS test skipped: SET ROLE no-op (current_user=%q); set LOOP_RUNTIME_WORKER_DATABASE_URL, or grant membership: GRANT loop_runtime_worker TO loop_runtime;", currentUser)
+		t.Fatalf("SET ROLE no-op (current_user=%q); set LOOP_RUNTIME_WORKER_DATABASE_URL, or grant membership: GRANT loop_runtime_worker TO loop_runtime;", currentUser)
 	}
 	return tx
 }

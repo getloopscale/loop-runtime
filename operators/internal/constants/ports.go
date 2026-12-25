@@ -7,6 +7,7 @@ package constants
 // Defined as int32 for direct use with intstr.FromInt32().
 const (
 	PortDNS         int32 = 53
+	PortHTTP        int32 = 80
 	PortHTTPS       int32 = 443
 	PortRegistryDev int32 = 5000
 	PortKubeAPI     int32 = 6443
@@ -68,4 +69,21 @@ const (
 	TenantLimitDefaultMemory        = "512Mi"
 	TenantLimitDefaultRequestCPU    = "100m"
 	TenantLimitDefaultRequestMemory = "128Mi"
+
+	// Ephemeral storage defaults for every container in tenant and build namespaces that
+	// does not declare its own (getloopscale/loop-runtime#671). The same values as the
+	// app pods the API renders (api/internal/manifests AppEphemeralStorageLimit and
+	// AppEphemeralStorageRequest): without a declaration the kubelet never bounds a
+	// container's disk and the quota does not count it.
+	TenantLimitDefaultEphemeralStorage        = "1Gi"
+	TenantLimitDefaultRequestEphemeralStorage = "64Mi"
+
+	// Ephemeral storage of a tenant's build namespace (getloopscale/loop-runtime#671).
+	// The BuildKit and Syft steps declare 1Gi requested and 10Gi limit each
+	// (api/internal/builds/argo BuildKitEphemeralStorage*). A tenant runs at most 3 builds
+	// at a time (MAX_CONCURRENT_BUILDS_PER_TENANT) and a workflow at most 4 steps at a
+	// time (its parallelism), so 12 such pods, each with Argo's own containers at the
+	// LimitRange default: 12 x (1Gi + 2 x 64Mi) requested and 12 x (10Gi + 2 x 1Gi) limit.
+	BuildQuotaRequestsEphemeralStorage = "14Gi"
+	BuildQuotaLimitsEphemeralStorage   = "144Gi"
 )

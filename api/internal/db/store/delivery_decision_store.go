@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/dbtx"
+	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+)
+
+// The decision that ends a delivery operation (migration 000107;
+// formal/delivery/ActivationDecision.tla). RequestCertification and Activate run on the
+// worker pool, across tenants, each in a statement the database commits; Cancel is scoped
+// to the tenant of ctx. The rules are the
+// database functions'; this file maps their answers.
+
+var _ ports.DeliveryActivator = (*PostgresDeliveryOutbox)(nil)
+
+// certificationValidity is the validity of the requests the outbox issues.
+func (s DeliveryDeadlineSettings) certificationValidity() time.Duration {
+	if s.CertificationValidity > 0 {
+		return s.CertificationValidity
+	}
+	return ports.DefaultCertificationValidity
+}
+
+// RequestCertification issues a certification request for the environment's operation in
+// flight, or returns the one still current.
+func (o *PostgresDeliveryOutbox) RequestCertification(ctx context.Context, environmentUID string) (ports.DeliveryCertificationRequest, error) {
+	envUID, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryCertificationRequest{}, err
+	}
+	what := "certification request of environment " + environmentUID
+	// The request runs in a statement the database commits: a caller's transaction that
+	// rolled back would have shown its version for nothing.
+	pool, err := o.ownPool("request a certification")
+	if err != nil {
+		return ports.DeliveryCertificationRequest{}, err
+	}
+	row, err := generated.New().RequestDeliveryCertification(ctx, pool, generated.RequestDeliveryCertificationParams{
+		EnvironmentUid: envUID, ValiditySeconds: o.Deadlines.certificationValidity().Seconds(),
+	})
+	if err != nil {
+		return ports.DeliveryCertificationRequest{}, deliveryError(what, err)
+	}
+	switch row.Outcome {
+	case "issued", "current":
+		return ports.DeliveryCertificationRequest{
+			ID: pgtypeUUIDToString(row.RequestID), EnvironmentUID: environmentUID,
+			OperationID: pgtypeUUIDToString(row.OperationID), Revision: row.Revision,
+			IssuedAt: row.IssuedAt.Time, ValidUntil: row.ValidUntil.Time, Issued: row.Outcome == "issued",
+		}, nil
+	case "stale":
+		return ports.DeliveryCertificationRequest{}, fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryOperationNotInFlight)
+	case "not_acknowledged":
+		return ports.DeliveryCertificationRequest{}, fmt.Errorf("delivery outbox: %s: revision %d: %w", what, row.Revision, ports.ErrDeliveryNotAcknowledged)
+	case "observation_unavailable":
+		return ports.DeliveryCertificationRequest{}, fmt.Errorf("delivery outbox: %s: %w", what, ports.ErrDeliveryObservationUnavailable)
+	}
+	return ports.DeliveryCertificationRequest{}, fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, row.Outcome)
+}
+
+// decisionOutcomes are the answers of the decision functions.
+var decisionOutcomes = map[string]ports.DeliveryDecisionOutcome{}
+
+func init() {
+	for _, o := range []ports.DeliveryDecisionOutcome{
+		ports.DeliveryDecisionActivated, ports.DeliveryDecisionCancelled, ports.DeliveryDecisionExpired,
+		ports.DeliveryDecisionSuperseded, ports.DeliveryDecisionNotReady, ports.DeliveryDecisionNegative,
+		ports.DeliveryDecisionObservationUnavailable, ports.DeliveryDecisionStale,
+	} {
+		decisionOutcomes[string(o)] = o
+	}
+}
+
+func decisionOf(what, outcome, operationID string, revision int64, reason string) (ports.DeliveryDecision, error) {
+	o, ok := decisionOutcomes[outcome]
+	if !ok {
+		return ports.DeliveryDecision{}, fmt.Errorf("delivery outbox: %s: unknown outcome %q", what, outcome)
+	}
+	return ports.DeliveryDecision{Outcome: o, OperationID: operationID, Revision: revision, Reason: reason}, nil
+}
+
+// Activate decides on the certification request: activated, or why not.
+func (o *PostgresDeliveryOutbox) Activate(ctx context.Context, environmentUID, requestID string) (ports.DeliveryDecision, error) {
+	envUID, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	reqID, err := parseDeliveryUUID("certification request", requestID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	what := fmt.Sprintf("decision on request %s of environment %s", requestID, environmentUID)
+	pool, err := o.ownPool("decide")
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	row, err := generated.New().DecideDelivery(ctx, pool, generated.DecideDeliveryParams{
+		EnvironmentUid: envUID, RequestID: reqID,
+	})
+	if err != nil {
+		return ports.DeliveryDecision{}, deliveryError(what, err)
+	}
+	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
+}
+
+// Cancel ends the environment's operation by cancellation, scoped to the tenant of ctx,
+// unless it already ended (DeliveryDecisionStale, with how it ended in Reason).
+func (o *PostgresDeliveryOutbox) Cancel(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error) {
+	envUID, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	opID, err := parseDeliveryUUID("operation", operationID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	what := fmt.Sprintf("cancellation of operation %s of environment %s", operationID, environmentUID)
+	tenant, ok := dbtx.TenantScope(ctx)
+	if !ok {
+		return ports.DeliveryDecision{}, fmt.Errorf("delivery outbox: %s: no tenant in the context: %w", what, ports.ErrDeliveryInvalidRequest)
+	}
+	row, err := generated.New().CancelDelivery(ctx, db.Generated(o.DB), generated.CancelDeliveryParams{
+		TenantID: tenant, EnvironmentUid: envUID, OperationID: opID,
+	})
+	if err != nil {
+		return ports.DeliveryDecision{}, deliveryError(what, err)
+	}
+	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
+}

@@ -110,6 +110,10 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 	if err != nil {
 		return nil, err
 	}
+	// The markers every other step writes: a build's default log shows marker lines alone,
+	// so without them a failed image step's error was in Loki and in no log a user could
+	// read (#1020). On failure the wrapper replays the step's last output as error markers.
+	entrypoint = wrapWithLoopRuntimeMarkers(naming.BuildImageStepName(p.AppName), entrypoint)
 
 	return &forge.Container{
 		Name:  naming.BuildImageStepName(p.AppName),
@@ -134,14 +138,14 @@ func (b *WorkflowBuilder) buildkitContainer(p buildkitParams) (*forge.Container,
 			forge.Env{Name: "HOME", Value: "/home/user"},
 		},
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 			&forge.SecretVolume{BaseVolume: forge.BaseVolume{
 				Name: secretRegistryConfig, MountPath: buildkitRegistryMount, ReadOnly: true,
 			}, SecretName: secretRegistryConfig},
 		},
 		Resources: &forge.ResourceRequirements{
-			Requests: forge.ResourceList{CPU: "500m", Memory: "512Mi"},
-			Limits:   forge.ResourceList{CPU: "2000m", Memory: "4Gi"},
+			Requests: forge.ResourceList{CPU: "500m", Memory: "512Mi", EphemeralStorage: BuildKitEphemeralStorageRequest},
+			Limits:   forge.ResourceList{CPU: "2000m", Memory: "4Gi", EphemeralStorage: BuildKitEphemeralStorageLimit},
 		},
 		SecurityContext: &model.SecurityContext{
 			RunAsUser:    forge.Ptr(rootlessUID),
@@ -276,9 +280,11 @@ func buildkitEntrypointScript(socketPath string, insecure bool, registryURL, met
 		Raw(`done`).
 		Blank().
 		Comment("Run the build — \"$@\" preserves all args from Argo container spec.").
-		Comment("Capture exit code BEFORE killing daemon.").
-		Raw(`"$@"`).
-		Raw(`BUILD_EXIT=$?`).
+		Comment("Capture exit code BEFORE killing daemon. Under set -e a bare failing").
+		Comment("\"$@\" exited here and left buildkitd running, and inside the marker").
+		Comment("wrapper's pipe the step would wait for it (#1020).").
+		Raw(`BUILD_EXIT=0`).
+		Raw(`"$@" || BUILD_EXIT=$?`).
 		Blank().
 		Comment("CHG-2026-04-25-ATTESTATION-WIRE: extract THIS app's image digest").
 		Comment("from its own BuildKit metadata file (the workspace is shared by").

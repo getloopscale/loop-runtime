@@ -39,6 +39,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/standing"
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 	"github.com/getloopscale/loop-runtime/api/internal/plantier"
 
@@ -78,6 +79,7 @@ type BillingHandler struct {
 	costSource      enforcement.CostStore // optional — T1.9 cost cap usage display
 	portalCreator   PortalSessionCreator  // optional — T2.7 Stripe SDK; nil falls back to placeholder
 	portalReturnURL string                // optional — where Stripe sends customer post-portal-close
+	standing        standing.Source       // GET /api/v1/billing/standing; nil answers 503
 	logger          *slog.Logger
 }
 

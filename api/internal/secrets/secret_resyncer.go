@@ -63,7 +63,7 @@ type SecretResyncStore interface {
 // k8s.SecretK8sManager.CreateSecret used by POST /api/v1/secrets, so the
 // resyncer can reuse the same wired implementation.
 type SecretK8sCreator interface {
-	CreateSecret(ctx context.Context, ref ports.SecretRef, value string) error
+	CreateSecret(ctx context.Context, ref ports.SecretRef) error
 }
 
 // ErrSecretResyncerMisconfigured is returned by a resyncer wired without its
@@ -152,7 +152,7 @@ func (r *SecretResyncer) syncOneWithTerminatingRetry(ctx context.Context, tenant
 			TenantID: tenantID, Project: projectID, Environment: env,
 			App:  e.App,
 			Name: e.Name,
-		}, e.Value)
+		})
 		if err == nil {
 			if attempt > 1 && r.Logger != nil {
 				r.Logger.Info("secret resync: succeeded after namespace-terminating retry",

@@ -11,10 +11,10 @@
 #
 # ## Cell ↔ cluster: 1:1, and each cluster is named after the cell it hosts
 #
-#   | Cell ID  | k3d local           | drill DOKS                   |
-#   |----------|---------------------|------------------------------|
-#   | cell-0   | k3d-loop-runtime-cell-0     | runtimeCluster (pulumi key)  |
-#   | cell-1   | k3d-loop-runtime-cell-1     | runtimeCluster2 (pulumi key) |
+#   | Cell ID  | k3d local                   |
+#   |----------|-----------------------------|
+#   | cell-0   | k3d-loop-runtime-cell-0     |
+#   | cell-1   | k3d-loop-runtime-cell-1     |
 #
 # THIS HEADER WAS LYING, and the way it lied is the clearest record of the risk
 # that `B-001` names (*"blind global substitution destroys the repository"*). A
@@ -33,19 +33,12 @@
 # (`pkg/domain/cell.go`).
 #
 # Usage:
-#   bash infra/helmfile/scripts/bootstrap-cell-cc.sh --cell <0|1> --env <dev|drill|prod|standalone|standalone-multi> [--dry-run]
+#   bash infra/helmfile/scripts/bootstrap-cell-cc.sh --cell <0|1> --env <dev|standalone|standalone-multi> [--dry-run]
 #
 # Examples:
 #   # Local k3d, cell-0 → cluster loop-runtime-cell-0:
 #   bash infra/helmfile/scripts/bootstrap-cell-cc.sh --cell 0 --env standalone-multi
 #
-#   # Drill DOKS, cell-1 → runtimeCluster2:
-#   # `mgmt.yaml` here is NOT a leftover of the rename: it is the file name the drill
-#   # writes today (`drill-helmfile-bootstrap.sh:143`, `evidence-capture.sh:221`). The drill
-#   # half was not renamed, and changing the name HERE without changing it there would
-#   # break the example.
-#   DRILL_KUBECONFIG=/tmp/drill-kc/mgmt.yaml \
-#     bash infra/helmfile/scripts/bootstrap-cell-cc.sh --cell 1 --env drill
 #
 # Idempotent. Shellcheck clean.
 set -euo pipefail
@@ -57,7 +50,7 @@ set -euo pipefail
 # below is the only authority on which values are accepted.
 usage() {
   cat <<USAGE
-Usage: $0 --cell <0|1> --env <dev|drill|prod|standalone|standalone-multi> [--dry-run]
+Usage: $0 --cell <0|1> --env <dev|standalone|standalone-multi> [--dry-run]
 
 Bootstraps a ClusterCredential CR + bearer-token Secret for the given
 (cell, env) pair. See plan v1.2 T4.2 + EC-4 mapping table.
@@ -112,9 +105,9 @@ case "$CELL" in
 esac
 
 case "$ENV" in
-  dev|drill|prod|standalone|standalone-multi) ;;
+  dev|standalone|standalone-multi) ;;
   *)
-    echo "[bootstrap-cell-cc] --env must be one of: dev, drill, prod, standalone, standalone-multi (got: $ENV)" >&2
+    echo "[bootstrap-cell-cc] --env must be one of: dev, standalone, standalone-multi (got: $ENV)" >&2
     exit 1
     ;;
 esac
@@ -125,28 +118,6 @@ INFRA_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # --- Env-specific resolution ---
 case "$ENV" in
-  drill|prod)
-    # Cloud DOKS env — use Pulumi-backed lib
-    LIB="$INFRA_ROOT/scripts/lib/bootstrap-cell-cc-drill-common.sh"
-    if [[ ! -f "$LIB" ]]; then
-      echo "[bootstrap-cell-cc] library not found: $LIB" >&2
-      exit 1
-    fi
-    # shellcheck source=../../scripts/lib/bootstrap-cell-cc-drill-common.sh disable=SC1091
-    source "$LIB"
-
-    # Resolve Pulumi output key per EC-4 mapping
-    # The Pulumi output keys do NOT change: they are an external contract of legacy code,
-    # alive until the AWS cutover. Only the cell side was renumbered.
-    case "$CELL" in
-      0) PULUMI_KEY="runtimeCluster" ;;
-      1) PULUMI_KEY="runtimeCluster2" ;;
-    esac
-
-    echo "[bootstrap-cell-cc] env=$ENV cell=$CELL_ID → Pulumi output key=$PULUMI_KEY"
-    bootstrap_cell_cc_drill "$CELL_ID" "$PULUMI_KEY" "$DRY_RUN"
-    ;;
-
   dev|standalone|standalone-multi)
     # Local k3d env — use docker-inspect-backed lib
     LIB="$INFRA_ROOT/scripts/lib/bootstrap-cell-cc-common.sh"

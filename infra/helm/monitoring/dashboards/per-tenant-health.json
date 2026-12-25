@@ -223,7 +223,8 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "noValue": "No GitOps operations in window"
         }
       },
       "gridPos": {
@@ -249,7 +250,7 @@
       "type": "stat",
       "targets": [
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[1h])) by (le)) or vector(0)",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[1h])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "A"
         }
@@ -329,7 +330,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No GitOps operations in window"
         }
       },
       "gridPos": {
@@ -352,12 +354,12 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment))",
+          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment)) >= 0",
           "legendFormat": "{{ environment }} p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment))",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_gitops_operation_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment)) >= 0",
           "legendFormat": "{{ environment }} p95",
           "refId": "B"
         }
@@ -437,7 +439,8 @@
               "mode": "none"
             }
           },
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No builds in window"
         }
       },
       "gridPos": {
@@ -460,12 +463,12 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_build_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment))",
+          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_build_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment)) >= 0",
           "legendFormat": "{{ environment }} p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_build_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment))",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_build_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le, environment)) >= 0",
           "legendFormat": "{{ environment }} p95",
           "refId": "B"
         }
@@ -502,7 +505,8 @@
               "mode": "none"
             }
           },
-          "unit": "short"
+          "unit": "short",
+          "noValue": "No locks held in window"
         }
       },
       "gridPos": {
@@ -525,12 +529,12 @@
       "type": "timeseries",
       "targets": [
         {
-          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le)) or vector(0)",
+          "expr": "histogram_quantile(0.50, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le)) >= 0",
           "legendFormat": "p50",
           "refId": "A"
         },
         {
-          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le)) or vector(0)",
+          "expr": "histogram_quantile(0.95, sum(rate(loop_runtime_lock_hold_duration_seconds_bucket{tenant=\"$tenant\"}[5m])) by (le)) >= 0",
           "legendFormat": "p95",
           "refId": "B"
         }

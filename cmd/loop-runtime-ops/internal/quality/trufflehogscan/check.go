@@ -250,7 +250,9 @@ func (e execScanner) Scan(ctx context.Context, root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrScanFailed, err)
 	}
-	args := []string{"git", "file://" + abs, "--json", "--no-update"}
+	// HEAD's history only. Without --branch trufflehog walks every ref in the clone, and one
+	// branch's finding fails all the others. secret-scan.yml scans each branch on its push.
+	args := []string{"git", "file://" + abs, "--branch=HEAD", "--json", "--no-update"}
 	if e.noVerification {
 		args = append(args, "--no-verification")
 	}

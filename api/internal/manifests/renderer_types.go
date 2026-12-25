@@ -59,6 +59,7 @@ type k8sPodMeta struct {
 type k8sPodSpec struct {
 	ServiceAccountName            string                 `json:"serviceAccountName,omitempty"`
 	AutomountServiceAccountToken  *bool                  `json:"automountServiceAccountToken,omitempty"`
+	PriorityClassName             string                 `json:"priorityClassName,omitempty"`
 	SecurityContext               *k8sPodSecurityContext `json:"securityContext,omitempty"`
 	Volumes                       []k8sVolume            `json:"volumes,omitempty"`
 	Containers                    []k8sContainer         `json:"containers"`
@@ -126,7 +127,9 @@ type k8sVolume struct {
 	EmptyDir *k8sEmptyDir `json:"emptyDir,omitempty"`
 }
 
-type k8sEmptyDir struct{}
+type k8sEmptyDir struct {
+	SizeLimit string `json:"sizeLimit,omitempty"`
+}
 
 type k8sContainerSecurityContext struct {
 	AllowPrivilegeEscalation *bool            `json:"allowPrivilegeEscalation,omitempty"`
@@ -149,8 +152,9 @@ type k8sResources struct {
 }
 
 type k8sResourceList struct {
-	CPU    string `json:"cpu"`
-	Memory string `json:"memory"`
+	CPU              string `json:"cpu"`
+	Memory           string `json:"memory"`
+	EphemeralStorage string `json:"ephemeral-storage,omitempty"`
 }
 
 type k8sEnvVar struct {
@@ -210,6 +214,20 @@ type k8sServiceSpec struct {
 	Ports    []k8sServicePort  `json:"ports"`
 }
 
+// k8sExternalNameService is a Service that names a host instead of selecting pods.
+type k8sExternalNameService struct {
+	APIVersion string                     `json:"apiVersion"`
+	Kind       string                     `json:"kind"`
+	Metadata   k8sMetadata                `json:"metadata"`
+	Spec       k8sExternalNameServiceSpec `json:"spec"`
+}
+
+type k8sExternalNameServiceSpec struct {
+	Type         string           `json:"type"`
+	ExternalName string           `json:"externalName"`
+	Ports        []k8sServicePort `json:"ports"`
+}
+
 type k8sServicePort struct {
 	Port       int    `json:"port"`
 	TargetPort int    `json:"targetPort"`
@@ -252,7 +270,8 @@ type traefikRouteService struct {
 
 // traefikTLS configures TLS on IngressRoute.
 type traefikTLS struct {
-	SecretName string `json:"secretName"`
+	// Empty: Traefik serves the route with the certificate of its default TLS store.
+	SecretName string `json:"secretName,omitempty"`
 }
 
 // certManagerCertificate represents a cert-manager Certificate CR.
@@ -311,6 +330,30 @@ type k8sMetricTargetSpec struct {
 	AverageUtilization int    `json:"averageUtilization"`
 }
 
+// traefikMiddleware is a traefik.io Middleware; only the buffering kind is rendered.
+type traefikMiddleware struct {
+	APIVersion string                `json:"apiVersion"`
+	Kind       string                `json:"kind"`
+	Metadata   k8sMetadata           `json:"metadata"`
+	Spec       traefikMiddlewareSpec `json:"spec"`
+}
+
+type traefikMiddlewareSpec struct {
+	Buffering *traefikBuffering `json:"buffering,omitempty"`
+	Headers   *traefikHeaders   `json:"headers,omitempty"`
+}
+
+// traefikHeaders is the headers Middleware: customRequestHeaders sets each request header,
+// replacing whatever value the client sent.
+type traefikHeaders struct {
+	CustomRequestHeaders map[string]string `json:"customRequestHeaders,omitempty"`
+}
+
+type traefikBuffering struct {
+	MaxRequestBodyBytes   int64 `json:"maxRequestBodyBytes"`
+	DisableResponseBuffer bool  `json:"disableResponseBuffer"`
+}
+
 type traefikRouteMiddleware struct {
 	Name      string `json:"name"`
 	Namespace string `json:"namespace,omitempty"` // cross-namespace reference
@@ -346,36 +389,76 @@ type kedaScaleTargetRef struct {
 }
 
 type kedaTrigger struct {
-	Type     string            `json:"type"`
-	Metadata map[string]string `json:"metadata"`
+	Type       string            `json:"type"`
+	MetricType string            `json:"metricType,omitempty"`
+	Metadata   map[string]string `json:"metadata"`
 }
 
-// kedaHTTPScaledObject represents a KEDA HTTP Add-on HTTPScaledObject CRD.
-// Provides cold-start interceptor for scale-to-zero apps that receive HTTP traffic.
-type kedaHTTPScaledObject struct {
-	APIVersion string                   `json:"apiVersion"` // http.keda.sh/v1alpha1
-	Kind       string                   `json:"kind"`       // HTTPScaledObject
+// kedaInterceptorRoute is a keda-add-ons-http 0.16.1 InterceptorRoute
+// (http.keda.sh/v1beta1, operator/apis/http/v1beta1/interceptorroute_types.go): the
+// interceptor routes the hosts of its rules to its target Service, holds requests while the
+// target has no ready endpoint, and counts them for the external-push trigger of the
+// ScaledObject that names it.
+type kedaInterceptorRoute struct {
+	APIVersion string                   `json:"apiVersion"` // http.keda.sh/v1beta1
+	Kind       string                   `json:"kind"`       // InterceptorRoute
 	Metadata   k8sMetadata              `json:"metadata"`
-	Spec       kedaHTTPScaledObjectSpec `json:"spec"`
+	Spec       kedaInterceptorRouteSpec `json:"spec"`
 }
 
-type kedaHTTPScaledObjectSpec struct {
-	Hosts                 []string               `json:"hosts"`
-	TargetPendingRequests int                    `json:"targetPendingRequests,omitempty"`
-	ScaleTargetRef        kedaHTTPScaleTargetRef `json:"scaleTargetRef"`
-	Replicas              *kedaHTTPReplicas      `json:"replicas,omitempty"`
-	ScaledownPeriod       int                    `json:"scaledownPeriod,omitempty"`
+type kedaInterceptorRouteSpec struct {
+	Target        kedaRouteTarget       `json:"target"`
+	ColdStart     *kedaRouteColdStart   `json:"coldStart,omitempty"`
+	Rules         []kedaRoutingRule     `json:"rules"`
+	ScalingMetric kedaRouteScaling      `json:"scalingMetric"`
+	StaticRoutes  []kedaRouteStaticRule `json:"staticRoutes,omitempty"`
 }
 
-type kedaHTTPScaleTargetRef struct {
-	Name    string `json:"name"`
+type kedaRouteTarget struct {
 	Service string `json:"service"`
 	Port    int    `json:"port"`
 }
 
-type kedaHTTPReplicas struct {
-	Min int `json:"min"`
-	Max int `json:"max"`
+type kedaRouteColdStart struct {
+	MaxPendingRequests *int32 `json:"maxPendingRequests,omitempty"`
+	Overflow           string `json:"overflow,omitempty"`
+}
+
+type kedaRoutingRule struct {
+	Hosts   []string          `json:"hosts,omitempty"`
+	Paths   []kedaRoutePath   `json:"paths,omitempty"`
+	Headers []kedaHeaderMatch `json:"headers,omitempty"`
+}
+
+// kedaHeaderMatch matches a request header; a nil Value matches its presence alone.
+type kedaHeaderMatch struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value,omitempty"`
+}
+
+type kedaRoutePath struct {
+	Value string `json:"value"`
+}
+
+type kedaRouteScaling struct {
+	Concurrency *kedaRouteTargetValue `json:"concurrency,omitempty"`
+	RequestRate *kedaRouteTargetValue `json:"requestRate,omitempty"`
+}
+
+type kedaRouteTargetValue struct {
+	TargetValue int32 `json:"targetValue"`
+}
+
+type kedaRouteStaticRule struct {
+	Rules        []kedaRoutingRule   `json:"rules"`
+	Response     kedaRouteStaticBody `json:"response"`
+	ResponseMode string              `json:"responseMode"`
+}
+
+type kedaRouteStaticBody struct {
+	StatusCode int32             `json:"statusCode"`
+	Body       *string           `json:"body,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
 }
 
 // --- Argo Rollouts types (progressive delivery) ---
@@ -491,8 +574,8 @@ type traefikServiceWeight struct {
 // --- AnalysisTemplate types (Prometheus-driven canary validation) ---
 //
 // argo-rollouts-progressive-delivery-plan T1.1 (D3, D6).
-// AnalysisTemplate is per-namespace (D3). EC-3: NaN inconclusive
-// for first deploy. EC-7: consecutiveErrorLimit handles Prometheus
+// AnalysisTemplate is per-namespace (D3). A canary with no samples
+// pauses as Inconclusive and never promotes. EC-7: consecutiveErrorLimit handles Prometheus
 // outage. EC-14: query targets canary service name pattern.
 
 type analysisTemplate struct {
@@ -519,8 +602,7 @@ type analysisTemplateMetric struct {
 	Count                 int                      `json:"count,omitempty"`
 	SuccessCondition      string                   `json:"successCondition,omitempty"`
 	FailureCondition      string                   `json:"failureCondition,omitempty"`
-	Inconclusive          string                   `json:"inconclusive,omitempty"` // EC-3
-	FailureLimit          int                      `json:"failureLimit,omitempty"`
+	FailureLimit          *int32                   `json:"failureLimit,omitempty"`
 	ConsecutiveErrorLimit int                      `json:"consecutiveErrorLimit,omitempty"` // EC-7
 	Provider              analysisTemplateProvider `json:"provider"`
 }

@@ -12,6 +12,7 @@ import (
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
@@ -54,13 +55,29 @@ type PlanCapChecker interface {
 
 // SignedImageFinder returns, per app name, the signed image an earlier build
 // of the same tenant, project and commit already pushed. Apps without one are
-// absent from the map. tx is the environment-lock transaction of the submit.
+// absent from the map. tx is the environment-lock transaction of the submit, or
+// nil for a read outside the lock.
 type SignedImageFinder interface {
-	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA string) (map[string]db.ReusedImage, error)
+	FindSignedImages(ctx context.Context, tx db.DBTX, tenantID, projectID, commitSHA, sourceDigest string) (map[string]db.ReusedImage, error)
+}
+
+// ImageRegistry returns the images of images, keyed by app name, that the
+// tenant registry still holds. It is a network call: SubmitBuild makes it before
+// it takes the environment lock (#820).
+type ImageRegistry interface {
+	HeldImages(ctx context.Context, tenantID, projectID string, images map[string]db.ReusedImage) (map[string]db.ReusedImage, error)
+}
+
+// ProjectDeletions says whether a project, or one of its environments, is being deleted.
+type ProjectDeletions interface {
+	ProjectBeingDeleted(ctx context.Context, tenantID, project, environment string) (bool, error)
 }
 
 // BuildOrchestratorDeps holds all dependencies for BuildOrchestrator.
 type BuildOrchestratorDeps struct {
+	// Deletions refuses a deploy to a project or environment being deleted (#1011). Nil
+	// checks nothing.
+	Deletions      ProjectDeletions
 	BuildStore     db.BuildStore
 	ReleaseStore   db.ReleaseStore
 	EnvTargetStore store.EnvironmentTargetStore
@@ -82,6 +99,10 @@ type BuildOrchestratorDeps struct {
 	PlanCap PlanCapChecker
 	// KEDAEnabled gates scale-to-zero (MinReplicas=0). When false, min:0 is rejected.
 	KEDAEnabled bool
+	// ProgressiveDelivery is Config.ProgressiveDelivery, the mode the release renders in: it
+	// decides which autoscaled apps get a ScaledObject, whose name the deploy checks. False
+	// checks every autoscaled app, the stricter answer.
+	ProgressiveDelivery bool
 	// B40: ScalingResolver merges yaml AppSpecs with persisted scaling config
 	// (app_scaling_config). When non-nil, Submit calls Resolve before
 	// enforceScaling + BuildAppSpec persistence so DB rows take precedence
@@ -106,10 +127,19 @@ type BuildOrchestratorDeps struct {
 	// J-16 slice 3 (MEET-2026-07-04-001): deploy.failed outbox writer for the
 	// build-completed FAILED path. May be nil (emit skipped).
 	DeployEventStore store.DeployEventStore
-	// SignedImages finds the images earlier builds of the same commit already
-	// built and signed, so SubmitBuild reuses them instead of rebuilding an
-	// immutable tag. Nil disables reuse: every app is built.
+	// SignedImages finds the images earlier builds of the same commit and
+	// source archive already built and signed, so SubmitBuild reuses them by
+	// digest instead of building them again. Nil disables reuse: every app is
+	// built, each under a tag of its own build.
 	SignedImages SignedImageFinder
+	// ImageRegistry leaves out of the reuse every signed image the tenant
+	// registry no longer holds, whose app is then built again. Nil takes every
+	// recorded image as held.
+	ImageRegistry ImageRegistry
+	// Sources resolves the source reference of a submission (the commit of a
+	// push or preview, the id of an upload) to the archive the build downloads.
+	// Required: a submission whose reference has no archive is refused.
+	Sources sourcearchive.Registry
 }
 
 // DeployTimelineSpawner is the canonical callback the orchestrator
@@ -129,6 +159,7 @@ type DeployTimelineSpawner func(ctx context.Context, deployID string)
 //
 // Release activation methods live in release_activator.go.
 type BuildOrchestrator struct {
+	deletions      ProjectDeletions
 	buildStore     db.BuildStore
 	releaseStore   db.ReleaseStore
 	envTargetStore store.EnvironmentTargetStore
@@ -145,6 +176,7 @@ type BuildOrchestrator struct {
 	argocdSyncTimeout   time.Duration
 	planCap             PlanCapChecker          // B15: nil = enforcement disabled
 	kedaEnabled         bool                    // gates scale-to-zero (min=0)
+	progressiveDelivery bool                    // the render mode the ScaledObject name check follows
 	scalingResolver     scaling.ScalingResolver // B40: nil = yaml-only (backward-compat)
 	auditLogger         ports.AuditLogger       // T1.2 mitigation #3: per-sign cosign audit
 	deployTimelineSpawn DeployTimelineSpawner   // plan T5.1 — nil-safe
@@ -152,6 +184,8 @@ type BuildOrchestrator struct {
 	// when the build workflow reports FAILED. Nil-safe (emit skipped).
 	deployEventStore store.DeployEventStore
 	signedImages     SignedImageFinder // nil = every app is built
+	imageRegistry    ImageRegistry     // nil = every recorded image is held
+	sources          sourcearchive.Registry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -169,6 +203,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 	// config.Validate guarantees a registry: the k3d default exists only in development.
 	registryURL := deps.RegistryURL
 	return &BuildOrchestrator{
+		deletions:           deps.Deletions,
 		buildStore:          deps.BuildStore,
 		releaseStore:        deps.ReleaseStore,
 		envTargetStore:      deps.EnvTargetStore,
@@ -183,11 +218,14 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		argocdSyncTimeout:   syncTimeout,
 		planCap:             deps.PlanCap, // B15: optional plan-cap enforcement
 		kedaEnabled:         deps.KEDAEnabled,
+		progressiveDelivery: deps.ProgressiveDelivery,
 		scalingResolver:     deps.ScalingResolver,     // B40: nil-safe (resolveScaling handles)
 		auditLogger:         deps.AuditLogger,         // T1.2 mitigation #3: nil = no-op
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
 		signedImages:        deps.SignedImages,
+		imageRegistry:       deps.ImageRegistry,
+		sources:             deps.Sources,
 	}
 }
 

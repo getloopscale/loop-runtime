@@ -8,22 +8,27 @@
 // crash screen, the 404 page or an action whose outcome does not show (#414).
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { ensureProject } from './project.mjs'
+import { engineCall } from './engine.mjs'
 import { expand, redact, runAction } from './actions.mjs'
 
-const { project, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
+const { project: projectTemplate, pillars, expectedResponses = [] } = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
 // The 4xx answers the console shows as a state, listed in pillars.json with the reason. The
 // browser logs them as failed resources; any other console error still fails the screen.
 // One marked signedOut is accepted only on the screens that run signed out.
-const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status, signedOut: Boolean(e.signedOut) }))
 const isExpected = (text, url, signedOut) => {
   if (!url) return false
   const path = new URL(url).pathname
   return expected.some((e) => e.path === path && text.includes(`status of ${e.status}`) && (!e.signedOut || signedOut))
 }
-const base = (process.env.SCREENS_BASE_URL || 'https://app.staging.getloopscale.com').replace(/\/$/, '')
+// The environment is named by whoever runs the pass: no address has a default.
+const required = (name) => {
+  const value = process.env[name]
+  if (!value) throw new Error(`${name} is not set: infra/validate/validate.sh names the environment's addresses and identities`)
+  return value.replace(/\/$/, '')
+}
+const base = required('SCREENS_BASE_URL')
 const sessionFile = process.env.SCREENS_SESSION_FILE
 if (!sessionFile) throw new Error('SCREENS_SESSION_FILE is not set: the pass needs the Kratos session of the validation identity')
 const session = readFileSync(sessionFile, 'utf8').trim()
@@ -44,51 +49,40 @@ const pace = { calls: 0, started: 0 }
 
 // The values the actions' strings name. {run} tells this pass's throwaway objects apart
 // from another run's; {password} is the password of the account the Registration screen
-// creates and the Login screen signs in with, never written anywhere.
+// creates and the Login screen signs in with, never written anywhere. global-setup.mjs fixes
+// both for the whole pass, since a failed screen restarts the worker that reads them.
 const vars = {
-  project,
-  run: randomBytes(4).toString('hex'),
+  run: required('SCREENS_RUN'),
   // The same in capitals, for names such as secret keys that only take capitals.
   get RUN() { return this.run.toUpperCase() },
-  password: randomBytes(18).toString('base64url'),
-  auth: (process.env.SCREENS_AUTH_URL || 'https://auth.staging.getloopscale.com').replace(/\/$/, ''),
+  password: required('SCREENS_PASSWORD'),
+  auth: required('SCREENS_AUTH_URL'),
+  // The validation identity and the member identity of the Team and Members screens.
+  identity: required('SCREENS_IDENTITY_EMAIL'),
+  member_email: required('SCREENS_MEMBER_EMAIL'),
 }
 // The MCP server a client asks access to, as the resource of its authorization request.
-vars.mcp_resource = encodeURIComponent(process.env.SCREENS_MCP_URL || 'https://mcp.staging.getloopscale.com/mcp')
+vars.mcp_resource = encodeURIComponent(required('SCREENS_MCP_URL'))
+// The pass's own project, screens-{run}: global-setup.mjs creates it with the probe app
+// deployed before the first screen and deletes it after the last (project.mjs, #1038).
+const project = expand(projectTemplate, vars)
+vars.project = project
+const expected = expectedResponses.map((e) => ({ path: e.path.replaceAll('{project}', project), status: e.status, signedOut: Boolean(e.signedOut) }))
 // The one span the Sessions and Agents screens show: its ids and a second that ended now.
 vars.trace = randomBytes(16).toString('hex')
 vars.span = randomBytes(8).toString('hex')
 vars.end_ns = `${Date.now()}000000`
 vars.start_ns = `${Date.now() - 1000}000000`
 
-// The calls the actions' setup and cleanup make, with the validation identity's session,
-// as the screens' own calls do. A path is the console's, or a full URL of another host.
+// The calls the actions' setup and cleanup make (engine.mjs), counted for the pacing.
 let api
-const call = async (method, path, body, headers = {}, files) => {
-  if (path.startsWith('/engine/')) pace.calls++
-  // An unsafe method with a session cookie must come from the console's own origin.
-  const unsafe = method === 'GET' ? {} : { 'Idempotency-Key': randomUUID(), Origin: base }
-  const options = { method, headers: { ...unsafe, ...headers } }
-  if (files) {
-    const form = new FormData()
-    for (const [name, value] of Object.entries(body ?? {})) form.append(name, value)
-    for (const f of files) form.append(f.field, new Blob([f.content], { type: f.type }), f.name)
-    options.multipart = form
-  } else {
-    options.data = body
-  }
-  const response = await api.fetch(path, options)
-  return { status: response.status(), text: await response.text() }
-}
+const call = engineCall(() => api, base, () => pace.calls++)
 
-// The validation project, set up before the first screen (project.mjs, #426).
 test.beforeAll(async ({ playwright }) => {
   api = await playwright.request.newContext({
     baseURL: base,
     extraHTTPHeaders: { Cookie: `ory_kratos_session=${session}`, Accept: 'application/json' },
   })
-  const outcome = await ensureProject(call, project)
-  if (outcome === 'created') console.log(`the validation project ${project} was missing and was created`)
 })
 
 test.afterAll(async () => {

@@ -44,9 +44,6 @@ var (
 	//   "assigned"   — cell found, request routed normally
 	//   "fallback"   — primary cell unavailable, default-cell substituted
 	//   "error"      — cell_id empty or unknown, no fallback possible
-	//
-	// Alert MultiCellRouterErrorRate fires when
-	// rate(loop_runtime_cell_routing_decisions_total{decision="error"}[5m]) > 0.01.
 	CellRoutingDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "loop_runtime_cell_routing_decisions_total",
 		Help: "Routing decisions made by DynamicRouter, labelled by cell + outcome (assigned|fallback|error).",
@@ -60,59 +57,23 @@ var (
 		Help: "Edge host-to-cell lookups served by /internal/edge/route, labelled by outcome.",
 	}, []string{"outcome"})
 
-	// CellHealth is 1 if the cell's ClusterCredential reports
-	// status.connected=true AND its kubeconfig responds to a probe within
-	// the refresh interval, else 0. Aggregates the connectivity SoT (CC
-	// CRD) into a single boolean for alerting.
-	//
-	// Alert CellUnhealthy fires when loop_runtime_cell_health == 0 for any cell
-	// for 2 consecutive minutes. Pages on-call.
-	CellHealth = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "loop_runtime_cell_health",
-		Help: "1 if cell's ClusterCredential is connected and reachable, 0 otherwise.",
-	}, []string{"cell"})
-
-	// CellCapacityPods tracks the number of pods (across all tenant
-	// namespaces) currently scheduled on each cell. Feeds capacity
-	// planning + the `cells.capacity_tenants_max` gate (when consumer
-	// in placement layer ships, T5.5 follow-up). Updated by a periodic
-	// collector (planned: every 60s, mirroring CellDiscoveryCount).
-	CellCapacityPods = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "loop_runtime_cell_capacity_pods",
-		Help: "Number of pods currently scheduled on each cell (sum across tenant namespaces).",
-	}, []string{"cell"})
-
-	// ClusterCredentialStatus mirrors ClusterCredential CR
-	// status.connected as a per-cell gauge. Lets alerts trigger on
-	// connectivity flapping without polling K8s API directly. Audit
-	// T0.1 action item A5.
-	//
-	// Distinct from CellHealth: this is the RAW CC status; CellHealth
-	// adds active probing (a CC may report connected=true but the API
-	// server became unreachable in the last 60s).
+	// ClusterCredentialStatus mirrors each ClusterCredential's status.connected, which the
+	// platform operator sets from a request to the cell's /healthz. placement.K8sCellStore
+	// writes it on every read of the cells. Alert: ClusterCredentialDisconnected.
 	ClusterCredentialStatus = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "loop_runtime_cluster_credential_status",
-		Help: "1 if ClusterCredential.status.connected=true, 0 otherwise. Per-cell.",
-	}, []string{"cell", "connected"})
+		Help: "1 if the cell's ClusterCredential reports status.connected=true, 0 otherwise.",
+	}, []string{"cell"})
 
-	// PulumiArchivesTotal tracks the number of Pulumi state archives
-	// in s3://loop-runtime-archive/pulumi-state/. CHG-2026-04-30-INFRA-NORMALIZE
-	// Phase 3 condition C20. Updated by the quarterly archive scan
-	// (.github/workflows/pulumi-archive.yml). Alert
-	// PulumiArchiveStaleness fires when no archive in 90d.
-	PulumiArchivesTotal = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "loop_runtime_pulumi_archives_total",
-		Help: "Number of Pulumi state archives currently in S3 (loop-runtime-archive/pulumi-state/).",
-	})
-
-	// PulumiStacksTotal tracks the number of live Pulumi stacks across
-	// the canonical project. C20 + monitors the re-introduction of a
-	// parallel-project stack (any stack outside the canonical name set →
-	// PulumiOrphanStackDetected alert).
-	PulumiStacksTotal = promauto.NewGauge(prometheus.GaugeOpts{
-		Name: "loop_runtime_pulumi_stacks_total",
-		Help: "Number of live Pulumi stacks in the canonical project (loop-runtime-infra).",
-	})
+	// ClusterCredentialArgoCDServer is 1 for each cell whose ClusterCredential asks Argo CD
+	// to manage it (spec.scope.argocd), labelled with the API server Argo CD knows it by.
+	// An Argo CD application controller reports argocd_cluster_info only for the clusters
+	// it owns, so a server here and absent there is a cell no controller reconciles (#1002).
+	// Alert: ArgoCDClusterWithoutController.
+	ClusterCredentialArgoCDServer = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cluster_credential_argocd_server",
+		Help: "1 for each cell Argo CD should manage, labelled with the cell's API server.",
+	}, []string{"cell", "server"})
 )
 
 // Leader election metrics — MEET-2026-04-04-029 P1.
@@ -123,4 +84,39 @@ var (
 		Name: "loop_runtime_api_leader_status",
 		Help: "Whether this API replica holds the leader advisory lock (1=leader, 0=follower).",
 	})
+)
+
+// PlacementDecisions counts the placement engine's decisions by the rule it
+// followed: usage (most free CPU), tenant_count (no usage source) or
+// tenant_count_fallback (a usage sample missing or stale). A rising fallback
+// rate means placement is blind to load (getloopscale/loop-runtime#980).
+var PlacementDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_decisions_total",
+	Help: "Tenant placement decisions, labelled by the rule followed (usage|tenant_count|tenant_count_fallback).",
+}, []string{"rule"})
+
+// PlacementCapacityRefusals counts the requests refused because the tenant's
+// cell could not reach what they add (CELL_CAPACITY_EXHAUSTED, #1027), by what
+// was refused: signup (no eligible cell can reach a new tenant's entry
+// footprint), deploy or scale. Alert: LoopRuntimeCellCapacityRefusals.
+var PlacementCapacityRefusals = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "loop_runtime_placement_capacity_refusals_total",
+	Help: "Requests refused because the tenant's cell cannot reach the CPU or memory they add, labelled by reason (signup|deploy|scale).",
+}, []string{"reason"})
+
+// CellReachableCPU and CellReachableMemory are what each cell can still reach
+// in its latest usage sample: allocatable plus NodePool headroom, less what
+// scheduled and pending pods request. Every API replica exports the same
+// sample, so read them with max by (cell). Reservations of the last minutes are
+// not subtracted: they last until the next samples see their pods. Alert:
+// LoopRuntimeCellHeadroomLow.
+var (
+	CellReachableCPU = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_cpu_millicores",
+		Help: "CPU, in millicores, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
+	CellReachableMemory = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "loop_runtime_cell_reachable_memory_bytes",
+		Help: "Memory, in bytes, the cell can still reach for new pods in its latest usage sample.",
+	}, []string{"cell"})
 )

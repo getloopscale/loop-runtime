@@ -1,3 +1,7 @@
+# argocd-secret and argocd-initial-admin-secret from platformSecret (templates/argocd-secrets.yaml),
+# with the argocd namespace. Needs coreSecrets.
+argocdSecret: false
+
 # The AWS region the secrets live in.
 region: ""
 
@@ -52,6 +56,11 @@ imagePullSecret:
 buildSigningKey:
   namespace: argo
   secretsManagerKey: ""
+
+# LoopSandbox's Secrets (templates/sandbox-externalsecrets.yaml), written into `namespace`. Off
+# while it is empty; only the cell that runs the sandboxes sets it.
+sandboxSecrets:
+  namespace: ""
 
 # Third-party credentials staging cannot generate, each a Secrets Manager secret of its own
 # (a JSON object). Empty: the key Resend issues is read from the platform secret

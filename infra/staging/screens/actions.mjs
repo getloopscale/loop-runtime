@@ -31,6 +31,10 @@
 //                                             "files": [{"field", "name", "type", "content"}]
 //                                             sends a multipart form instead of "body",
 //                                             with "body" as its plain fields
+//                                             "sendIf": {"field": "flag"} keeps a field of
+//                                             "body" only when {flag}, saved by an earlier
+//                                             step, is true, such as an image only where
+//                                             GET /v1/capabilities says images.supported
 //   {"pkce": "name"}                          set {name_challenge} and {name_state} for an
 //                                             OAuth authorization request (setup only)
 // A locator L is {"role", "name", "exact"?} or {"text"}, {"title"} or {"label"}, optionally with
@@ -206,6 +210,12 @@ export async function runApi(step, call, vars) {
   const [method, rawPath] = step.api.split(' ')
   const path = expand(rawPath, vars)
   const body = step.body === undefined ? undefined : expandAll(step.body, vars)
+  for (const [field, flag] of Object.entries(step.sendIf ?? {})) {
+    if (typeof vars[flag] !== 'boolean') {
+      throw new Error(`{${flag}} has no value; set it in an earlier setup step (it decides whether ${method} ${rawPath} sends ${field}): got ${JSON.stringify(vars[flag])}`)
+    }
+    if (!vars[flag]) delete body[field]
+  }
   const headers = step.headers === undefined ? undefined : expandAll(step.headers, vars)
   const files = step.files === undefined ? undefined : expandAll(step.files, vars)
   const answer = await call(method, path, body, headers, files)

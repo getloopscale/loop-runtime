@@ -1,0 +1,24 @@
+# The controller images of the kind cell, by the index digest each registry served for the tag
+# the chart installs (docker buildx imagetools inspect, 2026-12-21). install.sh pins every chart
+# to these digests and then checks the imageID of every controller container against them.
+# KEDA (Apache-2.0) is the cell's autoscaler, at the chart version the cell helmfile installs,
+# and the KEDA HTTP add-on (Apache-2.0) its interceptor, operator and scaler at the image tag the
+# add-on values set, by the index digest ghcr.io served on 2026-12-23.
+# Envoy is the in-flight sidecar of the backend pods (routes.Sidecar, Apache-2.0), by the index
+# digest Docker Hub and mirror.gcr.io served on 2026-12-22.
+# External Secrets (Apache-2.0) writes the Secrets of ExternalSecrets, at the chart version the
+# cell helmfile installs, by the index digest ghcr.io served on 2026-12-23.
+# repository	tag	digest
+quay.io/jetstack/cert-manager-controller	v1.21.4	sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287
+quay.io/jetstack/cert-manager-webhook	v1.21.4	sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924
+quay.io/jetstack/cert-manager-cainjector	v1.21.4	sha256:453ca3e493397081a3331ae22109eda02c37cda0f6798d6117c2645f3127f520
+mirror.gcr.io/library/traefik	v3.8.2	sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
+quay.io/argoproj/argo-rollouts	v1.7.2	sha256:5fe1681a5ee91c98a204c4efe5b47cbd95f9442dd861c544d9278ba77d85a98a
+mirror.gcr.io/envoyproxy/envoy	distroless-v1.40.2	sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+ghcr.io/kedacore/keda	2.21.2	sha256:23a924c8e5af169e337d6dd2615428b568e7512aeafb09cf292805ddd623a9f0
+ghcr.io/kedacore/keda-metrics-apiserver	2.21.2	sha256:312450410c89ef0e0aa0d3f93457f6ffa474d34931da2050d45e4ff63fe7c3ca
+ghcr.io/kedacore/keda-admission-webhooks	2.21.2	sha256:6cdf87de6a64d0822bc575d6a630d77256ebc5ec64a8e4de3b3d021192ab8804
+ghcr.io/kedacore/http-add-on-interceptor	0.16.1	sha256:407bd4f480f0dd210795eefc7dede2682f4dc5a065082898ff570b233b6fef09
+ghcr.io/kedacore/http-add-on-operator	0.16.1	sha256:dc3374a5c283b0895639625c741c25999b1a6e409b45d8bed3ca28e6c1667b10
+ghcr.io/kedacore/http-add-on-scaler	0.16.1	sha256:49ce306b797d73c922584e364f8d270541acf325e4c19147c0c689880122ff5d
+ghcr.io/external-secrets/external-secrets	v0.18.2	sha256:87615c878c0528ea994538d2a6ed87931f8389b9e145f4422891b3ba06430cd7

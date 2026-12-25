@@ -13,7 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 )
 
-// Real-Postgres tests for the deploy_events transactional outbox. Skipped when
+// Real-Postgres tests for the deploy events in the platform_events transactional outbox. Skipped when
 // no DB is reachable (hermetic tier); RUN by provisioning an ephemeral PG +
 // migrating + exporting DATABASE_URL (the operator/CI harness).
 //
@@ -26,23 +26,23 @@ func deployEventPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, fixtureDBURL())
+	pool, err := pgxpool.New(ctx, fixtureDBURL(t))
 	if err != nil {
-		t.Skipf("deploy_events PG test skipped: cannot create pool: %v", err)
+		t.Fatalf("cannot create pool: %v", err)
 	}
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
-		t.Skipf("deploy_events PG test skipped: cannot ping PG: %v", err)
+		t.Fatalf("cannot ping PG: %v", err)
 	}
 	t.Cleanup(func() { pool.Close() })
 	return pool
 }
 
-// seedDeployEventTenant bootstraps the FK graph the deploy_events.tenant_id →
+// seedDeployEventTenant bootstraps the FK graph the platform_events.tenant_id →
 // tenants(id) FK requires. The graph is cyclic (accounts.owner→users,
 // tenants.owner→users, tenants.account→accounts, users.active_tenant→tenants);
 // it's broken by inserting the user with a NULL active_tenant_id first. Cleanup
-// runs in reverse (tenants CASCADE-drops the deploy_events rows).
+// runs in reverse (tenants CASCADE-drops the platform_events rows).
 func seedDeployEventTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenantID string) {
 	t.Helper()
 	userID := tenantID + "-owner"
@@ -61,14 +61,14 @@ func seedDeployEventTenant(t *testing.T, ctx context.Context, pool *pgxpool.Pool
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO tenants (id, slug, owner_id, account_id)
-		 VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING`,
+		`INSERT INTO tenants (id, slug, owner_id, account_id, cell_id)
+		 VALUES ($1, $2, $3, $4, 'cell-0') ON CONFLICT (id) DO NOTHING`,
 		tenantID, tenantID+"-slug", userID, acctID); err != nil {
 		t.Fatalf("seed tenant: %v", err)
 	}
 	t.Cleanup(func() {
 		bg := context.Background()
-		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id=$1`, tenantID) // CASCADE deploy_events
+		_, _ = pool.Exec(bg, `DELETE FROM tenants WHERE id=$1`, tenantID) // CASCADE platform_events
 		_, _ = pool.Exec(bg, `DELETE FROM accounts WHERE id=$1`, acctID)
 		_, _ = pool.Exec(bg, `DELETE FROM users WHERE id=$1`, userID)
 	})
@@ -87,8 +87,8 @@ func TestDeployEventStore_PG_CommitPersistsRow(t *testing.T) {
 	s := NewDeployEventStoreSqlc()
 	ev := DeployEvent{
 		TransitionID: "tr-commit-1", EventType: "deploy.succeeded", TenantID: tenantID,
-		ProjectID: "my-proj", DeployID: "rel-abc", CorrelationID: "corr-1",
-		Payload: map[string]any{"event": "deploy.succeeded", "project": "my-proj", "status": "success"},
+		CorrelationID: "corr-1",
+		Payload:       map[string]any{"event": "deploy.succeeded", "project": "my-proj", "status": "success"},
 	}
 	if err := s.AppendDeployEvent(ctx, &db.PgxTxAdapter{Tx: tx}, ev); err != nil {
 		_ = tx.Rollback(ctx)
@@ -99,18 +99,18 @@ func TestDeployEventStore_PG_CommitPersistsRow(t *testing.T) {
 	}
 
 	var (
-		gotType, gotProject, gotDeploy, gotCorr string
+		gotSource, gotType, gotProject, gotCorr string
 		payload                                 []byte
 	)
 	err = pool.QueryRow(ctx,
-		`SELECT event_type, project_id, deploy_id, correlation_id, payload
-		 FROM deploy_events WHERE transition_id=$1`, "tr-commit-1").
-		Scan(&gotType, &gotProject, &gotDeploy, &gotCorr, &payload)
+		`SELECT source, event_type, payload->>'project', correlation_id, payload
+		 FROM platform_events WHERE idempotency_key=$1`, "tr-commit-1").
+		Scan(&gotSource, &gotType, &gotProject, &gotCorr, &payload)
 	if err != nil {
 		t.Fatalf("read back committed row: %v", err)
 	}
-	if gotType != "deploy.succeeded" || gotProject != "my-proj" || gotDeploy != "rel-abc" || gotCorr != "corr-1" {
-		t.Errorf("row = (%s,%s,%s,%s); want (deploy.succeeded,my-proj,rel-abc,corr-1)", gotType, gotProject, gotDeploy, gotCorr)
+	if gotSource != DeployEventSource || gotType != "deploy.succeeded" || gotProject != "my-proj" || gotCorr != "corr-1" {
+		t.Errorf("row = (%s,%s,%s,%s); want (%s,deploy.succeeded,my-proj,corr-1)", gotSource, gotType, gotProject, gotCorr, DeployEventSource)
 	}
 	if string(payload) == "" || string(payload)[0] != '{' {
 		t.Errorf("payload not a JSON object: %q", string(payload))
@@ -133,7 +133,6 @@ func TestDeployEventStore_PG_RollbackLeavesNoRow(t *testing.T) {
 	s := NewDeployEventStoreSqlc()
 	ev := DeployEvent{
 		TransitionID: "tr-rollback-1", EventType: "deploy.succeeded", TenantID: tenantID,
-		ProjectID: "my-proj", DeployID: "rel-xyz",
 		Payload: map[string]any{"status": "success"},
 	}
 	if err := s.AppendDeployEvent(ctx, &db.PgxTxAdapter{Tx: tx}, ev); err != nil {
@@ -147,15 +146,15 @@ func TestDeployEventStore_PG_RollbackLeavesNoRow(t *testing.T) {
 
 	var count int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM deploy_events WHERE transition_id=$1`, "tr-rollback-1").Scan(&count); err != nil {
+		`SELECT count(*) FROM platform_events WHERE idempotency_key=$1`, "tr-rollback-1").Scan(&count); err != nil {
 		t.Fatalf("count after rollback: %v", err)
 	}
 	if count != 0 {
-		t.Errorf("deploy_events rows after rollback = %d, want 0 (the outbox INSERT MUST roll back with the transaction)", count)
+		t.Errorf("platform_events rows after rollback = %d, want 0 (the outbox INSERT MUST roll back with the transaction)", count)
 	}
 }
 
-// UNIQUE(transition_id) rejects a double emit for the same activation entry.
+// UNIQUE(source, idempotency_key) rejects a double emit for the same activation entry.
 func TestDeployEventStore_PG_DuplicateTransitionRejected(t *testing.T) {
 	pool := deployEventPool(t)
 	ctx := context.Background()
@@ -164,7 +163,7 @@ func TestDeployEventStore_PG_DuplicateTransitionRejected(t *testing.T) {
 	s := NewDeployEventStoreSqlc()
 	ev := DeployEvent{
 		TransitionID: "tr-dup-1", EventType: "deploy.succeeded", TenantID: tenantID,
-		ProjectID: "my-proj", DeployID: "rel-1", Payload: map[string]any{"status": "success"},
+		Payload: map[string]any{"status": "success"},
 	}
 
 	tx1, _ := pool.Begin(ctx)

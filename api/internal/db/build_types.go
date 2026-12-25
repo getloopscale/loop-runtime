@@ -63,6 +63,11 @@ type Build struct {
 	// (find_sec_no_bundle_integrity HIGH). Nullable for backward
 	// compat with pre-T2.2 builds.
 	BundleDigest string `json:"bundle_digest,omitempty"`
+	// SourceDigest and SourceSize name the source archive the build was
+	// recorded with. Both are empty for a build made before sources were
+	// stored; such a build cannot be redeployed.
+	SourceDigest string `json:"source_digest,omitempty"`
+	SourceSize   int64  `json:"source_size,omitempty"`
 }
 
 // BuildAppAutoscaling holds HPA configuration persisted with the build.
@@ -106,11 +111,9 @@ type BuildAppSpec struct {
 }
 
 // ReusedImage is the signed image an earlier build produced for one app at a
-// given commit. Image tags are the commit SHA and the tenant repositories have
-// immutable tags, so a second build of the same commit cannot push the image
-// again: BuildKit's rebuild yields a different index digest (the provenance
-// attestation changes) and the registry refuses the manifest. The build uses
-// this image instead.
+// given commit and source archive. The build uses it by digest instead of
+// building the app again; an app with none is built under a tag of its own
+// build (naming.BuildImageTag).
 type ReusedImage struct {
 	Digest             string    `json:"digest"`
 	Signature          string    `json:"signature"`

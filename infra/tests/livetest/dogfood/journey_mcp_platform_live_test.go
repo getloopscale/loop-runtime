@@ -13,7 +13,7 @@
 //
 // Build with: go test -tags=live ./infra/tests/livetest/dogfood/... -args -ginkgo.label-filter=mcp-platform
 //
-// LIVE pre-conditions: infra/staging/validate.sh points LOOP_RUNTIME_DOGFOOD_MCP_URL at the
+// LIVE pre-conditions: infra/validate/validate.sh points LOOP_RUNTIME_DOGFOOD_MCP_URL at the
 // server, LOOP_RUNTIME_DOGFOOD_SESSION_PATH at the validation identity's Kratos session,
 // LOOP_RUNTIME_DOGFOOD_MEMBER_SESSION_PATH at the member identity's (another team), and
 // LOOP_RUNTIME_DOGFOOD_JWT_PATH at the validation identity's engine token.
@@ -681,14 +681,21 @@ var _ = Describe("MCP platform", Label("live", "dogfood", "mcp-platform"), Order
 	})
 	It("spec 15: the agent creates a sandbox, writes and runs a file in it, reads its output and deletes it", func() {
 		Expect(mcp).ToNot(BeNil(), "spec 15 needs the session of spec 5")
-		sb := mcp.mustCall(ctx, "create_sandbox", map[string]any{"image": "python:3.12-slim", "ttl_seconds": 600, "metadata": map[string]any{"journey": "mcp-platform"}})
+		// The create names an image only where the deployment runs one: the firecracker driver
+		// boots its own root filesystem and refuses it (getloopscale/loop-sandbox#107).
+		status, caps, err := CurlJSON(ctx, env, http.MethodGet, env.AppBaseURL+"/v1/capabilities", engineJWT, nil)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(status).To(Equal(http.StatusOK), "GET /v1/capabilities: %v", caps)
+		images, err := sandboxImagesFrom(caps)
+		Expect(err).ToNot(HaveOccurred())
+		sb := mcp.mustCall(ctx, "create_sandbox", images.createBody(map[string]any{"ttl_seconds": 600, "metadata": map[string]any{"journey": "mcp-platform"}}))
 		id, _ := sb["id"].(string)
 		Expect(id).To(HavePrefix("sbx_"), "create_sandbox: %v", sb)
 		DeferCleanup(func() { cleanupCall(mcp, "delete_sandbox", map[string]any{"sandbox_id": id}) })
 
 		mcp.mustCall(ctx, "write_file", map[string]any{"sandbox_id": id, "path": "/workspace/probe.py",
 			"content": "open('/workspace/out.txt', 'w').write('" + marker + "')\nprint('" + marker + "')\n"})
-		run := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"python", "/workspace/probe.py"}})
+		run := mcp.mustCall(ctx, "run_command", map[string]any{"sandbox_id": id, "command": []string{"python3", "/workspace/probe.py"}})
 		Expect(run["exit_code"]).To(BeEquivalentTo(0), "run_command: %v", run)
 		Expect(run["stdout"]).To(ContainSubstring(marker))
 

@@ -9,6 +9,10 @@
 # Usage:
 #   argocd-register.sh <cluster-name> <kubeconfig-path>
 #
+# ARGOCD_SHARD, when set, pins the cluster to that Argo CD application controller (the
+# Secret's `shard` key, which Argo CD reads before its sharding algorithm). It must be below
+# the controllers' replica count.
+#
 # Idempotent (kubectl apply --dry-run pattern).
 set -euo pipefail
 
@@ -90,6 +94,17 @@ if [[ -z "$TOKEN" ]]; then
   exit 1
 fi
 
+ARGOCD_SHARD="${ARGOCD_SHARD:-}"
+if [[ -n "$ARGOCD_SHARD" && ! "$ARGOCD_SHARD" =~ ^[0-9]+$ ]]; then
+  log "ERROR: ARGOCD_SHARD must be a whole number (got: '$ARGOCD_SHARD')"
+  exit 1
+fi
+
+SHARD_LINE=""
+if [[ -n "$ARGOCD_SHARD" ]]; then
+  SHARD_LINE=$'\n'"  shard: \"${ARGOCD_SHARD}\""
+fi
+
 CONFIG_JSON=$(printf '{"bearerToken":"%s","tlsClientConfig":{"caData":"%s"}}' "$TOKEN" "$CA_DATA")
 
 # Create the Secret (ArgoCD watches namespace argocd for label argocd.argoproj.io/secret-type=cluster).
@@ -105,7 +120,7 @@ metadata:
 type: Opaque
 stringData:
   name: ${CLUSTER_NAME}
-  server: ${SERVER}
+  server: ${SERVER}${SHARD_LINE}
   config: |-
     ${CONFIG_JSON}
 EOF

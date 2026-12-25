@@ -30,11 +30,10 @@ gitea:
   config:
     database:
       DB_TYPE: postgres
-      HOST: postgresql.loop-runtime-system.svc.cluster.local:5432
+      # HOST and SSL_MODE: values-database.yaml.gotmpl, from the environment's database.
       NAME: gitea
       USER: loop_runtime
       PASSWD: ""  # T1.3: empty → Gitea startup fails fast with explicit DB auth error; override via helmfile inline or --set gitea.config.database.PASSWD=$LOOP_RUNTIME_DB_PASSWORD
-      SSL_MODE: disable
       MAX_OPEN_CONNS: "8"        # Bug #44 HA: 8 pods × 8 = 64 conns — under DO PG default 50 headroom
       MAX_IDLE_CONNS: "4"
       CONN_MAX_LIFETIME: "3600s"

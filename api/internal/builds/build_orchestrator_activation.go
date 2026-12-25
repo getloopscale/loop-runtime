@@ -29,9 +29,10 @@ import (
 // waiting for a timeout.
 func (o *BuildOrchestrator) emitActivationFailure(ctx context.Context, buildID string, activationErr error) {
 	failedData := events.SafeJSONMarshal(map[string]interface{}{
-		"status": "sync_failed",
-		"reason": "ACTIVATION_FAILED",
-		"error":  activationErr.Error(),
+		"status":      "sync_failed",
+		"reason":      "The built release could not be activated. Retry the deploy; if it fails again, contact support with the build ID.",
+		"reason_code": events.FailureActivation,
+		"error":       activationErr.Error(),
 	})
 	if _, err := o.eventStore.Append(ctx, buildID, "deploy.sync_failed", failedData); err != nil {
 		slog.Error("failed to emit activation failure event", "build_id", buildID, "error", err)
@@ -55,7 +56,7 @@ func (o *BuildOrchestrator) failOnUndeliveredSecrets(ctx context.Context, build 
 		"environment", build.Environment, "secret_store", undelivered.Store,
 		"external_secret", undelivered.ExternalSecret, "error", activationErr)
 	if _, err := o.finalizer().fail(ctx, build, buildFailure{
-		reason: undelivered.Error(), route: routeToFailed, stageDeployFailed: true,
+		reason: undelivered.Error(), code: events.FailureSecretSync, route: routeToFailed, stageDeployFailed: true,
 	}); err != nil {
 		// Still RELEASING: the reconcile loop reaches this again.
 		slog.Error("deploy stopped on undelivered secrets, but the build could not be failed",

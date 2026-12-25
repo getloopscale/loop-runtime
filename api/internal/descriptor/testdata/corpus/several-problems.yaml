@@ -1,0 +1,6 @@
+project: My_App
+apps:
+  web:
+    runtime: ruby
+    port: "8080"
+    replica: 3

@@ -60,30 +60,31 @@ rules:
 	if out.Pass {
 		t.Fatal("expected FAIL for unconditional secrets rule")
 	}
-	if len(out.Hits) != 1 {
-		t.Fatalf("expected 1 hit, got %d: %+v", len(out.Hits), out.Hits)
+	// One hit per guarded resource of the rule.
+	if len(out.Hits) != 2 {
+		t.Fatalf("expected 2 hits (secrets, configmaps), got %d: %+v", len(out.Hits), out.Hits)
 	}
 	hit := out.Hits[0]
 	if !strings.Contains(hit.File, "bad-chart") {
 		t.Errorf("expected hit file to contain bad-chart, got %s", hit.File)
 	}
-	// Regex captures either "secrets" or "configmaps" when both appear in
-	// the same line; the leftmost-greedy match yields the rightmost alternation
-	// candidate. Accept either as evidence the rule was detected.
-	if hit.Resources != "secrets" && hit.Resources != "configmaps" {
-		t.Errorf("expected Resources in [secrets, configmaps], got %s", hit.Resources)
+	if hit.Resources != "secrets" || out.Hits[1].Resources != "configmaps" {
+		t.Errorf("expected hits on secrets then configmaps, got %s and %s", hit.Resources, out.Hits[1].Resources)
 	}
-	if !strings.Contains(hit.Suggestion, "legacyClusterWideSecrets") {
-		t.Errorf("expected suggestion to mention legacyClusterWideSecrets, got %s", hit.Suggestion)
+	if !strings.Contains(hit.Suggestion, "namespaced Role") {
+		t.Errorf("expected suggestion to point at a namespaced Role, got %s", hit.Suggestion)
 	}
 }
 
-func TestCheck_GuardedSecretsRule_PASS(t *testing.T) {
+// The rbac.legacyClusterWideSecrets switch made a cluster-wide grant "conditional" and the gate
+// accepted it, which let the API chart ship the grant on by default (#1374). No enclosing
+// block makes a cluster-wide Secret or ConfigMap grant acceptable.
+func TestCheck_SecretsRuleInsideTheFormerCutoverGuard_FAIL(t *testing.T) {
 	tmp := t.TempDir()
-	writeChart(t, tmp, "good-chart", `apiVersion: rbac.authorization.k8s.io/v1
+	writeChart(t, tmp, "guarded-chart", `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: good-chart
+  name: guarded-chart
 rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["*"]
@@ -98,12 +99,15 @@ rules:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !out.Pass {
-		t.Errorf("expected PASS for guarded rule, got hits: %+v", out.Hits)
+	if out.Pass || len(out.Hits) != 2 {
+		t.Fatalf("want 2 hits for a grant inside the former cutover guard, got pass=%v hits=%+v", out.Pass, out.Hits)
+	}
+	if out.Hits[0].Line != 11 {
+		t.Errorf("hit line = %d, want 11 (the resources line of the rule)", out.Hits[0].Line)
 	}
 }
 
-func TestCheck_GuardedConfigmapsRule_PASS(t *testing.T) {
+func TestCheck_ConfigmapsRuleInsideTheFormerCutoverGuard_FAIL(t *testing.T) {
 	tmp := t.TempDir()
 	writeChart(t, tmp, "configmaps-chart", `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -118,33 +122,110 @@ rules:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !out.Pass {
-		t.Errorf("expected PASS for guarded configmaps, got hits: %+v", out.Hits)
+	if out.Pass || len(out.Hits) != 1 || out.Hits[0].Resources != "configmaps" {
+		t.Fatalf("want 1 configmaps hit, got pass=%v hits=%+v", out.Pass, out.Hits)
 	}
 }
 
-func TestCheck_AllowlistPath_Skipped(t *testing.T) {
+// `resources: ["*"]` in the core group grants Secrets and ConfigMaps as surely as naming them.
+func TestCheck_WildcardCoreResources_FAIL(t *testing.T) {
 	tmp := t.TempDir()
-	writeChart(t, tmp, "allowed-chart", `apiVersion: rbac.authorization.k8s.io/v1
+	writeChart(t, tmp, "wildcard", `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 rules:
   - apiGroups: [""]
+    resources: ["*"]
+    verbs: ["get"]
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Pass {
+		t.Fatal("want FAIL: resources [\"*\"] in the core group includes secrets")
+	}
+}
+
+// `apiGroups: ["*"]` reaches the core group too.
+func TestCheck_WildcardAPIGroup_FAIL(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "wildgroup", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: ["*"]
     resources: ["secrets"]
     verbs: ["get"]
 `)
-	out, err := Check(Config{
-		RepoRoot:       tmp,
-		AllowlistPaths: []string{"charts/allowed-chart/templates/clusterrole.yaml"},
-	})
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Pass {
+		t.Fatal("want FAIL: apiGroups [\"*\"] includes the core group")
+	}
+}
+
+// A block-style list is the same grant as a flow-style one.
+func TestCheck_BlockStyleResourceList_FAIL(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "blockstyle", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - pods
+      - secrets
+    verbs:
+      - get
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Pass || len(out.Hits) != 1 || out.Hits[0].Resources != "secrets" {
+		t.Fatalf("want 1 secrets hit for a block-style list, got pass=%v hits=%+v", out.Pass, out.Hits)
+	}
+}
+
+// Secrets of another API group are not core Secrets: the gate stays precise.
+func TestCheck_SecretsOfAnotherAPIGroup_PASS(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "othergroup", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets", "secretstores"]
+    verbs: ["get"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["*"]
+    verbs: ["get"]
+`)
+	out, err := Check(Config{RepoRoot: tmp})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !out.Pass {
-		t.Errorf("expected PASS for allowlisted chart, got hits: %+v", out.Hits)
+		t.Errorf("want PASS for rules outside the core group, got hits: %+v", out.Hits)
 	}
 }
 
-func TestCheck_NestedGuards_Tracked(t *testing.T) {
+// A rule the template produces from values cannot be audited from the file: fail closed.
+func TestCheck_TemplatedRule_FailsClosed(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "templated", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  {{- range .Values.extraRules }}
+  - {{ toYaml . }}
+  {{- end }}
+`)
+	if _, err := Check(Config{RepoRoot: tmp}); err == nil {
+		t.Fatal("want an error for a rule the gate cannot read, got nil (fail-open)")
+	}
+}
+
+func TestCheck_NestedGuards_FAIL(t *testing.T) {
 	tmp := t.TempDir()
 	writeChart(t, tmp, "nested", `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -161,12 +242,12 @@ rules:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !out.Pass {
-		t.Errorf("expected PASS for nested guards, got hits: %+v", out.Hits)
+	if out.Pass {
+		t.Error("want FAIL: nested guards do not make a cluster-wide grant acceptable")
 	}
 }
 
-func TestCheck_MixedGuardedAndUnguarded_PartialFAIL(t *testing.T) {
+func TestCheck_EveryGrantIsReported(t *testing.T) {
 	tmp := t.TempDir()
 	writeChart(t, tmp, "mixed", `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -184,14 +265,8 @@ rules:
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if out.Pass {
-		t.Fatal("expected FAIL for the unguarded configmaps rule")
-	}
-	if len(out.Hits) != 1 {
-		t.Fatalf("expected exactly 1 hit (the unguarded one), got %d", len(out.Hits))
-	}
-	if out.Hits[0].Resources != "configmaps" {
-		t.Errorf("expected the unguarded configmaps to be flagged, got %s", out.Hits[0].Resources)
+	if out.Pass || len(out.Hits) != 2 {
+		t.Fatalf("want 2 hits (secrets and configmaps), got pass=%v hits=%+v", out.Pass, out.Hits)
 	}
 }
 
@@ -247,21 +322,92 @@ func TestFormatOutcome_FailIncludesHitDetails(t *testing.T) {
 	}
 }
 
-// LIVE invariant: the loop-runtime-api chart — the SA deep review finding #1 was
-// about — keeps its cluster-wide grant inside the cutover guard (T5.13).
-// The whole-repo verdict is the gate's own output (`loop-runtime-ops quality
-// cluster-role-no-secrets-star`); asserting it here would pin the state of
-// charts this package does not own.
-func TestCheck_LIVE_LoopRuntimeAPIClusterRoleIsGuarded(t *testing.T) {
+// LIVE invariant: neither the loop-runtime-api chart (the SA deep review finding #1 and #1374
+// were about) nor the four operator charts grant Secrets or ConfigMaps cluster-wide, under
+// any condition. The whole-repo verdict is the gate's own output (`loop-runtime-ops quality
+// cluster-role-no-secrets-star`).
+func TestCheck_LIVE_PlatformChartsGrantNoClusterWideSecrets(t *testing.T) {
 	root := qtestutil.Root(t)
 	out, err := Check(Config{RepoRoot: root})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	for _, h := range out.Hits {
-		if strings.HasPrefix(h.File, filepath.Join("charts", "loop-runtime-api")+string(filepath.Separator)) ||
-			strings.HasPrefix(h.File, filepath.Join("infra", "helm", "loop-runtime-api")+string(filepath.Separator)) {
-			t.Errorf("loop-runtime-api grant escaped the cutover guard: %s:%d (%s)", h.File, h.Line, h.Resources)
+		for _, chart := range []string{"loop-runtime-api", "loop-runtime-tenant-operator", "loop-runtime-app-operator",
+			"loop-runtime-preview-operator", "loop-runtime-platform-operator"} {
+			if strings.HasPrefix(h.File, filepath.Join("charts", chart)+string(filepath.Separator)) {
+				t.Errorf("%s grants %s cluster-wide: %s:%d", chart, h.Resources, h.File, h.Line)
+			}
 		}
+	}
+}
+
+// Both branches of a conditional that switches a rule's resources are audited: the
+// else branch is the one a values file renders.
+func TestCheck_ResourcesSwitchedByAConditional_FAIL(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "switched", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: [""]
+    {{- if .Values.pods }}
+    resources: ["pods"]
+    {{- else }}
+    resources: ["configmaps"]
+    {{- end }}
+    verbs: ["get"]
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out.Pass || len(out.Hits) != 1 || out.Hits[0].Resources != "configmaps" {
+		t.Fatalf("want 1 configmaps hit from the else branch, got pass=%v hits=%+v", out.Pass, out.Hits)
+	}
+}
+
+// A template action that writes YAML (toYaml, include, tpl) inside rules writes rules the
+// file does not show: fail closed, even when the rules around it parse.
+func TestCheck_RulesWrittenByAnAction_FailsClosed(t *testing.T) {
+	for name, line := range map[string]string{
+		"toYaml at the list's indentation": `  {{- toYaml .Values.extraRules | nindent 2 }}`,
+		"include inside a rule":            `    {{- include "extra.resources" . | nindent 4 }}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			writeChart(t, tmp, "extra", `apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+`+line+"\n")
+			if out, err := Check(Config{RepoRoot: tmp}); err == nil {
+				t.Fatalf("want an error for rules an action writes, got nil (fail-open): %+v", out)
+			}
+		})
+	}
+}
+
+// The labels every chart writes with include stay readable: an action that writes YAML
+// outside rules is not a rule.
+func TestCheck_IncludedLabels_PASS(t *testing.T) {
+	tmp := t.TempDir()
+	writeChart(t, tmp, "labels", `{{- if .Values.rbac.create }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: x
+  labels:
+    {{- include "x.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+{{- end }}
+`)
+	out, err := Check(Config{RepoRoot: tmp})
+	if err != nil || !out.Pass {
+		t.Fatalf("want PASS, got pass=%v err=%v hits=%+v", out.Pass, err, out.Hits)
 	}
 }

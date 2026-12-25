@@ -1,0 +1,107 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+    runtime.getloopscale.com/schema-generation: "1"
+  name: ownershiproots.runtime.getloopscale.com
+spec:
+  group: runtime.getloopscale.com
+  names:
+    kind: OwnershipRoot
+    listKind: OwnershipRootList
+    plural: ownershiproots
+    singular: ownershiproot
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.component
+      name: Component
+      type: string
+    - jsonPath: .spec.unit
+      name: Unit
+      type: string
+    - jsonPath: .spec.revision
+      name: Revision
+      type: integer
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          OwnershipRoot is an object everything one unit of a revision runs hangs from by owner
+          reference, in the environment's application namespace. It has no controller and no
+          status: the cell operator creates it for a revision, records it in the environment's
+          barrier record (operators/internal/roots), and deletes it in the foreground to retire it,
+          so the garbage collector removes its dependents. Only the cell operator creates or deletes
+          one, and its spec never changes: a unit whose content changes gets a new root.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              OwnershipRootSpec ties a root to the release it was created for and the unit it stands
+              for, for the garbage collector's owner chain and for diagnosis.
+            properties:
+              component:
+                description: Component is the name of the unit in the revision's snapshot.
+                maxLength: 253
+                minLength: 1
+                type: string
+              content:
+                description: 'Content is the digest of what the unit runs: hex SHA-256.'
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              releaseUID:
+                description: ReleaseUID is the UID of the EnvironmentRelease the root
+                  was created for.
+                maxLength: 36
+                minLength: 1
+                type: string
+              revision:
+                description: Revision is the revision the root was created for.
+                format: int64
+                minimum: 1
+                type: integer
+              unit:
+                description: |-
+                  OwnershipUnit is the kind of unit an ownership root stands for (§3 of the operator
+                  design): what a revision's snapshot groups under one root.
+                enum:
+                - component
+                - workload
+                - canary
+                - routes
+                - domain
+                type: string
+            required:
+            - component
+            - content
+            - releaseUID
+            - revision
+            - unit
+            type: object
+            x-kubernetes-validations:
+            - message: the spec of an ownership root is immutable
+              rule: self == oldSelf
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

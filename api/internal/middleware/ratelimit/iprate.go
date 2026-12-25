@@ -76,7 +76,7 @@ import (
 
 // IPRateLimiter holds the per-IP counters.
 type IPRateLimiter struct {
-	counter  *slidingwindow.Counter
+	counter  slidingwindow.Limiter
 	resolver clientip.Resolver
 }
 
@@ -92,6 +92,9 @@ type IPRateLimitConfig struct {
 	TrustedProxyCIDRs []*net.IPNet
 	// Clock is the time source; nil means time.Now.
 	Clock func() time.Time
+	// Counters builds the counter; nil keeps it in this process. With a shared
+	// store every replica charges the same count (#430).
+	Counters slidingwindow.Factory
 }
 
 // NewIPRateLimiter builds a limiter with the given config.
@@ -104,8 +107,12 @@ func NewIPRateLimiter(cfg IPRateLimitConfig) *IPRateLimiter {
 	if window == 0 {
 		window = 1 * time.Minute
 	}
+	counters := cfg.Counters
+	if counters == nil {
+		counters = slidingwindow.InMemory
+	}
 	return &IPRateLimiter{
-		counter:  slidingwindow.New(limit, window, cfg.Clock),
+		counter:  counters("address", limit, window, cfg.Clock),
 		resolver: clientip.NewResolver(cfg.TrustedProxyCIDRs),
 	}
 }

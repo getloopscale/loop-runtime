@@ -30,7 +30,7 @@ log() { printf '[wiring-configmap] %s\n' "$*" >&2; }
 # Internal in-cluster URLs (constants from K8s service-DNS naming convention).
 GITEA_INTERNAL_URL="${LOOP_RUNTIME_GITEA_INTERNAL_URL:-http://gitea-http.loop-runtime-system.svc.cluster.local:3000}"
 GRAFANA_INTERNAL_URL="${LOOP_RUNTIME_GRAFANA_INTERNAL_URL:-http://grafana.monitoring.svc.cluster.local:3000}"
-PROMETHEUS_INTERNAL_URL="${LOOP_RUNTIME_PROMETHEUS_INTERNAL_URL:-http://prometheus-server.monitoring.svc.cluster.local:80}"
+PROMETHEUS_INTERNAL_URL="${LOOP_RUNTIME_PROMETHEUS_INTERNAL_URL:-http://metrics-store.monitoring.svc.cluster.local:9090}"
 
 # Resolve ingress IPs from kubectl if not provided.
 if [[ -z "${LOOP_RUNTIME_MGMT_INGRESS_IP:-}" ]]; then

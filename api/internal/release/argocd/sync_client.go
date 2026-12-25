@@ -5,6 +5,7 @@
 package argocd
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -14,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -123,6 +125,8 @@ func (c *SyncClient) ValidateToken(ctx context.Context) error {
 	resp, err := c.do(ctx, http.MethodGet, "/api/v1/session/userinfo", nil)
 	var statusErr *apiStatusError
 	switch {
+	case errors.As(err, &statusErr) && statusErr.code == http.StatusForbidden:
+		return loopruntimeerrors.ErrDeployServiceAuthFailed
 	case errors.As(err, &statusErr):
 		// Only a rejected token fails validation; any other status says the
 		// service answered, which is what this startup check establishes.
@@ -187,7 +191,7 @@ func (c *SyncClient) TriggerSync(ctx context.Context, appName string) error {
 			trace.WithAttributes(attribute.String("error", err.Error())))
 	}
 
-	resp, err := c.do(ctx, http.MethodPost, "/api/v1/applications/"+appName+"/sync", strings.NewReader(`{"prune": true}`))
+	resp, err := c.appDo(ctx, http.MethodPost, appName, "/api/v1/applications/"+appName+"/sync", strings.NewReader(`{"prune": true}`))
 	if err == nil {
 		drainAndClose(resp)
 		return nil
@@ -304,7 +308,7 @@ func (c *SyncClient) ForceReconcile(ctx context.Context, appName string) error {
 // refresh GETs the Application with ?refresh=<mode>, which makes ArgoCD
 // recompute (hard also re-fetches the repo). Nothing is mutated.
 func (c *SyncClient) refresh(ctx context.Context, op, appName, mode string) error {
-	resp, err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+appName+"?refresh="+mode, nil)
+	resp, err := c.appDo(ctx, http.MethodGet, appName, "/api/v1/applications/"+appName+"?refresh="+mode, nil)
 	var statusErr *apiStatusError
 	switch {
 	case errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound:
@@ -320,7 +324,7 @@ func (c *SyncClient) refresh(ctx context.Context, op, appName, mode string) erro
 // MEET-2026-03-29-019: Used when TriggerSync returns ErrSyncOperationInProgress
 // and the operation is stuck. This clears the operation lock so a new sync can start.
 func (c *SyncClient) TerminateOperation(ctx context.Context, appName string) error {
-	resp, err := c.do(ctx, http.MethodDelete, "/api/v1/applications/"+appName+"/operation", nil)
+	resp, err := c.appDo(ctx, http.MethodDelete, appName, "/api/v1/applications/"+appName+"/operation", nil)
 	var statusErr *apiStatusError
 	switch {
 	case errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound:
@@ -360,6 +364,54 @@ func (c *SyncClient) WaitForSync(ctx context.Context, appName string, timeout ti
 		case <-time.After(pollInterval):
 			// continue polling
 		}
+	}
+}
+
+// syncClockSkew is how far Argo CD's clock may be behind the caller's when SyncAppliedSince
+// compares the start of an operation with the time the caller asked for the sync.
+const syncClockSkew = 2 * time.Second
+
+// SyncAppliedSince reports whether the Application's last operation started at since or
+// later and succeeded: the sync the caller started then has applied. A sync started then
+// that failed is an error with Argo CD's message. Read-only.
+//
+// While the Application holds an operation (the API server sets it when it accepts a sync,
+// and the controller clears it when the sync ends), the state it shows is the one before:
+// a sync that ended within syncClockSkew before the request would pass for the requested
+// one, so nothing is applied yet (#1352).
+func (c *SyncClient) SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error) {
+	resp, err := c.getApplication(ctx, "sync applied", appName)
+	if err != nil {
+		return false, err
+	}
+	defer drainAndClose(resp)
+	var app struct {
+		Operation json.RawMessage `json:"operation"`
+		Status    struct {
+			OperationState *struct {
+				Phase     string    `json:"phase"`
+				Message   string    `json:"message"`
+				StartedAt time.Time `json:"startedAt"`
+			} `json:"operationState"`
+		} `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
+		return false, fmt.Errorf("sync applied: decode %q: %w", appName, err)
+	}
+	if pending := bytes.TrimSpace(app.Operation); len(pending) > 0 && !bytes.Equal(pending, []byte("null")) {
+		return false, nil
+	}
+	op := app.Status.OperationState
+	if op == nil || op.StartedAt.IsZero() || op.StartedAt.Before(since.Add(-syncClockSkew)) {
+		return false, nil
+	}
+	switch op.Phase {
+	case "Succeeded":
+		return true, nil
+	case "Failed", "Error":
+		return false, fmt.Errorf("sync applied: the sync of %q started at %s ended %s: %s", appName, op.StartedAt.Format(time.RFC3339), op.Phase, op.Message)
+	default:
+		return false, nil
 	}
 }
 
@@ -467,7 +519,7 @@ func (c *SyncClient) GetSyncRevision(ctx context.Context, appName string) (strin
 
 // getApplication GETs one Application; a missing one is reported by name.
 func (c *SyncClient) getApplication(ctx context.Context, op, appName string) (*http.Response, error) {
-	resp, err := c.do(ctx, http.MethodGet, "/api/v1/applications/"+appName, nil)
+	resp, err := c.appDo(ctx, http.MethodGet, appName, "/api/v1/applications/"+appName, nil)
 	var statusErr *apiStatusError
 	switch {
 	case errors.As(err, &statusErr) && statusErr.code == http.StatusNotFound:
@@ -493,9 +545,10 @@ func (e *apiStatusError) Error() string {
 }
 
 // do sends one authenticated request to the ArgoCD API and applies the
-// handling every call shares. A 401/403 notifies the token provider — so a
-// minting provider refreshes an expired token whichever call observed it —
-// and returns ErrDeployServiceAuthFailed. Any other status >= 400 is an
+// handling every call shares. A 401 (Argo CD's answer to a token it does not
+// accept) notifies the token provider, so a minting provider refreshes an
+// expired token whichever call observed it, and returns
+// ErrDeployServiceAuthFailed. Any other status >= 400, 403 included, is an
 // *apiStatusError carrying the start of the body. On success the caller owns
 // resp.Body.
 func (c *SyncClient) do(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
@@ -520,7 +573,7 @@ func (c *SyncClient) do(ctx context.Context, method, path string, body io.Reader
 		return resp, nil
 	}
 	defer drainAndClose(resp)
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusUnauthorized {
 		// CHG-2026-04-30-DOGFOOD-LOCAL-HEAL NEW-15: the minting provider mints
 		// a fresh token; the static one is not a notifier.
 		if notifier, ok := c.tokenProvider.(AuthFailureNotifier); ok {
@@ -530,6 +583,58 @@ func (c *SyncClient) do(ctx context.Context, method, path string, body io.Reader
 	}
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 	return nil, &apiStatusError{code: resp.StatusCode, body: string(snippet)}
+}
+
+// appDo is do for a request on one Application. Argo CD answers 403
+// "permission denied" both for an Application the token may not act on and for
+// one that does not exist, so it never reveals which (Observed on staging,
+// getloopscale/loop-runtime#1502). A 403 here is resolved by listing the
+// Applications of that name, which shows only those the token may see: none
+// means the Application is missing, reported as a 404 *apiStatusError, which
+// every caller already reads as "not found"; one means the token may see it and
+// was refused the action, ErrDeployServiceAuthFailed. Neither tells the token
+// provider: the token was accepted.
+func (c *SyncClient) appDo(ctx context.Context, method, appName, path string, body io.Reader) (*http.Response, error) {
+	resp, err := c.do(ctx, method, path, body)
+	var statusErr *apiStatusError
+	if !errors.As(err, &statusErr) || statusErr.code != http.StatusForbidden {
+		return resp, err
+	}
+	visible, lookupErr := c.applicationVisible(ctx, appName)
+	switch {
+	case lookupErr != nil:
+		return nil, withOp("look up the application after a 403", lookupErr)
+	case visible:
+		return nil, fmt.Errorf("%w: Argo CD refused %s on application %q: %s", loopruntimeerrors.ErrDeployServiceAuthFailed, method, appName, statusErr.body)
+	default:
+		return nil, &apiStatusError{code: http.StatusNotFound, body: fmt.Sprintf("Argo CD answered 403 on application %q and lists none of that name", appName)}
+	}
+}
+
+// applicationVisible reports whether the list of Applications named appName,
+// as the token sees it, holds one.
+func (c *SyncClient) applicationVisible(ctx context.Context, appName string) (bool, error) {
+	resp, err := c.do(ctx, http.MethodGet, "/api/v1/applications?name="+url.QueryEscape(appName), nil)
+	if err != nil {
+		return false, err
+	}
+	defer drainAndClose(resp)
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return false, fmt.Errorf("decode the applications named %q: %w", appName, err)
+	}
+	for _, item := range list.Items {
+		if item.Metadata.Name == appName {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // drainAndClose reads what is left of a body so the connection can be reused.

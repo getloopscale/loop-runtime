@@ -7,12 +7,14 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/scrub"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/pkg/naming"
@@ -43,7 +45,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	if err != nil {
 		r.logger.Error("reconcile loop: failed to get build apps",
 			"build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, "Failed to read build apps from database")
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read build apps from database")
 		return
 	}
 
@@ -51,7 +53,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	for _, app := range apps {
 		buildApps = append(buildApps, deploycontracts.BuildAppRelease(
 			r.cfg.RegistryURL, build.TenantID, build.ProjectID, app.Name,
-			build.CommitSHA, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
+			build.CommitSHA, build.ID, build.Environment, r.cfg.BaseDomain, app.Type, app.Rendering,
 		))
 	}
 
@@ -65,6 +67,13 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// stored reuse.
 	applyReusedImages(buildApps, apps)
 	enrichAppReleasesWithAttestation(buildApps, status)
+
+	// The size cap of the plan, before any release: an image over it is
+	// deleted and the build fails, so the app keeps its current release (#681).
+	if code, refusal := r.imageSizeRefusal(ctx, build, buildApps); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
+		return
+	}
 
 	// F-010: shared manifest building function (includes custom domains).
 	// CODE-002: errors are fatal — prevents silent IngressRoute erasure.
@@ -92,7 +101,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	})
 	if err != nil {
 		r.logger.Error("reconcile loop: manifest building failed", "build_id", build.ID, "error", err)
-		r.failBuild(ctx, build, manifestFailureReason(err))
+		r.failBuild(ctx, build, events.FailureManifest, manifestFailureReason(err))
 		return
 	}
 
@@ -100,27 +109,44 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 	// Plan v1.2 T3.1 — Render now returns (string, error). Empty ClusterIssuerName
 	// (config wiring bug) used to panic the reconcile loop; now we fail the build
 	// gracefully so the platform can recover.
-	renderedManifests, renderErr := manifests.Render(manifests.RenderInput{
-		TenantID:          build.TenantID,
-		ProjectID:         build.ProjectID,
-		Environment:       build.Environment,
-		BuildID:           build.ID,
-		ReleaseID:         "",
-		BaseDomain:        r.cfg.BaseDomain,
-		ClusterIssuerName: r.cfg.ClusterIssuer, // B14
-		Apps:              manifestApps,
-		// argo-rollouts-progressive-delivery-plan T1.2 — Progressive delivery wiring.
-		// Plan defaults to "starter" inside the renderer when empty (V1: tenant
-		// plan lookup is YAGNI — fixed conservative steps work for all tiers
-		// until real plan-aware behavior is needed). PrometheusAddress,
-		// ProgressiveDelivery and LeanResources come from Config.
+	plan, err := r.resolvePlan(ctx, build.TenantID)
+	if err != nil {
+		r.logger.Error("reconcile loop: tenant plan lookup failed", "build_id", build.ID, "error", err)
+		r.failBuild(ctx, build, events.FailurePlatform, "Failed to read the tenant's plan")
+		return
+	}
+	renderInput := manifests.RenderInput{
+		TenantID:              build.TenantID,
+		ProjectID:             build.ProjectID,
+		Environment:           build.Environment,
+		BuildID:               build.ID,
+		ReleaseID:             "",
+		BaseDomain:            r.cfg.BaseDomain,
+		ClusterIssuerName:     r.cfg.ClusterIssuer, // B14
+		CustomDomainTLSAtEdge: r.cfg.CustomDomainTLSAtEdge,
+		Apps:                  manifestApps,
+		// The tenant's plan picks the canary steps and the pods' PriorityClass,
+		// the same plan every later render of this release reads (#682).
+		// PrometheusAddress, ProgressiveDelivery and LeanResources come from Config.
+		// Its app_request_body_mb caps the routes' request body (#678).
+		Plan:                plan.Name,
+		AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		PrometheusAddress:   r.cfg.PrometheusAddress,
 		ProgressiveDelivery: r.cfg.ProgressiveDelivery,
 		LeanResources:       r.cfg.LeanResources,
-	})
+	}
+	renderedManifests, renderErr := manifests.Render(renderInput)
 	if renderErr != nil {
 		r.logger.Error("reconcile loop: manifests.Render failed", "build_id", build.ID, "error", renderErr)
-		r.failBuild(ctx, build, "Failed to render manifests — platform configuration error")
+		r.failBuild(ctx, build, events.FailureManifest, "Failed to render manifests — platform configuration error")
+		return
+	}
+
+	// The cell must reach what the release adds before anything is written to
+	// GitOps; otherwise its pods wait for a node and the deploy times out five
+	// minutes later (#1027).
+	if code, refusal := r.capacityRefusal(ctx, build, renderInput); refusal != "" {
+		r.failBuild(ctx, build, code, refusal)
 		return
 	}
 
@@ -146,7 +172,7 @@ func (r *BuildReconcileLoop) onWorkflowSucceeded(ctx context.Context, build *db.
 			r.logger.Error("reconcile loop: build completion failed after max attempts, failing build",
 				"build_id", build.ID, "attempts", attempts, "error", err)
 			r.completionAttempts.Delete(build.ID)
-			r.failBuild(ctx, build, fmt.Sprintf("Build completion processing failed after %d attempts: %v", attempts, err))
+			r.failBuild(ctx, build, events.FailurePlatform, fmt.Sprintf("Build completion processing failed after %d attempts: %v", attempts, err))
 			return
 		}
 
@@ -234,6 +260,11 @@ func enrichAppReleasesWithAttestation(apps []deploycontracts.AppRelease, status 
 		if signOutputs, ok := status.Outputs[signStep]; ok {
 			if sig := signOutputs["signature"]; sig != "" {
 				apps[i].ImageSignature = sig
+				// The signing step writes "<the tag the workflow pushed>@<digest>": that
+				// tag, not one rebuilt from the current scheme, is what the build pushed.
+				if ref, _, ok := strings.Cut(sig, "@"); ok && ref != "" {
+					apps[i].ImageDigest = ref
+				}
 				now := time.Now().UTC()
 				apps[i].ImageSignedAt = &now
 			}
@@ -313,6 +344,9 @@ func applyReusedImages(apps []deploycontracts.AppRelease, specs []db.BuildAppSpe
 		}
 		signedAt := img.SignedAt
 		apps[i].ImageReused = true
+		// This build pushed no tag (naming.BuildImageTag) for the app: the reference
+		// it records is the reused image by digest.
+		apps[i].ImageDigest = repositoryOf(apps[i].ImageDigest) + "@" + img.Digest
 		apps[i].ImageDigestSHA256 = img.Digest
 		apps[i].ImageSignature = img.Signature
 		apps[i].ImageSignedAt = &signedAt
@@ -320,6 +354,16 @@ func applyReusedImages(apps []deploycontracts.AppRelease, specs []db.BuildAppSpe
 		apps[i].SBOMFormat = img.SBOMFormat
 		apps[i].SBOMComponentCount = img.SBOMComponentCount
 	}
+}
+
+// repositoryOf returns an image reference without its tag: the tag follows the last ':'
+// after the last '/', so a registry port stays.
+func repositoryOf(ref string) string {
+	slash := strings.LastIndex(ref, "/")
+	if colon := strings.LastIndex(ref, ":"); colon > slash {
+		return ref[:colon]
+	}
+	return ref
 }
 
 // emitSigstoreObservations is the metric-emission half of the
@@ -363,18 +407,16 @@ func emitSigstoreObservations(status *deploycontracts.WorkflowStatus, appName, r
 	}
 
 	// attest_total: success when the attest step produced a non-null URL.
-	// Empty / "unknown" URL counts as failure with Rekor attribution.
-	attestStep := naming.AttestStepName(appName)
-	attestOK := false
-	var attestComponent string
-	if _, ok := status.Outputs[attestStep]; ok {
-		if rekorURL != "" {
-			attestOK = true
-		} else {
-			attestComponent = "rekor"
-		}
+	// Empty / "unknown" URL counts as failure with Rekor attribution. A build without
+	// the step (attestation off, or a reused image) had no URL to persist.
+	if _, ok := status.Outputs[naming.AttestStepName(appName)]; !ok {
+		return
 	}
-	metrics.ObserveCosignAttest(attestOK, attestComponent)
+	if rekorURL != "" {
+		metrics.ObserveCosignAttest(true, "")
+	} else {
+		metrics.ObserveCosignAttest(false, "rekor")
+	}
 
 	// rekor_url null/populated SLI counter.
 	metrics.ObserveRekorURLPersist(rekorURL)

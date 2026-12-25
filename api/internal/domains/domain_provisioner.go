@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -79,33 +81,78 @@ type DomainBuildReader interface {
 
 // DomainProvisioner picks up verified domains and provisions them via manifest re-render + gitops push.
 // Also handles domain removal (removing → gitops cleanup → row deletion).
-// Runs every 30 seconds.
+// Scans every 30 seconds, and at once when Wake is called. Between scans a short step
+// reads the syncs it is waiting for, so a domain waits for Argo CD, not for a scan (#1352).
 // MEET-2026-04-05-033: Background service — verify endpoint is DNS-only, provisioning is async.
 // MEET-2026-04-06-034: Full implementation with manifest rendering and gitops push.
 type DomainProvisioner struct {
-	store          DomainProvisionerStore
-	releaseStore   DomainReleaseReader
-	buildStore     DomainBuildReader
-	gitops         deploycontracts.GitOpsPusher
-	locker         deploycontracts.EnvironmentLocker
-	logger         *slog.Logger
-	baseDomain     string
-	registryURL    string
-	clusterIssuer  string // B14 (MEET-2026-04-23-058): required for manifest rendering
-	prometheusAddr string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
-	progressive    bool   // Config.ProgressiveDelivery (D8)
-	leanResources  bool   // Config.LeanResources (T-08)
-	interval       time.Duration
-	cfZone         CFZoneStatusChecker // nil = v1 only, non-nil = v2 CF Zone polling
-	savedScaling   SavedScaling        // nil = render the build's scaling
-	sync           SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
-	latest         LatestReleases      // nil = a release being delivered is not looked for
+	store                 DomainProvisionerStore
+	releaseStore          DomainReleaseReader
+	buildStore            DomainBuildReader
+	gitops                deploycontracts.GitOpsPusher
+	locker                deploycontracts.EnvironmentLocker
+	logger                *slog.Logger
+	baseDomain            string
+	registryURL           string
+	clusterIssuer         string // B14 (MEET-2026-04-23-058): required for manifest rendering
+	prometheusAddr        string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
+	progressive           bool   // Config.ProgressiveDelivery (D8)
+	leanResources         bool   // Config.LeanResources (T-08)
+	customDomainTLSAtEdge bool   // Config.CustomDomainTLSAtEdge (#991)
+	interval              time.Duration
+	syncPoll              time.Duration       // the short step's interval (followWaiting)
+	wake                  chan struct{}       // a scan requested by Wake; one pending at most
+	cfZone                CFZoneStatusChecker // nil = v1 only, non-nil = v2 CF Zone polling
+	savedScaling          SavedScaling        // nil = render the build's scaling
+	sync                  SyncTrigger         // nil = push only; nothing reaches the cell until the next sync
+	latest                LatestReleases      // nil = a release being delivered is not looked for
+	plans                 manifests.TenantPlanSource
+	// syncLandTimeout bounds how long a domain waits for the sync a push started to land
+	// (awaitSync); a test sets its own.
+	syncLandTimeout time.Duration
+	// waiting holds the syncs this provisioner started and has not seen land, by domain
+	// and step. The loop reads each once a tick and goes on to the next domain.
+	waitingMu sync.Mutex
+	waiting   map[string]syncWait
 }
 
-// SyncTrigger starts the Argo CD sync of an Application.
+// syncWait is a sync the provisioner started: when, until when it waits for it, and the
+// domain and workloads it waits for, which the short step needs to finish without a scan.
+type syncWait struct {
+	since, deadline time.Time
+	domain          ports.CustomDomain
+	healthOf        []string
+}
+
+// The keys of the syncs a domain waits for, by step, followed by the domain's ID: a name
+// removed and added again is another registration, with waits of its own.
+const (
+	provisionKeyPrefix = "provision/"
+	removeKeyPrefix    = "remove/"
+)
+
+// SyncTrigger starts the Argo CD sync of an Application, and tells when a sync started
+// since a time has applied. Starting a sync is not applying it: Argo CD may hold the
+// operation in its queue for minutes.
 type SyncTrigger interface {
 	TriggerSync(ctx context.Context, appName string) error
+	// SyncAppliedSince reports whether a sync operation that started at since or later
+	// has succeeded; an error says one failed or the Application cannot be read.
+	SyncAppliedSince(ctx context.Context, appName string, since time.Time) (bool, error)
+	// GetAppStatus reports whether the Application is synced and the Deployments of
+	// deployedApps healthy.
+	GetAppStatus(ctx context.Context, appName string, deployedApps []string) (synced bool, healthy bool, err error)
 }
+
+// defaultSyncLandTimeout is how long a domain waits for its sync to land before the
+// provisioner pushes and syncs again.
+const defaultSyncLandTimeout = 5 * time.Minute
+
+// defaultSyncPollInterval is how often the short step reads the syncs the provisioner
+// waits for. Argo CD applies a domain's sync in seconds when its queue is empty; the scan's
+// 30 seconds added up to a minute to every add and removal (#1352). Each read is one call
+// per waiting domain, and none when nothing waits.
+const defaultSyncPollInterval = 2 * time.Second
 
 // WithSync makes the provisioner sync the environment after each push. The
 // Application of an environment has no automated sync, so a push alone leaves
@@ -154,19 +201,84 @@ func (p *DomainProvisioner) pushUnderLock(ctx context.Context, opts deploycontra
 	return nil
 }
 
-// syncEnvironment starts the sync of the domain's environment.
-func (p *DomainProvisioner) syncEnvironment(ctx context.Context, d ports.CustomDomain) error {
-	if p.sync == nil {
-		return nil
-	}
+// startSync requests the sync of the domain's environment and records it under key, so
+// later ticks can tell when it has landed (awaitSync). It does not wait: a domain went
+// active while its sync sat in Argo CD's queue, and its host answered 404 for minutes
+// (#962), and a wait inside the loop would hold every other domain behind it.
+func (p *DomainProvisioner) startSync(ctx context.Context, key string, d ports.CustomDomain, healthOf []string) error {
 	appName, err := naming.ArgoAppName(d.TenantID, d.ProjectName, d.Environment)
 	if err != nil {
 		return fmt.Errorf("argocd application name: %w", err)
 	}
+	since := time.Now()
 	if err := p.sync.TriggerSync(ctx, appName); err != nil {
 		return fmt.Errorf("sync %s: %w", appName, err)
 	}
+	timeout := p.syncLandTimeout
+	if timeout <= 0 {
+		timeout = defaultSyncLandTimeout
+	}
+	p.waitingMu.Lock()
+	defer p.waitingMu.Unlock()
+	if p.waiting == nil {
+		p.waiting = map[string]syncWait{}
+	}
+	p.waiting[key] = syncWait{since: since, deadline: since.Add(timeout), domain: d, healthOf: healthOf}
+	p.logger.Info("domain provisioner: sync requested", "key", key, "app", appName, "requested_at", since.UTC().Format(time.RFC3339Nano))
 	return nil
+}
+
+// forget drops the sync recorded under key, if any.
+func (p *DomainProvisioner) forget(key string) {
+	p.waitingMu.Lock()
+	delete(p.waiting, key)
+	p.waitingMu.Unlock()
+}
+
+// awaitSync reads, once, whether the sync recorded under key has landed: an operation
+// started since the request succeeded, the Application is synced, and, when
+// healthOf names workloads (manifests.WorkloadName), they are healthy. waiting is false
+// when no sync is recorded. A sync that failed, or did not land by its deadline, is forgotten and returned
+// as an error, so the next tick pushes and syncs again. A read that fails is not taken for
+// landed: the domain keeps waiting until its deadline.
+func (p *DomainProvisioner) awaitSync(ctx context.Context, key string, d ports.CustomDomain, healthOf []string) (waiting, landed bool, err error) {
+	p.waitingMu.Lock()
+	w, ok := p.waiting[key]
+	p.waitingMu.Unlock()
+	if !ok {
+		return false, false, nil
+	}
+	forget := func() { p.forget(key) }
+	appName, err := naming.ArgoAppName(d.TenantID, d.ProjectName, d.Environment)
+	if err != nil {
+		forget()
+		return true, false, fmt.Errorf("argocd application name: %w", err)
+	}
+	applied, err := p.sync.SyncAppliedSince(ctx, appName, w.since)
+	if err != nil {
+		forget()
+		return true, false, fmt.Errorf("sync %s: %w", appName, err)
+	}
+	if applied {
+		synced, healthy, statusErr := p.sync.GetAppStatus(ctx, appName, healthOf)
+		switch {
+		case statusErr != nil:
+			p.logger.Warn("domain provisioner: the application's status cannot be read, still waiting",
+				"app", appName, "error", statusErr)
+		case synced && (healthy || len(healthOf) == 0):
+			forget()
+			// How long a domain waits on Argo CD, from the request to the tick that saw it
+			// applied and healthy: the number #962 and #969 compare with the refresh interval.
+			p.logger.Info("domain provisioner: sync landed", "key", key, "app", appName,
+				"requested_at", w.since.UTC().Format(time.RFC3339Nano), "waited_seconds", time.Since(w.since).Seconds())
+			return true, true, nil
+		}
+	}
+	if time.Now().After(w.deadline) {
+		forget()
+		return true, false, fmt.Errorf("sync %s requested at %s has not landed by %s", appName, w.since.Format(time.RFC3339), w.deadline.Format(time.RFC3339))
+	}
+	return true, false, nil
 }
 
 // SavedScaling overlays the saved scaling configuration of an environment on
@@ -198,15 +310,23 @@ func (p *DomainProvisioner) withSavedScaling(ctx context.Context, d ports.Custom
 
 // DomainProvisionerConfig holds configuration for the domain provisioner.
 type DomainProvisionerConfig struct {
-	Interval          time.Duration
-	BaseDomain        string
-	RegistryURL       string
-	ClusterIssuer     string // B14: ClusterIssuer for Certificate CRs
-	PrometheusAddress string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
+	Interval time.Duration
+	// SyncPollInterval is the short step's interval: how often the syncs the provisioner
+	// waits for are read between scans. Zero means defaultSyncPollInterval.
+	SyncPollInterval      time.Duration
+	BaseDomain            string
+	RegistryURL           string
+	ClusterIssuer         string // B14: ClusterIssuer for Certificate CRs
+	CustomDomainTLSAtEdge bool   // Config.CustomDomainTLSAtEdge (#991)
+	PrometheusAddress     string // argo-rollouts-progressive-delivery-plan T1.2 (D6)
 	// ProgressiveDelivery and LeanResources are copied into every RenderInput
 	// the provisioner builds (Config.ProgressiveDelivery / Config.LeanResources).
 	ProgressiveDelivery bool
 	LeanResources       bool
+	// Plans answers the tenant's plan, which picks its pods' PriorityClass and
+	// canary steps (#682), and the plan's body cap on the routes (#678).
+	// Required: a render without it fails.
+	Plans manifests.TenantPlanSource
 }
 
 // DefaultDomainProvisionerConfig returns sensible defaults.
@@ -230,20 +350,28 @@ func NewDomainProvisioner(
 	if interval == 0 {
 		interval = 30 * time.Second
 	}
+	syncPoll := cfg.SyncPollInterval
+	if syncPoll <= 0 {
+		syncPoll = defaultSyncPollInterval
+	}
 	return &DomainProvisioner{
-		store:          store,
-		releaseStore:   releaseStore,
-		buildStore:     buildStore,
-		gitops:         gitops,
-		locker:         locker,
-		logger:         logger,
-		baseDomain:     cfg.BaseDomain,
-		registryURL:    cfg.RegistryURL,
-		clusterIssuer:  cfg.ClusterIssuer,     // B14
-		prometheusAddr: cfg.PrometheusAddress, // argo-rollouts-progressive-delivery-plan T1.2
-		progressive:    cfg.ProgressiveDelivery,
-		leanResources:  cfg.LeanResources,
-		interval:       interval,
+		store:                 store,
+		releaseStore:          releaseStore,
+		buildStore:            buildStore,
+		gitops:                gitops,
+		locker:                locker,
+		logger:                logger,
+		baseDomain:            cfg.BaseDomain,
+		registryURL:           cfg.RegistryURL,
+		clusterIssuer:         cfg.ClusterIssuer,     // B14
+		prometheusAddr:        cfg.PrometheusAddress, // argo-rollouts-progressive-delivery-plan T1.2
+		progressive:           cfg.ProgressiveDelivery,
+		leanResources:         cfg.LeanResources,
+		customDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge,
+		interval:              interval,
+		syncPoll:              syncPoll,
+		wake:                  make(chan struct{}, 1),
+		plans:                 cfg.Plans,
 	}
 }
 
@@ -253,12 +381,25 @@ func (p *DomainProvisioner) WithCFZone(cfZone CFZoneStatusChecker) *DomainProvis
 	return p
 }
 
-// Start runs the provisioner loop until the context is cancelled.
+// Wake asks for a scan now instead of at the next interval. The listener of the domain
+// work channel calls it when a domain is marked verified or removing (DomainWorkChannel).
+// It never blocks: a scan already pending covers any number of calls.
+func (p *DomainProvisioner) Wake() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Start runs the provisioner loop until the context is cancelled. One goroutine runs the
+// scans and the short step, so they never handle a domain at the same time.
 func (p *DomainProvisioner) Start(ctx context.Context) {
 	ticker := time.NewTicker(p.interval)
 	defer ticker.Stop()
+	poll := time.NewTicker(p.syncPoll)
+	defer poll.Stop()
 
-	p.logger.Info("domain provisioner started", "interval", p.interval)
+	p.logger.Info("domain provisioner started", "interval", p.interval, "sync_poll_interval", p.syncPoll)
 
 	for {
 		select {
@@ -266,12 +407,71 @@ func (p *DomainProvisioner) Start(ctx context.Context) {
 			p.logger.Info("domain provisioner stopped")
 			return
 		case <-ticker.C:
-			p.processVerified(ctx) // v1: TXT-verified → provisioning
-			p.processProvisioning(ctx)
-			p.processPendingNS(ctx) // v2: check CF zone activation
-			p.processNSActive(ctx)  // v2: ns_active → provisioning (same as verified)
-			p.processRemoving(ctx)
+			p.ProcessOnce(ctx)
+		case <-p.wake:
+			p.ProcessOnce(ctx)
+		case <-poll.C:
+			p.followWaiting(ctx)
 		}
+	}
+}
+
+// followWaiting is the short step: it reads, once each, the syncs the provisioner is waiting
+// for, and finishes the domains whose sync landed, the same way a scan would. A sync that
+// failed or passed its deadline is forgotten, and the next scan pushes and syncs again. A
+// removal is finished only for a row the store still has in removing under the same ID:
+// the scan finishes only the rows FindRemoving returns, and so does this step.
+func (p *DomainProvisioner) followWaiting(ctx context.Context) {
+	p.waitingMu.Lock()
+	keys := make([]string, 0, len(p.waiting))
+	for key := range p.waiting {
+		keys = append(keys, key)
+	}
+	p.waitingMu.Unlock()
+	slices.Sort(keys)
+
+	var removed []syncWait
+	for _, key := range keys {
+		if ctx.Err() != nil {
+			return
+		}
+		p.waitingMu.Lock()
+		w, ok := p.waiting[key]
+		p.waitingMu.Unlock()
+		if !ok {
+			continue
+		}
+		d := w.domain
+		log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "env", d.Environment)
+		_, landed, err := p.awaitSync(ctx, key, d, w.healthOf)
+		switch {
+		case err != nil:
+			log.Warn("domain provisioner: the sync did not land, pushing and syncing again next scan", "key", key, "error", err)
+		case !landed:
+		case strings.HasPrefix(key, provisionKeyPrefix):
+			p.activate(ctx, d, log, time.Now())
+		case strings.HasPrefix(key, removeKeyPrefix):
+			removed = append(removed, w)
+		}
+	}
+	if len(removed) == 0 {
+		return
+	}
+	stillRemoving, err := p.store.FindRemoving(ctx)
+	if err != nil {
+		// The landed syncs are forgotten: the next scan pushes the same manifests again,
+		// syncs, and finishes these removals then.
+		p.logger.Error("domain provisioner: find removing failed, the next scan finishes the removals", "error", err)
+		return
+	}
+	for _, w := range removed {
+		d := w.domain
+		log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "env", d.Environment)
+		if !slices.ContainsFunc(stillRemoving, func(r ports.CustomDomain) bool { return r.ID == d.ID }) {
+			log.Info("domain provisioner: the domain is no longer being removed, its row stays")
+			continue
+		}
+		p.finishRemoval(ctx, d, log)
 	}
 }
 
@@ -443,6 +643,19 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 	log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "app", d.AppName, "env", d.Environment)
 	start := time.Now()
 
+	// A sync started on an earlier tick: one read, then the next domain.
+	key := provisionKeyPrefix + d.ID
+	if waiting, landed, err := p.awaitSync(ctx, key, d, []string{manifests.WorkloadName(d.ProjectName, d.AppName)}); waiting {
+		switch {
+		case err != nil:
+			log.Warn("domain provisioner: the sync did not land, pushing and syncing again next tick", "error", err)
+			metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+		case landed:
+			p.activate(ctx, d, log, start)
+		}
+		return
+	}
+
 	// Pre-check: is there an active release? (quick read, no lock)
 	preRelease, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)
 	if err != nil {
@@ -516,19 +729,28 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 
 		// Plan v1.2 T3.1 — propagate Render error inside the lock so the
 		// caller can fail the domain provisioning gracefully.
+		// The plan the deploy rendered with, from the same source: the pods keep
+		// their PriorityClass and do not restart for a domain (#682).
+		plan, err := manifests.ResolveTenantPlan(ctx, p.plans, d.TenantID)
+		if err != nil {
+			return err
+		}
 		renderedYAML, renderErr := manifests.Render(manifests.RenderInput{
-			TenantID:          d.TenantID,
-			ProjectID:         d.ProjectName,
-			Environment:       d.Environment,
-			BuildID:           release.BuildID,
-			ReleaseID:         release.ID,
-			BaseDomain:        p.baseDomain,
-			ClusterIssuerName: p.clusterIssuer, // B14
-			Apps:              manifestApps,
+			TenantID:              d.TenantID,
+			ProjectID:             d.ProjectName,
+			Environment:           d.Environment,
+			BuildID:               release.BuildID,
+			ReleaseID:             release.ID,
+			BaseDomain:            p.baseDomain,
+			ClusterIssuerName:     p.clusterIssuer, // B14
+			CustomDomainTLSAtEdge: p.customDomainTLSAtEdge,
+			Apps:                  manifestApps,
 			// argo-rollouts-progressive-delivery-plan T1.2.
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			Plan:                plan.Name,
+			AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		})
 		if renderErr != nil {
 			return fmt.Errorf("manifests.Render: %w", renderErr)
@@ -576,13 +798,20 @@ func (p *DomainProvisioner) provisionDomain(ctx context.Context, d ports.CustomD
 		return
 	}
 
-	// Phase B: sync. The host is in the GitOps repository and not on the cell yet.
-	if err := p.syncEnvironment(ctx, d); err != nil {
-		log.Warn("domain provisioner: sync after push failed, will retry", "error", err)
-		metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+	// Phase B: sync. The host is in the GitOps repository and not on the cell yet: the
+	// domain stays in provisioning until a later tick sees the sync land (awaitSync).
+	if p.sync != nil {
+		if err := p.startSync(ctx, key, d, []string{manifests.WorkloadName(d.ProjectName, d.AppName)}); err != nil {
+			log.Warn("domain provisioner: sync after push failed, will retry", "error", err)
+			metrics.DomainProvisioningDuration.WithLabelValues("failure").Observe(time.Since(start).Seconds())
+		}
 		return // stay in provisioning: processProvisioning takes it again
 	}
+	p.activate(ctx, d, log, start)
+}
 
+// activate moves the domain from provisioning to active.
+func (p *DomainProvisioner) activate(ctx context.Context, d ports.CustomDomain, log *slog.Logger, start time.Time) {
 	// Phase C: CAS transition provisioning → active (HIGH-05 fix).
 	// If a concurrent Delete already moved to "removing", this CAS fails harmlessly.
 	if _, err := transitionDomain(ctx, p.store, d.Domain, string(statemachine.DomainProvisioning), statemachine.DomainActivate); err != nil {
@@ -623,6 +852,20 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 	defer span.End()
 
 	log := p.logger.With("domain", d.Domain, "tenant", d.TenantID, "project", d.ProjectName, "env", d.Environment)
+
+	// A sync started on an earlier tick: one read, then the next domain.
+	key := removeKeyPrefix + d.ID
+	if waiting, landed, err := p.awaitSync(ctx, key, d, nil); waiting {
+		switch {
+		case err != nil:
+			log.Warn("domain provisioner: the sync did not land on remove, pushing and syncing again next tick", "error", err)
+		case landed:
+			p.finishRemoval(ctx, d, log)
+		}
+		return
+	}
+	// The domain is being removed: a sync its add started no longer decides anything.
+	p.forget(provisionKeyPrefix + d.ID)
 
 	// Pre-check: is there an active release?
 	release, err := p.releaseStore.GetActiveByEnv(ctx, d.TenantID, d.ProjectName, d.Environment)
@@ -691,19 +934,28 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		}
 
 		// Plan v1.2 T3.1 — propagate Render error from the domain-removal path.
+		// The plan the deploy rendered with, from the same source: the pods keep
+		// their PriorityClass and do not restart for a domain (#682).
+		plan, err := manifests.ResolveTenantPlan(ctx, p.plans, d.TenantID)
+		if err != nil {
+			return err
+		}
 		rendered, renderErr := manifests.Render(manifests.RenderInput{
-			TenantID:          d.TenantID,
-			ProjectID:         d.ProjectName,
-			Environment:       d.Environment,
-			BuildID:           release.BuildID,
-			ReleaseID:         release.ID,
-			BaseDomain:        p.baseDomain,
-			ClusterIssuerName: p.clusterIssuer, // B14
-			Apps:              manifestApps,
+			TenantID:              d.TenantID,
+			ProjectID:             d.ProjectName,
+			Environment:           d.Environment,
+			BuildID:               release.BuildID,
+			ReleaseID:             release.ID,
+			BaseDomain:            p.baseDomain,
+			ClusterIssuerName:     p.clusterIssuer, // B14
+			CustomDomainTLSAtEdge: p.customDomainTLSAtEdge,
+			Apps:                  manifestApps,
 			// argo-rollouts-progressive-delivery-plan T1.2.
 			PrometheusAddress:   p.prometheusAddr,
 			ProgressiveDelivery: p.progressive,
 			LeanResources:       p.leanResources,
+			Plan:                plan.Name,
+			AppRequestBodyLimit: plan.AppRequestBodyLimit,
 		})
 		if renderErr != nil {
 			return fmt.Errorf("manifests.Render (domain remove): %w", renderErr)
@@ -734,11 +986,17 @@ func (p *DomainProvisioner) removeDomain(ctx context.Context, d ports.CustomDoma
 		log.Error("domain provisioner: lock/render failed on remove", "error", lockErr)
 		return // stay in removing, retry next tick
 	}
-	if err := p.syncEnvironment(ctx, d); err != nil {
-		log.Warn("domain provisioner: sync after push failed on remove, will retry", "error", err)
-		return // stay in removing, retry next tick
+	if p.sync != nil {
+		if err := p.startSync(ctx, key, d, nil); err != nil {
+			log.Warn("domain provisioner: sync after push failed on remove, will retry", "error", err)
+		}
+		return // stay in removing until a later tick sees the sync land
 	}
+	p.finishRemoval(ctx, d, log)
+}
 
+// finishRemoval deletes the domain once its host is off the cell.
+func (p *DomainProvisioner) finishRemoval(ctx context.Context, d ports.CustomDomain, log *slog.Logger) {
 	// v2: Delete CF zone if this was a CF-managed domain
 	if d.IsCFManaged() && p.cfZone != nil {
 		if err := p.cfZone.DeleteZone(ctx, *d.CFZoneID); err != nil {

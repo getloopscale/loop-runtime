@@ -3,16 +3,16 @@
 
 package db
 
-import "os"
+import (
+	"testing"
 
-// secretL19DBURL returns the PG connection string for real-PG-gated root-db
-// tests. Relocated here (from secret_wrapper_test.go, which moved to db/store/
-// in M9 5c) so the remaining root consumers (releases_active_unique_test,
-// loop_runtime_worker_role_test) keep the shared helper. Mirrors the store-package
-// self-contained copy.
-func secretL19DBURL() string {
-	if u := os.Getenv("DATABASE_URL"); u != "" {
-		return u
-	}
-	return "postgres://postgres:postgres@localhost:5432/loop_runtime_test?sslmode=disable"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
+)
+
+// secretL19DBURL returns the owner's connection string for the root db tests
+// (releases_active_unique_test, loop_runtime_worker_role_test): DATABASE_URL, which ci.yml's
+// tenant-isolation job sets to the loop_runtime owner.
+func secretL19DBURL(t testing.TB) string {
+	t.Helper()
+	return servicetest.Address(t, servicetest.Postgres, "DATABASE_URL")
 }

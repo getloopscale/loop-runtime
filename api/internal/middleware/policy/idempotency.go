@@ -144,8 +144,11 @@ func Idempotency(store IdempotencyStore) func(http.Handler) http.Handler {
 			next.ServeHTTP(capture, r)
 
 			// A server error is not the answer to this request: caching it would
-			// replay the failure to the retry the client is told to make.
-			if capture.status >= http.StatusInternalServerError {
+			// replay the failure to the retry the client is told to make. Nor is a
+			// 402, which asks the client to pay or upgrade and send the request
+			// again: an Account suspended for an unpaid renewal (#1388) or at its
+			// plan's limit would get the refusal back after it paid.
+			if capture.status >= http.StatusInternalServerError || capture.status == http.StatusPaymentRequired {
 				return
 			}
 

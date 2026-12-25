@@ -9,6 +9,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/getloopscale/loop-runtime/api/internal/billing/billinghttp"
+	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	mwaudit "github.com/getloopscale/loop-runtime/api/internal/middleware/audit"
 	mwauth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	policy "github.com/getloopscale/loop-runtime/api/internal/middleware/policy"
@@ -38,10 +40,17 @@ type routeChains struct {
 	// in mutation_guards_test.go.
 	idempotent []middleware
 
+	// deployPath refuses a deploy, rollback or promotion while a dependency of the deploy
+	// path is down (#1016).
+	deployPath middleware
+
+	// standing refuses a build, a deploy or a change to what runs while the Account is
+	// suspended for an unpaid renewal (#1388).
+	standing middleware
+
 	buildQuota       middleware // plan: builds_per_month
 	buildMinutes     middleware // cost cap: build_minutes
 	environmentQuota middleware // plan: permanent environments
-	seatQuota        middleware // plan: seats
 
 	// planGate builds the gate of any other plan metric, counted by count.
 	planGate func(metric string, count enforcement.UsageCounter) middleware
@@ -91,15 +100,19 @@ func newRouteChains(cfg Config) routeChains {
 	if cfg.Guards.RateLimiter != nil {
 		c.rateLimited = []middleware{cfg.Guards.RateLimiter.Middleware()}
 	}
-	c.idempotent = c.limited()
-	if cfg.Guards.IdempotencyStore != nil {
-		c.idempotent = c.idempotentWith(policy.Idempotency(cfg.Guards.IdempotencyStore))
-	}
-
+	c.deployPath = healthhttp.RequireDeployDependencies(cfg.DeployDependencies)
 	upgradeURL := cfg.Guards.UpgradeURL
 	if upgradeURL == "" {
 		upgradeURL = "/billing"
 	}
+	c.standing = billinghttp.RequireStanding(cfg.Guards.Standing, tenantFromRequest, upgradeURL, cfg.Logger)
+	// The standing gate runs after the idempotency lookup, so a request accepted before
+	// the suspension is answered again; the idempotency record never stores a 402.
+	c.idempotent = c.limited()
+	if cfg.Guards.IdempotencyStore != nil {
+		c.idempotent = c.limited(policy.Idempotency(cfg.Guards.IdempotencyStore))
+	}
+
 	usage := cfg.Guards.planUsage()
 	planGate := func(metric string, count enforcement.UsageCounter) middleware {
 		return policy.PlanLimits(cfg.Guards.PlanLimiter, policy.PlanLimitCheck{Metric: metric, Count: count},
@@ -113,7 +126,6 @@ func newRouteChains(cfg Config) routeChains {
 	// previews, so the gate counts the project the request names (#257).
 	c.environmentQuota = policy.ProjectPlanLimits(cfg.Guards.PlanLimiter, "environments",
 		usage.EnvironmentsBeyondProduction, tenantFromRequest, upgradeURL, cfg.Logger)
-	c.seatQuota = planGate("seats", usage.Seats)
 	c.planGate = planGate
 	// T1.9 (Wave 1): the cost cap is distinct from the builds/month rate cap.
 	c.buildMinutes = cfg.Guards.CostEnforcer.Middleware(enforcementMetricBuildMinutes)
@@ -171,20 +183,18 @@ func registerProtectedRoutes(r chi.Router, cfg Config, ch routeChains) {
 }
 
 func registerSourceRoutes(r chi.Router, cfg Config, ch routeChains) {
-	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload, cfg.SourceStore != nil,
-		"no database — the SourceStore comes from `stores` (setup_server.go), which requires `dbAdapter`. "+
-			"Without it the first step of every deploy — uploading the bundle — disappears") {
+	if !surfaces.Recorded(cfg.Surfaces, surfaces.SourceUpload,
+		cfg.ObjectUploader != nil && cfg.SourceArchives != nil,
+		"no object storage or no database: an upload is stored in object storage and recorded in the "+
+			"database (setup_server.go), and without either the first step of every deploy disappears") {
 		return
 	}
 	var opts []func(*sourcehttp.SourceHandler)
-	if cfg.ObjectUploader != nil {
-		opts = append(opts, sourcehttp.WithObjectUploader(cfg.ObjectUploader))
-	}
 	if cfg.SourceBucket != "" {
 		opts = append(opts, sourcehttp.WithSourceBucket(cfg.SourceBucket))
 	}
 	opts = append(opts, sourcehttp.WithEnvBlocklistMode(cfg.EnvBlocklistMode))
-	h := sourcehttp.NewSourceHandler(cfg.SourceStore, opts...)
+	h := sourcehttp.NewSourceHandler(cfg.ObjectUploader, cfg.SourceArchives, opts...)
 	// Rate limited, not idempotent: a 500 MB body is not hashed for replay.
 	r.With(ch.limited(audited("source.uploaded", "source"))...).Post("/api/v1/source/upload", h.Upload)
 }
@@ -197,8 +207,8 @@ func registerProjectRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	h := projectshttp.NewProjectHandler(cfg.ProjectStore, cfg.TenantCRMgr)
-	if cfg.ProjectDeleter != nil {
-		h.SetDeleter(cfg.ProjectDeleter)
+	if cfg.ProjectDeletions != nil {
+		h.SetDeletions(cfg.ProjectDeletions)
 	}
 	// QA Run-3 #123: the canonical tier resolver, so Create enforces plan caps.
 	if cfg.PlanTierStore != nil {
@@ -213,9 +223,10 @@ func registerProjectRoutes(r chi.Router, cfg Config, ch routeChains) {
 	}
 	r.Get("/api/v1/projects", h.List)
 	r.Get("/api/v1/projects/{name}", h.Get)
-	r.With(ch.limited(audited("project.created", "project"))...).Post("/api/v1/projects", h.Create)
+	r.With(ch.limited(audited("project.created", "project"), ch.standing)...).Post("/api/v1/projects", h.Create)
 	r.With(ch.limited(audited("project.deleted", "project"))...).Delete("/api/v1/projects/{name}", h.Delete)
 	r.With(ch.limited(audited("environment.deleted", "environment"))...).Delete("/api/v1/projects/{name}/environments/{env}", h.DeleteEnvironment)
+	r.Get("/api/v1/project-deletions/{id}", h.GetDeletion)
 }
 
 func registerEventStreamRoutes(r chi.Router, cfg Config, _ routeChains) {
@@ -287,9 +298,9 @@ func registerBuildRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/builds/{id}", cfg.BuildHandler.Get)
-	// Wave 1 T1.9: rate limit → idempotency → builds/month cap → build-minutes
-	// cap → handler. Either cap can answer 402 with its own upgrade copy.
-	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", cfg.BuildHandler.Create)
+	// Wave 1 T1.9: rate limit → idempotency → standing → builds/month cap →
+	// build-minutes cap → handler. Each can answer 402 with its own copy.
+	r.With(ch.idempotentWith(audited("build.submitted", "build"), ch.standing, ch.buildQuota, ch.buildMinutes)...).Post("/api/v1/builds", ch.deployPath(http.HandlerFunc(cfg.BuildHandler.Create)).ServeHTTP)
 	r.With(ch.limited(audited("build.cancelled", "build"))...).Post("/api/v1/builds/{id}/cancel", cfg.BuildHandler.Cancel)
 }
 
@@ -309,13 +320,9 @@ func registerBuildReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.BuildLogs, cfg.LogsHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), which requires `dbAdapter`") {
-		// ?mode=debug is for operators: the admin flag must be on and the
-		// caller must carry the admin service secret — the same question the
-		// admin routes ask.
-		logsHandler := cfg.LogsHandler.WithDebugAuthorizer(func(r *http.Request) bool {
-			return cfg.Admin.APIEnabled && cfg.Auth.AdminServiceAuthorized(r)
-		})
-		r.Get("/api/v1/builds/{id}/logs", logsHandler.Get)
+		// The unfiltered output is the admin route's (router.go); this one refuses
+		// ?mode=debug to everyone (#1014).
+		r.Get("/api/v1/builds/{id}/logs", cfg.LogsHandler.Get)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.LogStream, cfg.LogStreamHandler != nil,
 		"no database — comes from `orchDeps`. Without it live deploy output disappears and "+
@@ -363,18 +370,18 @@ func registerProjectReadRoutes(r chi.Router, cfg Config, _ routeChains) {
 func registerReleaseRoutes(r chi.Router, cfg Config, ch routeChains) {
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Scale, cfg.ScaleHandler != nil,
 		"no database — comes from `orchDeps` (setup_server.go), which requires `dbAdapter`") {
-		r.With(ch.limited(audited("project.scaled", "project"))...).Post("/api/v1/projects/{name}/scale", cfg.ScaleHandler.Scale)
+		r.With(ch.limited(audited("project.scaled", "project"), ch.standing)...).Post("/api/v1/projects/{name}/scale", cfg.ScaleHandler.Scale)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Rollback, cfg.RollbackHandler != nil,
 		"no database — comes from `orchDeps`. Without it there is no way to revert a release") {
-		r.With(ch.limited(audited("rollback.executed", "release"))...).Post("/api/v1/projects/{name}/rollback", cfg.RollbackHandler.Create)
+		r.With(ch.limited(audited("rollback.executed", "release"), ch.standing)...).Post("/api/v1/projects/{name}/rollback", ch.deployPath(http.HandlerFunc(cfg.RollbackHandler.Create)).ServeHTTP)
 		// Each rollback as an operation of its own: who, from and to which
 		// release, and how it ended.
 		r.Get("/api/v1/projects/{name}/rollbacks", cfg.RollbackHandler.List)
 	}
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Promote, cfg.PromoteHandler != nil,
 		"no database — comes from `orchDeps`") {
-		r.With(ch.limited(audited("release.promoted", "release"))...).Post("/api/v1/projects/{name}/promote", cfg.PromoteHandler.Create)
+		r.With(ch.limited(audited("release.promoted", "release"), ch.standing)...).Post("/api/v1/projects/{name}/promote", ch.deployPath(http.HandlerFunc(cfg.PromoteHandler.Create)).ServeHTTP)
 	}
 }
 
@@ -384,9 +391,11 @@ func registerTeamRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/teams/members", cfg.TeamHandler.List)
-	r.With(gatedBy("admin", ch.limited(audited("member.added", "member"), ch.seatQuota))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
+	// The seat limit is checked by the handler, in the transaction that takes the seat (#880).
+	r.With(gatedBy("admin", ch.limited(audited("member.added", "member")))...).Post("/api/v1/teams/members", cfg.TeamHandler.Add)
 	r.With(gatedBy("admin", ch.limited(audited("member.removed", "member")))...).Delete("/api/v1/teams/members/{username}", cfg.TeamHandler.Remove)
 	r.With(gatedBy("owner", ch.limited(audited("member.role_changed", "member")))...).Patch("/api/v1/teams/members/{username}", cfg.TeamHandler.UpdateRole)
+	r.With(gatedBy("admin", ch.limited(audited("invite.revoked", "invite")))...).Delete("/api/v1/teams/invites/{inviteID}", cfg.TeamHandler.RevokeInvite)
 }
 
 // registerTenantRoutes: the soft-deletion cycle (MEET-052).
@@ -408,6 +417,7 @@ func registerBillingRoutes(r chi.Router, cfg Config, ch routeChains) {
 		return
 	}
 	r.Get("/api/v1/billing", cfg.BillingHandler.Get)
+	r.Get("/api/v1/billing/standing", cfg.BillingHandler.Standing)
 	// `owner`, as loop-console requires for the same capability: any member
 	// opening the billing portal is horizontal escalation to invoices,
 	// payment method and history.
@@ -422,7 +432,7 @@ func registerEnvironmentRoutes(r chi.Router, cfg Config, ch routeChains) {
 	}
 	r.Get("/api/v1/environments", cfg.EnvironmentHandler.List)
 	r.Get("/api/v1/environments/{name}", cfg.EnvironmentHandler.Get)
-	r.With(ch.limited(audited("environment.created", "environment"), ch.environmentQuota)...).Post("/api/v1/environments", cfg.EnvironmentHandler.Create)
+	r.With(ch.limited(audited("environment.created", "environment"), ch.standing, ch.environmentQuota)...).Post("/api/v1/environments", cfg.EnvironmentHandler.Create)
 	r.With(ch.limited(audited("environment.deleted", "environment"))...).Delete("/api/v1/environments/{name}", cfg.EnvironmentHandler.Delete)
 }
 
@@ -440,10 +450,12 @@ func registerDomainRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/domains", cfg.DomainHandler.List)
 	r.Get("/api/v1/domains/{domain}", cfg.DomainHandler.Get)
 	r.Get("/api/v1/domains/{domain}/dns-records", cfg.DomainHandler.ListDNSRecords)
-	r.With(gatedBy("admin", ch.idempotentWith(audited("domain.added", "domain")))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
+	r.With(gatedBy("admin", ch.idempotentWith(audited("domain.added", "domain"), ch.standing))...).Post("/api/v1/domains", cfg.DomainHandler.Create)
 	// J11D7 LOCKED ADR: /verify uses the per-(tenant, domain) limiter in front
 	// of the tenant-wide one; without it, the tenant limiter alone (ADR D3).
-	verify := ch.limited(audited("domain.verified", "domain"))
+	// A verified domain is provisioned onto what runs, so a suspended Account may not
+	// verify one (#1388).
+	verify := ch.limited(audited("domain.verified", "domain"), ch.standing)
 	if cfg.Guards.VerifyRateLimiter != nil {
 		verify = concatMiddleware([]middleware{cfg.Guards.VerifyRateLimiter.Middleware()}, verify)
 	}
@@ -456,7 +468,7 @@ func registerDomainRoutes(r chi.Router, cfg Config, ch routeChains) {
 func registerRepositoryRoutes(r chi.Router, cfg Config, ch routeChains) {
 	if surfaces.Recorded(cfg.Surfaces, surfaces.Repositories, cfg.RepositoryHandler != nil,
 		"no GitHub dependencies — comes from `ghDeps` (setup_server.go), which needs GitHub App credentials and, before them, the database") {
-		r.With(gatedBy("admin", ch.limited(audited("repository.connected", "repository")))...).Post("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Connect)
+		r.With(gatedBy("admin", ch.limited(audited("repository.connected", "repository"), ch.standing))...).Post("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Connect)
 		r.With(gatedBy("admin", ch.limited(audited("repository.disconnected", "repository")))...).Delete("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.Disconnect)
 		r.Get("/api/v1/projects/{name}/connect", cfg.RepositoryHandler.GetConnection)
 	}
@@ -480,7 +492,7 @@ func registerPreviewRoutes(r chi.Router, cfg Config, ch routeChains) {
 	r.Get("/api/v1/projects/{project}/previews", cfg.PreviewHandler.List)
 	r.Get("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Get)
 	r.With(ch.limited(audited("preview.deleted", "preview"))...).Delete("/api/v1/projects/{project}/previews/{id}", cfg.PreviewHandler.Delete)
-	r.With(ch.idempotentWith(audited("preview.created", "preview"))...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
+	r.With(ch.idempotentWith(audited("preview.created", "preview"), ch.standing)...).Post("/api/v1/projects/{project}/previews", cfg.PreviewHandler.Create)
 }
 
 func registerAuditRoutes(r chi.Router, cfg Config, _ routeChains) {

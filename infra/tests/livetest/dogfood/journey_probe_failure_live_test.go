@@ -70,7 +70,7 @@ var _ = Describe("Probe failure", Label("live", "dogfood", "probe-failure"), Ord
 		cleanup, stop := context.WithTimeout(context.Background(), time.Minute)
 		defer stop()
 		if created {
-			if err := engine.json(cleanup, http.MethodDelete, "/api/v1/projects/"+url.PathEscape(target.Name), idempotencyKey(), nil, nil); err != nil {
+			if err := engine.DeleteProject(cleanup, target.Name); err != nil {
 				GinkgoWriter.Printf("cleanup: could not delete the project %s: %v\n", target.Name, err)
 			}
 		}

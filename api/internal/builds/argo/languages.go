@@ -284,7 +284,7 @@ func buildContainer(name, image string, resources *forge.ResourceRequirements, s
 		Args:    []string{wrapped},
 		// REVIEW-LEVE-3: manifests mount removed — manifest generation moved to API (C-02).
 		VolumeMounts: []forge.VolumeBuilder{
-			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath}},
+			&forge.EmptyDirVolume{BaseVolume: forge.BaseVolume{Name: volumeWorkspace, MountPath: workspaceMountPath, SubPath: workspaceSourceDir}},
 		},
 		Resources: resources,
 		SecurityContext: &model.SecurityContext{

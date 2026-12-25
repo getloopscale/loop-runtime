@@ -130,7 +130,7 @@ func TestValidate_DevelopmentAcceptsDefaultCredentials(t *testing.T) {
 	cfg := Config{
 		Env:            "development",
 		MinIOAccessKey: "loop-runtime-admin",
-		ClusterIssuer:  "loop-runtime-ca-issuer", // B14
+		ClusterIssuer:  "loop-runtime-ca-issuer", CustomDomainTLS: "cell", // B14
 	}
 	err := cfg.Validate()
 	if err != nil {

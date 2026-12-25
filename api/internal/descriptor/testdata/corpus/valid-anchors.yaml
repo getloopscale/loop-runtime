@@ -1,0 +1,6 @@
+project: my-app
+apps:
+  web: &app
+    runtime: node
+    start: node server.js
+  admin: *app

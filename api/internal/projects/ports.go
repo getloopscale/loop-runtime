@@ -9,12 +9,17 @@ import "context"
 
 // ProjectDeleteInput is the input for deleting a project.
 type ProjectDeleteInput struct {
-	TenantID      string
-	ProjectID     string
-	ProjectName   string
-	Environment   string // empty = all environments
+	TenantID    string
+	ProjectID   string
+	ProjectName string
+	Environment string // empty = all environments
+	// Environments are the environments read when the delete was asked; a retry deletes
+	// them with whatever targets still exist.
+	Environments  []string
 	DeletedBy     string
 	CorrelationID string
+	// Progress, when set, is told each step as the deletion reaches it.
+	Progress func(step string)
 }
 
 // ProjectDeleteOutput is the result of project deletion.

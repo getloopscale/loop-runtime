@@ -1,0 +1,180 @@
+# heavy-job-image: builds, checks and publishes infra/images/heavy-job, the image Go test jobs run
+# in on the heavy-run queue (getloopscale/infra-live heavy-test-runner, #287).
+#
+# On a pull request that touches the image or the tool pins, `check` builds it and runs, inside
+# it, what jobs ran into: helm dependency build on a chart, and the scalebounds envtest suite
+# against the image's own envtest binaries. It also fails when the envtest pins drift from the
+# envtest-cache job in ci.yml. On develop, `publish` builds it again through build-publish.yml
+# and pushes ghcr.io/getloopscale/loopruntime-heavy-job:develop-<sha7>, signed with SBOM and
+# provenance; the summary names the digest jobs should pin.
+#
+# Both runs hold it to build-publish's CVE gate (CRITICAL and HIGH, fixed only) with
+# infra/images/heavy-job/trivyignore.yaml: each known CVE of the upstream test binaries is accepted
+# only in the binary it was found in and for 30 days, so a new CVE, or an old one past its date,
+# fails the build.
+name: heavy-job-image
+on:
+  pull_request:
+    paths:
+      - infra/images/heavy-job/**
+      - infra/tools/tools.lock
+      - infra/tools/install-tools.sh
+      - infra/tools/install-envtest.sh
+      - .dockerignore
+      # The envtest pins the check compares with.
+      - .github/workflows/ci.yml
+      - .github/workflows/heavy-job-image.yml
+  push:
+    branches: [develop]
+    paths:
+      - infra/images/heavy-job/**
+      - infra/tools/tools.lock
+      - infra/tools/install-tools.sh
+      - infra/tools/install-envtest.sh
+      - .dockerignore
+      # The envtest pins the check compares with.
+      - .github/workflows/ci.yml
+      - .github/workflows/heavy-job-image.yml
+  # Weekly, so an exception past its date or a CVE published since the last build fails here,
+  # even while nobody touches the image. GitHub runs a schedule from the default branch (main),
+  # so it starts once this file is released there, and it checks develop, where the image is
+  # published from.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: heavy-job-image-${{ github.ref }}
+  # A publish is never cancelled halfway (an image without its signature); a superseded pull
+  # request check is.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: "heavy-job image: tools, envtest and pins"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+
+      - name: The envtest pins match the envtest-cache job
+        run: |
+          set -euo pipefail
+          for name in ENVTEST_K8S_VERSION ENVTEST_ARCHIVE_SHA512; do
+            image=$(sed -n "s/^ARG ${name}=//p" infra/images/heavy-job/Dockerfile)
+            ci=$(yq -r ".jobs.envtest-cache.env.${name}" .github/workflows/ci.yml)
+            if [ -z "${image}" ] || [ "${image}" != "${ci}" ]; then
+              echo "::error::${name} is '${image}' in infra/images/heavy-job/Dockerfile and '${ci}' in ci.yml's envtest-cache job"
+              exit 1
+            fi
+          done
+
+      - name: Build
+        run: docker build -f infra/images/heavy-job/Dockerfile -t heavy-job:ci .
+
+      - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/trivy.lock"
+          grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: CVE gate with the image's exceptions
+        run: trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml heavy-job:ci
+
+      # The rebuild above carries the Debian fixes of today; what jobs pull is the published
+      # digest, so the weekly run scans that too, with the same exceptions. A failure here means
+      # dispatching this workflow on develop to publish a fresh build.
+      - name: Log in to read the published image
+        if: ${{ github.event_name == 'schedule' }}
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: CVE gate on the published image
+        if: ${{ github.event_name == 'schedule' }}
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image=$(printf 'ghcr.io/%s/loopruntime-heavy-job:develop' "${OWNER}" | tr '[:upper:]' '[:lower:]')
+          docker pull --quiet "${image}"
+          trivy image --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 --ignorefile infra/images/heavy-job/trivyignore.yaml "${image}"
+
+      - name: helm, kubectl and envtest come from the image
+        run: |
+          set -euo pipefail
+          # The job's own caches start empty, as on a fresh runner: nothing can come from them.
+          docker run --rm -v "${PWD}:/src:ro" heavy-job:ci bash -euo pipefail -c '
+            helm version --short
+            kubectl version --client
+            test "$(command -v helm)" = /opt/tools/helm
+            # A writable copy of the tree: the suite reads fixtures from api/ too.
+            cp -r /src /tmp/src
+            helm dependency build /tmp/src/charts/loop-runtime-crds
+            cd /tmp/src/operators
+            GOWORK=off go test -count=1 ./internal/scalebounds/
+          '
+
+  publish:
+    needs: check
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-publish.yml
+    with:
+      image: loopruntime-heavy-job
+      dockerfile: infra/images/heavy-job/Dockerfile
+      context: .
+      sign: ${{ 'true' }}
+      verify: ${{ 'true' }}
+      trivy: ${{ 'true' }}
+      trivyignores: infra/images/heavy-job/trivyignore.yaml
+    # Named, not inherited: the forge credentials are the only ones build-publish.yml reads for
+    # an image without private modules, and only when the variable FORGE_HOST is set.
+    secrets:
+      FORGE_USERNAME: ${{ secrets.FORGE_USERNAME }}
+      FORGE_TOKEN: ${{ secrets.FORGE_TOKEN }}
+
+  digest:
+    needs: publish
+    name: "heavy-job image: the digest to pin"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A new package is private until someone makes it public, so the read is authenticated, on
+    # the registry build-publish.yml resolved: the company forge when FORGE_HOST is set, GHCR
+    # otherwise.
+    permissions:
+      packages: read
+    steps:
+      - uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ${{ vars.FORGE_HOST != '' && vars.FORGE_HOST || 'ghcr.io' }}
+          username: ${{ vars.FORGE_HOST != '' && secrets.FORGE_USERNAME || github.actor }}
+          password: ${{ vars.FORGE_HOST != '' && secrets.FORGE_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Write the digest to the summary
+        env:
+          REGISTRY: ${{ vars.FORGE_HOST != '' && vars.FORGE_HOST || 'ghcr.io' }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          repository=$(printf '%s/%s/loopruntime-heavy-job' "${REGISTRY}" "${OWNER}" | tr '[:upper:]' '[:lower:]')
+          tag="develop-${SHA:0:7}"
+          digest=$(docker buildx imagetools inspect "${repository}:${tag}" --format '{{json .Manifest}}' | jq -r '.digest')
+          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
+          echo "${repository}@${digest} (${tag})" | tee -a "${GITHUB_STEP_SUMMARY}"

@@ -1,41 +1,75 @@
-{{- if and .Values.rbac.create .Values.rbac.controlPlaneSecrets }}
+{{- if .Values.rbac.create }}
+{{- $controlPlane := "loop-runtime-system" }}
 {{- /*
-Secrets the API owns in its OWN namespace, and only there. Two code paths:
+What the API reads and writes on this cluster in the control-plane namespace, and only
+there (#1374). Every platform CR and every Secret the API touches on the core cluster lives
+in loop-runtime-system, so none of it is a ClusterRole rule. The namespace is the API's
+constant (k8s.ControlPlaneNamespace in api/internal/k8s/namespace.go), not the release
+namespace: an install elsewhere still reads its CRs there, and the RoleBinding names the
+ServiceAccount where the release put it.
 
-  - the ESO sync broker keeps one Secret per tenant secret in the control-plane
-    namespace and deletes it with the tenant secret
-    (api/internal/k8s/secretsync/secret_k8s_manager.go: get, create, update, delete);
-  - the ArgoCD token provider persists the token it mints
-    (api/internal/argocd/kube_minting_token_provider.go: get, create, update).
+Platform CRs, by caller:
+  - tenants: TenantCRManager (get, create, update, patch by server-side apply),
+    TenantCRCellPatcher (merge patch of spec.cellID) and the administrative eviction,
+    TenantK8sEvictor (list, delete, patch of the finalizers);
+  - loopruntimeapplications: ApplicationCRManager (get, create, update) and the eviction;
+  - previewenvironments: PreviewCRManager (get, create, update, list, delete);
+  - environments: EnvironmentCRReader (get) and the eviction (list, delete, patch);
+  - exposedroutes: K8sEdgeRouteSource (list) and the eviction (list, delete, patch);
+  - clustercredentials: K8sCellStore (list).
+No watch and no status subresource: the API reads with direct calls and never writes a
+status. ClusterCredential Secrets, PlatformBootstraps and the other platform CRs belong to
+the operators.
 
-A namespaced Role, not a ClusterRole rule: the cluster-wide secrets grant is the
-catastrophic blast radius rbac.legacyClusterWideSecrets exists to retire, and it
-never carried `delete`. With this Role the API keeps working when that flag is
-turned off, and a delete reaches one namespace instead of every namespace.
+Secrets: the ArgoCD token provider reads argocd-refresh-credentials and keeps the token it
+mints in loop-runtime-api-tokens, which the install writes
+(api/internal/release/argocd/kube_minting_token_provider.go). Both rules name their object.
+Tenant secret values never pass through a Secret here: the cells' ExternalSecrets resolve
+them through the loop-runtime-broker webhook from the API's store (#1402).
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "loop-runtime-common.fullname" . }}-control-plane-secrets
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "loop-runtime-common.fullname" . }}-control-plane
+  namespace: {{ $controlPlane }}
   labels:
     {{- include "loop-runtime-common.labels" . | nindent 4 }}
 rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["tenants", "loopruntimeapplications"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["previewenvironments"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environments"]
+    verbs: ["get", "list", "patch", "delete"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["exposedroutes"]
+    verbs: ["list", "patch", "delete"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["clustercredentials"]
+    verbs: ["list"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "create", "update", "delete"]
+    resourceNames: ["argocd-refresh-credentials"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["loop-runtime-api-tokens"]
+    verbs: ["get", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "loop-runtime-common.fullname" . }}-control-plane-secrets
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "loop-runtime-common.fullname" . }}-control-plane
+  namespace: {{ $controlPlane }}
   labels:
     {{- include "loop-runtime-common.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ include "loop-runtime-common.fullname" . }}-control-plane-secrets
+  name: {{ include "loop-runtime-common.fullname" . }}-control-plane
 subjects:
   - kind: ServiceAccount
     name: {{ include "loop-runtime-common.serviceAccountName" . }}

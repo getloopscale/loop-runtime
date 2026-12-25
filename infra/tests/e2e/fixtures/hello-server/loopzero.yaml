@@ -2,6 +2,7 @@ project: e2e-project
 
 apps:
   api:
+    runtime: node
+    start: node index.js
     type: server
-    framework: node
     port: 3000

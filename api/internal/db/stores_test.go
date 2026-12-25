@@ -183,9 +183,9 @@ import (
 //     * Empty-input no-op (`if len(tenantIDs) == 0 { return counts, nil }`
 //       in TenantStoreSqlc.DeleteTenantsFKOrdered) — direct early
 //       return, structurally identical to legacy
-//     * 8-step FK-ordered cascade preserved verbatim — same step
-//       sequence (environment_targets → releases → build_apps →
-//       builds → projects → subscriptions → tenant_members → tenants)
+//     * FK-ordered cascade — step sequence (environment_targets →
+//       releases → builds → projects → subscriptions → tenant_members →
+//       tenants)
 //       with step-name annotated error wrapping (more informative
 //       than legacy truncateSQL output)
 //     * Error stops execution: the wrapper iterates the steps slice

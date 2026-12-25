@@ -25,7 +25,7 @@ func TestPolicyRequiresBillingWhereTheEnvironmentDeclaresIt(t *testing.T) {
 // staying green there is what let this change land without breaking anyone
 // who promised nothing.
 func TestPolicyDoesNotRequireBillingWhereItIsNotDeclared(t *testing.T) {
-	for _, env := range []string{"", "standalone-multi", "drill"} {
+	for _, env := range []string{"", "standalone-multi"} {
 		if NewEnvRequirementPolicy(env).Requires(CapabilityBilling) {
 			t.Errorf("environment %q does not declare billing; requiring it there breaks the hermetic tier", env)
 		}

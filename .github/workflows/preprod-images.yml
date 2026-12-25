@@ -1,0 +1,37 @@
+# preprod-images: checks that each public image infra/helmfile/environments/preprod.yaml pins
+# exists and that this repository's own are the newest builds. ci.yml calls it on a pull request
+# that changes the pins or infra/preprod/images.sh, and `CI gate` requires it there. Dispatch it on
+# develop before a round. The private ones are named in the run's summary and left out
+# (infra/preprod/images.sh says why). getloopscale/infra-live's workflow of the same name checks
+# those, and copies all of them to Amazon ECR.
+name: preprod-images
+on:
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: preprod-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: "the pinned public images exist and are the newest"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the search for newer builds walks develop's commits
+          filter: blob:none
+      - name: oras (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/oras.lock"
+          grep -P '^oras\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+      - name: Check, as anyone can read them
+        run: bash infra/preprod/images.sh

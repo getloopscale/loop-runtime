@@ -94,14 +94,8 @@ func verifyAPIHealth() error {
 	return nil
 }
 
-// e2eBaseDomain returns the base domain for app hostnames in the current env.
-// Plan 2026-05-19-drill-skills-rigor-restoration: drill DOKS uses CF wildcard
-// (drill.getloopscale.com) while local k3d uses loop-runtime.local. DRILL_KUBECONFIG_DIR
-// presence is the signal for drill mode.
+// e2eBaseDomain returns the base domain for app hostnames: the local k3d one.
 func e2eBaseDomain() string {
-	if os.Getenv("DRILL_KUBECONFIG_DIR") != "" {
-		return e2eBaseDomainDrill
-	}
 	return e2eBaseDomainLocal
 }
 

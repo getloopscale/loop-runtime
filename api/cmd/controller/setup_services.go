@@ -39,7 +39,7 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 	if err != nil {
 		return nil, err
 	}
-	syncClient, err := backgroundloops.NewSyncClient(cfg, nil, logger)
+	syncClient, _, err := backgroundloops.NewSyncClient(cfg, nil, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,6 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		Sync:              syncClient,
 		Locker:            locker,
 		GitOps:            gitopsPusher,
-		GitReader:         gitopsPusher,
 		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
 		DeployEventStore:  store.NewDeployEventStoreSqlc(), // J-16 slice 3: deploy.succeeded outbox
 		// No Secrets: this binary has no client for a runtime cluster, so a
@@ -76,20 +75,19 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		// cluster (#119). The API server's delivery does.
 	})
 
-	orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
-		BuildStore:        buildStore,
-		ReleaseStore:      releaseStore,
-		EnvTargetStore:    envTargetStore,
-		ProjectStore:      &store.PostgresProjectStore{DB: dbAdapter},
-		EventStore:        pgEventStore,
-		Workflow:          workflowSubmitter,
-		Sync:              syncClient,
-		Locker:            locker,
-		GitOps:            gitopsPusher,
-		RegistryURL:       cfg.RegistryURL,
-		ArgocdSyncTimeout: cfg.ArgocdSyncTimeout,
-		Delivery:          delivery,
-	})
+	orch := builds.NewBuildOrchestrator(orchestratorDeps(cfg, builds.BuildOrchestratorDeps{
+		Sources:        &store.PostgresSourceArchiveStore{DB: dbAdapter},
+		BuildStore:     buildStore,
+		ReleaseStore:   releaseStore,
+		EnvTargetStore: envTargetStore,
+		ProjectStore:   &store.PostgresProjectStore{DB: dbAdapter},
+		EventStore:     pgEventStore,
+		Workflow:       workflowSubmitter,
+		Sync:           syncClient,
+		Locker:         locker,
+		GitOps:         gitopsPusher,
+		Delivery:       delivery,
+	}))
 
 	deps := backgroundloops.Deps{
 		WorkerPool:     dbAdapter,
@@ -117,6 +115,14 @@ func setupServices(cfg config.Config, dbAdapter *db.PgxAdapter, logger *slog.Log
 		return nil, err
 	}
 	deps.ReadinessSource = readinessSource
+	imageSizeCap, err := backgroundloops.NewImageSizeCap(context.Background(), cfg, dbAdapter, logger)
+	if err != nil {
+		return nil, err
+	}
+	deps.ImageSizeCap = imageSizeCap
+	if err := withSourceCollection(cfg, &deps); err != nil {
+		return nil, err
+	}
 	return backgroundloops.Build(cfg, deps, logger), nil
 }
 
@@ -132,4 +138,17 @@ func startBackgroundLoops(shutdownCtx context.Context, wg *sync.WaitGroup, loops
 			l.Start(shutdownCtx)
 		}()
 	}
+}
+
+// orchestratorDeps completes parts with every dependency the build orchestrator takes from
+// the configuration. A field of builds.BuildOrchestratorDeps that comes from the
+// configuration is set here and nowhere else, so the wiring test sees each one.
+func orchestratorDeps(cfg config.Config, parts builds.BuildOrchestratorDeps) builds.BuildOrchestratorDeps {
+	parts.RegistryURL = cfg.RegistryURL
+	parts.ArgocdSyncTimeout = cfg.ArgocdSyncTimeout
+	// Without it a deploy refuses scale to zero, which the scale request accepts (#1229).
+	parts.KEDAEnabled = cfg.KEDAEnabled
+	// The deploy checks the ScaledObject name of the apps the release renders one for (#1214).
+	parts.ProgressiveDelivery = cfg.ProgressiveDelivery
+	return parts
 }

@@ -32,10 +32,13 @@ ingressRoute:
 
 config:
   loopRuntimeEnv: "production"
-  # The API's peers are Traefik and loop-console, pods of the core cluster. It believes the
-  # client address in X-Forwarded-For only from them, and counts its pre-auth limit by that
-  # address; with no trusted peer every console user shared one bucket (#416).
-  loopRuntimeTrustedProxyCidrs: "100.64.0.0/16"
+  # The admin routes (/api/v1/admin/*), which the validation run pins a tenant on every cell
+  # with (#1002). They take the operator secret of loop-runtime-api-admin, an ExternalSecret
+  # of the aws-secrets-manager release, and refuse every call without it.
+  loopRuntimeAdminApi: "true"
+  # The proxies between a client and the API, the list Traefik trusts. The API counts its
+  # pre-auth limit by the last X-Forwarded-For address that is none of them (#416).
+  loopRuntimeTrustedProxyCidrs: {{ .Values.traefik.forwardedHeadersTrustedIPs | join "," | quote }}
   # The public half of the key loop-console signs its forwarded calls with
   # (service-auth-ed25519-public-key of the platform secret, read by staging:platform).
   # Without it the API refuses every call the console signs.
@@ -60,13 +63,19 @@ config:
   # repositories (infra-live core-loop-runtime-api), and the redeploy of step 2 of the app
   # lifecycle journey goes through the check on every validation.
   tenantRegistryEcr: true
-  # The build cluster's Loki, through its internal ALB (monitoring/loki-internal), which
-  # the emulator serves at its endpoint with the ALB's DNSName in the path. `task
-  # staging:platform` exports the DNSName (infra/staging/monitoring-addresses.sh loki);
-  # before the build sync of a rebuild there is none and the chart's default stands.
-{{- with env "LOOP_RUNTIME_LOKI_ALB_DNS_NAME" }}
-  lokiUrl: {{ printf "%s/_aws/elasticloadbalancing/%s" $.Values.emulator.endpoint . | quote }}
-{{- end }}
+  # Staging fills the emulated registry in a few runs (#1018): the sweep deletes.
+  registrySweepDryRun: false
+  # loopdatabases reads a tenant's plan and limits here to cap the size of its customer
+  # databases (getloopscale/loop-databases#18), with a projected token for loop-runtime-api.
+  planLimitsReaders: system:serviceaccount:loop-runtime-data-plane:loopdatabases
+  # loopdatabases warns a tenant's webhooks that a customer database nears its size cap, is
+  # read only at it, or is locked past it (getloopscale/loop-databases#18). The console
+  # delivers these from platform_events with the deploy events.
+  platformEventSources:
+    system:serviceaccount:loop-runtime-data-plane:loopdatabases:
+      - database.size_warning
+      - database.read_only
+      - database.blocked
   # Tenant apps are public under the wildcard Caddy and the app-router distribution serve (#68).
   loopRuntimePublicDomain: "apps.staging.getloopscale.app"
   # Previews are tenant apps too, served by the same edge. Left empty, their URL would
@@ -81,6 +90,7 @@ config:
   # The CloudFront KeyValueStore the API publishes the host to cell routes of tenant apps
   # to (infra-live edge/app-routes), exported by `task staging:platform:outputs` (#68).
   edgeKvsArn: {{ requiredEnv "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
+  edgeCanaryCells: {{ if .Values.edgeCanary }}{{ range $i, $c := .Values.cells }}{{ if $i }},{{ end }}{{ $c.id }}{{ end }}{{ end }}
   corsAllowedOrigin: {{ .Values.dashboardOrigin | quote }}
   # Where a plan limit refusal sends the person: the console's billing page.
   billingUpgradeUrl: {{ printf "%s/billing" (.Values.uiBaseUrl | trimSuffix "/") | quote }}
@@ -101,13 +111,12 @@ config:
   buildKubeContext: "build"
   runtimeKubeContext: "cell-0"
 
-# The Status page's metrics and the readiness badges come from the core Prometheus,
-# which federates the build cluster and the cells (monitoring/prometheus-server). The
-# API queries it from core; LOOP_RUNTIME_PROMETHEUS_ADDRESS stays empty because canary
-# analysis runs on the cells, where that name does not resolve (#102).
+# The readiness poller runs here; the address it and the Status page's metrics query is
+# the metrics store, which core.helmfile sets for every environment (#919).
+# LOOP_RUNTIME_PROMETHEUS_ADDRESS stays empty because canary analysis runs on the cells,
+# where that name does not resolve (#102).
 dataPlanePoller:
   enabled: true
-  prometheusUrl: "http://prometheus-server.monitoring.svc.cluster.local:80"
 
 # The internal ALB the cells' External Secrets call the secret-fetch broker through
 # (cell.helmfile release loop-runtime-broker). It forwards /internal/v1/secret-fetch alone.

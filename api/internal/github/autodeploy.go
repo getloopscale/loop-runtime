@@ -4,21 +4,18 @@
 package github
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/archive"
-	"github.com/getloopscale/loop-runtime/api/internal/gitclient"
+	"github.com/getloopscale/loop-runtime/api/internal/descriptor"
+	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"go.opentelemetry.io/otel"
@@ -41,12 +38,20 @@ import (
 // gate_c11.
 type AutoDeployConfig struct {
 	AppClient      *AppClient
-	SourceStore    SourcePusher
 	BuildCanceller BuildCanceller
+	// ObjectStore and SourceArchives are required: a commit's source is the
+	// canonical archive stored under its digest and recorded under the commit,
+	// which is what the build of that commit downloads and verifies.
 	ObjectStore    ObjectUploader
+	SourceArchives sourcearchive.Registry
 	BuildSubmitter BuildSubmitter
-	SourceBucket   string // S3 bucket for source bundles (default: "loop-runtime-builds")
-	Logger         *slog.Logger
+	SourceBucket   string // S3 bucket for source archives (default: "loop-runtime-builds")
+	// SourceDownloadBytes bounds the GitHub tarball as it is downloaded
+	// (sourcearchive.MaxArchiveBytes when zero), and SourceTreeLimits what it
+	// may expand to (archive.DefaultLimits when zero).
+	SourceDownloadBytes int64
+	SourceTreeLimits    archive.Limits
+	Logger              *slog.Logger
 	// BusyRetryEvery and BusyWait bound how a push waits for an environment
 	// that is deploying: one submit attempt per BusyRetryEvery, for at most
 	// BusyWait. Zero takes the defaults (15 seconds, 20 minutes).
@@ -58,17 +63,16 @@ type AutoDeployConfig struct {
 	// BuildQuota gates a push on the plan's builds per month, the limit the
 	// deploy route enforces. Nil builds every push.
 	BuildQuota BuildQuota
+	// SourceTree opens the unpacked source of a commit for reading. Nil reads
+	// it from disk (os.DirFS); tests inject a tree whose reads fail. The tree
+	// tells a link from a file, so a linked descriptor is refused as on disk.
+	SourceTree func(dir string) fs.ReadLinkFS
 }
 
 const (
 	defaultBusyRetryEvery = 15 * time.Second
 	defaultBusyWait       = 20 * time.Minute
 )
-
-// SourcePusher pushes source bundles (DIP — subset of source.SourceStore).
-type SourcePusher interface {
-	PushTarball(ctx context.Context, tenantID, projectName string, tarball io.Reader) (sourceID string, err error)
-}
 
 // ObjectUploader uploads objects to S3 (DIP — same as routes.ObjectUploader).
 type ObjectUploader interface {
@@ -88,16 +92,20 @@ type BuildCanceller interface {
 
 // WebhookBuildRequest contains everything needed to submit a build from a webhook push.
 type WebhookBuildRequest struct {
-	TenantID        string
-	ProjectName     string
-	Environment     string
-	CommitSHA       string
-	InstallationID  int64
-	RepoFullName    string
-	Branch          string
-	CommitMessage   string
-	SenderLogin     string
-	LoopRuntimeYaml *LoopRuntimeYamlMinimal
+	TenantID       string
+	ProjectName    string
+	Environment    string
+	CommitSHA      string
+	InstallationID int64
+	RepoFullName   string
+	Branch         string
+	CommitMessage  string
+	SenderLogin    string
+	Descriptor     *descriptor.Descriptor
+	// SourceDigest and SourceSize name the archive this push packed; the build
+	// is refused when the commit resolves to another one.
+	SourceDigest string
+	SourceSize   int64
 }
 
 // AutoDeployer handles auto-deploy on push events.
@@ -158,15 +166,15 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	if refused {
 		return nil
 	}
-	src, err := d.downloadSource(ctx, req.InstallationID, owner, repo, req.CommitSHA)
+	src, err := d.packSource(ctx, req.InstallationID, owner, repo, req.CommitSHA)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
-	defer src.close()
+	defer src.Close()
 
-	loopRuntimeYaml, err := src.deployDescriptor()
+	loopRuntimeYaml, err := DeployDescriptorInFS(d.sourceTree(src.Tree))
 	if err != nil {
 		// Not deployable by the same rule Connect applies: nothing to build.
 		log.Warn("auto-deploy: repository is not deployable, skipping", "error", err)
@@ -175,12 +183,12 @@ func (d *AutoDeployer) HandlePush(ctx context.Context, req PushRequest) error {
 	}
 	log.Info("auto-deploy: deploy descriptor found", "project_in_yaml", loopRuntimeYaml.Project, "apps", len(loopRuntimeYaml.Apps))
 
-	if err := d.stageBundle(ctx, src, req.TenantID, req.CommitSHA, req.CommitMessage, req.SenderLogin); err != nil {
+	if err := d.stageSource(ctx, src, req.TenantID, req.CommitSHA); err != nil {
 		return fmt.Errorf("auto-deploy: %w", err)
 	}
 
 	d.cancelSupersededBuilds(ctx, log, req)
-	if err := d.submitBuild(ctx, log, req, loopRuntimeYaml); err != nil {
+	if err := d.submitBuild(ctx, log, req, loopRuntimeYaml, src.Archive); err != nil {
 		return err
 	}
 	d.markCommitPending(log, req, owner, repo)
@@ -201,22 +209,24 @@ func (d *AutoDeployer) cancelSupersededBuilds(ctx context.Context, log *slog.Log
 	}
 }
 
-func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *LoopRuntimeYamlMinimal) error {
+func (d *AutoDeployer) submitBuild(ctx context.Context, log *slog.Logger, req PushRequest, loopRuntimeYaml *descriptor.Descriptor, packed sourcearchive.Archive) error {
 	if d.cfg.BuildSubmitter == nil {
 		log.Info("auto-deploy: build submitter not configured (webhook-only mode)")
 		return nil
 	}
 	build := WebhookBuildRequest{
-		TenantID:        req.TenantID,
-		ProjectName:     req.ProjectName,
-		Environment:     autoDeployEnvironment,
-		CommitSHA:       req.CommitSHA,
-		InstallationID:  req.InstallationID,
-		RepoFullName:    req.RepoFullName,
-		Branch:          req.Branch,
-		CommitMessage:   req.CommitMessage,
-		SenderLogin:     req.SenderLogin,
-		LoopRuntimeYaml: loopRuntimeYaml,
+		TenantID:       req.TenantID,
+		ProjectName:    req.ProjectName,
+		Environment:    autoDeployEnvironment,
+		CommitSHA:      req.CommitSHA,
+		InstallationID: req.InstallationID,
+		RepoFullName:   req.RepoFullName,
+		Branch:         req.Branch,
+		CommitMessage:  req.CommitMessage,
+		SenderLogin:    req.SenderLogin,
+		Descriptor:     loopRuntimeYaml,
+		SourceDigest:   packed.Digest,
+		SourceSize:     packed.Size,
 	}
 	retryEvery, wait := d.cfg.BusyRetryEvery, d.cfg.BusyWait
 	if retryEvery <= 0 {
@@ -310,6 +320,11 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 	var invalid *InvalidDeployDescriptorError
 	if errors.As(cause, &invalid) {
 		description = invalid.Error()
+		if n := len(invalid.Problems); n > 1 {
+			// The status holds 140 characters: the first problem, and how many
+			// more loopscale validate lists.
+			description = fmt.Sprintf("%s is invalid: %s (and %d more; run loopscale validate)", invalid.file(), invalid.Problems[0], n-1)
+		}
 	}
 	// Detached for the reason markCommitPending gives; it waits, because
 	// HandlePush returns right after and there is nothing else to run.
@@ -326,47 +341,71 @@ func (d *AutoDeployer) markCommitUndeployable(log *slog.Logger, req PushRequest,
 	log.Info("auto-deploy: commit marked as failure, the repository is not deployable")
 }
 
-// PrepareSourceBundle downloads the repo tarball at the given commit,
-// converts it to a git bundle, and uploads to S3 under
-// `<tenantID>/source/<commit>.bundle`. Idempotent: re-running for the
-// same commit overwrites the bundle (safe — bundle is the same artifact).
+// PrepareSourceBundle downloads the repo tarball at the given commit and
+// stages it as the commit's canonical source archive (stageSource).
+// Idempotent: the same commit packs to the same digest and object.
 //
 // Shared between push auto-deploy and PR preview deploy (called by
-// PreviewDeployer before triggering CreatePreview). Without this, the build
-// clone-repo step fails with "Object does not exist" trying to fetch the
-// bundle from S3 (LIVE catch 2026-06-07 J-23).
+// PreviewDeployer before triggering CreatePreview). Without this, the build of
+// the preview has no archive to resolve its commit to and is refused.
 //
-// It also returns the deploy descriptor (ParseDeployDescriptor) — preview
-// deploy uses it to populate apps with framework/path/build so
-// LanguageStrategy resolves the right build steps. A repository with no
-// deployable descriptor returns nil and still uploads: the preview then
-// inherits the apps of the latest successful build.
-func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (*LoopRuntimeYamlMinimal, error) {
+// It also returns the deploy descriptor (ParseDeployDescriptor), whose apps
+// the preview builds. A repository with no descriptor returns nil and still
+// uploads: the preview then inherits the apps of the latest successful build.
+// A descriptor that ParseDeployDescriptor refuses fails the commit's status
+// with the refusal and returns the error, so no preview is built.
+func (d *AutoDeployer) PrepareSourceBundle(ctx context.Context, repoFullName, commitSHA string, installationID int64, tenantID string) (PreparedSource, error) {
 	log := d.cfg.Logger.With("repo", repoFullName, "sha", commitSHA, "tenant", tenantID)
 
 	owner, repo, err := splitRepoFullName(repoFullName)
 	if err != nil {
-		return nil, err
+		return PreparedSource{}, err
 	}
 	log.Info("prepare-source-bundle: downloading tarball")
-	src, err := d.downloadSource(ctx, installationID, owner, repo, commitSHA)
+	src, err := d.packSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
-		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
-	defer src.close()
+	defer src.Close()
 
-	loopRuntimeYaml, descriptorErr := src.deployDescriptor()
-	if descriptorErr != nil {
-		log.Warn("prepare-source-bundle: repository is not deployable; the preview falls back to the last build's apps", "error", descriptorErr)
+	loopRuntimeYaml, descriptorErr := DeployDescriptorInFS(d.sourceTree(src.Tree))
+	var invalid *InvalidDeployDescriptorError
+	switch {
+	case errors.As(descriptorErr, &invalid):
+		// A descriptor the push would refuse is refused here too, by name: the
+		// apps of the last build are not what the pull request declares (#1375).
+		log.Warn("prepare-source-bundle: the deploy descriptor is invalid, no preview is built", "error", descriptorErr)
+		d.markCommitUndeployable(log, PushRequest{InstallationID: installationID, CommitSHA: commitSHA}, owner, repo, descriptorErr)
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", descriptorErr)
+	case errors.Is(descriptorErr, ErrNoDeployDescriptor):
+		log.Warn("prepare-source-bundle: repository has no deploy descriptor; the preview falls back to the last build's apps")
 		loopRuntimeYaml = nil
-	} else {
+	case descriptorErr != nil:
+		// A descriptor that is there and cannot be read is not an absent one:
+		// the last build's apps may not be what the commit declares.
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", descriptorErr)
+	default:
 		log.Info("prepare-source-bundle: deploy descriptor parsed", "apps", len(loopRuntimeYaml.Apps))
 	}
 
-	if err := d.stageBundle(ctx, src, tenantID, commitSHA, "preview build", "loop-runtime-preview-service"); err != nil {
-		return nil, fmt.Errorf("prepare-source-bundle: %w", err)
+	if err := d.stageSource(ctx, src, tenantID, commitSHA); err != nil {
+		return PreparedSource{}, fmt.Errorf("prepare-source-bundle: %w", err)
 	}
-	return loopRuntimeYaml, nil
+	return PreparedSource{Descriptor: loopRuntimeYaml, Archive: src.Archive}, nil
+}
+
+// sourceTree opens the unpacked source at dir (AutoDeployConfig.SourceTree).
+func (d *AutoDeployer) sourceTree(dir string) fs.ReadLinkFS {
+	if d.cfg.SourceTree != nil {
+		return d.cfg.SourceTree(dir)
+	}
+	return diskTree(dir)
+}
+
+// diskTree is the tree on disk at dir. os.DirFS implements fs.ReadLinkFS since
+// Go 1.25.
+func diskTree(dir string) fs.ReadLinkFS {
+	return os.DirFS(dir).(fs.ReadLinkFS)
 }
 
 func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
@@ -377,14 +416,12 @@ func splitRepoFullName(repoFullName string) (owner, repo string, err error) {
 	return owner, repo, nil
 }
 
-// sourceTarball is a downloaded GitHub tarball kept in a temp file, because
-// it is read twice: once for the deploy descriptor, once for the bundle
-// conversion.
-type sourceTarball struct {
-	file *os.File
-}
-
-func (d *AutoDeployer) downloadSource(ctx context.Context, installationID int64, owner, repo, commitSHA string) (*sourceTarball, error) {
+// packSource downloads the GitHub tarball of a commit, bounded by
+// SourceDownloadBytes, and packs it (its entries sit under one
+// "owner-repo-sha/" directory, stripped here) into the canonical archive. The
+// deploy descriptor is then read from the validated tree, never from the raw
+// tarball.
+func (d *AutoDeployer) packSource(ctx context.Context, installationID int64, owner, repo, commitSHA string) (*sourcearchive.Packed, error) {
 	body, err := d.cfg.AppClient.DownloadSource(ctx, installationID, owner, repo, commitSHA)
 	if err != nil {
 		return nil, fmt.Errorf("download source: %w", err)
@@ -395,214 +432,95 @@ func (d *AutoDeployer) downloadSource(ctx context.Context, installationID int64,
 	if err != nil {
 		return nil, fmt.Errorf("create temp file: %w", err)
 	}
-	src := &sourceTarball{file: f}
-	if _, err := io.Copy(f, body); err != nil {
-		src.close()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	limit := d.cfg.SourceDownloadBytes
+	if limit <= 0 {
+		limit = sourcearchive.MaxArchiveBytes
+	}
+	n, err := io.Copy(f, io.LimitReader(body, limit+1))
+	if err != nil {
 		return nil, fmt.Errorf("save tarball: %w", err)
 	}
-	return src, nil
-}
-
-func (s *sourceTarball) rewound() (io.Reader, error) {
-	if _, err := s.file.Seek(0, io.SeekStart); err != nil {
+	if n > limit {
+		return nil, fmt.Errorf("%w: the tarball of %s is past %d bytes", sourcearchive.ErrArchiveTooLarge, commitSHA, limit)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("rewind tarball: %w", err)
 	}
-	return s.file, nil
+	packed, err := sourcearchive.Pack(f, 1, d.cfg.SourceTreeLimits)
+	if err != nil {
+		return nil, fmt.Errorf("pack source of %s: %w", commitSHA, err)
+	}
+	return packed, nil
 }
 
-func (s *sourceTarball) deployDescriptor() (*LoopRuntimeYamlMinimal, error) {
-	r, err := s.rewound()
-	if err != nil {
-		return nil, err
+// stageSource stores the packed archive under its digest and publishes it
+// under the commit. No Git runs: the archive is the whole of what a build of this
+// commit receives, and the commit is kept as provenance.
+func (d *AutoDeployer) stageSource(ctx context.Context, src *sourcearchive.Packed, tenantID, commitSHA string) error {
+	if d.cfg.ObjectStore == nil || d.cfg.SourceArchives == nil {
+		return errors.New("stage source: object storage and the source registry are both required")
 	}
-	return extractLoopRuntimeYaml(r)
-}
-
-func (s *sourceTarball) close() {
-	_ = s.file.Close()
-	_ = os.Remove(s.file.Name())
-}
-
-// stageBundle converts the tarball to a git bundle (the loop-runtime-clone step
-// expects bundle format) and uploads it to `<tenantID>/source/<sha>.bundle`.
-// With no object store configured the upload is skipped with a warning.
-func (d *AutoDeployer) stageBundle(ctx context.Context, src *sourceTarball, tenantID, commitSHA, commitMessage, author string) error {
-	r, err := src.rewound()
-	if err != nil {
-		return err
-	}
-	bundlePath, cleanup, err := tarballToGitBundle(ctx, r, commitSHA, commitMessage, author)
-	if err != nil {
-		return fmt.Errorf("convert to git bundle: %w", err)
-	}
-	defer cleanup()
-
-	if d.cfg.ObjectStore == nil {
-		d.cfg.Logger.Warn("source bundle: no object store configured — upload skipped (the build will fail at clone-repo)",
-			"tenant", tenantID, "sha", commitSHA)
-		return nil
-	}
-	bundle, err := os.Open(bundlePath) //nolint:gosec // G304 false positive: bundlePath is inside tarballToGitBundle's private temp dir
-	if err != nil {
-		return fmt.Errorf("open bundle: %w", err)
-	}
-	defer func() { _ = bundle.Close() }()
-
 	bucket := d.cfg.SourceBucket
 	if bucket == "" {
 		bucket = defaultSourceBucket
 	}
-	key := fmt.Sprintf("%s/source/%s.bundle", tenantID, commitSHA)
-	if err := d.cfg.ObjectStore.Upload(ctx, bucket, key, bundle); err != nil {
-		return fmt.Errorf("S3 upload: %w", err)
+	// Published: the commit resolves only once its object is stored.
+	rec := sourcearchive.Record{Archive: src.Archive, Origin: sourcearchive.OriginGitHub, CommitSHA: commitSHA}
+	stored := ""
+	if err := d.cfg.SourceArchives.Publish(ctx, tenantID, commitSHA, rec, func(ctx context.Context, key string) error {
+		stored = key
+		return src.Upload(ctx, d.cfg.ObjectStore, bucket, key)
+	}); err != nil {
+		return fmt.Errorf("stage source of %s: %w", commitSHA, err)
 	}
-	d.cfg.Logger.Info("source bundle uploaded", "bucket", bucket, "key", key)
+	// stored is empty when another reference of the same archive already had its object.
+	d.cfg.Logger.Info("source archive staged", "bucket", bucket,
+		"key", stored, "digest", src.Digest, "sha", commitSHA, "bytes", src.Size)
 	return nil
 }
 
-// --- loopzero.yaml extraction ---
+// --- deploy descriptor extraction ---
 
-type LoopRuntimeYamlMinimal struct {
-	Project string                            `yaml:"project"`
-	Apps    map[string]map[string]interface{} `yaml:"apps"`
+// DeployDescriptorIn reads the deploy descriptor at the root of a validated
+// tree on disk; see DeployDescriptorInFS.
+func DeployDescriptorIn(tree string) (*descriptor.Descriptor, error) {
+	return DeployDescriptorInFS(diskTree(tree))
 }
 
-// tarballToGitBundle converts a GitHub tarball (.tar.gz) into a git bundle.
-// The loop-runtime-clone CWT expects git bundle format, not raw tarballs.
-// Process: safe extract tarball (StripComponents=1) → git init → git add → git commit → git bundle create.
-//
-// SEC: Uses archive.SafeExtractTarGz with symlink rejection, path traversal
-// protection, and decompression size limits. Uses gitclient.GitRunner with
-// context propagation for cancellation support.
-//
-// The bundle is written inside the conversion's private temp dir and the
-// returned cleanup removes that dir: two conversions of the same commit (a
-// push and a PR preview, or two tenants deploying one upstream commit) must
-// never share, and delete, one another's bundle.
-func tarballToGitBundle(ctx context.Context, tarball io.Reader, commitSHA, commitMessage, author string) (string, func(), error) {
-	tmpDir, err := os.MkdirTemp("", "loop-runtime-github-bundle-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("create temp dir: %w", err)
-	}
-	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-
-	// Write tarball to disk for SafeExtractTarGz (needs seekable file).
-	// G304 false positive: tarPath is constructed from os.MkdirTemp +
-	// hardcoded suffix "source.tar.gz" — no user input on the path.
-	tarPath := filepath.Join(tmpDir, "source.tar.gz")
-	tarFile, err := os.Create(tarPath) //nolint:gosec // G304 false positive: tmpdir + literal filename
-	if err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("create tar file: %w", err)
-	}
-	if _, err := io.Copy(tarFile, tarball); err != nil {
-		_ = tarFile.Close()
-		cleanup()
-		return "", nil, fmt.Errorf("write tar file: %w", err)
-	}
-	_ = tarFile.Close()
-
-	// SEC: Safe extraction with all protections + StripComponents=1
-	// to remove the GitHub "owner-repo-sha/" prefix directory.
-	repoDir := filepath.Join(tmpDir, "repo")
-	if err := os.MkdirAll(repoDir, 0o750); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("mkdir repo: %w", err)
-	}
-	if _, err := archive.SafeExtractTarGz(tarPath, repoDir, &archive.ExtractOpts{StripComponents: 1}); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("extract tarball: %w", err)
-	}
-
-	// CANONICAL FIX 2026-06-15 (FAANG SEM WORKAROUND): defense-in-depth
-	// fallback when the upstream author identity is empty. Caught LIVE
-	// dev-public connect-then-deploy 2026-06-15 — git rejected with
-	// "fatal: empty ident name (for <@users.noreply.github.com>) not
-	// allowed" because the GitHub HEAD commit author was empty (the
-	// canonical-fixture repo's last commit had no author.login surfaced
-	// by GetHeadCommit). The author param is purely informational at
-	// bundle level (the deploy chain ultimately credits the real SHA);
-	// substituting a canonical LoopRuntime author preserves the audit trail
-	// without blocking the deploy. See repositories.go:461 + the LIVE
-	// log line "connect-then-deploy: HandlePush failed: ... empty ident".
-	authorName := author
-	authorEmail := author + "@users.noreply.github.com"
-	if authorName == "" {
-		authorName = "LoopRuntime Platform"
-		authorEmail = "noreply@getloopscale.com"
-	}
-	// Create git repo and bundle using GitRunner (with context for cancellation).
-	git := gitclient.NewGitRunner("", gitclient.WithEnv(
-		"GIT_AUTHOR_NAME="+authorName,
-		"GIT_AUTHOR_EMAIL="+authorEmail,
-		"GIT_COMMITTER_NAME=LoopRuntime Platform",
-		"GIT_COMMITTER_EMAIL=noreply@getloopscale.com",
-	))
-
-	if err := git.Run(ctx, repoDir, "init"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git init: %w", err)
-	}
-	if err := git.Run(ctx, repoDir, "add", "."); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git add: %w", err)
-	}
-
-	msg := commitMessage
-	if msg == "" {
-		msg = "Auto-deploy from GitHub push"
-	}
-	if err := git.Run(ctx, repoDir, "commit", "-m", msg, "--allow-empty"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git commit: %w", err)
-	}
-
-	bundlePath := filepath.Join(tmpDir, "source.bundle")
-	if err := git.Run(ctx, repoDir, "bundle", "create", bundlePath, "HEAD"); err != nil {
-		cleanup()
-		return "", nil, fmt.Errorf("git bundle create: %w", err)
-	}
-	return bundlePath, cleanup, nil
-}
-
-// extractLoopRuntimeYaml reads the deploy descriptor from a GitHub tarball (.tar.gz)
-// and applies ParseDeployDescriptor to it. GitHub tarballs have a top-level
-// directory like "owner-repo-sha/".
-func extractLoopRuntimeYaml(r io.Reader) (*LoopRuntimeYamlMinimal, error) {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
-		return nil, fmt.Errorf("gzip: %w", err)
-	}
-	defer func() { _ = gz.Close() }()
-
-	// A repository may carry more than one of the names; which one is read must
-	// not depend on the order of the archive.
-	found := make(map[string][]byte, len(DeployDescriptorPaths))
-	tr := tar.NewReader(gz)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("tar: %w", err)
-		}
-
-		// GitHub tarball: the repository root is the "owner-repo-sha/" directory.
-		parts := strings.Split(header.Name, "/")
-		if len(parts) != 2 || !slices.Contains(DeployDescriptorPaths, parts[1]) {
+// DeployDescriptorInFS reads the deploy descriptor at the root of tree and
+// applies ParseDeployDescriptorFile to it; ErrNoDeployDescriptor when the tree
+// holds none. A repository may carry more than one of the names; the first in
+// DeployDescriptorPaths wins. A descriptor that is there but cannot be read
+// returns that error as is, never ErrNoDeployDescriptor. tree is an
+// fs.ReadLinkFS because fs.Lstat on any other fs.FS follows links, and a
+// descriptor that is a link must be refused.
+func DeployDescriptorInFS(tree fs.ReadLinkFS) (*descriptor.Descriptor, error) {
+	for _, name := range DeployDescriptorPaths {
+		info, err := fs.Lstat(tree, name)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		data, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", parts[1], err)
+			return nil, fmt.Errorf("stat %s: %w", name, err)
 		}
-		found[parts[1]] = data
-	}
-	for _, path := range DeployDescriptorPaths {
-		if data, ok := found[path]; ok {
-			return ParseDeployDescriptorFile(path, data)
+		if !info.Mode().IsRegular() {
+			return nil, &InvalidDeployDescriptorError{Path: name, Reason: "must be a regular file."}
 		}
+		if info.Size() > descriptor.MaxBytes {
+			return nil, &InvalidDeployDescriptorError{Path: name, Reason: fmt.Sprintf("is %d bytes, past the %d bytes a descriptor may have.", info.Size(), descriptor.MaxBytes)}
+		}
+		data, err := fs.ReadFile(tree, name)
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w", name, err)
+		}
+		return ParseDeployDescriptorFile(name, data)
 	}
-	return nil, fmt.Errorf("%s not found in tarball", DeployDescriptorPath)
+	return nil, ErrNoDeployDescriptor
 }
+
+// ErrNoDeployDescriptor is a source tree with no descriptor at its root.
+var ErrNoDeployDescriptor = fmt.Errorf("%s not found in tarball", DeployDescriptorPath)

@@ -6,16 +6,19 @@ package charts
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/helm/chartrender"
+	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
 )
 
 // helmfileRun is the one place in this package that executes helmfile without a
@@ -46,14 +49,63 @@ func helmfileRun(t *testing.T, extraEnv []string, args ...string) string {
 	return out
 }
 
+// helmfileView is the directory helmfile runs in, laid out once per test process by
+// helmfileRoot, and removed by TestMain.
+var (
+	helmfileViewOnce sync.Once
+	helmfileView     string
+	errHelmfileView  error
+)
+
+// helmfileRoot is where helmfile runs: a view of the repository whose charts/ holds each chart
+// with its dependencies built outside the repository (chartcopy.Repository). helmfile renders a
+// local chart in place, and a dependency build in the repository's chart races every other
+// test process that reads it (#1503).
+func helmfileRoot(t *testing.T) string {
+	t.Helper()
+	helmfileViewOnce.Do(func() {
+		root, err := chartrender.RepoRoot()
+		if err != nil {
+			errHelmfileView = err
+			return
+		}
+		dir, err := os.MkdirTemp("", "loop-runtime-helmfile-")
+		if err != nil {
+			errHelmfileView = err
+			return
+		}
+		helmfileView = dir
+		errHelmfileView = chartcopy.Repository(root, dir, filepath.Join("infra", "helmfile"))
+	})
+	if errHelmfileView != nil {
+		t.Fatalf("lay out the repository for helmfile: %v", errHelmfileView)
+	}
+	return helmfileView
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if helmfileView != "" {
+		if err := os.RemoveAll(helmfileView); err != nil {
+			fmt.Fprintf(os.Stderr, "remove the helmfile view %s: %v\n", helmfileView, err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
 // helmfileRunResult runs helmfile like helmfileRun and hands back the failure instead
 // of failing the test, for a test whose point is that the render refuses its input.
 func helmfileRunResult(t *testing.T, extraEnv []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
 	full := append([]string{}, args[:len(args)-1]...)
+	// Every OCI chart a render pulls comes from our copies, whatever the environment: an
+	// upstream registry's outage must not fail a chart test (#1191). The value only applies
+	// where the chart mirror is off.
+	full = append(full, "--state-values-set", "ociChartCopies="+ociChartCopies)
 	full = append(full, "--skip-deps", args[len(args)-1])
 	cmd := exec.Command("helmfile", full...)
-	cmd.Dir = repoRoot(t)
+	cmd.Dir = helmfileRoot(t)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	// Manifests only: helmfile narrates ("Templating release=...") on stderr, and
 	// that narration is not a YAML document.
@@ -64,10 +116,11 @@ func helmfileRunResult(t *testing.T, extraEnv []string, args ...string) (stdout,
 }
 
 // helmfileTemplate renders one release of a LOCAL chart. localChart is the
-// chart's directory relative to the repository root: its dependencies (the
-// file:// loop-runtime-common library, for the published charts) are resolved first
+// chart's directory relative to the repository root: its dependencies are resolved first
 // through chartrender, because `--skip-deps` also skips `helm dependency build`
-// and a fresh clone has no charts/ directory to render from.
+// and a fresh clone has no charts/ directory to render from. A chart of charts/ (the
+// file:// loop-runtime-common library, for the published charts) is built outside the
+// repository, and helmfile finds it through helmfileRoot.
 func helmfileTemplate(t *testing.T, helmfile, env, release, localChart string, extraEnv ...string) string {
 	t.Helper()
 	if _, err := chartrender.NewOptions(filepath.Join(repoRoot(t), localChart), ""); err != nil {

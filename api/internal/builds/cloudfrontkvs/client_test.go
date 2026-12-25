@@ -19,7 +19,9 @@ import (
 const testARN = "arn:aws:cloudfront::000000000000:key-value-store/2b5a3c1e-0000-4000-8000-000000000001"
 
 // fakeStore behaves like a key value store: every write needs the store's current ETag
-// and answers a new one; a stale ETag is a ConflictException.
+// and answers a new one. A stale ETag is refused the way Amazon CloudFront refuses it: a
+// ValidationException whose message says the precondition failed (#961). The AWS
+// emulator answers a ConflictException instead; staleWithConflict makes the fake do that.
 type fakeStore struct {
 	items     map[string]string
 	version   int
@@ -28,6 +30,9 @@ type fakeStore struct {
 	// conflictOnce makes the next write fail as if another writer had just moved the
 	// store on, so the client has to read the ETag again.
 	conflictOnce bool
+	// staleWithConflict answers a stale ETag with a ConflictException, as the AWS
+	// emulator does, instead of Amazon CloudFront's ValidationException.
+	staleWithConflict bool
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{items: map[string]string{}, pageSize: 2} }
@@ -40,7 +45,10 @@ func (f *fakeStore) checkWrite(in *string) error {
 		f.version++
 	}
 	if aws.ToString(in) != f.etag() {
-		return &types.ConflictException{Message: aws.String("stale etag")}
+		if f.staleWithConflict {
+			return &types.ConflictException{Message: aws.String("stale etag")}
+		}
+		return &types.ValidationException{Message: aws.String("Pre-Condition failed during update of Key-Value-Store")}
 	}
 	return nil
 }
@@ -128,6 +136,65 @@ func TestAWriteRacedByAnotherWriterIsRetriedWithAFreshETag(t *testing.T) {
 	if _, ok := store.items["route:b.example.com"]; !ok {
 		t.Fatal("the raced write was not retried")
 	}
+}
+
+func TestAStaleETagTheEmulatorAnswersAsAConflictIsRetried(t *testing.T) {
+	store := newFakeStore()
+	store.staleWithConflict = true
+	c := New(store, testARN)
+	if err := c.Put(context.Background(), "route:a.example.com", "x"); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	store.conflictOnce = true
+	if err := c.Put(context.Background(), "route:b.example.com", "y"); err != nil {
+		t.Fatalf("Put after a concurrent write: %v", err)
+	}
+}
+
+// Two API replicas each hold a client on the one store, and each write moves the ETag the
+// other holds. Every write of both has to land (#961).
+func TestTwoWritersOnOneStoreBothLandEveryWrite(t *testing.T) {
+	store := newFakeStore()
+	first, second := New(store, testARN), New(store, testARN)
+	for i := 0; i < 4; i++ {
+		for name, c := range map[string]*Client{"first": first, "second": second} {
+			key := fmt.Sprintf("route:%s-%d.example.com", name, i)
+			if err := c.Put(context.Background(), key, "v"); err != nil {
+				t.Fatalf("%s writer, Put %s: %v", name, key, err)
+			}
+		}
+	}
+	if err := first.Delete(context.Background(), "route:second-0.example.com"); err != nil {
+		t.Fatalf("Delete of the other writer's key: %v", err)
+	}
+	if len(store.items) != 7 {
+		t.Fatalf("store holds %d keys, want 7: a write was lost", len(store.items))
+	}
+}
+
+func TestAnInvalidWriteIsNotRetriedForever(t *testing.T) {
+	store := &refusingStore{fakeStore: newFakeStore()}
+	c := New(store, testARN)
+	err := c.Put(context.Background(), "route:a.example.com", "x")
+	var invalid *types.ValidationException
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Put = %v, want the ValidationException", err)
+	}
+	if store.puts > maxWriteAttempts {
+		t.Fatalf("PutKey called %d times, want at most %d", store.puts, maxWriteAttempts)
+	}
+}
+
+// refusingStore refuses every PutKey as invalid, whatever the ETag.
+type refusingStore struct {
+	*fakeStore
+	puts int
+}
+
+func (r *refusingStore) PutKey(_ context.Context, _ *kvs.PutKeyInput, _ ...func(*kvs.Options)) (*kvs.PutKeyOutput, error) {
+	r.puts++
+	return nil, &types.ValidationException{Message: aws.String("Value is too large")}
 }
 
 func TestDeletingAKeyTheStoreDoesNotHoldSucceeds(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
@@ -38,9 +39,15 @@ type fakeBuildOrch struct {
 	// Captured args so tests can assert what was looked up.
 	redeployTenantSeen string
 	redeployBuildSeen  string
+	// submitted is every submission, in order.
+	submitted []SubmitBuildInput
 }
 
-func (f *fakeBuildOrch) SubmitBuild(_ context.Context, _ SubmitBuildInput) (*SubmitBuildResult, error) {
+// testSourceDigest is the archive a fake redeploy source was recorded with.
+var testSourceDigest = strings.Repeat("d", 64)
+
+func (f *fakeBuildOrch) SubmitBuild(_ context.Context, in SubmitBuildInput) (*SubmitBuildResult, error) {
+	f.submitted = append(f.submitted, in)
 	return f.submitResult, f.submitErr
 }
 
@@ -244,16 +251,6 @@ func TestEnvironmentRegex_AcceptsCanonicalNames(t *testing.T) {
 	}
 }
 
-// TestSyncCallbackParser_GrandfatheredHyphenEnv_KnownLimitation —
-// EC-9 of the plan: documents the bounded limitation explicitly via
-// t.Skip so CI stays green while preserving the known-issue audit
-// trail. Tracked as https://github.com/getloopscale/loop-runtime/issues/290 (was the
-// tracker-less internal reference code-005 until the family split made the
-// skip-link gate ask for a URL).
-func TestSyncCallbackParser_GrandfatheredHyphenEnv_KnownLimitation(t *testing.T) {
-	t.Skip("known parser limitation; https://github.com/getloopscale/loop-runtime/issues/290. sync_callback_activator.go LastIndex(\"-\") parser is ambiguous for env names containing hyphens. T3.2 regex tightening reverted 2026-06-02 to keep trio GREEN. Re-attempt requires e2e fixture migration first (see MEET-ASYNC-AMENDMENT-2026-06-02-002).")
-}
-
 func TestBuilds_Create_Unauthenticated(t *testing.T) {
 	h := NewBuildHandler(&fakeBuildOrch{}, slog.Default())
 
@@ -437,6 +434,7 @@ func TestBuilds_Cancel_AlreadyCompleted(t *testing.T) {
 func TestBuilds_Redeploy_HappyPath(t *testing.T) {
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "my-project",
 			Environment: "production",
 			CommitSHA:   "abc1234",
@@ -517,6 +515,7 @@ func TestBuilds_Redeploy_BodyParamsIgnored(t *testing.T) {
 	// would let users redeploy build A's source against project B.
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "real-project",
 			Environment: "production",
 			CommitSHA:   "real-sha",
@@ -566,6 +565,7 @@ func TestBuilds_Redeploy_BodyParamsIgnored(t *testing.T) {
 func TestBuilds_Redeploy_SourceWithoutAppsReturnsCanonicalRedeployError(t *testing.T) {
 	orch := &fakeBuildOrch{
 		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
 			ProjectID:   "my-project",
 			Environment: "production",
 			CommitSHA:   "abc1234",
@@ -595,5 +595,104 @@ func TestBuilds_Redeploy_SourceWithoutAppsReturnsCanonicalRedeployError(t *testi
 	}
 	if bytes.Contains(w.Body.Bytes(), []byte(".loopzero/services.json")) {
 		t.Fatalf("redeploy error MUST NOT mention .loopzero/services.json (irrelevant in redeploy path); body=%s", w.Body.String())
+	}
+}
+
+// A build made before the platform kept sources has no stored source: a redeploy
+// of it is refused with a message that says why and what to do, not the message
+// of an upload id nobody typed.
+func TestBuilds_RedeployOfABuildWithNoStoredSourceSaysToDeployAgain(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitErr: loopruntimeerrors.ErrSourceNotFound,
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("want 404, got %d body=%s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Error   struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body is not JSON: %v: %s", err, w.Body.String())
+	}
+	code, message := body.Code+body.Error.Code, body.Message+body.Error.Message
+	if code != "SOURCE_NOT_FOUND" {
+		t.Errorf("code = %q, want SOURCE_NOT_FOUND", code)
+	}
+	for _, want := range []string{"bld-old", "before", "loopscale deploy"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("message %q does not say %q", message, want)
+		}
+	}
+	if strings.Contains(message, "commit_sha") {
+		t.Errorf("message %q talks about the commit_sha of an upload the user never typed", message)
+	}
+}
+
+// A redeploy builds the archive the repeated build was recorded with, not
+// whatever its commit names now.
+func TestBuilds_RedeploySubmitsTheArchiveOfTheBuildItRepeats(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			SourceDigest: testSourceDigest, SourceSize: 100,
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitResult: &SubmitBuildResult{BuildID: "bld-new", StreamURL: "/stream"},
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("want 202, got %d body=%s", w.Code, w.Body.String())
+	}
+	if len(orch.submitted) != 1 || orch.submitted[0].SourceDigest != testSourceDigest || orch.submitted[0].SourceSize != 100 {
+		t.Fatalf("submissions = %+v, want one naming archive %s of 100 bytes", orch.submitted, testSourceDigest)
+	}
+}
+
+// A build recorded with no source archive was made before sources were stored.
+// Its redeploy is refused before anything is submitted, even when its commit
+// names an archive again, from a later upload or push of the same commit.
+func TestBuilds_RedeployOfABuildRecordedWithNoArchiveIsRefusedBeforeSubmitting(t *testing.T) {
+	orch := &fakeBuildOrch{
+		redeploySource: &RedeploySource{
+			ProjectID: "my-project", Environment: "production", CommitSHA: "abc1234",
+			Apps: []AppInput{{Name: "api", Type: "server", Port: 3000}},
+		},
+		submitResult: &SubmitBuildResult{BuildID: "bld-new", StreamURL: "/stream"},
+	}
+	h := NewBuildHandler(orch, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/builds", bytes.NewBufferString(`{"redeploy_of":"bld-old"}`))
+	req = routestest.WithAuth(req, routestest.DefaultUserContext())
+	w := httptest.NewRecorder()
+
+	h.Create(w, req)
+
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "Build bld-old cannot be redeployed: its source is not stored") {
+		t.Fatalf("want 404 with the redeploy message, got %d body=%s", w.Code, w.Body.String())
+	}
+	if len(orch.submitted) != 0 {
+		t.Fatalf("a build with no stored source was submitted: %+v", orch.submitted)
 	}
 }

@@ -16,6 +16,10 @@ bases:
 
 ---
 helmDefaults:
+  # Helm keeps each retained revision of a release, values and manifest included, in a
+  # Secret of the release's namespace. Five is enough to roll back a bad sync and keeps
+  # less configuration history than Helm's default of 10.
+  historyMax: 5
   # This plane's cluster, declared where the plane lives.
   #
   # Without this line, a `helmfile sync` WITHOUT --kube-context inherits nothing
@@ -49,8 +53,15 @@ repositories:
 {{- with .Values | get "chartMirror" "" }}
   # The chart mirror (#302): every repository is the OCI copy infra/staging/chart-mirror.sh
   # keeps of the upstream one below, under the same name.
-  {{- range list "jetstack" "traefik" "external-secrets" "kedacore" "prometheus-community" "sigstore" "grafana" "metrics-server" "argo" "eks" }}
+  {{- range list "jetstack" "traefik" "external-secrets" "kedacore" "prometheus-community" "sigstore" "grafana" "metrics-server" "argo" "eks" "karpenter" }}
   - name: {{ . }}
+    url: {{ $.Values.chartMirror }}
+    oci: true
+  {{- end }}
+  {{- if $.Values | getOrNil "sandbox" }}
+  # The mirror holds LoopSandbox's chart too: chart-mirror.sh copies every chart the lock
+  # records, and preprod.charts.lock records it.
+  - name: loopsandbox
     url: {{ $.Values.chartMirror }}
     oci: true
   {{- end }}
@@ -79,6 +90,19 @@ repositories:
   # The AWS Load Balancer Controller (profile.awsLoadBalancerController).
   - name: eks
     url: https://aws.github.io/eks-charts
+  # Karpenter's charts (profile.clusterAutoscaler, getloopscale/infra-modules#81). ociChartCopies,
+  # which only the chart tests set, reads the copies chart-mirror.sh share keeps under the same
+  # digest (#1191).
+  - name: karpenter
+    url: {{ .Values | get "ociChartCopies" "public.ecr.aws/karpenter" }}
+    oci: true
+{{- if .Values | getOrNil "sandbox" }}
+  # LoopSandbox's chart, which loop-sandbox's supply-chain workflow publishes. The package is
+  # private: whoever syncs logs in first (helm registry login ghcr.io).
+  - name: loopsandbox
+    url: ghcr.io/getloopscale/charts
+    oci: true
+{{- end }}
 
 # Pre-sync setup (called by the CLI orchestrator BEFORE this helmfile runs):
 #   bash infra/helmfile/scripts/generate-runtime-secrets.sh <env> <cluster-id>
@@ -90,36 +114,87 @@ repositories:
 # Releases
 # ---------------------------------------------------------------------------
 {{- end }}
+{{- /*
+  The PriorityClass every platform pod on a cell runs at, which ../helm/platform-priority-class
+  defines above every tenant class (#893). The paid tenant classes preempt lower priority pods
+  (#682): at priority 0, argo-rollouts, keda, traefik and the policy webhook were evicted by
+  tenant pods on a full cell, and no release on it activated. Each release that runs pods names
+  it through its chart's own key and needs the release that creates it, since a pod naming a
+  class the cluster lacks is refused at admission.
+*/}}
+{{- $platformPriorityClass := "loop-runtime-platform" }}
 releases:
   # Wave -3: Foundation
+  - name: platform-priority-class
+    namespace: kube-system
+    chart: ../helm/platform-priority-class
+    values:
+      - name: {{ $platformPriorityClass }}
+
   - name: cert-manager
     namespace: cert-manager
     chart: jetstack/cert-manager
-    version: v1.14.5
+    version: v1.21.4{{ dig "chartDigests" "cert-manager" "v1.21.4" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/cert-manager/values.yaml
+      # Controller, webhook, cainjector and the startupapicheck Job.
+      - global:
+          priorityClassName: {{ $platformPriorityClass }}
     set:
-      - name: installCRDs
+      # crds.enabled replaced installCRDs (deprecated since cert-manager v1.15); keep leaves
+      # the CRDs, and every Certificate with them, in place if the release is removed (#765).
+      - name: crds.enabled
         value: "true"
+      - name: crds.keep
+        value: "true"
+
+  # The PriorityClasses tenant app pods run at, one per plan (#682). Every cell holds all of
+  # them whatever the plans of its tenants: the api renders each app pod with the class of its
+  # tenant's plan, and a pod naming a class the cell lacks is refused at admission. The tenant
+  # operator only checks them. takeOwnership adopts the classes it created on cells before
+  # this release existed, which carry the same value and preemption.
+  - name: tenant-priority-classes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/tenant-priority-classes
+    takeOwnership: true
 
   # B62 (end-to-end-deploy-validation-plan T2.3) — same as B26: metrics-server
   # is pre-installed by k3d/DOKS managed control plane. Helm install fails
   # with "invalid ownership metadata". Default skip; opt-in for bare-metal.
   - name: metrics-server
+    continueOnError: true
     namespace: kube-system
     chart: metrics-server/metrics-server
-    version: 3.12.1
+    version: 3.12.1{{ dig "chartDigests" "metrics-server" "3.12.1" "" $.Values }}
     installed: {{ .Values | get "installMetricsServer" false }}
     values:
       - ../helm/monitoring/values-metrics-server.yaml
 
   # Wave -2: Ingress
+  # Traefik's CRDs as a release of their own: Helm installs the crds/ of the traefik chart once
+  # and never upgrades them, and the Middleware CRD of Traefik v3.8.0 adds the buffering fields
+  # the app routes' body cap needs (#678). takeOwnership adopts the CRDs the traefik chart
+  # installed on clusters older than this release.
+  - name: traefik-crds
+    namespace: kube-system
+    chart: ../helm/traefik-crds
+    takeOwnership: true
+
   - name: traefik
     namespace: traefik
     chart: traefik/traefik
-    version: 28.3.0
+    version: 43.3.0{{ dig "chartDigests" "traefik" "43.3.0" "" $.Values }}
+    labels:
+      # Read by ../helm/traefik/values-alb.yaml.gotmpl: a cell's edge is the origin the
+      # public app edge (CloudFront) forwards tenant traffic to.
+      edge: origin
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
+      - kube-system/traefik-crds
 {{- if .Values.profile.awsLoadBalancerController }}
       # values-alb renders an Ingress. The controller's webhook refuses every
       # Ingress until its pod serves, so Traefik goes after it.
@@ -127,6 +202,9 @@ releases:
 {{- end }}
     values:
       - ../helm/traefik/values.yaml
+      - ../helm/traefik/values-cell.yaml
+      - ../helm/traefik/values-spread.yaml.gotmpl
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if .Values.profile.awsLoadBalancerController }}
       - ../helm/traefik/values-alb.yaml.gotmpl
 {{- end }}
@@ -135,9 +213,16 @@ releases:
   - name: external-secrets
     namespace: external-secrets
     chart: external-secrets/external-secrets
-    version: 0.18.2
+    version: 0.18.2{{ dig "chartDigests" "external-secrets" "0.18.2" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/external-secrets/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
+        webhook:
+          priorityClassName: {{ $platformPriorityClass }}
+        certController:
+          priorityClassName: {{ $platformPriorityClass }}
 {{- if or .Values.profile.awsSecretsManager .Values.profile.awsLoadBalancerController }}
 {{- /* The cell this sync targets, as infra-live names its IRSA roles (`<namePrefix>-cell-<N>-<workload>`). */}}
 {{- $cell := requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the cell's IRSA roles" }}
@@ -166,6 +251,11 @@ releases:
       - external-secrets/external-secrets
     values:
       - region: {{ .Values.aws.region | quote }}
+{{- if eq $cell (.Values | get "sandbox.cell" "") }}
+        platformSecret: {{ .Values.aws.platformSecret | quote }}
+        sandboxSecrets:
+          namespace: loop-runtime-sandbox
+{{- end }}
 {{- end }}
 {{- if .Values.profile.awsLoadBalancerController }}
 
@@ -173,7 +263,7 @@ releases:
   - name: aws-load-balancer-controller
     namespace: kube-system
     chart: eks/aws-load-balancer-controller
-    version: 3.6.3
+    version: 3.6.3{{ dig "chartDigests" "aws-load-balancer-controller" "3.6.3" "" $.Values }}
     needs:
       - cert-manager/cert-manager
     values:
@@ -182,25 +272,89 @@ releases:
         serviceAccount:
           annotations:
             eks.amazonaws.com/role-arn: {{ printf "%s-lb-controller" $rolePrefix | quote }}
+{{- end }}
+{{- end }}
+{{- /*
+  Where this cluster's agent writes: the store the environment names outside the clusters
+  (`metricsStore:`, staging), or else the store release on core (core.helmfile
+  metrics-store), through its internal ALB on AWS (LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME,
+  which infra/staging/monitoring-addresses.sh reads after the core sync) or at the address
+  the environment names in `metricsStoreWriteUrl`.
+*/}}
+{{- $metricsWriteUrl := "" }}
+{{- with .Values | getOrNil "metricsStore" }}
+{{- $metricsWriteUrl = printf "http://%s:%v/api/v1/write" .address .port }}
+{{- else }}
+{{- if .Values.profile.awsLoadBalancerController }}
+{{- $metricsWriteUrl = printf "http://%s/api/v1/write" (env "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME" | required "LOOP_RUNTIME_METRICS_STORE_ALB_DNS_NAME is not set: the DNSName of core's metrics store ALB (Ingress monitoring/metrics-store-internal), which this cluster's Prometheus agent writes to") }}
+{{- else }}
+{{- $metricsWriteUrl = .Values | get "metricsStoreWriteUrl" "" | required "metricsStoreWriteUrl is not set in environments/<env>.yaml: the remote_write address of core's metrics store, which this cluster's Prometheus agent writes to" }}
+{{- end }}
+{{- end }}
 
-  # This cell's metrics for the core Prometheus, which federates them through the
-  # internal ALB of ../helm/monitoring/values-prometheus-federation.yaml. The cell's own
+  # This cell's metrics, written to the environment's metrics store by a Prometheus in
+  # agent mode
+  # (../helm/monitoring/values-prometheus-agent.yaml), labelled with the cell's id. The
+  # store records the per-app series loop-runtime-api reads
+  # (../helm/monitoring/tenant-app-recording-rules.yml). The cell's own
   # kube-state-metrics release below is scraped through its prometheus.io/scrape Service.
-  - name: prometheus-federation
+  - name: prometheus-agent
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/prometheus
-    version: 25.27.0
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
     needs:
-      - kube-system/aws-load-balancer-controller
+      - kube-system/platform-priority-class
     values:
-      - ../helm/monitoring/values-prometheus-federation.yaml
+      - ../helm/monitoring/values-prometheus-agent.yaml
       - ../helm/monitoring/values-prometheus-scrape-jobs.yaml
-      # Ready replicas and request rate per tenant app, which core federates and
-      # loop-runtime-api reads for the project Status tab.
-      - ../helm/monitoring/values-tenant-app-recording-rules.yaml
       - kube-state-metrics:
           enabled: false
-{{- end }}
+        prometheus-pushgateway:
+          enabled: false
+        prometheus-node-exporter:
+          priorityClassName: {{ $platformPriorityClass }}
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+        server:
+          priorityClassName: {{ $platformPriorityClass }}
+          global:
+            external_labels:
+              cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's series" | quote }}
+          remoteWrite:
+            - url: {{ $metricsWriteUrl | quote }}
+
+  # The federation Prometheus this cell ran before the metrics store, which core scraped
+  # through an internal ALB. Helmfile deletes a release marked not installed before it
+  # syncs the others, so its node-exporter frees the host port before the agent's
+  # starts. Once every staging cluster has been rebuilt it is gone for good.
+  - name: prometheus-federation
+    continueOnError: true
+    namespace: monitoring
+    chart: prometheus-community/prometheus
+    version: 25.27.0{{ dig "chartDigests" "prometheus" "25.27.0" "" $.Values }}
+    installed: false
+
+{{- if eq (requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$") (.Values | get "sandbox.cell" "none") }}
+
+  # LoopSandbox, on the one cell with a KVM node (environments/<env>.yaml `sandbox:`).
+  - name: loopsandbox
+    continueOnError: true
+    namespace: loop-runtime-sandbox
+    chart: loopsandbox/loopsandbox
+    version: {{ printf "%s%s" $.Values.sandbox.chartVersion (dig "chartDigests" "loopsandbox" $.Values.sandbox.chartVersion "" $.Values) | quote }}
+    needs:
+      - kube-system/platform-priority-class
+      - external-secrets/aws-secrets-manager
+      - kube-system/aws-load-balancer-controller
+    values:
+      - values/{{ .Environment.Name }}/loopsandbox.yaml.gotmpl
+      # The API, its PostgreSQL and NATS (getloopscale/loop-sandbox#105).
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- end }}
 
   # The ESO secret-fetch broker: a webhook ClusterSecretStore through which ExternalSecrets
@@ -218,6 +372,7 @@ releases:
   # clusters (one targets loop-runtime-build, a namespace a cell does not have): a cell installs
   # the broker store only.
   - name: loop-runtime-broker
+    continueOnError: true
     namespace: external-secrets
     chart: ../helm/loop-runtime-external-secrets
     installed: {{ .Values.profile.secretFetchBroker }}
@@ -256,29 +411,50 @@ releases:
 {{- end }}
 
   - name: kube-state-metrics
+    continueOnError: true
     namespace: monitoring
     chart: prometheus-community/kube-state-metrics
-    version: 5.25.1
+    version: 5.25.1{{ dig "chartDigests" "kube-state-metrics" "5.25.1" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/monitoring/values-kube-state-metrics.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 
   # Wave 0: Autoscaling + admission control + tunnel
   - name: keda
     namespace: keda
     chart: kedacore/keda
-    version: 2.16.1
+    version: 2.21.2{{ dig "chartDigests" "keda" "2.21.2" "" $.Values }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/keda/values.yaml
+      # The operator, its metrics apiserver and its admission webhooks.
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if .Values.profile.highAvailability }}
       # HA sizing for the DigitalOcean workload clusters (same env split as
       # gitea's values-ha.yaml in core.helmfile).
       - ../helm/keda/values.production.yaml
 {{- end }}
 
+  # The http.keda.sh CRDs of the add-on images (infra/helm/keda-http-addon-crds), a release of
+  # their own because the newest published add-on chart (0.16.0) ships the 0.16.0 CRDs and the
+  # add-on runs the 0.16.1 images. takeOwnership adopts the CRDs an earlier add-on release
+  # installed from its chart.
+  - name: keda-http-addon-crds
+    namespace: keda
+    chart: ../helm/keda-http-addon-crds
+    installed: {{ .Values.profile.kedaHttpAddon }}
+    takeOwnership: true
+    needs:
+      - keda/keda
+
   - name: keda-http-addon
+    continueOnError: true
     namespace: keda
     chart: kedacore/keda-add-ons-http
-    version: 0.8.0
+    version: 0.16.0{{ dig "chartDigests" "keda-add-ons-http" "0.16.0" "" $.Values }}
     # Bug #31 LIVE fix (2026-05-17 iter 22): keda-http-addon webhook readiness
     # times out at 900s on DOKS small nodes. Drill L2 harness (50 deploys)
     # doesn't exercise scale-to-zero — KEDA itself is enough. Skip the
@@ -286,6 +462,7 @@ releases:
     installed: {{ .Values.profile.kedaHttpAddon }}
     needs:
       - keda/keda
+      - keda/keda-http-addon-crds
     values:
       - ../helm/keda-http-addon/values.yaml
 {{- if .Values.profile.highAvailability }}
@@ -297,36 +474,63 @@ releases:
   # CRDs and orchestrates canary traffic via Traefik plugin (D5).
   # needs: cert-manager (Rollouts admission webhook needs TLS certs).
   - name: argo-rollouts
+    continueOnError: true
     namespace: argo-rollouts
     chart: ../helm/argo-rollouts
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
     values:
       - ../helm/argo-rollouts/values.yaml
+      - argo-rollouts:
+          controller:
+            priorityClassName: {{ $platformPriorityClass }}
 
   - name: policy-controller
     namespace: cosign-system
     chart: sigstore/policy-controller
-    # Pinned to 0.8.1 — last release in 0.8.x line. 0.9.x available but
-    # CHG-2026-04-28-LAYERED-BOOTSTRAP keeps 0.8.x compatibility.
-    # validate:helm-charts confirms this version exists in the repo index.
-    version: 0.8.1
+    # 0.10.1 (policy-controller v0.12.0) is the first line whose chart can name the pods'
+    # PriorityClass (#895). From 0.8.1 the CRDs are unchanged and the values only gain optional
+    # keys. validate:helm-charts confirms this version exists in the repo index.
+    version: 0.10.1{{ dig "chartDigests" "policy-controller" "0.10.1" "" $.Values }}
     needs:
+      - kube-system/platform-priority-class
       - cert-manager/cert-manager
     values:
       - ../helm/policy-controller/values.yaml
+      # The webhook admits every tenant pod, and the leases-cleanup hook Job runs on each sync.
+      - webhook:
+          priorityClass: {{ $platformPriorityClass }}
+        leasescleanup:
+          priorityClass: {{ $platformPriorityClass }}
+
+  # The cell delivery contract (#1066): EnvironmentRegistration, CellEnvironment and
+  # EnvironmentRelease. The admission policies below take CellEnvironment as their
+  # parameter, so they wait for these CRDs. Only these three: the CRDs of core's
+  # controllers stay on core (values-cell.yaml).
+  - name: loop-runtime-delivery-crds
+    namespace: loop-runtime-system
+    chart: ../../charts/loop-runtime-crds
+    values:
+      - ../../charts/loop-runtime-crds/values-cell.yaml
 
   # B16 — ClusterImagePolicy (loop-runtime-images-warn) shipped as Helm chart per T0.1.
   #
   # The published chart, installed directly: there is one admission-policies chart
   # (docs/decisions.md, "One chart per bootstrap/published pair").
   - name: admission-policies
+    continueOnError: true
     namespace: cosign-system
     chart: ../../charts/loop-runtime-admission-policies
     needs:
+      - kube-system/platform-priority-class
+      - loop-runtime-system/loop-runtime-delivery-crds
       - cosign-system/policy-controller
+      # The cell operator's read of the router replicas is a Role in Traefik's namespace.
+      - traefik/traefik
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
       # prometheus-community/prometheus (no Operator CRDs). Disable PrometheusRule.
@@ -402,32 +606,41 @@ releases:
   # See: docs/runbooks.md (TODO) for ceremony procedure.
 
   - name: promtail
+    continueOnError: true
     namespace: monitoring
     chart: grafana/promtail
-    version: 6.16.6
+    version: 6.16.6{{ dig "chartDigests" "promtail" "6.16.6" "" $.Values }}
 {{- if .Values.profile.awsLoadBalancerController }}
     # Read by ../helm/promtail/values.yaml.gotmpl: the cluster every stream is labelled with.
     labels:
       cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to label the cell's logs" }}
 {{- end }}
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/promtail/values.yaml.gotmpl
+      - priorityClassName: {{ $platformPriorityClass }}
 
   # ADR D9 — cloudflared Deployment migrated from Pulumi tunnel.ts to Helmfile.
   # Token comes via env var LOOP_RUNTIME_CF_TUNNEL_TOKEN (from `pulumi stack output`).
   # B61 (end-to-end-deploy-validation-plan T2.2) — standalone-multi has no
   # real CF Tunnel; cloudflared scaled to 0 replicas to avoid CrashLoop.
   - name: cloudflared
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/cloudflared
+    needs:
+      - kube-system/platform-priority-class
     values:
       - ../helm/cloudflared/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       - replicaCount: 0
 {{- end }}
 
   # Wave 1: ClusterIssuer + RBAC (depend on cert-manager + traefik ready)
   - name: cluster-issuer
+    continueOnError: true
     namespace: cert-manager
     chart: ../helm/cluster-issuer
     needs:
@@ -445,12 +658,29 @@ releases:
     values:
       - ../helm/network-policies/values.yaml
 
+{{- if .Values | get "edgeCanary" false }}
+  # The app the platform probes from outside, so an outage of the public path to tenant
+  # apps raises an alert (#557). It is in no tenant's namespace: the platform meters those.
+  - name: edge-canary
+    continueOnError: true
+    namespace: loop-runtime-edge-canary
+    chart: ../helm/edge-canary
+    needs:
+      - kube-system/platform-priority-class
+      - traefik/traefik
+    values:
+      - priorityClassName: {{ $platformPriorityClass }}
+        cell: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" | required "LOOP_RUNTIME_CELL_CONTEXT must end in cell-<N> to name the edge canary" | quote }}
+        domain: {{ .Values.domain | quote }}
+{{- end }}
+
   # B82 (end-to-end-deploy-validation-plan iter 12) — Service `static-assets`
   # in loop-runtime-system is the in-cluster S3 gateway used by static-frontend
   # IngressRoutes generated by api/internal/manifests/renderer_static.go.
   # In standalone-multi we point at core-cluster MinIO via docker bridge IP.
   # In dev/prod we point at DO Spaces (override s3.server / s3.proto).
   - name: static-assets
+    continueOnError: true
     namespace: loop-runtime-system
     chart: ../helm/static-assets
     # Bug #32 LIVE fix (2026-05-17 iter 24): static-assets readiness times
@@ -459,9 +689,11 @@ releases:
     # unblock Phase 4a runtime sync.
     installed: {{ .Values.profile.staticAssets }}
     needs:
+      - kube-system/platform-priority-class
       - loop-runtime-system/rbac
     values:
       - ../helm/static-assets/values.yaml
+      - priorityClassName: {{ $platformPriorityClass }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # In standalone-multi the workload cluster cannot resolve the core-cluster
       # service DNS, so we use the docker-bridge mgmt IP + NodePort
@@ -473,4 +705,39 @@ releases:
           server: {{ env "LOOP_RUNTIME_MGMT_BRIDGE_IP" | default "172.18.0.3" }}
           port: 32000
           proto: http
+{{- end }}
+{{- if .Values | get "profile.clusterAutoscaler" false }}
+
+  # Node autoscaling (getloopscale/infra-modules#81): Karpenter starts nodes for pending pods and
+  # gives them back once they are empty or underused, within the limits infra-live gives each
+  # node pool. Its AWS side and the pools come from LOOP_RUNTIME_AUTOSCALING.
+  # The CRDs as a release of their own: Helm installs a chart's crds/ once and never upgrades them.
+  - name: karpenter-crd
+    namespace: kube-system
+    chart: karpenter/karpenter-crd
+    version: 1.15.5{{ dig "chartDigests" "karpenter-crd" "1.15.5" "" $.Values }}
+
+  # 1.15 is the Karpenter line that supports Kubernetes 1.37 (karpenter.sh compatibility matrix).
+  - name: karpenter
+    namespace: kube-system
+    chart: karpenter/karpenter
+    version: 1.15.5{{ dig "chartDigests" "karpenter" "1.15.5" "" $.Values }}
+    labels:
+      cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" }}
+    needs:
+      - kube-system/platform-priority-class
+      - kube-system/karpenter-crd
+    values:
+      - ../helm/karpenter/controller.yaml.gotmpl
+
+  - name: karpenter-nodes
+    continueOnError: true
+    namespace: kube-system
+    chart: ../helm/karpenter-nodes
+    labels:
+      cluster: {{ requiredEnv "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" }}
+    needs:
+      - kube-system/karpenter
+    values:
+      - ../helm/karpenter/node-pools.yaml.gotmpl
 {{- end }}

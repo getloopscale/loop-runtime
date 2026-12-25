@@ -6,11 +6,12 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
 	"github.com/jackc/pgx/v5"
@@ -19,10 +20,10 @@ import (
 func TestAppAttestationStoreSqlc_FindSignedImages_RejectsEmptyInputs(t *testing.T) {
 	// Validation fires before s.gen(tx); a zero store is safe.
 	s := &AppAttestationStoreSqlc{}
-	for _, in := range [][3]string{{"", "p", "c"}, {"t", "", "c"}, {"t", "p", ""}} {
-		_, err := s.FindSignedImages(context.Background(), nil, in[0], in[1], in[2])
+	for _, in := range [][4]string{{"", "p", "c", "d"}, {"t", "", "c", "d"}, {"t", "p", "", "d"}, {"t", "p", "c", ""}} {
+		_, err := s.FindSignedImages(context.Background(), nil, in[0], in[1], in[2], in[3])
 		if !errors.Is(err, loopruntimeerrors.ErrMissingField) {
-			t.Errorf("FindSignedImages(%q, %q, %q) error = %v, want ErrMissingField", in[0], in[1], in[2], err)
+			t.Errorf("FindSignedImages(%q) error = %v, want ErrMissingField", in, err)
 		}
 	}
 }
@@ -31,10 +32,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RejectsEmptyInputs(t *testing.
 // Postgres loaded with schema.gen.sql (LOOP_RUNTIME_E2E_DATABASE_URL). It seeds
 // inside a transaction it rolls back, so it leaves no rows behind.
 func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set: real-PG query test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
@@ -52,21 +50,31 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 		tenant, project, commit, app, digest string
 		signed                               bool
 		at                                   time.Duration
+		source                               string // the build's source archive; "" for none
 	}
+	src, other := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	seeds := []seed{
-		{"tn-a", "web-shop", "c1", "api", "sha256:01", true, 0},
-		{"tn-a", "web-shop", "c1", "api", "sha256:02", true, time.Hour}, // newest for api
-		{"tn-a", "web-shop", "c1", "web", "sha256:03", false, 0},        // never signed
-		{"tn-a", "web-shop", "c2", "api", "sha256:04", true, 2 * time.Hour},
-		{"tn-a", "other", "c1", "api", "sha256:05", true, 2 * time.Hour},
-		{"tn-b", "web-shop", "c1", "api", "sha256:06", true, 2 * time.Hour},
+		{"tn-a", "web-shop", "c1", "api", "sha256:01", true, 0, src},
+		{"tn-a", "web-shop", "c1", "api", "sha256:02", true, time.Hour, src}, // newest for api of this source
+		{"tn-a", "web-shop", "c1", "web", "sha256:03", false, 0, src},        // never signed
+		{"tn-a", "web-shop", "c2", "api", "sha256:04", true, 2 * time.Hour, src},
+		{"tn-a", "other", "c1", "api", "sha256:05", true, 2 * time.Hour, src},
+		{"tn-b", "web-shop", "c1", "api", "sha256:06", true, 2 * time.Hour, src},
+		{"tn-a", "web-shop", "c1", "api", "sha256:07", true, 3 * time.Hour, other}, // the same commit, other bytes
+		{"tn-a", "web-shop", "c1", "api", "sha256:08", true, 4 * time.Hour, ""},    // made before sources were stored
 	}
 	for i, sd := range seeds {
 		buildID := "bld-signed-images-" + string(rune('a'+i))
 		releaseID := "rel-signed-images-" + string(rune('a'+i))
-		if _, err := tx.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, cell_id)
-			VALUES ($1, $2, $3, 'production', 'SUCCEEDED', 'corr', 'user', $4, 'cell-0')`,
-			buildID, sd.tenant, sd.project, sd.commit); err != nil {
+		var sourceDigest *string
+		var sourceSize *int64
+		if sd.source != "" {
+			size := int64(100)
+			sourceDigest, sourceSize = &sd.source, &size
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, commit_sha, cell_id, source_digest, source_size)
+			VALUES ($1, $2, $3, 'production', 'SUCCEEDED', 'corr', 'user', $4, 'cell-0', $5, $6)`,
+			buildID, sd.tenant, sd.project, sd.commit, sourceDigest, sourceSize); err != nil {
 			t.Fatalf("seed build %d: %v", i, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, cell_id)
@@ -88,7 +96,7 @@ func TestAppAttestationStoreSqlc_FindSignedImages_RealPG(t *testing.T) {
 		}
 	}
 
-	images, err := NewAppAttestationStoreSqlc(nil).FindSignedImages(ctx, &db.PgxTxAdapter{Tx: tx}, "tn-a", "web-shop", "c1")
+	images, err := NewAppAttestationStoreSqlc(nil).FindSignedImages(ctx, &db.PgxTxAdapter{Tx: tx}, "tn-a", "web-shop", "c1", src)
 	if err != nil {
 		t.Fatalf("FindSignedImages: %v", err)
 	}

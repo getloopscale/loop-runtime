@@ -5,7 +5,6 @@ package store
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
@@ -13,6 +12,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
+	"github.com/getloopscale/loop-runtime/api/internal/servicetest"
 )
 
 func TestLatestReleaseStatuses_NoBuildsAsksNothing(t *testing.T) {
@@ -27,10 +27,7 @@ func TestLatestReleaseStatuses_NoBuildsAsksNothing(t *testing.T) {
 // with schema.gen.sql (LOOP_RUNTIME_E2E_DATABASE_URL), inside a transaction it
 // rolls back.
 func TestLatestReleaseStatuses_RealPG(t *testing.T) {
-	dsn := os.Getenv("LOOP_RUNTIME_E2E_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("LOOP_RUNTIME_E2E_DATABASE_URL not set: real-PG query test skipped")
-	}
+	dsn := servicetest.Address(t, servicetest.Postgres, "LOOP_RUNTIME_E2E_DATABASE_URL")
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {

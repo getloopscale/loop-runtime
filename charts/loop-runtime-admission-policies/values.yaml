@@ -120,6 +120,88 @@ systemActorExemptions:
     - loop-runtime-app-operator
     - loop-runtime-platform-operator
     - loop-runtime-preview-operator
+  # The identity the operator writes the cells with (infra/helmfile/scripts/lib/scoped-kubeconfig.sh).
+  # Only loop-runtime-protect-platform-networkpolicies exempts it, so the operator keeps
+  # correcting the NetworkPolicies it owns; every other policy still applies to it.
+  platformNetworkpolicyWriters:
+    - loop-runtime-ctrl-runtime
+
+# The ServiceAccounts in loop-runtime-system of cell delivery (vaps.cellDelivery).
+cellDelivery:
+  agentServiceAccount: loop-runtime-delivery-agent
+  operatorServiceAccount: loop-runtime-delivery-operator
+  # The tenant controller: the only writer of EnvironmentRegistrations and CellEnvironments.
+  registryWriterServiceAccount: loop-runtime-tenant-operator
+  # The label the tenant controller sets to "true" on every namespace it creates for
+  # delivery. The cell operator writes nowhere else.
+  namespaceLabel: runtime.getloopscale.com/delivery-namespace
+  # Where the cell's Traefik runs: the operator reads each router replica's configuration
+  # there, through a port forward, and nowhere else.
+  routerNamespace: traefik
+  # The cell's delivery agent (cell-operator --controller=delivery-agent). Off until the
+  # cell has its certificate: part (e) of #1094 issues it into credentialsSecret.
+  agent:
+    enabled: false
+    # The cell this release is installed in, as its certificate names it.
+    cellID: ""
+    # The https URL of the API's cell gateway, without a path.
+    gatewayURL: ""
+    # A Secret in loop-runtime-system holding tls.crt and tls.key (the cell's key pair)
+    # and ca.crt (the bundle of the CA that issues the gateway's certificate). It is
+    # mounted as a volume, so a rotation reaches the agent without a restart.
+    credentialsSecret: loop-runtime-cell-delivery-credentials
+    # Two pods, one leader: the standby takes the lease when the leader's pod goes.
+    replicas: 2
+    image:
+      registry: ""
+      repository: loopruntime-cell-operator
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+# The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
+# webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
+# operator writes through it: every registration fails closed.
+cellBarrier:
+  enabled: false
+  # Three pods on three nodes; two stay through a node's loss or a voluntary disruption.
+  replicas: 3
+  minAvailable: 2
+  priorityClassName: system-cluster-critical
+  # The control plane users the namespace exclusion lets create in an environment's
+  # namespace: the controllers that create pods, endpoints and the rest on its behalf. The
+  # server adds the system creators (barrier.SystemCreators) to them.
+  exclusionSystem:
+    - system:serviceaccount:kube-system:root-ca-cert-publisher
+    - system:serviceaccount:kube-system:service-account-controller
+    - system:serviceaccount:kube-system:deployment-controller
+    - system:serviceaccount:kube-system:replicaset-controller
+    - system:serviceaccount:kube-system:job-controller
+    - system:serviceaccount:kube-system:endpointslice-controller
+    - system:serviceaccount:kube-system:endpoint-controller
+    - system:serviceaccount:kube-system:endpointslicemirroring-controller
+    - system:serviceaccount:argo-rollouts:argo-rollouts
+    - system:serviceaccount:keda:keda-operator
+  image:
+    registry: ""
+    repository: loopruntime-cell-operator
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
 
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
@@ -153,6 +235,14 @@ vaps:
   # coverage. Turned ON in values-mgmt.yaml, where the Tenants live (B-077, ADR
   # 2026-08-13-tenant-cr-fence-placement).
   tenantCrShape: false
+  # The delivery contract of a cell (#1066): the EnvironmentRelease and cell operator
+  # policies (vap-cell-delivery.yaml) and the identities they check
+  # (rbac-cell-delivery.yaml). On for cells, off on core (values-mgmt.yaml).
+  cellDelivery: true
+  # The CRDs of runtime.getloopscale.com only move forward (vap-crd-forward-only.yaml, #1339):
+  # a write that lowers or drops their schema generation is refused. On wherever the
+  # loop-runtime-crds chart installs CRDs, which is every cluster that installs this chart.
+  crdForwardOnly: true
 
   disallowLatestTag: true
   restrictRegistries: true
@@ -204,3 +294,7 @@ alerts:
 #   helmfile -e prod sync --set tufRootCeremonyDate=2026-06-15T10:00:00Z
 # Default empty disables the CronJob (better than emitting garbage).
 tufRootCeremonyDate: ""
+
+# The PriorityClass of the chart's pods. The cell helmfile sets the platform class, above every
+# tenant class, so no tenant pod preempts them (#893). Empty runs them at the cluster's default.
+priorityClassName: ""

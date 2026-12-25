@@ -21,8 +21,7 @@ package secrets
 //
 // These tests prove BOTH directions:
 //   1. ResyncEnv with non-empty PG store → K8s.CreateSecret invoked once
-//      per entry with the exact (tenant, project, env, app, name, value)
-//      tuple. (TestSecretResyncer_L20_FirstDeploy)
+//      per entry with the exact (tenant, project, env, app, name) tuple. (TestSecretResyncer_L20_FirstDeploy)
 //   2. nil resyncer is a safe no-op — proves the wiring guard works
 //      (TestSecretResyncer_L20_NilResyncer_NotSynced).
 //   3. Per-secret K8s failures are logged but do not abort the resync
@@ -75,7 +74,6 @@ type secretCall struct {
 	Env       string
 	App       string
 	Name      string
-	Value     string
 }
 
 // fakeSecretK8sCreator implements SecretK8sCreator and records every
@@ -87,14 +85,13 @@ type fakeSecretK8sCreator struct {
 	errFor func(c secretCall) error
 }
 
-func (f *fakeSecretK8sCreator) CreateSecret(_ context.Context, ref ports.SecretRef, value string) error {
+func (f *fakeSecretK8sCreator) CreateSecret(_ context.Context, ref ports.SecretRef) error {
 	c := secretCall{
 		TenantID:  ref.TenantID,
 		ProjectID: ref.Project,
 		Env:       ref.Environment,
 		App:       ref.App,
 		Name:      ref.Name,
-		Value:     value,
 	}
 	f.mu.Lock()
 	f.calls = append(f.calls, c)
@@ -148,7 +145,6 @@ func TestSecretResyncer_L20_FirstDeploy(t *testing.T) {
 		Env:       "production",
 		App:       "api",
 		Name:      "db-password",
-		Value:     "supersecret",
 	}
 	if calls[0] != want {
 		t.Errorf("CreateSecret tuple mismatch:\n  got:  %+v\n  want: %+v", calls[0], want)

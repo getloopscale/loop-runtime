@@ -8,6 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
+    runtime.getloopscale.com/schema-generation: "1"
 spec:
   group: runtime.getloopscale.com
   names:

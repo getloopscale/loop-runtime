@@ -19,21 +19,19 @@ type CreatePreviewRequest struct {
 	InstallationID int64  `json:"installation_id,omitempty"`
 	TTLHours       int    `json:"ttl_hours,omitempty"` // 0 = use default (72h)
 
-	// LoopRuntimeYamlApps holds the raw `apps` map parsed from loopzero.yaml at the
-	// PR commit. When set, the preview service uses it to populate
-	// SubmitBuildRequest.Apps with framework/path/build (fields stripped
-	// during BuildAppSpec persistence). Required for the build orchestrator
-	// to resolve LanguageStrategy and emit language-aware step names
-	// (validate-workspace-node, install-deps-node,
-	// dockerfile-lint-user-dockerfile). LIVE catch 2026-06-07 J-23 bug #3.
-	//
-	// Empty map = no loopzero.yaml or parse failure — preview service falls
-	// back to BuildAppsLookup (persisted apps_spec without framework/
-	// path/build, works for trivial apps but fails for language-aware
-	// build steps).
+	// DescriptorApps holds the apps of the deploy descriptor at the PR commit,
+	// as descriptor.Parse resolved them. When set, the preview builds them; empty
+	// means the commit has no descriptor, and the preview builds the apps of the
+	// latest successful build.
 	//
 	// Excluded from JSON (only set by trusted webhook callers).
-	LoopRuntimeYamlApps map[string]map[string]interface{} `json:"-"`
+	DescriptorApps map[string]DescriptorApp `json:"-"`
+
+	// SourceDigest and SourceSize name the archive the webhook staged for the
+	// commit. When set, the build is refused if the commit resolves to another
+	// archive. Set only by trusted webhook callers.
+	SourceDigest string `json:"-"`
+	SourceSize   int64  `json:"-"`
 
 	tenantID string // injected from middleware; never deserialized
 }
@@ -44,3 +42,22 @@ func (req *CreatePreviewRequest) TenantID() string { return req.tenantID }
 // SetTenantID allows trusted callers (HTTP handler, webhook handler) to inject
 // the resolved tenant before forwarding to the service.
 func (req *CreatePreviewRequest) SetTenantID(t string) { req.tenantID = t }
+
+// DescriptorApp is one app of a deploy descriptor with its defaults applied, the
+// fields of descriptor.App. The port carries a copy so it imports nothing.
+type DescriptorApp struct {
+	Runtime     string
+	Start       string
+	Type        string
+	Path        string
+	Port        int // 0 for a worker
+	Healthcheck string
+	Replicas    int // 0 when the descriptor leaves the count to the platform
+	Autoscaling *DescriptorAutoscaling
+	Secrets     []string
+}
+
+// DescriptorAutoscaling is the replica range of a DescriptorApp.
+type DescriptorAutoscaling struct {
+	Min, Max, TargetCPU int
+}

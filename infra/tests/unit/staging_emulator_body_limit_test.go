@@ -12,29 +12,16 @@ import (
 )
 
 // docker push sends each image layer in one request, and the emulator refuses a body over
-// 16 MiB unless EMULATOR_MAX_BODY_BYTES raises it: a tenant image with a larger layer would
-// never reach staging's ECR.
-func TestTheStagingEmulatorAcceptsImageLayersUpToOneGibibyte(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
-	if err != nil {
-		t.Fatal(err)
+// 16 MiB unless EMULATOR_MAX_BODY_BYTES raises it. ECR takes a layer of up to 52,000 MiB,
+// and the image size cap is enforced after the push, so staging must take a layer past the
+// starter plan's 1 GiB cap: the image-size-cap journey pushes one of 1100 MiB, and at a
+// 1 GiB ceiling its build failed in build-image-app before the cap was measured. The
+// emulator holds the body in memory, so the ceiling stays at 2 GiB on a shared host.
+func TestTheStagingEmulatorAcceptsALayerPastTheStarterImageCap(t *testing.T) {
+	limit := emulatorEnvBytes(t, "EMULATOR_MAX_BODY_BYTES")
+	if limit < 2<<30 {
+		t.Errorf("EMULATOR_MAX_BODY_BYTES=%d, want at least 2 GiB (%d)", limit, int64(2<<30))
 	}
-	const prefix = "Environment=EMULATOR_MAX_BODY_BYTES="
-	for _, line := range strings.Split(string(data), "\n") {
-		value, found := strings.CutPrefix(strings.TrimSpace(line), prefix)
-		if !found {
-			continue
-		}
-		limit, err := strconv.ParseInt(value, 10, 64)
-		if err != nil {
-			t.Fatalf("EMULATOR_MAX_BODY_BYTES=%q is not a byte count: %v", value, err)
-		}
-		if limit < 1<<30 {
-			t.Errorf("EMULATOR_MAX_BODY_BYTES=%d, want at least 1 GiB (%d)", limit, int64(1<<30))
-		}
-		return
-	}
-	t.Errorf("aws-emulator.service sets no %s, so image layers over 16 MiB are refused", prefix)
 }
 
 // The emulated ECR holds at most 512 MiB unless EMULATOR_ECR_MAX_STORED_BYTES raises it,
@@ -46,6 +33,65 @@ func TestTheStagingEmulatorHoldsTenantImagesUpToEightGibibytes(t *testing.T) {
 	if limit < 8<<30 {
 		t.Errorf("EMULATOR_ECR_MAX_STORED_BYTES=%d, want at least 8 GiB (%d)", limit, int64(8<<30))
 	}
+}
+
+// From aws-emulator v0.5.4 the emulated ECR keeps layer bytes in files under
+// EMULATOR_ECR_BLOB_DIR, not in the emulator's memory, which on v0.5.3 grew to 10 GiB of
+// resident memory with a day of tenant builds. Without the variable the files go to the
+// system temporary directory, which is small or cleaned on some hosts, so staging names a
+// directory on the data disk, under the emulator's own home.
+func TestTheStagingEmulatorKeepsRegistryBlobsOnTheDataDisk(t *testing.T) {
+	dir := emulatorEnv(t, "EMULATOR_ECR_BLOB_DIR")
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(filepath.Clean(dir), "/var/lib/aws-emulator/") {
+		t.Errorf("EMULATOR_ECR_BLOB_DIR=%q, want an absolute directory under /var/lib/aws-emulator/", dir)
+	}
+}
+
+// The emulator refuses to start when it cannot write EMULATOR_ECR_BLOB_DIR, so on a clean
+// host the directory must exist before it starts. systemd creates the unit's
+// StateDirectory under /var/lib, with the unit's user as its owner, before ExecStart, so
+// the blob directory is declared as one.
+func TestTheStagingEmulatorUnitCreatesItsBlobDirectory(t *testing.T) {
+	dir := filepath.Clean(emulatorEnv(t, "EMULATOR_ECR_BLOB_DIR"))
+	states := emulatorDirective(t, "StateDirectory")
+	for _, state := range strings.Fields(states) {
+		if filepath.Join("/var/lib", state) == dir {
+			return
+		}
+	}
+	t.Errorf("StateDirectory=%q does not create EMULATOR_ECR_BLOB_DIR=%q", states, dir)
+}
+
+// emulatorDirective reads a directive of the staging emulator unit; empty when it is unset.
+func emulatorDirective(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), name+"="); found {
+			return value
+		}
+	}
+	return ""
+}
+
+// emulatorEnv reads a value the staging emulator unit sets in its environment.
+func emulatorEnv(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "infra", "staging", "systemd", "aws-emulator.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "Environment=" + name + "="
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), prefix); found {
+			return value
+		}
+	}
+	t.Fatalf("aws-emulator.service sets no %s", name)
+	return ""
 }
 
 // emulatorEnvBytes reads a byte count the staging emulator unit sets in its environment.
