@@ -405,6 +405,11 @@ func TestBackendsTraefikTakesForOneAreRefused(t *testing.T) {
 	}
 	in.Apps[1].Name = "cart-v3"
 	mustSnapshot(t, in)
+	// Services are named apart by their port and configuration: a direct environment of the
+	// same two apps is delivered.
+	in.ProgressiveDelivery = false
+	in.Apps[1].Name, in.Apps[1].Port = "cart--v2", 3000
+	mustSnapshot(t, in)
 }
 
 // The cell reads a ScaledObject KEDA reconciles: a name of at most 63 characters and counts
@@ -427,5 +432,13 @@ func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
 	big.Apps[0].Autoscaling = &scaling
 	if _, err := RenderSnapshot(big); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "maxReplicaCount") {
 		t.Fatalf("a maximum of 2^31 replicas: %v, want ErrSnapshotInvalid", err)
+	}
+	inverted := cellDeliveryModalities()["canary-autoscaled"]
+	inverted.Apps = slices.Clone(inverted.Apps)
+	bounds := *inverted.Apps[0].Autoscaling
+	bounds.MinReplicas, bounds.MaxReplicas = 4, 3
+	inverted.Apps[0].Autoscaling = &bounds
+	if _, err := RenderSnapshot(inverted); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "above maxReplicaCount") {
+		t.Fatalf("a minimum of 4 over a maximum of 3: %v, want ErrSnapshotInvalid", err)
 	}
 }
