@@ -248,8 +248,11 @@ func newWriteProxy(t *testing.T, upstream *rest.Config, forward bool) (*writePro
 func boundsEnvironment(t *testing.T, cell *celltest.Cell) string {
 	t.Helper()
 	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bounds-env"}}
-	if err := cell.Admin.Create(ctx, ns); err != nil {
+	registry := cell.As(t, celltest.ServiceAccount(celltest.RegistrySA))
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bounds-env", Labels: map[string]string{
+		"runtime.getloopscale.com/delivery-namespace": "true", "runtime.getloopscale.com/environment": boundsIdentity.EnvironmentUID,
+	}}}
+	if err := registry.Create(ctx, ns); err != nil {
 		t.Fatal(err)
 	}
 	reg := &loopruntimev1.EnvironmentRegistration{
@@ -264,7 +267,7 @@ func boundsEnvironment(t *testing.T, cell *celltest.Cell) string {
 			},
 		},
 	}
-	if err := cell.Admin.Create(ctx, reg); err != nil {
+	if err := registry.Create(ctx, reg); err != nil {
 		t.Fatal(err)
 	}
 	return ns.Name
@@ -323,8 +326,8 @@ func TestTheAgentAcknowledgesAnApplyWhoseAnswerWasLost(t *testing.T) {
 }
 
 // admitDelivery opens the namespace to releases of boundsIdentity at epoch 1, as the tenant
-// controller does: the delivery label and the CellEnvironment parameter the admission
-// policy reads. It returns once the policy holds the namespace to that parameter, which
+// controller does: the CellEnvironment parameter the admission policy reads (the namespace
+// has the delivery label from its creation, boundsEnvironment). It returns once the policy holds the namespace to that parameter, which
 // reaches the admission plugin through informers.
 func admitDelivery(t *testing.T, cell *celltest.Cell, ns string) {
 	t.Helper()
@@ -333,14 +336,7 @@ func admitDelivery(t *testing.T, cell *celltest.Cell, ns string) {
 	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: ns}, &namespace); err != nil {
 		t.Fatal(err)
 	}
-	if namespace.Labels == nil {
-		namespace.Labels = map[string]string{}
-	}
-	namespace.Labels["runtime.getloopscale.com/delivery-namespace"] = "true"
-	if err := cell.Admin.Update(ctx, &namespace); err != nil {
-		t.Fatal(err)
-	}
-	if err := cell.Admin.Create(ctx, &loopruntimev1.CellEnvironment{
+	if err := cell.As(t, celltest.ServiceAccount(celltest.RegistrySA)).Create(ctx, &loopruntimev1.CellEnvironment{
 		ObjectMeta: metav1.ObjectMeta{Name: loopruntimev1.CellEnvironmentParameterName, Namespace: ns},
 		Spec: loopruntimev1.CellEnvironmentSpec{
 			Identity: boundsIdentity, CellID: "cell-0", Epoch: 1, NamespaceUID: string(namespace.UID), Role: loopruntimev1.NamespaceRoleApp,
