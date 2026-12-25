@@ -27,14 +27,14 @@ CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop Cancel
 CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
 DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
 CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
-StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal LossRereadsStatus JobOwnedByRun""".split()
+StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal LossRereadsStatus JobOwnedByRun CollectKeepsCond""".split()
 invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
 ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
 NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline LossIsFinal""".split()
-actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob LossIsReal".split()  # action properties, checked with the invariants
-liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
+actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob LossIsReal CollectPreservesProof".split()  # action properties, checked with the invariants
+liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds ResidualJobGoes".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
         invs=invariants, props=None, constraint=None, acts=actions):
@@ -83,8 +83,8 @@ cfg("runs-late-outputs", "Late reports, every guard on: one producer with output
     ["p1"], late=True)
 cfg("runs-late-deep", "Late reports, every guard on: two producers with outputs, a create sent twice, outside deletions, a node cut off and a second attempt (deep profile only).",
     ["p1", "p2"], attempts=2, creates=2, dark=True, late=True)
-cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job left at a cancelled run's name goes.",
-    ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness + ["ResidualJobGoes"])
+cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job a late create leaves at an ended run's name goes.",
+    ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness)
 # One mutant per guard: name -> (guards off, expected, kwargs, comment).
 P1, P2 = ["p1"], ["p1", "p2"]
 mutants = [
@@ -128,7 +128,9 @@ mutants = [
  ("without-lost-is-final", ["LostIsFinal"], "invariant:NoEarlySeal", dict(pods=P1, late=True), "A Complete reported before the Job and the WorkflowRun's copy went arrives after the API recorded the loss and sealed a producer's key: the key may serve the run again."),
  ("without-lost-is-final-direct", ["LostIsFinal"], "invariant:LossIsFinal", dict(pods=P1, late=True, outputs=False), "A Complete reported before the Job went arrives after the API recorded the loss, and the API takes it."),
  ("without-loss-rereads-status", ["LossRereadsStatus"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "The agent reads the WorkflowRun before the operator copies the Job's Complete to its status, and the name after someone deletes the Job: without reading the status again it reports the condition lost, and the owner resolves a success that the status still proves."),
- ("without-job-owned-by-run", ["JobOwnedByRun"], "property:ResidualJobGoes", dict(pods=P1, creates=2, outputs=False, outside=False, late=True, props=["ResidualJobGoes"]), "A create sent before the stop lands after the reservation went and the reconciliation ended: the Job stays at the name of a cancelled run."),
+ ("without-loss-rereads-status-direct", ["LossRereadsStatus"], "property:LossIsReal", dict(pods=P1, outputs=False), "The same two reads with no outputs: the API records the loss of a condition the status holds."),
+ ("without-collect-keeps-cond", ["CollectKeepsCond"], "property:CollectPreservesProof", dict(pods=P1), "Someone outside deletes the WorkflowRun of a run whose Job is Complete and whose producer's output is recorded; the collector deletes the Job before the API reads its condition."),
+ ("without-job-owned-by-run", ["JobOwnedByRun"], "property:ResidualJobGoes", dict(pods=P1, creates=2, outputs=False, outside=False, late=True, props=["ResidualJobGoes"]), "A create sent before the stop lands after the reservation went and the reconciliation ended: the Job stays at the name of an ended run."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
