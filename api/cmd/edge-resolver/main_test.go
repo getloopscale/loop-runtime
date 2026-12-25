@@ -4,9 +4,14 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/getloopscale/loop-runtime/api/internal/edgeresolver"
 )
@@ -60,5 +65,44 @@ func TestTheConfigurationRefusesWhatItCannotRunWith(t *testing.T) {
 				t.Fatalf("error %q does not name the variable", err)
 			}
 		})
+	}
+}
+
+type routes map[string]string
+
+func (r routes) Entries(context.Context) (map[string]string, error) { return r, nil }
+
+// In a pod the metrics address is the one the kubelet and Prometheus reach, so it carries
+// /healthz for the readiness probe. /ask stays on the loopback address alone: what a
+// host maps to is Caddy's question, not the network's.
+func TestTheMetricsAddressReportsHealthAndNeverAnswersForAHost(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	resolver, err := edgeresolver.New(edgeresolver.Config{
+		Store:      routes{"route:shop.customer.test": `{"cellId":"cell-1"}`},
+		Registerer: registry,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := metricsHandler(registry, resolver)
+	get := func(path string) int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+	if code := get("/healthz"); code != http.StatusServiceUnavailable {
+		t.Errorf("/healthz before the first read = %d, want 503", code)
+	}
+	if err := resolver.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if code := get("/healthz"); code != http.StatusOK {
+		t.Errorf("/healthz after a good read = %d, want 200", code)
+	}
+	if code := get("/metrics"); code != http.StatusOK {
+		t.Errorf("/metrics = %d, want 200", code)
+	}
+	if code := get("/ask?domain=shop.customer.test"); code != http.StatusNotFound {
+		t.Errorf("/ask on the metrics address = %d, want 404: it answers on loopback only", code)
 	}
 }

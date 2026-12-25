@@ -1,8 +1,9 @@
 # loop-edge: the Caddy fleet in front of tenants' custom domains.
 #
 # A customer points a CNAME at the fleet's load balancer. At the first request for the
-# host, Caddy asks loop-runtime-api whether it is an active custom domain, obtains a
-# certificate for it, and from then on proxies the host to the cell that serves it.
+# host, Caddy asks the pod's resolver whether the routes store maps it to a cell (the API
+# writes a custom domain there once it is active), obtains a certificate for it, and from
+# then on proxies the host to the cell that serves it.
 # Platform names (the console, the API, *.apps) are served elsewhere and never get a
 # certificate here.
 
@@ -20,7 +21,7 @@ image:
 imagePullSecrets: []
 
 # Required. Names equal to or under these domains are refused before a certificate is
-# asked for: the route lookup also knows the platform's own hosts, and a name of the
+# asked for: the routes store also knows the platform's own hosts, and a name of the
 # platform that reaches this fleet is not public.
 platformDomains: []
 
@@ -33,13 +34,28 @@ acme:
   # The ACME directory. Empty is Let's Encrypt's production directory.
   directory: ""
 
-routeLookup:
-  # loop-runtime-api, reached inside the cluster.
-  url: http://loop-runtime-api.loop-runtime-system.svc.cluster.local:3001
-  # The Secret with the bearer the API expects on /internal/edge/route.
-  tokenSecret:
-    name: loop-runtime-edge-route-token
-    key: LOOP_RUNTIME_EDGE_ROUTE_TOKEN
+serviceAccount:
+  # Required: the IAM role the resolver reads the routes store as (IRSA). infra-live's
+  # identity/core-loop-edge creates it for loop-runtime-system:loop-edge, with reads on the
+  # store and nothing else.
+  roleArn: ""
+
+# The resolver beside Caddy in every pod (api/cmd/edge-resolver, in the loopedge image).
+# It keeps the routes store the API writes (route:<host> -> cell) in memory, rereads it
+# every interval and answers Caddy's question from that copy, so the fleet keeps serving
+# custom domains while the API is down. Past maxAge without a good read it refuses every
+# host, and the pod leaves the load balancer.
+resolver:
+  # Required: the CloudFront KeyValueStore of host to cell routes.
+  kvsArn: ""
+  interval: 30s
+  maxAge: 1h
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
 
 # Where the fleet keeps certificates, ACME accounts and the locks that stop two pods from
 # asking for the same certificate: a Redis or Valkey every pod reaches.

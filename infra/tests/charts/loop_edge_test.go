@@ -23,6 +23,10 @@ acme:
 cells:
   cell-0: origin-cell-0.platform.example
   cell-1: origin-cell-1.platform.example
+serviceAccount:
+  roleArn: arn:aws:iam::123456789012:role/loop-runtime-test-core-loop-edge
+resolver:
+  kvsArn: arn:aws:cloudfront::123456789012:key-value-store/2b5a3c1e-0000-4000-8000-000000000001
 storage:
   host: cache.internal.example
   passwordSecret: { name: edge-cache, key: token }
@@ -54,24 +58,68 @@ func wantAll(t *testing.T, what, text string, wants ...string) {
 	}
 }
 
-// Anyone can point a name at the fleet. A certificate is requested only for a host the API
-// answers for, and never for a name under the platform's own domains.
-func TestLoopEdgeAsksTheAPIBeforeItObtainsACertificate(t *testing.T) {
+// Anyone can point a name at the fleet. A certificate is requested only for a host the
+// routes store maps to a cell, and never for a name under the platform's own domains. The
+// pod's resolver answers from its own copy of the store, so the fleet keeps serving while
+// the API is down (#1632).
+func TestLoopEdgeAsksItsResolverBeforeItObtainsACertificate(t *testing.T) {
 	caddyfile := loopEdgeDoc(t, renderLoopEdge(t, loopEdgeValues), "ConfigMap")
 	wantAll(t, "the Caddyfile", caddyfile,
 		"on_demand_tls {",
 		"ask http://127.0.0.1:9123/ask",
-		"rewrite * /internal/edge/route?{query}",
-		`header_up Authorization "Bearer {env.EDGE_ROUTE_TOKEN}"`,
+		"reverse_proxy 127.0.0.1:9181",
 		`{query.domain} == "platform.example"`,
 		`{query.domain}.endsWith(".platform.example")`,
 		`{query.domain}.endsWith(".apps.example")`,
 		"respond @platform 404",
 	)
+	for _, gone := range []string{"/internal/edge/route", "EDGE_ROUTE_TOKEN", "loop-runtime-api"} {
+		if strings.Contains(caddyfile, gone) {
+			t.Errorf("the Caddyfile still asks the API (%q):\n%s", gone, caddyfile)
+		}
+	}
 	// The site that answers the question names no host: forward_auth passes the viewer's
 	// Host on, and Caddy answers a Host no site names with an empty 200
 	// (getloopscale/loop-runtime#177).
 	wantAll(t, "the Caddyfile", caddyfile, "http://:9123 {", "bind 127.0.0.1")
+}
+
+// The resolver reads the routes store as the fleet's own IAM role, which infra-live's
+// identity/core-loop-edge binds to loop-runtime-system:loop-edge and lets read the store and
+// nothing else. A pod whose index cannot be trusted leaves the load balancer.
+func TestLoopEdgeReadsTheRoutesStoreAsItsOwnRole(t *testing.T) {
+	docs := renderLoopEdge(t, loopEdgeValues)
+	wantAll(t, "the ServiceAccount", loopEdgeDoc(t, docs, "ServiceAccount"),
+		"name: loop-edge",
+		`eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/loop-runtime-test-core-loop-edge"`,
+	)
+	deployment := loopEdgeDoc(t, docs, "Deployment")
+	wantAll(t, "the Deployment", deployment,
+		"serviceAccountName: loop-edge",
+		"- name: edge-resolver",
+		"- /usr/bin/edge-resolver",
+		"name: EDGE_RESOLVER_KVS_ARN",
+		"value: arn:aws:cloudfront::123456789012:key-value-store/2b5a3c1e-0000-4000-8000-000000000001",
+		"name: EDGE_RESOLVER_LISTEN",
+		"value: 127.0.0.1:9181",
+		"name: EDGE_RESOLVER_METRICS_LISTEN",
+		`value: ":9182"`,
+		"containerPort: 9182",
+		"name: resolver-metrics",
+	)
+	resolver := deployment[strings.Index(deployment, "- name: edge-resolver"):]
+	wantAll(t, "the resolver container", resolver,
+		"readinessProbe:",
+		"path: /healthz",
+		"port: resolver-metrics",
+		"readOnlyRootFilesystem: true",
+	)
+	if strings.Contains(resolver, "livenessProbe:") {
+		t.Error("the resolver restarts on a stale index; a restart reads the same store, so only readiness may follow it")
+	}
+	if strings.Contains(deployment, "EDGE_ROUTE_TOKEN") {
+		t.Error("the Deployment still reads the API's route token")
+	}
 }
 
 // Two pods that each kept their certificates would each ask Let's Encrypt for the same host.
@@ -90,9 +138,6 @@ func TestLoopEdgeKeepsCertificatesInTheSharedStore(t *testing.T) {
 		"name: EDGE_STORAGE_PASSWORD",
 		"name: edge-cache",
 		"key: token",
-		"name: EDGE_ROUTE_TOKEN",
-		"name: loop-runtime-edge-route-token",
-		"key: LOOP_RUNTIME_EDGE_ROUTE_TOKEN",
 	)
 	if strings.Contains(deployment, "EDGE_STORAGE_ENCRYPTION_KEY") {
 		t.Error("the Deployment reads an encryption key no value names")
@@ -186,6 +231,8 @@ func TestLoopEdgeRefusesToRenderWithoutWhatItCannotGuess(t *testing.T) {
 		"no storage host":    strings.Replace(loopEdgeValues, "host: cache.internal.example", `host: ""`, 1),
 		"no ACME contact":    strings.Replace(loopEdgeValues, "email: ops@platform.example", `email: ""`, 1),
 		"no image tag":       strings.Replace(loopEdgeValues, `tag: "test"`, `tag: ""`, 1),
+		"no routes store":    strings.Replace(loopEdgeValues, "kvsArn: arn:", `kvsArn: "" # arn:`, 1),
+		"no role":            strings.Replace(loopEdgeValues, "roleArn: arn:", `roleArn: "" # arn:`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := renderChartE(t, uniqueChart(t, "loop-edge"), "loop-edge", nil, writeValues(t, values))

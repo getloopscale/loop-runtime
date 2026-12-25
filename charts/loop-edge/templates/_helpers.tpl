@@ -10,6 +10,9 @@ app.kubernetes.io/name: loop-edge
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
+{{/* infra-live's identity/core-loop-edge trusts this name in loop-runtime-system. */}}
+{{- define "loop-edge.serviceAccountName" -}}loop-edge{{- end }}
+
 {{- define "loop-edge.image" -}}
 {{- $tag := required "image.tag is not set: pin the loop-edge image CI published" .Values.image.tag -}}
 {{- if .Values.image.registry -}}
@@ -24,6 +27,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "loop-edge.httpsPort" -}}8443{{- end }}
 {{- define "loop-edge.askPort" -}}9123{{- end }}
 {{- define "loop-edge.healthPort" -}}8081{{- end }}
+{{/* The resolver: /ask on loopback for Caddy alone, /metrics and /healthz for the kubelet and Prometheus. */}}
+{{- define "loop-edge.resolverPort" -}}9181{{- end }}
+{{- define "loop-edge.resolverMetricsPort" -}}9182{{- end }}
 
 {{- define "loop-edge.caddyfile" -}}
 {{- if not .Values.platformDomains }}
@@ -81,8 +87,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 }
 
 # Answers whether a host is a tenant's active custom domain: 200 with the cell that serves
-# it in X-Loop-Runtime-Cell, or the API's refusal. Caddy asks it before it obtains a
-# certificate (?domain=<host>), and the custom domain site asks it for every request.
+# it in X-Loop-Runtime-Cell, or the resolver's refusal. Caddy asks it before it obtains a
+# certificate (?domain=<host>), and the custom domain site asks it for every request. The
+# resolver beside Caddy answers from its copy of the routes store, so the API being down
+# changes nothing here.
 #
 # The address names no host. forward_auth passes the viewer's Host on, and Caddy answers a
 # Host no site names with an empty 200, which would let every request through.
@@ -90,10 +98,7 @@ http://:{{ include "loop-edge.askPort" . }} {
 	bind 127.0.0.1
 	@platform expression `{{ include "loop-edge.platformExpression" . }}`
 	respond @platform 404
-	rewrite * /internal/edge/route?{query}
-	reverse_proxy {{ .Values.routeLookup.url }} {
-		header_up Authorization "Bearer {env.EDGE_ROUTE_TOKEN}"
-	}
+	reverse_proxy 127.0.0.1:{{ include "loop-edge.resolverPort" . }}
 }
 
 # What the kubelet probes.
