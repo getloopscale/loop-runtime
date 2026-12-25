@@ -88,6 +88,10 @@ LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="${LOOP_RUNTIME_DOGFOOD_STRIPE_FILE:-/etc/loop-
 LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN="${LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN:-staging-validate.usetheo.dev}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE="${LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE:-getloopscale.com}"
 LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD:-_loopscale-verify.staging-validate.staging}"
+# The promote, preview and domain journey attaches a domain of its own, with the same two
+# records made by hand, since it runs beside app-lifecycle and a domain belongs to one team.
+LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN="${LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN:-staging-rollback.usetheo.dev}"
+LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD="${LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD:-_loopscale-verify.staging-rollback.staging}"
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="${LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE:-/etc/loop-runtime-staging/cloudflare-dns-token}"
 # On staging the host's Caddy is the public edge, so the journey asks the fleet through kubectl.
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT="${LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT:-core}"

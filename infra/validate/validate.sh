@@ -400,7 +400,8 @@ fi
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
 # VERIFY_ZONE through the Cloudflare API; environments/<environment>.sh says which records
-# are fixed.
+# are fixed. ROLLBACK_DOMAIN and ROLLBACK_VERIFY_RECORD are the same for the promote, preview
+# and domain journey, which keeps a domain of its own.
 # j13 reads the Stripe test mode keys the console runs on from STRIPE_FILE.
 # The fixture repository the environment's GitHub App is installed on, and the App's keys
 # (GITHUB_APP_FILE). The journeys that
@@ -416,7 +417,8 @@ fi
 export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE \
   LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR LOOP_RUNTIME_DOGFOOD_STRIPE_FILE LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN \
   LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE \
-  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET
+  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET \
+  LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD
 
 sha="${2:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 <staging|preprod> <sha of the deployed commit>" >&2; exit 2; }

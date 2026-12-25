@@ -100,6 +100,9 @@ LOOP_RUNTIME_DOGFOOD_STRIPE_FILE="$SECRETS_DIR/stripe"
 LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN=preprod-validate.usetheo.dev
 LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE=usetheo.dev
 LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
+# Only the promote, preview and domain journey reads them, and preprod does not run it: no
+# domain of its own is made there yet, so the journey would fail naming both.
+LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN="" LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD=""
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
