@@ -106,6 +106,13 @@ var (
 )
 
 // DeliveryEnvironment is an environment as the delivery path names it.
+// DeliveryRouteSnapshot is the snapshot of the latest revision of a live environment, read
+// for the edge's host-to-cell index.
+type DeliveryRouteSnapshot struct {
+	TenantID string
+	Snapshot []byte
+}
+
 type DeliveryEnvironment struct {
 	UID            string
 	TenantID       string

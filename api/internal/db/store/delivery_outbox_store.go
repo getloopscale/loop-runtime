@@ -418,3 +418,18 @@ func deliveryCommandFromRow(r generated.DeliveryCommand) ports.DeliveryCommand {
 		State: ports.DeliveryCommandState(r.State), Attempts: int(r.Attempts), LastError: r.LastError,
 	}
 }
+
+// RouteSnapshots reads the snapshot of the latest revision of every live environment,
+// across tenants, for the edge's host-to-cell index. It runs on the worker pool, whose
+// policy shows it every environment.
+func (o *PostgresDeliveryOutbox) RouteSnapshots(ctx context.Context) ([]ports.DeliveryRouteSnapshot, error) {
+	rows, err := generated.New().ListDeliveryRouteSnapshots(ctx, db.Generated(o.DB))
+	if err != nil {
+		return nil, fmt.Errorf("delivery outbox: route snapshots: %w", err)
+	}
+	out := make([]ports.DeliveryRouteSnapshot, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.DeliveryRouteSnapshot{TenantID: r.TenantID, Snapshot: r.Snapshot})
+	}
+	return out, nil
+}
