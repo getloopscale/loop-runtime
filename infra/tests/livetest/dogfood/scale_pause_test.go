@@ -382,6 +382,16 @@ func TestAskPausedRouteKeepsTheStatusAndBothHeaders(t *testing.T) {
 		t.Fatalf("got %+v, want %+v", got, pausedAnswer)
 	}
 
+	// What the route says is kept as it came, so the judge sees another state.
+	starting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(PausedStateHeader, "starting")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer starting.Close()
+	if got := AskPausedRoute(context.Background(), starting.Client(), starting.URL, time.Second); got.State != "starting" || got.RetryAfter != "" {
+		t.Fatalf("got %+v, want the state starting and no Retry-After", got)
+	}
+
 	server.Close()
 	if got := AskPausedRoute(context.Background(), server.Client(), server.URL+"/version", time.Second); got.Problem == "" || got.Status != 0 {
 		t.Fatalf("a closed server: got %+v, want a problem and no status", got)
@@ -628,7 +638,7 @@ func TestEnvironmentPauseStateReadsTheProjectsEnvironment(t *testing.T) {
 func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
 	for name, body := range map[string]string{
 		"not listed":   `[{"name":"preview","project":"shop","paused":false}]`,
-		"no paused":    `[{"name":"production","project":"shop","components":[]}]`,
+		"no paused":    `[{"name":"production","project":"shop","components":[{"name":"app","state":"Ready"}]}]`,
 		"no component": `[{"name":"production","project":"shop","paused":true}]`,
 		"no state":     `[{"name":"production","project":"shop","paused":true,"components":[{"name":"app"}]}]`,
 	} {

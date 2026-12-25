@@ -4,12 +4,16 @@
 package dogfood
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -279,13 +283,46 @@ const PausedStateHeader = "X-Loopscale-State"
 
 // AskPausedRoute sends one GET to target, given timeout, and keeps what a paused route must say.
 func AskPausedRoute(ctx context.Context, client *http.Client, target string, timeout time.Duration) PausedRouteAnswer {
-	return PausedRouteAnswer{}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return PausedRouteAnswer{Problem: err.Error()}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return PausedRouteAnswer{Problem: err.Error()}
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	return PausedRouteAnswer{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After"), State: resp.Header.Get(PausedStateHeader)}
 }
 
 // JudgePausedAnswer accepts only what a paused app's URL answers: 503, a Retry-After of whole
 // seconds or an HTTP date, and X-Loopscale-State: paused.
 func JudgePausedAnswer(a PausedRouteAnswer) error {
+	if a.Problem != "" || a.Status != http.StatusServiceUnavailable {
+		return fmt.Errorf("the paused URL answered %s, want HTTP 503", a)
+	}
+	if !validRetryAfter(a.RetryAfter) {
+		return fmt.Errorf("the paused URL answered %s, want a Retry-After of seconds or an HTTP date", a)
+	}
+	if a.State != "paused" {
+		return fmt.Errorf("the paused URL answered %s, want %s: paused", a, PausedStateHeader)
+	}
 	return nil
+}
+
+// validRetryAfter is a Retry-After of whole seconds or an HTTP date (RFC 9110, 10.2.3).
+func validRetryAfter(value string) bool {
+	if value == "" {
+		return false
+	}
+	if _, err := strconv.ParseUint(value, 10, 32); err == nil {
+		return true
+	}
+	_, err := http.ParseTime(value)
+	return err == nil
 }
 
 // HoldAtZero watches a paused workload for the whole of hold: every interval it requests the
@@ -294,7 +331,30 @@ func JudgePausedAnswer(a PausedRouteAnswer) error {
 // (JudgePausedAnswer). It returns every answer, in order.
 func HoldAtZero(ctx context.Context, step string, hold, interval time.Duration,
 	read func(context.Context) (WorkloadScale, error), ask func(context.Context) PausedRouteAnswer) ([]PausedRouteAnswer, error) {
-	return nil, nil
+	end := time.Now().Add(hold)
+	var answers []PausedRouteAnswer
+	for {
+		answer := ask(ctx)
+		answers = append(answers, answer)
+		if err := JudgePausedAnswer(answer); err != nil {
+			return answers, fmt.Errorf("%s: request %d: %w", step, len(answers), err)
+		}
+		scale, err := read(ctx)
+		if err != nil {
+			return answers, fmt.Errorf("%s: %w", step, err)
+		}
+		if scale.Desired != 0 || len(scale.Pods) != 0 {
+			return answers, fmt.Errorf("%s: the paused app woke after %d requests: %s", step, len(answers), scale)
+		}
+		if !time.Now().Before(end) {
+			return answers, nil
+		}
+		select {
+		case <-ctx.Done():
+			return answers, fmt.Errorf("%s: the journey's time ran out %s before the end of the %s hold", step, time.Until(end).Round(time.Second), hold)
+		case <-time.After(interval):
+		}
+	}
 }
 
 // FirstRequest sends one GET to target and waits for it at most deadline: an app at zero wakes
@@ -385,17 +445,56 @@ type PauseAnswer struct {
 // PauseEnvironment asks for the pause of an environment under idempotencyKey: the same key
 // asks for the same pause.
 func (e *Engine) PauseEnvironment(ctx context.Context, project, environment, idempotencyKey string) (PauseAnswer, error) {
-	return PauseAnswer{}, nil
+	return e.pauseOperation(ctx, project, "pause", environment, idempotencyKey)
 }
 
 // ResumeEnvironment asks for the resume of a paused environment.
 func (e *Engine) ResumeEnvironment(ctx context.Context, project, environment string) (PauseAnswer, error) {
-	return PauseAnswer{}, nil
+	return e.pauseOperation(ctx, project, "resume", environment, idempotencyKey()["Idempotency-Key"])
+}
+
+// pauseOperation posts a pause or a resume and reads the operation the API queued: 202 with
+// the operation of this environment, nothing else.
+func (e *Engine) pauseOperation(ctx context.Context, project, action, environment, key string) (PauseAnswer, error) {
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/" + action
+	raw, err := json.Marshal(map[string]string{"environment": environment})
+	if err != nil {
+		return PauseAnswer{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.base+path, bytes.NewReader(raw))
+	if err != nil {
+		return PauseAnswer{}, fmt.Errorf("build POST %s: %w", path, err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+e.token)
+	req.Header.Set("Idempotency-Key", key)
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return PauseAnswer{}, fmt.Errorf("POST %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return PauseAnswer{}, fmt.Errorf("POST %s: read the answer: %w", path, err)
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		return PauseAnswer{}, &EngineRefusal{Method: http.MethodPost, Path: path, Status: resp.StatusCode, Body: truncate(string(body), 400)}
+	}
+	var answer PauseAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return PauseAnswer{}, fmt.Errorf("POST %s: the answer is not JSON: %w", path, err)
+	}
+	if answer.OperationID == "" || answer.Environment != environment {
+		return PauseAnswer{}, fmt.Errorf("POST %s answered 202 without the operation of %s: %s", path, environment, truncate(string(body), 400))
+	}
+	return answer, nil
 }
 
 // IsConflict reports whether err is the API's 409.
 func IsConflict(err error) bool {
-	return false
+	var refusal *EngineRefusal
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict
 }
 
 // EnvironmentPause is what GET /api/v1/environments says of one environment's pause.
@@ -407,16 +506,66 @@ type EnvironmentPause struct {
 
 // EnvironmentPauseState reads the pause of project's environment from GET /api/v1/environments.
 func (e *Engine) EnvironmentPauseState(ctx context.Context, project, environment string) (EnvironmentPause, error) {
-	return EnvironmentPause{}, nil
+	path := "/api/v1/environments?project=" + url.QueryEscape(project)
+	var listed []struct {
+		Name       string `json:"name"`
+		Project    string `json:"project"`
+		Paused     *bool  `json:"paused"`
+		Components []struct {
+			Name  string `json:"name"`
+			State string `json:"state"`
+		} `json:"components"`
+	}
+	if err := e.json(ctx, http.MethodGet, path, nil, nil, &listed); err != nil {
+		return EnvironmentPause{}, err
+	}
+	for _, item := range listed {
+		if item.Name != environment || item.Project != project {
+			continue
+		}
+		if item.Paused == nil {
+			return EnvironmentPause{}, fmt.Errorf("GET %s lists %s/%s without paused", path, project, environment)
+		}
+		if len(item.Components) == 0 {
+			return EnvironmentPause{}, fmt.Errorf("GET %s lists %s/%s without components", path, project, environment)
+		}
+		pause := EnvironmentPause{Paused: *item.Paused, States: map[string]string{}}
+		for _, c := range item.Components {
+			if c.Name == "" || c.State == "" {
+				return EnvironmentPause{}, fmt.Errorf("GET %s lists a component of %s/%s without a name or a state", path, project, environment)
+			}
+			pause.States[c.Name] = c.State
+		}
+		return pause, nil
+	}
+	return EnvironmentPause{}, fmt.Errorf("GET %s does not list %s/%s", path, project, environment)
 }
 
 // ActiveTeam is the team the token acts for (GET /api/v1/auth/whoami): a new account's team
 // exists before its first project, so the journey can pin it first.
 func (e *Engine) ActiveTeam(ctx context.Context) (string, error) {
-	return "", nil
+	var who struct {
+		ActiveTeam string `json:"active_team"`
+	}
+	if err := e.json(ctx, http.MethodGet, "/api/v1/auth/whoami", nil, nil, &who); err != nil {
+		return "", err
+	}
+	if who.ActiveTeam == "" {
+		return "", errors.New("GET /api/v1/auth/whoami names no active team")
+	}
+	return who.ActiveTeam, nil
 }
 
 // AllPaused reports whether the API lists the environment paused with every component Paused.
 func AllPaused(p EnvironmentPause) (bool, string) {
-	return false, ""
+	state := fmt.Sprintf("paused %v, components %v", p.Paused, p.States)
+	if !p.Paused || len(p.States) == 0 {
+		return false, state
+	}
+	for _, s := range p.States {
+		if s != "Paused" {
+			return false, state
+		}
+	}
+	return true, state
 }
