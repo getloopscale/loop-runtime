@@ -433,6 +433,56 @@
             "resources": {
               "type": "object",
               "description": "Container resources of the agent."
+            },
+            "identity": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The cell's client certificate, from OpenBao's pki-delivery CA through cert-manager (#1094).",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "trustDomain": {
+                  "type": "string",
+                  "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+                },
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "serviceAccount": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "server": {
+                  "type": "string",
+                  "pattern": "^https://"
+                },
+                "caSecret": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "duration": {
+                  "type": "string"
+                },
+                "renewBefore": {
+                  "type": "string"
+                },
+                "certManager": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "serviceAccount": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "namespace": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
             }
           },
           "required": [
