@@ -69,6 +69,8 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 // the outbox before any statement; the functions refuse them again for a direct call.
 // LD007 is a worker's call in a transaction that already held another (migration 000098).
 // LD020 is an environment that left Serving after a database restore (migration 000104).
+// LD040 is a revision of an environment whose deletion is recorded, and LD043 the failure
+// of one of its retirements, which end only by their confirmation (migration 000116).
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,
@@ -81,6 +83,8 @@ var deliveryFunctionErrors = map[string]error{
 	"LD032": ports.ErrDeliveryNotAcknowledged,
 	"LD033": ports.ErrDeliveryOperationEndsByTerminal,
 	"LD034": ports.ErrDeliveryCertificationRequestUnknown,
+	"LD040": ports.ErrDeliveryEnvironmentDeleting,
+	"LD043": ports.ErrDeliveryOperationNotSupported,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
