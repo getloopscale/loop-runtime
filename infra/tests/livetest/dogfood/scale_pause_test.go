@@ -651,6 +651,32 @@ func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
 	}
 }
 
+// A component carries a reason when it is not Ready; the reader keeps its name and state.
+func TestEnvironmentPauseStateToleratesTheReasonOfAComponent(t *testing.T) {
+	body := `[{"name":"production","project":"shop","status":"active","replicas_ready":0,"paused":false,` +
+		`"components":[{"name":"app","state":"Ready"},{"name":"worker","state":"Stalled","reason":"ImagePullBackOff"}]}]`
+	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	got, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := EnvironmentPause{Paused: false, States: map[string]string{"app": "Ready", "worker": "Stalled"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// A state outside Ready, Progressing, Stalled, Unknown and Paused is an error that names it:
+// a new value of the API must not read as "not paused".
+func TestEnvironmentPauseStateFailsOnAStateItDoesNotKnow(t *testing.T) {
+	body := `[{"name":"production","project":"shop","paused":true,"components":[{"name":"app","state":"Hibernating"}]}]`
+	engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+	_, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
+	if err == nil || !strings.Contains(err.Error(), "Hibernating") {
+		t.Fatalf("got %v, want an error naming the state Hibernating", err)
+	}
+}
+
 func TestAllPausedNeedsTheEnvironmentAndEveryComponentPaused(t *testing.T) {
 	cases := map[string]struct {
 		pause EnvironmentPause
