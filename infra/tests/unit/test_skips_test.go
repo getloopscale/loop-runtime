@@ -230,6 +230,7 @@ func TestTheSkipCheckFindsASkipAndAServiceNoJobProvides(t *testing.T) {
 	want := []string{
 		"api/bare/bare_test.go:9 calls Skip: a test skipped in CI never runs; ask for its service with servicetest.Address",
 		"api/nojob asks for gitea, and no step of ci.yml with LOOP_RUNTIME_TEST_SERVICES=gitea runs it",
+		"api/withjob/othersvc asks for gitea, and no step of ci.yml with LOOP_RUNTIME_TEST_SERVICES=gitea runs it",
 	}
 	if !slices.Equal(problems, want) {
 		t.Fatalf("problems =\n  %s\nwant\n  %s", strings.Join(problems, "\n  "), strings.Join(want, "\n  "))
