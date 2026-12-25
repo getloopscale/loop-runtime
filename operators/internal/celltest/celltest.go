@@ -170,8 +170,8 @@ func DeliveryContract(t testing.TB) []*unstructured.Unstructured {
 func HelmTemplate(t testing.TB, release, chart string, args ...string) []*unstructured.Unstructured {
 	t.Helper()
 	// helm renders a copy of the chart of this test alone, its dependencies resolved, and
-	// never writes in the chart directory of the repository (chartWorkingCopy).
-	chart = chartWorkingCopy(t, chart)
+	// never writes in the chart directory of the repository (ChartWorkingCopy).
+	chart = ChartWorkingCopy(t, chart)
 	cmd := exec.Command("helm", append([]string{"template", release, chart, "--namespace", PlatformNamespace}, args...)...) //nolint:gosec // G204: helm on PATH, run by a test on a chart of this repository
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
