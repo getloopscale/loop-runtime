@@ -832,8 +832,11 @@ jobs:
   # (MUTATIONTEST_SHARD, operators/internal/mutationtest): its shard 0 also runs every
   # other test of the package, shards 1 to 3 only TestMutationsAreCaught (#1311). In three,
   # the shard with the slowest mutants took 279s. The
-  # workloads packages run in two shards: scalebounds and releaseapply took 286s and 287s
-  # each on one runner of four CPUs.
+  # workloads packages run in two shards: scalebounds took 286s on one runner of four CPUs.
+  # releaseapply grew past them: on 2026-12-25 it took 467s to 578s in workloads-apply and
+  # 600s, the limit, on #1566, and 756s on the test VPS. Its mutants are split in four like
+  # the barrier's, shard 0 with every other test of the package, so each shard stays under
+  # half of the 600s (#1311).
   # The controllers shards run every other package of the operators module that has tests:
   # the controllers' envtest suites (tenant and platform, routes and apps, preview) and the
   # unit tests of the binaries and helpers (#1368). internal/preview took 167s, internal/tenant
@@ -909,6 +912,10 @@ jobs:
       barrier-3: ${{ steps.passed.outputs.barrier-3 }}
       workloads: ${{ steps.passed.outputs.workloads }}
       workloads-apply: ${{ steps.passed.outputs.workloads-apply }}
+      releaseapply-0: ${{ steps.passed.outputs.releaseapply-0 }}
+      releaseapply-1: ${{ steps.passed.outputs.releaseapply-1 }}
+      releaseapply-2: ${{ steps.passed.outputs.releaseapply-2 }}
+      releaseapply-3: ${{ steps.passed.outputs.releaseapply-3 }}
       controllers-units: ${{ steps.passed.outputs.controllers-units }}
       controllers-tenant: ${{ steps.passed.outputs.controllers-tenant }}
       controllers-routes: ${{ steps.passed.outputs.controllers-routes }}
@@ -936,7 +943,22 @@ jobs:
           - shard: workloads
             packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
           - shard: workloads-apply
-            packages: ./internal/health/ ./internal/releaseapply/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
+            packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
+          - shard: releaseapply-0
+            packages: ./internal/releaseapply/
+            mutants: 0/4
+          - shard: releaseapply-1
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 1/4
+          - shard: releaseapply-2
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 2/4
+          - shard: releaseapply-3
+            packages: ./internal/releaseapply/
+            run: ^TestMutationsAreCaught$
+            mutants: 3/4
           - shard: controllers-units
             packages: ./internal/preview/ ./cmd/ ./cmd/app-operator/... ./cmd/platform-operator/... ./cmd/preview-operator/... ./cmd/registry-token-minter/... ./cmd/tenant-operator/... ./hack/... ./operatortest/ ./third_party/... ./internal/argocd/ ./internal/conditions/ ./internal/environment/ ./internal/gitea/ ./internal/httpclient/ ./internal/metrics/ ./internal/operatorboot/ ./internal/planentitlements/ ./internal/reconcileloop/ ./internal/registrytoken/ ./internal/tenantpolicy/ ./internal/vault/
           - shard: controllers-tenant
@@ -1262,6 +1284,10 @@ jobs:
           OPERATOR_ADMISSION_BARRIER_3: ${{ needs.operator-admission.outputs.barrier-3 }}
           OPERATOR_ADMISSION_WORKLOADS: ${{ needs.operator-admission.outputs.workloads }}
           OPERATOR_ADMISSION_WORKLOADS_APPLY: ${{ needs.operator-admission.outputs.workloads-apply }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_0: ${{ needs.operator-admission.outputs.releaseapply-0 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_1: ${{ needs.operator-admission.outputs.releaseapply-1 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_2: ${{ needs.operator-admission.outputs.releaseapply-2 }}
+          OPERATOR_ADMISSION_RELEASEAPPLY_3: ${{ needs.operator-admission.outputs.releaseapply-3 }}
           OPERATOR_ADMISSION_CONTROLLERS_UNITS: ${{ needs.operator-admission.outputs.controllers-units }}
           OPERATOR_ADMISSION_CONTROLLERS_TENANT: ${{ needs.operator-admission.outputs.controllers-tenant }}
           OPERATOR_ADMISSION_CONTROLLERS_ROUTES: ${{ needs.operator-admission.outputs.controllers-routes }}
@@ -1322,6 +1348,10 @@ jobs:
           [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_0" = passed ] || bad "the releaseapply-0 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_1" = passed ] || bad "the releaseapply-1 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_2" = passed ] || bad "the releaseapply-2 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_3" = passed ] || bad "the releaseapply-3 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
