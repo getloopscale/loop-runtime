@@ -34,6 +34,12 @@ var snapshotModalities = []string{
 	"worker-autoscaled", "canary-mixed",
 }
 
+// The secret versions the snapshot fixtures pin.
+const (
+	fixtureEnvSecretVersion = "3a6f1c2e-8b4d-4f7a-9e05-1d2c3b4a5f60"
+	fixtureAppSecretVersion = "c4d5e6f7-0a1b-4c2d-9e3f-4a5b6c7d8e9f"
+)
+
 // snapshotInputs are the renders of the snapshot fixtures: those of cellDeliveryModalities,
 // and canary-mixed, a progressive environment with a canary beside a server at zero and a
 // worker, delivered directly.
@@ -51,6 +57,18 @@ func snapshotInputs() map[string]RenderInput {
 			Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 4, TargetCPU: 70},
 		})
 	m["canary-mixed"] = mixed
+	// A snapshot pins the secret versions the apps run with: the environment's, and api's
+	// own, which holds the secret api declares.
+	for name, in := range m {
+		in.EnvironmentSecretVersion = &SecretVersionPin{ID: fixtureEnvSecretVersion, Names: []string{"LOG_TOKEN"}}
+		in.Apps = slices.Clone(in.Apps)
+		for i := range in.Apps {
+			if in.Apps[i].Name == "api" {
+				in.Apps[i].SecretVersion = &SecretVersionPin{ID: fixtureAppSecretVersion, Names: []string{"DATABASE_URL"}}
+			}
+		}
+		m[name] = in
+	}
 	return m
 }
 
@@ -158,7 +176,7 @@ func TestSnapshotFixturesAreTheRenderersOutput(t *testing.T) {
 // One content, one encoding: the same input gives the same bytes, and so does the same input
 // with its apps and their domains in another order.
 func TestSnapshotIsCanonical(t *testing.T) {
-	in := cellDeliveryModalities()["direct-manual"]
+	in := snapshotInputs()["direct-manual"]
 	in.Apps = append(in.Apps, AppManifestInput{
 		Name: "jobs", Type: ServiceTypeWorker, ImageRef: "registry.example/jobs" + fixtureDigest,
 	})
@@ -179,7 +197,7 @@ func TestSnapshotIsCanonical(t *testing.T) {
 // routes, the routes use the workload and the workload belongs to the component. Each object
 // hangs from the unit whose lifecycle it shares.
 func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
-	s := decodeSnapshot(t, mustSnapshot(t, cellDeliveryModalities()["direct-autoscaled"]))
+	s := decodeSnapshot(t, mustSnapshot(t, snapshotInputs()["direct-autoscaled"]))
 	if s.SchemaVersion != 1 {
 		t.Fatalf("schemaVersion %d, want 1", s.SchemaVersion)
 	}
@@ -208,15 +226,17 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		objects[o.Manifest["kind"].(string)+"/"+meta["name"].(string)] = o.Root
 	}
 	wantObjects := map[string]string{
-		"Deployment/shop-api":                "shop-api-workload",
-		"PodDisruptionBudget/shop-api-pdb":   "shop-api-workload",
-		"ScaledObject/shop-api-scaledobject": "shop-api-workload",
-		"Service/shop-api":                   "shop-api-workload",
-		"Certificate/tls-shop-api":           "shop-api-routes",
-		"Middleware/shop-api-body-limit":     "shop-api-routes",
-		"IngressRoute/shop-api":              "shop-api-routes",
-		"Certificate/tls-cd-api-example-org": "cd-api-example-org",
-		"IngressRoute/cd-api-example-org":    "cd-api-example-org",
+		"Deployment/shop-api":                                        "shop-api-workload",
+		"PodDisruptionBudget/shop-api-pdb":                           "shop-api-workload",
+		"ScaledObject/shop-api-scaledobject":                         "shop-api-workload",
+		"Service/shop-api":                                           "shop-api-workload",
+		"ExternalSecret/shop-api-secrets-" + fixtureEnvSecretVersion: "shop-api-workload",
+		"ExternalSecret/shop-api-secrets-" + fixtureAppSecretVersion: "shop-api-workload",
+		"Certificate/tls-shop-api":                                   "shop-api-routes",
+		"Middleware/shop-api-body-limit":                             "shop-api-routes",
+		"IngressRoute/shop-api":                                      "shop-api-routes",
+		"Certificate/tls-cd-api-example-org":                         "cd-api-example-org",
+		"IngressRoute/cd-api-example-org":                            "cd-api-example-org",
 	}
 	if len(objects) != len(wantObjects) {
 		t.Fatalf("objects %v, want %v", objects, wantObjects)
@@ -231,13 +251,15 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 // The workload's content is the digest of what its pods run. Each field that changes the pod
 // template changes it, so the revision gets a new workload instance.
 func TestWorkloadDigestFollowsWhatThePodsRun(t *testing.T) {
-	base := cellDeliveryModalities()["direct-manual"]
+	base := snapshotInputs()["direct-manual"]
 	before := rootContent(t, mustSnapshot(t, base), "shop-api-workload")
 	cases := map[string]func(in *RenderInput){
-		"image":     func(in *RenderInput) { in.Apps[0].ImageRef = "registry.example/api@sha256:" + strings.Repeat("f", 64) },
-		"env":       func(in *RenderInput) { in.Apps[0].Env = map[string]string{"MODE": "fast"} },
-		"port":      func(in *RenderInput) { in.Apps[0].Port = 9090 },
-		"secrets":   func(in *RenderInput) { in.Apps[0].Secrets = nil },
+		"image": func(in *RenderInput) { in.Apps[0].ImageRef = "registry.example/api@sha256:" + strings.Repeat("f", 64) },
+		"env":   func(in *RenderInput) { in.Apps[0].Env = map[string]string{"MODE": "fast"} },
+		"port":  func(in *RenderInput) { in.Apps[0].Port = 9090 },
+		"secrets": func(in *RenderInput) {
+			in.Apps[0].SecretVersion = &SecretVersionPin{ID: "e1f2a3b4-c5d6-4e7f-8a9b-0c1d2e3f4a5b", Names: []string{"DATABASE_URL"}}
+		},
 		"probes":    func(in *RenderInput) { in.Apps[0].HealthPath = "/ready" },
 		"resources": func(in *RenderInput) { in.DefaultMemoryLimit = "1Gi" },
 		"priority":  func(in *RenderInput) { in.Plan = "enterprise" },
@@ -258,7 +280,7 @@ func TestWorkloadDigestFollowsWhatThePodsRun(t *testing.T) {
 // A revision of scale, routes or domains alone keeps the workload's content, so the cell
 // reuses the instance that serves.
 func TestWorkloadDigestIgnoresScaleRoutesAndDomains(t *testing.T) {
-	base := cellDeliveryModalities()["direct-manual"]
+	base := snapshotInputs()["direct-manual"]
 	before := rootContent(t, mustSnapshot(t, base), "shop-api-workload")
 	cases := map[string]func(in *RenderInput){
 		"replicas": func(in *RenderInput) { in.Apps[0].Replicas = 5 },
@@ -283,7 +305,7 @@ func TestWorkloadDigestIgnoresScaleRoutesAndDomains(t *testing.T) {
 
 // The component's content names the component, not a release: a new build keeps it.
 func TestComponentContentOutlivesReleases(t *testing.T) {
-	base := cellDeliveryModalities()["direct-manual"]
+	base := snapshotInputs()["direct-manual"]
 	next := base
 	next.Apps = slices.Clone(base.Apps)
 	next.Apps[0].ImageRef = "registry.example/api@sha256:" + strings.Repeat("e", 64)
@@ -303,7 +325,7 @@ func TestComponentContentOutlivesReleases(t *testing.T) {
 // it reaches the outbox.
 func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
 	withPayload := func(n int) RenderInput {
-		in := cellDeliveryModalities()["direct-manual"]
+		in := snapshotInputs()["direct-manual"]
 		in.Apps = slices.Clone(in.Apps)
 		in.Apps[0].Env = map[string]string{"PAYLOAD": strings.Repeat("a", n)}
 		return in
@@ -324,7 +346,7 @@ func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
 // holds at most 64: a render of 65 components is refused, one of 64 is not.
 func TestSnapshotHoldsAtMostTheComponentsOneStatusReports(t *testing.T) {
 	withApps := func(n int) RenderInput {
-		in := cellDeliveryModalities()["direct-manual"]
+		in := snapshotInputs()["direct-manual"]
 		app := in.Apps[0]
 		in.Apps = nil
 		for i := range n {
@@ -344,7 +366,7 @@ func TestSnapshotHoldsAtMostTheComponentsOneStatusReports(t *testing.T) {
 
 // A render without apps has no units, and the cell refuses a snapshot without roots.
 func TestSnapshotWithoutAppsIsRefused(t *testing.T) {
-	in := cellDeliveryModalities()["direct-manual"]
+	in := snapshotInputs()["direct-manual"]
 	in.Apps = nil
 	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) {
 		t.Fatalf("want ErrSnapshotInvalid without apps, got %v", err)
@@ -353,7 +375,7 @@ func TestSnapshotWithoutAppsIsRefused(t *testing.T) {
 
 // A root's name is a DNS label: an app whose workload root name would not fit is refused.
 func TestSnapshotRefusesARootNameAboveALabel(t *testing.T) {
-	in := cellDeliveryModalities()["direct-manual"]
+	in := snapshotInputs()["direct-manual"]
 	in.Apps = slices.Clone(in.Apps)
 	in.Apps[0].Name = strings.Repeat("a", 50)
 	_, err := RenderSnapshot(in)
@@ -364,8 +386,8 @@ func TestSnapshotRefusesARootNameAboveALabel(t *testing.T) {
 
 // An object of a kind no unit holds is refused, not hung from a unit at random.
 func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
-	in := cellDeliveryModalities()["direct-manual"]
-	perApp, _, err := renderAppDocs(in)
+	in := snapshotInputs()["direct-manual"]
+	perApp, _, err := renderAppDocs(in, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +408,7 @@ func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
 // The interceptor's Service, which every app behind the interceptor shares, is one object of
 // the routes of the app with the smallest name among them, whatever the order of the apps.
 func TestSnapshotHangsTheSharedInterceptorServiceFromOneRoutesUnit(t *testing.T) {
-	in := cellDeliveryModalities()["direct-scale-to-zero"]
+	in := snapshotInputs()["direct-scale-to-zero"]
 	second := in.Apps[0]
 	second.Name = "aa-api"
 	second.CustomDomains = nil

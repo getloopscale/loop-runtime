@@ -201,7 +201,10 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	progressive := input.ProgressiveDelivery
 	direct := input
 	direct.ProgressiveDelivery = false
-	perApp, shared, err := renderAppDocs(direct)
+	if err := checkSecretPins(input); err != nil {
+		return nil, err
+	}
+	perApp, shared, err := renderAppDocs(direct, true)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +212,7 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	scope.pinSecrets = true
 	host := -1
 	if len(shared) > 0 {
 		if host = sharedRoutesHost(input); host < 0 {
@@ -376,6 +380,15 @@ func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, h
 			}
 		}
 		objects = append(objects, snapshotObject{Root: root, Manifest: m})
+	}
+	pinned, err := pinnedSecretObjects(ri, app)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The workload's content need not digest them: the Deployment mounts each by a name
+	// that holds its version, and a version never changes.
+	for _, m := range pinned {
+		objects = append(objects, snapshotObject{Root: workload, Manifest: m})
 	}
 	for _, doc := range hosted {
 		m, err := snapshotManifest(doc)

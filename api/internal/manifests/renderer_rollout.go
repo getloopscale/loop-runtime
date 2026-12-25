@@ -467,6 +467,10 @@ func buildAppContainer(ri renderScope, app AppManifestInput, port int) k8sContai
 	// declared ones left every undeclared secret out of the process. An app that
 	// declares secrets requires its Secret, and the pod waits for it; otherwise both
 	// are optional, so an app with no secret starts.
+	if ri.pinSecrets {
+		container.EnvFrom = pinnedSecretEnvFrom(ri, app)
+		return container
+	}
 	optional := true
 	appSecretOptional := len(app.Secrets) == 0
 	container.EnvFrom = []k8sEnvFromSource{

@@ -122,6 +122,10 @@ type AppManifestInput struct {
 	// CustomDomains are active custom domains for this app (MEET-2026-04-05-033).
 	// Each generates an additional IngressRoute + Certificate alongside the auto-generated one.
 	CustomDomains []CustomDomainInput
+
+	// SecretVersion is the version of the app's own secrets a snapshot pins, nil when the
+	// app has none. Only RenderSnapshot reads it; RenderDocs refuses it.
+	SecretVersion *SecretVersionPin
 }
 
 // RenderInput contains everything needed to generate manifests for a full deployment.
@@ -133,6 +137,11 @@ type RenderInput struct {
 	ReleaseID   string
 	BaseDomain  string
 	Apps        []AppManifestInput
+
+	// EnvironmentSecretVersion is the version of the secrets set without an app a snapshot
+	// pins for every app, nil when the environment has none. Only RenderSnapshot reads it;
+	// RenderDocs refuses it.
+	EnvironmentSecretVersion *SecretVersionPin
 
 	// Configurable defaults (arch-cp-006). Zero values fall back to built-in defaults.
 	// B14 (MEET-2026-04-23-058): ClusterIssuerName is REQUIRED — no fallback.
@@ -192,7 +201,10 @@ type RenderInput struct {
 // B14 (MEET-2026-04-23-058): ClusterIssuerName is required. Callers MUST
 // populate it from Config.ClusterIssuer (env LOOP_RUNTIME_CLUSTER_ISSUER).
 func RenderDocs(input RenderInput) ([]K8sDoc, error) {
-	perApp, shared, err := renderAppDocs(input)
+	if hasSecretPins(input) {
+		return nil, ErrPinnedSecretOutsideSnapshot
+	}
+	perApp, shared, err := renderAppDocs(input, false)
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +218,9 @@ func RenderDocs(input RenderInput) ([]K8sDoc, error) {
 // renderAppDocs renders every app of the input, the documents of each app apart, and the
 // documents the environment's apps share (the interceptor's Service), in the order
 // RenderDocs emits them. A render that names one object twice, within an app or across two,
-// is refused before anything is written.
-func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
+// is refused before anything is written. pinSecrets mounts the Secrets of the pinned secret
+// versions, the snapshot's, in place of those the secret sync keeps current.
+func renderAppDocs(input RenderInput, pinSecrets bool) ([][]K8sDoc, []K8sDoc, error) {
 	if input.ClusterIssuerName == "" {
 		return nil, nil, fmt.Errorf("manifests.Render: ClusterIssuerName is required (B14 — wire from Config.ClusterIssuer)")
 	}
@@ -223,6 +236,7 @@ func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	scope.pinSecrets = pinSecrets
 	perApp := make([][]K8sDoc, 0, len(input.Apps))
 	var all []K8sDoc
 	for _, app := range input.Apps {
