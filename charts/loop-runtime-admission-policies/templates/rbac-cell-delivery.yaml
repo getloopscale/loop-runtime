@@ -19,6 +19,13 @@ metadata:
   name: {{ .Values.cellDelivery.operatorServiceAccount }}
   namespace: loop-runtime-system
 ---
+# The registry writer: the identity the tenant controller writes the cell's registry as.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.cellDelivery.registryWriterServiceAccount }}
+  namespace: loop-runtime-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

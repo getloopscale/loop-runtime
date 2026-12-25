@@ -44,7 +44,7 @@ const (
 	RouterNamespace = "traefik"
 	AgentSA         = "loop-runtime-delivery-agent"
 	OperatorSA      = "loop-runtime-delivery-operator"
-	RegistrySA      = "loop-runtime-tenant-operator"
+	RegistrySA      = "loop-runtime-cell-registry-writer"
 )
 
 // Cell is one envtest API server with the cell's delivery contract installed.

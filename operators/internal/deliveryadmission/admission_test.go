@@ -37,7 +37,7 @@ const (
 	platformNamespace = "loop-runtime-system"
 	agentSA           = "loop-runtime-delivery-agent"
 	operatorSA        = "loop-runtime-delivery-operator"
-	registrySA        = "loop-runtime-tenant-operator"
+	registrySA        = "loop-runtime-cell-registry-writer"
 	finalizer         = "runtime.getloopscale.com/environment-release"
 	deliveryLabel     = "runtime.getloopscale.com/delivery-namespace"
 	digestImage       = "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
