@@ -87,17 +87,8 @@ const handBackRounds = 3
 // dry run go to the status. The object must exist.
 func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stable string, opts ...ApplyOption) (string, error) {
 	o := optionsOf(opts)
-	if o.follows != nil {
-		// Before the hand back, which writes to whatever object holds the name: an object
-		// that replaced the one the write was decided on takes no write of it.
-		live, found, err := w.read(ctx, obj)
-		if err != nil {
-			return "", err
-		}
-		if err := o.follows.check(obj, live, found); err != nil {
-			return "", err
-		}
-	}
+	// The hand back checks the UID Follows names on its own read: an object that replaced
+	// the one the write was decided on takes no write of it.
 	if err := w.HandBack(ctx, obj, stable, opts...); err != nil {
 		return "", err
 	}
@@ -109,7 +100,7 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 		return "", fmt.Errorf("apply of the %s of %s: the object does not exist", o.subresource, obj.GetName())
 	}
 	if o.follows != nil {
-		// Again after the hand back: one that moved the object makes the caller read again.
+		// After the hand back: one that moved the object makes the caller read again.
 		if err := o.follows.check(obj, live, found); err != nil {
 			return "", err
 		}
@@ -251,12 +242,13 @@ func Status() ApplyOption {
 	return func(o *applyOptions) { o.subresource = statusSubresource }
 }
 
-// Follows makes Apply refuse, with ErrApplyConflict and before it sends anything, an object
+// Follows makes Apply refuse, with ErrApplyConflict and before its write, an object
 // that is gone, or not at uid and resourceVersion version, when it reads it: the write was
-// decided on that state. It is checked before the hand back Apply starts with, so a
-// replacement of the object takes no write, and again after it: a hand back that moved the
-// object makes the apply refuse too, and the caller reads again. HandBack ignores it: its
-// update moves the object by design.
+// decided on that state. HandBack, and the hand back Apply starts with, check only the UID,
+// on each read their update is conditional on: an object of another UID took the name after
+// the caller's read and takes no write, and the update moves the resourceVersion by design.
+// Apply checks the whole state after its first hand back: one that moved the object makes the
+// apply refuse too, and the caller reads again.
 func Follows(uid types.UID, version string) ApplyOption {
 	return func(o *applyOptions) { o.follows = &followed{uid: uid, version: version} }
 }
@@ -338,6 +330,11 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 		live, found, err := w.read(ctx, obj)
 		if err != nil || !found {
 			return err
+		}
+		// On the read the hand back's update is conditional on: an object that took the name
+		// after the caller's read is not the one the write was decided on.
+		if o.follows != nil && live.GetUID() != o.follows.uid {
+			return fmt.Errorf("hand back of %s: %w: %s is UID %s, the write follows UID %s", obj.GetName(), ErrApplyConflict, obj.GetName(), live.GetUID(), o.follows.uid)
 		}
 		r, err := w.Record.Get(ctx, w.Environment)
 		if err != nil {

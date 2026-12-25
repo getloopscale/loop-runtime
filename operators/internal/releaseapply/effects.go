@@ -94,7 +94,14 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if stalledByEffects(release) {
 		// A stalled generation has no further effect: a later pass would write what a pass
 		// before the stall wrote, or go on past what stalled it, under a status that says
-		// the revision does not move.
+		// the revision does not move. The status write that stalled it may have left its
+		// last attempt open (the answer to its hand back lost): that attempt ends on its
+		// evidence, since no later write of the release would look for it.
+		if _, err := a.statusWriter(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {
+			return reconcile.Result{RequeueAfter: pendingRetry}, nil
+		} else if err != nil {
+			return reconcile.Result{}, err
+		}
 		return reconcile.Result{}, nil
 	}
 	snap, err := celldelivery.ParseSnapshot(release.Spec.Snapshot)
@@ -346,7 +353,13 @@ func (a *Applier) RecoverStatus(ctx context.Context, release *loopruntimev1.Envi
 	obj.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
 	obj.SetNamespace(release.Namespace)
 	obj.SetName(release.Name)
-	if err := w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status()); err != nil {
+	err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
+	// A definite answer to the hand back whose resolution did not reach the record ends its
+	// attempt now: the release did not move, and no later read would end it.
+	if rerr := a.resolve(ctx, Environment(release), err); rerr != nil {
+		return rerr
+	}
+	if err != nil {
 		return fmt.Errorf("recover the status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
 	return nil
