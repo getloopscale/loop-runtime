@@ -173,7 +173,7 @@ func FromAudit(a Attempt, events []AuditEvent) (Evidence, bool, error) {
 		}
 		unnamed := ev.Name == "" && a.Verb == VerbCreate && (ev.Stage == StageRequestReceived || a.Controller)
 		named := ev.Name == a.Name || unnamed
-		if !verbOK || ev.APIGroup != a.Group || ev.Resource != a.Resource || ev.Subresource != "" ||
+		if !verbOK || ev.APIGroup != a.Group || ev.Resource != a.Resource || ev.Subresource != a.Subresource ||
 			ev.Namespace != a.Namespace || !named || ev.User != a.Writer {
 			return Evidence{}, false, fmt.Errorf("%w: %s is a %s of %s/%s %s/%s by %s at %s, the attempt is a %s of %s/%s %s/%s by %s",
 				ErrContradictoryEvidence, a.ID, ev.Verb, ev.APIGroup, ev.Resource, ev.Namespace, ev.Name, ev.User, ev.Stage,

@@ -57,6 +57,7 @@ webhooks:
     - UPDATE
     resources:
     - '*'
+    - '*/status'
     scope: Namespaced
   sideEffects: NoneOnDryRun
   timeoutSeconds: 10

@@ -190,9 +190,31 @@ func (e *recorder) count() int {
 	return len(e.calls)
 }
 
-func reconciler(t *testing.T, c client.Client, reader client.Reader, effects releaseapply.Effects) *releaseapply.Reconciler {
+// applyOnly is the effects of a test that writes the status directly.
+type applyOnly interface {
+	Apply(ctx context.Context, r *loopruntimev1.EnvironmentRelease) (reconcile.Result, error)
+}
+
+// directStatus is effects whose status writes c sends directly (RecordStatus), as a test
+// without the barrier writes them; the barrier's own tests use Applier.RecordStatus.
+type directStatus struct {
+	applyOnly
+	c client.Client
+}
+
+func (d directStatus) RecordStatus(ctx context.Context, r *loopruntimev1.EnvironmentRelease, st loopruntimev1.EnvironmentReleaseStatus) error {
+	return releaseapply.RecordStatus(ctx, d.c, r, st)
+}
+
+func reconciler(t *testing.T, c client.Client, reader client.Reader, effects applyOnly) *releaseapply.Reconciler {
 	t.Helper()
-	r, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: reader, Effects: effects, Events: events.NewFakeRecorder(100)})
+	var e releaseapply.Effects
+	if full, ok := effects.(releaseapply.Effects); ok {
+		e = full
+	} else {
+		e = directStatus{applyOnly: effects, c: c}
+	}
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: c, Reader: reader, Effects: e, Events: events.NewFakeRecorder(100)})
 	if err != nil {
 		t.Fatal(err)
 	}

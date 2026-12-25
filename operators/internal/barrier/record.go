@@ -65,15 +65,18 @@ const (
 // request its own ID: it is the request's Audit-ID and part of its field manager (see
 // FieldManager), so a retry of the same object is another attempt.
 type Attempt struct {
-	ID         string `json:"id"`
-	Writer     string `json:"writer"`
-	Verb       Verb   `json:"verb"`
-	Group      string `json:"group"`
-	Version    string `json:"version"`
-	Resource   string `json:"resource"`
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	Generation int64  `json:"generation"`
+	ID        string `json:"id"`
+	Writer    string `json:"writer"`
+	Verb      Verb   `json:"verb"`
+	Group     string `json:"group"`
+	Version   string `json:"version"`
+	Resource  string `json:"resource"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// Subresource is the subresource the write goes to: empty for the object itself, or
+	// "status", the one subresource the barrier admits writes of.
+	Subresource string `json:"subresource,omitempty"`
+	Generation  int64  `json:"generation"`
 	// UID is, for a CREATE, the UID the API server gave the object before admission: only the
 	// object this attempt stores carries it. For an update, the UID of the object it changes.
 	UID types.UID `json:"uid"`

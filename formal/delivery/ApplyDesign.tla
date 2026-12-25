@@ -54,7 +54,8 @@ CONSTANTS
   GDropAfterRoute,  \* ... the InterceptorRoute goes only once the route is back on the Service
   GNoHttpScaledObject, \* ... the admission refuses every HTTPScaledObject, so the add-on creates no ScaledObject of its own
   GWakeFirst,       \* ... the route leaves the interceptor only after the minimum is back to 1
-  GFenceFresh       \* ... a Doze or a mode change voids the fence the route was waiting on
+  GFenceFresh,      \* ... a Doze or a mode change voids the fence the route was waiting on
+  GStatusFenced     \* "status": the barrier holds the operator's status write pending like any attempt
 
 On(m) == m \in Mechanisms
 \* "revisions"  the agent delivers B and C
@@ -80,6 +81,9 @@ On(m) == m \in Mechanisms
 \*              FieldOwnership.tla checks which manager holds which field; here
 \*              fl.held records an entry an attempt holds, by the generation
 \*              that renamed it.
+\* "status"     the operator's certification is its write of the release's
+\*              status (Ready with the evidence), a barrier attempt of its own
+\*              that can be stored late; otherwise Certify is one atomic step.
 
 Revs == 1..NRev
 Comps == {"srv", "wrk"}
@@ -96,7 +100,7 @@ Steps == 0..NSteps               \* index of the canary step; NSteps is 100%
 UnitStates == {"none", "Preparing", "Retained", "Retiring", "Terminating", "Gone"}
 Live(s) == s \in {"Preparing", "Retained", "Retiring", "Terminating"}
 \* Resources written through the barrier.
-ResKinds == {"unit", "update", "weighted", "secret", "analysis", "rename", "back"}
+ResKinds == {"unit", "update", "weighted", "secret", "analysis", "rename", "back", "status"}
 \* The conditional updates of an existing object: the patch and, with the
 \* handoff, the two renames of its managedFields.
 UpdateKinds == {"update", "rename", "back"}
@@ -362,6 +366,7 @@ CandidateServes ==
   /\ wk.active = WrkOf(dec.candidate) /\ Healthy(WrkOf(dec.candidate))
 
 Certify ==
+  /\ ~On("status")
   /\ Open /\ dec.phase = "promoting" /\ CandidateServes
   /\ core.req.valid /\ dec.known # "confirmed"
   /\ GActivationIntent => core.req.rev = dec.candidate
@@ -370,6 +375,34 @@ Certify ==
                           !.answer = "none"]
   /\ dec' = [dec EXCEPT !.known = "none"]
   /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* With "status": the certification is the operator's write of the release's
+\* status, decided on what the current leader sees and sent as an attempt;
+\* the attempt carries the request (rv), the revision (u) and the canary
+\* generation (nrv) it certifies. It reaches the core only once stored.
+CertifySend ==
+  /\ On("status") /\ Open /\ Writer /\ dec.phase = "promoting" /\ CandidateServes
+  /\ core.req.valid /\ dec.known # "confirmed"
+  /\ GActivationIntent => core.req.rev = dec.candidate
+  /\ core.cert.req # core.req.id
+  /\ ~Pending("status", <<dec.candidate, "srv">>)
+  /\ \E a \in FreeSlot :
+       att' = [att EXCEPT ![a] = [NoAtt EXCEPT !.st = "sent", !.kind = "status", !.u = <<dec.candidate, "srv">>,
+                                               !.rv = core.req.id, !.nrv = cn.gen, !.gen = auth.gen,
+                                               !.phaseRead = auth.phase]]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* The API server stores the status write; a late one is a stale mutation.
+StoreStatus(a) ==
+  /\ Running(a) /\ att[a].kind = "status"
+  /\ att' = [att EXCEPT ![a].st = "stored"]
+  /\ core' = [core EXCEPT !.cert = [req |-> att[a].rv, rev |-> att[a].u[1], gen |-> att[a].nrv, w |-> 0, on |-> TRUE],
+                          !.answer = "none"]
+  /\ dec' = [dec EXCEPT !.known = "none"]
+  /\ LateStore(a)
+  /\ UNCHANGED <<auth, pend, rsv, plan, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 \* Activation transaction of the core: the request is current, the evidence
@@ -445,7 +478,9 @@ Admissible(a) ==
 Admit(a) ==
   /\ att[a].st = "sent" /\ Admissible(a)
   /\ att' = [att EXCEPT ![a].st = "admitted"]
-  /\ pend' = pend \cup {a}
+  \* Mutant: the status write passes the webhook without staying pending
+  \* (a registration that leaves the status subresource out).
+  /\ pend' = IF att[a].kind = "status" /\ ~GStatusFenced THEN pend ELSE pend \cup {a}
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
   /\ Mon
@@ -1667,10 +1702,11 @@ Acknowledge ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ ApiConfirm \/ ApiReject
+  \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ CertifySend \/ ApiConfirm \/ ApiReject
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
+                         \/ StoreStatus(a)
                          \/ ResolveRead(a) \/ Forget(a) \/ RetryCreate(a)
                          \/ DeliverResult(a) \/ ReadUID(a) \/ PreconditionMoved(a) \/ AuditEvidence(a)
                          \/ ReadAbsent(a) \/ ReadPreexisting(a) \/ StoreAnalysis(a)
@@ -1833,7 +1869,7 @@ AdminSettles == <>[][~(RequestPause \/ Unpause)]_vars
 EnvironmentSettles ==
   <>[][~(Lose \/ WorkerFail \/ InvalidateRequest \/ \E a \in Attempts : Crash(a) \/ Timeout(a))]_vars
 
-StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ StoreAnalysis(a)
+StoreAny(a) == StoreUnit(a) \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ StoreAnalysis(a) \/ StoreStatus(a)
                 \/ StoreRename(a) \/ StoreBack(a)
 
 Fairness ==
