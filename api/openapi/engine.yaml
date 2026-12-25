@@ -111,7 +111,10 @@ paths:
         "402": {$ref: "#/components/responses/PaymentRequired"}
         '200':
           description: create a project
-        "503": {$ref: "#/components/responses/LockTimeout"}
+        "503":
+          description: "the account lock stayed busy past its timeout (LOCK_TIMEOUT, with Retry-After; see the LockTimeout response), and nothing was created; or the project was recorded but its tenant could not be placed or provisioned (PLATFORM_DEGRADED, without Retry-After)"
+          headers:
+            Retry-After: {schema: {type: integer}, description: "LOCK_TIMEOUT only: seconds to wait before sending the request again"}
 
   /api/v1/projects/{name}:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -174,7 +177,7 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Build"}
         "409":
-          description: "a conflict of state that a repeat does not fix: a build of this environment is already running (DEPLOY_IN_PROGRESS), the project is being deleted (PROJECT_BEING_DELETED), or the build to redeploy has not ended (BUILD_NOT_TERMINAL)"
+          description: "a conflict of state that a repeat does not fix: a build of this environment is already running (DEPLOY_IN_PROGRESS), the project is being deleted (PROJECT_BEING_DELETED), the build to redeploy has not ended (BUILD_NOT_TERMINAL), the source changed between its two resolutions (SOURCE_CHANGED), or the build was cancelled while it was being submitted (BUILD_ALREADY_COMPLETED)"
         "503":
           description: "the tenant's cell cannot reach the CPU or memory the apps add (CELL_CAPACITY_EXHAUSTED; the problem names the cell and the shortfall), or the environment or account lock stayed busy past its timeout (LOCK_TIMEOUT). Nothing was built, and Retry-After says when to try again"
           headers:
@@ -280,7 +283,10 @@ paths:
       responses:
         '200':
           description: create or update a secret
-        "503": {$ref: "#/components/responses/LockTimeout"}
+        "503":
+          description: "the environment lock stayed busy past its timeout (LOCK_TIMEOUT, with Retry-After; see the LockTimeout response), or the secrets backend cannot encrypt the value (SECRETS_BACKEND_UNAVAILABLE, without Retry-After). Either way the secret was not written"
+          headers:
+            Retry-After: {schema: {type: integer}, description: "LOCK_TIMEOUT only: seconds to wait before sending the request again"}
 
   /api/v1/environments:
     get:
@@ -783,7 +789,10 @@ paths:
         "202": {description: "rollback started (status in_progress); rollback_id names its record"}
         "404": {description: "no active release (NO_ACTIVE_RELEASE), no release before it (NO_PREVIOUS_RELEASE), or no release of the ID asked for (RELEASE_NOT_FOUND)"}
         "409": {description: "the environment cannot start a rollback in its state (INVALID_TRANSITION)"}
-        "503": {$ref: "#/components/responses/LockTimeout"}
+        "503":
+          description: "the environment lock stayed busy past its timeout (LOCK_TIMEOUT, with Retry-After; see the LockTimeout response), or a dependency of the deploy path is down (DEPLOY_DEPENDENCY_UNAVAILABLE, without Retry-After, refused before any work). Either way nothing was rolled back"
+          headers:
+            Retry-After: {schema: {type: integer}, description: "LOCK_TIMEOUT only: seconds to wait before sending the request again"}
 
   /api/v1/projects/{name}/rollbacks:
     parameters: [$ref: "#/components/parameters/ProjectName"]
@@ -816,7 +825,7 @@ paths:
         "402": {$ref: "#/components/responses/PaymentRequired"}
         "404": {description: "project not found (PROJECT_NOT_FOUND), or an app the active release of the environment does not declare (APP_NOT_FOUND)"}
         "503":
-          description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED), or the environment lock stayed busy past its timeout (LOCK_TIMEOUT). Retry-After says when to try again; the message says whether the scale was saved, and the running app is unchanged"
+          description: "the tenant's cell cannot reach the replicas the scale adds (CELL_CAPACITY_EXHAUSTED), or the environment lock stayed busy past its timeout (LOCK_TIMEOUT), both with Retry-After; or the scale was saved and its delivery failed (PLATFORM_DEGRADED, without Retry-After). The message says whether the scale was saved, and the running app is unchanged"
           headers:
             Retry-After: {schema: {type: integer}, description: seconds to wait before retrying}
 
@@ -1295,7 +1304,8 @@ components:
     LockTimeout:
       description: >-
         The environment or account lock stayed busy past its timeout (LOCK_TIMEOUT); the
-        message says which. The transaction rolled back and the change was not made, so the
+        message says which. An operation whose 503 can carry another code describes its 503
+        inline and points here for LOCK_TIMEOUT. The transaction rolled back and the change was not made, so the
         same request may be sent again after Retry-After. A busy lock is never answered as 409,
         which stays for conflicts of state that a repeat cannot fix.
       headers:
