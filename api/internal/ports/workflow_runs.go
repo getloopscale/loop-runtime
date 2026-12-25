@@ -101,9 +101,10 @@ var (
 	// its plan allows.
 	ErrRunConcurrencyLimit = errors.New("the plan allows no more open workflows")
 	// ErrRunBusy is returned when another request held the lock of the same identity, or of
-	// the tenant's capacity, past the wait a request is allowed. Sending the request again
-	// later can succeed: the API answers it with 503 and Retry-After.
-	ErrRunBusy = errors.New("another request with the same identity is in progress")
+	// the tenant's capacity, past the wait a request is allowed, or when PostgreSQL rolled
+	// back a transaction that deadlocked with another. Sending the request again later, in a
+	// new transaction, can succeed: the API answers it with 503 and Retry-After.
+	ErrRunBusy = errors.New("another request holds a lock the request needs")
 	// ErrRunInvalidRequest is returned for a request the store refuses before any
 	// statement, or the database refuses for its arguments. Sending it again cannot succeed.
 	ErrRunInvalidRequest = errors.New("the run request is malformed")

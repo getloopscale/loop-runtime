@@ -256,12 +256,18 @@ BEGIN
     END LOOP;
 
     run := public.workflow_run_decide(p_run_id);
-    -- The deadline counts slots in which reports of the cell arrived (RunDeadline.tla).
-    IF run.state = 'AwaitingOutput' THEN
+    -- The deadline counts slots in which reports of the cell arrived (RunDeadline.tla), while
+    -- it has not run out. Once it ran out, or the run left AwaitingOutput, nothing reads the
+    -- arrivals again: they go, with the reports they used. Every run ends with the cell's
+    -- report of the stop, so none outlives it.
+    IF run.state = 'AwaitingOutput' AND NOT run.deadline_expired THEN
         SELECT * INTO wf FROM public.workflows w WHERE w.workflow_id = run.workflow_id;
         INSERT INTO public.workflow_run_report_arrivals (run_id, report_id, stamp_slot, arrived_slot)
         VALUES (p_run_id, p_report_id, p_stamp_slot, public.workflow_clock_slot(wf.deadline_slot_ms))
         ON CONFLICT DO NOTHING;
+    ELSE
+        DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id;
+        DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id;
     END IF;
     RETURN 'accepted';
 END

@@ -714,11 +714,16 @@ func TestReportAheadOfItsAcknowledgementLeavesNoState(t *testing.T) {
 	}
 	r := reportOf(started.RunID, ports.RunCellStop)
 	r.JobAtName = ""
-	if got := f.report(t, r); got != ports.RunReportAhead {
+	got := f.report(t, r)
+	// The state first: what CancelNeedsStop holds, apart from how the report was answered.
+	if run := f.get(t, started.RunID); run.State != ports.WorkflowRunCancelling {
+		t.Fatalf("a report of an unacknowledged stop left the run %s, want Cancelling", run.State)
+	}
+	if got != ports.RunReportAhead {
 		t.Fatalf("a report of an unacknowledged stop was %s, want ahead", got)
 	}
-	if run := f.get(t, started.RunID); run.NameEmpty || run.State != ports.WorkflowRunCancelling {
-		t.Fatalf("the ahead report left the run %s with name empty %v", run.State, run.NameEmpty)
+	if run := f.get(t, started.RunID); run.NameEmpty {
+		t.Fatal("the ahead report left the run's name empty")
 	}
 	f.ack(t, started.RunID, ports.RunCellStop)
 	wantState(t, f.get(t, started.RunID), ports.WorkflowRunCancelling, "the acknowledgement alone")
@@ -1041,11 +1046,12 @@ func TestOutputDeadlineCountsOnlyObservedSlots(t *testing.T) {
 	f := newWorkflowRunFixture(t)
 	cases := []string{
 		"control",
-		"gap",          // GapResets: no report in the slot; the next pair is a reference again
-		"old-stamp",    // FreshCheck: a report made three slots before it arrived
-		"future-stamp", // FreshCheck: a report stamped a slot after the one it arrived in
-		"same-stamp",   // OneReportPerSlot: another report stamped like the first slot's
-		"same-report",  // ReportOnce: the first slot's report delivered again
+		"gap",                   // GapResets: no report in the slot; the next pair is a reference again
+		"old-stamp",             // FreshCheck: a report made three slots before it arrived
+		"future-stamp",          // FreshCheck: a report stamped a slot after the one it arrived in
+		"same-stamp",            // OneReportPerSlot: another report stamped like the first slot's
+		"same-report",           // ReportOnce: the first slot's report delivered again
+		"same-report-new-stamp", // ReportOnce: the first slot's report ID again, stamped in the slot it arrives in
 	}
 	ids := make([]string, len(cases))
 	for i, c := range cases {
@@ -1066,6 +1072,8 @@ func TestOutputDeadlineCountsOnlyObservedSlots(t *testing.T) {
 				r.StampSlot = first.StampSlot
 			case "same-report":
 				r = first
+			case "same-report-new-stamp":
+				r.ReportID = first.ReportID
 			}
 			return &r
 		},

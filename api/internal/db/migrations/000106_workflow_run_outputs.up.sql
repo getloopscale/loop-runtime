@@ -267,6 +267,7 @@ DECLARE
     probed BOOLEAN;
     pair BOOLEAN;
     counts BOOLEAN;
+    expired BOOLEAN;
 BEGIN
     PERFORM public.delivery_worker_call_alone('workflow_run_tick_deadline');
     IF p_run_id IS NULL THEN
@@ -307,8 +308,10 @@ BEGIN
         deadline_expired = r.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END >= wf.output_deadline_slots,
         updated_at = clock_timestamp()
     WHERE r.run_id = p_run_id;
-    DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id AND a.arrived_slot <= x;
-    DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id AND u.stamp_slot + 1 < x;
+    -- Once the deadline ran out no slot is evaluated again, and its rows all go.
+    expired := run.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END >= wf.output_deadline_slots;
+    DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id AND (a.arrived_slot <= x OR expired);
+    DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id AND (u.stamp_slot + 1 < x OR expired);
     RETURN public.workflow_run_decide(p_run_id);
 END
 $$;

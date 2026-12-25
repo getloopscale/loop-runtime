@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -31,5 +33,31 @@ func TestStartRefusesAnOutputDeadlineOfTooManySlots(t *testing.T) {
 	if !errors.Is(err, ports.ErrRunInvalidRequest) {
 		t.Fatalf("an output deadline of %d slots: got %v, want %v", int64(math.MaxInt64)/int64(3*time.Second),
 			err, ports.ErrRunInvalidRequest)
+	}
+}
+
+// The database answers that no run matched, that two transactions deadlocked, or that a
+// concurrent writer took an output key first: each maps to the error the port names for it,
+// so a caller does not depend on which of two interleavings it met.
+func TestWorkflowRunErrorMapsTheDatabaseOutcomesToThePortErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want error
+	}{
+		{"no row", pgx.ErrNoRows, ports.ErrRunNotFound},
+		{"deadlock", &pgconn.PgError{Code: "40P01"}, ports.ErrRunBusy},
+		{"output key taken", &pgconn.PgError{Code: "23505", ConstraintName: "workflow_run_outputs_key"}, ports.ErrRunIntegrity},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := workflowRunError("call", c.err); !errors.Is(got, c.want) {
+				t.Fatalf("workflowRunError(%v) = %v, want %v", c.err, got, c.want)
+			}
+		})
+	}
+	other := workflowRunError("call", &pgconn.PgError{Code: "23505", ConstraintName: "uq_workflow_runs_open"})
+	if errors.Is(other, ports.ErrRunIntegrity) {
+		t.Fatalf("another unique violation was taken for an output key conflict: %v", other)
 	}
 }
