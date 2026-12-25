@@ -203,7 +203,7 @@ func other(c *Canary) *Canary { return &Canary{Promotion: c.Promotion, cluster: 
 
 func fakeCanary(t *testing.T) (*Canary, *fakeCluster) {
 	f := newFakeCluster(t)
-	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80}, cluster: f}
+	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80, Steps: testSteps}, cluster: f}
 	if err := c.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -39,13 +39,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 )
 
-// Steps are the candidate's weight at each step, in percent. Step 0 sends every request to
-// the confirmed Service, the last step every request to the candidate.
-var Steps = []int64{0, 20, 50, 100}
-
-// last is the index of the last step.
-var last = len(Steps) - 1
-
 // Phase is where a promotion is.
 type Phase string
 
@@ -74,6 +67,9 @@ type Identity struct {
 	Destinations string `json:"destinations"`
 	// Rule is the match rule of the weighted route.
 	Rule string `json:"rule"`
+	// Steps are the promotion's steps, in percent, comma separated: a promotion goes on only
+	// with the steps it started with.
+	Steps string `json:"steps,omitempty"`
 }
 
 // State is what the operator keeps of a promotion.
@@ -103,6 +99,9 @@ type State struct {
 	Frozen int `json:"frozen"`
 	// Losses counts the losses recorded.
 	Losses int `json:"losses,omitempty"`
+	// Last is the index of the promotion's last step, where the candidate takes every
+	// request.
+	Last int `json:"last"`
 	// Analysis is the analysis of the step the routers were last proven to serve, zero when
 	// none is under way. A loss and a certification clear it.
 	Analysis Analysis `json:"analysis,omitzero"`
@@ -127,8 +126,8 @@ type Analysis struct {
 
 // Started is the state of a promotion of the objects id that has not created its weighted
 // object yet.
-func Started(id Identity) State {
-	return State{Phase: PhaseStarting, Identity: id, Generation: 1, Verified: -1, Frozen: 0}
+func Started(id Identity, last int) State {
+	return State{Phase: PhaseStarting, Identity: id, Generation: 1, Verified: -1, Frozen: 0, Last: last}
 }
 
 // Observation is what the operator read of the weighted object.
@@ -209,7 +208,7 @@ type Decision struct {
 func (d Decision) String() string {
 	switch d.Kind {
 	case Publish, Verify, StartAnalysis, AwaitAnalysis, RenewRun, Certify, RecordFailure:
-		return fmt.Sprintf("%s(%d)", d.Kind, Steps[d.Step])
+		return fmt.Sprintf("%s(step %d)", d.Kind, d.Step)
 	case Remove, RemoveRun:
 		return fmt.Sprintf("%s(%s)", d.Kind, d.UID)
 	}
@@ -270,7 +269,7 @@ func Next(s State, o Observation) Decision {
 		if !s.certified(o) {
 			return s.judge(o)
 		}
-		if o.Step == last {
+		if o.Step == s.Last {
 			return Decision{Kind: Wait}
 		}
 		return Decision{Kind: Publish, Step: o.Step + 1}
