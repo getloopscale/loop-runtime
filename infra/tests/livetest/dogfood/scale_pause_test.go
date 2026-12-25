@@ -275,56 +275,58 @@ func pausedReads(scales ...WorkloadScale) (func(context.Context) (WorkloadScale,
 	}, &calls
 }
 
-func answeringStatus(status int) (func(context.Context) (int, error), *atomic.Int32) {
+func answeringPaused(answer PausedRouteAnswer) (func(context.Context) PausedRouteAnswer, *atomic.Int32) {
 	var calls atomic.Int32
-	return func(context.Context) (int, error) {
+	return func(context.Context) PausedRouteAnswer {
 		calls.Add(1)
-		return status, nil
+		return answer
 	}, &calls
 }
 
+var pausedAnswer = PausedRouteAnswer{Status: http.StatusServiceUnavailable, RetryAfter: "30", State: "paused"}
+
 func TestHoldAtZeroWatchesTheWholeHoldAndReturnsWhatTheURLAnswered(t *testing.T) {
 	read, reads := pausedReads(WorkloadScale{})
-	poke, pokes := answeringStatus(http.StatusServiceUnavailable)
+	ask, asks := answeringPaused(pausedAnswer)
 
 	started := time.Now()
-	statuses, err := HoldAtZero(context.Background(), "pause holds", 60*time.Millisecond, 10*time.Millisecond, read, poke)
+	answers, err := HoldAtZero(context.Background(), "pause holds", 60*time.Millisecond, 10*time.Millisecond, read, ask)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(started); elapsed < 60*time.Millisecond {
 		t.Fatalf("the hold ended after %s, before its 60ms", elapsed)
 	}
-	if pokes.Load() < 3 || reads.Load() < 3 {
-		t.Fatalf("over 60ms every 10ms: %d pokes and %d reads", pokes.Load(), reads.Load())
+	if asks.Load() < 3 || reads.Load() < 3 {
+		t.Fatalf("over 60ms every 10ms: %d requests and %d reads", asks.Load(), reads.Load())
 	}
-	if len(statuses) != int(pokes.Load()) {
-		t.Fatalf("%d statuses for %d pokes", len(statuses), pokes.Load())
+	if len(answers) != int(asks.Load()) {
+		t.Fatalf("%d answers for %d requests", len(answers), asks.Load())
 	}
-	for _, status := range statuses {
-		if status != http.StatusServiceUnavailable {
-			t.Fatalf("statuses %v", statuses)
+	for _, a := range answers {
+		if a != pausedAnswer {
+			t.Fatalf("answers %v", answers)
 		}
 	}
 }
 
-func TestHoldAtZeroFailsOnThePodThatWokeAndOnAnAnswerOnlyAnAppGives(t *testing.T) {
+func TestHoldAtZeroFailsOnThePodThatWokeAndOnAnAnswerThatIsNotPaused(t *testing.T) {
 	woke, _ := pausedReads(WorkloadScale{}, WorkloadScale{}, WorkloadScale{Desired: 1, Pods: []string{"shop-app-6d9f"}})
-	poke, _ := answeringStatus(http.StatusServiceUnavailable)
-	_, err := HoldAtZero(context.Background(), "pause holds", time.Second, 5*time.Millisecond, woke, poke)
+	ask, _ := answeringPaused(pausedAnswer)
+	_, err := HoldAtZero(context.Background(), "pause holds", time.Second, 5*time.Millisecond, woke, ask)
 	if err == nil || !strings.Contains(err.Error(), "shop-app-6d9f") || !strings.Contains(err.Error(), "pause holds") {
 		t.Fatalf("a pod that came up during the pause: got %v, want an error naming the step and the pod", err)
 	}
 
 	idle, _ := pausedReads(WorkloadScale{})
-	served, _ := answeringStatus(http.StatusOK)
+	served, _ := answeringPaused(PausedRouteAnswer{Status: http.StatusOK})
 	_, err = HoldAtZero(context.Background(), "pause holds", time.Second, 5*time.Millisecond, idle, served)
 	if err == nil || !strings.Contains(err.Error(), "200") {
 		t.Fatalf("the paused URL answered 200: got %v", err)
 	}
 
 	broken := func(context.Context) (WorkloadScale, error) { return WorkloadScale{}, errors.New("connection refused") }
-	_, err = HoldAtZero(context.Background(), "pause holds", time.Second, 5*time.Millisecond, broken, poke)
+	_, err = HoldAtZero(context.Background(), "pause holds", time.Second, 5*time.Millisecond, broken, ask)
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("a read that failed: got %v", err)
 	}
@@ -336,9 +338,53 @@ func TestHoldAtZeroFailsWhenTheContextEndsFirst(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	read, _ := pausedReads(WorkloadScale{})
-	poke, _ := answeringStatus(http.StatusServiceUnavailable)
-	if _, err := HoldAtZero(ctx, "pause holds", time.Second, 5*time.Millisecond, read, poke); err == nil {
+	ask, _ := answeringPaused(pausedAnswer)
+	if _, err := HoldAtZero(ctx, "pause holds", time.Second, 5*time.Millisecond, read, ask); err == nil {
 		t.Fatal("a hold cut short by its context passed")
+	}
+}
+
+// A paused URL answers 503 with Retry-After and X-Loopscale-State: paused, and nothing else.
+func TestJudgePausedAnswerAcceptsOnlyThePausedAnswer(t *testing.T) {
+	cases := map[string]struct {
+		answer PausedRouteAnswer
+		ok     bool
+	}{
+		"paused, seconds":       {pausedAnswer, true},
+		"paused, an HTTP date":  {PausedRouteAnswer{Status: 503, RetryAfter: "Fri, 25 Dec 2026 21:00:00 GMT", State: "paused"}, true},
+		"served":                {PausedRouteAnswer{Status: 200, RetryAfter: "30", State: "paused"}, false},
+		"a 502":                 {PausedRouteAnswer{Status: 502, RetryAfter: "30", State: "paused"}, false},
+		"no Retry-After":        {PausedRouteAnswer{Status: 503, State: "paused"}, false},
+		"a Retry-After of junk": {PausedRouteAnswer{Status: 503, RetryAfter: "soon", State: "paused"}, false},
+		"no state":              {PausedRouteAnswer{Status: 503, RetryAfter: "30"}, false},
+		"another state":         {PausedRouteAnswer{Status: 503, RetryAfter: "30", State: "starting"}, false},
+		"no answer":             {PausedRouteAnswer{Problem: "connection reset"}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := JudgePausedAnswer(c.answer); (err == nil) != c.ok {
+				t.Fatalf("JudgePausedAnswer(%+v) = %v, want ok=%v", c.answer, err, c.ok)
+			}
+		})
+	}
+}
+
+func TestAskPausedRouteKeepsTheStatusAndBothHeaders(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.Header().Set("x-loopscale-state", "paused")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	got := AskPausedRoute(context.Background(), server.Client(), server.URL+"/version", time.Second)
+	if got != pausedAnswer {
+		t.Fatalf("got %+v, want %+v", got, pausedAnswer)
+	}
+
+	server.Close()
+	if got := AskPausedRoute(context.Background(), server.Client(), server.URL+"/version", time.Second); got.Problem == "" || got.Status != 0 {
+		t.Fatalf("a closed server: got %+v, want a problem and no status", got)
 	}
 }
 
@@ -467,18 +513,169 @@ func TestScaleToZeroAsksForMinZeroAndTheMax(t *testing.T) {
 	}
 }
 
-// Until develop has them, the pause, the resume and the plan the journey needs fail with the
-// question they wait on, so the journey is red at that step and says why.
-func TestMissingStepsFailWithTheirQuestion(t *testing.T) {
-	engine := NewEngine(Env{CloudBaseURL: "http://127.0.0.1:1", HTTPClient: http.DefaultClient}, "token-1")
-	for name, err := range map[string]error{
-		"pause":  engine.PauseEnvironment(context.Background(), "shop", "production"),
-		"resume": engine.ResumeEnvironment(context.Background(), "shop", "production"),
-		"plan":   engine.PutTeamOnPlanForScale(context.Background(), "t1"),
-	} {
-		var missing *MissingCapability
-		if !errors.As(err, &missing) || missing.Question == "" || !strings.Contains(err.Error(), missing.Question) {
-			t.Fatalf("%s: got %v, want a MissingCapability that states its question", name, err)
+func pauseServer(t *testing.T, handler http.HandlerFunc) *Engine {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1")
+}
+
+// A pause is POST /pause with the environment, under the caller's Idempotency-Key, answered 202
+// with the operation it queued.
+func TestPauseEnvironmentSendsTheKeyAndReadsTheQueuedOperation(t *testing.T) {
+	var keys []string
+	var bodies []map[string]any
+	engine := pauseServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/engine/api/v1/projects/shop/pause" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
 		}
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"operation_id":"op-1","environment":"production","status":"pending"}`))
+	})
+
+	got, err := engine.PauseEnvironment(context.Background(), "shop", "production", "key-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (PauseAnswer{OperationID: "op-1", Environment: "production", Status: "pending"}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	if !reflect.DeepEqual(keys, []string{"key-1"}) || !reflect.DeepEqual(bodies, []map[string]any{{"environment": "production"}}) {
+		t.Fatalf("sent keys %v and bodies %v", keys, bodies)
+	}
+}
+
+// A 202 that names no operation is not an accepted pause.
+func TestPauseEnvironmentRefusesAnAnswerWithoutAnOperation(t *testing.T) {
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"no operation": {http.StatusAccepted, `{"environment":"production","status":"pending"}`},
+		"a 200":        {http.StatusOK, `{"operation_id":"op-1","environment":"production","status":"pending"}`},
+		"another env":  {http.StatusAccepted, `{"operation_id":"op-1","environment":"staging","status":"pending"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
+			})
+			if _, err := engine.PauseEnvironment(context.Background(), "shop", "production", "key-1"); err == nil {
+				t.Fatalf("%d %s was taken for a pause", answer.status, answer.body)
+			}
+		})
+	}
+}
+
+func TestResumeEnvironmentReadsTheOperationAndTellsAConflict(t *testing.T) {
+	engine := pauseServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/engine/api/v1/projects/shop/resume" || r.Header.Get("Idempotency-Key") == "" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"operation_id":"op-2","environment":"production","status":"pending"}`))
+	})
+	got, err := engine.ResumeEnvironment(context.Background(), "shop", "production")
+	if err != nil || got.OperationID != "op-2" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+
+	engine = pauseServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":"ENVIRONMENT_NOT_PAUSED"}`))
+	})
+	_, err = engine.ResumeEnvironment(context.Background(), "shop", "production")
+	if !IsConflict(err) {
+		t.Fatalf("a 409: got %v, want a conflict", err)
+	}
+	if IsConflict(errors.New("HTTP 409")) || IsConflict(&EngineRefusal{Status: http.StatusBadRequest}) {
+		t.Fatal("IsConflict took an error that is not the API's 409")
+	}
+}
+
+const environmentsBody = `[
+  {"name":"production","project":"other","paused":false,"components":[{"name":"app","state":"Ready"}]},
+  {"name":"production","project":"shop","paused":true,"components":[{"name":"app","state":"Paused"},{"name":"worker","state":"Paused"}]},
+  {"name":"preview","project":"shop","paused":false}
+]`
+
+func TestEnvironmentPauseStateReadsTheProjectsEnvironment(t *testing.T) {
+	engine := pauseServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/engine/api/v1/environments" || r.URL.Query().Get("project") != "shop" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(environmentsBody))
+	})
+	got, err := engine.EnvironmentPauseState(context.Background(), "shop", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := EnvironmentPause{Paused: true, States: map[string]string{"app": "Paused", "worker": "Paused"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// An environment that is not listed, or a listing without the paused field, is an error: false
+// would read as "not paused" when the API said nothing.
+func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
+	for name, body := range map[string]string{
+		"not listed":   `[{"name":"preview","project":"shop","paused":false}]`,
+		"no paused":    `[{"name":"production","project":"shop","components":[]}]`,
+		"no component": `[{"name":"production","project":"shop","paused":true}]`,
+		"no state":     `[{"name":"production","project":"shop","paused":true,"components":[{"name":"app"}]}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) })
+			if _, err := engine.EnvironmentPauseState(context.Background(), "shop", "production"); err == nil {
+				t.Fatalf("%s: got no error", body)
+			}
+		})
+	}
+}
+
+func TestActiveTeamIsTheTeamWhoamiNames(t *testing.T) {
+	engine := pauseServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/engine/api/v1/auth/whoami" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"user_id":"u1","active_team":"tn-abc","team":"tn-abc"}`))
+	})
+	got, err := engine.ActiveTeam(context.Background())
+	if err != nil || got != "tn-abc" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+
+	engine = pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"user_id":"u1"}`)) })
+	if _, err := engine.ActiveTeam(context.Background()); err == nil {
+		t.Fatal("a whoami without a team named one")
+	}
+}
+
+func TestAllPausedNeedsTheEnvironmentAndEveryComponentPaused(t *testing.T) {
+	cases := map[string]struct {
+		pause EnvironmentPause
+		want  bool
+	}{
+		"paused":              {EnvironmentPause{Paused: true, States: map[string]string{"app": "Paused", "worker": "Paused"}}, true},
+		"one still Ready":     {EnvironmentPause{Paused: true, States: map[string]string{"app": "Paused", "worker": "Ready"}}, false},
+		"components only":     {EnvironmentPause{Paused: false, States: map[string]string{"app": "Paused"}}, false},
+		"no component listed": {EnvironmentPause{Paused: true}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, state := AllPaused(c.pause)
+			if got != c.want || state == "" {
+				t.Fatalf("AllPaused(%+v) = %v (%q), want %v", c.pause, got, state, c.want)
+			}
+		})
 	}
 }

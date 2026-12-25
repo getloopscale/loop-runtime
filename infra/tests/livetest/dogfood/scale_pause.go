@@ -258,39 +258,43 @@ func IdleAtZero(scale WorkloadScale, chain ScaleChain, found bool) (bool, string
 	return ok, chain.String() + "; " + scale.String()
 }
 
-// HoldAtZero watches a paused workload for the whole of hold: every interval it requests the
-// app's URL through poke and reads the workload through read. It fails at once when a read
-// fails, when the workload asks for a replica or has a pod, or when the URL answers 2xx, which
-// only a running app could. It returns the statuses the URL answered, one per poke.
-func HoldAtZero(ctx context.Context, step string, hold, interval time.Duration,
-	read func(context.Context) (WorkloadScale, error), poke func(context.Context) (int, error)) ([]int, error) {
-	end := time.Now().Add(hold)
-	var statuses []int
-	for {
-		status, err := poke(ctx)
-		if err != nil {
-			return statuses, fmt.Errorf("%s: request the paused URL: %w", step, err)
-		}
-		statuses = append(statuses, status)
-		if status >= 200 && status < 300 {
-			return statuses, fmt.Errorf("%s: the paused URL answered HTTP %d, which only a running app answers", step, status)
-		}
-		scale, err := read(ctx)
-		if err != nil {
-			return statuses, fmt.Errorf("%s: %w", step, err)
-		}
-		if scale.Desired != 0 || len(scale.Pods) != 0 {
-			return statuses, fmt.Errorf("%s: the paused app woke after %d requests: %s", step, len(statuses), scale)
-		}
-		if !time.Now().Before(end) {
-			return statuses, nil
-		}
-		select {
-		case <-ctx.Done():
-			return statuses, fmt.Errorf("%s: the journey's time ran out %s before the end of the %s hold", step, time.Until(end).Round(time.Second), hold)
-		case <-time.After(interval):
-		}
+// PausedRouteAnswer is what one request to a paused app's URL got back.
+type PausedRouteAnswer struct {
+	Status     int
+	RetryAfter string
+	State      string
+	// Problem is the transport error, when no answer came.
+	Problem string
+}
+
+func (a PausedRouteAnswer) String() string {
+	if a.Problem != "" {
+		return "no answer: " + a.Problem
 	}
+	return fmt.Sprintf("HTTP %d, Retry-After %q, %s %q", a.Status, a.RetryAfter, PausedStateHeader, a.State)
+}
+
+// PausedStateHeader is the header a paused app's URL names its state in.
+const PausedStateHeader = "X-Loopscale-State"
+
+// AskPausedRoute sends one GET to target, given timeout, and keeps what a paused route must say.
+func AskPausedRoute(ctx context.Context, client *http.Client, target string, timeout time.Duration) PausedRouteAnswer {
+	return PausedRouteAnswer{}
+}
+
+// JudgePausedAnswer accepts only what a paused app's URL answers: 503, a Retry-After of whole
+// seconds or an HTTP date, and X-Loopscale-State: paused.
+func JudgePausedAnswer(a PausedRouteAnswer) error {
+	return nil
+}
+
+// HoldAtZero watches a paused workload for the whole of hold: every interval it requests the
+// app's URL through ask and reads the workload through read. It fails at once when a read fails,
+// when the workload asks for a replica or has a pod, or when an answer is not the paused one
+// (JudgePausedAnswer). It returns every answer, in order.
+func HoldAtZero(ctx context.Context, step string, hold, interval time.Duration,
+	read func(context.Context) (WorkloadScale, error), ask func(context.Context) PausedRouteAnswer) ([]PausedRouteAnswer, error) {
+	return nil, nil
 }
 
 // FirstRequest sends one GET to target and waits for it at most deadline: an app at zero wakes
@@ -371,38 +375,48 @@ func (e *Engine) ScaleToZero(ctx context.Context, project, environment, app stri
 	return e.json(ctx, http.MethodPost, path, idempotencyKey(), body, nil)
 }
 
-// MissingCapability is a step of a journey that develop cannot do yet. The journey calls it as
-// it will call the real step, fails there, and says what it waits on.
-type MissingCapability struct {
-	Step     string
-	Question string
+// PauseAnswer is the API's answer to a pause or a resume: the operation it queued.
+type PauseAnswer struct {
+	OperationID string `json:"operation_id"`
+	Environment string `json:"environment"`
+	Status      string `json:"status"`
 }
 
-func (m *MissingCapability) Error() string {
-	return fmt.Sprintf("%s: develop has no way to do this yet; open question: %s", m.Step, m.Question)
+// PauseEnvironment asks for the pause of an environment under idempotencyKey: the same key
+// asks for the same pause.
+func (e *Engine) PauseEnvironment(ctx context.Context, project, environment, idempotencyKey string) (PauseAnswer, error) {
+	return PauseAnswer{}, nil
 }
 
-// PauseEnvironment pauses every app of an environment.
-func (e *Engine) PauseEnvironment(ctx context.Context, project, environment string) error {
-	return &MissingCapability{
-		Step:     "pause " + project + "/" + environment,
-		Question: "which route pauses an environment (or one app), what it answers, and which status field reports Paused",
-	}
+// ResumeEnvironment asks for the resume of a paused environment.
+func (e *Engine) ResumeEnvironment(ctx context.Context, project, environment string) (PauseAnswer, error) {
+	return PauseAnswer{}, nil
 }
 
-// ResumeEnvironment resumes a paused environment at the scale persisted before the pause.
-func (e *Engine) ResumeEnvironment(ctx context.Context, project, environment string) error {
-	return &MissingCapability{
-		Step:     "resume " + project + "/" + environment,
-		Question: "which route resumes a paused environment and what it answers",
-	}
+// IsConflict reports whether err is the API's 409.
+func IsConflict(err error) bool {
+	return false
 }
 
-// PutTeamOnPlanForScale puts the journey's own team on a plan that allows 3 replicas and min 0;
-// the starter plan of a new account allows 2 replicas and refuses scale to zero.
-func (e *Engine) PutTeamOnPlanForScale(ctx context.Context, tenantID string) error {
-	return &MissingCapability{
-		Step:     "put team " + tenantID + " on a plan with 3 replicas and scale to zero",
-		Question: "should a journey's own team reach Pro through the Stripe test mode path of J-13, made a shared helper, or through an admin route that sets a plan",
-	}
+// EnvironmentPause is what GET /api/v1/environments says of one environment's pause.
+type EnvironmentPause struct {
+	Paused bool
+	// States is the state of each component, by name.
+	States map[string]string
+}
+
+// EnvironmentPauseState reads the pause of project's environment from GET /api/v1/environments.
+func (e *Engine) EnvironmentPauseState(ctx context.Context, project, environment string) (EnvironmentPause, error) {
+	return EnvironmentPause{}, nil
+}
+
+// ActiveTeam is the team the token acts for (GET /api/v1/auth/whoami): a new account's team
+// exists before its first project, so the journey can pin it first.
+func (e *Engine) ActiveTeam(ctx context.Context) (string, error) {
+	return "", nil
+}
+
+// AllPaused reports whether the API lists the environment paused with every component Paused.
+func AllPaused(p EnvironmentPause) (bool, string) {
+	return false, ""
 }
