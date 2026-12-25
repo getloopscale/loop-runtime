@@ -8,396 +8,159 @@
 # and its EC2 runner). It serves no traffic and holds no secret. The binaries below are test
 # tools: envtest's etcd, kube-apiserver and kubectl, which a test starts on loopback, and helm,
 # kubectl, run against local files. They come pinned and checksummed from upstream
-# (infra/tools/tools.lock, the envtest archive's SHA-512 in ci.yml and the Dockerfile) and are
+# (infra/tools/tools.lock, and the envtest archive's SHA-512 in infra/kubernetes/version.conf) and are
 # not rebuilt here.
 #
 # The way out is a version with the fix, not a later date: raise envtest, helm and kubectl when
 # upstream ships one. Renewing an entry takes a review of the CVE against this use.
 #
-# Found by trivy 0.70.0 (CRITICAL and HIGH, fixed only) on 2026-12-24.
+# Found by trivy 0.70.0 (CRITICAL and HIGH, fixed only) on 2026-12-25, with envtest 1.37.0.
 vulnerabilities:
-  - id: CVE-2025-47913
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.43.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.43.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2025-52881
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (kube-apiserver: github.com/opencontainers/selinux v1.11.1, fixed in 1.13.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2025-61726
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.24.12, 1.25.6; kube-apiserver: stdlib v1.24.6, fixed in 1.24.12, 1.25.6; kubectl: stdlib v1.24.6, fixed in 1.24.12, 1.25.6)"
-    expired_at: 2027-01-23
-  - id: CVE-2025-61729
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.24.11, 1.25.5; kube-apiserver: stdlib v1.24.6, fixed in 1.24.11, 1.25.5; kubectl: stdlib v1.24.6, fixed in 1.24.11, 1.25.5)"
-    expired_at: 2027-01-23
-  - id: CVE-2025-68121
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.24.13, 1.25.7, 1.26.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.24.13, 1.25.7, 1.26.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.24.13, 1.25.7, 1.26.0-rc.3)"
-    expired_at: 2027-01-23
   - id: CVE-2026-111943
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.10, 1.27.3; helm: stdlib v1.26.9, fixed in 1.26.10, 1.27.3; kube-apiserver: stdlib v1.24.6, fixed in 1.26.10, 1.27.3; kubectl: stdlib v1.24.6, fixed in 1.26.10, 1.27.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-116591
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-    statement: "Upstream test binary, no traffic, no secret (etcd: github.com/klauspost/compress v1.17.9, fixed in 1.20.2)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-24051
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: go.opentelemetry.io/otel/sdk v1.34.0, fixed in 1.40.0; kube-apiserver: go.opentelemetry.io/otel/sdk v1.34.0, fixed in 1.40.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-25679
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.8, 1.26.1; kube-apiserver: stdlib v1.24.6, fixed in 1.25.8, 1.26.1; kubectl: stdlib v1.24.6, fixed in 1.25.8, 1.26.1)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-25681
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.55.0; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.55.0; kubectl: golang.org/x/net v0.38.0, fixed in 0.55.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-27136
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.55.0; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.55.0; kubectl: golang.org/x/net v0.38.0, fixed in 0.55.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-27145
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.11, 1.26.4; kube-apiserver: stdlib v1.24.6, fixed in 1.25.11, 1.26.4; kubectl: stdlib v1.24.6, fixed in 1.25.11, 1.26.4)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-32280
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.9, 1.26.2; kube-apiserver: stdlib v1.24.6, fixed in 1.25.9, 1.26.2; kubectl: stdlib v1.24.6, fixed in 1.25.9, 1.26.2)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-32281
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.9, 1.26.2; kube-apiserver: stdlib v1.24.6, fixed in 1.25.9, 1.26.2; kubectl: stdlib v1.24.6, fixed in 1.25.9, 1.26.2)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-32283
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.9, 1.26.2; kube-apiserver: stdlib v1.24.6, fixed in 1.25.9, 1.26.2; kubectl: stdlib v1.24.6, fixed in 1.25.9, 1.26.2)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-33186
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: google.golang.org/grpc v1.71.1, fixed in 1.79.3; kube-apiserver: google.golang.org/grpc v1.72.1, fixed in 1.79.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-33811
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.10, 1.26.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.10, 1.26.3; kubectl: stdlib v1.24.6, fixed in 1.25.10, 1.26.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-33814
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.53.0; etcd: stdlib v1.23.11, fixed in 1.25.10, 1.26.3; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.53.0; kube-apiserver: stdlib v1.24.6, fixed in 1.25.10, 1.26.3; kubectl: golang.org/x/net v0.38.0, fixed in 0.53.0; kubectl: stdlib v1.24.6, fixed in 1.25.10, 1.26.3)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.10, 1.27.3; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.10, 1.27.3; envtest kubectl: stdlib v1.26.6, fixed in 1.26.10, 1.27.3; helm: stdlib v1.26.9, fixed in 1.26.10, 1.27.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-33818
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-35469
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (kube-apiserver: github.com/moby/spdystream v0.5.0, fixed in 0.5.1; kubectl: github.com/moby/spdystream v0.5.0, fixed in 0.5.1)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-37236
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: github.com/grpc-ecosystem/grpc-gateway/v2 v2.26.3, fixed in 2.29.0; kube-apiserver: github.com/grpc-ecosystem/grpc-gateway/v2 v2.26.3, fixed in 2.29.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39820
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.10, 1.26.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.10, 1.26.3; kubectl: stdlib v1.24.6, fixed in 1.25.10, 1.26.3)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-39821
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.57.0; etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.57.0; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: golang.org/x/net v0.38.0, fixed in 0.57.0; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39822
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.12, 1.26.5, 1.27.0-rc.2; kube-apiserver: stdlib v1.24.6, fixed in 1.25.12, 1.26.5, 1.27.0-rc.2; kubectl: stdlib v1.24.6, fixed in 1.25.12, 1.26.5, 1.27.0-rc.2)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39828
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39829
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39830
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39831
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39832
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39835
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39836
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.10, 1.26.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.10, 1.26.3; kubectl: stdlib v1.24.6, fixed in 1.25.10, 1.26.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-39883
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: go.opentelemetry.io/otel/sdk v1.34.0, fixed in 1.43.0; kube-apiserver: go.opentelemetry.io/otel/sdk v1.34.0, fixed in 1.43.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-42499
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.10, 1.26.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.10, 1.26.3; kubectl: stdlib v1.24.6, fixed in 1.25.10, 1.26.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-42504
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.11, 1.26.4; kube-apiserver: stdlib v1.24.6, fixed in 1.25.11, 1.26.4; kubectl: stdlib v1.24.6, fixed in 1.25.11, 1.26.4)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-42508
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-46597
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.52.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.52.0)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/net v0.55.0, fixed in 0.57.0; envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-46600
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.56.0; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.56.0; kubectl: golang.org/x/net v0.38.0, fixed in 0.56.0)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/net v0.55.0, fixed in 0.56.0; envtest etcd: stdlib v1.26.5, fixed in 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-56851
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.41.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.41.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.41.0)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/text v0.37.0, fixed in 0.41.0; envtest kube-apiserver: golang.org/x/text v0.40.0, fixed in 0.41.0; envtest kubectl: golang.org/x/text v0.40.0, fixed in 0.41.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-56852
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/text v0.23.0, fixed in 0.39.0; kube-apiserver: golang.org/x/text v0.23.0, fixed in 0.39.0; kubectl: golang.org/x/text v0.23.0, fixed in 0.39.0)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/text v0.37.0, fixed in 0.39.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-56853
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-56854
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/crypto v0.36.0, fixed in 0.55.0; kube-apiserver: golang.org/x/crypto v0.36.0, fixed in 0.55.0)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/crypto v0.52.0, fixed in 0.55.0; envtest kube-apiserver: golang.org/x/crypto v0.54.0, fixed in 0.55.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-56858
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-56859
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-56860
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-56862
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kube-apiserver: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3; kubectl: stdlib v1.24.6, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
-    expired_at: 2027-01-23
-  - id: CVE-2026-63209
-    paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-    statement: "Upstream test binary, no traffic, no secret (etcd: github.com/klauspost/compress v1.17.9, fixed in 1.18.7)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.25.13, 1.26.6, 1.27.0-rc.3)"
     expired_at: 2027-01-23
   - id: CVE-2026-78661
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.62.0; helm: golang.org/x/net v0.60.0, fixed in 0.62.0; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.62.0; kubectl: golang.org/x/net v0.38.0, fixed in 0.62.0)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/net v0.55.0, fixed in 0.62.0; envtest kube-apiserver: golang.org/x/net v0.57.0, fixed in 0.62.0; envtest kubectl: golang.org/x/net v0.57.0, fixed in 0.62.0; helm: golang.org/x/net v0.60.0, fixed in 0.62.0)"
     expired_at: 2027-01-23
   - id: CVE-2026-78667
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.9, 1.27.2; kube-apiserver: stdlib v1.24.6, fixed in 1.26.9, 1.27.2; kubectl: stdlib v1.24.6, fixed in 1.26.9, 1.27.2)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.9, 1.27.2; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.9, 1.27.2; envtest kubectl: stdlib v1.26.6, fixed in 1.26.9, 1.27.2)"
     expired_at: 2027-01-23
   - id: CVE-2026-78669
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.60.0; etcd: stdlib v1.23.11, fixed in 1.26.9, 1.27.2; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.60.0; kube-apiserver: stdlib v1.24.6, fixed in 1.26.9, 1.27.2; kubectl: golang.org/x/net v0.38.0, fixed in 0.60.0; kubectl: stdlib v1.24.6, fixed in 1.26.9, 1.27.2)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/net v0.55.0, fixed in 0.60.0; envtest etcd: stdlib v1.26.5, fixed in 1.26.9, 1.27.2; envtest kube-apiserver: golang.org/x/net v0.57.0, fixed in 0.60.0; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.9, 1.27.2; envtest kubectl: golang.org/x/net v0.57.0, fixed in 0.60.0; envtest kubectl: stdlib v1.26.6, fixed in 1.26.9, 1.27.2)"
     expired_at: 2027-01-23
   - id: CVE-2026-84304
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: google.golang.org/grpc v1.71.1, fixed in 1.83.1; kube-apiserver: google.golang.org/grpc v1.72.1, fixed in 1.83.1)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: google.golang.org/grpc v1.81.0, fixed in 1.83.1; envtest kube-apiserver: google.golang.org/grpc v1.82.1, fixed in 1.83.1)"
     expired_at: 2027-01-23
   - id: CVE-2026-84445
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: google.golang.org/grpc v1.71.1, fixed in 1.82.2, 1.83.2, 1.84.0-dev.0.20260825144003-d5a41119e0e3, 1.85.0-dev.0.20260825072537-93e31b48545e; kube-apiserver: google.golang.org/grpc v1.72.1, fixed in 1.82.2, 1.83.2, 1.84.0-dev.0.20260825144003-d5a41119e0e3, 1.85.0-dev.0.20260825072537-93e31b48545e)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: google.golang.org/grpc v1.81.0, fixed in 1.82.2, 1.83.2, 1.84.0-dev.0.20260825144003-d5a41119e0e3, 1.85.0-dev.0.20260825072537-93e31b48545e; envtest kube-apiserver: google.golang.org/grpc v1.82.1, fixed in 1.82.2, 1.83.2, 1.84.0-dev.0.20260825144003-d5a41119e0e3, 1.85.0-dev.0.20260825072537-93e31b48545e)"
     expired_at: 2027-01-23
   - id: CVE-2026-97031
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.9, 1.27.2; kube-apiserver: stdlib v1.24.6, fixed in 1.26.9, 1.27.2; kubectl: stdlib v1.24.6, fixed in 1.26.9, 1.27.2)"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.9, 1.27.2; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.9, 1.27.2; envtest kubectl: stdlib v1.26.6, fixed in 1.26.9, 1.27.2)"
     expired_at: 2027-01-23
   - id: CVE-2026-97044
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
       - "opt/tools/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: golang.org/x/net v0.38.0, fixed in 0.64.0; etcd: stdlib v1.23.11, fixed in 1.26.12, 1.27.5; helm: golang.org/x/net v0.60.0, fixed in 0.64.0; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kube-apiserver: golang.org/x/net v0.38.0, fixed in 0.64.0; kube-apiserver: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: golang.org/x/net v0.38.0, fixed in 0.64.0; kubectl: golang.org/x/net v0.62.0, fixed in 0.64.0; kubectl: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: golang.org/x/net v0.55.0, fixed in 0.64.0; envtest etcd: stdlib v1.26.5, fixed in 1.26.12, 1.27.5; envtest kube-apiserver: golang.org/x/net v0.57.0, fixed in 0.64.0; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; envtest kubectl: golang.org/x/net v0.57.0, fixed in 0.64.0; envtest kubectl: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; helm: golang.org/x/net v0.60.0, fixed in 0.64.0; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kubectl: golang.org/x/net v0.62.0, fixed in 0.64.0; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
     expired_at: 2027-01-23
   - id: CVE-2026-97048
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
       - "opt/tools/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kube-apiserver: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.12, 1.27.5; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; envtest kubectl: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
     expired_at: 2027-01-23
   - id: CVE-2026-97049
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
       - "opt/tools/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kube-apiserver: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.12, 1.27.5; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; envtest kubectl: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
     expired_at: 2027-01-23
   - id: CVE-2026-97053
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kubectl"
+      - "opt/envtest/k8s/bin/etcd"
+      - "opt/envtest/k8s/bin/kube-apiserver"
+      - "opt/envtest/k8s/bin/kubectl"
       - "opt/tools/helm"
       - "opt/tools/kubectl"
-    statement: "Upstream test binary, no traffic, no secret (etcd: stdlib v1.23.11, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kube-apiserver: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.24.6, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: stdlib v1.26.5, fixed in 1.26.12, 1.27.5; envtest kube-apiserver: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; envtest kubectl: stdlib v1.26.6, fixed in 1.26.12, 1.27.5; helm: stdlib v1.26.9, fixed in 1.26.12, 1.27.5; kubectl: stdlib v1.26.11, fixed in 1.26.12, 1.27.5)"
     expired_at: 2027-01-23
   - id: GHSA-hrxh-6v49-42gf
     paths:
-      - "opt/envtest/k8s/1.34.1-linux-amd64/etcd"
-      - "opt/envtest/k8s/1.34.1-linux-amd64/kube-apiserver"
-    statement: "Upstream test binary, no traffic, no secret (etcd: google.golang.org/grpc v1.71.1, fixed in 1.82.1; kube-apiserver: google.golang.org/grpc v1.72.1, fixed in 1.82.1)"
+      - "opt/envtest/k8s/bin/etcd"
+    statement: "Upstream test binary, no traffic, no secret (envtest etcd: google.golang.org/grpc v1.81.0, fixed in 1.82.1)"
     expired_at: 2027-01-23

@@ -77,7 +77,7 @@ func preprodPreflight(t *testing.T, phase string, env ...string) (calls []string
 		t.Fatal(readErr)
 	}
 	write("infra/preprod/preflight.sh", string(script), 0o755)
-	for _, file := range []string{"infra/staging/chart-mirror.sh", "infra/helmfile/environments/preprod.yaml"} {
+	for _, file := range []string{"infra/staging/chart-mirror.sh", "infra/helmfile/environments/preprod.yaml", "infra/tools/cluster-version-check.sh", "infra/kubernetes/version.conf"} {
 		body, err := os.ReadFile(filepath.Join(repoRoot(), file))
 		if err != nil {
 			t.Fatal(err)
@@ -97,7 +97,15 @@ func preprodPreflight(t *testing.T, phase string, env ...string) (calls []string
   "sts get-caller-identity"*) [[ -z "${BAD_CREDENTIALS:-}" ]] || { echo "Unable to locate credentials" >&2; exit 253; }; echo arn:aws:sts::1:assumed-role/preprod-apply/run ;;
 esac
 `)
-	stub("kubectl", `[[ "$*" != "--context ${SILENT:-none} "* ]]
+	// Every cluster answers on the minor of infra/kubernetes/version.conf, but the one named by
+	// OLD_MINOR, which answers on 1.34.
+	stub("kubectl", `[[ "$*" != "--context ${SILENT:-none} "* ]] || exit 1
+if [[ "$3" == version ]]; then
+  . "$(dirname "$0")/../infra/kubernetes/version.conf"
+  minor=${KUBERNETES_MINOR#1.}
+  [[ "$2" != "${OLD_MINOR:-none}" ]] || minor=34
+  echo '{"serverVersion":{"major":"1","minor":"'"$minor"'"}}'
+fi
 `)
 	stub("curl", `[[ -z "${CRD_DOWN:-}" || "$*" != *"$CRD_DOWN"* ]]
 `)
@@ -197,6 +205,18 @@ func TestPreprodPreflightNamesEveryProblemAtOnce(t *testing.T) {
 		if !strings.Contains(out, says) {
 			t.Errorf("the output does not say %q:\n%s", says, out)
 		}
+	}
+}
+
+// A cluster infra-live made on another minor than infra/kubernetes/version.conf fails the
+// preflight before the install changes anything, and the failure names the cluster.
+func TestPreprodPreflightRefusesAClusterOnAnotherKubernetesMinor(t *testing.T) {
+	_, out, err := preprodPreflight(t, "platform", "OLD_MINOR=cell-0")
+	if err == nil {
+		t.Fatalf("the preflight passed with cell-0 on 1.34:\n%s", out)
+	}
+	if !strings.Contains(out, "cluster cell-0 runs Kubernetes 1.34") {
+		t.Errorf("the failure does not name the cluster and its minor:\n%s", out)
 	}
 }
 
