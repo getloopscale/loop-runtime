@@ -42,11 +42,6 @@ updates:
 
   - package-ecosystem: npm
     directories:
-      - /infra/pulumi
-      - /infra/pulumi-drill
-      - /infra/pulumi-infra
-      - /infra/pulumi-platform
-      - /infra/pulumi-shared
       - /infra/staging/screens
       - /infra/tests/performance/k6
       - /infra/tests/e2e/fixtures/dogfood-monorepo
