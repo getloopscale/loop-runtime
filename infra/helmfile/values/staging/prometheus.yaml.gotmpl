@@ -5,6 +5,11 @@
 #
 # The cells are EKS clusters, not k3d ones (../../../helm/monitoring/values-prometheus.yaml).
 k3dCellTarget: false
+# The edge resolver on the host (taskfiles/staging.yml, EDGE_RESOLVER_METRICS_PORT), at the
+# host's address on the VPC's network (networking/vpc of infra-live, 10.40.0.0/16, whose
+# Docker network has the host as its gateway).
+edgeResolverTargets:
+  - 10.40.0.1:9182
 {{- if .Values | get "platformPostgres.enabled" false }}
 # The platform's PostgreSQL: the namespace values-prometheus.yaml scrapes its instances in.
 platformPostgres:

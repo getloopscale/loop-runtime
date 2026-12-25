@@ -1,0 +1,33 @@
+# Cases for `promtool test rules`, run by TestRewrittenWarningsFireUnderPromtool: the warning on
+# the edge resolver's index age (api/cmd/edge-resolver): one case makes it fire and one keeps it
+# silent. The critical alert's cases are in testdata/critical_alerts/edge-resolver.yaml.
+rule_files:
+  - rules/edge-resolver.yml
+evaluation_interval: 1m
+tests:
+  # LoopEdgeResolverIndexStale: the resolver has not read the routes store for six minutes.
+  - interval: 1m
+    input_series:
+      - series: 'loop_edge_resolver_index_age_seconds{job="edge-resolver",instance="127.0.0.1:9182"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LoopEdgeResolverIndexStale
+        exp_alerts:
+          - exp_labels:
+              job: "edge-resolver"
+              instance: "127.0.0.1:9182"
+              severity: "warning"
+            exp_annotations:
+              summary: "The edge resolver has not read the routes store for 5 minutes"
+              description: "The edge resolver 127.0.0.1:9182 last read the routes store 6m 0s ago. It serves custom domains from that copy, and refuses every one once the copy is an hour old."
+              runbook: "Read the resolver's log (journalctl -u loop-runtime-edge-resolver on the staging host, the edge-resolver container of the loop-edge pods): it names the error of each failed read. Check the store answers for its credentials."
+  # LoopEdgeResolverIndexStale: stays silent while every read lands.
+  - interval: 1m
+    input_series:
+      - series: 'loop_edge_resolver_index_age_seconds{job="edge-resolver",instance="127.0.0.1:9182"}'
+        values: '20 25 10 28 5 15 22 9 30 12 18'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoopEdgeResolverIndexStale
+        exp_alerts: []
