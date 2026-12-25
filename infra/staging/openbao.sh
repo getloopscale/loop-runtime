@@ -148,6 +148,12 @@ kubectl --context "$SECRETS_CONTEXT" -n secrets-system exec openbao-0 -- \
 unset root_token
 hf --selector name=openbao-snapshot-agent sync
 
+# openbao-init on every run, not only on a fresh vault: what it provisions (the cells'
+# delivery identity among it) follows the values of the commit deployed. Every step of its
+# script is idempotent. Then the keys of each cluster's JWT mount (#1094).
+hf --selector name=openbao-init sync
+bash infra/staging/cell-identity.sh
+
 # The secrets cluster's worker nodes; the control-plane node of the emulator's kind
 # cluster is no node of an EKS cluster and is left out.
 mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \

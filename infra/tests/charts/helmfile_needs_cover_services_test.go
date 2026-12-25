@@ -65,6 +65,7 @@ const (
 	perConnection   = "resolved for each client connection the proxy accepts"
 	pollerTick      = "the data-plane poller queries the store on each tick"
 	veleroLocation  = "Velero validates its backup storage location on an interval and marks it Unavailable until it answers"
+	signedName      = "the names a role of the pki-delivery CA may sign for the cell gateway's certificate (#1094); nothing dials them"
 )
 
 // notNeeded are client -> Service pairs that are exempt from the rule, with the reason.
@@ -99,6 +100,7 @@ var notNeeded = map[string]string{
 	"loop-runtime-tenant-databases/loopdatabases-proxy -> loop-runtime-data-plane/loopdatabases":                  perConnection,
 	"loop-runtime-tenant-databases/loopdatabases-proxy -> loop-runtime-tenant-databases/tenant-postgres-1-pooler": perConnection,
 	"velero-system/velero -> loop-runtime-system/minio":                                                           veleroLocation,
+	"secrets-system/openbao-init -> loop-runtime-system/loop-runtime-cell-gateway":                                signedName,
 }
 
 // notCalling are the kinds whose text names a Service without calling it: a CRD's schema and

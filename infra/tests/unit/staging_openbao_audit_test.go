@@ -93,8 +93,10 @@ esac
 
 func runOpenBaoScript(t *testing.T, state map[string]string) (clusterStub, string, error) {
 	t.Helper()
+	// The cells' delivery identity off: infra/staging/cell-identity.sh has tests of its own.
+	state["environment.yaml"] = "cellIdentity:\n  enabled: false\n"
 	s := newClusterStub(t, rollCommands, state)
-	out, err := s.run("openbao.sh", "OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id",
+	out, err := s.run("openbao.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"), "OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id",
 		"OPENBAO_SEAL_SECRET_ACCESS_KEY=secret", "OPENBAO_ROLL_TIMEOUT_SECONDS=2", "OPENBAO_ROLL_POLL_SECONDS=0.1")
 	return s, out, err
 }
@@ -120,6 +122,21 @@ func TestOpenBaoIsLeftRunningWhenNothingChanged(t *testing.T) {
 	}
 	if calls := s.calls(); strings.Contains(calls, "kubectl --context secrets -n secrets-system delete") {
 		t.Errorf("a deploy that changes nothing interrupts OpenBao:\n%s", calls)
+	}
+}
+
+// openbao-init runs on every deploy, not only on a fresh vault, so what it provisions follows
+// the commit deployed; the keys of the JWT mounts it makes come after it.
+func TestOpenBaoProvisioningRunsOnARunningVaultBeforeTheCellIdentityKeys(t *testing.T) {
+	s, out, err := runOpenBaoScript(t, map[string]string{"claims": "data audit ", "revision": "same", "pod": "same", "sealed": "false"})
+	if err != nil {
+		t.Fatalf("openbao.sh: %v\n%s", err, out)
+	}
+	if !strings.Contains(s.calls(), "--selector name=openbao-init sync") {
+		t.Errorf("a deploy of a running vault does not sync openbao-init:\n%s", s.calls())
+	}
+	if !strings.Contains(out, "staging-cell-identity: cellIdentity is off") {
+		t.Errorf("openbao.sh does not run cell-identity.sh after openbao-init:\n%s", out)
 	}
 }
 
