@@ -143,14 +143,35 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a canary weighs the domains of other routes", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if root.Unit == loopruntimev1.OwnershipUnitDomain && slices.Contains(root.RefersTo, routes) {", To: "if root.Unit == loopruntimev1.OwnershipUnitDomain {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_of_a_domain_of_other_routes"},
-		{Name: "a canary of routes of two workloads is read", Edits: []mutationtest.Edit{
-			{File: "snapshot.go", From: "if len(workloads) != 1 || known[workloads[0]].Unit != loopruntimev1.OwnershipUnitWorkload {", To: "if len(workloads) == 0 {"}},
-			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_of_routes_of_two_workloads"},
 		{Name: "a workload of any number of Deployments and ScaledObjects is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if len(deployments) != 1 || len(scaled) > 1 {", To: "if len(deployments) == 0 {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_workload_of_two_Deployments"},
 		{Name: "a ScaledObject of another Deployment is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if target != deployment.GetName() || (kind != \"\" && kind != \"Deployment\") {", To: "if kind != \"\" && kind != \"Deployment\" {"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_Deployment"},
+		{Name: "routes of any number of workloads are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitWorkload {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "routes_of_two_workloads_without_a_canary"},
+		{Name: "a domain of any routes is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitRoutes {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_domain_of_no_routes"},
+		{Name: "a canary that leaves a route unweighed is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(stable) == 0 || !slices.Equal(stable, weighted) {", To: "if len(stable) == 0 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_that_leaves_a_domain's_route_unweighed"},
+		{Name: "a weighted route to any backend is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(svc) != 2 || svc[\"kind\"] != \"TraefikService\" || name == \"\" || (backend != \"\" && name != backend) {", To: "if name == \"\" {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_weighted_route_to_a_Service"},
+		{Name: "weighted routes to two TraefikServices are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "|| name == \"\" || (backend != \"\" && name != backend) {", To: "|| name == \"\" {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "weighted_routes_to_two_TraefikServices"},
+		{Name: "a canary holds any kind", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\t\tcase o.Root == c.Name:\n\t\t\t\treturn invalid(", To: "\t\t\tcase o.Root == c.Name:\n\t\t\t\tcontinue\n\t\t\t\treturn invalid("}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_that_holds_a_Service"},
+		{Name: "a ScaledObject of another API is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: " || (apiVersion != \"\" && apiVersion != \"apps/v1\") {", To: " {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_API"},
+		{Name: "a ScaledObject of any name is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if want := scalebounds.ScaledObjectName(deployment.GetName()); so.GetName() != want {", To: "if want := scalebounds.ScaledObjectName(deployment.GetName()); false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_name"},
 	})
 }
