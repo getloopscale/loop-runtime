@@ -798,6 +798,9 @@ func TestALateUnavailableReportOfAReportNotCountedEndsTheInterval(t *testing.T) 
 	f.elapse(t, "cell-0", 10*time.Second)
 	f.observe(t, "cell-0", s, 3)
 	f.unavailable(t, env, s, 2)
+	if p := f.progress(t, env); p.Decidable {
+		t.Fatalf("progress = %+v: decidable after report 2 said the environment could not be observed", p)
+	}
 	f.carry(t, env, "uid-1", s, 3)
 	f.wantConsumed(t, env, 0, 3)
 	if p := f.progress(t, env); !p.Decidable {
@@ -1035,13 +1038,16 @@ func TestAnUnavailableReportOfTheCountedReportIsStale(t *testing.T) {
 }
 
 // An unavailable report holds the environment back only in its own session: the next
-// session's full status counts.
+// session's full status counts, from the report a new session ID opens at.
 func TestAnUnavailableReportHoldsBackOnlyItsSession(t *testing.T) {
 	f := newObservationFixture(t)
 	env := f.acked(t, "obs-dark-session", "cell-0", "uid-1")
+	// The first session ID's second session opens at report 2, after a silence.
 	first := uuid.NewString()
 	f.observe(t, "cell-0", first, 1)
-	f.unavailable(t, env, first, 1)
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	f.observe(t, "cell-0", first, 2)
+	f.unavailable(t, env, first, 2)
 	next := uuid.NewString()
 	f.observe(t, "cell-0", next, 1)
 	f.carry(t, env, "uid-1", next, 1)

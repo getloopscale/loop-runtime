@@ -816,7 +816,8 @@ BEGIN
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
-            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
+            -- After an unavailable report there is no instant, and the slice starts here.
+            WHEN st.progress_counted_session = obs.observation_session
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
         progress_operation_id = op,
@@ -1359,7 +1360,7 @@ CREATE TABLE public.delivery_cell_observations (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT delivery_cell_observations_check CHECK (((seen_at >= reported_at) AND (session_first_seq <= report_seq))),
     CONSTRAINT delivery_cell_observations_observation_session_check CHECK ((observation_session >= 1)),
-    CONSTRAINT delivery_cell_observations_observation_timeout_check CHECK (((observation_timeout > '00:00:00'::interval) AND (observation_timeout <= '1 day'::interval))),
+    CONSTRAINT delivery_cell_observations_observation_timeout_check CHECK ((observation_timeout > '00:00:00'::interval)),
     CONSTRAINT delivery_cell_observations_report_seq_check CHECK ((report_seq >= 1)),
     CONSTRAINT delivery_cell_observations_session_first_seq_check CHECK ((session_first_seq >= 1))
 );
