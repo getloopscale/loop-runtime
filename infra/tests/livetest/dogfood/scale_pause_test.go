@@ -651,25 +651,6 @@ func TestEnvironmentPauseStateRefusesWhatTheAPIDidNotSay(t *testing.T) {
 	}
 }
 
-func TestActiveTeamIsTheTeamWhoamiNames(t *testing.T) {
-	engine := pauseServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/engine/api/v1/auth/whoami" {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"user_id":"u1","active_team":"tn-abc","team":"tn-abc"}`))
-	})
-	got, err := engine.ActiveTeam(context.Background())
-	if err != nil || got != "tn-abc" {
-		t.Fatalf("got %q, %v", got, err)
-	}
-
-	engine = pauseServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"user_id":"u1"}`)) })
-	if _, err := engine.ActiveTeam(context.Background()); err == nil {
-		t.Fatal("a whoami without a team named one")
-	}
-}
-
 func TestAllPausedNeedsTheEnvironmentAndEveryComponentPaused(t *testing.T) {
 	cases := map[string]struct {
 		pause EnvironmentPause

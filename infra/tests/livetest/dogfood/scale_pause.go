@@ -541,21 +541,6 @@ func (e *Engine) EnvironmentPauseState(ctx context.Context, project, environment
 	return EnvironmentPause{}, fmt.Errorf("GET %s does not list %s/%s", path, project, environment)
 }
 
-// ActiveTeam is the team the token acts for (GET /api/v1/auth/whoami): a new account's team
-// exists before its first project, so the journey can pin it first.
-func (e *Engine) ActiveTeam(ctx context.Context) (string, error) {
-	var who struct {
-		ActiveTeam string `json:"active_team"`
-	}
-	if err := e.json(ctx, http.MethodGet, "/api/v1/auth/whoami", nil, nil, &who); err != nil {
-		return "", err
-	}
-	if who.ActiveTeam == "" {
-		return "", errors.New("GET /api/v1/auth/whoami names no active team")
-	}
-	return who.ActiveTeam, nil
-}
-
 // AllPaused reports whether the API lists the environment paused with every component Paused.
 func AllPaused(p EnvironmentPause) (bool, string) {
 	state := fmt.Sprintf("paused %v, components %v", p.Paused, p.States)

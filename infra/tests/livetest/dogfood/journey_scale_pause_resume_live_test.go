@@ -166,15 +166,15 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		return WatchRoute(ctx, env.HTTPClient, appURL, routeWatchInterval, routeRequestTimeout)
 	}
 
-	// judge keeps a watch going through the settle and the steady window after switchedAt,
-	// stops it and fails the step on any request that was not answered 200 by from or to.
-	judge := func(step string, watch *RouteWatch, from, to string, switchedAt time.Time, settle time.Duration) {
+	// judge keeps a watch going for the steady window after switchedAt, stops it and fails the
+	// step on any request not answered 200 by from or to, or answered by from after switchedAt.
+	judge := func(step string, watch *RouteWatch, from, to string, switchedAt time.Time) {
 		GinkgoHelper()
-		if wait := time.Until(switchedAt.Add(settle + routeSteadyWindow)); wait > 0 {
+		if wait := time.Until(switchedAt.Add(routeSteadyWindow)); wait > 0 {
 			must(step+": keep watching", Pause(ctx, wait))
 		}
 		samples := watch.Stop()
-		must(step, JudgeRouteSwitch(samples, from, to, switchedAt, settle))
+		must(step, JudgeRouteSwitch(samples, from, to, switchedAt))
 		By(fmt.Sprintf("%s: %s answered %d requests, none failed", step, appURL, len(samples)))
 	}
 
@@ -259,8 +259,8 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 
 		// The pin comes before the project, so the environment is born on cell-1: a team with a
 		// live environment cannot be moved.
-		tenantID, err = engine.ActiveTeam(ctx)
-		Expect(err).ToNot(HaveOccurred())
+		tenantID = claimTenant(tokenClaims(token))
+		Expect(tenantID).ToNot(BeEmpty(), "the access token names no team")
 		cleanup = append(cleanup, func(ctx context.Context) error { return engine.DeleteTenant(ctx, tenantID) })
 		pinned, err := PinTenant(ctx, env.HTTPClient, apiBase, operator, tenantID, operatorDeliveryCell)
 		Expect(err).ToNot(HaveOccurred())
@@ -312,14 +312,14 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		started := time.Now()
 		scaleTo("step 2", 2)
 		scaleTo("step 2", rollbackKeptScale)
-		judge("step 2", watch, v1, v1, started, 0)
+		judge("step 2", watch, v1, v1, started)
 	})
 
 	It("step 3: a deploy and a rollback keep the changed scale, with no failed request", func() {
 		watch := watchFrom()
 		v2Release, switchedAt := deploy("step 3: deploy v2", v2)
 		Expect(v2Release).ToNot(Equal(v1Release), "step 3: v2 has a release of its own")
-		judge("step 3: deploy v2", watch, v1, v2, switchedAt, routeSwitchSettle)
+		judge("step 3: deploy v2", watch, v1, v2, switchedAt)
 		releaseID = v2Release
 		keepsScale("step 3: v2", rollbackKeptScale)
 
@@ -329,7 +329,7 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		Expect(reactivated).To(Equal(v1Release),
 			"step 3: the rollback target is the last release that was ACTIVE, v1's, which v2 superseded")
 		_, switchedAt = activeRelease(ctx, engine, "step 3: release "+v1Release+" is ACTIVE again", func(id, _ string) bool { return id == v1Release }, &appURL)
-		judge("step 3: roll back", watch, v2, v1, switchedAt, routeSwitchSettle)
+		judge("step 3: roll back", watch, v2, v1, switchedAt)
 		releaseID = v1Release
 		keepsScale("step 3: the rollback", rollbackKeptScale)
 	})
@@ -338,7 +338,7 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		watch := watchFrom()
 		started := time.Now()
 		scaleTo("step 4", persistedScale)
-		judge("step 4", watch, v1, v1, started, 0)
+		judge("step 4", watch, v1, v1, started)
 	})
 
 	It("step 5: pauses with no pod left and a URL that answers paused without waking the app", func() {
