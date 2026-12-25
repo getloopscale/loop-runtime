@@ -94,6 +94,9 @@ func (a *SecretReadAuditAdapter) WriteAudit(ctx context.Context, e SecretReadAud
 	if e.Environment != "" {
 		metadata["environment"] = e.Environment
 	}
+	if e.Version != "" {
+		metadata["secret_version"] = e.Version
+	}
 	if e.Reason != "" {
 		metadata["reason"] = e.Reason
 	}

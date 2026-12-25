@@ -7,38 +7,9 @@ package generated
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
-
-const deleteSecret = `-- name: DeleteSecret :execrows
-DELETE FROM secrets
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
-  AND app = $4 AND name = $5
-`
-
-type DeleteSecretParams struct {
-	TenantID    string `json:"tenant_id"`
-	ProjectID   string `json:"project_id"`
-	Environment string `json:"environment"`
-	App         string `json:"app"`
-	Name        string `json:"name"`
-}
-
-// Tenant + project + environment + app + name scoped delete.
-// Returns rows-affected so the wrapper can report "deleted=true"
-// when the secret existed.
-func (q *Queries) DeleteSecret(ctx context.Context, db DBTX, arg DeleteSecretParams) (int64, error) {
-	result, err := db.Exec(ctx, deleteSecret,
-		arg.TenantID,
-		arg.ProjectID,
-		arg.Environment,
-		arg.App,
-		arg.Name,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
 
 const getSecretEncryptedValue = `-- name: GetSecretEncryptedValue :one
 SELECT encrypted_value
@@ -71,6 +42,67 @@ func (q *Queries) GetSecretEncryptedValue(ctx context.Context, db DBTX, arg GetS
 	var encrypted_value []byte
 	err := row.Scan(&encrypted_value)
 	return encrypted_value, err
+}
+
+const getSecretVersionEntry = `-- name: GetSecretVersionEntry :one
+SELECT e.encrypted_value, v.revoked_at
+FROM secret_version_entries e
+JOIN secret_versions v ON v.version_id = e.version_id
+WHERE v.tenant_id = $1 AND e.tenant_id = $1 AND v.version_id = $2 AND e.name = $3
+`
+
+type GetSecretVersionEntryParams struct {
+	TenantID  string      `json:"tenant_id"`
+	VersionID pgtype.UUID `json:"version_id"`
+	Name      string      `json:"name"`
+}
+
+type GetSecretVersionEntryRow struct {
+	EncryptedValue []byte             `json:"encrypted_value"`
+	RevokedAt      pgtype.Timestamptz `json:"revoked_at"`
+}
+
+// One secret of one version, for the broker. The tenant predicate binds the
+// version to the tenant the broker authorized; revoked_at tells a revoked
+// version from one that never held the name.
+func (q *Queries) GetSecretVersionEntry(ctx context.Context, db DBTX, arg GetSecretVersionEntryParams) (GetSecretVersionEntryRow, error) {
+	row := db.QueryRow(ctx, getSecretVersionEntry, arg.TenantID, arg.VersionID, arg.Name)
+	var i GetSecretVersionEntryRow
+	err := row.Scan(&i.EncryptedValue, &i.RevokedAt)
+	return i, err
+}
+
+const getSecretVersionHead = `-- name: GetSecretVersionHead :one
+SELECT h.version_id::uuid AS version_id, h.version
+FROM secret_version_heads h
+WHERE h.tenant_id = $1 AND h.project_id = $2 AND h.environment = $3 AND h.app = $4
+  AND h.version_id IS NOT NULL
+`
+
+type GetSecretVersionHeadParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
+	Environment string `json:"environment"`
+	App         string `json:"app"`
+}
+
+type GetSecretVersionHeadRow struct {
+	VersionID pgtype.UUID `json:"version_id"`
+	Version   int64       `json:"version"`
+}
+
+// The version a scope holds now. A scope that never held a secret has no
+// row; one whose every secret was deleted holds an empty version.
+func (q *Queries) GetSecretVersionHead(ctx context.Context, db DBTX, arg GetSecretVersionHeadParams) (GetSecretVersionHeadRow, error) {
+	row := db.QueryRow(ctx, getSecretVersionHead,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.Environment,
+		arg.App,
+	)
+	var i GetSecretVersionHeadRow
+	err := row.Scan(&i.VersionID, &i.Version)
+	return i, err
 }
 
 const listSecretNames = `-- name: ListSecretNames :many
@@ -163,16 +195,44 @@ func (q *Queries) ListSecretsForResync(ctx context.Context, db DBTX, arg ListSec
 	return items, nil
 }
 
-const upsertSecret = `-- name: UpsertSecret :one
-
-INSERT INTO secrets (id, tenant_id, project_id, environment, app, name, encrypted_value)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (tenant_id, project_id, environment, app, name)
-DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()
-RETURNING (xmax = 0)::bool AS created
+const revokePreviousSecretValues = `-- name: RevokePreviousSecretValues :one
+SELECT secret_revoke_previous_values($1::text, $2::text,
+    $3::text, $4::text, $5::text)::bigint AS revoked
 `
 
-type UpsertSecretParams struct {
+type RevokePreviousSecretValuesParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
+	Environment string `json:"environment"`
+	App         string `json:"app"`
+	Name        string `json:"name"`
+}
+
+// Revokes every version of the scope holding a value of the secret other
+// than the current one (secret_revoke_previous_values, migration 000114).
+func (q *Queries) RevokePreviousSecretValues(ctx context.Context, db DBTX, arg RevokePreviousSecretValuesParams) (int64, error) {
+	row := db.QueryRow(ctx, revokePreviousSecretValues,
+		arg.TenantID,
+		arg.ProjectID,
+		arg.Environment,
+		arg.App,
+		arg.Name,
+	)
+	var revoked int64
+	err := row.Scan(&revoked)
+	return revoked, err
+}
+
+const writeSecret = `-- name: WriteSecret :one
+
+SELECT w.changed::bool AS changed, w.created::bool AS created,
+       w.version_id::uuid AS version_id, w.version::bigint AS version
+FROM secret_write($1::text, $2::text, $3::text,
+    $4::text, $5::text, $6::text,
+    $7::bytea) w
+`
+
+type WriteSecretParams struct {
 	ID             string `json:"id"`
 	TenantID       string `json:"tenant_id"`
 	ProjectID      string `json:"project_id"`
@@ -180,6 +240,13 @@ type UpsertSecretParams struct {
 	App            string `json:"app"`
 	Name           string `json:"name"`
 	EncryptedValue []byte `json:"encrypted_value"`
+}
+
+type WriteSecretRow struct {
+	Changed   bool        `json:"changed"`
+	Created   bool        `json:"created"`
+	VersionID pgtype.UUID `json:"version_id"`
+	Version   int64       `json:"version"`
 }
 
 // queries/secrets.sql — sqlc query definitions for the secrets
@@ -195,12 +262,13 @@ type UpsertSecretParams struct {
 // Multi-tenant — secrets is in TenantOwnedTables; every query
 // carries (tenant_id, project_id, environment, app, name) composite
 // scope.
-// SEC-001: encrypted_value is AES-256-GCM ciphertext when the
-// wrapper's encryptionKey is non-nil. Single atomic upsert: xmax=0
-// distinguishes INSERT from UPDATE (eliminates race in legacy
-// SELECT+INSERT path).
-func (q *Queries) UpsertSecret(ctx context.Context, db DBTX, arg UpsertSecretParams) (bool, error) {
-	row := db.QueryRow(ctx, upsertSecret,
+// Sets one secret, or deletes it when encrypted_value is NULL, and records
+// the scope's new immutable version in the same statement (migration 000114,
+// secret_write). SEC-001: encrypted_value is Transit ciphertext; the wrapper
+// refuses to write anything else. created distinguishes INSERT from UPDATE;
+// changed is false only for a delete of a secret that did not exist.
+func (q *Queries) WriteSecret(ctx context.Context, db DBTX, arg WriteSecretParams) (WriteSecretRow, error) {
+	row := db.QueryRow(ctx, writeSecret,
 		arg.ID,
 		arg.TenantID,
 		arg.ProjectID,
@@ -209,7 +277,12 @@ func (q *Queries) UpsertSecret(ctx context.Context, db DBTX, arg UpsertSecretPar
 		arg.Name,
 		arg.EncryptedValue,
 	)
-	var created bool
-	err := row.Scan(&created)
-	return created, err
+	var i WriteSecretRow
+	err := row.Scan(
+		&i.Changed,
+		&i.Created,
+		&i.VersionID,
+		&i.Version,
+	)
+	return i, err
 }

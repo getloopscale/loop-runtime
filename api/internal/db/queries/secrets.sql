@@ -12,24 +12,40 @@
 -- carries (tenant_id, project_id, environment, app, name) composite
 -- scope.
 
--- name: UpsertSecret :one
--- SEC-001: encrypted_value is AES-256-GCM ciphertext when the
--- wrapper's encryptionKey is non-nil. Single atomic upsert: xmax=0
--- distinguishes INSERT from UPDATE (eliminates race in legacy
--- SELECT+INSERT path).
-INSERT INTO secrets (id, tenant_id, project_id, environment, app, name, encrypted_value)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT (tenant_id, project_id, environment, app, name)
-DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = NOW()
-RETURNING (xmax = 0)::bool AS created;
+-- name: WriteSecret :one
+-- Sets one secret, or deletes it when encrypted_value is NULL, and records
+-- the scope's new immutable version in the same statement (migration 000114,
+-- secret_write). SEC-001: encrypted_value is Transit ciphertext; the wrapper
+-- refuses to write anything else. created distinguishes INSERT from UPDATE;
+-- changed is false only for a delete of a secret that did not exist.
+SELECT w.changed::bool AS changed, w.created::bool AS created,
+       w.version_id::uuid AS version_id, w.version::bigint AS version
+FROM secret_write(sqlc.arg(id)::text, sqlc.arg(tenant_id)::text, sqlc.arg(project_id)::text,
+    sqlc.arg(environment)::text, sqlc.arg(app)::text, sqlc.arg(name)::text,
+    sqlc.narg(encrypted_value)::bytea) w;
 
--- name: DeleteSecret :execrows
--- Tenant + project + environment + app + name scoped delete.
--- Returns rows-affected so the wrapper can report "deleted=true"
--- when the secret existed.
-DELETE FROM secrets
-WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
-  AND app = $4 AND name = $5;
+-- name: RevokePreviousSecretValues :one
+-- Revokes every version of the scope holding a value of the secret other
+-- than the current one (secret_revoke_previous_values, migration 000114).
+SELECT secret_revoke_previous_values(sqlc.arg(tenant_id)::text, sqlc.arg(project_id)::text,
+    sqlc.arg(environment)::text, sqlc.arg(app)::text, sqlc.arg(name)::text)::bigint AS revoked;
+
+-- name: GetSecretVersionHead :one
+-- The version a scope holds now. A scope that never held a secret has no
+-- row; one whose every secret was deleted holds an empty version.
+SELECT h.version_id::uuid AS version_id, h.version
+FROM secret_version_heads h
+WHERE h.tenant_id = $1 AND h.project_id = $2 AND h.environment = $3 AND h.app = $4
+  AND h.version_id IS NOT NULL;
+
+-- name: GetSecretVersionEntry :one
+-- One secret of one version, for the broker. The tenant predicate binds the
+-- version to the tenant the broker authorized; revoked_at tells a revoked
+-- version from one that never held the name.
+SELECT e.encrypted_value, v.revoked_at
+FROM secret_version_entries e
+JOIN secret_versions v ON v.version_id = e.version_id
+WHERE v.tenant_id = $1 AND e.tenant_id = $1 AND v.version_id = $2 AND e.name = $3;
 
 -- name: ListSecretNames :many
 -- Returns metadata (name, environment, app) — NEVER the value
