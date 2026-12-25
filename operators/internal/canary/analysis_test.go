@@ -263,7 +263,10 @@ func TestAnalysisRunIsCreatedThroughTheBarrier(t *testing.T) {
 	c := &Canary{Writer: &barrier.Writer{Client: cl, Record: store, Environment: "env", Generation: 3},
 		Promotion: Promotion{Namespace: "app", Name: "web", Analysis: analysisSpec()}}
 	managers = nil
-	r := c.newRun(7)
+	r, err := c.newRun(7)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := (live{c}).createRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
