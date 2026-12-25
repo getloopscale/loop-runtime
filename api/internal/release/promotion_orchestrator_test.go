@@ -775,3 +775,38 @@ func TestPromote_URL_EmptyWhenNoEntryApp_RedTeam159(t *testing.T) {
 		t.Errorf("Red Team #159 — URL %q must be empty when entryApp resolves empty (worker-only / static-only); status.go does the same", result.URL)
 	}
 }
+
+// secondLockTimesOut runs the first WithLock and times out every later one, as a lock held by
+// another change does between promote's two locks.
+type secondLockTimesOut struct{ calls int }
+
+func (l *secondLockTimesOut) WithLock(_ context.Context, _, _, _ string, fn func(tx db.DBTX) error) error {
+	l.calls++
+	if l.calls > 1 {
+		return loopruntimeerrors.ErrLockTimeout
+	}
+	return fn(nil)
+}
+
+// A lock timeout answers 503 with Retry-After, which tells the client nothing was done and the
+// request may be sent again (#1441). Promote's second lock comes after the manifests were
+// pushed, so its timeout must not read as one: a repeat would promote twice.
+func TestPromote_ASecondLockTimeoutAfterThePushIsNotALockTimeout(t *testing.T) {
+	fx := newPromoteTestFixture()
+	pusher := &fakePromotionGitPusher{}
+	locker := &secondLockTimesOut{}
+	fx.orch.deps.GitPusher = pusher
+	fx.orch.deps.Locker = locker
+
+	_, err := fx.orch.Promote(context.Background(), fx.req)
+
+	if err == nil {
+		t.Fatal("a promote whose second lock timed out must fail")
+	}
+	if locker.calls != 2 || !pusher.pushed {
+		t.Fatalf("want the push between the two locks, got %d locks, pushed=%v", locker.calls, pusher.pushed)
+	}
+	if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
+		t.Fatalf("a timeout after the push must not be LOCK_TIMEOUT, which the client repeats: %v", err)
+	}
+}
