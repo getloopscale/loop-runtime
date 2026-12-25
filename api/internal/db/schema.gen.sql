@@ -799,6 +799,37 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_end_release(text, uuid, uuid, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_end_release(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text, p_transition text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    rel_status TEXT;
+    rel        public.releases;
+BEGIN
+    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id, true);
+    IF rel_status NOT IN ('READY', 'PENDING') THEN
+        RETURN;
+    END IF;
+    SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
+    IF rel_status = 'READY' THEN
+        PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'READY', 'PENDING');
+    END IF;
+    IF p_transition = 'succeeded' THEN
+        UPDATE public.releases r SET status = 'SUPERSEDED'
+        WHERE r.tenant_id = rel.tenant_id AND r.project_id = rel.project_id
+          AND r.environment = rel.environment AND r.status = 'ACTIVE' AND r.id <> rel.id;
+        PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'PENDING', 'ACTIVE');
+    ELSIF p_transition = 'failed' THEN
+        PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'PENDING', 'SYNC_FAILED');
+    ELSE
+        PERFORM public.delivery_step_release(rel.id, rel.tenant_id, 'PENDING', 'CANCELLED');
+    END IF;
+END
+$$;
+
 -- Name: delivery_environments_active_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_environments_active_guard() RETURNS trigger
@@ -1048,6 +1079,23 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_operations_name_a_release(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_operations_name_a_release() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    prev TEXT;
+BEGIN
+    prev := current_setting('app.tenant_id', true);
+    PERFORM set_config('app.tenant_id', NEW.tenant_id, true);
+    PERFORM public.delivery_release_of(NEW.tenant_id, NEW.environment_uid, NEW.operation_id, NEW.release_id, false);
+    PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
+    RETURN NULL;
+END
+$$;
+
 -- Name: delivery_reason_code_fits(text, text); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_reason_code_fits(p_transition text, p_reason_code text) RETURNS boolean
@@ -1132,6 +1180,11 @@ BEGIN
             'occurred_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))),
         'loop-runtime-api')
     RETURNING id INTO ev;
+    -- releases is scoped the same way: the release moves under the tenant's scope too.
+    IF op.operation_kind = 'deploy' THEN
+        PERFORM public.delivery_end_release(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
+            p_transition);
+    END IF;
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     UPDATE public.delivery_operations o
     SET state = p_transition, reason_code = p_reason_code, reason = p_reason,
@@ -1255,6 +1308,35 @@ BEGIN
     ON CONFLICT (tenant_id, project_id, environment) WHERE deleted_at IS NULL
     DO UPDATE SET last_revision = public.delivery_environments.last_revision
     RETURNING *;
+END
+$$;
+
+-- Name: delivery_release_of(text, uuid, uuid, text, boolean); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_release_of(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text, p_lock boolean) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env public.delivery_environments;
+    rel public.releases;
+BEGIN
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    IF p_lock THEN
+        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id
+        FOR UPDATE;
+    ELSE
+        SELECT * INTO rel FROM public.releases r WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id;
+    END IF;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'deploy % of environment % names release %, which tenant % does not have', p_operation_id,
+            p_environment_uid, p_release_id, p_tenant_id USING ERRCODE = 'LD037';
+    END IF;
+    IF (rel.project_id, rel.environment) IS DISTINCT FROM (env.project_id, env.environment) THEN
+        RAISE EXCEPTION 'deploy % of environment %/% names release % of %/%', p_operation_id,
+            env.project_id, env.environment, rel.id, rel.project_id, rel.environment USING ERRCODE = 'LD036';
+    END IF;
+    RETURN rel.status;
 END
 $$;
 
@@ -1792,6 +1874,22 @@ BEGIN
         LEFT JOIN public.delivery_cell_states s
           ON s.cell_id = p_cell_id AND s.environment_uid = u.environment_uid
         ORDER BY u.n);
+END
+$$;
+
+-- Name: delivery_step_release(text, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_step_release(p_release_id text, p_tenant_id text, p_from text, p_to text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    UPDATE public.releases r SET status = p_to
+    WHERE r.id = p_release_id AND r.tenant_id = p_tenant_id AND r.status = p_from;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'release % of tenant % is not %, so it does not go to %', p_release_id, p_tenant_id,
+            p_from, p_to;
+    END IF;
 END
 $$;
 
@@ -5721,6 +5819,10 @@ CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_envi
 -- Name: delivery_operations delivery_operations_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operations FOR EACH ROW EXECUTE FUNCTION public.delivery_operations_guard();
+
+-- Name: delivery_operations delivery_operations_name_a_release; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE CONSTRAINT TRIGGER delivery_operations_name_a_release AFTER INSERT ON public.delivery_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.operation_kind = 'deploy'::text)) EXECUTE FUNCTION public.delivery_operations_name_a_release();
 
 -- Name: delivery_revisions delivery_revisions_operation_guard; Type: TRIGGER; Schema: public; Owner: -
 

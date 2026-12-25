@@ -27,6 +27,7 @@ import (
 
 func (f deliveryOutboxFixture) tryRequest(t *testing.T, in ports.DeliveryOperationRequest) (ports.DeliveryRequestAnswer, error) {
 	t.Helper()
+	in = f.withRelease(t, in)
 	tx, _ := f.begin(t, doutTenant)
 	got, err := f.outbox.RequestOperation(asTenant(doutTenant), tx, in)
 	if err != nil {
@@ -328,7 +329,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 		running, asked := uuid.NewString(), uuid.NewString()
 		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
 		reqTx, reqPID := f.begin(t, doutTenant)
-		got, err := f.outbox.RequestOperation(asTenant(doutTenant), reqTx, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v2"))
+		got, err := f.outbox.RequestOperation(asTenant(doutTenant), reqTx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v2")))
 		if err != nil || got.Outcome != ports.DeliveryRequestPending {
 			t.Fatalf("the request = %+v, %v; want pending", got, err)
 		}
@@ -383,7 +384,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 		f.record(t, doutTenant, bare)
 		asked := uuid.NewString()
 		reqTx, reqPID := f.begin(t, doutTenant)
-		if got, err := f.outbox.RequestOperation(asTenant(doutTenant), reqTx, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v1")); err != nil || got.Outcome != ports.DeliveryRequestPending {
+		if got, err := f.outbox.RequestOperation(asTenant(doutTenant), reqTx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, asked, "v1"))); err != nil || got.Outcome != ports.DeliveryRequestPending {
 			t.Fatalf("the request = %+v, %v; want pending", got, err)
 		}
 		var setErr error
@@ -410,7 +411,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 		running, older, newer := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
 		olderTx, olderPID := f.begin(t, doutTenant)
-		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), olderTx, operationRequest(env, ports.DeliveryOperationDeploy, older, "v2")); err != nil {
+		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), olderTx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, older, "v2"))); err != nil {
 			t.Fatal(err)
 		}
 		var got ports.DeliveryRequestAnswer
@@ -435,7 +436,7 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 		running, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
 		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
 		secondTx, secondPID := f.begin(t, doutTenant)
-		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), secondTx, operationRequest(env, ports.DeliveryOperationDeploy, second, "v3")); err != nil {
+		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), secondTx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, second, "v3"))); err != nil {
 			t.Fatal(err)
 		}
 		var got ports.DeliveryRequestAnswer
