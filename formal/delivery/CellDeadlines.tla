@@ -89,7 +89,10 @@ CONSTANTS
     DeliveryNewReference, \* the first report after an interruption is a new reference
     CheckDeliveryObserved, \* no delivery failure while the cell is unknown
     CheckDeliveryIssue,   \* a report taken before the command was recorded counts nothing for it
-    CheckDeliveryUnacked  \* no delivery failure once the cell acknowledged
+    CheckDeliveryUnacked, \* no delivery failure once the cell acknowledged
+    CheckDeliveryCurrentOp, \* the acknowledgement that stops it is the current operation's
+    CheckDeliverySpent,   \* no delivery failure before the deadline is spent
+    CheckDeliveryAckOpen  \* an operation the deadline failed takes no acknowledgement
 
 VARIABLES
     now,
@@ -125,10 +128,12 @@ VARIABLES
     delStale,    \* ghost: a report of an ended session counted for the delivery deadline
     delEarly,    \* ghost: a report taken before the operation's command counted for it
     delLate,     \* ghost: a delivery failure of an operation the cell acknowledged
+    delUnspent,  \* ghost: a delivery failure before the deadline was spent
+    delAckClosed, \* ghost: an acknowledgement taken for an operation that already ended
     issuedAt     \* [Cells -> Nat]: the cell's report_seq when the operation's command was recorded
 
 delVars == <<delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delFailed,
-             delCounted, delSeqs, delStale, delEarly, delLate, issuedAt>>
+             delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, delAckClosed, issuedAt>>
 vars == <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
           consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
@@ -156,6 +161,7 @@ Init ==
     /\ delObserved = [c \in Cells |-> 0] /\ delUnseen = FALSE /\ delFailed = FALSE
     /\ delCounted = [c \in Cells |-> 0] /\ delSeqs = [c \in Cells |-> {}]
     /\ delStale = FALSE /\ delEarly = FALSE /\ delLate = FALSE /\ issuedAt = [c \in Cells |-> 0]
+    /\ delUnspent = FALSE /\ delAckClosed = FALSE
 
 Tick ==
     /\ now < MaxTicks
@@ -166,7 +172,7 @@ Tick ==
     /\ UNCHANGED <<avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
                    consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit,
                    delConsumed, delLastSeq, delLastAt, delLastSess, delUnseen, delFailed, delCounted, delSeqs,
-                   delStale, delEarly, delLate, issuedAt>>
+                   delStale, delEarly, delLate, delUnspent, delAckClosed, issuedAt>>
 
 \* The cell's observation comes up, and drops; the next one is a new session.
 Connect(c) ==
@@ -189,10 +195,13 @@ Lose(c) ==
 \* its command left the queue with the failure.
 Ack(c) ==
     /\ ~Acked(c) /\ ackedOp' = [ackedOp EXCEPT ![c] = op[c]]
-    /\ DeliveryBudget > 0 => outcome[c] = "open"
+    /\ (DeliveryBudget > 0 /\ CheckDeliveryAckOpen) => outcome[c] = "open"
     /\ observed' = [observed EXCEPT ![c] = 0]
+    /\ delAckClosed' = (delAckClosed \/ (DeliveryBudget > 0 /\ outcome[c] # "open"))
     /\ UNCHANGED <<now, avail, op, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
-                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
+                   consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit,
+                   delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delFailed,
+                   delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, issuedAt>>
 
 \* The operation ended, and the next one is recorded. The cell still holds the revision
 \* of the one before, and reports it, until it confirms the next one.
@@ -210,7 +219,7 @@ NextOp(c) ==
                      ELSE delLastSeq
     /\ UNCHANGED <<now, avail, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
                    consumed, blind, unseen, dark, darkCredit, delLastAt, delUnseen, delFailed,
-                   delStale, delEarly, delLate>>
+                   delStale, delEarly, delLate, delUnspent, delAckClosed>>
 
 \* The cell sends a report over its session: its environment's full status ("full"),
 \* nothing of it ("none"), or that it cannot observe it ("unavailable"). A report of the
@@ -264,7 +273,7 @@ DeliveryCount(m) ==
           /\ delSeqs' = [delSeqs EXCEPT ![c] = delSeqs[c] \cup {m.seq}]
           /\ delStale' = (delStale \/ m.sess # sess[c])
           /\ delEarly' = (delEarly \/ m.seq <= issuedAt[c])
-          /\ UNCHANGED <<delObserved, delFailed, delLate, issuedAt>>
+          /\ UNCHANGED <<delObserved, delFailed, delLate, delUnspent, delAckClosed, issuedAt>>
        \/ /\ ~DeliveryCounts(m)
           /\ UNCHANGED delVars
 Deliver(m, keep) ==
@@ -326,17 +335,19 @@ Settle(c) ==
 \* The delivery deadline runs out before the acknowledgement: the operation fails, only
 \* while the cell is observed and has a report counted for the deadline in the session.
 FailDelivery(c) ==
-    /\ DeliveryBudget > 0 /\ outcome[c] = "open" /\ delConsumed[c] >= DeliveryBudget
-    /\ CheckDeliveryUnacked => ~Acked(c)
+    /\ DeliveryBudget > 0 /\ outcome[c] = "open"
+    /\ CheckDeliverySpent => delConsumed[c] >= DeliveryBudget
+    /\ CheckDeliveryUnacked => IF CheckDeliveryCurrentOp THEN ~Acked(c) ELSE ackedOp[c] = 0
     /\ CheckDeliveryObserved => (IF PerCell THEN avail[c] ELSE \A d \in Cells : avail[d]) /\ delLastSess[c] = sess[c]
     /\ outcome' = [outcome EXCEPT ![c] = "failed"]
     /\ blind' = (blind \/ ~avail[c] \/ delLastSess[c] # sess[c])
     /\ delFailed' = TRUE
     /\ delLate' = (delLate \/ Acked(c))
+    /\ delUnspent' = (delUnspent \/ delConsumed[c] < DeliveryBudget)
     /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
                    lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit,
                    delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delCounted, delSeqs,
-                   delStale, delEarly, issuedAt>>
+                   delStale, delEarly, delAckClosed, issuedAt>>
 
 Next ==
     \/ Tick
@@ -380,6 +391,17 @@ DeliveryCountedOnce == \A c \in Cells : delCounted[c] <= Cardinality(delSeqs[c])
 DeliveryCountsOnlyCurrentReports == ~delStale /\ ~delEarly
 \* No delivery failure of an operation the cell acknowledged.
 NoDeliveryFailureAfterAck == ~delLate
+\* No delivery failure before the deadline is spent.
+NoDeliveryFailureBeforeBudget == ~delUnspent
+\* An operation the delivery deadline failed takes no acknowledgement: its command left
+\* the queue with the failure.
+NoAckAfterDeliveryFailure == ~delAckClosed
+\* Whenever the operation in flight is open, not acknowledged, observed in the session of
+\* its last counted report and has its delivery deadline spent, the failure can be taken.
+\* It holds for each operation in turn, which the liveness check, bounded to one, does not.
+DeliveryFailureEnabled == \A c \in Cells :
+    (DeliveryBudget > 0 /\ outcome[c] = "open" /\ ~Acked(c) /\ delConsumed[c] >= DeliveryBudget
+     /\ avail[c] /\ delLastSess[c] = sess[c]) => ENABLED FailDelivery(c)
 \* A cell that stays observed, with its delivery deadline spent before the acknowledgement,
 \* gets its operation failed, whatever the other cells do.
 DeliveryIndependent == \A c \in Cells :
@@ -405,4 +427,5 @@ TypeOK ==
     /\ burst \in [Cells -> 0..MaxReports]
     /\ outcome \in [Cells -> {"open", "failed", "settled"}]
     /\ blind \in BOOLEAN /\ unseen \in BOOLEAN
+    /\ delUnspent \in BOOLEAN /\ delAckClosed \in BOOLEAN
 =================================================================================
