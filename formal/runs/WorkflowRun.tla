@@ -100,7 +100,9 @@ CONSTANTS
     LateReports,         \* whether a report of the cell may arrive late, after newer ones
     GoneNeedsAdopted,    \* a report shows the bound Job gone only if it was made after a Job was
                          \* adopted (the WorkflowRun persisted a Job UID, or was deleted)
-    EmptyNeedsStop       \* a report shows the run's name empty only if it was made after the stop
+    EmptyNeedsStop,      \* a report shows the run's name empty only if it was made after the stop
+    LostIsFinal          \* a terminal condition that arrives once the API recorded its loss is
+                         \* ignored
 
 Runs == {"a1", "a2"}
 None == "none"
@@ -121,6 +123,8 @@ VARIABLES
     cancelSeen,     \* cancelSeen[r]: the run passed through Cancelling
     apiJob,         \* apiJob[r]: the Job UID the API bound to the run, or 0
     apiCond,        \* apiCond[r]: the bound Job's terminal condition as the API read it
+    apiLost,        \* apiLost[r]: the API recorded that no terminal condition of the bound Job
+                    \* can be read any more
     apiPod,         \* apiPod[r][p]: None, "admitted", "succeeded", "failed" or "lost"
     expired,        \* expired[r]: the output deadline ran out (RunDeadline.tla decides when)
     intent,         \* intent[r][p]: None, "open", "recorded" or "sealed"
@@ -157,7 +161,7 @@ VARIABLES
     sealFlight,     \* sealFlight[r][p]: the results service's conditional create is in flight
     sealWon         \* sealWon[r][p]: the service's own create holds the key (read back from it)
 
-apiVars == <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
+apiVars == <<st, reason, events, cancelSeen, apiJob, apiCond, apiLost, apiPod, expired, intent, intentLate,
              recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
              provAtResolve>>
 cellVars == <<wrGone, crStop, crJob, crCond, jobAt, late, created, createFlight, unsuspended, relFlight,
@@ -199,10 +203,18 @@ Kill(r, sel(_)) ==
 (* late report of it only says what was already true then.                 *)
 (***************************************************************************)
 
-\* A report: the UID at the run's name, whether a Job had been adopted, and whether the agent
-\* had stopped the run, when it was made. NoPhoto: no report in flight.
-NoPhoto == [held |-> FALSE, name |-> 0, adopted |-> FALSE, stopped |-> FALSE]
-Now(r) == [held |-> TRUE, name |-> jobAt[r], adopted |-> crJob[r] # 0 \/ wrGone[r], stopped |-> crStop[r]]
+\* A report: the UID at the run's name, whether a Job had been adopted, whether the agent had
+\* stopped the run, and the terminal condition of the Job the WorkflowRun persisted ("of"):
+\* "none" while it has none, "unavailable" once neither the Job nor the WorkflowRun's status
+\* holds it, when it was made. NoPhoto: no report in flight.
+NoPhoto == [held |-> FALSE, name |-> 0, adopted |-> FALSE, stopped |-> FALSE, of |-> 0, cond |-> "none"]
+CellCond(r) ==
+    IF crJob[r] = 0 THEN "none"
+    ELSE IF jobAt[r] = crJob[r] THEN jobCond[<<crJob[r], r>>]
+    ELSE IF ~wrGone[r] /\ crCond[r] # "none" THEN crCond[r]
+    ELSE "unavailable"
+Now(r) == [held |-> TRUE, name |-> jobAt[r], adopted |-> crJob[r] # 0 \/ wrGone[r], stopped |-> crStop[r],
+           of |-> crJob[r], cond |-> CellCond(r)]
 \* The reports the API may act on now: one made now, and the late one in flight.
 Reports(r) == {Now(r)} \cup (IF late[r] = NoPhoto THEN {} ELSE {late[r]})
 
@@ -219,12 +231,9 @@ CondSource(r) ==
     ELSE IF ~wrGone[r] /\ crJob[r] = apiJob[r] /\ crCond[r] # "none" THEN crCond[r]
     ELSE "unavailable"
 
-\* Where the API can tell the condition can be read: the Job's absence comes from a report.
-ApiCondSource(r) ==
-    IF apiJob[r] = 0 THEN "unavailable"
-    ELSE IF ~\E o \in Reports(r) : ShowsGone(r, o) THEN CondSource(r)
-    ELSE IF ~wrGone[r] /\ crJob[r] = apiJob[r] /\ crCond[r] # "none" THEN crCond[r]
-    ELSE "unavailable"
+\* The API knows no terminal condition of the bound Job can be read: no Job is bound, or it
+\* recorded the loss from a report (ObserveLost).
+ApiCondLost(r) == apiJob[r] = 0 \/ apiLost[r]
 
 \* The output of pod p of run r can win, as far as the API knows.
 Eligible(r, p) ==
@@ -249,7 +258,7 @@ Provable(r) ==
 KeyOfNoUse(r) ==
     \/ expired[r]
     \/ st[r] \in {"Cancelling"} \cup Terminal
-    \/ st[r] = "Unknown" /\ apiCond[r] = "none" /\ ApiCondSource(r) = "unavailable"
+    \/ st[r] = "Unknown" /\ apiCond[r] = "none" /\ ApiCondLost(r)
 
 Init ==
     /\ st = [r \in Runs |-> IF r = "a1" THEN "Pending" ELSE "Absent"]
@@ -258,6 +267,7 @@ Init ==
     /\ cancelSeen = [r \in Runs |-> FALSE]
     /\ apiJob = [r \in Runs |-> 0]
     /\ apiCond = [r \in Runs |-> "none"]
+    /\ apiLost = [r \in Runs |-> FALSE]
     /\ apiPod = [r \in Runs |-> [p \in Pods |-> None]]
     /\ expired = [r \in Runs |-> FALSE]
     /\ intent = [r \in Runs |-> [p \in Pods |-> None]]
@@ -306,7 +316,7 @@ Retry ==
     /\ st' = [st EXCEPT !["a2"] = "Pending"]
     /\ reserved' = [reserved EXCEPT !["a2"] = TRUE]
     /\ UNCHANGED <<reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
-                   recorded, recOrder, winner, successor, successors, validAtTimeout, provAtResolve>>
+                   recorded, recOrder, winner, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 CancelRequest(r) ==
@@ -314,7 +324,7 @@ CancelRequest(r) ==
     /\ st' = [st EXCEPT ![r] = "Cancelling"]
     /\ cancelSeen' = [cancelSeen EXCEPT ![r] = TRUE]
     /\ UNCHANGED <<reason, events, apiJob, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The owner resolves a run held as Unknown, only once nothing can still prove a success.
@@ -324,14 +334,14 @@ Resolve(r) ==
     /\ IF ResolveIntents THEN \A p \in Pods : intent[r][p] # "open" ELSE TRUE
     /\ IF ResolveCond
          THEN /\ apiCond[r] = "complete" => ~\E p \in Pods : Eligible(r, p)
-              /\ apiCond[r] = "none" => ApiCondSource(r) = "unavailable"
+              /\ apiCond[r] = "none" => ApiCondLost(r)
          ELSE TRUE
     /\ st' = [st EXCEPT ![r] = "Failed"]
     /\ reason' = [reason EXCEPT ![r] = "resolved"]
     /\ events' = [events EXCEPT ![r] = @ + 1]
     /\ provAtResolve' = [provAtResolve EXCEPT ![r] = Provable(r)]
     /\ UNCHANGED <<cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 (***************************************************************************)
@@ -561,7 +571,7 @@ Bind(r) ==
     /\ apiJob' = [apiJob EXCEPT ![r] = crJob[r]]
     /\ st' = [st EXCEPT ![r] = "Running"]
     /\ UNCHANGED <<reason, events, cancelSeen, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The start gate: a created pod asks; the API records its answer before sending it. It admits
@@ -576,11 +586,11 @@ AdmitCommit(r, p) ==
                  /\ IF st[r] = "Pending"
                       THEN /\ apiJob' = [apiJob EXCEPT ![r] = podJob[r][p]]
                            /\ st' = [st EXCEPT ![r] = "Running"]
-                      ELSE UNCHANGED <<apiJob, st>>
+                      ELSE UNCHANGED <<apiJob, st, apiLost>>
             ELSE /\ admitResp' = [admitResp EXCEPT ![r][p] = "refuse"]
-                 /\ UNCHANGED <<apiPod, apiJob, st>>
+                 /\ UNCHANGED <<apiPod, apiJob, st, apiLost>>
     /\ UNCHANGED <<reason, events, cancelSeen, apiCond, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, pod, podJob, dark, darks, seen, storeVars>>
 
 \* The cell reported an admitted pod's outcome: the final phase the cluster shows, or "lost"
@@ -590,16 +600,31 @@ ObservePod(r, p) ==
     /\ apiPod' = [apiPod EXCEPT ![r][p] = seen[r][p]]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, expired, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
+                   provAtResolve, apiLost>>
+    /\ UNCHANGED <<cellVars, podVars, storeVars>>
+
+\* A report shows that no terminal condition of the bound Job can be read: the Job is gone and
+\* the WorkflowRun's status does not hold one. The API records it; it never turns back.
+ObserveLost(r) ==
+    /\ apiJob[r] # 0 /\ apiCond[r] = "none" /\ ~apiLost[r]
+    /\ \E o \in Reports(r) : o.of = apiJob[r] /\ o.cond = "unavailable"
+    /\ apiLost' = [apiLost EXCEPT ![r] = TRUE]
+    /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
+                   recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
                    provAtResolve>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
-\* A report of the bound Job's terminal condition, from the Job or from the WorkflowRun's status.
+\* A report of the bound Job's terminal condition, from the Job or from the WorkflowRun's status;
+\* once the API recorded the condition lost, a later one is ignored (LostIsFinal).
 ObserveCond(r) ==
-    /\ apiCond[r] = "none" /\ CondSource(r) \in {"complete", "failed"}
-    /\ apiCond' = [apiCond EXCEPT ![r] = CondSource(r)]
+    /\ apiCond[r] = "none" /\ apiJob[r] # 0
+    /\ IF LostIsFinal THEN ~apiLost[r] ELSE TRUE
+    /\ \E o \in Reports(r) :
+        /\ o.of = apiJob[r] /\ o.cond \in {"complete", "failed"}
+        /\ apiCond' = [apiCond EXCEPT ![r] = o.cond]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiPod, expired, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The results service records an upload intent, then hands out the authorization.
@@ -612,7 +637,7 @@ Grant(r, p) ==
     /\ intent' = [intent EXCEPT ![r][p] = "open"]
     /\ intentLate' = (intentLate \/ cancelSeen[r])
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* Reads the key back and records the producer's output, in the order outputs are recorded.
@@ -623,7 +648,7 @@ RecordOutput(r, p) ==
                       1 + Cardinality({q \in Pods : recOrder[r][q] # 0})]
     /\ intent' = [intent EXCEPT ![r][p] = "recorded"]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intentLate,
-                   winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The pod's outcome is known and its key is empty: the service sends its own conditional create.
@@ -640,7 +665,7 @@ SealMark(r, p) ==
     /\ intent' = [intent EXCEPT ![r][p] = "sealed"]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The bound Job is Complete: the output deadline starts. A run held as Unknown moves on when
@@ -651,7 +676,7 @@ ObserveComplete(r) ==
     /\ st' = [st EXCEPT ![r] = "AwaitingOutput"]
     /\ UNCHANGED <<reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The output deadline ran out (when is RunDeadline.tla's business).
@@ -660,7 +685,7 @@ Expire(r) ==
     /\ expired' = [expired EXCEPT ![r] = TRUE]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* A report shows the Job the API bound gone (GoneNeedsAdopted: one made once a Job was
@@ -673,7 +698,7 @@ Lost(r) ==
     /\ st' = [st EXCEPT ![r] = "Unknown"]
     /\ UNCHANGED <<reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The deadline ran out and would fail the run, but a producer that held an intent was fenced
@@ -688,7 +713,7 @@ EvidenceLost(r) ==
     /\ st' = [st EXCEPT ![r] = "Unknown"]
     /\ UNCHANGED <<reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
                    recorded, recOrder, winner, reserved, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* An earlier recorded output that can still win (or might, once its producer's outcome comes)
@@ -715,7 +740,7 @@ Succeed(r, p) ==
     /\ successor' = <<r, p>>
     /\ successors' = successors + 1
     /\ UNCHANGED <<reason, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate,
-                   recorded, recOrder, reserved, validAtTimeout, provAtResolve>>
+                   recorded, recOrder, reserved, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 FailJob(r) ==
@@ -726,7 +751,7 @@ FailJob(r) ==
     /\ reason' = [reason EXCEPT ![r] = "job"]
     /\ events' = [events EXCEPT ![r] = @ + 1]
     /\ UNCHANGED <<cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The output deadline ran out. It decides only what its guards allow: no eligible output, every
@@ -745,7 +770,7 @@ OutputDeadline(r) ==
     /\ events' = [events EXCEPT ![r] = @ + 1]
     /\ validAtTimeout' = [validAtTimeout EXCEPT ![r] = \E p \in Pods : ValidStored(r, p)]
     /\ UNCHANGED <<cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The cell reported the stopped run: no Job at its name (EmptyNeedsStop: in a report made after
@@ -758,7 +783,7 @@ CancelConfirm(r) ==
     /\ st' = [st EXCEPT ![r] = "Cancelled"]
     /\ events' = [events EXCEPT ![r] = @ + 1]
     /\ UNCHANGED <<reason, cancelSeen, apiJob, apiCond, apiPod, expired, intent, intentLate, recorded,
-                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve>>
+                   recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* The reservation goes once the run ended and the cell reported it stopped; never by age.
@@ -770,7 +795,7 @@ ReleaseReservation(r) ==
     /\ reserved' = [reserved EXCEPT ![r] = FALSE]
     /\ UNCHANGED <<st, reason, events, cancelSeen, apiJob, apiCond, apiPod, expired, intent,
                    intentLate, recorded, recOrder, winner, successor, successors, validAtTimeout,
-                   provAtResolve>>
+                   provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, podVars, storeVars>>
 
 \* After the terminal, a losing output is replaced by a tombstone, so the key stays taken.
@@ -801,7 +826,7 @@ Next ==
         \/ CreateSend(r) \/ CreateLand(r) \/ Adopt(r) \/ ReleaseSend(r) \/ ReleaseLand(r)
         \/ PersistCond(r) \/ StopRun(r)
         \/ JobComplete(r) \/ JobFail(r) \/ ExternalDelete(r) \/ ExternalDeleteRun(r)
-        \/ Bind(r) \/ ObserveCond(r) \/ ObserveComplete(r) \/ Expire(r) \/ Lost(r)
+        \/ Bind(r) \/ ObserveCond(r) \/ ObserveLost(r) \/ ObserveComplete(r) \/ Expire(r) \/ Lost(r)
         \/ EvidenceLost(r) \/ FailJob(r) \/ OutputDeadline(r) \/ CancelConfirm(r)
         \/ ReleaseReservation(r) \/ ReportLate(r) \/ ReportLateEnds(r)
         \/ \E p \in Pods :
@@ -826,7 +851,7 @@ LiveSpec ==
     /\ \A r \in Runs :
         /\ WF_vars(Deliver(r)) /\ WF_vars(CreateLand(r)) /\ WF_vars(Adopt(r))
         /\ WF_vars(ReleaseLand(r)) /\ WF_vars(PersistCond(r)) /\ WF_vars(StopRun(r))
-        /\ WF_vars(Bind(r)) /\ WF_vars(ObserveCond(r)) /\ WF_vars(ObserveComplete(r))
+        /\ WF_vars(Bind(r)) /\ WF_vars(ObserveCond(r)) /\ WF_vars(ObserveLost(r)) /\ WF_vars(ObserveComplete(r))
         /\ WF_vars(Expire(r)) /\ WF_vars(Lost(r)) /\ WF_vars(EvidenceLost(r))
         /\ WF_vars(FailJob(r)) /\ WF_vars(OutputDeadline(r)) /\ WF_vars(CancelConfirm(r))
         /\ WF_vars(ReleaseReservation(r)) /\ WF_vars(JobComplete(r)) /\ WF_vars(JobFail(r))
@@ -853,7 +878,8 @@ TypeOK ==
     /\ successors \in 0..2
     /\ crJob \in [Runs -> {0} \cup JobUIDs]
     /\ jobAt \in [Runs -> {0} \cup JobUIDs]
-    /\ late \in [Runs -> {NoPhoto} \cup [held : {TRUE}, name : {0} \cup JobUIDs, adopted : BOOLEAN, stopped : BOOLEAN]]
+    /\ late \in [Runs -> {NoPhoto} \cup [held : {TRUE}, name : {0} \cup JobUIDs, adopted : BOOLEAN, stopped : BOOLEAN,
+                                          of : {0} \cup JobUIDs, cond : {"none", "complete", "failed", "unavailable"}]]
     /\ apiPod \in [Runs -> [Pods -> {None, "admitted", "succeeded", "failed", "lost"}]]
     /\ object \in [Runs -> [Pods -> {None, "ok", "bad", "sealed", "tomb"}]]
 
@@ -963,10 +989,15 @@ LostProducerCannotFailDeadline ==
     \A r \in Runs : reason[r] = "deadline" =>
         ~\E p \in Pods : intent[r][p] # None /\ apiPod[r][p] = "lost"
 
-\* Cancelled is confirmed only with no released Job at the run's name. A report that showed the
-\* name empty after the stop may arrive when a create that was still in flight has put a Job
-\* there since; that Job stays suspended (StopBlocksRelease) and the agent deletes it.
-CancelChecksName == [][\A r \in Runs : CancelConfirm(r) => jobAt[r] \notin unsuspended[r]]_vars
+\* Cancelled is confirmed only with no Job at the run's name, or on a late report that showed it
+\* empty after the stop: a create still in flight may have put a Job there since, which stays
+\* suspended (StopBlocksRelease) and which the agent deletes (ResidualJobGoes).
+CancelChecksName == [][\A r \in Runs : CancelConfirm(r) =>
+    \/ jobAt[r] = 0
+    \/ late[r].held /\ late[r].name = 0 /\ late[r].stopped /\ jobAt[r] \notin unsuspended[r]]_vars
+
+\* A Job left at the name of a cancelled run is deleted.
+ResidualJobGoes == \A r \in Runs : [](st[r] = "Cancelled" => <>(jobAt[r] = 0))
 
 \* A run is held as Unknown for a lost Job only when the bound Job is gone (or the WorkflowRun).
 LostChecksJob == [][\A r \in Runs : Lost(r) => jobAt[r] # apiJob[r] \/ wrGone[r]]_vars

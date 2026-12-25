@@ -27,7 +27,7 @@ CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop Cancel
 CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
 DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
 CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
-StopKeepsCond GoneNeedsAdopted EmptyNeedsStop""".split()
+StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal""".split()
 invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
@@ -81,6 +81,8 @@ cfg("runs-late", "Late reports, every guard on: one pod, a create sent twice, ou
     ["p1"], creates=2, outputs=False, dark=True, late=True)
 cfg("runs-late-outputs", "Late reports, every guard on: one producer with outputs and outside deletions.",
     ["p1"], late=True)
+cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job left at a cancelled run's name goes.",
+    ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness + ["ResidualJobGoes"])
 # One mutant per guard: name -> (guards off, expected, kwargs, comment).
 P1, P2 = ["p1"], ["p1", "p2"]
 mutants = [
@@ -121,6 +123,7 @@ mutants = [
  ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
  ("without-gone-needs-adopted", ["GoneNeedsAdopted"], "property:LostChecksJob", dict(pods=P1, outputs=False, outside=False, late=True), "A report made before a Job was adopted arrives after the bind and shows the bound Job gone: the run is held as Unknown with its Job running."),
  ("without-empty-needs-stop", ["EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, creates=2, outputs=False, outside=False, late=True), "A report made before the stop shows the name empty and arrives once a Job was created and released: Cancelled with that Job running."),
+ ("without-lost-is-final", ["LostIsFinal"], "invariant:NoEarlySeal", dict(pods=P1, late=True), "A Complete reported before the Job and the WorkflowRun's copy went arrives after the API recorded the loss and sealed a producer's key: the key may serve the run again."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
@@ -175,6 +178,7 @@ CHECKS += [
     ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-outside", "WorkflowRun", "pass", 15),
+    ("quick", "runs-live-late", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-report-once", "RunDeadline", "invariant:ReportCountsOnce", 10),

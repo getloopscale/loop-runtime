@@ -36,6 +36,7 @@ quick runs-mutants without-retry-after-terminal WorkflowRun invariant:RetryOnlyA
 quick runs-mutants without-keep-winner WorkflowRun invariant:SuccessorFromWinner 10 auto -
 quick runs-mutants without-gone-needs-adopted WorkflowRun property:LostChecksJob 10 auto -
 quick runs-mutants without-empty-needs-stop WorkflowRun invariant:CancelledNoReleasedJob 10 auto -
+quick runs-mutants without-lost-is-final WorkflowRun invariant:NoEarlySeal 10 auto -
 quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -
 quick runs-core runs-outside WorkflowRun pass 20 auto -
@@ -45,6 +46,7 @@ quick runs-core runs-late WorkflowRun pass 10 auto -
 quick runs-core runs-late-outputs WorkflowRun pass 10 auto -
 quick runs-live-dark runs-live-dark WorkflowRun pass 10 auto -
 quick runs-live-outside runs-live-outside WorkflowRun pass 15 auto -
+quick runs-live-late runs-live-late WorkflowRun pass 15 auto -
 quick runs-core deadline-without-fresh-check RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-core deadline-without-gap-resets RunDeadline invariant:CreditIsObserved 10 auto -
 quick runs-core deadline-without-report-once RunDeadline invariant:ReportCountsOnce 10 auto -
