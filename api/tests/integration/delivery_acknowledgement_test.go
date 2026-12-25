@@ -451,11 +451,11 @@ func TestDeliveryAcknowledgementOfARetiredUIDIsRefused(t *testing.T) {
 	}
 }
 
-// inflightOperation reads the environment's operation in flight.
+// inflightOperation reads the environment's operation in flight, empty when there is none.
 func (f deliveryOutboxFixture) inflightOperation(t *testing.T, env ports.DeliveryEnvironment) string {
 	t.Helper()
 	var op string
-	if err := f.admin.QueryRow(context.Background(), `SELECT inflight_operation_id::text FROM delivery_environments WHERE environment_uid = $1`, env.UID).Scan(&op); err != nil {
+	if err := f.admin.QueryRow(context.Background(), `SELECT COALESCE(inflight_operation_id::text, '') FROM delivery_environments WHERE environment_uid = $1`, env.UID).Scan(&op); err != nil {
 		t.Fatal(err)
 	}
 	return op

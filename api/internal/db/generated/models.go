@@ -250,6 +250,25 @@ type DeliveryEnvironment struct {
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
 	RecoveryMode          string             `json:"recovery_mode"`
+	ActiveRevision        *int64             `json:"active_revision"`
+}
+
+type DeliveryOperation struct {
+	EnvironmentUid       pgtype.UUID        `json:"environment_uid"`
+	OperationID          pgtype.UUID        `json:"operation_id"`
+	TenantID             string             `json:"tenant_id"`
+	OperationKind        string             `json:"operation_kind"`
+	Revision             int64              `json:"revision"`
+	ReleaseID            string             `json:"release_id"`
+	SourceEnvironmentUid pgtype.UUID        `json:"source_environment_uid"`
+	CorrelationID        *string            `json:"correlation_id"`
+	State                string             `json:"state"`
+	ReasonCode           string             `json:"reason_code"`
+	Reason               string             `json:"reason"`
+	TerminalEventKey     *string            `json:"terminal_event_key"`
+	TerminalEventID      *int64             `json:"terminal_event_id"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	FinishedAt           pgtype.Timestamptz `json:"finished_at"`
 }
 
 type DeliveryRestore struct {
