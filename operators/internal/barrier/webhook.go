@@ -136,6 +136,14 @@ type WebhookConfig struct {
 // an event, through controller-runtime's recorder, which names no attempt. An event is part
 // of no revision and changes nothing an environment runs, it expires on its own, and the
 // proof that a namespace is empty does not count it.
+//
+// The other write left out is the one that adds the operator's finalizer to an
+// EnvironmentRelease and changes nothing else (notTheReleaseFinalizerCEL): the reconciler
+// writes it before any effect of a revision, under its stable field manager, conditional on
+// the read. A release is the input of the effects, not one of them, and its spec is the
+// delivery agent's alone (loop-runtime-environment-release). Any leader would add the same
+// finalizer, so a stale one adding it changes nothing. Its removal, which lets the release
+// go, is still fenced.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
 	users := make([]string, 0, len(fenced))
 	for _, u := range fenced {
@@ -172,7 +180,7 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
 			Name: "fenced", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]",
-		}, {Name: "not-an-event", Expression: notAnEventCEL}},
+		}, {Name: "not-an-event", Expression: notAnEventCEL}, {Name: "not-the-release-finalizer", Expression: notTheReleaseFinalizerCEL}},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}, {
 		// Every user's DELETEs, which the handler only observes: it never refuses one, and a

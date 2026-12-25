@@ -337,6 +337,18 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
 		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
 		Cause:    "want True with reason FieldOwned"},
+	{Name: "the release finalizer is fenced", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: ", {Name: \"not-the-release-finalizer\", Expression: notTheReleaseFinalizerCEL}}", To: "}"}},
+		CaughtBy: []string{"TestTheReconcilerPutsItsFinalizerThroughTheBarrier"},
+		Cause:    "does not start with \"barrier/\""},
+	{Name: "a label rides with the release finalizer", Edits: []mutationtest.Edit{
+		{File: "../barrier/cleanup.go", From: "\t`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && ` +\n", To: ""}},
+		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
+		Cause:    "finalizer added with a label without an attempt"},
+	{Name: "another finalizer rides with the release finalizer", Edits: []mutationtest.Edit{
+		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`true || object.metadata.finalizers.all(f, f == '"}},
+		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
+		Cause:    "finalizer added with another one without an attempt"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},

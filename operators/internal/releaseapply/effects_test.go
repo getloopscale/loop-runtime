@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,8 +28,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -91,6 +94,8 @@ type effectsFixture struct {
 	release *loopruntimev1.EnvironmentRelease
 	writes  *barrier.Store
 	roots   *roots.Store
+	// operator is the operator's client, through the barrier like its effects.
+	operator client.Client
 }
 
 // effectsOperator is the user the effects write as, which the barrier fences.
@@ -281,7 +286,7 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	rs := &roots.Store{Writes: writes}
 	return &effectsFixture{
 		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1},
-		sink:    sink, release: release, writes: writes, roots: rs,
+		sink:    sink, release: release, writes: writes, roots: rs, operator: c,
 	}
 }
 
@@ -716,4 +721,64 @@ func TestAConfirmedRevisionIsAppliedAgain(t *testing.T) {
 	if c := f.controllerOf(t); c == nil || c.UID != f.rootRecord(t, "web-r1").UID {
 		t.Fatalf("web-config controller %+v, want the confirmed root web-r1", c)
 	}
+}
+
+// The reconciler puts its finalizer on a release in the environment's namespace through the
+// barrier's fence, as the operator's user: the write that comes before any effect of a
+// revision is one the fence lets through.
+func TestTheReconcilerPutsItsFinalizerThroughTheBarrier(t *testing.T) {
+	f := effectsFor(t, faults{})
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: f.operator, Reader: admin, Effects: f.applier, Events: events.NewFakeRecorder(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	if _, err := r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("the reconciler's first pass, as the operator through the barrier: %v", err)
+	}
+	if got := read(t, key).Finalizers; !slices.Contains(got, loopruntimev1.EnvironmentReleaseFinalizer) {
+		t.Fatalf("finalizers %v, want %s", got, loopruntimev1.EnvironmentReleaseFinalizer)
+	}
+}
+
+// The fence lets through the reconciler's finalizer alone: any other write of the operator to
+// a release without an attempt is refused, a label added with the finalizer, another
+// finalizer, the finalizer's removal.
+func TestOtherReleaseWritesOfTheOperatorAreFenced(t *testing.T) {
+	f := effectsFor(t, faults{})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	fenced := func(what string, change func(*loopruntimev1.EnvironmentRelease)) {
+		t.Helper()
+		release := read(t, key)
+		patch := client.MergeFrom(release.DeepCopy())
+		change(release)
+		err := f.operator.Patch(ctx, release, patch, client.FieldOwner(releaseapply.FieldManagerFinalizer))
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), barrier.WebhookName) || !strings.Contains(err.Error(), "field manager") {
+			t.Errorf("the operator's %s without an attempt: %v; want the fence to refuse it", what, err)
+		}
+	}
+	fenced("finalizer added with a label", func(r *loopruntimev1.EnvironmentRelease) {
+		r.Finalizers = append(r.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer)
+		r.Labels = map[string]string{"effects.test/added": "with-the-finalizer"}
+	})
+	fenced("finalizer added with another one", func(r *loopruntimev1.EnvironmentRelease) {
+		r.Finalizers = append(r.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer, "effects.test/other")
+	})
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: f.operator, Reader: admin, Effects: f.applier, Events: events.NewFakeRecorder(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("the reconciler's finalizer: %v", err)
+	}
+	if got := read(t, key).Finalizers; !slices.Contains(got, loopruntimev1.EnvironmentReleaseFinalizer) {
+		t.Fatalf("finalizers %v after the reconciler's pass, want %s", got, loopruntimev1.EnvironmentReleaseFinalizer)
+	}
+	fenced("removal of the finalizer", func(r *loopruntimev1.EnvironmentRelease) {
+		r.Finalizers = slices.DeleteFunc(r.Finalizers, func(f string) bool { return f == loopruntimev1.EnvironmentReleaseFinalizer })
+	})
+	fenced("annotation", func(r *loopruntimev1.EnvironmentRelease) {
+		r.Annotations = map[string]string{"effects.test/added": "alone"}
+	})
 }
