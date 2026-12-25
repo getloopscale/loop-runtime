@@ -16,7 +16,7 @@ GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
-GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh""".split()
+GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
 WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
@@ -50,6 +50,9 @@ SCEN = {
  'canary':            (["promote", "canary", "loss", "analysis"], 2, 2, 2, 1, True, True),
  'canary-deep':       (["promote", "canary", "loss", "analysis", "routers"], 2, 3, 2, 1, True, True),
  'leaders':           (["revisions", "promote", "leaders"], 2, 1, 0, 1, True, True),
+ # The certification as the operator's status write through the barrier, with a
+ # second leader: a write of the first one stored after the takeover.
+ 'status':            (["revisions", "promote", "leaders", "status"], 2, 1, 0, 1, True, True),
  'pause':             (["promote", "canary", "pause", "loss"], 2, 1, 1, 1, True, True),
  'recovery':          (["revisions", "promote", "canary", "loss"], 3, 1, 1, 1, True, True),
  'progress':          (["promote", "worker"], 2, 1, 0, 1, True, True),
@@ -170,6 +173,7 @@ MUTANTS = [
  ('GPreserveBoth', 'compensation', 'inv', 'NoLiveChildDeleted', 'candidate dropped before the answer'),
  ('GRequery', 'compensation', 'inv', 'NoLiveChildDeleted', 'lost answer taken as a rejection'),
  ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
+ ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
 WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
              7: 'canary', 8: 'traffic', 9: 'compensation', 10: 'recovery'}

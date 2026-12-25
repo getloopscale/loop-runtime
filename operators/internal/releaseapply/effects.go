@@ -94,7 +94,14 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if stalledByEffects(release) {
 		// A stalled generation has no further effect: a later pass would write what a pass
 		// before the stall wrote, or go on past what stalled it, under a status that says
-		// the revision does not move.
+		// the revision does not move. The status write that stalled it may have left its
+		// last attempt open (the answer to its hand back lost): that attempt ends on its
+		// evidence, since no later write of the release would look for it.
+		if _, err := a.endAttempts(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {
+			return reconcile.Result{RequeueAfter: pendingRetry}, nil
+		} else if err != nil {
+			return reconcile.Result{}, err
+		}
 		return reconcile.Result{}, nil
 	}
 	snap, err := celldelivery.ParseSnapshot(release.Spec.Snapshot)
@@ -169,8 +176,8 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
 			return reconcile.Result{RequeueAfter: pendingRetry}, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
-			// The object moved since the read: read and decide again.
-			return reconcile.Result{Requeue: true}, nil
+			// The object moved since the read: read and decide again, at once.
+			return reconcile.Result{RequeueAfter: nextStep}, nil
 		case err != nil:
 			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}
@@ -310,7 +317,83 @@ func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if !changed {
 		return reconcile.Result{}, nil
 	}
-	return reconcile.Result{}, RecordStatus(ctx, a.Client, release, st)
+	return reconcile.Result{}, a.RecordStatus(ctx, release, st)
 }
 
 var _ Effects = (*Applier)(nil)
+
+// statusWriter is the writer of release's status, once the attempts a write before this one
+// left open end on their evidence: an attempt of a lost answer holds the status's fields,
+// and no write goes until it ends (barrier.ErrAttemptPending).
+func (a *Applier) statusWriter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
+	if err := a.Writes.Open(ctx, Environment(release), a.Generation, release.Namespace); err != nil {
+		return nil, err
+	}
+	return a.endAttempts(ctx, release)
+}
+
+// endAttempts is the writer of release's environment once the attempts its record holds open
+// end on their evidence: while one has none, ErrAttemptPending. It reads the record, and
+// writes it only to end an attempt.
+func (a *Applier) endAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
+	env := Environment(release)
+	w := a.writer(env)
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		return nil, fmt.Errorf("status of release %s/%s: %w: %d attempts of %s have no evidence of their end yet",
+			release.Namespace, release.Name, barrier.ErrAttemptPending, len(open), env)
+	}
+	return w, nil
+}
+
+// RecoverStatus hands back to FieldManagerStatus the entries of the release's status that
+// attempts of the barrier hold, once those attempts end.
+func (a *Applier) RecoverStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease) error {
+	w, err := a.statusWriter(ctx, release)
+	if err != nil {
+		return err
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
+	obj.SetNamespace(release.Namespace)
+	obj.SetName(release.Name)
+	err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
+	// A definite answer to the hand back whose resolution did not reach the record ends its
+	// attempt now: the release did not move, and no later read would end it.
+	if rerr := a.resolve(ctx, Environment(release), err); rerr != nil {
+		return rerr
+	}
+	if err != nil {
+		return fmt.Errorf("recover the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
+}
+
+// RecordStatus writes the apply RecordStatus builds as an attempt of the barrier, to the
+// release's status (barrier.Status), on condition that the release is still at the UID and
+// resourceVersion of the read it was decided on (barrier.Follows): a status another writer
+// changed since is ErrApplyConflict, and nothing is written. The fields rest with
+// FieldManagerStatus once the barrier resolved the attempt. A leader the record moved past
+// writes nothing: the barrier refuses its attempt.
+func (a *Applier) RecordStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
+	apply, err := statusApply(release, status, fieldSince, loopruntimev1.EnvironmentReleaseStatusWritableSchemaVersion)
+	if err != nil {
+		return err
+	}
+	env := Environment(release)
+	w, err := a.statusWriter(ctx, release)
+	if err != nil {
+		return err
+	}
+	_, err = w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
+	if rerr := a.resolve(ctx, env, err); rerr != nil {
+		return rerr
+	}
+	if err != nil {
+		return fmt.Errorf("record the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
+}

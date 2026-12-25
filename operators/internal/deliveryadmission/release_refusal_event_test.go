@@ -31,6 +31,16 @@ func (e noEffects) Apply(context.Context, *loopruntimev1.EnvironmentRelease) (re
 	return reconcile.Result{}, nil
 }
 
+func (e noEffects) RecoverStatus(context.Context, *loopruntimev1.EnvironmentRelease) error {
+	e.t.Error("a status recovery on a release the operator refuses")
+	return nil
+}
+
+func (e noEffects) RecordStatus(context.Context, *loopruntimev1.EnvironmentRelease, loopruntimev1.EnvironmentReleaseStatus) error {
+	e.t.Error("a status write on a release the operator refuses")
+	return nil
+}
+
 // A release whose status a newer operator wrote is refused with a Warning event on the release
 // (releaseapply.ReasonNewerStatusSchema). The event is the operator's own write, under its
 // ServiceAccount and the RBAC the chart grants it, through the event recorder of a

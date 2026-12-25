@@ -34,6 +34,16 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"the audit takes a status event for an attempt of the object", []edit{{"evidence.go", "ev.Subresource != a.Subresource ||", "false ||"}},
+		[]string{"TestAuditEvidenceOfAStatusAttemptIsOfTheStatus"}},
+	{"a write of another subresource is admitted", []edit{{"webhook.go", "\tdefault:\n\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits writes of objects and of their status", "\tcase \"scale\", \"approval\":\n\tdefault:\n\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits writes of objects and of their status"}},
+		[]string{"TestAttemptOfTakesTheStatusSubresourceOnly"}},
+	{"a status write that is not an update is admitted", []edit{{"webhook.go", "if req.Operation != admissionv1.Update {\n\t\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits updates of the status", "if false {\n\t\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits updates of the status"}},
+		[]string{"TestAttemptOfTakesTheStatusSubresourceOnly"}},
+	{"a status attempt is recorded as one of the object", []edit{{"webhook.go", "\t\ta.Subresource = statusSubresource\n", "\t\t_ = statusSubresource\n"}},
+		[]string{"TestAttemptOfTakesTheStatusSubresourceOnly"}},
+	{"the audit of the object ends a status attempt", []edit{{"evidence.go", "ev.Subresource != a.Subresource ||", "ev.Subresource != \"\" ||"}},
+		[]string{"TestAuditEvidenceOfAStatusAttemptIsOfTheStatus"}},
 	{"an unresolved answer is dropped", []edit{{"writer.go", "\t\t\tout = append(out, r.evidence)\n", "\t\t\t_ = r\n"}},
 		[]string{"TestUnresolvedReturnsOnlyTheWritesOwnAnswers"}},
 	{"another request's status is taken for the write's answer", []edit{{"writer.go", "\t\tif r, ok := err.(*resolveError); ok {", "\t\tif ev, ok := FromAnswer(\"apply\", err); ok {\n\t\t\tout = append(out, ev)\n\t\t}\n\t\tif r, ok := err.(*resolveError); ok {"}},
@@ -52,9 +62,9 @@ var mutants = []mutant{
 		[]string{"TestApplyThatLosesACreateRaceKeepsItsAnswer"}},
 	{"an apply goes ahead while an open attempt holds fields", []edit{{"apply.go", "if _, open := r.Pending[aid]; open {\n\t\t\t\t\treturn", "if _, open := r.Pending[aid]; open {\n\t\t\t\t\tcontinue\n\t\t\t\t}\n\t\t\t\tif false {\n\t\t\t\t\treturn"}},
 		[]string{"TestApplyWaitsForAnOpenAttempt"}},
-	{"the rename drops the stable manager's own entry", []edit{{"apply.go", "target := e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == \"\"", "target := false"}},
+	{"the rename drops the stable manager's own entry", []edit{{"apply.go", "target := e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == subresource", "target := false"}},
 		[]string{"TestHandBackMergesIntoTheStableEntry"}},
-	{"an apply renames when the stable manager holds nothing", []edit{{"apply.go", "if slices.ContainsFunc(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }) {", "if true || slices.ContainsFunc(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }) {"}},
+	{"an apply renames when the stable manager holds nothing", []edit{{"apply.go", "if slices.ContainsFunc(live.GetManagedFields(), stableEntry) {", "if true || slices.ContainsFunc(live.GetManagedFields(), stableEntry) {"}},
 		[]string{"TestApplyWithoutAStableEntrySendsNoRename"}},
 	{"an apply that stores nothing is sent", []edit{{"apply.go", "if err != nil || !changed {", "if err != nil || (!changed && false) {"}},
 		[]string{"TestApplyOfWhatIsStoredSendsNothing"}},
@@ -66,7 +76,7 @@ var mutants = []mutant{
 		[]string{"TestApplyThatOnlyDropsAFinalizerGoesThroughTheRecord"}},
 	{"the apply does not hand its attempt's entry back", []edit{{"apply.go", "herr := w.HandBack(ctx, obj, stable, opts...)", "herr := error(nil)"}},
 		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
-	{"the rename leaves the stable entry where it is", []edit{{"apply.go", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }, manager)", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return false }, manager)"}},
+	{"the rename leaves the stable entry where it is", []edit{{"apply.go", "entries, err := renamed(live.GetManagedFields(), stableEntry, manager, o.subresource)", "entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return false }, manager, o.subresource)"}},
 		[]string{"TestApplyReleasesWhatTheRevisionOmits"}},
 	{"the apply is not conditional on the rename", []edit{{"apply.go", "apply.SetResourceVersion(after)", "apply.SetResourceVersion(\"\"); _ = after"}},
 		[]string{"TestApplyIsConditionalOnTheRename"}},
@@ -382,6 +392,11 @@ var mutants = []mutant{
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
 // run: the message of the assertion that guards it.
 var causes = map[string]string{
+	"the audit takes a status event for an attempt of the object":  "a status event for an attempt of the object:",
+	"a write of another subresource is admitted":                   "an update of the scale: attempt",
+	"a status write that is not an update is admitted":             "a create of the status: attempt",
+	"a status attempt is recorded as one of the object":            "want an update of the status of u1",
+	"the audit of the object ends a status attempt":                "the status request's end:",
 	"the operator's events are fenced":                             "event without an attempt",
 	"the apply does not hand its attempt's entry back":             "of a barrier attempt is left on cm",
 	"the rename leaves the stable entry where it is":               "want a kept and b released",

@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 )
@@ -80,14 +81,30 @@ const handBackRounds = 3
 // the entry the attempt holds went back. A hand back that does not finish after a stored
 // apply is ErrHandBackIncomplete. It returns the ID of the attempt that carried the apply,
 // or "" when nothing was sent.
+//
+// With Status, the apply goes to the object's status subresource, under the same three
+// requests: the renames are updates of the object's managedFields, and the apply and its
+// dry run go to the status. The object must exist.
 func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stable string, opts ...ApplyOption) (string, error) {
 	o := optionsOf(opts)
+	// The hand back checks the UID Follows names on its own read: an object that replaced
+	// the one the write was decided on takes no write of it.
 	if err := w.HandBack(ctx, obj, stable, opts...); err != nil {
 		return "", err
 	}
 	live, found, err := w.read(ctx, obj)
 	if err != nil {
 		return "", err
+	}
+	if o.follows != nil {
+		// After the hand back: an object gone, or one the hand back moved, makes the caller
+		// read again.
+		if err := o.follows.check(obj, live, found); err != nil {
+			return "", err
+		}
+	}
+	if !found && o.subresource != "" {
+		return "", fmt.Errorf("apply of the %s of %s: the object does not exist", o.subresource, obj.GetName())
 	}
 	if found && o.expect != nil {
 		// On the read every write of the apply is conditional on: an object that changed
@@ -108,11 +125,15 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 				if _, open := r.Pending[aid]; open {
 					return "", fmt.Errorf("%w: attempt %s holds fields of %s", ErrAttemptPending, aid, obj.GetName())
 				}
+				if e.Subresource != o.subresource {
+					// Another subresource's entry: the hand back of its writer returns it.
+					continue
+				}
 				// Left by an attempt resolved after the hand back read the record.
 				return "", fmt.Errorf("%w: attempt %s left its entry on %s after the hand back", ErrHandBackIncomplete, aid, obj.GetName())
 			}
 		}
-		changed, err := w.changes(ctx, obj, live, stable)
+		changed, err := w.changes(ctx, obj, live, stable, o.subresource)
 		if err != nil || !changed {
 			return "", err
 		}
@@ -136,8 +157,9 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	// nothing would store an identical object, and a lost answer to it would leave no
 	// evidence. Without it, the apply is conditional on the version read.
 	after := live.GetResourceVersion()
-	if slices.ContainsFunc(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }) {
-		entries, err := renamed(live.GetManagedFields(), func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable) }, manager)
+	stableEntry := func(e metav1.ManagedFieldsEntry) bool { return isStable(e, stable, o.subresource) }
+	if slices.ContainsFunc(live.GetManagedFields(), stableEntry) {
+		entries, err := renamed(live.GetManagedFields(), stableEntry, manager, o.subresource)
 		if err != nil {
 			return "", err
 		}
@@ -155,7 +177,12 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	apply.SetUID(live.GetUID())
 	apply.SetResourceVersion(after)
 	apply.SetManagedFields(nil)
-	aerr := w.Client.Apply(WithAuditID(ctx, id), client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(manager))
+	var aerr error
+	if o.subresource != "" {
+		aerr = w.Client.SubResource(o.subresource).Apply(WithAuditID(ctx, id), client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(manager))
+	} else {
+		aerr = w.Client.Apply(WithAuditID(ctx, id), client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(manager))
+	}
 	var serr error
 	if ev, ok := FromAnswer(id, aerr); ok {
 		if rerr := w.Record.Resolve(ctx, w.Environment, ev); rerr != nil {
@@ -172,7 +199,59 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 type ApplyOption func(*applyOptions)
 
 type applyOptions struct {
-	expect func(live *unstructured.Unstructured) error
+	expect      func(live *unstructured.Unstructured) error
+	subresource string
+	follows     *followed
+}
+
+// followed is the state of an object a write was decided on.
+type followed struct {
+	uid     types.UID
+	version string
+}
+
+// check refuses, with ErrApplyConflict, an object that is not the state f names: gone, of
+// another UID, or at another resourceVersion.
+func (f *followed) check(obj, live *unstructured.Unstructured, found bool) error {
+	if !found {
+		return fmt.Errorf("%w: %s is gone, the apply follows %s at %s", ErrApplyConflict, obj.GetName(), f.uid, f.version)
+	}
+	if live.GetUID() != f.uid {
+		return fmt.Errorf("%w: %s is UID %s, the apply follows UID %s", ErrApplyConflict, obj.GetName(), live.GetUID(), f.uid)
+	}
+	if live.GetResourceVersion() != f.version {
+		return fmt.Errorf("%w: %s is at resourceVersion %s, the apply follows %s", ErrApplyConflict, obj.GetName(), live.GetResourceVersion(), f.version)
+	}
+	return nil
+}
+
+// HeldByAttempts reports whether an entry of obj's managedFields for subresource (empty for
+// the object itself) is held by an attempt of the barrier: a write whose hand back has not
+// run, or did not finish.
+func HeldByAttempts(obj metav1.Object, subresource string) bool {
+	for _, e := range obj.GetManagedFields() {
+		if _, _, err := parseFieldManager(e.Manager); err == nil && e.Subresource == subresource {
+			return true
+		}
+	}
+	return false
+}
+
+// Status sends the apply, its dry run and the hand back of its entry to the status
+// subresource of the object, which must exist.
+func Status() ApplyOption {
+	return func(o *applyOptions) { o.subresource = statusSubresource }
+}
+
+// Follows makes Apply refuse, with ErrApplyConflict and before its write, an object
+// that is gone, or not at uid and resourceVersion version, when it reads it: the write was
+// decided on that state. HandBack, and the hand back Apply starts with, check only the UID,
+// on each read their update is conditional on: an object of another UID took the name after
+// the caller's read and takes no write, and the update moves the resourceVersion by design.
+// Apply checks the whole state after its first hand back: one that moved the object makes the
+// apply refuse too, and the caller reads again.
+func Follows(uid types.UID, version string) ApplyOption {
+	return func(o *applyOptions) { o.follows = &followed{uid: uid, version: version} }
 }
 
 func optionsOf(opts []ApplyOption) applyOptions {
@@ -195,12 +274,17 @@ func Expect(check func(live *unstructured.Unstructured) error) ApplyOption {
 // changes reports whether applying obj under the stable manager would store anything on the
 // object as live is, by a dry run conditional on live's resourceVersion. A dry run passes the
 // barrier without an attempt: it stores nothing.
-func (w *Writer) changes(ctx context.Context, obj, live *unstructured.Unstructured, stable string) (bool, error) {
+func (w *Writer) changes(ctx context.Context, obj, live *unstructured.Unstructured, stable, subresource string) (bool, error) {
 	dry := obj.DeepCopy()
 	dry.SetUID(live.GetUID())
 	dry.SetResourceVersion(live.GetResourceVersion())
 	dry.SetManagedFields(nil)
-	err := w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)
+	var err error
+	if subresource != "" {
+		err = w.Client.SubResource(subresource).Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)
+	} else {
+		err = w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)
+	}
 	if apierrors.IsConflict(err) {
 		return false, fmt.Errorf("%w: dry run of %s: %v", conflictOf(err), obj.GetName(), err)
 	}
@@ -248,13 +332,18 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 		if err != nil || !found {
 			return err
 		}
+		// On the read the hand back's update is conditional on: an object that took the name
+		// after the caller's read is not the one the write was decided on.
+		if o.follows != nil && live.GetUID() != o.follows.uid {
+			return fmt.Errorf("hand back of %s: %w: %s is UID %s, the write follows UID %s", obj.GetName(), ErrApplyConflict, obj.GetName(), live.GetUID(), o.follows.uid)
+		}
 		r, err := w.Record.Get(ctx, w.Environment)
 		if err != nil {
 			return err
 		}
 		resolved := func(e metav1.ManagedFieldsEntry) bool {
 			_, id, err := parseFieldManager(e.Manager)
-			if err != nil {
+			if err != nil || e.Subresource != o.subresource {
 				return false
 			}
 			_, open := r.Pending[id]
@@ -275,7 +364,7 @@ func (w *Writer) HandBack(ctx context.Context, obj client.Object, stable string,
 				return fmt.Errorf("hand back of %s: %w", obj.GetName(), err)
 			}
 		}
-		entries, err := renamed(live.GetManagedFields(), resolved, stable)
+		entries, err := renamed(live.GetManagedFields(), resolved, stable, o.subresource)
 		if err != nil {
 			return err
 		}
@@ -310,26 +399,27 @@ func (w *Writer) read(ctx context.Context, obj client.Object) (*unstructured.Uns
 	return live, true, nil
 }
 
-func isStable(e metav1.ManagedFieldsEntry, stable string) bool {
-	return e.Manager == stable && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+func isStable(e metav1.ManagedFieldsEntry, stable, subresource string) bool {
+	return e.Manager == stable && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == subresource
 }
 
 // renamed moves the fields of every entry match selects, and of the Apply entry manager
-// already holds, into one Apply entry of manager. The API server keeps one Apply entry per
-// manager, whatever its API version, and a second one sent replaces the first: the target's
-// own fields must be in the one sent. Entries of different API versions are ErrMixedVersions.
-func renamed(entries []metav1.ManagedFieldsEntry, match func(metav1.ManagedFieldsEntry) bool, manager string) ([]metav1.ManagedFieldsEntry, error) {
+// already holds, into one Apply entry of manager, all of subresource (empty for the object
+// itself). The API server keeps one Apply entry per manager and subresource, whatever its API
+// version, and a second one sent replaces the first: the target's own fields must be in the
+// one sent. Entries of different API versions are ErrMixedVersions.
+func renamed(entries []metav1.ManagedFieldsEntry, match func(metav1.ManagedFieldsEntry) bool, manager, subresource string) ([]metav1.ManagedFieldsEntry, error) {
 	var out []metav1.ManagedFieldsEntry
 	var merged *fieldpath.Set
 	version := ""
 	for _, e := range entries {
-		target := e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == ""
+		target := e.Manager == manager && e.Operation == metav1.ManagedFieldsOperationApply && e.Subresource == subresource
 		if !match(e) && !target {
 			out = append(out, e)
 			continue
 		}
-		if e.Subresource != "" {
-			return nil, fmt.Errorf("barrier: entry %s of subresource %s cannot move to %s", e.Manager, e.Subresource, manager)
+		if e.Subresource != subresource {
+			return nil, fmt.Errorf("barrier: entry %s of subresource %q cannot move to %s of %q", e.Manager, e.Subresource, manager, subresource)
 		}
 		if merged != nil && e.APIVersion != version {
 			return nil, fmt.Errorf("%w: %s under %s and %s", ErrMixedVersions, manager, version, e.APIVersion)
@@ -354,7 +444,7 @@ func renamed(entries []metav1.ManagedFieldsEntry, match func(metav1.ManagedField
 		return nil, fmt.Errorf("barrier: fields of %s: %w", manager, err)
 	}
 	return append(out, metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationApply,
-		APIVersion: version, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: raw}, Time: ptr(metav1.Now())}), nil
+		Subresource: subresource, APIVersion: version, FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: raw}, Time: ptr(metav1.Now())}), nil
 }
 
 func ptr[T any](v T) *T { return &v }
