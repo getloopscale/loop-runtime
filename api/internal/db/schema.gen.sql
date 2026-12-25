@@ -213,6 +213,62 @@ BEGIN
 END
 $_$;
 
+-- Name: delivery_begin_operation(text, uuid, uuid, text, text, bytea, text, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_begin_operation(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_operation_kind text, p_request_digest text, p_snapshot bytea, p_release_id text, p_source_environment_uid uuid, p_correlation_id text) RETURNS TABLE(replayed boolean, environment_uid uuid, revision bigint, placement_epoch bigint, cell_id text, operation_id uuid, operation_kind text, request_digest text, snapshot_digest text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    rev RECORD;
+    op  public.delivery_operations;
+BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_operation_kind, p_request_digest,
+                 p_snapshot, p_release_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_begin_operation takes no NULL argument but the source and the correlation'
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF p_operation_kind NOT IN ('deploy', 'rollback', 'promote') THEN
+        RAISE EXCEPTION 'delivery_begin_operation does not start operation kind %', p_operation_kind
+            USING ERRCODE = 'LD005';
+    END IF;
+    IF p_release_id = '' OR octet_length(p_release_id) > 128
+       OR (p_operation_kind = 'promote') <> (p_source_environment_uid IS NOT NULL)
+       OR p_source_environment_uid = p_environment_uid
+       OR octet_length(p_correlation_id) > 128 THEN
+        RAISE EXCEPTION 'delivery_begin_operation: an empty or long release ID, a source for a kind other than promote or none for a promote, or a long correlation ID'
+            USING ERRCODE = 'LD006';
+    END IF;
+
+    SELECT * INTO rev FROM public.delivery_record_revision(p_tenant_id, p_environment_uid, p_operation_id,
+        p_operation_kind, p_request_digest, p_snapshot);
+
+    IF rev.replayed THEN
+        SELECT * INTO op FROM public.delivery_operations o
+        WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id;
+        IF NOT COALESCE(FOUND AND op.release_id = p_release_id
+                        AND op.source_environment_uid IS NOT DISTINCT FROM p_source_environment_uid, false) THEN
+            RAISE EXCEPTION 'operation % of environment % recorded another release or source',
+                p_operation_id, p_environment_uid USING ERRCODE = 'LD002';
+        END IF;
+    ELSE
+        IF p_source_environment_uid IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM public.delivery_environments s
+            WHERE s.environment_uid = p_source_environment_uid AND s.tenant_id = p_tenant_id) THEN
+            RAISE EXCEPTION 'source environment % is not in tenant %', p_source_environment_uid, p_tenant_id
+                USING ERRCODE = 'LD001';
+        END IF;
+        INSERT INTO public.delivery_operations (environment_uid, operation_id, tenant_id, operation_kind,
+            revision, release_id, source_environment_uid, correlation_id)
+        VALUES (p_environment_uid, p_operation_id, p_tenant_id, p_operation_kind, rev.revision, p_release_id,
+            p_source_environment_uid, NULLIF(p_correlation_id, ''));
+    END IF;
+    RETURN QUERY SELECT rev.replayed, rev.environment_uid, rev.revision, rev.placement_epoch, rev.cell_id,
+        rev.operation_id, rev.operation_kind, rev.request_digest, rev.snapshot_digest;
+END
+$$;
+
 -- Name: delivery_begin_restore(bigint, boolean); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_begin_restore(p_restore_generation bigint, p_history_complete boolean) RETURNS void
@@ -471,6 +527,21 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_environments_active_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_environments_active_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF OLD.active_revision IS NOT NULL
+       AND (NEW.active_revision IS NULL OR NEW.active_revision < OLD.active_revision) THEN
+        RAISE EXCEPTION 'delivery environment % active revision only grows (% to %)',
+            OLD.environment_uid, OLD.active_revision, NEW.active_revision USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: delivery_environments_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_environments_guard() RETURNS trigger
@@ -511,6 +582,125 @@ BEGIN
         updated_at = clock_timestamp()
     WHERE c.id = p_id;
     RETURN true;
+END
+$$;
+
+-- Name: delivery_finish_operation(text, uuid, uuid, bigint, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_finish_operation(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_expected_revision bigint, p_transition text, p_reason_code text, p_reason text) RETURNS TABLE(outcome text, event_id bigint)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env  public.delivery_environments;
+    op   public.delivery_operations;
+    rev  public.delivery_revisions;
+    src  public.delivery_environments;
+    k    TEXT;
+    ev   BIGINT;
+    prev TEXT;
+BEGIN
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_expected_revision, p_transition, p_reason_code,
+                 p_reason) > 0 THEN
+        RAISE EXCEPTION 'delivery_finish_operation takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_transition NOT IN ('succeeded', 'failed', 'cancelled')
+       OR NOT public.delivery_reason_code_fits(p_transition, p_reason_code)
+       OR (p_transition = 'succeeded' AND p_reason <> '')
+       OR octet_length(p_reason) > 1024 THEN
+        RAISE EXCEPTION 'delivery_finish_operation: transition % does not take reason code %, a success takes no reason, and a reason is at most 1024 bytes',
+            p_transition, p_reason_code USING ERRCODE = 'LD006';
+    END IF;
+
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not in tenant %', p_environment_uid, p_tenant_id
+            USING ERRCODE = 'LD001';
+    END IF;
+    -- A restored database decides nothing until recovery ends (000104): an end moves the
+    -- pointer or writes a terminal event, so it waits as a settlement does.
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no operation ends until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    SELECT * INTO op FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % is unknown to environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD030';
+    END IF;
+    -- The caller decided about one revision: an operation of another is a bug of the caller,
+    -- refused before anything is read as decided.
+    IF op.revision <> p_expected_revision THEN
+        RAISE EXCEPTION 'operation % of environment % recorded revision %, not %', p_operation_id,
+            p_environment_uid, op.revision, p_expected_revision USING ERRCODE = 'LD031';
+    END IF;
+    IF op.state <> 'in_flight' THEN
+        IF op.state = p_transition AND op.reason_code = p_reason_code THEN
+            RETURN QUERY SELECT 'replayed'::text, op.terminal_event_id;
+            RETURN;
+        END IF;
+        RAISE EXCEPTION 'operation % of environment % ended as % (%), not % (%)', p_operation_id,
+            p_environment_uid, op.state, op.reason_code, p_transition, p_reason_code USING ERRCODE = 'LD031';
+    END IF;
+    IF env.inflight_operation_id IS DISTINCT FROM op.operation_id THEN
+        RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD004';
+    END IF;
+    SELECT * INTO rev FROM public.delivery_revisions r
+    WHERE r.environment_uid = op.environment_uid AND r.revision = op.revision;
+
+    IF p_transition = 'succeeded' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.delivery_cell_states c
+                       WHERE c.environment_uid = rev.environment_uid AND c.cell_id = rev.cell_id
+                         AND c.acked_epoch = rev.placement_epoch AND c.acked_revision = rev.revision) THEN
+            RAISE EXCEPTION 'revision % of environment % is not acknowledged by cell %', rev.revision,
+                p_environment_uid, rev.cell_id USING ERRCODE = 'LD032';
+        END IF;
+        UPDATE public.delivery_environments e SET active_revision = op.revision
+        WHERE e.environment_uid = env.environment_uid;
+    END IF;
+    UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+    WHERE e.environment_uid = env.environment_uid;
+
+    k := 'delivery/' || op.environment_uid::text || '/' || op.operation_id::text || '/' || p_transition;
+
+    IF op.source_environment_uid IS NOT NULL THEN
+        SELECT * INTO src FROM public.delivery_environments s WHERE s.environment_uid = op.source_environment_uid;
+    END IF;
+    -- platform_events is scoped by app.tenant_id for the schema's owner; the tenant's scope is
+    -- set for the insert alone and the caller's is put back.
+    prev := current_setting('app.tenant_id', true);
+    PERFORM set_config('app.tenant_id', p_tenant_id, true);
+    INSERT INTO public.platform_events (idempotency_key, event_type, tenant_id, correlation_id, payload, source)
+    VALUES (k, public.delivery_terminal_event_type(op.operation_kind, p_transition), p_tenant_id, op.correlation_id,
+        jsonb_strip_nulls(jsonb_build_object(
+            'event', public.delivery_terminal_event_type(op.operation_kind, p_transition),
+            'deploy_id', op.operation_id,
+            'operation_id', op.operation_id,
+            'operation', op.operation_kind,
+            'project', env.project_id,
+            'environment', env.environment,
+            'environment_uid', env.environment_uid,
+            'revision', op.revision,
+            'release_id', op.release_id,
+            'source_environment', src.environment,
+            'status', CASE p_transition WHEN 'succeeded' THEN 'success' ELSE p_transition END,
+            'reason_code', NULLIF(p_reason_code, ''),
+            'reason', NULLIF(p_reason, ''),
+            'occurred_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))),
+        'loop-runtime-api')
+    RETURNING id INTO ev;
+    PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
+    UPDATE public.delivery_operations o
+    SET state = p_transition, reason_code = p_reason_code, reason = p_reason,
+        terminal_event_key = k, terminal_event_id = ev, finished_at = clock_timestamp()
+    WHERE o.environment_uid = op.environment_uid AND o.operation_id = op.operation_id;
+    RETURN QUERY SELECT 'finished'::text, ev;
 END
 $$;
 
@@ -584,6 +774,65 @@ BEGIN
     VALUES (p_cell_id, p_session_id, obs.observation_session + 1, now_);
     RETURN 'opened';
 END
+$$;
+
+-- Name: delivery_operations_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_operations_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF OLD.state <> 'in_flight' THEN
+        RAISE EXCEPTION 'delivery operation % ended as % and never changes again', OLD.operation_id, OLD.state
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF (NEW.environment_uid, NEW.operation_id, NEW.tenant_id, NEW.operation_kind, NEW.revision, NEW.release_id,
+        NEW.source_environment_uid, NEW.correlation_id, NEW.created_at)
+       IS DISTINCT FROM
+       (OLD.environment_uid, OLD.operation_id, OLD.tenant_id, OLD.operation_kind, OLD.revision, OLD.release_id,
+        OLD.source_environment_uid, OLD.correlation_id, OLD.created_at) THEN
+        RAISE EXCEPTION 'delivery operation % keeps its identity', OLD.operation_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+-- Name: delivery_reason_code_fits(text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_reason_code_fits(p_transition text, p_reason_code text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT CASE p_transition
+        WHEN 'in_flight' THEN p_reason_code = ''
+        WHEN 'succeeded' THEN p_reason_code = ''
+        WHEN 'failed' THEN p_reason_code IN ('SYNC_TIMEOUT',
+            'HEALTH_PROBE_FAILED',
+            'IMAGE_PULL_FAILED',
+            'ACTIVATION_FAILED',
+            'SECRET_SYNC_FAILED',
+            'DELIVERY_FAILED',
+            'DELIVERY_TIMEOUT',
+            'RELEASE_TIMEOUT',
+            'ANALYSIS_FAILED',
+            'POD_UNHEALTHY',
+            'USER_ABORTED',
+            'PROGRESS_DEADLINE_EXCEEDED',
+            'BUILD_FAILED',
+            'BUILD_TIMEOUT',
+            'SOURCE_UNAVAILABLE',
+            'APP_SPEC_INVALID',
+            'BUILD_SUBMIT_FAILED',
+            'BUILD_LOST',
+            'IMAGE_SIZE_EXCEEDED',
+            'CELL_CAPACITY_EXCEEDED',
+            'MANIFEST_RENDER_FAILED',
+            'PLATFORM_ERROR')
+        WHEN 'cancelled' THEN p_reason_code = 'CANCELLED_BY_USER'
+        WHEN 'superseded' THEN p_reason_code = 'SUPERSEDED'
+        ELSE false
+    END
 $$;
 
 -- Name: delivery_record_revision(text, uuid, uuid, text, text, bytea); Type: FUNCTION; Schema: public; Owner: -
@@ -686,6 +935,7 @@ CREATE TABLE public.delivery_environments (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     deleted_at timestamp with time zone,
     recovery_mode text DEFAULT 'serving'::text NOT NULL,
+    active_revision bigint,
     CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
@@ -891,16 +1141,25 @@ BEGIN
     IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id) > 0 THEN
         RAISE EXCEPTION 'delivery_settle_operation takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    -- The environment's row first, whatever operation it runs, so the mode and the
-    -- operation are judged on the row this transaction then writes.
+    -- The environment's row first, as every function of the outbox locks it: a start of the
+    -- same operation still uncommitted holds it, and the checks below read what it committed.
     SELECT * INTO env FROM public.delivery_environments e
     WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
     FOR NO KEY UPDATE;
-    IF FOUND AND env.recovery_mode <> 'serving' THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD004';
+    END IF;
+    IF env.recovery_mode <> 'serving' THEN
         RAISE EXCEPTION 'delivery environment % is in %: no operation settles until recovery ends', p_environment_uid, env.recovery_mode
             USING ERRCODE = 'LD020';
     END IF;
-    IF NOT FOUND OR env.inflight_operation_id IS DISTINCT FROM p_operation_id THEN
+    IF EXISTS (SELECT 1 FROM public.delivery_operations o
+               WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id) THEN
+        RAISE EXCEPTION 'operation % of environment % ends through delivery_finish_operation, not a settlement',
+            p_operation_id, p_environment_uid USING ERRCODE = 'LD033';
+    END IF;
+    IF env.inflight_operation_id IS DISTINCT FROM p_operation_id THEN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
     END IF;
@@ -932,6 +1191,19 @@ BEGIN
           ON s.cell_id = p_cell_id AND s.environment_uid = u.environment_uid
         ORDER BY u.n);
 END
+$$;
+
+-- Name: delivery_terminal_event_type(text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_terminal_event_type(p_operation_kind text, p_transition text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    SELECT CASE
+        WHEN p_transition = 'cancelled' THEN 'deploy.cancelled'
+        WHEN p_operation_kind = 'rollback' THEN 'rollback.' || p_transition
+        ELSE 'deploy.' || p_transition
+    END
 $$;
 
 -- Name: delivery_worker_call_alone(text); Type: FUNCTION; Schema: public; Owner: -
@@ -1410,6 +1682,36 @@ CREATE TABLE public.delivery_cell_states (
 );
 
 ALTER TABLE ONLY public.delivery_cell_states FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_operations; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_operations (
+    environment_uid uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    operation_kind text NOT NULL,
+    revision bigint NOT NULL,
+    release_id text NOT NULL,
+    source_environment_uid uuid,
+    correlation_id text,
+    state text DEFAULT 'in_flight'::text NOT NULL,
+    reason_code text DEFAULT ''::text NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    terminal_event_key text,
+    terminal_event_id bigint,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone,
+    CONSTRAINT delivery_operations_correlation_id_check CHECK (((correlation_id IS NULL) OR (octet_length(correlation_id) <= 128))),
+    CONSTRAINT delivery_operations_finished CHECK ((((state = 'in_flight'::text) = (finished_at IS NULL)) AND ((state = 'in_flight'::text) = (terminal_event_key IS NULL)) AND ((state = 'in_flight'::text) = (terminal_event_id IS NULL)))),
+    CONSTRAINT delivery_operations_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text]))),
+    CONSTRAINT delivery_operations_reason_check CHECK ((octet_length(reason) <= 1024)),
+    CONSTRAINT delivery_operations_reason_code CHECK ((public.delivery_reason_code_fits(state, reason_code) AND ((state <> 'succeeded'::text) OR (reason = ''::text)))),
+    CONSTRAINT delivery_operations_release_id_check CHECK (((release_id <> ''::text) AND (octet_length(release_id) <= 128))),
+    CONSTRAINT delivery_operations_source_of_promote CHECK ((((operation_kind = 'promote'::text) = (source_environment_uid IS NOT NULL)) AND (source_environment_uid IS DISTINCT FROM environment_uid))),
+    CONSTRAINT delivery_operations_state_check CHECK ((state = ANY (ARRAY['in_flight'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'superseded'::text])))
+);
+
+ALTER TABLE ONLY public.delivery_operations FORCE ROW LEVEL SECURITY;
 
 -- Name: delivery_restores; Type: TABLE; Schema: public; Owner: -
 
@@ -2534,6 +2836,11 @@ ALTER TABLE ONLY public.delivery_environments
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_uid_tenant UNIQUE (environment_uid, tenant_id);
 
+-- Name: delivery_operations delivery_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_operations
+    ADD CONSTRAINT delivery_operations_pkey PRIMARY KEY (environment_uid, operation_id);
+
 -- Name: delivery_restores delivery_restores_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_restores
@@ -2558,6 +2865,11 @@ ALTER TABLE ONLY public.delivery_revisions
 
 ALTER TABLE ONLY public.delivery_revisions
     ADD CONSTRAINT delivery_revisions_operation UNIQUE (environment_uid, operation_id);
+
+-- Name: delivery_revisions delivery_revisions_operation_revision; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_operation_revision UNIQUE (environment_uid, revision, operation_id);
 
 -- Name: delivery_revisions delivery_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
@@ -3334,9 +3646,17 @@ CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands
 
 CREATE TRIGGER delivery_commands_restore_fence BEFORE INSERT ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_restore_fence();
 
+-- Name: delivery_environments delivery_environments_active_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_environments_active_guard BEFORE UPDATE OF active_revision ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_active_guard();
+
 -- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_guard();
+
+-- Name: delivery_operations delivery_operations_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operations FOR EACH ROW EXECUTE FUNCTION public.delivery_operations_guard();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
@@ -3478,10 +3798,30 @@ ALTER TABLE ONLY public.delivery_commands
 ALTER TABLE ONLY public.delivery_commands
     ADD CONSTRAINT delivery_commands_revision FOREIGN KEY (environment_uid, revision, tenant_id, placement_epoch, revision_cell_id, snapshot_digest) REFERENCES public.delivery_revisions(environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest) ON DELETE RESTRICT;
 
+-- Name: delivery_environments delivery_environments_active_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_environments
+    ADD CONSTRAINT delivery_environments_active_revision FOREIGN KEY (environment_uid, active_revision) REFERENCES public.delivery_revisions(environment_uid, revision) ON DELETE RESTRICT;
+
 -- Name: delivery_environments delivery_environments_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_environments
     ADD CONSTRAINT delivery_environments_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_operations delivery_operations_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_operations
+    ADD CONSTRAINT delivery_operations_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_operations delivery_operations_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_operations
+    ADD CONSTRAINT delivery_operations_revision FOREIGN KEY (environment_uid, revision, operation_id) REFERENCES public.delivery_revisions(environment_uid, revision, operation_id) ON DELETE RESTRICT;
+
+-- Name: delivery_operations delivery_operations_source; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_operations
+    ADD CONSTRAINT delivery_operations_source FOREIGN KEY (source_environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
 
 -- Name: delivery_retired_uids delivery_retired_uids_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -3893,6 +4233,22 @@ CREATE POLICY delivery_environments_worker_cross_tenant ON public.delivery_envir
 -- Name: delivery_environments delivery_environments_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_environments_worker_functions ON public.delivery_environments TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_operations; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_operations ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_operations delivery_operations_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_operations_tenant_isolation ON public.delivery_operations USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_operations delivery_operations_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_operations_worker_cross_tenant ON public.delivery_operations FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_operations delivery_operations_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_operations_worker_functions ON public.delivery_operations TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: delivery_retired_uids; Type: ROW SECURITY; Schema: public; Owner: -
 
