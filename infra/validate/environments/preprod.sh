@@ -44,6 +44,7 @@ LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "early-access-waves: preprod's console runs without the early access gate and names no first wave, so there is no wave to grant and no invite the gate would need"
   "openbao-provisioning: the journey acts as OpenBao's root, and preprod revokes the root token once the initialisation is done (infra/preprod/openbao-init.sh)"
+  "cell-identity: preprod's cells get no delivery identity yet: its OpenBao has no cellIdentity until the JWT mounts read the clusters' OIDC discovery (#1641)"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -103,6 +104,9 @@ LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD=_loopscale-verify.preprod-validate
 LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE="$SECRETS_DIR/validate-dns-token"
 LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT=core
 CELL_CONTEXTS="cell-0 cell-1"
+# No cell delivers by operator on preprod yet (cell-identity is left out above).
+LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_CELLS=""
+LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_TRUST_DOMAIN=""
 # A name under the database entry's wildcard (getloopscale/loop-runtime#732): on the cells it
 # resolves to the internal load balancer, which the tenant egress policy opens on 5432.
 LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY=validate.db.preprod.getloopscale.app:5432
