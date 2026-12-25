@@ -209,10 +209,12 @@ var _ = Describe("Cell identity", Label("live", "dogfood", "cell-identity"), Ord
 			}
 			return SerialHex(served) == current[core], "serves " + SerialHex(served)
 		})).To(Succeed())
+		serving := time.Now()
 
-		// Each agent connects with its new certificate, to the gateway's new one.
+		// Each agent connects with its new certificate, to the gateway's new one: a connection
+		// opened after the gateway was seen serving it.
 		for _, cell := range cells {
-			waitForConnection(cell, current[cell], renewed)
+			waitForConnection(cell, current[cell], serving)
 		}
 
 		for kubeContext, pods := range before {
