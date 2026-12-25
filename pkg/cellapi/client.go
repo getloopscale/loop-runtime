@@ -115,7 +115,7 @@ func (c *Client) Claim(ctx context.Context, batch int32) ([]Command, error) {
 	if c.encodings != "" {
 		header = http.Header{SnapshotEncodingsHeader: {c.encodings}}
 	}
-	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch}, &out, c.maxClaimBytes, header); err != nil {
+	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch, ProtocolVersion: AgentProtocol}, &out, c.maxClaimBytes, header); err != nil {
 		return nil, err
 	}
 	return out.Commands, nil

@@ -17,13 +17,17 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/getloopscale/loop-runtime/api/internal/cellgateway"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi/cellapitest"
@@ -55,6 +59,9 @@ type recordingOutbox struct {
 	// snapshots, when set, are the canonical snapshots of the commands a claim hands out,
 	// one command each.
 	snapshots [][]byte
+	// generations, when set, are the restore generations of the commands a claim hands out,
+	// one command each.
+	generations []int64
 }
 
 func (o *recordingOutbox) record(call any) error {
@@ -168,7 +175,16 @@ func (o *recordingOutbox) Claim(_ context.Context, cellID string, lease time.Dur
 		}
 		return out, nil
 	}
-	return []ports.ClaimedDeliveryCommand{{DeliveryCommand: ports.DeliveryCommand{ID: "c-" + cellID, CellID: cellID}, ClaimID: "claim"}}, nil
+	if o.generations != nil {
+		var out []ports.ClaimedDeliveryCommand
+		for i, g := range o.generations {
+			out = append(out, ports.ClaimedDeliveryCommand{DeliveryCommand: ports.DeliveryCommand{
+				ID: fmt.Sprintf("c-%d", i), CellID: cellID,
+			}, ClaimID: fmt.Sprintf("claim-%d", i), RestoreGeneration: g})
+		}
+		return out, nil
+	}
+	return []ports.ClaimedDeliveryCommand{{DeliveryCommand: ports.DeliveryCommand{ID: "c-" + cellID, CellID: cellID}, ClaimID: "claim", RestoreGeneration: 3}}, nil
 }
 
 func (o *recordingOutbox) claimed() []string {
@@ -307,7 +323,7 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 		"no certificate": nil, "another CA": &fromOther, "server usage only": &withServerUsage,
 		"expired": &expired, "not yet valid": &future,
 	} {
-		if status, _, err := g.claim(t, g.client(cert), `{"batch":1}`); err == nil {
+		if status, _, err := g.claim(t, g.client(cert), `{"batch":1,"protocol_version":2}`); err == nil {
 			t.Errorf("%s: status %d, want the handshake refused", name, status)
 		}
 	}
@@ -315,7 +331,7 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 	tls12 := g.client(&valid)
 	tls12.Transport.(*http.Transport).TLSClientConfig.MinVersion = tls.VersionTLS12
 	tls12.Transport.(*http.Transport).TLSClientConfig.MaxVersion = tls.VersionTLS12
-	if status, _, err := g.claim(t, tls12, `{"batch":1}`); err == nil {
+	if status, _, err := g.claim(t, tls12, `{"batch":1,"protocol_version":2}`); err == nil {
 		t.Errorf("TLS 1.2: status %d, want the handshake refused", status)
 	}
 	if got := g.outbox.claimed(); len(got) != 0 {
@@ -328,7 +344,7 @@ func TestGatewayRefusesAConnectionWithoutAValidCellCertificate(t *testing.T) {
 func TestGatewayServesACellOnlyAsItsCertificateNamesIt(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active", "cell-1": "active"})
 	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
-	status, raw, err := g.claim(t, g.client(&cell0), `{"batch":2}`)
+	status, raw, err := g.claim(t, g.client(&cell0), `{"batch":2,"protocol_version":2}`)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("claim as cell-0: %d %s, %v", status, raw, err)
 	}
@@ -340,7 +356,7 @@ func TestGatewayServesACellOnlyAsItsCertificateNamesIt(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil || len(body.Commands) != 1 || body.Commands[0].ID != "c-cell-0" {
 		t.Fatalf("claim response = %+v, %v, want cell-0's command", body, err)
 	}
-	if status, _, err := g.claim(t, g.client(&cell0), `{"batch":1,"cell_id":"cell-1"}`); err != nil || status != http.StatusBadRequest {
+	if status, _, err := g.claim(t, g.client(&cell0), `{"batch":1,"protocol_version":2,"cell_id":"cell-1"}`); err != nil || status != http.StatusBadRequest {
 		t.Fatalf("claim naming cell-1 in the body: %d, %v, want 400", status, err)
 	}
 	for name, leaf := range map[string]cellapitest.Leaf{
@@ -348,7 +364,7 @@ func TestGatewayServesACellOnlyAsItsCertificateNamesIt(t *testing.T) {
 		"no URI SAN":           {Usage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}},
 	} {
 		cert, _, _ := g.cellCA.Issue(t, leaf)
-		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != http.StatusUnauthorized {
+		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1,"protocol_version":2}`); err != nil || status != http.StatusUnauthorized {
 			t.Errorf("%s: %d, %v, want 401", name, status, err)
 		}
 	}
@@ -367,7 +383,7 @@ func TestGatewayAdmitsOnlyARegisteredCellThatIsNotRetired(t *testing.T) {
 		"cell-unknown": http.StatusForbidden, "cell-down": http.StatusServiceUnavailable,
 	} {
 		cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, cellID))
-		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1}`); err != nil || status != want {
+		if status, _, err := g.claim(t, g.client(&cert), `{"batch":1,"protocol_version":2}`); err != nil || status != want {
 			t.Errorf("%s: %d, %v, want %d", cellID, status, err, want)
 		}
 	}
@@ -377,7 +393,7 @@ func TestGatewayAdmitsOnlyARegisteredCellThatIsNotRetired(t *testing.T) {
 func TestGatewayRefusesAMalformedClaimRequest(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active"})
 	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
-	for _, body := range []string{``, `{}`, `{"batch":0}`, `{"batch":9}`, `{"batch":-1}`, `not json`, `{"batch":1}{"batch":1}x`, `{"batch":1}x`, `{"batch":1}{}`, `{"batch":"1"}`} {
+	for _, body := range []string{``, `{}`, `{"batch":0,"protocol_version":2}`, `{"batch":9,"protocol_version":2}`, `{"batch":-1}`, `not json`, `{"batch":1}{"batch":1}x`, `{"batch":1}x`, `{"batch":1}{}`, `{"batch":"1"}`} {
 		if status, _, err := g.claim(t, g.client(&cell0), body); err != nil || status != http.StatusBadRequest {
 			t.Errorf("body %q: %d, %v, want 400", body, status, err)
 		}
@@ -407,7 +423,7 @@ func TestGatewaySendsGzipOnlyToACellThatReadsIt(t *testing.T) {
 	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	claim := func(header http.Header) cellapi.ClaimResponse {
 		t.Helper()
-		status, raw, err := g.postWith(t, g.client(&cell0), "/v1/cell/commands/claim", `{"batch":2}`, header)
+		status, raw, err := g.postWith(t, g.client(&cell0), "/v1/cell/commands/claim", `{"batch":2,"protocol_version":2}`, header)
 		if err != nil || status != http.StatusOK {
 			t.Fatalf("claim: %d %s, %v", status, raw, err)
 		}
@@ -452,4 +468,114 @@ func TestGatewaySendsGzipOnlyToACellThatReadsIt(t *testing.T) {
 func hexSHA256(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// The gateway hands commands only to an agent of cellapi.MinAgentProtocol or later (#1309),
+// but for one built before the restore generation, which sends no protocol version and is
+// served only while no restore is on record (the next test). Protocol 1 never existed and is
+// refused, as is the agent of no version once a restore is on record (servesLegacy): it would
+// write a release without the generation. Each refusal names the upgrade and counts against
+// the cell, so the cell whose deliveries stopped shows on its own.
+func TestGatewayRefusesAClaimFromAnAgentOfAnOlderProtocol(t *testing.T) {
+	g := startGateway(t, registry{"cell-old-agent": "active", "cell-new-agent": "active"})
+	old, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-old-agent"))
+	refusals := metrics.CellAgentProtocolRefusals.WithLabelValues("cell-old-agent")
+	before := testutil.ToFloat64(refusals)
+	for _, body := range []string{`{"batch":1,"protocol_version":1}`, `{"batch":1}`} {
+		status, raw, err := g.claim(t, g.client(&old), body)
+		if err != nil || status != http.StatusBadRequest {
+			t.Fatalf("claim %s: %d %s, %v, want 400", body, status, raw, err)
+		}
+		var answer struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil || answer.Code != "invalid_request" ||
+			!strings.Contains(answer.Error, "upgrade the cell's delivery agent") {
+			t.Fatalf("claim %s answered %s, want invalid_request naming the upgrade", body, raw)
+		}
+	}
+	if got := testutil.ToFloat64(refusals) - before; got != 2 {
+		t.Fatalf("refusals counted for cell-old-agent: %v, want 2", got)
+	}
+	// Protocol 1 is refused before the outbox is asked; the agent of no version claims, and
+	// its command, at restore generation 3, is given back at once.
+	if got := g.outbox.claimed(); len(got) != 1 {
+		t.Fatalf("the outbox was asked for %v, want one claim, the agent of no version's", got)
+	}
+	want := []any{deferCall{ports.DeliveryClaim{CellID: "cell-old-agent", CommandID: "c-cell-old-agent", ClaimID: "claim"}, 0,
+		"the cell's agent sends no protocol version and a restore is on record"}}
+	if got := g.outbox.recorded(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("replies %+v, want the claimed command given back with no delay %+v", got, want)
+	}
+
+	current, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-new-agent"))
+	status, raw, err := g.claim(t, g.client(&current), `{"batch":1,"protocol_version":2}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("claim at protocol 2: %d %s, %v", status, raw, err)
+	}
+	var body struct {
+		Commands []struct {
+			RestoreGeneration int64 `json:"restore_generation"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.Commands) != 1 || body.Commands[0].RestoreGeneration != 3 {
+		t.Fatalf("claim response %s, want the command with the outbox's restore generation 3", raw)
+	}
+	if got := testutil.ToFloat64(metrics.CellAgentProtocolRefusals.WithLabelValues("cell-new-agent")); got != 0 {
+		t.Fatalf("refusals counted for cell-new-agent: %v, want 0", got)
+	}
+}
+
+// An agent of no protocol version (cellapi.LegacyAgentProtocol) is served while no restore is
+// on record: every command it claims is at restore generation 1, which the release it writes
+// without a generation reads as. Once one command it claimed is above 1, every command of the
+// claim is given back with no delay, so the cell's upgraded agent claims them at once, and the
+// agent gets 400 (#1309).
+func TestGatewayServesAnAgentOfNoProtocolVersionOnlyWhileNoRestoreIsOnRecord(t *testing.T) {
+	g := startGateway(t, registry{"cell-legacy": "active"})
+	cert, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-legacy"))
+	served := metrics.CellAgentLegacyClaims.WithLabelValues("cell-legacy")
+	refusals := metrics.CellAgentProtocolRefusals.WithLabelValues("cell-legacy")
+	servedBefore, refusedBefore := testutil.ToFloat64(served), testutil.ToFloat64(refusals)
+
+	g.outbox.generations = []int64{1, 1}
+	status, raw, err := g.claim(t, g.client(&cert), `{"batch":2}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("claim of no version, no restore on record: %d %s, %v, want 200", status, raw, err)
+	}
+	var body struct {
+		Commands []struct {
+			ID string `json:"id"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil || len(body.Commands) != 2 {
+		t.Fatalf("claim response %s, want both commands", raw)
+	}
+	if got := g.outbox.recorded(); len(got) != 0 {
+		t.Fatalf("replies %+v to a claim served, want none", got)
+	}
+	if got := testutil.ToFloat64(served) - servedBefore; got != 1 {
+		t.Fatalf("legacy claims counted: %v, want 1", got)
+	}
+
+	g.outbox.generations = []int64{1, 2}
+	status, raw, err = g.claim(t, g.client(&cert), `{"batch":2}`)
+	if err != nil || status != http.StatusBadRequest || !strings.Contains(string(raw), "upgrade the cell's delivery agent") {
+		t.Fatalf("claim of no version, a restore on record: %d %s, %v, want 400 naming the upgrade", status, raw, err)
+	}
+	const reason = "the cell's agent sends no protocol version and a restore is on record"
+	want := []any{
+		deferCall{ports.DeliveryClaim{CellID: "cell-legacy", CommandID: "c-0", ClaimID: "claim-0"}, 0, reason},
+		deferCall{ports.DeliveryClaim{CellID: "cell-legacy", CommandID: "c-1", ClaimID: "claim-1"}, 0, reason},
+	}
+	if got := g.outbox.recorded(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("replies %+v, want every claimed command given back with no delay %+v", got, want)
+	}
+	if got := testutil.ToFloat64(refusals) - refusedBefore; got != 1 {
+		t.Fatalf("refusals counted: %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(served) - servedBefore; got != 1 {
+		t.Fatalf("legacy claims counted: %v, want 1, the refused claim not among them", got)
+	}
 }

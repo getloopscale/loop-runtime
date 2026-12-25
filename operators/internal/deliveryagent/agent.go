@@ -243,6 +243,11 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	if why := aboveOperatorLevel(cmd); why != nil {
 		return *why
 	}
+	if cmd.RestoreGeneration < 1 {
+		// The gateway serves this protocol only with the generation set; a command without
+		// it would write a release the restore fence cannot order.
+		return failWith("the command carries restore generation %d, below 1", cmd.RestoreGeneration)
+	}
 	target, why := a.target(ctx, cmd)
 	if why != nil {
 		return *why
@@ -254,7 +259,9 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	}
 	// Admit in DeliveryProtocol: only a newer key is written. An equal key is the write
 	// landed before, or the command again after a lost reply; a newer key in the cell
-	// fails the command. Either way the read-back decides.
+	// fails the command. Either way the read-back decides. An equal key at a lower restore
+	// generation is the command sent again by a restored API database: the write raises
+	// only the generation, which the cell's admission policy admits under the same revision.
 	if current != nil && want.newerThan(keyOf(current)) && current.Spec.Identity == target.identity && admitted(current) && !recorded(current) {
 		// The operator's candidate may be the admitted revision this command replaces: its
 		// outcome goes on the release first, or that candidate would hold the record for good.
@@ -262,12 +269,13 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 			return *why
 		}
 	}
-	if current == nil || want.newerThan(keyOf(current)) {
+	if current == nil || want.newerThan(keyOf(current)) ||
+		(want == keyOf(current) && cmd.RestoreGeneration > generationOf(current)) {
 		if why := a.write(ctx, cmd, target, current); why != nil {
 			return *why
 		}
 	}
-	return a.readBack(ctx, target, want)
+	return a.readBack(ctx, target, want, cmd.RestoreGeneration)
 }
 
 // recordReplaced records on the release the outcome of the revision its spec names, which
@@ -400,6 +408,10 @@ func readRelease(ctx context.Context, reader client.Reader, ns string) (*looprun
 
 func keyOf(r *loopruntimev1.EnvironmentRelease) key { return key{r.Spec.Epoch, r.Spec.Revision} }
 
+func generationOf(r *loopruntimev1.EnvironmentRelease) int64 {
+	return loopruntimev1.RestoreGenerationOf(r.Spec.RestoreGeneration)
+}
+
 // write applies the command's spec. With a current release, the apply is conditional on
 // the resourceVersion read, so a release changed since is read again on the next claim.
 // It returns an outcome only when the write's refusal settles the command; any other
@@ -415,6 +427,7 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 			ObjectMeta: metav1.ObjectMeta{Name: ReleaseName, Namespace: t.namespace},
 			Spec: loopruntimev1.EnvironmentReleaseSpec{
 				Identity: t.identity, Epoch: cmd.PlacementEpoch, Revision: cmd.Revision, Snapshot: cmd.Snapshot,
+				RestoreGeneration: cmd.RestoreGeneration,
 			},
 		}, client.FieldOwner(FieldOwner))
 	} else {
@@ -430,6 +443,9 @@ func (a *Agent) write(ctx context.Context, cmd cellapi.Command, t target, curren
 				"epoch":    cmd.PlacementEpoch,
 				"revision": cmd.Revision,
 				"snapshot": base64.StdEncoding.EncodeToString(cmd.Snapshot),
+				// Under the agent's field manager, an apply without the field would remove
+				// it; the admission policy then refuses the write as a lower generation.
+				"restoreGeneration": cmd.RestoreGeneration,
 			},
 		}}
 		err = a.cfg.Writer.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(FieldOwner), client.ForceOwnership)
@@ -468,7 +484,7 @@ func deniedByPolicy(err error) bool {
 const missingParameter = "no params found for policy binding"
 
 // readBack is AckAttempt's Read: the release as the API server holds it now.
-func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
+func (a *Agent) readBack(ctx context.Context, t target, want key, generation int64) outcome {
 	r, err := a.read(ctx, t.namespace)
 	switch {
 	case err != nil:
@@ -481,6 +497,12 @@ func (a *Agent) readBack(ctx context.Context, t target, want key) outcome {
 		return failWith("the cell holds %s, above the command's %s", keyOf(r), want)
 	case want.newerThan(keyOf(r)):
 		return giveBack(RetryWrite, "the cell holds %s after the write, below the command's %s", keyOf(r), want)
+	case generationOf(r) > generation:
+		// A restore of the API database fenced the release past the database that sent
+		// this command: the command is from before the restore.
+		return failWith("the cell holds restore generation %d, above the command's %d", generationOf(r), generation)
+	case generationOf(r) < generation:
+		return giveBack(RetryWrite, "the cell holds restore generation %d after the write, below the command's %d", generationOf(r), generation)
 	}
 	held, err := releaseDigest(r)
 	if err != nil {

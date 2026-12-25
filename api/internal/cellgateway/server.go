@@ -13,10 +13,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -195,12 +197,46 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+// refuseProtocol answers a claim of an agent older than the gateway serves, and counts it
+// against the cell, so the cell whose deliveries stopped shows on its own.
+func (cfg Config) refuseProtocol(w http.ResponseWriter, cellID string, version int32) {
+	metrics.CellAgentProtocolRefusals.WithLabelValues(cellID).Inc()
+	cfg.Logger.Warn("cell gateway: claim from an agent of an older protocol", "cell_id", cellID,
+		"protocol_version", version, "min_protocol_version", cellapi.MinAgentProtocol)
+	cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, fmt.Sprintf(
+		"the agent speaks protocol %d and this gateway hands commands to protocol %d or later once a restore is on record: upgrade the cell's delivery agent",
+		version, cellapi.MinAgentProtocol))
+}
+
+// servesLegacy reports whether an agent of LegacyAgentProtocol may take the commands it
+// claimed: only when every one is at restore generation 1, which the release it writes
+// without a generation reads as. Otherwise every command is given back at once, its lease
+// released, so the cell's upgraded agent claims it without waiting for the lease to run out.
+// A command whose give back fails stays under the lease until it expires, and is then due again.
+func (cfg Config) servesLegacy(ctx context.Context, cellID string, got []ports.ClaimedDeliveryCommand) bool {
+	if !slices.ContainsFunc(got, func(c ports.ClaimedDeliveryCommand) bool { return c.RestoreGeneration > 1 }) {
+		return true
+	}
+	for _, c := range got {
+		claim := ports.DeliveryClaim{CellID: cellID, CommandID: c.ID, ClaimID: c.ClaimID}
+		if err := cfg.Outbox.Defer(ctx, claim, 0, "the cell's agent sends no protocol version and a restore is on record"); err != nil {
+			cfg.Logger.Error("cell gateway: give back a command an agent of an older protocol claimed", "cell_id", cellID, "command_id", c.ID, "error", err)
+		}
+	}
+	return false
+}
+
 // claim hands the authenticated cell its due commands under a new claim. The cell comes
 // from the certificate only; the body says how many commands, and nothing else.
 func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	id, _ := IdentityFrom(r.Context())
 	var req cellapi.ClaimRequest
 	if !cfg.decode(w, r, "claim request", &req) {
+		return
+	}
+	legacy := req.ProtocolVersion == cellapi.LegacyAgentProtocol
+	if req.ProtocolVersion < cellapi.MinAgentProtocol && !legacy {
+		cfg.refuseProtocol(w, id.CellID, req.ProtocolVersion)
 		return
 	}
 	if req.Batch < 1 || req.Batch > cfg.MaxBatch {
@@ -212,6 +248,13 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 		cfg.Logger.Error("cell gateway: claim", "cell_id", id.CellID, "error", err)
 		cfg.writeError(w, http.StatusServiceUnavailable, cellapi.CodeUnavailable, "the outbox is unavailable")
 		return
+	}
+	if legacy && !cfg.servesLegacy(r.Context(), id.CellID, got) {
+		cfg.refuseProtocol(w, id.CellID, req.ProtocolVersion)
+		return
+	}
+	if legacy {
+		metrics.CellAgentLegacyClaims.WithLabelValues(id.CellID).Inc()
 	}
 	gzipped := readsGzip(r.Header.Values(cellapi.SnapshotEncodingsHeader))
 	out := cellapi.ClaimResponse{Commands: make([]cellapi.Command, 0, len(got))}
@@ -243,6 +286,7 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 			EnvironmentUID: c.EnvironmentUID, PlacementEpoch: c.PlacementEpoch, Revision: c.Revision,
 			Kind: string(c.Kind), OperationID: c.OperationID, OperationKind: string(c.OperationKind),
 			SnapshotDigest: c.SnapshotDigest, Snapshot: snapshot, SnapshotEncoding: encoding,
+			RestoreGeneration: c.RestoreGeneration,
 		})
 	}
 	cfg.writeJSON(w, http.StatusOK, out)

@@ -48,7 +48,7 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	gw := startCellGatewayOn(t, f, "cell-0", "cell-1", retired, "cell-not-registered")
 	// claimAs runs in goroutines too: it reports a failure as a status of 0.
 	claimAs := func(cellID string) (int, []string) {
-		resp, err := gw.client(cellID).Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8}`))
+		resp, err := gw.client(cellID).Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8,"protocol_version":2}`))
 		if err != nil {
 			t.Errorf("claim as %s: %v", cellID, err)
 			return 0, nil
@@ -205,4 +205,75 @@ func waitBlockedCountBehind(t *testing.T, pool *pgxpool.Pool, holder int32, n in
 			return
 		}
 	}
+}
+
+// The deploy upgrades the core before the cells (taskfiles/staging.yml syncs core.helmfile
+// first, then each cell): for a while the gateway of protocol 2 hears the cell's agent of
+// before it, which sends no protocol version. With a restore on record that agent is refused,
+// and the commands it claimed are given back at once: none is lost, none waits for a lease,
+// and the upgraded agent, the next to claim, takes every one at the database's generation
+// (#1309). An agent of no version is served while no restore is on record; the unit tests of
+// the gateway cover that, since this database holds the restores of other tests.
+func TestCellGatewayHoldsTheCommandsOfAnOlderAgentForTheUpgradedOne(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	generation := f.restore(t, true)
+	envs, uids := map[string]bool{}, []string{}
+	for _, name := range []string{"deploy-order-a", "deploy-order-b"} {
+		env := f.environment(t, doutTenant, name, "cell-0")
+		f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), name))
+		envs[env.UID], uids = true, append(uids, env.UID)
+	}
+	gw := startCellGatewayOn(t, f, "cell-0")
+	claim := func(body string) (int, []byte) {
+		t.Helper()
+		resp, err := gw.client("cell-0").Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("claim %s: %v", body, err)
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, raw
+	}
+
+	if status, raw := claim(`{"batch":8}`); status != http.StatusBadRequest || !strings.Contains(string(raw), "upgrade the cell's delivery agent") {
+		t.Fatalf("claim of the older agent: %d %s, want 400 naming the upgrade", status, raw)
+	}
+	var due int
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM delivery_commands
+		WHERE environment_uid = ANY($1::uuid[]) AND claim_id IS NULL AND next_attempt_at <= clock_timestamp()`, uids).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	if due != len(envs) {
+		t.Fatalf("%d commands due after the older agent's claim, want %d, none held by a lease", due, len(envs))
+	}
+
+	status, raw := claim(`{"batch":8,"protocol_version":2}`)
+	var body struct {
+		Commands []struct {
+			EnvironmentUID    string `json:"environment_uid"`
+			RestoreGeneration int64  `json:"restore_generation"`
+		} `json:"commands"`
+	}
+	if status != http.StatusOK {
+		t.Fatalf("claim of the upgraded agent: %d %s, want 200", status, raw)
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, c := range body.Commands {
+		if c.RestoreGeneration != generation {
+			t.Fatalf("command of %s at restore generation %d, want %d", c.EnvironmentUID, c.RestoreGeneration, generation)
+		}
+		if envs[c.EnvironmentUID] {
+			got[c.EnvironmentUID] = true
+		}
+	}
+	if len(got) != len(envs) {
+		t.Fatalf("the upgraded agent claimed %v of %v", got, envs)
+	}
+	gw.stop(t)
 }
