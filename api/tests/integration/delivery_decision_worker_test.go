@@ -465,6 +465,32 @@ func TestTheDecisionWorkerDecidesUnderReadCommitted(t *testing.T) {
 	f := newDecisionFixture(t)
 	w := decisionWorker(f)
 	env, op, rev := f.certified(t, w, "dw-isolation")
+	written := f.recordIsolation(t, "platform_events", "NEW.idempotency_key LIKE 'delivery/' || '"+env.UID+"' || '/%'")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	if got := written(); got != "read committed" {
+		t.Fatalf("the terminal was written under %q; want read committed", got)
+	}
+	f.succeededOnce(t, env, op, rev)
+}
+
+// The request runs in a transaction of its own under READ COMMITTED too.
+func TestTheDecisionWorkerRequestsUnderReadCommitted(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.newDeployed(t, "dw-request-isolation", "web")
+	f.observe(t, "cell-0", uuid.NewString(), 1)
+	written := f.recordIsolation(t, "delivery_certification_requests", "NEW.environment_uid = '"+env.UID+"'::uuid")
+	wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+	if got := written(); got != "read committed" {
+		t.Fatalf("the request was written under %q; want read committed", got)
+	}
+}
+
+// recordIsolation makes the worker role's sessions default to REPEATABLE READ and records
+// the isolation of each insert into table that matches when; the returned function reads
+// the one recorded.
+func (f decisionFixture) recordIsolation(t *testing.T, table, when string) func() string {
+	t.Helper()
 	ctx := context.Background()
 	name := "dw_iso_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	for _, q := range []string{
@@ -472,8 +498,7 @@ func TestTheDecisionWorkerDecidesUnderReadCommitted(t *testing.T) {
 		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 			SET search_path = pg_catalog, public AS $$
 			BEGIN INSERT INTO %s VALUES (current_setting('transaction_isolation')); RETURN NEW; END $$`, name, name),
-		fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON platform_events FOR EACH ROW
-			WHEN (NEW.idempotency_key LIKE 'delivery/' || '%s' || '/%%') EXECUTE FUNCTION %s()`, name, env.UID, name),
+		fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s FOR EACH ROW WHEN (%s) EXECUTE FUNCTION %s()`, name, table, when, name),
 		`ALTER ROLE loop_runtime_worker SET default_transaction_isolation = 'repeatable read'`,
 	} {
 		if _, err := f.admin.Exec(ctx, q); err != nil {
@@ -482,7 +507,7 @@ func TestTheDecisionWorkerDecidesUnderReadCommitted(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		for _, q := range []string{`ALTER ROLE loop_runtime_worker RESET default_transaction_isolation`,
-			`DROP TRIGGER IF EXISTS ` + name + ` ON platform_events`, `DROP FUNCTION IF EXISTS ` + name + `()`,
+			`DROP TRIGGER IF EXISTS ` + name + ` ON ` + table, `DROP FUNCTION IF EXISTS ` + name + `()`,
 			`DROP TABLE IF EXISTS ` + name} {
 			if _, err := f.admin.Exec(context.Background(), q); err != nil {
 				t.Errorf("%s: %v", q, err)
@@ -496,12 +521,14 @@ func TestTheDecisionWorkerDecidesUnderReadCommitted(t *testing.T) {
 	if err := f.worker.QueryRow(ctx, `SHOW default_transaction_isolation`).Scan(&def); err != nil || def != "repeatable read" {
 		t.Fatalf("the worker's default isolation = %q, %v; want repeatable read", def, err)
 	}
-	wantPass(t, w, env, ports.DeliveryDecisionActivated)
-	var got string
-	if err := f.admin.QueryRow(ctx, `SELECT isolation FROM `+name).Scan(&got); err != nil || got != "read committed" {
-		t.Fatalf("the terminal was written under %q, %v; want read committed", got, err)
+	return func() string {
+		t.Helper()
+		var got string
+		if err := f.admin.QueryRow(context.Background(), `SELECT isolation FROM `+name).Scan(&got); err != nil {
+			t.Fatalf("read the recorded isolation: %v", err)
+		}
+		return got
 	}
-	f.succeededOnce(t, env, op, rev)
 }
 
 // The request is the same kind of transaction as the decision: repeated on a transient
@@ -628,6 +655,13 @@ func TestADecisionWorkerPassIsNotHeldUpByOneEnvironment(t *testing.T) {
 			t.Fatalf("%s was not decided in %s while %s waited", free.env.UID, failAfter, held.env.UID)
 		}
 	}
+	var stillWaiting bool
+	if err := f.admin.QueryRow(context.Background(), `SELECT $1::int = ANY (pg_blocking_pids($2))`, holder, waiter).Scan(&stillWaiting); err != nil {
+		t.Fatal(err)
+	}
+	if !stillWaiting {
+		t.Fatalf("backend %d no longer waits on the held environment: the free one was not decided alongside it", waiter)
+	}
 	f.succeededOnce(t, free.env, free.op, free.rev)
 	if err := hold.Rollback(context.Background()); err != nil {
 		t.Fatal(err)
@@ -636,7 +670,6 @@ func TestADecisionWorkerPassIsNotHeldUpByOneEnvironment(t *testing.T) {
 	if p.err != nil {
 		t.Fatalf("pass: %v", p.err)
 	}
-	f.waitGone(t, waiter)
 	if r, ok := resultOf(p.results, held.env); !ok || r.Err != nil {
 		t.Fatalf("held environment = %+v (taken %v), want a decision once let go", r, ok)
 	}
