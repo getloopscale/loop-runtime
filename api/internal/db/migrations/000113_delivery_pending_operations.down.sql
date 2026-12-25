@@ -7,9 +7,27 @@
 
 BEGIN;
 
--- The environments' table first, as the runtime and the up migration lock it.
-LOCK TABLE delivery_environments IN ACCESS EXCLUSIVE MODE;
-LOCK TABLE delivery_operations IN ACCESS EXCLUSIVE MODE;
+-- The tables this migration changes, both at once and never waiting while it holds one of
+-- them, as 000107 takes its tables: a transaction that read delivery_operations and then
+-- calls a function that locks delivery_environments would otherwise close a cycle with it.
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '5 minutes';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE delivery_environments, delivery_operations IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION 'the rollback of 000113 could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END
+$$;
 
 -- The forced row security is set aside for the check, as only the owner can: without a
 -- tenant scope the owner would see no row.
@@ -390,6 +408,7 @@ DROP FUNCTION delivery_append_revision(UUID, UUID, TEXT, TEXT, BYTEA);
 
 DROP INDEX delivery_operations_one_pending;
 ALTER TABLE delivery_operations
+    DROP CONSTRAINT delivery_operations_operation_id_check,
     DROP CONSTRAINT delivery_operations_pending,
     DROP CONSTRAINT delivery_operations_finished,
     ADD CONSTRAINT delivery_operations_finished

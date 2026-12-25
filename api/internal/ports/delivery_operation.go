@@ -84,7 +84,7 @@ type DeliveryRequestAnswer struct {
 	// Revision is the operation's revision, 0 while it has none (revisions start at 1).
 	Revision int64
 	// SupersededOperationID is the operation that waited and ended as superseded by this
-	// one, empty when none did.
+	// one when it was recorded, empty when none did. A replay answers it too.
 	SupersededOperationID string
 }
 
