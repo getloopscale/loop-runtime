@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -45,9 +46,10 @@ import (
 // object that is not the environment's was written, deleted or adopted, as the API server
 // shows them and as the operator's own writes show (releaseprop.Check).
 //
-// Today the operator is primitiveSequenceDriver, which stands in for releaseapply's Effects:
-// these tests prove the oracle, the generator and the fault injector, and do not meet the
-// phase 4 criterion until they run against releaseapply.Reconciler.
+// The operator is sequenceOperator: the production releaseapply.Reconciler and Applier up to a
+// revision applied or stalled, and lifecycleStandIn for its confirmation, abandonment and the
+// retirement of its roots, which no production code does yet. The phase 4 criterion is met
+// once lifecycleStandIn gives way to them.
 
 // propertySequences is how many sequences TestRandomReleaseSequences runs in CI, from seed
 // firstSeed on. A longer run sets RELEASEPROP_SEQUENCES and RELEASEPROP_FIRST_SEED; one
@@ -85,8 +87,9 @@ func newUUID(t *testing.T) string {
 func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	t.Helper()
 	ctx := context.Background()
-	e := &sequenceEnv{env: environmentName(prefix), identity: loopruntimev1.EnvironmentIdentity{
-		TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
+	e := &sequenceEnv{identity: loopruntimev1.EnvironmentIdentity{TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
+	// The operator keeps an environment's records under its UID (releaseapply.Environment).
+	e.env = e.identity.EnvironmentUID
 	var err error
 	if e.ns, err = namespace(ctx, prefix, e.env); err != nil {
 		t.Fatal(err)
@@ -196,12 +199,12 @@ func operatorConfig(t *testing.T, in *releaseprop.Injector, log releaseapply.Eff
 // indeterminate effect of the log.
 func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) []releaseapply.Effect {
 	t.Helper()
-	s := e.write(t, r)
-	ctx := releaseapply.WithRelease(context.Background(), e.release, r.Revision)
+	e.write(t, r)
+	ctx := context.Background()
 	in := releaseprop.NewInjector(r.Faults)
 	log := &effectLog{}
-	operator := func() *primitiveSequenceDriver {
-		d, err := newPrimitiveSequenceDriver(operatorConfig(t, in, log), e.env, e.ns, e.identity, e.release)
+	operator := func() *sequenceOperator {
+		d, err := newSequenceOperator(operatorConfig(t, in, log), e.env, e.ns)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +221,7 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 		if step == maxSteps || time.Now().After(deadline) {
 			t.Fatalf("%s\nrelease %d did not settle after %d steps; the last error: %v\nthe writes of the release:\n%s", what, r.Revision, step, last, trace(in, log.all()))
 		}
-		settled, err := d.step(ctx, r.Revision, s)
+		settled, err := d.step(ctx, r.Revision)
 		if settled {
 			// The settle time of every release, read from the CI log to size the deadline.
 			t.Logf("releaseprop: release %d settled in %s after %d steps", r.Revision, time.Since(start).Round(time.Millisecond), step+1)
@@ -233,6 +236,9 @@ func (e *sequenceEnv) deliver(t *testing.T, what string, r releaseprop.Release) 
 			last = err
 			time.Sleep(100 * time.Millisecond)
 		}
+	}
+	if c := e.stall(t); c != nil && !r.Fails() {
+		t.Fatalf("%s\nrelease %d stalled with %s, and the sequence expects it to run: %s\nthe writes of the release:\n%s", what, r.Revision, c.Reason, c.Message, trace(in, log.all()))
 	}
 	if fired := in.Fired(); !slices.Equal(fired, r.Faults) {
 		t.Fatalf("%s\nrelease %d fired faults %v of %v: the bound on its writes is wrong (it sent %d)", what, r.Revision, fired, r.Faults, in.Writes())
@@ -278,11 +284,21 @@ func trace(in *releaseprop.Injector, effects []releaseapply.Effect) string {
 }
 
 // definitive is an error no later step of the operator can change: the API server's roles or
-// schema refused the write (an invalid object of the snapshot is the operator's to abandon, so
-// one that reaches here was not handled), or the roots' record lost a root. Only what can
-// converge (a conflict, a write whose answer is unknown, the garbage collector) is retried.
+// schema refused the write (an invalid object of the snapshot is the effects' to stall on, so
+// one that reaches here was not handled). Only what can converge (a conflict, a write whose
+// answer is unknown, an open attempt, the garbage collector) is retried.
 func definitive(err error) bool {
-	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || errors.Is(err, errRootWithoutUID)
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err)
+}
+
+// stall is the Stalled condition of the release's current generation, if the effects set one.
+func (e *sequenceEnv) stall(t *testing.T) *metav1.Condition {
+	t.Helper()
+	release := &loopruntimev1.EnvironmentRelease{}
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: e.ns, Name: releaseName}, release); err != nil {
+		t.Fatal(err)
+	}
+	return stalled(release)
 }
 
 // rootsOf reads the environment's roots.

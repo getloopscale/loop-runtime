@@ -10,25 +10,38 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// substitute is the stand-in of releaseapply's Effects that the release sequence tests drive
-// while no code implements Effects.
-const substitute = "../kindtest/release_sequence_driver_test.go"
+const (
+	// standIn takes the steps after the effects that no production code takes yet: confirm,
+	// abandon, retire.
+	standIn = "../kindtest/release_sequence_lifecycle_test.go"
+	// sequenceOperator is the operator the release sequence tests run.
+	sequenceOperator = "../kindtest/release_sequence_operator_test.go"
+	// rootsPackage defines the lifecycle steps the stand-in calls.
+	rootsPackage = "../roots"
+)
 
-// effectsImplementations returns what in the operator module's code, outside tests, looks like
-// an implementation of releaseapply.Effects: a method Apply of two parameters and two results,
-// the second an error, whatever the types are named or aliased, or a declaration of a value of
-// type Effects. It reads the source, not the types, so it errs towards finding one.
-func effectsImplementations(t *testing.T, root string) []string {
+// lifecycleSteps are the methods of roots.Store the stand-in calls in place of production
+// code.
+var lifecycleSteps = []string{"Confirm", "Abandon", "PlanRetire", "CommitRetire"}
+
+// lifecycleCalls returns the calls of a method named like a lifecycle step in the operator
+// module's code, outside tests and outside the roots package that defines them. It reads the
+// source, not the types, so it errs towards finding one.
+func lifecycleCalls(t *testing.T, root, skip string) []string {
 	t.Helper()
 	var found []string
 	fset := token.NewFileSet()
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && skip != "" && filepath.Clean(path) == filepath.Clean(skip) {
+			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
@@ -37,21 +50,14 @@ func effectsImplementations(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
-		for _, decl := range f.Decls {
-			switch decl := decl.(type) {
-			case *ast.FuncDecl:
-				if decl.Recv != nil && decl.Name.Name == "Apply" && decl.Type.Params.NumFields() == 2 && returnsResultAndError(decl.Type.Results) {
-					found = append(found, fset.Position(decl.Pos()).String())
-				}
-			case *ast.GenDecl:
-				// var _ releaseapply.Effects = ..., the usual proof that a type implements it.
-				for _, spec := range decl.Specs {
-					if vs, ok := spec.(*ast.ValueSpec); ok && vs.Type != nil && typeName(vs.Type) == "Effects" {
-						found = append(found, fset.Position(vs.Pos()).String())
-					}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && slices.Contains(lifecycleSteps, sel.Sel.Name) {
+					found = append(found, fset.Position(call.Pos()).String()+" "+sel.Sel.Name)
 				}
 			}
-		}
+			return true
+		})
 		return nil
 	})
 	if err != nil {
@@ -60,71 +66,77 @@ func effectsImplementations(t *testing.T, root string) []string {
 	return found
 }
 
-// The stand-in goes with the change that brings the real Effects: from then on the release
-// sequence tests must drive releaseapply.Reconciler, and the stand-in would let them pass on
-// code production never runs.
-func TestPrimitiveDriverLeavesWithTheRealEffects(t *testing.T) {
-	impls := effectsImplementations(t, "../..")
-	if _, err := os.Stat(substitute); err == nil && len(impls) > 0 {
-		t.Fatalf("releaseapply.Effects is implemented at %v, and the stand-in %s is still there: "+
-			"run the release sequence tests against releaseapply.Reconciler with the real Effects, and remove primitiveSequenceDriver", impls, substitute)
+// The stand-in goes with the change that brings these steps to production: from then on the
+// release sequence tests must run them, and the stand-in would let the tests pass on code
+// production never runs.
+func TestLifecycleStandInLeavesWithTheRealLifecycle(t *testing.T) {
+	calls := lifecycleCalls(t, "../..", rootsPackage)
+	if _, err := os.Stat(standIn); err == nil && len(calls) > 0 {
+		t.Fatalf("production code takes the lifecycle steps at %v, and the stand-in %s is still there: "+
+			"run the release sequence tests through that code, and remove lifecycleStandIn", calls, standIn)
 	} else if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 }
 
-// returnsResultAndError reports whether results are two, the second an error: the shape of
-// (reconcile.Result, error) under any alias of the first.
-func returnsResultAndError(results *ast.FieldList) bool {
-	if results.NumFields() != 2 {
-		return false
-	}
-	var types []ast.Expr
-	for _, f := range results.List {
-		n := len(f.Names)
-		if n == 0 {
-			n = 1
-		}
-		for range n {
-			types = append(types, f.Type)
-		}
-	}
-	// The first result's name is left alone: an alias of reconcile.Result may be named anything.
-	return typeName(types[1]) == "error"
-}
-
-// typeName is the name of a type expression without its package.
-func typeName(e ast.Expr) string {
-	switch e := e.(type) {
-	case *ast.Ident:
-		return e.Name
-	case *ast.SelectorExpr:
-		return e.Sel.Name
-	}
-	return ""
-}
-
-// The search finds an implementation of Effects, so the check above can fail.
-func TestEffectsImplementationsAreFound(t *testing.T) {
+// The search finds a lifecycle step called outside the roots package, so the check above can
+// fail.
+func TestLifecycleCallsAreFound(t *testing.T) {
 	dir := t.TempDir()
-	src := "package effects\n\nimport (\n\t\"context\"\n\n\tloopruntimev1 \"x/api/v1\"\n\t\"sigs.k8s.io/controller-runtime/pkg/reconcile\"\n)\n\n" +
-		"type real struct{}\n\nfunc (real) Apply(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {\n\treturn reconcile.Result{}, nil\n}\n"
-	if err := os.WriteFile(filepath.Join(dir, "effects.go"), []byte(src), 0o600); err != nil {
+	write := func(name, src string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := "package p\n\nfunc f(s interface{ Confirm() error }) error { return s.Confirm() }\n"
+	write("internal/releaseapply/confirm.go", call)
+	write("internal/releaseapply/confirm_test.go", call)
+	write("internal/roots/lifecycle.go", call)
+	got := lifecycleCalls(t, dir, filepath.Join(dir, "internal/roots"))
+	if len(got) != 1 || !strings.Contains(got[0], "releaseapply/confirm.go") {
+		t.Fatalf("found %v, want only the call of internal/releaseapply/confirm.go", got)
+	}
+}
+
+// The release sequence tests run the production reconciler and effects, and nothing in them
+// stands in for releaseapply.Effects.
+func TestTheSequencesRunTheProductionEffects(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), sequenceOperator, nil, parser.SkipObjectResolution)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "effects_test.go"), []byte(strings.Replace(src, "real", "fake", 2)), 0o600); err != nil {
+	used := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "releaseapply" {
+				used[sel.Sel.Name] = true
+			}
+		}
+		return true
+	})
+	for _, name := range []string{"Applier", "Reconciler", "New"} {
+		if !used[name] {
+			t.Errorf("%s does not use releaseapply.%s", sequenceOperator, name)
+		}
+	}
+	files, err := filepath.Glob("../kindtest/*_test.go")
+	if err != nil {
 		t.Fatal(err)
 	}
-	aliased := "package effects\n\nimport \"context\"\n\ntype Release = struct{}\n\ntype ApplyResult struct{}\n\ntype aliased struct{}\n\n" +
-		"func (aliased) Apply(context.Context, *Release) (ApplyResult, error) { return ApplyResult{}, nil }\n"
-	if err := os.MkdirAll(filepath.Join(dir, "cmd"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "cmd", "aliased.go"), []byte(aliased), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got := effectsImplementations(t, dir)
-	if len(got) != 2 || !strings.Contains(strings.Join(got, " "), "effects.go") || !strings.Contains(strings.Join(got, " "), "aliased.go") {
-		t.Fatalf("found %v, want the method of effects.go and the aliased one of cmd/aliased.go", got)
+	fset := token.NewFileSet()
+	for _, file := range files {
+		f, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil && fn.Name.Name == "Apply" && fn.Type.Params.NumFields() == 2 && fn.Type.Results.NumFields() == 2 {
+				t.Errorf("%s: a method Apply of the shape of releaseapply.Effects stands in for the production effects", fset.Position(fn.Pos()))
+			}
+		}
 	}
 }
