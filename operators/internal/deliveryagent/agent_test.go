@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -49,10 +50,52 @@ func runMain(m *testing.M) int {
 	defer t.cleanup()
 	cell = celltest.Start(t)
 	agent = cell.As(t, celltest.ServiceAccount(celltest.AgentSA))
+	if !t.failed {
+		allowDeletingRecords(t)
+	}
 	if t.failed {
 		return 1
 	}
 	return m.Run()
+}
+
+// allowDeletingRecords takes away the cell's policy that only the namespace controller deletes
+// a release or a registration (loop-runtime-delivery-records-deletion), and returns once the
+// API server no longer applies it. These tests replace a release, and remove the
+// registrations they add, by hand, to exercise how the agent reads them back; the policy itself
+// is proven in internal/deliveryadmission, and the agent never deletes either object.
+func allowDeletingRecords(t *mainT) {
+	ctx := context.Background()
+	const policy = "loop-runtime-delivery-records-deletion"
+	if err := cell.Admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: policy}}); err != nil {
+		t.Errorf("delete the binding of %s: %v", policy, err)
+		return
+	}
+	probe := &loopruntimev1.EnvironmentRegistration{
+		ObjectMeta: metav1.ObjectMeta{Name: "deletion-probe", Namespace: celltest.PlatformNamespace},
+		Spec: loopruntimev1.EnvironmentRegistrationSpec{
+			Identity: loopruntimev1.EnvironmentIdentity{TenantID: "tn-probe", ProjectID: "probe", EnvironmentUID: uuidFor(0x0f, 1)},
+			CellID:   "probe", Epoch: 1,
+			Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: "probe", UID: "probe", Role: loopruntimev1.NamespaceRoleApp}},
+			ExecutionProfile: testProfile, Limits: testLimits,
+		},
+	}
+	if err := cell.Admin.Create(ctx, probe); err != nil {
+		t.Errorf("create the deletion probe: %v", err)
+		return
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := cell.Admin.Delete(ctx, probe)
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("the API server still applies %s 30s after its binding was deleted: %v", policy, err)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // mainT lets TestMain start the shared API server with the helpers tests use.

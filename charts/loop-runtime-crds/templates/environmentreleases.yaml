@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
-    runtime.getloopscale.com/schema-generation: "2"
+    runtime.getloopscale.com/schema-generation: "3"
 spec:
   group: runtime.getloopscale.com
   names:
@@ -81,6 +81,14 @@ spec:
                 - projectID
                 - tenantID
                 type: object
+              restoreGeneration:
+                description: |-
+                  RestoreGeneration is the restore generation of the command that wrote this spec, or
+                  of the restore's fence (see EnvironmentRegistrationSpec.RestoreGeneration). The
+                  admission policy refuses an UPDATE that lowers it. Absent reads as 1.
+                format: int64
+                minimum: 1
+                type: integer
               revision:
                 format: int64
                 minimum: 1
