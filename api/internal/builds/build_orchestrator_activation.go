@@ -48,6 +48,36 @@ func (o *BuildOrchestrator) failOnFinalActivationError(ctx context.Context, buil
 	return o.failOnUndeliveredSecrets(ctx, build, activationErr) || o.failOnRefusedDelivery(ctx, build, activationErr)
 }
 
+// deliveredDespiteConflict reports whether the outbox refused this activation because an
+// earlier activation of the same build delivered it. The deploy's operation is derived from
+// the build, and its release and operation commit together, so a conflict on a build whose
+// recorded release a delivery operation names means that release's deploy runs: two
+// activators raced, or one stopped between its commit and marking the build. A failed
+// lookup answers false, and the build fails on the conflict as before.
+func (o *BuildOrchestrator) deliveredDespiteConflict(ctx context.Context, build *db.Build, activationErr error) bool {
+	if o.deliveredReleases == nil || !errors.Is(activationErr, ports.ErrDeliveryOperationConflict) {
+		return false
+	}
+	existing, err := o.releaseStore.GetLatestByBuildID(ctx, build.ID)
+	if err != nil || existing == nil {
+		if err != nil {
+			slog.Error("deploy conflict: failed to read the build's release", "build_id", build.ID, "error", err)
+		}
+		return false
+	}
+	delivered, err := o.deliveredReleases.ReleaseHasDeliveryOperation(ctx, existing.TenantID, existing.ID)
+	if err != nil {
+		slog.Error("deploy conflict: failed to read whether the release was delivered through the outbox",
+			"build_id", build.ID, "release_id", existing.ID, "error", err)
+		return false
+	}
+	if delivered {
+		slog.Warn("deploy conflict: an earlier activation delivered the build, completing it",
+			"build_id", build.ID, "release_id", existing.ID, "error", activationErr)
+	}
+	return delivered
+}
+
 // failOnRefusedDelivery fails a build whose deploy the delivery outbox refused, with the
 // refusal's code in the build.failed event and its code and message in the build's error.
 // Neither refusal is transient: a recovering environment takes no deploy until an operator
