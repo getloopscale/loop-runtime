@@ -164,8 +164,7 @@ func prepareDatabase(t *testing.T, env environment, host, port, masterDSN string
 // kubeconfig: loop-runtime-api does not start without either.
 func installCell(t *testing.T, env environment) {
 	t.Helper()
-	crdChart := filepath.Join(repoRoot(t), "charts/loop-runtime-crds")
-	run(t, nil, "helm", "dependency", "build", crdChart)
+	crdChart := chartCopy(t, "loop-runtime-crds")
 	crds := run(t, nil, "helm", "template", "loop-runtime-crds", crdChart)
 	run(t, []byte(crds), "kubectl", "apply", "--server-side", "-f", "-")
 	run(t, nil, "kubectl", "wait", "crd", "clustercredentials.runtime.getloopscale.com", "--for=condition=Established", "--timeout=60s")
@@ -185,8 +184,7 @@ func installLoopRuntimeAPI(t *testing.T, env environment, apiDSN, workerDSN stri
 	if !found || !tagged {
 		t.Fatalf("LOOP_RUNTIME_API_IMAGE %q is not <registry>/<repository>:<tag>", env.image)
 	}
-	chart := filepath.Join(repoRoot(t), "charts/loop-runtime-api")
-	run(t, nil, "helm", "dependency", "build", chart)
+	chart := chartCopy(t, "loop-runtime-api")
 	run(t, nil, "helm", "upgrade", "--install", "loop-runtime-api", chart, "-n", namespace,
 		"-f", filepath.Join(testdata(t), "values.yaml"),
 		"--set", "global.registry="+registry, "--set", "image.repository="+repository, "--set", "image.tag="+tag,

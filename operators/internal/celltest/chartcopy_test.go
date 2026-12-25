@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
+	"github.com/getloopscale/loop-runtime/pkg/chartcopy"
 )
 
 // renderers is how many test processes render the same chart at once in
@@ -51,7 +52,7 @@ func TestHelmTemplateNeverWritesTheRepositoryChart(t *testing.T) {
 	for i := range renderers {
 		wg.Go(func() {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestHelmTemplateRendersTheCRDChart$", "-test.count=1") //nolint:gosec // G204: this test binary
-			cmd.Env = append(os.Environ(), "CELLTEST_CHART_CACHE="+cache)
+			cmd.Env = append(os.Environ(), chartcopy.CacheEnv+"="+cache)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				errs[i] = fmt.Errorf("renderer %d: %w:\n%s", i, err, out)
 			}
