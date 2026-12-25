@@ -29,7 +29,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestARecoveryEndsItsHandBackOnItsAnswer"},
 		Cause:    "after the denied hand back, want its answer to end it"},
 	{Name: "a stalled release leaves its last status write open", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "if _, err := a.statusWriter(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {", To: "if _, err := (*barrier.Writer)(nil), error(nil); errors.Is(err, barrier.ErrAttemptPending) {"}},
+		{File: "effects.go", From: "if _, err := a.endAttempts(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {", To: "if _, err := (*barrier.Writer)(nil), error(nil); errors.Is(err, barrier.ErrAttemptPending) {"}},
 		CaughtBy: []string{"TestAStalledReleaseEndsItsLastStatusWrite"},
 		Cause:    "open on a stalled release after its pass"},
 	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
@@ -57,11 +57,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
 		Cause:    "must name its attempt in its field manager"},
 	{Name: "the status write does not follow its read", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "barrier.Status())"}},
+		{File: "effects.go", From: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status())"}},
 		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
 		Cause:    "RecordStatus on a read the status moved past"},
 	{Name: "the status is applied to the object", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "FieldManagerStatus, barrier.Status(), barrier.Follows(", To: "FieldManagerStatus, barrier.Follows("}},
+		{File: "effects.go", From: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(", To: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Follows("}},
 		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
 		Cause:    "want the Stalled condition the write set"},
 	{Name: "the hand back of the status leaves it on the object", Edits: []mutationtest.Edit{
