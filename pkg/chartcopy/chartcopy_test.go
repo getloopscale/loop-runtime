@@ -74,3 +74,75 @@ func TestContentKeyFollowsTheSources(t *testing.T) {
 		t.Error("the key did not change with a new template")
 	}
 }
+
+// A chart of this repository may link a directory from elsewhere in the tree, as
+// loop-runtime-monitoring links its dashboards and rules, and helm reads through the link. The
+// copy holds the linked files themselves, and the key follows them.
+func TestResolveFollowsALinkedDirectory(t *testing.T) {
+	t.Setenv(CacheEnv, t.TempDir())
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared", "dashboards")
+	if err := os.MkdirAll(shared, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shared, "api.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(root, "charts", "app")
+	writeChart(t, chart, "apiVersion: v2\nname: app\nversion: 0.1.0\n")
+	if err := os.Symlink(filepath.Join("..", "..", "shared", "dashboards"), filepath.Join(chart, "dashboards")); err != nil {
+		t.Fatal(err)
+	}
+	first, err := contentKey([]string{chart})
+	if err != nil {
+		t.Fatalf("contentKey of a chart with a linked directory: %v", err)
+	}
+	copied, err := Copy(t.TempDir(), chart)
+	if err != nil {
+		t.Fatalf("Copy of a chart with a linked directory: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(copied, "dashboards", "api.json"))
+	if err != nil {
+		t.Fatalf("the copy lacks the linked file: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("the copy of the linked file has mode %v, want a regular file", info.Mode())
+	}
+	if err := os.WriteFile(filepath.Join(shared, "api.json"), []byte(`{"title":"API"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := contentKey([]string{chart}); err != nil || second == first {
+		t.Errorf("contentKey after the linked file changed = %q, %v; want a key other than %q", second, err, first)
+	}
+}
+
+// helmfile changes into infra/helmfile and renders ../../charts/<chart> there with --skip-deps.
+// In the view, that path is the chart with its dependencies built, the other entries are the
+// repository's own, and the repository's chart is left as it was.
+func TestRepositoryLinksTheBuiltCharts(t *testing.T) {
+	t.Setenv(CacheEnv, t.TempDir())
+	root := t.TempDir()
+	writeChart(t, filepath.Join(root, "charts", "common"), "apiVersion: v2\nname: common\nversion: 0.1.0\ntype: library\n")
+	writeChart(t, filepath.Join(root, "charts", "app"), "apiVersion: v2\nname: app\nversion: 0.1.0\ndependencies:\n  - name: common\n    version: 0.1.0\n    repository: \"file://../common\"\n")
+	if err := os.WriteFile(filepath.Join(root, "charts", "README"), []byte("charts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "infra", "helmfile"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	view := t.TempDir()
+	if err := Repository(root, view, filepath.Join("infra", "helmfile")); err != nil {
+		t.Fatalf("Repository: %v", err)
+	}
+	// helmfile changes into infra/helmfile, and the kernel resolves ../.. from there.
+	t.Chdir(filepath.Join(view, "infra", "helmfile"))
+	if _, err := os.Stat(filepath.Join("..", "..", "charts", "app", "charts", "common-0.1.0.tgz")); err != nil {
+		t.Errorf("the chart helmfile finds from infra/helmfile has no built dependency: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(view, "charts", "README")); err != nil {
+		t.Errorf("the view lacks a file of charts/ that is not a chart: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "charts", "app", "charts")); err == nil {
+		t.Error("Repository built the dependencies in the repository's chart")
+	}
+}
