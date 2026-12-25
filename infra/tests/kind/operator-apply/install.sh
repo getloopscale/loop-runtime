@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 # Copyright 2025-2026 The LoopRuntime Authors
-# Creates the kind cluster the operator kind tests run against: the Kubernetes version of the
-# cells, the API server audit log with the policy EKS uses, and the controllers the tests
+# Creates the kind cluster the operator kind tests run against: the node of the platform's
+# Kubernetes version (KIND_NODE_IMAGE of infra/kubernetes/version.conf), the API server audit log with the policy EKS uses, and the controllers the tests
 # need from a cell (cert-manager, External Secrets, Traefik with two replicas, the Argo Rollouts
 # controller, which runs AnalysisRuns, KEDA and its HTTP add-on) at the chart versions the cell helmfile installs, with the
 # platform's own values. Every chart package is checked against its sha256 before helm reads
@@ -18,6 +18,9 @@ helmfile=$repo/infra/helmfile/cell.helmfile.yaml.gotmpl
 lock=$repo/infra/helmfile/environments/preprod.charts.lock
 work=$(mktemp -d)
 node="$cluster-control-plane"
+# KIND_NODE_IMAGE, the node of the platform's Kubernetes minor.
+# shellcheck source=SCRIPTDIR/../../../kubernetes/version.conf
+. "$repo/infra/kubernetes/version.conf"
 
 # The version the cell helmfile pins on the line after `chart: <ref>`.
 chart_version() {
@@ -60,7 +63,7 @@ if kind get clusters | grep -qx "$cluster"; then
 fi
 sudo rm -rf "$audit_dir"
 mkdir -p "$audit_dir"
-kind create cluster --name "$cluster" --config "$here/kind.yaml" --wait 120s
+kind create cluster --name "$cluster" --config "$here/kind.yaml" --image "$KIND_NODE_IMAGE" --wait 120s
 
 # The tests read the in-flight sidecars as the operator does, at the pods' addresses, but they
 # run on the runner: route the node's pod range through the node. A route the host already has

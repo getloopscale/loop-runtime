@@ -17,7 +17,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -247,9 +246,7 @@ func TestInstallToolsSkipsADestinationThatHoldsTheLock(t *testing.T) {
 }
 
 // Staging and preprod install the same tools: nothing outside infra/tools downloads one of the
-// lock's tools by itself, and the staging host installs them with the lock's installer. The one
-// exception is staging's kubectl while its clusters run a minor that the lock's kubectl does not
-// support (#658); it must go once staging's declared Kubernetes version reaches 1.36.
+// lock's tools by itself, and the staging host installs them with the lock's installer.
 func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
 	root := repoRoot()
 	staging, err := os.ReadFile(filepath.Join(root, "taskfiles", "staging.yml"))
@@ -257,16 +254,6 @@ func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	stagingText := string(staging)
-	kubectlException := strings.Contains(stagingText, "STAGING_KUBECTL_EXCEPTION")
-	if kubectlException {
-		declared := regexp.MustCompile(`(?m)^\s*STAGING_KUBERNETES_VERSION:\s*"?1\.(\d+)"?\s*$`).FindStringSubmatch(stagingText)
-		if declared == nil {
-			t.Fatal("taskfiles/staging.yml keeps its own kubectl but declares no STAGING_KUBERNETES_VERSION")
-		}
-		if minor, _ := strconv.Atoi(declared[1]); minor >= 36 {
-			t.Errorf("staging runs Kubernetes 1.%d, which the lock's kubectl supports: drop the kubectl exception of staging:host:tools (#658)", minor)
-		}
-	}
 	ownDownload := regexp.MustCompile(`dl\.k8s\.io|get\.helm\.sh|helmfile/releases/download|sigstore/cosign/releases/download|mikefarah/yq/releases/download|jqlang/jq/releases|awscli\.amazonaws\.com`)
 	for _, dir := range []string{"taskfiles", "infra", "scripts", "tools", ".github"} {
 		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
@@ -289,9 +276,6 @@ func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
 				return nil
 			}
 			for _, found := range ownDownload.FindAll(data, -1) {
-				if kubectlException && rel == filepath.Join("taskfiles", "staging.yml") && string(found) == "dl.k8s.io" {
-					continue
-				}
 				t.Errorf("%s downloads a tool of infra/tools/tools.lock by itself: %q", rel, found)
 			}
 			return nil
@@ -299,19 +283,5 @@ func TestStagingAndPreprodTakeTheirToolsFromTheLock(t *testing.T) {
 	}
 	if !strings.Contains(stagingText, "bash infra/tools/install-tools.sh") || !strings.Contains(stagingText, "infra/tools/tools.lock") {
 		t.Error("staging:host:tools does not install the lock's tools with infra/tools/install-tools.sh")
-	}
-}
-
-// The exception is only allowed while it is needed: the declared version must be a real one.
-func TestStagingDeclaresTheKubernetesVersionItsClustersRun(t *testing.T) {
-	staging, err := os.ReadFile(filepath.Join(repoRoot(), "taskfiles", "staging.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !regexp.MustCompile(`(?m)^\s*STAGING_KUBERNETES_VERSION:\s*"1\.\d+"\s*$`).Match(staging) {
-		t.Fatal("taskfiles/staging.yml declares no STAGING_KUBERNETES_VERSION")
-	}
-	if !strings.Contains(string(staging), "infra/staging/cluster-version-check.sh") {
-		t.Error("the staging deploy does not check that its clusters run STAGING_KUBERNETES_VERSION")
 	}
 }

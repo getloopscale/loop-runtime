@@ -5,7 +5,7 @@
 # preflight.sh <openbao|platform>
 #
 # What install.sh needs from outside, checked before it changes anything: the AWS credentials,
-# the API of every cluster of the phase, the Prometheus Operator CRDs it applies, and every
+# the API of every cluster of the phase and its Kubernetes minor, the Prometheus Operator CRDs it applies, and every
 # chart the phase's helmfiles install, downloaded from its repository, and, for the platform
 # phase, every image preprod pins, scanned by Trivy. A chart repository that
 # did not answer used to show only inside a sync, minutes into an install that had already
@@ -59,6 +59,13 @@ for cluster in "${clusters[@]}"; do
     fail "cluster $cluster: its API does not answer"
   fi
 done
+
+# The clusters infra-live made run the Kubernetes minor of infra/kubernetes/version.conf, the one
+# the kind cell, envtest and the lock's kubectl are held to.
+log "cluster versions"
+if ! out="$(bash infra/tools/cluster-version-check.sh "${clusters[@]}" 2>&1)"; then
+  fail "$out"
+fi
 
 log "Prometheus Operator CRDs"
 for url in ${MONITORING_CRDS:-}; do

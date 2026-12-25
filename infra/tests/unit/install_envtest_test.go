@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -231,13 +230,6 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 	if job.If != "" || job.Needs != nil {
 		t.Errorf("envtest-cache must run on every event, unconditionally: if %q, needs %v", job.If, job.Needs)
 	}
-	env := ciJobEnv(t, "ci.yml", "envtest-cache")
-	if !regexp.MustCompile(`^1\.\d+\.\d+$`).MatchString(env["ENVTEST_K8S_VERSION"]) {
-		t.Errorf("ENVTEST_K8S_VERSION = %q, want a Kubernetes version", env["ENVTEST_K8S_VERSION"])
-	}
-	if !regexp.MustCompile(`^[0-9a-f]{128}$`).MatchString(env["ENVTEST_ARCHIVE_SHA512"]) {
-		t.Errorf("ENVTEST_ARCHIVE_SHA512 = %q, want the SHA-512 of the linux/amd64 archive", env["ENVTEST_ARCHIVE_SHA512"])
-	}
 	for _, output := range []string{"version", "sha512", "key"} {
 		if !strings.HasPrefix(job.Outputs[output], "${{ steps.pins.outputs.") {
 			t.Errorf("envtest-cache output %s = %q, want it from the pins step", output, job.Outputs[output])
@@ -255,6 +247,9 @@ func TestEnvtestCacheJobDownloadsAndChecksThePinnedArchiveOnce(t *testing.T) {
 		}
 		if strings.Contains(step.Run, `bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz"`) {
 			installAt = i
+			if step.Env["ENVTEST_K8S_VERSION"] != "${{ steps.pins.outputs.version }}" || step.Env["ENVTEST_ARCHIVE_SHA512"] != "${{ steps.pins.outputs.sha512 }}" {
+				t.Errorf("the download step installs %q %q, want the pins step's version and SHA-512", step.Env["ENVTEST_K8S_VERSION"], step.Env["ENVTEST_ARCHIVE_SHA512"])
+			}
 			if step.Env["ENVTEST_DOWNLOAD"] != "" {
 				t.Errorf("envtest-cache sets ENVTEST_DOWNLOAD=%q: it is the one job that downloads", step.Env["ENVTEST_DOWNLOAD"])
 			}
@@ -326,20 +321,16 @@ func TestEveryEnvtestShardRestoresTheArchiveTheCacheJobSaved(t *testing.T) {
 	}
 }
 
-// The heavy-job image installs the same archive, by the same script and pins.
+// The heavy-job image installs the archive of infra/kubernetes/version.conf by the same script.
 func TestHeavyJobImageInstallsTheEnvtestArchiveCIPins(t *testing.T) {
 	dockerfile := readRepoFile(t, "infra", "images", "heavy-job", "Dockerfile")
-	env := ciJobEnv(t, "ci.yml", "envtest-cache")
-	for _, name := range []string{"ENVTEST_K8S_VERSION", "ENVTEST_ARCHIVE_SHA512"} {
-		m := regexp.MustCompile(`(?m)^ARG ` + name + `=(\S+)$`).FindStringSubmatch(dockerfile)
-		if m == nil || m[1] != env[name] {
-			t.Errorf("the heavy-job Dockerfile pins %s to %v, ci.yml to %q", name, m, env[name])
-		}
+	if !strings.Contains(dockerfile, ". /tmp/tools/kubernetes-version.conf;") {
+		t.Error("the heavy-job Dockerfile does not read the envtest version and SHA-512 of infra/kubernetes/version.conf")
 	}
 	if strings.Contains(dockerfile, "setup-envtest") || strings.Contains(dockerfile, "envtest-releases.yaml") {
 		t.Error("the heavy-job Dockerfile still reads the remote envtest index")
 	}
-	if !strings.Contains(dockerfile, "install-envtest.sh") {
+	if !strings.Contains(dockerfile, `bash /tmp/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}"`) {
 		t.Error("the heavy-job Dockerfile does not install envtest with infra/tools/install-envtest.sh")
 	}
 }

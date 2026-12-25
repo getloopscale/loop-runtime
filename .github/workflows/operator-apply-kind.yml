@@ -31,16 +31,15 @@ jobs:
           go-version-file: operators/go.mod
           scope: public
 
-      # helm and yq from infra/tools/tools.lock, and kubectl from the kind cell's own lock
-      # (infra/tests/kind/operator-apply/kubectl.lock, the node's minor), SHA-256 verified by
-      # the same installer, ahead of the runner's own copies on PATH.
+      # kubectl, helm and yq from infra/tools/tools.lock, SHA-256 verified, ahead of the runner's
+      # own copies on PATH. The lock's kubectl is within one minor of the node
+      # (infra/tests/unit/kubernetes_version_test.go).
       - name: Tools from the lock
         working-directory: loop-runtime
         run: |
           set -euo pipefail
           lock="${RUNNER_TEMP}/kind-tools.lock"
-          grep -P '^(helm|yq)\t' infra/tools/tools.lock >"${lock}"
-          grep -P '^kubectl\t' infra/tests/kind/operator-apply/kubectl.lock >>"${lock}"
+          grep -P '^(kubectl|helm|yq)\t' infra/tools/tools.lock >"${lock}"
           bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
 

@@ -815,9 +815,9 @@ jobs:
   # agent writing releases as its ServiceAccount (operators/internal/deliveryagent), and the health
   # of a component by its role, with the template checked by a dry-run apply (operators/internal/health), and the
   # policy that refuses a rollback of the CRDs, against a real helm rollback (operators/internal/crdgeneration). All run on the
-  # envtest binaries of the Kubernetes version the cells run (staging cell-0 runs v1.34.11;
-  # 1.34.1 is the newest 1.34 envtest release). infra/tools/install-envtest.sh installs them from the
-  # release archive, checked against the SHA-512 pinned below and kept in the Actions cache, so
+  # envtest binaries of the platform's Kubernetes version (infra/kubernetes/version.conf).
+  # infra/tools/install-envtest.sh installs them from the
+  # release archive, checked against the SHA-512 pinned there and kept in the Actions cache, so
   # no run reads the envtest index and a restored run asks GitHub Releases nothing (#1169).
   # operators/internal/envtestguard proves that no envtest process outlives a test binary killed by a
   # timeout or a signal.
@@ -841,21 +841,15 @@ jobs:
   # The envtest archive, downloaded once per cache key and checked against the SHA-512 the
   # repository pins (#1169). Every job that runs envtest needs this one and restores the
   # archive with fail-on-cache-miss: a failed download fails this job alone, with the URL
-  # and the status, and the shards never download. The pins below are the one place the
-  # envtest version and hash live in ci.yml; infra/images/heavy-job/Dockerfile pins the
-  # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
+  # and the status, and the shards never download. The envtest version and hash come from
+  # infra/kubernetes/version.conf, which infra/images/heavy-job/Dockerfile reads too. No
+  # secret: it runs on a fork.
   envtest-cache:
     name: envtest archive
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      ENVTEST_K8S_VERSION: 1.34.1
-      # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz, as the envtest index at the
-      # controller-tools commit that published 1.34.1 (4ce4f2c70fbd01c6a816c2dd62764f777474c56a)
-      # gives it.
-      ENVTEST_ARCHIVE_SHA512: c5e7c237ae18a8c65d0df1214b864ecd19aa9ff4f1383dbd477c202546d778c0f74efe15750ec38f57d8de26ba17cd62f404446cdd3c975399a5d4589de35cdd
     outputs:
       version: ${{ steps.pins.outputs.version }}
       sha512: ${{ steps.pins.outputs.sha512 }}
@@ -869,6 +863,7 @@ jobs:
       - id: pins
         run: |
           set -euo pipefail
+          . loop-runtime/infra/kubernetes/version.conf
           {
             echo "version=${ENVTEST_K8S_VERSION}"
             echo "sha512=${ENVTEST_ARCHIVE_SHA512}"
@@ -883,6 +878,9 @@ jobs:
           key: ${{ steps.pins.outputs.key }}
 
       - name: Download and check the archive
+        env:
+          ENVTEST_K8S_VERSION: ${{ steps.pins.outputs.version }}
+          ENVTEST_ARCHIVE_SHA512: ${{ steps.pins.outputs.sha512 }}
         run: |
           set -euo pipefail
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
