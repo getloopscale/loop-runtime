@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -34,6 +35,13 @@ const (
 	DefaultInterval = 2 * time.Second
 	// DefaultBatch is how many environments one read of a pass lists.
 	DefaultBatch = 100
+	// DefaultCallTimeout bounds the request and the decision of one environment, so an
+	// environment whose row is held, or a connection that went silent, holds up only
+	// itself: the next pass asks again. A decision cut short commits nothing.
+	DefaultCallTimeout = 10 * time.Second
+	// DefaultConcurrency is how many environments one pass decides at once, so one slow
+	// environment does not hold the others past their requests' validity.
+	DefaultConcurrency = 8
 )
 
 // Store is what the worker needs of the delivery outbox, on the worker pool.
@@ -45,12 +53,15 @@ type Store interface {
 	Activate(ctx context.Context, environmentUID, requestID string) (ports.DeliveryDecision, error)
 }
 
-// Worker is the decision worker. Interval and Batch take their defaults when zero.
+// Worker is the decision worker. Interval, Batch, CallTimeout and Concurrency take their
+// defaults when zero.
 type Worker struct {
-	Store    Store
-	Interval time.Duration
-	Batch    int
-	Logger   *slog.Logger
+	Store       Store
+	Interval    time.Duration
+	Batch       int
+	CallTimeout time.Duration
+	Concurrency int
+	Logger      *slog.Logger
 }
 
 // Result is what one pass did with one environment: a decision, a reason to wait for a
@@ -83,9 +94,9 @@ func (w *Worker) Start(ctx context.Context) {
 	}
 }
 
-// Pass decides on every environment with an operation in flight once. It stops at the
-// first environment it reaches after ctx is done, and then returns ctx's error; an error
-// listing the environments ends the pass with it.
+// Pass decides on every environment with an operation in flight once, up to Concurrency
+// at a time, each within CallTimeout. It starts no environment after ctx is done, and then
+// returns ctx's error; an error listing the environments ends the pass with it.
 func (w *Worker) Pass(ctx context.Context) ([]Result, error) {
 	batch := w.Batch
 	if batch <= 0 {
@@ -98,23 +109,61 @@ func (w *Worker) Pass(ctx context.Context) ([]Result, error) {
 		if err != nil {
 			return results, fmt.Errorf("delivery decision: list the environments after %q: %w", after, err)
 		}
-		for _, env := range envs {
-			if err := ctx.Err(); err != nil {
-				return results, err
-			}
-			results = append(results, w.decide(ctx, env))
-		}
-		if len(envs) < batch {
-			return results, ctx.Err()
+		results = append(results, w.decideAll(ctx, envs)...)
+		if err := ctx.Err(); err != nil || len(envs) < batch {
+			return results, err
 		}
 		after = envs[len(envs)-1]
 	}
+}
+
+// decideAll decides on envs, up to Concurrency at a time, and returns the results of the
+// environments it started, in the order of envs.
+func (w *Worker) decideAll(ctx context.Context, envs []string) []Result {
+	concurrency := w.Concurrency
+	if concurrency <= 0 {
+		concurrency = DefaultConcurrency
+	}
+	results := make([]Result, len(envs))
+	started := make([]bool, len(envs))
+	slots := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i, env := range envs {
+		select {
+		case <-ctx.Done():
+		case slots <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		started[i] = true
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			results[i] = w.decide(ctx, env)
+		}()
+	}
+	wg.Wait()
+	out := results[:0]
+	for i, r := range results {
+		if started[i] {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // decide asks for the environment's certification and decides on the request it gets: a
 // new one, or the one still current. A request that expired or was superseded is not
 // decided on again; the next pass asks for a new one (ActivationDecision.tla AskAgain).
 func (w *Worker) decide(ctx context.Context, env string) Result {
+	timeout := w.CallTimeout
+	if timeout <= 0 {
+		timeout = DefaultCallTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	r := Result{EnvironmentUID: env}
 	req, err := w.Store.RequestCertification(ctx, env)
 	if err != nil {
