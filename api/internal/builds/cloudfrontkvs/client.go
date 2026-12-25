@@ -82,6 +82,27 @@ func (c *Client) ListKeys(ctx context.Context) ([]string, error) {
 	}
 }
 
+// Entries returns every key the store holds with its raw value, read in one pass over the
+// pages. A page that fails fails the whole read: half a store reads as keys it no longer
+// holds.
+func (c *Client) Entries(ctx context.Context) (map[string]string, error) {
+	entries := map[string]string{}
+	var next *string
+	for {
+		out, err := c.api.ListKeys(ctx, &kvs.ListKeysInput{KvsARN: aws.String(c.arn), NextToken: next})
+		if err != nil {
+			return nil, fmt.Errorf("list entries of key value store %s: %w", c.arn, err)
+		}
+		for _, item := range out.Items {
+			entries[aws.ToString(item.Key)] = aws.ToString(item.Value)
+		}
+		if out.NextToken == nil {
+			return entries, nil
+		}
+		next = out.NextToken
+	}
+}
+
 // Put stores value, encoded as JSON, under key.
 func (c *Client) Put(ctx context.Context, key string, value interface{}) error {
 	body, err := json.Marshal(value)

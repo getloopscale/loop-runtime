@@ -16,7 +16,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
-// fakeStore is the routes store: its entries, or the error a read fails with.
+// fakeStore is the routes store: its entries, and the error a read fails with. A failed
+// read still returns what it holds, as a store that fails halfway might, so a resolver
+// that used the entries of a failed read would show it.
 type fakeStore struct {
 	mu      sync.Mutex
 	entries map[string]string
@@ -26,14 +28,11 @@ type fakeStore struct {
 func (f *fakeStore) Entries(context.Context) (map[string]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.err != nil {
-		return nil, f.err
-	}
 	out := make(map[string]string, len(f.entries))
 	for k, v := range f.entries {
 		out[k] = v
 	}
-	return out, nil
+	return out, f.err
 }
 
 func (f *fakeStore) set(entries map[string]string, err error) {
@@ -191,5 +190,30 @@ func TestAnUnreadableEntryKeepsTheLastGoodIndex(t *testing.T) {
 	}
 	if code, _ := ask(t, r, "shop.customer.com"); code != http.StatusOK {
 		t.Fatalf("after an unreadable read: %d, want the last good index's 200", code)
+	}
+}
+
+// While the store cannot be read the resolver only ever serves the last good index, which
+// no write reaches: a host published or moved during the outage is not served, so another
+// tenant cannot take over a removed host through a stale index.
+func TestWhileTheStoreIsDownNoNewEntryIsAccepted(t *testing.T) {
+	store := &fakeStore{entries: map[string]string{"route:shop.customer.com": shopRoute}}
+	r, c := newTestResolver(t, store)
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store.set(map[string]string{
+		"route:shop.customer.com": `{"cellId":"cell-0"}`,
+		"route:new.customer.com":  shopRoute,
+	}, errors.New("the store is down"))
+	for minute := 0; minute < 60; minute += 10 {
+		c.t = c.t.Add(10 * time.Minute)
+		_ = r.Refresh(context.Background())
+		if code, _ := ask(t, r, "new.customer.com"); code != http.StatusNotFound && code != http.StatusServiceUnavailable {
+			t.Fatalf("%d minutes into the outage a host published during it answered %d", minute+10, code)
+		}
+		if _, cell := ask(t, r, "shop.customer.com"); cell == "cell-0" {
+			t.Fatalf("%d minutes into the outage a host moved during it was served on its new cell", minute+10)
+		}
 	}
 }
