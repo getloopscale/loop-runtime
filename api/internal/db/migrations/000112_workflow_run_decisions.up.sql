@@ -2,7 +2,7 @@
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- Single executions of agentic workflows: the decisions (WorkflowRun.tla) and the privileges
--- of the whole set (000107 to 000111).
+-- of the whole set (000108 to 000112).
 --
 -- Every decision is taken from the recorded facts, under the locks of workflow_run_lock, in
 -- one transaction with the terminal event it emits. Each step below is conditional on the
