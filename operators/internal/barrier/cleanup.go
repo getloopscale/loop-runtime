@@ -18,6 +18,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 )
 
 // CleanupLabel marks a namespace the operator created again only to delete it (#1202): a
@@ -325,3 +327,16 @@ var addsAFinalizerCEL = fmt.Sprintf("has(object.metadata) && has(object.metadata
 // notAnEventCEL holds for a request that does not write an Event, of either API. A resource
 // named events in any other group is no Event: it does not expire.
 const notAnEventCEL = "!(request.resource.resource == 'events' && (request.resource.group == '' || request.resource.group == 'events.k8s.io'))"
+
+// notTheReleaseFinalizerCEL holds for a request that is not an update of an EnvironmentRelease
+// whose one change is the operator's finalizer added: same spec, labels, annotations and
+// owners, and the finalizers of the stored release with that one added.
+const notTheReleaseFinalizerCEL = `!(request.resource.group == 'runtime.getloopscale.com' && request.resource.resource == 'environmentreleases' && ` +
+	`request.subResource == '' && request.operation == 'UPDATE' && object.spec == oldObject.spec && ` +
+	`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && ` +
+	`(has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && ` +
+	`(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) && ` +
+	`has(object.metadata.finalizers) && '` + loopruntimev1.EnvironmentReleaseFinalizer + `' in object.metadata.finalizers && ` +
+	`!(has(oldObject.metadata.finalizers) && '` + loopruntimev1.EnvironmentReleaseFinalizer + `' in oldObject.metadata.finalizers) && ` +
+	`object.metadata.finalizers.all(f, f == '` + loopruntimev1.EnvironmentReleaseFinalizer + `' || (has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers)) && ` +
+	`(!has(oldObject.metadata.finalizers) || oldObject.metadata.finalizers.all(f, f in object.metadata.finalizers)))`

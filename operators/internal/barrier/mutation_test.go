@@ -337,7 +337,7 @@ var mutants = []mutant{
 		{"webhook.go", "Writer: req.UserInfo.Username,", `Writer: req.UserInfo.Username, ID: obj.Metadata.Annotations["runtime.getloopscale.com/attempt"],`}},
 		[]string{"TestAttemptIdentityComesFromTheRequest"}},
 	{"the operator's events are fenced", []edit{{"webhook.go",
-		"}, {Name: \"not-an-event\", Expression: notAnEventCEL}},", "}},"}},
+		"{Name: \"not-an-event\", Expression: notAnEventCEL}, ", ""}},
 		[]string{"TestTheOperatorsEventsPassTheFence"}},
 	{"a write outside the environment's namespaces is admitted", []edit{{"record.go", "if !slices.Contains(r.Namespaces, a.Namespace) {", "if false {"}},
 		[]string{"TestAttemptOutsideTheEnvironmentIsRefused"}},
