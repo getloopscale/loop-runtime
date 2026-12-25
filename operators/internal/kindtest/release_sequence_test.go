@@ -90,6 +90,7 @@ func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	e := &sequenceEnv{identity: loopruntimev1.EnvironmentIdentity{TenantUID: newUUID(t), ProjectUID: newUUID(t), EnvironmentUID: newUUID(t)}}
 	// The operator keeps an environment's records under its UID (releaseapply.Environment).
 	e.env = e.identity.EnvironmentUID
+	runEnvironments.Store(e.env, true)
 	var err error
 	if e.ns, err = namespace(ctx, prefix, e.env); err != nil {
 		t.Fatal(err)

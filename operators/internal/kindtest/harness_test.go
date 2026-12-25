@@ -623,8 +623,13 @@ func environmentOf(ctx context.Context, ns string) (string, bool, error) {
 	}
 	env, ok := n.Labels[barrier.EnvironmentLabel]
 	// The environments of another run are that run's to fence.
-	return env, ok && strings.HasSuffix(env, "-"+runID), nil
+	_, named := runEnvironments.Load(env)
+	return env, ok && (strings.HasSuffix(env, "-"+runID) || named), nil
 }
+
+// runEnvironments are this run's environments whose names do not carry the run ID: those
+// releaseapply names by their environment UID (releaseapply.Environment).
+var runEnvironments sync.Map
 
 // namespace creates the namespace namespaceName(prefix), of environment env unless env is empty. A
 // namespace of an environment is held, as the operator holds it before its first write
