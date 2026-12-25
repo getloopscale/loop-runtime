@@ -34,9 +34,10 @@ func newDecisionFixture(t *testing.T) decisionFixture {
 	return decisionFixture{observationFixture: f, activator: f.agent}
 }
 
-// snapshotOf is a revision snapshot of version 1 whose component roots are components.
+// snapshotOf is a revision snapshot of version 1 whose component roots are components,
+// with a routes root that is not a component.
 func snapshotOf(content string, components ...string) []byte {
-	roots := []map[string]any{}
+	roots := []map[string]any{{"name": "routes", "unit": "routes", "content": content, "refersTo": []string{}}}
 	for _, c := range components {
 		roots = append(roots, map[string]any{"name": c, "unit": "component", "content": content, "refersTo": []string{}})
 	}
@@ -287,6 +288,38 @@ func TestAStatusAcceptedBeforeTheRequestCertifiesNothing(t *testing.T) {
 	f.ended(t, env, op, "succeeded", 1)
 }
 
+// ActivationDecision Request moves the version: a status the cell read before the request
+// is stale when it arrives after it, and certifies nothing.
+func TestAStatusReadBeforeTheRequestCertifiesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-read-before", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	st := f.status(t, env, "uid-1", f.version(t, env), rev, true)
+	st.SessionID, st.ReportSeq, st.Components = s, 1, []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
+	r := f.request(t, env)
+	if _, err := f.agent.ReportStatus(context.Background(), st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("a status read before the request: %v, want ErrDeliveryStatusStale", err)
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// A request of one environment takes no status of another again.
+func TestARequestTakesAgainOnlyItsEnvironmentsStatus(t *testing.T) {
+	f := newDecisionFixture(t)
+	a, _, revA := f.newDeployed(t, "dec-own-a", "web")
+	b, _, revB := f.newDeployed(t, "dec-own-b", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.ready(t, a, revA, s, 1, "web")
+	f.ready(t, b, revB, s, 1, "web")
+	f.request(t, b)
+	if f.statusIn(t, a, "uid-1", s, 1, true, component(a, revA, "web", "Ready")) {
+		t.Fatal("the same status of an environment was taken again for another environment's request")
+	}
+}
+
 // ActivationDecision -without-components: a component of the revision left out, reported
 // for another intent, or a component the revision does not declare, certifies nothing,
 // and a component reported not Ready is a negative observation.
@@ -339,6 +372,9 @@ func TestAStatusWithoutARequiredComponentCertifiesNothing(t *testing.T) {
 		"the release behind its generation": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
 			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Ready")}
 		}, ports.DeliveryDecisionNotReady, true},
+		"a not Ready component the revision does not declare": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
+			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Ready"), component(env, rev, "extra", "Stalled")}
+		}, ports.DeliveryDecisionNotReady, false},
 		"a component the revision does not declare": {true, func(env ports.DeliveryEnvironment, rev int64) []ports.DeliveryComponent {
 			return []ports.DeliveryComponent{component(env, rev, "web", "Ready"), component(env, rev, "worker", "Ready"), component(env, rev, "extra", "Ready")}
 		}, ports.DeliveryDecisionNotReady, false},
@@ -537,6 +573,19 @@ func TestARequestNeedsTheOperationTheAcknowledgementAndTheCell(t *testing.T) {
 	if _, err := f.activator.RequestCertification(ctx, idle.UID); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
 		t.Fatalf("request without an operation: %v, want ErrDeliveryOperationNotInFlight", err)
 	}
+	// The environment's earlier operation acknowledged, the next one not yet.
+	earlier := f.environment(t, doutTenant, "dec-next-pending", "cell-1")
+	first, _ := f.deployed(t, earlier, "dec-next-pending", "web")
+	if d, err := f.reader.Cancel(asTenant(doutTenant), earlier.UID, first); err != nil || d.Outcome != ports.DeliveryDecisionCancelled {
+		t.Fatalf("cancel %s = %+v, %v", first, d, err)
+	}
+	next := operationRequest(earlier, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-next-pending-2")
+	next.Snapshot = snapshotOf("dec-next-pending-2", "web")
+	f.beginOp(t, next)
+	f.observe(t, "cell-1", uuid.NewString(), 1)
+	if _, err := f.activator.RequestCertification(ctx, earlier.UID); !errors.Is(err, ports.ErrDeliveryNotAcknowledged) {
+		t.Fatalf("request before the next acknowledgement: %v, want ErrDeliveryNotAcknowledged", err)
+	}
 	pending := f.environment(t, doutTenant, "dec-pending", "cell-1")
 	in := operationRequest(pending, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-pending")
 	in.Snapshot = snapshotOf("dec-pending", "web")
@@ -597,6 +646,15 @@ func TestACancellationIsTheTenants(t *testing.T) {
 		t.Fatalf("cancel from another tenant: %v, want ErrDeliveryEnvironmentNotFound", err)
 	}
 	f.ended(t, env, op, "in_flight", 0)
+	defer func() {
+		// Nor does another tenant learn how the operation ended, on the request pool or on
+		// the worker pool, which no row security scopes.
+		for _, pool := range []*store.PostgresDeliveryOutbox{f.reader, f.activator} {
+			if _, err := pool.Cancel(asTenant(doutOther), env.UID, op); !errors.Is(err, ports.ErrDeliveryEnvironmentNotFound) {
+				t.Errorf("cancel from another tenant after the cancellation: %v, want ErrDeliveryEnvironmentNotFound", err)
+			}
+		}
+	}()
 	if _, err := f.reader.Cancel(asTenant(doutTenant), env.UID, uuid.NewString()); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
 		t.Fatalf("cancel of an unknown operation: %v, want ErrDeliveryOperationNotInFlight", err)
 	}
@@ -692,13 +750,18 @@ func TestARequestWaitsForAnUncommittedMessage(t *testing.T) {
 // saw. The cell's clock is the highest instant its row recorded, and no message of the
 // report the cell went silent after renews the cell, a status or an unavailable report.
 func TestALossTheDecisionSawStaysALoss(t *testing.T) {
-	for _, message := range []string{"a status", "an unavailable report"} {
+	for _, message := range []string{"no message", "a status", "an unavailable report"} {
 		t.Run(message, func(t *testing.T) {
 			f := newDecisionFixture(t)
 			env, op, rev := f.newDeployed(t, "dec-clock-loss", "web")
 			s := uuid.NewString()
 			f.observe(t, "cell-0", s, 1)
 			r := f.request(t, env)
+			if message == "no message" {
+				// A status counted before the loss: only the clock keeps the deadline from
+				// being decidable after the step.
+				f.ready(t, env, rev, s, 1, "web")
+			}
 			f.elapse(t, "cell-0", observationTimeout+time.Second)
 			f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
 			// The clock steps back 10 seconds: every instant the cell's row recorded is 10
@@ -708,10 +771,13 @@ func TestALossTheDecisionSawStaysALoss(t *testing.T) {
 			if _, err := f.activator.RequestCertification(context.Background(), env.UID); !errors.Is(err, ports.ErrDeliveryObservationUnavailable) {
 				t.Fatalf("request after the step: %v, want ErrDeliveryObservationUnavailable", err)
 			}
-			if message == "a status" {
+			switch message {
+			case "a status":
 				f.statusIn(t, env, "uid-1", s, 1, true, component(env, rev, "web", "Ready"))
-			} else if err := f.unavailableFor(env, s, 1, ports.DeliveryObservationReadFailed); err != nil {
-				t.Fatalf("unavailable report after the step: %v", err)
+			case "an unavailable report":
+				if err := f.unavailableFor(env, s, 1, ports.DeliveryObservationReadFailed); err != nil {
+					t.Fatalf("unavailable report after the step: %v", err)
+				}
 			}
 			if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationUnknown {
 				t.Fatalf("observation after the step = %+v, %v; want unknown", o, err)
