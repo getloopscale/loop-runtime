@@ -326,6 +326,12 @@ IndependentKindsSurvive ==
         /\ (ops[i].state = "superseded") => ops[ops[i].by].kind = ops[i].kind
         /\ (ops[i].state = "failed") => ops[i].cause \in Kinds \cup {"deadline"}
 
+\* A set holds at most one live change of each kind: the newer one superseded the
+\* older.
+OneLivePerKind ==
+    \A c \in {inflight, pending} \ {None} : \A k \in Kinds :
+        Cardinality({m \in MembersF(ops, c) : ops[m].kind = k}) <= 1
+
 \* A change that succeeded is served: the active value of its kind is it or newer.
 SucceededIsServed ==
     \A i \in Ids : (IsConfig(ops, i) /\ ops[i].state = "succeeded") => active.cfg[ops[i].kind] >= ops[i].val
