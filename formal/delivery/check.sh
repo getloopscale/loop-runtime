@@ -8,7 +8,9 @@
 # and the property name all match; an evaluation error, a crash, running out of
 # memory or a timeout is a failure whatever the log says.
 #
-# Usage: formal/delivery/check.sh [quick|deep|extended]
+# Usage: formal/delivery/check.sh [quick|deep|extended] [check]
+#   check: run only the check of that name in the profile, with the same bounds,
+#   timeout and expected outcome; a name that selects no check fails the run.
 #   quick (default): every model at the bounds CI checks, a few minutes.
 #   deep: larger bounds (three revisions, health that flaps, two epochs with
 #   progress, a return to the first cell, a status binding with three records
@@ -67,8 +69,10 @@ trap 'rm -rf "$work"' EXIT
 profile=${1:-quick}
 case "$profile" in
   quick|deep|extended) ;;
-  *) echo "usage: $0 [quick|deep|extended]" >&2; exit 2 ;;
+  *) echo "usage: $0 [quick|deep|extended] [check]" >&2; exit 2 ;;
 esac
+selected_check=${2:-}
+matched=0
 
 group=${FORMAL_GROUP:-}
 listing=${FORMAL_LIST_GROUPS:-false}
@@ -117,11 +121,15 @@ ran=0
 check() {
   local config=$1 module=$2 expected=$3 minutes=$4 only=${5:-}
   local in
+  if [ -n "$selected_check" ]; then
+    [ "$config" = "$selected_check" ] || return 0
+  fi
   if [ "$profile" = extended ]; then
     [ "$only" = extended ] || return 0
   elif [ "$only" = extended ]; then
     return 0
   fi
+  [ -z "$selected_check" ] || matched=$((matched + 1))
   in=$(group_of "$module" "$config")
   if [ -z "$in" ]; then
     echo "FAIL  ${config}: module ${module} has no group in group_of, so no CI job checks it"
@@ -429,7 +437,10 @@ if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
   echo "logs kept in ${kept}/logs"
 fi
 
-if [ "$listing" != true ] && [ "$ran" -eq 0 ]; then
+if [ -n "$selected_check" ] && [ "$matched" -eq 0 ]; then
+  echo "FAIL  no check named ${selected_check} in profile ${profile}"
+  failures=$((failures + 1))
+elif [ "$listing" != true ] && [ "$ran" -eq 0 ]; then
   echo "FAIL  group ${group:-all} selects no check in profile ${profile}"
   failures=$((failures + 1))
 fi
