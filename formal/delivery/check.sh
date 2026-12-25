@@ -220,6 +220,7 @@ check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoD
 check pending-configuration-renders-at-request PendingConfiguration invariant:ServesOnlyDeployedReleases 5
 check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
 check pending-configuration-supersedes-configuration PendingConfiguration invariant:ServesTheNewest 5
+check pending-configuration-without-version PendingConfiguration invariant:SucceededIsServed 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
