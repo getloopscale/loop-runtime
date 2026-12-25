@@ -700,26 +700,12 @@ func TestRealTreeIsClean(t *testing.T) {
 	if o.SkipCalls < 10 {
 		t.Errorf("expected the detector to see the tree's skip calls; got %d", o.SkipCalls)
 	}
-	// B-183's own regression against the live tree: the two cli/ skips in
-	// api/internal/contract are guarded by a PREDICATE, and the gate was blind
-	// to them until this item. The pin's re-find floor would already go red if
-	// the predicate reader broke; naming them here says why they are in the pin.
-	seen := map[string]bool{}
-	for _, s := range o.Sites {
-		if s.File == "api/internal/contract/cli_consumer_test.go" && s.Verdict == Absent {
-			seen[s.Func] = true
-		}
-	}
-	for _, fn := range []string{"TestCLIConsumer_KnownGapsAreReal", "TestCLIConsumer_ListMatchesSource"} {
-		if !seen[fn] {
-			t.Errorf("%s guards a permanent cli/ skip behind cliSrcPresent(); the gate must see it, "+
-				"which is the defect B-183 closed", fn)
-		}
-	}
+	// The two cli/ skips of api/internal/contract that B-183 found behind a predicate are
+	// gone (#1368); TestPredicateHelperGuardIsDetected and
+	// TestPredicateWithEarlyReturnIsDetected keep the predicate reader honest.
 	// And the four B-180 removed must not come back by any route. Scoped to
-	// infra/tests because B-183 widened the scan to api/, where two cli/ guards
-	// are declared in the pin and printed on every run -- those are tracked, not
-	// returned.
+	// infra/tests because B-183 widened the scan to api/, which has its own check now
+	// (infra/tests/unit/test_skips_test.go).
 	for _, s := range o.Sites {
 		if !strings.HasPrefix(s.File, "infra/tests/") {
 			continue

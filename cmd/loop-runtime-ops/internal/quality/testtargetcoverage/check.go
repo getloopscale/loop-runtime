@@ -47,10 +47,13 @@ import (
 // diff to explain the difference, inside the target delivery-gate.sh runs on
 // every push.
 //
+// `testdata` holds the fixtures of tests, a module among them (the CI coverage check of
+// operators/internal/mutationtest lists the packages of one); the go tool ignores it too.
+//
 // The rest mirrors internal/quality/testtargets, which already solved this.
 var prunedDirs = map[string]bool{
 	".git": true, ".claude": true, "node_modules": true, "vendor": true,
-	"_legacy": true, "dist": true, "build": true, "worktrees": true,
+	"_legacy": true, "dist": true, "build": true, "worktrees": true, "testdata": true,
 }
 
 // DefaultTaskfiles are the files scanned for `go test` invocations.
