@@ -4,8 +4,8 @@
  section 3.1 and B24): a deploy carries a new release, a configuration change
  (domain, scale, pause, resume) carries a new configuration and no release. One
  operation is in flight at a time, and at most one waits as pending
- (delivery_request_operation, 000113). A promote and a rollback are deploys here:
- they carry a release.
+ (delivery_request_operation, 000113). A promote and a roll forward are deploys
+ here: they carry a newer release.
 
  A revision's snapshot is the whole intent: a release and the environment's
  desired configuration, which is cumulative (a scale asked after a domain keeps
@@ -21,9 +21,9 @@
    - a newer deploy folds the pending configuration change, and the changes
      folded into the deploy it supersedes, the same way. Superseding the pending
      change instead loses it when the newer deploy fails;
-   - a configuration change with a configuration change pending supersedes it,
-     and the changes folded into the operation it replaces are superseded by it:
-     its snapshot holds them;
+   - a configuration change with a configuration change pending supersedes it:
+     its snapshot holds the older change, so the two share one fate. A refused
+     scale takes a domain asked before it down with it, and both stay desired;
    - a configuration operation takes its release when it starts, from the active
      revision: a release that did not reach ACTIVE never reaches a cell through a
      change of configuration;
@@ -34,7 +34,7 @@
      others superseded by it;
    - a pending deploy that is cancelled hands its folded changes on: the newest
      becomes the pending operation. A configuration change is not cancelled on its
-     own: a newer change replaces it;
+     own: a newer change replaces it, and the database refuses to cancel one;
    - a configuration operation may fail (a domain or scale the cell refuses). The
      desired configuration stays what was asked for, so a later deploy carries it;
      the database does not retry a failed change.
@@ -45,9 +45,18 @@
  on its own terminal.
 
  Abstraction. Releases and configurations are numbers that grow with each
- request, so newer means larger. Rollback to an earlier release, the repetition
- of a request under the same operation ID and the cancellation of an operation in
- flight (section 4.7, compensation) are outside this module.
+ request, so newer means larger, and an ACTIVE release exists from the start.
+ Outside this module, each with the rule the migration follows:
+   - a rollback to an earlier release: NeverBack and ServesTheNewest compare
+     release numbers and do not hold for it;
+   - the repetition of a request under the same operation ID: the replay lookup
+     runs before the configuration version check, so a repeated deploy answers
+     replayed after a later change;
+   - the cancellation of an operation in flight (section 4.7, compensation): its
+     folded changes are handed on as on a failure;
+   - an environment with no ACTIVE release: a configuration change with nothing
+     to start on stays desired and its operation waits for the next deploy, which
+     folds it.
 
  Mutants, one guard removed each:
    - FoldIntoDeploy = FALSE: a configuration change supersedes the pending deploy;
