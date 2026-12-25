@@ -474,7 +474,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: interceptor
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   externalName: keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local
   ports:

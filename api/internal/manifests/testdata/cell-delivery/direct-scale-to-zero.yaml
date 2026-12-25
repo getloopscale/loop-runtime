@@ -380,7 +380,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: interceptor
-  namespace: loop-runtime-tenant-a-shop-direct-zero
+  namespace: loop-runtime-tenant-a-shop-direct-zero-5spkwmmauxmd
 spec:
   externalName: keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local
   ports:
