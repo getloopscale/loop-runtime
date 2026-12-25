@@ -167,6 +167,21 @@ extraScrapeConfigs: |
     scrape_timeout: 10s
   {{- end }}
   {{- /*
+    The edge resolver that runs outside the clusters, beside an edge's Caddy (#1632):
+    values/<env>/prometheus.yaml.gotmpl lists each under edgeResolverTargets. Staging's runs
+    on the host (infra/staging/systemd/loop-runtime-edge-resolver.service), which the nodes
+    reach on the VPC's network. The loop-runtime.edge-resolver alerts read its index age.
+  */}}
+  {{- with .Values.edgeResolverTargets }}
+  - job_name: edge-resolver
+    static_configs:
+      - targets:
+    {{- range . }}
+          - {{ . | quote }}
+    {{- end }}
+    scrape_interval: 30s
+  {{- end }}
+  {{- /*
     The public address of each cell's edge canary (infra/helm/edge-canary), in the
     environments whose store has no prober of its own outside the clusters:
     values/<env>/prometheus.yaml.gotmpl lists them under edgeCanaryProbe.targets. Staging's
