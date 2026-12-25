@@ -619,8 +619,12 @@ func TestAnUnansweredRootCreateIsNotSentAgain(t *testing.T) {
 	if p := f.pending(t); len(p) != 1 {
 		t.Fatalf("pending %+v after the unanswered CREATE, want its attempt: the fixture lost nothing", p)
 	}
-	if err := f.apply(t); err != nil {
+	res, err := f.applier.Apply(context.Background(), read(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}))
+	if err != nil {
 		t.Fatalf("the next pass: %v", err)
+	}
+	if res.RequeueAfter <= 0 {
+		t.Fatalf("the next pass while an attempt is open: %+v; want a requeue to look for its evidence again", res)
 	}
 	creates := 0
 	for _, e := range f.sink.all() {
