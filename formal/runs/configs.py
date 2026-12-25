@@ -35,13 +35,13 @@ ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppe
 NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline LossIsFinal""".split()
 actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob LossIsReal CollectPreservesProof".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds ResidualJobGoes".split()
-constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
+constrained = set()  # a constraint or reads at one moment remove behaviors, so they may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
-        invs=invariants, props=None, constraint=None, acts=actions):
+        invs=invariants, props=None, constraint=None, acts=actions, split=True):
     lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
              f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
              f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}",
-             f"  LateReports = {'TRUE' if late else 'FALSE'}"]
+             f"  LateReports = {'TRUE' if late else 'FALSE'}", f"  SplitReads = {'TRUE' if split else 'FALSE'}"]
     lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in guards]
     if props:
         lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
@@ -52,6 +52,8 @@ def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, ou
         if acts: lines += ["PROPERTIES " + " ".join(acts)]
     if constraint:
         lines += ["CONSTRAINT " + constraint]
+        constrained.add(name)
+    if not split:
         constrained.add(name)
     lines += ["CHECK_DEADLOCK FALSE"]
     emit(name + ".cfg", "\n".join(lines) + "\n")
@@ -133,8 +135,13 @@ mutants = [
  ("without-job-owned-by-run", ["JobOwnedByRun"], "property:ResidualJobGoes", dict(pods=P1, creates=2, outputs=False, outside=False, late=True, props=["ResidualJobGoes"]), "A create sent before the stop lands after the reservation went and the reconciliation ended: the Job stays at the name of an ended run."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
+# Guards about the agent's reports keep its reads at two moments; the other mutants read at one
+# moment, a subset of the behaviors, so a violation they find is one of the full model and they
+# fit CI time.
+REPORT_GUARDS = {"GoneNeedsAdopted", "EmptyNeedsStop", "LostIsFinal", "LossRereadsStatus"}
 for name, off, expected, kw, comment in mutants:
     kind, target = expected.split(":")
+    kw.setdefault("split", bool(REPORT_GUARDS & set(off)))
     if kind == "invariant": kw.update(invs=["TypeOK", target], acts=())
     if kind == "property" and "props" not in kw: kw.update(invs=["TypeOK"], acts=[target])
     cfg(name, comment, off=off, **kw)
@@ -184,7 +191,7 @@ CHECKS += [
     ("quick", "runs-late", "WorkflowRun", "pass", 10),
     ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
     ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
-    ("quick", "runs-live-outside", "WorkflowRun", "pass", 15),
+    ("quick", "runs-live-outside", "WorkflowRun", "pass", 45),
     ("quick", "runs-live-late", "WorkflowRun", "pass", 15),
     ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
     ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
@@ -210,17 +217,22 @@ for scope, config, module, expected, minutes in CHECKS:
 
 
 def group_of(scope, config, module):
-    """The CI job of a quick check: each fits about ten minutes on a GitHub runner."""
+    """The CI job of a quick check: each fits about ten minutes on a GitHub runner, except
+    runs-live-outside, liveness with outside deletions, which takes about half an hour alone."""
     if scope == "deep":
         return "-"
     if module == "RunCommands":
         return "runs-commands"
-    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry"):
+    if module == "RunDeadline" or config == "runs-outputs":
+        return "runs-outputs"
+    if config in ("runs-outside", "runs-dark", "runs-retry"):
         return "runs-core"
     if config in ("runs-late", "runs-late-outputs"):
         return "runs-late"
     if config.startswith("runs-live-"):
         return config
+    if config.startswith("without-success-"):
+        return "runs-mutants-success"
     return "runs-mutants"
 
 

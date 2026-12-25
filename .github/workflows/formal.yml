@@ -73,37 +73,46 @@ jobs:
             minutes: 5
             job-minutes: 8
           # The single execution of workflow runs, one job per group of
-          # formal/runs/runs-checks.txt. Minutes are about 1.5 times each job's
-          # time on run 51615565397 (commit 68d270aff), setup included, and the
-          # job gets three more: runs-core 3m12s, runs-mutants 7m02s,
-          # runs-live-dark 53s, runs-live-outside 3m54s and runs-commands 4m38s.
+          # formal/runs/runs-checks.txt. Run 51716052103 (commit 487c3d1, the
+          # agent's reads at two moments) measured runs-outputs 293s, runs-late
+          # 150s, without-success-needs-bound 308s and runs-live-late 31s of TLC,
+          # about 2.5 times the EC2 test runner (5 CPU). The other limits are 1.5
+          # times the test runner's time scaled by that ratio, and each job gets
+          # three more minutes; the next run on a GitHub runner replaces them.
+          - group: runs-outputs
+            script: formal/runs/check.sh
+            minutes: 10
+            job-minutes: 13
           - group: runs-core
             script: formal/runs/check.sh
-            minutes: 5
-            job-minutes: 8
-          # runs-late took 2m35s on the test runner (5 CPU) once the agent's reads became two
-          # steps, not yet on a runner; runs-core kept the other four configurations.
+            minutes: 13
+            job-minutes: 16
           - group: runs-late
             script: formal/runs/check.sh
-            minutes: 5
-            job-minutes: 8
+            minutes: 14
+            job-minutes: 17
+          - group: runs-mutants-success
+            script: formal/runs/check.sh
+            minutes: 15
+            job-minutes: 18
           - group: runs-mutants
             script: formal/runs/check.sh
-            minutes: 11
-            job-minutes: 14
+            minutes: 12
+            job-minutes: 15
           - group: runs-live-dark
             script: formal/runs/check.sh
-            minutes: 2
-            job-minutes: 5
-          # runs-live-late took 29s on the test runner host (2 processors), not yet on a runner.
+            minutes: 8
+            job-minutes: 11
           - group: runs-live-late
             script: formal/runs/check.sh
             minutes: 3
             job-minutes: 6
+          # Liveness with outside deletions: 594s on the test runner, about 27
+          # minutes on a GitHub runner by the ratio above.
           - group: runs-live-outside
             script: formal/runs/check.sh
-            minutes: 6
-            job-minutes: 9
+            minutes: 40
+            job-minutes: 43
           - group: runs-commands
             script: formal/runs/check.sh
             minutes: 7
