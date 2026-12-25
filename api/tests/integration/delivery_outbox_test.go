@@ -78,16 +78,36 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 	t.Helper()
 	admin := poolFor(t, dsnOrSkip(t, "LOOP_RUNTIME_RLS_AUDIT_SUPERUSER_URL"))
 	cleanup := func() {
+		ctx := context.Background()
+		tx, err := admin.Begin(ctx)
+		if err != nil {
+			t.Errorf("cleanup: %v", err)
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		// The ACTIVE pointer only grows and refers to a revision, and every revision to its
+		// environment: the superuser drops the tenants' rows with the triggers off, foreign
+		// keys included, and every row of the two tenants goes.
+		if _, err := tx.Exec(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			t.Errorf("cleanup: %v", err)
+			return
+		}
 		for _, q := range []string{
+			`DELETE FROM platform_events WHERE tenant_id IN ($1, $2) AND idempotency_key LIKE 'delivery/%'`,
+			`DELETE FROM delivery_operations WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_cell_states WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_environments WHERE tenant_id IN ($1, $2)`,
 		} {
-			if _, err := admin.Exec(context.Background(), q, doutTenant, doutOther); err != nil {
+			if _, err := tx.Exec(ctx, q, doutTenant, doutOther); err != nil {
 				t.Errorf("cleanup %q: %v", q, err)
+				return
 			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Errorf("cleanup: %v", err)
 		}
 	}
 	cleanup()
