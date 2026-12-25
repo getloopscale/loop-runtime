@@ -75,6 +75,7 @@ func init() {
 		ports.DeliveryDecisionActivated, ports.DeliveryDecisionCancelled, ports.DeliveryDecisionExpired,
 		ports.DeliveryDecisionSuperseded, ports.DeliveryDecisionNotReady, ports.DeliveryDecisionNegative,
 		ports.DeliveryDecisionObservationUnavailable, ports.DeliveryDecisionStale,
+		ports.DeliveryDecisionFailed, ports.DeliveryDecisionWithinDeadline, ports.DeliveryDecisionReady,
 	} {
 		decisionOutcomes[string(o)] = o
 	}
@@ -130,6 +131,33 @@ func (o *PostgresDeliveryOutbox) Cancel(ctx context.Context, environmentUID, ope
 	}
 	row, err := generated.New().CancelDelivery(ctx, db.Generated(o.DB), generated.CancelDeliveryParams{
 		TenantID: tenant, EnvironmentUid: envUID, OperationID: opID,
+	})
+	if err != nil {
+		return ports.DeliveryDecision{}, deliveryError(what, err)
+	}
+	return decisionOf(what, row.Outcome, pgtypeUUIDToString(row.OperationID), row.Revision, row.Reason)
+}
+
+// FailOnProgressDeadline fails the environment's operation in flight when its progress
+// deadline ran out, on the worker pool, in a statement the database commits: the
+// function counts the time under the environment's locks, so a status the cell sent
+// after the caller read the deadline is part of the judgement.
+func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error) {
+	envUID, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	opID, err := parseDeliveryUUID("operation", operationID)
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	what := fmt.Sprintf("progress deadline of operation %s of environment %s", operationID, environmentUID)
+	pool, err := o.ownPool("fail on the progress deadline")
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	row, err := generated.New().FailDeliveryOnProgressDeadline(ctx, pool, generated.FailDeliveryOnProgressDeadlineParams{
+		EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: o.Deadlines.progress().Seconds(),
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)

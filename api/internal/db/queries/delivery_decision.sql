@@ -27,3 +27,13 @@ SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, COALESC
     c.reason::text AS reason
 FROM delivery_cancel(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid)
     AS c(outcome, operation_id, revision, reason);
+
+-- tenantpredicate:exempt
+-- name: FailDeliveryOnProgressDeadline :one
+-- Worker pool, across tenants: the failure of the environment's operation in flight whose
+-- progress deadline ran out (migration 000115). Raises LD001, LD006, LD020 or LD030. A
+-- pending operation has no revision: 0.
+SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, COALESCE(f.revision, 0)::bigint AS revision,
+    f.reason::text AS reason
+FROM delivery_fail_on_progress_deadline(@environment_uid::uuid, @operation_id::uuid, @budget_seconds::float8)
+    AS f(outcome, operation_id, revision, reason);

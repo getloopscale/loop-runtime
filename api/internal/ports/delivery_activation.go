@@ -22,7 +22,8 @@ import (
 // records the operation's terminal through delivery_finish_operation (phase 6a), with the
 // DeliveryOperationTerminal below. That terminal is the only event of the operation's end
 // (deploy.succeeded, rollback.succeeded or deploy.cancelled); the decision emits no event
-// of its own for it.
+// of its own for it. The failure on an exhausted progress deadline is the third outcome
+// (migration 000115): deploy.failed or rollback.failed.
 
 // DeliveryDecisionOutcome is what the decision answered.
 type DeliveryDecisionOutcome string
@@ -48,11 +49,20 @@ const (
 	DeliveryDecisionObservationUnavailable DeliveryDecisionOutcome = "observation_unavailable"
 	// DeliveryDecisionStale: the operation already ended; this call changed nothing.
 	DeliveryDecisionStale DeliveryDecisionOutcome = "stale"
+	// DeliveryDecisionFailed: the operation's progress deadline ran out and the operation
+	// ended with deploy.failed or rollback.failed (PROGRESS_DEADLINE_EXCEEDED).
+	DeliveryDecisionFailed DeliveryDecisionOutcome = "failed"
+	// DeliveryDecisionWithinDeadline: the time counted for the operation is still below
+	// its progress budget.
+	DeliveryDecisionWithinDeadline DeliveryDecisionOutcome = "within_deadline"
+	// DeliveryDecisionReady: the progress budget ran out, but the latest status shows every
+	// component of the revision Ready, so the activation decides and nothing failed.
+	DeliveryDecisionReady DeliveryDecisionOutcome = "ready"
 )
 
 // Terminal reports whether the outcome ended the operation.
 func (o DeliveryDecisionOutcome) Terminal() bool {
-	return o == DeliveryDecisionActivated || o == DeliveryDecisionCancelled
+	return o == DeliveryDecisionActivated || o == DeliveryDecisionCancelled || o == DeliveryDecisionFailed
 }
 
 // DeliveryCertificationRequest is one request for a certification of the environment's
@@ -105,6 +115,11 @@ type DeliveryActivator interface {
 	// Cancel ends the operation by cancellation, unless the decision already went the
 	// other way (then DeliveryDecisionStale, with the operation's outcome unchanged).
 	Cancel(ctx context.Context, environmentUID, operationID string) (DeliveryDecision, error)
+	// FailOnProgressDeadline ends the operation in flight with a failure when the time
+	// counted for it under the decision's locks reached the progress budget: failed, or
+	// why not (within the deadline, Ready for the activation, not observed, pending, or
+	// already ended as stale).
+	FailOnProgressDeadline(ctx context.Context, environmentUID, operationID string) (DeliveryDecision, error)
 }
 
 // DeliveryOperationTerminal is what the decision hands to delivery_finish_operation, in
