@@ -331,8 +331,9 @@ const notAnEventCEL = "!(request.resource.resource == 'events' && (request.resou
 // notTheReleaseFinalizerCEL holds for a request that is not an update of an EnvironmentRelease
 // whose one change is the operator's finalizer added: same spec, labels, annotations and
 // owners, and the finalizers of the stored release with that one added.
+// The fence's rule matches no subresource, so the request never names one.
 const notTheReleaseFinalizerCEL = `!(request.resource.group == 'runtime.getloopscale.com' && request.resource.resource == 'environmentreleases' && ` +
-	`request.subResource == '' && request.operation == 'UPDATE' && object.spec == oldObject.spec && ` +
+	`request.operation == 'UPDATE' && object.spec == oldObject.spec && ` +
 	`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && ` +
 	`(has(object.metadata.annotations) ? object.metadata.annotations : {}) == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && ` +
 	`(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) && ` +
