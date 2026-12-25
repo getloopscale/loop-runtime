@@ -64,6 +64,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/exclusion"
 	"github.com/getloopscale/loop-runtime/operators/internal/issuance"
@@ -152,6 +153,10 @@ func run(m *testing.M) (int, error) {
 	}
 	auditLog = barrier.ScannedAuditLog{Source: barrier.AuditFile{Path: auditPath}}
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return 0, err
+	}
+	// The release sequence tests run releaseapply's reconciler, which reads releases typed.
+	if err := loopruntimev1.AddToScheme(scheme); err != nil {
 		return 0, err
 	}
 	cfg, err := config.GetConfig()
