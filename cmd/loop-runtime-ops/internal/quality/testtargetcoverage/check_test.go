@@ -213,10 +213,11 @@ func TestCheck_GoTestForAnotherModuleDoesNotCount(t *testing.T) {
 }
 
 // HIGH-1: the read-only reference zone holds cloned peer projects; one with a
-// go.mod was being demanded to have a test target.
+// go.mod was being demanded to have a test target. A module under testdata is a test's
+// fixture, which the go tool ignores too.
 func TestCheck_PrunedTreesAreNotModules(t *testing.T) {
 	cfg := tree(t, "cmds:\n  - cd a && go test ./...\n",
-		"a", ".claude/knowledge-base/references/peer", "worktrees/wt/mod", "vendor/x")
+		"a", ".claude/knowledge-base/references/peer", "worktrees/wt/mod", "vendor/x", "a/internal/check/testdata/fixture")
 	out, err := violationOf(Check(cfg))
 	if err != nil {
 		t.Fatalf("err = %v; cloned peers and worktrees are not repo modules. uncovered=%v",
