@@ -69,7 +69,19 @@ ALTER TABLE delivery_cell_observations
 ALTER TABLE delivery_cell_states
     -- The observation session the status held was taken in: NULL when the status named no
     -- report of the cell's session then.
-    ADD COLUMN status_session BIGINT;
+    ADD COLUMN status_session BIGINT,
+    -- The latest report of an observation session a status of the environment named, taken
+    -- or unchanged: a status of an earlier report of the session is one the cell overtook.
+    ADD COLUMN evidence_session BIGINT,
+    ADD COLUMN evidence_seq BIGINT,
+    ADD CONSTRAINT delivery_cell_states_evidence
+        CHECK ((evidence_session IS NULL) = (evidence_seq IS NULL) AND evidence_seq >= 1);
+
+-- A worker read a status version in the transaction that moved it until this migration
+-- revoked that read (see the grants below), and a rolled back transaction could show it
+-- one above the version kept. Every version moves by one now, so a status the cell read at
+-- a version shown that way is stale, and none can be the version of a later request.
+UPDATE delivery_cell_states SET status_version = status_version + 1, updated_at = clock_timestamp();
 
 CREATE TABLE delivery_certification_requests (
     request_id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -256,11 +268,17 @@ BEGIN
             taken_in := obs.observation_session;
         END IF;
     END IF;
-    -- A status of a report before the one last counted in its session is a message the
-    -- cell overtook: it replaces nothing (a Ready read before a status that counted not
-    -- Ready would otherwise certify).
-    IF taken_in IS NOT NULL AND st.progress_counted_session = taken_in AND p_report_seq < st.progress_counted_seq THEN
-        RETURN 'stale';
+    -- A status of a report before the latest one of its session a status of the
+    -- environment named is a message the cell overtook: it replaces nothing (a Ready read
+    -- before a status not Ready would otherwise certify). The latest report is kept
+    -- whatever the status's outcome, unchanged included.
+    IF taken_in IS NOT NULL THEN
+        IF st.evidence_session = taken_in AND p_report_seq < st.evidence_seq THEN
+            RETURN 'stale';
+        END IF;
+        UPDATE public.delivery_cell_states s
+        SET evidence_session = taken_in, evidence_seq = p_report_seq
+        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     END IF;
     -- The same content in the same session is unchanged, unless a certification request is
     -- newer than the version the status held was accepted from: then it is taken again, from
@@ -399,8 +417,33 @@ $$;
 -- A revision certifies only when one status reports every component of it, and a status
 -- holds at most 64 components (delivery_report_status): a revision of more could never
 -- activate, so none is written (manifests.MaxSnapshotComponents renders none either).
+-- The bound holds for every revision written from now on. A revision written before it is
+-- kept as it is, unless an operation in flight is of it: such an operation could never
+-- certify, so the migration refuses to run until it ends.
 ALTER TABLE delivery_revisions ADD CONSTRAINT delivery_revisions_component_bound
-    CHECK (cardinality(public.delivery_required_components(snapshot)) <= 64);
+    CHECK (cardinality(public.delivery_required_components(snapshot)) <= 64) NOT VALID;
+DO $$
+DECLARE
+    r RECORD;
+    components INT;
+BEGIN
+    FOR r IN SELECT v.environment_uid, v.revision, v.snapshot FROM delivery_environments e
+             JOIN delivery_revisions v ON v.environment_uid = e.environment_uid
+             JOIN delivery_operations o ON o.environment_uid = e.environment_uid
+                 AND o.operation_id = e.inflight_operation_id AND o.revision = v.revision
+    LOOP
+        BEGIN
+            components := cardinality(public.delivery_required_components(r.snapshot));
+        EXCEPTION WHEN invalid_text_representation OR character_not_in_repertoire OR untranslatable_character THEN
+            components := NULL;
+        END;
+        IF components IS NULL OR components > 64 THEN
+            RAISE EXCEPTION '000107: the operation in flight of environment % is of revision %, whose snapshot is not JSON or holds more than 64 components; end the operation first',
+                r.environment_uid, r.revision USING ERRCODE = 'check_violation';
+        END IF;
+    END LOOP;
+END
+$$;
 
 -- Issues a certification request for the environment's operation in flight, or returns the
 -- one still current: of the operation, of the cell's current observation session, open

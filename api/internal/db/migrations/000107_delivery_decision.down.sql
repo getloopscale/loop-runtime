@@ -270,7 +270,7 @@ $$;
 
 GRANT SELECT ON delivery_cell_states TO loop_runtime_worker;
 
-ALTER TABLE delivery_cell_states DROP COLUMN status_session;
+ALTER TABLE delivery_cell_states DROP COLUMN status_session, DROP COLUMN evidence_session, DROP COLUMN evidence_seq;
 ALTER TABLE delivery_cell_observations DROP CONSTRAINT delivery_cell_observations_clock,
     DROP COLUMN clock_high_water;
 
