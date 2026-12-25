@@ -11,6 +11,7 @@ Usage: configs.py          writes the configurations and runs-checks.txt next to
                            added or deleted fails the formal job)
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -57,7 +58,8 @@ def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, ou
         constrained.add(name)
     lines += ["CHECK_DEADLOCK FALSE"]
     emit(name + ".cfg", "\n".join(lines) + "\n")
-# The protocol, in parts that each fit CI; runs-deep checks them all at once.
+# The protocol, in parts that each fit CI. Everything at once has too many states for TLC (#1532):
+# induction.sh checks its safety properties with an inductive invariant instead.
 cfg("runs-outputs", "The protocol, every guard on: two producers of one Job and their outputs, nobody outside.",
     ["p1", "p2"], outside=False)
 cfg("runs-outside", "The protocol, every guard on: two pods, a create sent twice, outside deletions of the Job and the WorkflowRun; no outputs.",
@@ -68,8 +70,6 @@ cfg("runs-retry", "The protocol, every guard on: one pod and a second attempt, i
     ["p1"], attempts=2, outputs=False, dark=True, outside=False)
 cfg("runs-retry-outputs", "The protocol, every guard on: one producer with outputs and a second attempt, nobody outside (deep profile only).",
     ["p1"], attempts=2, outside=False)
-cfg("runs-deep", "The protocol, every guard on: two producers, a create sent twice, outside deletions, a node cut off and a second attempt (deep profile only).",
-    ["p1", "p2"], attempts=2, creates=2, dark=True)
 cfg("runs-live-dark", "Liveness, every guard on: one producer with outputs and its node cut off, nobody outside, under fairness of every platform step.",
     ["p1"], dark=True, outside=False, props=liveness)
 cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs and outside deletions, no node cut off, under fairness of every platform step.",
@@ -83,8 +83,6 @@ cfg("runs-late", "Late reports, every guard on: one pod, a create sent twice, ou
     ["p1"], creates=2, outputs=False, dark=True, late=True)
 cfg("runs-late-outputs", "Late reports, every guard on: one producer with outputs and outside deletions.",
     ["p1"], late=True)
-cfg("runs-late-deep", "Late reports, every guard on: two producers with outputs, a create sent twice, outside deletions, a node cut off and a second attempt (deep profile only).",
-    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True)
 cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job a late create leaves at an ended run's name goes.",
     ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness)
 # One mutant per guard: name -> (guards off, expected, kwargs, comment).
@@ -147,6 +145,81 @@ for name, off, expected, kw, comment in mutants:
     cfg(name, comment, off=off, **kw)
     CHECKS.append(("quick", name, "WorkflowRun", expected, 10))
 
+# The inductive invariant of WorkflowRunInduction.tla, checked by Apalache (induction.sh) for the
+# constants of the deep profile: two pods, two attempts, two creates in flight, outputs, a node
+# cut off, outside deletions and late reports (every behavior of the parts above at once).
+# Each safety mutant above must break the induction: with its guards off, Init => IndInv,
+# IndInv /\ Next => IndInv' or IndInv /\ Next => ActionSafety fails. Mutants of a liveness
+# property have nothing to break here.
+INDUCTION_CONSTANTS = ["Outputs", "Dark", "Outside", "LateReports", "SplitReads"] + guards
+SAFETY_ACTIONS = set(actions)
+
+
+def cinit(op, off):
+    lines = ['    /\\ Pods = {"p1", "p2"}', "    /\\ Attempts = 2", "    /\\ MaxCreates = 2"]
+    lines += [f"    /\\ {c} = {'FALSE' if c in off else 'TRUE'}" for c in INDUCTION_CONSTANTS]
+    return f"{op} ==\n" + "\n".join(lines) + "\n"
+
+
+induction = [("Pass", "pass", "pass")]
+seen_off = set()
+for name, off, expected, kw, comment in mutants:
+    kind, target = expected.split(":")
+    if kind == "property" and target not in SAFETY_ACTIONS:
+        continue
+    if frozenset(off) in seen_off:
+        continue
+    seen_off.add(frozenset(off))
+    induction.append(("".join(w.capitalize() for w in name.split("-")), name, "break"))
+ops = {op: off for name, off, _, _, _ in mutants
+       for op in ["".join(w.capitalize() for w in name.split("-"))]}
+# Each lemma of WorkflowRunInduction.tla and one mutant that breaks it: with that mutant's guards
+# off, IndInv /\ Next => Lemma' fails, so the lemma says something the guard is needed for. The
+# matrix of every lemma against every mutant is in #1532; these are the checks CI keeps. Each
+# lemma is also needed: IndInv without it is not inductive (induction.sh, needed:<Lemma>).
+LEMMA_BREAKERS = {
+    "WinnerFirst": "without-success-first-recorded",
+    "StopEmptied": "without-stop-blocks-release",
+    "LossStaysReal": "without-loss-rereads-status",
+    "AbsentIsEmpty": "without-retry-after-release",
+    "RunRecord": "without-cancel-blocks-success",
+    "JobIdentity": "without-adopt-once",
+    "PodOrder": "without-start-gate",
+    "OutputOrder": "without-key-stays-occupied",
+}
+lemmas_line = re.search(r"^Lemmas == (.*)$", open(os.path.join(HERE, "WorkflowRunInduction.tla")).read(), re.M)
+lemmas = [t.strip() for t in lemmas_line.group(1).split("/\\")]
+if sorted(lemmas) != sorted(LEMMA_BREAKERS):
+    sys.exit(f"configs.py: LEMMA_BREAKERS names {sorted(LEMMA_BREAKERS)}, but Lemmas in WorkflowRunInduction.tla is {lemmas}")
+mutant_ops = {name: op for op, name, e in induction if e == "break"}
+for lemma in lemmas:
+    if LEMMA_BREAKERS[lemma] not in mutant_ops:
+        sys.exit(f"configs.py: the breaker of {lemma}, {LEMMA_BREAKERS[lemma]}, is not a mutant of the induction")
+emit("MCWorkflowRunInduction.tla",
+     "---------------------- MODULE MCWorkflowRunInduction ----------------------\n"
+     "\\* The constants of each Apalache check of WorkflowRunInduction.tla; written by configs.py,\n"
+     "\\* never by hand.\n"
+     "EXTENDS WorkflowRunInduction\n\n"
+     "\\* Every safety property configs.py checks with TLC, and each action property over one step.\n"
+     "Safety ==\n" + "".join(f"    /\\ {n}\n" for n in invariants)
+     + "ActionSafety ==\n" + "".join(f"    /\\ {n}Step\n" for n in actions)
+     + "IndInv == TypeInv /\\ Safety /\\ Lemmas\n"
+     + "\\* IndInv without one lemma, which must not be inductive: each lemma is needed.\n"
+     + "".join(f"IndInvWithout{l} == TypeInv /\\ Safety" + "".join(f" /\\ {o}" for o in lemmas if o != l) + "\n"
+               for l in lemmas)
+     + "\n"
+     + "\n".join(cinit(op, () if op == "Pass" else ops[op]) for op, _, _ in induction)
+     + "=============================================================================\n")
+# The CI group of each check: the protocol with one breaker per lemma, and the mutants in three
+# groups that each fit about fifteen minutes.
+INDUCTION_MUTANT_GROUPS = 3
+emit("induction-checks.txt",
+     "# group constants mutant expected; written by configs.py, never by hand\n"
+     + "".join(f"{'runs-induction' if e == 'pass' else f'runs-induction-mutants-{i % INDUCTION_MUTANT_GROUPS + 1}'} {op} {name} {e}\n"
+               for i, (op, name, e) in enumerate(induction))
+     + "".join(f"runs-induction {mutant_ops[LEMMA_BREAKERS[l]]} {LEMMA_BREAKERS[l]} lemma:{l}\n" for l in lemmas)
+     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas))
+
 # RunDeadline.tla.
 def dcfg(name, comment, fresh=True, gap=True, once=True, per_slot=True,
          invs="TypeOK CreditIsObserved ExpiresOnCredit ReportCountsOnce", props="OneReportPerStamp"):
@@ -208,8 +281,6 @@ CHECKS += [
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
-    ("deep", "runs-deep", "WorkflowRun", "pass", 600),
-    ("deep", "runs-late-deep", "WorkflowRun", "pass", 1440),
 ]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
@@ -260,7 +331,8 @@ emit("runs-checks.txt",
 
 
 def committed(directory):
-    names = [n for n in os.listdir(directory) if n.endswith(".cfg") or n == "runs-checks.txt"]
+    names = [n for n in os.listdir(directory)
+             if n.endswith(".cfg") or n in ("runs-checks.txt", "induction-checks.txt", "MCWorkflowRunInduction.tla")]
     return {n: open(os.path.join(directory, n)).read() for n in names}
 
 
