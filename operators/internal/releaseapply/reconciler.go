@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -17,7 +18,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -162,17 +166,51 @@ func New(r Reconciler) (*Reconciler, error) {
 	return &r, nil
 }
 
-// SetupWithManager registers the reconciler for EnvironmentReleases.
+// SetupWithManager registers the reconciler for EnvironmentReleases, queued by the updates
+// ReleaseChanged lets through.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("environment-release").
-		For(&loopruntimev1.EnvironmentRelease{}).
+		For(&loopruntimev1.EnvironmentRelease{}, builder.WithPredicates(ReleaseChanged())).
 		Complete(r)
 }
 
-// Reconcile takes one step on the release. Each write ends the step, and the watch event
-// of that write starts the next one from a fresh read, so effects never start on a state
-// that was not read back.
+// ReleaseChanged drops the updates of a release that change only its status: the operator's
+// own status writes, and another writer's conditions. Without it each status write queues the
+// release again, and a pass that writes its status every time never stops. An update passes
+// when the spec (the generation), the labels, the annotations or the finalizers changed, or
+// when the release was marked for deletion: neither of the last two moves the generation. A
+// step that needs the next one after its own status write requeues instead (nextStep).
+func ReleaseChanged() predicate.Predicate {
+	return predicate.Or(
+		predicate.GenerationChangedPredicate{},
+		predicate.LabelChangedPredicate{},
+		predicate.AnnotationChangedPredicate{},
+		predicate.Funcs{
+			CreateFunc:  func(event.CreateEvent) bool { return false },
+			DeleteFunc:  func(event.DeleteEvent) bool { return false },
+			GenericFunc: func(event.GenericEvent) bool { return false },
+			UpdateFunc: func(e event.UpdateEvent) bool {
+				if e.ObjectOld == nil || e.ObjectNew == nil {
+					return true
+				}
+				if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
+					return true
+				}
+				return !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+			},
+		},
+	)
+}
+
+// nextStep is the requeue of a step whose own status write the watch no longer delivers: the
+// next step runs at once, from a fresh read of the API server.
+const nextStep = time.Millisecond
+
+// Reconcile takes one step on the release. Each write ends the step, and the next one starts
+// from a fresh read, so effects never start on a state that was not read back: the watch
+// event of the finalizer starts it, and a status write requeues the release (nextStep),
+// since ReleaseChanged drops the update it causes.
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	release := &loopruntimev1.EnvironmentRelease{}
 	if err := r.Reader.Get(ctx, req.NamespacedName, release); err != nil {
@@ -203,7 +241,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		if err := RecordStatus(ctx, r.Client, release, d.Status); err != nil {
 			return reconcile.Result{}, err
 		}
-		return reconcile.Result{}, nil
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	if !d.Effects {
 		return reconcile.Result{}, nil
