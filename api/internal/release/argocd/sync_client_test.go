@@ -8,64 +8,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 )
 
-// These tests run against real ArgoCD.
-// Set ARGOCD_TEST_URL and ARGOCD_TEST_TOKEN to enable.
-// Without them, tests are skipped — not faked.
-
-func skipIfNoArgoCD(t *testing.T) (string, string) {
-	t.Helper()
-	url := os.Getenv("ARGOCD_TEST_URL")
-	if url == "" {
-		t.Skip("ARGOCD_TEST_URL not set — skipping ArgoCD integration test")
-	}
-	token := os.Getenv("ARGOCD_TEST_TOKEN")
-	if token == "" {
-		t.Skip("ARGOCD_TEST_TOKEN not set — skipping ArgoCD integration test")
-	}
-	return url, token
-}
-
-func newTestSyncClient(t *testing.T) *SyncClient {
-	t.Helper()
-	url, token := skipIfNoArgoCD(t)
-
-	return mustNewSyncClient(t, SyncClientConfig{
-		BaseURL:  url,
-		Token:    token,
-		Insecure: true, // k3d uses self-signed certs
-	})
-}
-
-func TestSyncClient_TriggerSyncNonExistentApp(t *testing.T) {
-	client := newTestSyncClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err := client.TriggerSync(ctx, "nonexistent-app-12345")
-	if err == nil {
-		t.Fatal("expected error for non-existent application")
-	}
-	t.Logf("expected error: %v", err)
-}
-
-func TestSyncClient_WaitForSyncTimeout(t *testing.T) {
-	client := newTestSyncClient(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	err := client.WaitForSync(ctx, "nonexistent-app-12345", 2*time.Second, nil)
-	if err == nil {
-		t.Fatal("expected error for non-existent application")
-	}
-	t.Logf("expected error: %v", err)
-}
+// What the live Argo CD answers the API's credential, a missing Application included, is the
+// validate journey argocd-sync (infra/tests/livetest/dogfood).
 
 // CHG-2026-05-05-DOGFOOD-B32: TriggerSync must hard-refresh the Application
 // before POST /sync. ArgoCD repo-server caches manifest errors for ~5min;
