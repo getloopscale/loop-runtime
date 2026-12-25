@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
 // Effects runs the effects of the revision a release's intent names: validation, apply,
@@ -37,6 +38,11 @@ type Effects interface {
 	// builds it. In a cell it is a write of the barrier (Applier.RecordStatus): the status of a
 	// release is fenced like every other write of the operator in an environment.
 	RecordStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error
+	// RecoverStatus ends a status write that stopped before its fields went back to
+	// FieldManagerStatus (barrier.HeldByAttempts on the status): the process died between
+	// the write and its hand back, or the hand back did not finish. The next status write
+	// would do it too, and a release may never take another.
+	RecoverStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease) error
 }
 
 // Field managers of the operator's writes to a release. Each one owns one set of fields, and
@@ -261,6 +267,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 			return reconcile.Result{}, fmt.Errorf("add the finalizer of release %s: %w", req.NamespacedName, err)
 		}
 		return reconcile.Result{}, nil
+	}
+	if barrier.HeldByAttempts(release, "status") {
+		if err := r.Effects.RecoverStatus(ctx, release); err != nil {
+			return reconcile.Result{}, err
+		}
+		// The hand back moved the release and the watch drops that update.
+		return reconcile.Result{RequeueAfter: nextStep}, nil
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {

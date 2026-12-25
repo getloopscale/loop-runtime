@@ -96,6 +96,7 @@ quick apply-design-witness-8 invariant:WitnessUnreached
 quick apply-design-witness-9 invariant:WitnessUnreached
 quick apply-design-witness-10 invariant:WitnessUnreached
 quick apply-design-progress-converge pass
+quick apply-design-progress-status-converge pass
 quick apply-design-progress-resolve pass
 quick apply-design-progress-compensate pass
 quick apply-design-progress-compensate-without-restore property:CompensationCompletes
