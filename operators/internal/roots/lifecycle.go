@@ -35,6 +35,11 @@ func validRevision(revision int64) error {
 // everything it references, or else a root of its own, named after the revision, in
 // Preparing. It returns the snapshot (the root of each component) and the roots to create.
 // Preparing the candidate again returns its snapshot and creates nothing new.
+//
+// The decision rests on the record alone, by a conditional update, never on the read of the
+// release that asked for revision. A pass whose read the record moved past gets
+// ErrPreparing while another revision is the candidate, or ErrPreparedBefore once revision
+// was prepared or one at or after it confirmed, and so writes no root or object of revision.
 func (s *Store) Prepare(ctx context.Context, environment string, generation, revision int64, components []Component) (map[string]string, []Root, error) {
 	if err := validRevision(revision); err != nil {
 		return nil, nil, err
@@ -59,7 +64,7 @@ func (s *Store) Prepare(ctx context.Context, environment string, generation, rev
 			return false, fmt.Errorf("%w: revision %d", ErrPreparing, r.Candidate)
 		}
 		if _, ok := r.Snapshots[revision]; ok || revision <= r.Confirmed {
-			return false, fmt.Errorf("roots: revision %d was prepared before", revision)
+			return false, fmt.Errorf("%w: revision %d, with revision %d confirmed", ErrPreparedBefore, revision, r.Confirmed)
 		}
 		snapshot = map[string]string{}
 		for len(snapshot) < len(components) {

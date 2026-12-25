@@ -457,6 +457,22 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
 		Cause:    "was prepared before"},
+	{Name: "a pass takes the record from another revision's candidate", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "\t\tif r.Candidate != 0 {\n", To: "\t\tif r.Candidate != 0 && false {\n"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 1: <nil>, want another revision is being prepared"},
+	{Name: "a newer revision takes the record from a superseded candidate", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "\t\tif r.Candidate != 0 {\n", To: "\t\tif r.Candidate != 0 && false {\n"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"},
+		Cause:    "the pass of revision 2 while revision 1 is the candidate: <nil>, want another revision is being prepared"},
+	{Name: "a pass prepares a revision at or before the confirmed one", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "ok {"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 1: <nil>, want the revision was prepared before"},
+	{Name: "a pass prepares again a revision it abandoned", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "revision <= r.Confirmed {\n\t\t\t_ = ok"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 2: <nil>, want the revision was prepared before"},
 	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif len(open) > 0 {\n\t\t// An attempt with no evidence", To: "\tif len(open) > 0 && false {\n\t\t// An attempt with no evidence"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
