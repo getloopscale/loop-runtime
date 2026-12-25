@@ -31,11 +31,9 @@ var httpAtZeroMutants = []mutationtest.Mutant{
 			To: "triggers := runtimeCopy(to.Triggers)"}},
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
 		Cause:    "without the HTTP one"},
-	// The floor check after CertifyFloor only catches a ScaledObject edited between the write
-	// and the certification; the guard is the certification itself.
 	{Name: "GFenceFresh: the route goes back before the floor is certified", Edits: []mutationtest.Edit{
-		{File: "../scaletozero/scaletozero.go", From: "floor, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name)",
-			To: "floor, err := int32(to.Min), error(nil)"}},
+		{File: "../scaletozero/scaletozero.go", From: "if _, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name); err != nil {",
+			To: "if err := error(nil); err != nil {"}},
 		CaughtBy: []string{"TestHTTPAtZeroStepsWaitForTheirConditions"},
 		Cause:    "the route went back to the Service with"},
 	{Name: "GDropAfterRoute: the trigger and the InterceptorRoute go before every router serves the Service", Edits: []mutationtest.Edit{

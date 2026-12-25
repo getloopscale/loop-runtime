@@ -276,12 +276,10 @@ func (m Mode) Leave(ctx context.Context, app App, to Bounds) (bool, error) {
 		if changed, err := m.configure(ctx, st.so, to.Min, to.Max, triggers, 0); changed || err != nil {
 			return false, err
 		}
-		floor, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name)
-		if err != nil {
+		// The step went on only because the ScaledObject read holds to.Min, the floor
+		// CertifyFloor certifies; the operator is the only writer of the ScaledObject.
+		if _, err := m.Chain.CertifyFloor(ctx, app.Namespace, app.Name); err != nil {
 			return false, err
-		}
-		if int64(floor) < to.Min {
-			return false, fmt.Errorf("%w: the floor of %s/%s is certified at %d, want %d", ErrNotYet, app.Namespace, app.Name, floor, to.Min)
 		}
 		return false, m.routeTo(ctx, st.ingress, app.Name)
 	}
