@@ -25,7 +25,16 @@
 -- A cancellation of a pending operation ends it as cancelled (CANCELLED_BY_USER), with no
 -- revision and no compensation: nothing of it reached a cell.
 --
--- Lock order, as 000106: the environment's row first, then operation rows, then commands.
+-- Locks: every function here takes the environment's row first (FOR NO KEY UPDATE), so two
+-- of them on one environment run one after the other. Under that lock they take operation
+-- rows before commands, except the start of an operation, which writes its revision and
+-- command before its operation row: no one waits for an operation row while holding a
+-- command without holding the environment's row first.
+--
+-- The start of a pending operation reads it under READ COMMITTED only (LD035): a snapshot
+-- taken before the request that left it pending committed would not see it, and would leave
+-- it behind an environment that runs nothing. Each terminal transition starts it, so they
+-- all run under READ COMMITTED.
 --
 -- The request role no longer settles an operation (delivery_settle_operation): an
 -- operation recorded here ends only through its terminal transition, and the settlement
@@ -39,11 +48,33 @@
 --         promote or none for a promote, or a long correlation ID
 --   LD007 a worker transaction that already holds a row (000098)
 --   LD020 the environment recovers from a restore (000104)
+-- delivery_record_revision also raises LD002 for the ID of an operation that ended without
+-- a revision. The terminal transitions raise LD035 under an isolation other than READ
+-- COMMITTED.
 
 BEGIN;
 
-LOCK TABLE delivery_environments IN ACCESS EXCLUSIVE MODE;
-LOCK TABLE delivery_operations IN ACCESS EXCLUSIVE MODE;
+-- The tables this migration changes, both at once and never waiting while it holds one of
+-- them, as 000107 takes its tables: a transaction that read delivery_operations and then
+-- calls a function that locks delivery_environments would otherwise close a cycle with it.
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '5 minutes';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE delivery_environments, delivery_operations IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION '000113 could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END
+$$;
 
 -- A pending operation holds the request it was asked with and its snapshot, and no
 -- revision; it keeps the request's digest when it starts or ends, to answer a repetition.
@@ -67,7 +98,10 @@ ALTER TABLE delivery_operations
                AND (state <> 'pending' OR request_digest IS NOT NULL)
                AND (state NOT IN ('pending', 'superseded') OR revision IS NULL)
                AND (state NOT IN ('in_flight', 'succeeded', 'failed') OR revision IS NOT NULL)
-               AND (state = 'superseded') = (superseded_by IS NOT NULL));
+               AND (state = 'superseded') = (superseded_by IS NOT NULL)),
+-- The ID a revision may not take (000092) is refused before an operation waits with it.
+    ADD CONSTRAINT delivery_operations_operation_id_check
+        CHECK (operation_id <> '00000000-0000-0000-0000-000000000000');
 
 CREATE UNIQUE INDEX delivery_operations_one_pending ON delivery_operations (environment_uid)
     WHERE state = 'pending';
@@ -125,7 +159,8 @@ BEGIN
         OLD.source_environment_uid, OLD.correlation_id, OLD.created_at, OLD.request_digest)
        OR (NEW.revision IS DISTINCT FROM OLD.revision
            AND NOT (OLD.state = 'pending' AND OLD.revision IS NULL AND NEW.state = 'in_flight'))
-       OR (OLD.state = 'in_flight' AND NEW.state = 'pending') THEN
+       OR (OLD.state = 'in_flight' AND NEW.state = 'pending')
+       OR (NEW.state = 'pending' AND NEW.pending_snapshot IS DISTINCT FROM OLD.pending_snapshot) THEN
         RAISE EXCEPTION 'delivery operation % keeps its identity', OLD.operation_id
             USING ERRCODE = 'check_violation';
     END IF;
@@ -227,6 +262,13 @@ BEGIN
         RETURN;
     END IF;
 
+    -- An operation that ended without a revision (cancelled or superseded while it waited)
+    -- keeps its ID: a revision under it could be neither settled nor finished.
+    IF EXISTS (SELECT 1 FROM public.delivery_operations o
+               WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id) THEN
+        RAISE EXCEPTION 'operation % of environment % was recorded as an operation, not a revision', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD002';
+    END IF;
     IF env.inflight_operation_id IS NOT NULL THEN
         RAISE EXCEPTION 'environment % runs operation %', p_environment_uid, env.inflight_operation_id
             USING ERRCODE = 'LD003';
@@ -312,6 +354,10 @@ DECLARE
     op  public.delivery_operations;
     rev public.delivery_revisions;
 BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'a terminal transition runs under READ COMMITTED, not %: an older snapshot misses the operation that waits',
+            current_setting('transaction_isolation') USING ERRCODE = 'LD035';
+    END IF;
     SELECT * INTO op FROM public.delivery_operations o
     WHERE o.environment_uid = p_environment_uid AND o.state = 'pending'
     FOR UPDATE;
@@ -361,11 +407,12 @@ BEGIN
         RAISE EXCEPTION 'delivery_request_operation does not start operation kind %', p_operation_kind
             USING ERRCODE = 'LD005';
     END IF;
-    IF p_release_id = '' OR octet_length(p_release_id) > 128
+    IF p_operation_id = '00000000-0000-0000-0000-000000000000'::uuid
+       OR p_release_id = '' OR octet_length(p_release_id) > 128
        OR (p_operation_kind = 'promote') <> (p_source_environment_uid IS NOT NULL)
        OR p_source_environment_uid = p_environment_uid
        OR octet_length(p_correlation_id) > 128 THEN
-        RAISE EXCEPTION 'delivery_request_operation: an empty or long release ID, a source for a kind other than promote or none for a promote, or a long correlation ID'
+        RAISE EXCEPTION 'delivery_request_operation: the zero operation ID, an empty or long release ID, a source for a kind other than promote or none for a promote, or a long correlation ID'
             USING ERRCODE = 'LD006';
     END IF;
 
@@ -397,7 +444,10 @@ BEGIN
             RAISE EXCEPTION 'operation % of environment % was asked for with another request', p_operation_id, p_environment_uid
                 USING ERRCODE = 'LD002';
         END IF;
-        RETURN QUERY SELECT 'replayed'::text, op.state, op.revision, NULL::uuid;
+        -- The one this request superseded when it was recorded, if any, as the first answer said.
+        RETURN QUERY SELECT 'replayed'::text, op.state, op.revision,
+            (SELECT s.operation_id FROM public.delivery_operations s
+             WHERE s.environment_uid = op.environment_uid AND s.superseded_by = op.operation_id);
         RETURN;
     END IF;
     -- A revision recorded under the same ID without an operation is another request.
@@ -623,6 +673,10 @@ BEGIN
         RETURN QUERY SELECT 'stale'::text, op.operation_id, op.revision, format('the operation ended as %s', op.state);
         RETURN;
     END IF;
+    -- The operation that waits, before the commands: the finish below starts it.
+    PERFORM 1 FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.state = 'pending'
+    FOR UPDATE;
     -- The revision's command not acknowledged yet is not delivered any more: superseded,
     -- its claim dropped, so a claim taken before cannot acknowledge it. A command already
     -- acknowledged was written to the cell; its compensation (section 4.7) is not recorded
