@@ -85,3 +85,27 @@ func TestTheDeliveryPathIsTheOneTheEntryAndTheCellAgreeOn(t *testing.T) {
 		}
 	}
 }
+
+func TestACellNoCredentialNamesDeliversThroughGitOps(t *testing.T) {
+	s := environmentTestScheme(t)
+	r := &EnvironmentReconciler{Client: fake.NewClientBuilder().WithScheme(s).Build(), Scheme: s}
+	mode, err := r.cellDelivery(context.Background(), "cell-0")
+	if err != nil || mode != loopruntimev1.CellDeliveryGitOps {
+		t.Errorf("cellDelivery of a cell no credential names = (%q, %v), want GitOps", mode, err)
+	}
+}
+
+func TestCellCredentialsThatDisagreeOnDeliveryAreAnError(t *testing.T) {
+	s := environmentTestScheme(t)
+	cc := func(name string, d loopruntimev1.CellDelivery) *loopruntimev1.ClusterCredential {
+		return &loopruntimev1.ClusterCredential{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: constants.NamespacePlatformSystem},
+			Spec:       loopruntimev1.ClusterCredentialSpec{CellID: "cell-1", Delivery: d},
+		}
+	}
+	r := &EnvironmentReconciler{Client: fake.NewClientBuilder().WithScheme(s).
+		WithObjects(cc("a", loopruntimev1.CellDeliveryOperator), cc("b", loopruntimev1.CellDeliveryGitOps)).Build(), Scheme: s}
+	if _, err := r.cellDelivery(context.Background(), "cell-1"); err == nil {
+		t.Error("cellDelivery of a cell whose credentials disagree returned no error")
+	}
+}
