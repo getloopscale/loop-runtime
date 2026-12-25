@@ -238,9 +238,14 @@ check cell-deadlines-without-unavailable-reset-credit CellDeadlines invariant:No
 check cell-deadlines-delivery CellDeadlines pass 10
 check cell-deadlines-delivery-reaches CellDeadlines invariant:NoDeliveryFailure 5
 check cell-deadlines-without-delivery-seq CellDeadlines invariant:DeliveryCountedOnce 5
-check cell-deadlines-without-delivery-session CellDeadlines invariant:NoDeliveryConsumptionWhileUnknown 5
+check cell-deadlines-without-delivery-session CellDeadlines invariant:DeliveryCountsOnlyCurrentReports 5
 check cell-deadlines-without-delivery-new-reference CellDeadlines invariant:DeliveryConsumedOnlyObservedTime 5
 check cell-deadlines-without-delivery-observed CellDeadlines invariant:NoDecisionWhileUnknown 5
+check cell-deadlines-delivery-operations CellDeadlines pass 10
+check cell-deadlines-without-delivery-issue CellDeadlines invariant:DeliveryCountsOnlyCurrentReports 5
+check cell-deadlines-without-delivery-unacked CellDeadlines invariant:NoDeliveryFailureAfterAck 5
+check cell-deadlines-delivery-liveness CellDeadlines pass 10
+check cell-deadlines-without-delivery-per-cell CellDeadlines property:DeliveryIndependent 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).
