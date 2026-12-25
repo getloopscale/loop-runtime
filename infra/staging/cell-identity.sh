@@ -14,7 +14,10 @@
 #      (`kubectl get --raw /openid/v1/jwks`, as PEM by `loop-runtime-ops jwks-pem`) and its
 #      issuer, read from the cluster itself, so a rebuilt cluster never keeps its old keys. A
 #      mount openbao-init did not create fails the run.
-#   2. On every such cell, Service secrets-system/openbao with no selector and its
+#   2. On core and every such cell, Secret loop-runtime-system/openbao-ca: the CA of OpenBao's
+#      server certificate (secrets-system/openbao-tls), by which the cluster's cert-manager
+#      Vault Issuers trust OpenBao.
+#   3. On every such cell, Service secrets-system/openbao with no selector and its
 #      EndpointSlice at the secrets cluster's nodes on the NodePort, as core has it: the cell's
 #      cert-manager dials openbao.secrets-system.svc.cluster.local:8200, the name the server
 #      certificate carries.
@@ -74,6 +77,13 @@ mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
   -o 'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
 [[ ${#node_ips[@]} -gt 0 ]] || die "the secrets cluster has no worker node"
 
+# The CA of OpenBao's server certificate, from the secrets cluster: every cluster's cert-manager
+# Vault Issuer trusts OpenBao by it (loop-runtime-system/openbao-ca, key ca.crt). A rebuild makes
+# a new one, so it is written on every run.
+kubectl --context "$SECRETS_CONTEXT" -n secrets-system get secret openbao-tls -o 'jsonpath={.data.ca\.crt}' |
+  base64 -d > "$work/openbao-ca.crt"
+grep -q 'BEGIN CERTIFICATE' "$work/openbao-ca.crt" || die "secrets-system/openbao-tls holds no CA certificate"
+
 # Read whole, then searched: grep -q on the pipe would close it at the match while kubectl
 # still writes, and pipefail would take kubectl's SIGPIPE for a missing context.
 contexts=$(kubectl config get-contexts -o name) || die "cannot list the kubectl contexts"
@@ -96,6 +106,9 @@ sys.stdout.write(",".join(blocks))
   [[ -n "$issuer" ]] || die "$cluster publishes no service account issuer"
   bao_root "$work/$cluster.keys" write "auth/jwt-$cluster/config" jwt_validation_pubkeys=- bound_issuer="$issuer" >/dev/null
   log "jwt-$cluster validates the tokens of $cluster ($issuer, $(grep -c 'BEGIN PUBLIC KEY' "$work/$cluster.pem") key(s))"
+  kubectl --context "$cluster" -n loop-runtime-system create secret generic openbao-ca \
+    --from-file=ca.crt="$work/openbao-ca.crt" --dry-run=client -o yaml | kubectl --context "$cluster" apply -f - >/dev/null
+  log "$cluster loop-runtime-system/openbao-ca holds OpenBao's CA"
 
   [[ "$cluster" == core ]] && continue
   endpoints=""
