@@ -811,12 +811,13 @@ BEGIN
     UPDATE public.delivery_cell_states s
     SET progress_consumed = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN interval '0'
-            WHEN st.progress_counted_session = obs.observation_session AND st.progress_counted_at IS NOT NULL
+            -- After an unavailable report there is no instant: GREATEST skips the NULL, so
+            -- nothing is added, and the slice starts at this report.
+            WHEN st.progress_counted_session = obs.observation_session
             THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
         progress_counted_at = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
-            -- After an unavailable report there is no instant, and the slice starts here.
             WHEN st.progress_counted_session = obs.observation_session
             THEN GREATEST(st.progress_counted_at, obs.reported_at)
             ELSE obs.reported_at END,
