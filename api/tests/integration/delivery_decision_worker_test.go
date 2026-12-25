@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deliverydecision"
@@ -336,6 +337,18 @@ func TestADecisionWorkerThatLosesItsLeaseMidPassEndsNothing(t *testing.T) {
 // It returns the count's reader.
 func (f decisionFixture) failTerminals(t *testing.T, env ports.DeliveryEnvironment, code, constraint string, times int) func() int64 {
 	t.Helper()
+	return f.failInserts(t, "platform_events", "NEW.idempotency_key LIKE 'delivery/' || '"+env.UID+"' || '/%'", code, constraint, times)
+}
+
+// failRequests does as failTerminals with the inserts of the environment's certification
+// requests.
+func (f decisionFixture) failRequests(t *testing.T, env ports.DeliveryEnvironment, code, constraint string, times int) func() int64 {
+	t.Helper()
+	return f.failInserts(t, "delivery_certification_requests", "NEW.environment_uid = '"+env.UID+"'::uuid", code, constraint, times)
+}
+
+func (f decisionFixture) failInserts(t *testing.T, table, when, code, constraint string, times int) func() int64 {
+	t.Helper()
 	ctx := context.Background()
 	name := "dw_fail_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	raise := fmt.Sprintf(`RAISE EXCEPTION 'terminal refused by the test' USING ERRCODE = '%s'`, code)
@@ -349,15 +362,14 @@ func (f decisionFixture) failTerminals(t *testing.T, env ports.DeliveryEnvironme
 		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 			SET search_path = pg_catalog, public AS $$
 			BEGIN IF nextval('%s') <= %d THEN %s; END IF; RETURN NEW; END $$`, name, name, times, raise),
-		fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON platform_events FOR EACH ROW
-			WHEN (NEW.idempotency_key LIKE 'delivery/' || '%s' || '/%%') EXECUTE FUNCTION %s()`, name, env.UID, name),
+		fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT ON %s FOR EACH ROW WHEN (%s) EXECUTE FUNCTION %s()`, name, table, when, name),
 	} {
 		if _, err := f.admin.Exec(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
 	t.Cleanup(func() {
-		for _, q := range []string{`DROP TRIGGER IF EXISTS ` + name + ` ON platform_events`,
+		for _, q := range []string{`DROP TRIGGER IF EXISTS ` + name + ` ON ` + table,
 			`DROP FUNCTION IF EXISTS ` + name + `()`, `DROP SEQUENCE IF EXISTS ` + name} {
 			if _, err := f.admin.Exec(context.Background(), q); err != nil {
 				t.Errorf("%s: %v", q, err)
@@ -489,5 +501,232 @@ func TestTheDecisionWorkerDecidesUnderReadCommitted(t *testing.T) {
 	if err := f.admin.QueryRow(ctx, `SELECT isolation FROM `+name).Scan(&got); err != nil || got != "read committed" {
 		t.Fatalf("the terminal was written under %q, %v; want read committed", got, err)
 	}
+	f.succeededOnce(t, env, op, rev)
+}
+
+// The request is the same kind of transaction as the decision: repeated on a transient
+// refusal, and any other error is the pass's error for the environment, not a wait.
+func TestTheDecisionWorkerRequestsUnderTheSameRule(t *testing.T) {
+	t.Run("a serialization failure is repeated", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		w := decisionWorker(f)
+		env, _, _ := f.newDeployed(t, "dw-request-again", "web")
+		f.observe(t, "cell-0", uuid.NewString(), 1)
+		tried := f.failRequests(t, env, "40001", "", 1)
+		wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+		if got := tried(); got != 2 {
+			t.Fatalf("request inserts tried = %d, want the refused one and its repetition", got)
+		}
+	})
+	t.Run("a raised error fails the environment at once", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		w := decisionWorker(f)
+		env, op, _ := f.newDeployed(t, "dw-request-once", "web")
+		f.observe(t, "cell-0", uuid.NewString(), 1)
+		tried := f.failRequests(t, env, "P0001", "", 1)
+		r := passOn(t, context.Background(), w, env)
+		if pgCode(r.Err) != "P0001" || r.Wait != nil || r.Decision.Outcome != "" {
+			t.Fatalf("pass = %+v, want the raised error, not a wait", r)
+		}
+		if got := tried(); got != 1 {
+			t.Fatalf("request inserts tried = %d, want 1", got)
+		}
+		f.ended(t, env, op, "in_flight", 0)
+	})
+}
+
+// certifiedAll brings environments to a decision that activates, with one pass for all:
+// a pass decides every environment in flight, so each must be deployed before it.
+func (f decisionFixture) certifiedAll(t *testing.T, w *deliverydecision.Worker, names ...string) []certifiedEnv {
+	t.Helper()
+	var out []certifiedEnv
+	for _, name := range names {
+		var c certifiedEnv
+		c.env, c.op, c.rev = f.newDeployed(t, name, "web")
+		out = append(out, c)
+	}
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	results, err := w.Pass(context.Background())
+	if err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	for _, c := range out {
+		if r, ok := resultOf(results, c.env); !ok || r.Decision.Outcome != ports.DeliveryDecisionNotReady {
+			t.Fatalf("first pass on %s = %+v (taken %v), want not_ready", c.env.UID, r, ok)
+		}
+		f.ready(t, c.env, c.rev, s, 1, "web")
+	}
+	return out
+}
+
+type certifiedEnv struct {
+	env ports.DeliveryEnvironment
+	op  string
+	rev int64
+}
+
+// holdEnvironment holds the environment's row, as a decision in flight does, until the
+// returned transaction ends; it returns the holder's pid too.
+func (f decisionFixture) holdEnvironment(t *testing.T, env ports.DeliveryEnvironment) (pgx.Tx, int32) {
+	t.Helper()
+	bg := context.Background()
+	hold, err := f.admin.Begin(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hold.Rollback(bg) })
+	var holder int32
+	if err := hold.QueryRow(bg, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(bg, `SELECT 1 FROM delivery_environments WHERE environment_uid = $1 FOR NO KEY UPDATE`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	return hold, holder
+}
+
+type passOutcome struct {
+	results []deliverydecision.Result
+	err     error
+}
+
+func startPass(w *deliverydecision.Worker) <-chan passOutcome {
+	done := make(chan passOutcome, 1)
+	go func() {
+		results, err := w.Pass(context.Background())
+		done <- passOutcome{results, err}
+	}()
+	return done
+}
+
+// failAfter bounds a wait the test expects to end: it fails the test instead of hanging it.
+const failAfter = 30 * time.Second
+
+// One environment whose row is held does not hold up the others: they are decided while
+// it waits.
+func TestADecisionWorkerPassIsNotHeldUpByOneEnvironment(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	w.CallTimeout = time.Hour
+	envs := f.certifiedAll(t, w, "dw-held-a", "dw-held-b")
+	// The pass takes environments in UUID order: hold the first, so a pass one at a time
+	// would never reach the second while the first waits.
+	held, free := envs[0], envs[1]
+	if free.env.UID < held.env.UID {
+		held, free = free, held
+	}
+	hold, holder := f.holdEnvironment(t, held.env)
+	done := startPass(w)
+	waiter := f.waitBehind(t, "delivery_request_certification", holder)
+	bound := time.Now().Add(failAfter)
+	for {
+		if state, _ := f.operationState(t, free.env, free.op); state == "succeeded" {
+			break
+		}
+		if time.Now().After(bound) {
+			t.Fatalf("%s was not decided in %s while %s waited", free.env.UID, failAfter, held.env.UID)
+		}
+	}
+	f.succeededOnce(t, free.env, free.op, free.rev)
+	if err := hold.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := <-done
+	if p.err != nil {
+		t.Fatalf("pass: %v", p.err)
+	}
+	f.waitGone(t, waiter)
+	if r, ok := resultOf(p.results, held.env); !ok || r.Err != nil {
+		t.Fatalf("held environment = %+v (taken %v), want a decision once let go", r, ok)
+	}
+}
+
+// A call that waits past the call timeout ends there, with nothing ended; the next pass
+// decides the environment.
+func TestADecisionWorkerCallEndsAtItsTimeout(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	held := f.certifiedAll(t, w, "dw-timeout")[0]
+	w.CallTimeout = time.Second
+	hold, holder := f.holdEnvironment(t, held.env)
+	done := startPass(w)
+	waiter := f.waitBehind(t, "delivery_request_certification", holder)
+	var p passOutcome
+	select {
+	case p = <-done:
+	case <-time.After(failAfter):
+		t.Fatalf("the pass did not end in %s with a call timeout of %s", failAfter, w.CallTimeout)
+	}
+	if p.err != nil {
+		t.Fatalf("pass: %v", p.err)
+	}
+	if r, ok := resultOf(p.results, held.env); !ok || !errors.Is(r.Err, context.DeadlineExceeded) {
+		t.Fatalf("held environment = %+v (taken %v), want the call timeout", r, ok)
+	}
+	if err := hold.Rollback(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.waitGone(t, waiter)
+	f.ended(t, held.env, held.op, "in_flight", 0)
+	wantPass(t, w, held.env, ports.DeliveryDecisionActivated)
+	f.succeededOnce(t, held.env, held.op, held.rev)
+}
+
+// A pass reads every page of the environments, and leaves out an environment that is
+// recovering from a restore.
+func TestADecisionWorkerPassTakesEveryServingEnvironment(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	envs := f.certifiedAll(t, w, "dw-page-a", "dw-page-b", "dw-page-c")
+	recovering, _, _ := f.newDeployed(t, "dw-page-recovering", "web")
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET recovery_mode = 'recovering'
+		WHERE environment_uid = $1`, recovering.UID); err != nil {
+		t.Fatal(err)
+	}
+	w.Batch = 1
+	results, err := w.Pass(context.Background())
+	if err != nil {
+		t.Fatalf("pass: %v", err)
+	}
+	for _, c := range envs {
+		if r, ok := resultOf(results, c.env); !ok || r.Decision.Outcome != ports.DeliveryDecisionActivated {
+			t.Fatalf("environment %s = %+v (taken %v), want activated in the one pass", c.env.UID, r, ok)
+		}
+		f.succeededOnce(t, c.env, c.op, c.rev)
+	}
+	if r, ok := resultOf(results, recovering); ok {
+		t.Fatalf("the pass took the recovering environment: %+v", r)
+	}
+}
+
+// Start runs passes until its context is done.
+func TestTheDecisionWorkerStartsPassesUntilItsContextIsDone(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.certified(t, w, "dw-start")
+	w.Interval = 10 * time.Millisecond
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		w.Start(ctx)
+	}()
+	bound := time.Now().Add(failAfter)
+	for {
+		if state, _ := f.operationState(t, env, op); state == "succeeded" {
+			break
+		}
+		select {
+		case <-stopped:
+			t.Fatal("Start returned before its context was done")
+		default:
+		}
+		if time.Now().After(bound) {
+			t.Fatalf("no pass of Start decided %s in %s", env.UID, failAfter)
+		}
+	}
+	stop()
+	<-stopped
 	f.succeededOnce(t, env, op, rev)
 }
