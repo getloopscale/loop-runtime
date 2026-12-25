@@ -14,6 +14,8 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -37,6 +39,53 @@ func (o *BuildOrchestrator) emitActivationFailure(ctx context.Context, buildID s
 	if _, err := o.eventStore.Append(ctx, buildID, "deploy.sync_failed", failedData); err != nil {
 		slog.Error("failed to emit activation failure event", "build_id", buildID, "error", err)
 	}
+}
+
+// failOnFinalActivationError fails a build whose activation stopped on an error a retry
+// gets again, and reports whether it did: undelivered secrets, or a refusal of the
+// delivery outbox. Every other activation error leaves the build for the reconcile loop.
+func (o *BuildOrchestrator) failOnFinalActivationError(ctx context.Context, build *db.Build, activationErr error) bool {
+	return o.failOnUndeliveredSecrets(ctx, build, activationErr) || o.failOnRefusedDelivery(ctx, build, activationErr)
+}
+
+// failOnRefusedDelivery fails a build whose deploy the delivery outbox refused, with the
+// refusal's code in the build.failed event and its code and message in the build's error.
+// Neither refusal is transient: a recovering environment takes no deploy until an operator
+// compared its cell, and an operation that asked for another release asks for it again.
+// Retrying would emit deploy.sync_failed on every tick and end on the attempt cap with a
+// message that names neither.
+func (o *BuildOrchestrator) failOnRefusedDelivery(ctx context.Context, build *db.Build, activationErr error) bool {
+	var code events.FailureReason
+	switch {
+	case errors.Is(activationErr, ports.ErrDeliveryEnvironmentRecovering):
+		code = events.FailureEnvironmentRecovering
+	case errors.Is(activationErr, ports.ErrDeliveryOperationConflict):
+		code = events.FailureDeliveryConflict
+	default:
+		return false
+	}
+	slog.Error("deploy refused by the delivery outbox",
+		"build_id", build.ID, "tenant_id", build.TenantID, "project", build.ProjectID,
+		"environment", build.Environment, "reason_code", code, "error", activationErr)
+	if _, err := o.finalizer().fail(ctx, build, buildFailure{
+		reason: refusalMessage(activationErr), code: code, route: routeToFailed, stageDeployFailed: true,
+	}); err != nil {
+		// Still RELEASING: the reconcile loop reaches this again.
+		slog.Error("deploy refused by the delivery outbox, but the build could not be failed",
+			"build_id", build.ID, "error", err)
+		return false
+	}
+	return true
+}
+
+// refusalMessage is the client's text of a refusal: the typed error, "[CODE] message",
+// without the wrapping around it or the outbox's cause, which names database internals.
+func refusalMessage(err error) string {
+	var typed *loopruntimeerrors.LoopRuntimeError
+	if errors.As(err, &typed) {
+		return typed.Error()
+	}
+	return err.Error()
 }
 
 // failOnUndeliveredSecrets fails a build whose activation stopped because the

@@ -5,17 +5,22 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/builds/buildsadapter"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/lock"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
@@ -370,7 +375,7 @@ func TestDeployOfARecoveringEnvironmentIsRefusedWithRetryAfter(t *testing.T) {
 			t.Fatalf("activation = %v, want the environment recovering", err)
 		}
 		if errors.Is(err, deploycontracts.ErrActivationAlreadyHandled) {
-			t.Fatal("the refusal ends the deploy; the build must stay to be activated again")
+			t.Fatal("the activator ended the deploy itself; the orchestrator fails the build with the refusal's code")
 		}
 		if got := errorshttp.Status(err); got != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503", got)
@@ -520,6 +525,123 @@ func TestReleaseOfADeliveryOperationIsDeliveredAndNeverStale(t *testing.T) {
 		}
 		if seen[answer.ReleaseID] {
 			t.Fatalf("the release of the outbox's deploy %s is stale", answer.ReleaseID)
+		}
+	})
+}
+
+// releasingSince moves a seeded build into a cell of its own, started an hour ago, so the
+// build reaper's scan of that cell sees it past every cutoff and sees nothing else.
+func (f deployFixture) releasingSince(t *testing.T, cellID string, builds ...deploycontracts.ActivationBuild) {
+	t.Helper()
+	for _, b := range builds {
+		if _, err := f.admin.Exec(context.Background(),
+			`UPDATE builds SET cell_id = $2, started_at = now() - interval '1 hour' WHERE id = $1`, b.ID, cellID); err != nil {
+			t.Fatalf("age build %s: %v", b.ID, err)
+		}
+	}
+}
+
+// A RELEASING build whose release a live delivery operation names was handed to the cell:
+// the build reaper never times it out, whatever its age, because the reconcile completes it
+// and the operation ends the deploy. A RELEASING build of GitOps past its cutoff is stale.
+func TestBuildReaperNeverTimesOutABuildWhoseDeployIsInTheOutbox(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		delivered, result := f.completedBuild(t, "shop", "reap-build")
+		f.registered(t, delivered)
+		if _, err := f.deploy.Deploy(asTenant(doutTenant), delivered, result); err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		gitOps, _ := f.completedBuild(t, "shop", "reap-build-gitops")
+		cellID := "cell-reaper-" + uuid.NewString()
+		f.releasingSince(t, cellID, delivered, gitOps)
+
+		future := time.Now().Add(time.Hour)
+		stale, err := (&store.PostgresStaleScanner{DB: f.pool}).StaleBuildRows(asTenant(doutTenant), cellID, store.StaleBuildCutoffs{
+			QueuedBefore: future, RunningBefore: future, ReleasingBefore: future, CancellingBefore: future,
+		})
+		if err != nil {
+			t.Fatalf("stale builds: %v", err)
+		}
+		if len(stale) != 1 || stale[0].ID != gitOps.ID {
+			t.Fatalf("stale builds = %+v, want only the GitOps build %s and never the delivered %s", stale, gitOps.ID, delivered.ID)
+		}
+	})
+}
+
+// A refused deploy is asynchronous: its client learns the refusal from the build. The build
+// fails at the first refusal, with the code and message in the error of GET /builds/{id}, one
+// build.failed carrying the code, and no deploy.sync_failed: a recovering environment refuses
+// every retry, and a retry would only end on the attempt cap with a message that names nothing.
+func TestARefusedDeployReachesItsClientThroughTheBuild(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		ctx := asTenant(doutTenant)
+		build, result := f.completedBuild(t, "shop", "refused")
+		env := f.registered(t, build)
+		if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET recovery_mode = 'recovering'
+			WHERE environment_uid = $1`, env.UID); err != nil {
+			t.Fatalf("put the environment in recovery: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := f.admin.Exec(context.Background(), `DELETE FROM sse_events WHERE build_id = $1`, build.ID); err != nil {
+				t.Errorf("clean up the stream: %v", err)
+			}
+		})
+		buildStore := store.NewBuildStoreSqlc(f.pool)
+		orch := builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+			BuildStore:     buildStore,
+			ReleaseStore:   store.NewReleaseStoreSqlc(f.pool),
+			EnvTargetStore: store.NewPostgresEnvironmentTargetStore(f.pool, f.pool),
+			EventStore:     store.NewPostgresEventStore(f.pool, f.pool),
+			Sync:           &fakeSyncClient{},
+			Locker:         &lock.PoolEnvironmentLocker{Pool: f.pool.Pool},
+			GitOps:         &fakeGitOpsPusher{},
+			Delivery:       f.router,
+		})
+		stored, err := buildStore.GetByID(ctx, build.ID)
+		if err != nil {
+			t.Fatalf("read the build: %v", err)
+		}
+
+		if err := orch.RetryReleaseActivation(ctx, stored, result); err == nil {
+			t.Fatal("the activation reported success for a deploy the outbox refused")
+		}
+
+		status, err := (&buildsadapter.BuildOrchestratorAdapter{Orch: orch, BuildStore: buildStore}).GetBuildStatus(ctx, build.ID)
+		if err != nil {
+			t.Fatalf("GET the build: %v", err)
+		}
+		raw, err := json.Marshal(status)
+		if err != nil {
+			t.Fatalf("marshal the build: %v", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal the build: %v", err)
+		}
+		message, _ := body["error"].(string)
+		if body["status"] != "FAILED" || !strings.Contains(message, "[ENVIRONMENT_RECOVERING]") ||
+			!strings.Contains(message, "is recovering from a database restore") {
+			t.Fatalf("GET /builds/%s = %s, want FAILED with the code and the message in error", build.ID, raw)
+		}
+		counts := map[string]int{}
+		rows, err := f.admin.Query(context.Background(),
+			`SELECT event_type || ':' || coalesce(data->>'reason_code', '') FROM sse_events WHERE build_id = $1`, build.ID)
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				t.Fatalf("scan the stream: %v", err)
+			}
+			counts[strings.SplitN(key, ":", 2)[0]]++
+			counts[key]++
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		if counts["build.failed:ENVIRONMENT_RECOVERING"] != 1 || counts["build.failed"] != 1 || counts["deploy.sync_failed"] != 0 {
+			t.Fatalf("stream = %v, want one build.failed with ENVIRONMENT_RECOVERING and no deploy.sync_failed", counts)
 		}
 	})
 }
