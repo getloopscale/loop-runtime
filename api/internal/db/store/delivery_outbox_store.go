@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -125,6 +126,43 @@ func (o *PostgresDeliveryOutbox) RegisterEnvironment(ctx context.Context, tenant
 		return ports.DeliveryEnvironment{}, deliveryError("register environment "+projectID+"/"+environment, err)
 	}
 	return deliveryEnvironmentFromRow(row), nil
+}
+
+// LiveEnvironment returns the live delivery environment of the name, and false when there is
+// none: the environment is not registered for delivery and its deploys take the GitOps path.
+// q is the pool or a transaction, scoped to the tenant, that the row is read in.
+func (o *PostgresDeliveryOutbox) LiveEnvironment(ctx context.Context, q db.DBTX, tenantID, projectID, environment string) (ports.DeliveryEnvironment, bool, error) {
+	if q == nil {
+		return ports.DeliveryEnvironment{}, false, errors.New("delivery outbox: read a live environment: a connection is required")
+	}
+	if err := validateDeliveryIdentity(tenantID, projectID); err != nil {
+		return ports.DeliveryEnvironment{}, false, fmt.Errorf("read live environment %s/%s: %w", projectID, environment, err)
+	}
+	row, err := generated.New().LiveDeliveryEnvironment(ctx, db.Generated(q), generated.LiveDeliveryEnvironmentParams{
+		TenantID: tenantID, ProjectID: projectID, Environment: environment,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, db.ErrNoRows) {
+		return ports.DeliveryEnvironment{}, false, nil
+	}
+	if err != nil {
+		return ports.DeliveryEnvironment{}, false, deliveryError("read live environment "+projectID+"/"+environment, err)
+	}
+	return deliveryEnvironmentFromRow(row), true, nil
+}
+
+// ReleaseHasDeliveryOperation reports whether a delivery operation names the release in the
+// tenant: a release the deploy of an environment registered for delivery recorded.
+func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error) {
+	if tenantID == "" || releaseID == "" {
+		return false, fmt.Errorf("delivery outbox: release %q of tenant %q: %w", releaseID, tenantID, ports.ErrDeliveryInvalidRequest)
+	}
+	named, err := generated.New().ReleaseHasDeliveryOperation(ctx, db.Generated(o.DB), generated.ReleaseHasDeliveryOperationParams{
+		TenantID: tenantID, ReleaseID: releaseID,
+	})
+	if err != nil {
+		return false, deliveryError("read the operation of release "+releaseID, err)
+	}
+	return named, nil
 }
 
 // RecordRevision records the next revision of the environment and the command that

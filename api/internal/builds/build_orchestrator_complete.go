@@ -128,9 +128,12 @@ func (o *BuildOrchestrator) OnBuildCompleted(ctx context.Context, buildID string
 	// composition root (MEET-2026-03-26-009). Each sub-phase acquires and
 	// releases its own lock.
 	activationErr := o.activate(ctx, build, result)
+	if activationErr != nil && o.deliveredDespiteConflict(ctx, build, activationErr) {
+		activationErr = nil
+	}
 
 	if activationErr != nil {
-		if o.failOnUndeliveredSecrets(ctx, build, activationErr) {
+		if o.failOnFinalActivationError(ctx, build, activationErr) {
 			return nil
 		}
 		// BRC-002 fix: if the delivery activator already handled the failure

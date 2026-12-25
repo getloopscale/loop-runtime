@@ -187,6 +187,42 @@ func (q *Queries) FailDeliveryCommand(ctx context.Context, db DBTX, arg FailDeli
 	return acted, err
 }
 
+const liveDeliveryEnvironment = `-- name: LiveDeliveryEnvironment :one
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id FROM delivery_environments
+WHERE tenant_id = $1 AND project_id = $2 AND environment = $3
+    AND deleted_at IS NULL
+`
+
+type LiveDeliveryEnvironmentParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
+	Environment string `json:"environment"`
+}
+
+// The live environment of the name (uq_delivery_environments_live), read in the tenant the
+// session is scoped to. No row: the environment is not registered for delivery.
+func (q *Queries) LiveDeliveryEnvironment(ctx context.Context, db DBTX, arg LiveDeliveryEnvironmentParams) (DeliveryEnvironment, error) {
+	row := db.QueryRow(ctx, liveDeliveryEnvironment, arg.TenantID, arg.ProjectID, arg.Environment)
+	var i DeliveryEnvironment
+	err := row.Scan(
+		&i.EnvironmentUid,
+		&i.TenantID,
+		&i.ProjectID,
+		&i.Environment,
+		&i.CellID,
+		&i.PlacementEpoch,
+		&i.LastRevision,
+		&i.InflightOperationID,
+		&i.InflightOperationKind,
+		&i.CreatedAt,
+		&i.DeletedAt,
+		&i.RecoveryMode,
+		&i.ActiveRevision,
+		&i.PendingOperationID,
+	)
+	return i, err
+}
+
 const recordDeliveryRevision = `-- name: RecordDeliveryRevision :one
 SELECT r.replayed::boolean AS replayed, r.environment_uid::uuid AS environment_uid,
     r.revision::bigint AS revision, r.placement_epoch::bigint AS placement_epoch, r.cell_id::text AS cell_id,
@@ -247,7 +283,7 @@ func (q *Queries) RecordDeliveryRevision(ctx context.Context, db DBTX, arg Recor
 
 const registerDeliveryEnvironment = `-- name: RegisterDeliveryEnvironment :one
 
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
 `
 
 type RegisterDeliveryEnvironmentParams struct {
@@ -283,6 +319,7 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 		&i.DeletedAt,
 		&i.RecoveryMode,
 		&i.ActiveRevision,
+		&i.PendingOperationID,
 	)
 	return i, err
 }

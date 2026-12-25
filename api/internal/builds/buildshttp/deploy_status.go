@@ -3,7 +3,11 @@
 
 package buildshttp
 
-import "context"
+import (
+	"context"
+
+	"github.com/getloopscale/loop-runtime/api/internal/events"
+)
 
 // ReleaseStatusLookup reads the status of the latest release each build has in
 // its own environment. A build with no release there is absent from the result.
@@ -54,10 +58,9 @@ func (h *BuildHandler) WithReleaseStatuses(l ReleaseStatusLookup) *BuildHandler 
 	return h
 }
 
-// DeployFailureLookup reads why the deploy of a build failed: the reason of
-// its latest deploy.sync_failed event, or "" when none was recorded.
+// DeployFailureLookup reads the latest deploy failure of a build.
 type DeployFailureLookup interface {
-	DeployFailureReason(ctx context.Context, buildID string) (string, error)
+	DeployFailure(ctx context.Context, buildID string) (events.DeployFailure, error)
 }
 
 // WithDeployFailures makes GET /builds/{id} carry `deploy_error` for a build

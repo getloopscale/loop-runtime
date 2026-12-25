@@ -145,10 +145,20 @@ func (f workflowRunFixture) environment(t *testing.T, tenant, name string) (port
 	if err != nil {
 		t.Fatalf("record revision of %s: %v", name, err)
 	}
-	if err := f.outbox.SettleOperation(ctx, &db.PgxTxAdapter{Tx: tx}, tenant, env.UID, op); err != nil {
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The worker settles, alone in its transaction: the request role settles nothing (000113).
+	settle, err := f.worker.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = settle.Rollback(context.Background()) }()
+	worker := &store.PostgresDeliveryOutbox{DB: &db.PgxAdapter{Pool: f.worker}}
+	if err := worker.SettleOperation(ctx, &db.PgxTxAdapter{Tx: settle}, tenant, env.UID, op); err != nil {
 		t.Fatalf("settle revision of %s: %v", name, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := settle.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return env, rev.Revision

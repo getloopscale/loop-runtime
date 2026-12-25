@@ -6,6 +6,13 @@
 -- Gives the environment its UUID, or returns the live one with the same name.
 SELECT * FROM delivery_register_environment(@tenant_id::text, @project_id::text, @environment::text, @cell_id::text);
 
+-- name: LiveDeliveryEnvironment :one
+-- The live environment of the name (uq_delivery_environments_live), read in the tenant the
+-- session is scoped to. No row: the environment is not registered for delivery.
+SELECT * FROM delivery_environments
+WHERE tenant_id = @tenant_id AND project_id = @project_id AND environment = @environment
+    AND deleted_at IS NULL;
+
 -- name: RecordDeliveryRevision :one
 -- Records the next revision and its command, or returns the revision the operation
 -- already recorded. Raises LD001, LD002, LD003 or LD005.

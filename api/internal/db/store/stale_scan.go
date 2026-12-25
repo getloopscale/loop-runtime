@@ -38,13 +38,17 @@ type PostgresStaleScanner struct {
 // StaleReleaseRows returns releases in READY created before readyBefore and in
 // PENDING created before pendingBefore, in cellID or — when cellID is empty — in
 // every cell, which is how the API runs its loops (#447). A cell filter uses
-// idx_releases_cell_status_created (migration 000029).
+// idx_releases_cell_status_created (migration 000029). A release a delivery operation names
+// is never stale: its deploy goes through the outbox, whose operation ends it, and timing it
+// out here would fail a deploy the cell runs.
 func (s *PostgresStaleScanner) StaleReleaseRows(ctx context.Context, cellID string, readyBefore, pendingBefore time.Time) ([]StaleReleaseRow, error) {
 	const query = `
 		SELECT id, status, tenant_id, project_id, environment, build_id FROM releases
 		WHERE ($3 = '' OR cell_id = $3)
 		  AND ((status = 'READY' AND created_at < $1)
 		    OR (status = 'PENDING' AND created_at < $2))
+		  AND NOT EXISTS (SELECT 1 FROM delivery_operations o
+		      WHERE o.tenant_id = releases.tenant_id AND o.release_id = releases.id)
 		ORDER BY created_at ASC
 		LIMIT 100
 	`
@@ -66,7 +70,11 @@ func (s *PostgresStaleScanner) StaleReleaseRows(ctx context.Context, cellID stri
 }
 
 // StaleBuildRows returns builds in QUEUED, RUNNING, RELEASING or CANCELLING
-// past their cutoff.
+// past their cutoff. A RELEASING build whose release a delivery operation names,
+// and that operation is live or succeeded, is never stale: its deploy was handed to
+// the cell, the reconcile completes the build, and failing it here would report a
+// failure for a deploy the cell runs. An operation that ended without succeeding
+// leaves its build to the cutoff.
 func (s *PostgresStaleScanner) StaleBuildRows(ctx context.Context, cellID string, cutoffs StaleBuildCutoffs) ([]StaleBuildRow, error) {
 	const query = `
 		SELECT id, status FROM builds
@@ -75,6 +83,11 @@ func (s *PostgresStaleScanner) StaleBuildRows(ctx context.Context, cellID string
 		    OR (status = 'RUNNING' AND started_at < $2)
 		    OR (status = 'RELEASING' AND started_at < $3)
 		    OR (status = 'CANCELLING' AND started_at < $4))
+		  AND NOT (status = 'RELEASING' AND EXISTS (
+		      SELECT 1 FROM releases r JOIN delivery_operations o
+		          ON o.tenant_id = r.tenant_id AND o.release_id = r.id
+		      WHERE r.build_id = builds.id AND r.tenant_id = builds.tenant_id
+		          AND o.state IN ('pending', 'in_flight', 'succeeded')))
 		ORDER BY created_at ASC
 		LIMIT 100
 	`

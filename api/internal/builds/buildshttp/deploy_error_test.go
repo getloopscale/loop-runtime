@@ -9,18 +9,20 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/routestest"
 )
 
 type fakeDeployFailures struct {
 	byBuild map[string]string
+	codes   map[string]string
 	err     error
 	asked   []string
 }
 
-func (f *fakeDeployFailures) DeployFailureReason(_ context.Context, buildID string) (string, error) {
+func (f *fakeDeployFailures) DeployFailure(_ context.Context, buildID string) (events.DeployFailure, error) {
 	f.asked = append(f.asked, buildID)
-	return f.byBuild[buildID], f.err
+	return events.DeployFailure{Reason: f.byBuild[buildID], Code: f.codes[buildID]}, f.err
 }
 
 func failedDeployHandler(failures *fakeDeployFailures, releaseStatus string) *BuildHandler {
@@ -70,5 +72,90 @@ func TestBuildGet_FailsWhenTheDeployFailureCannotBeRead(t *testing.T) {
 
 	if code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500", code)
+	}
+}
+
+// A failed deploy names its typed code beside its text: deploy_error_code takes the values of
+// events.FailureReason, as the failure events do, so a client branches on it.
+func TestBuildGet_NamesTheCodeOfItsFailedDeploy(t *testing.T) {
+	h := failedDeployHandler(&fakeDeployFailures{
+		byBuild: map[string]string{"bld-1": "Sync timeout: web did not become healthy"},
+		codes:   map[string]string{"bld-1": "SYNC_TIMEOUT"},
+	}, "SYNC_FAILED")
+
+	_, body := getBuild(h)
+
+	if body["deploy_status"] != "failed" || body["deploy_error_code"] != "SYNC_TIMEOUT" ||
+		body["deploy_error"] != "Sync timeout: web did not become healthy" {
+		t.Errorf("deploy_status = %v, deploy_error_code = %v, deploy_error = %v",
+			body["deploy_status"], body["deploy_error_code"], body["deploy_error"])
+	}
+}
+
+// refusedBuildHandler serves a FAILED build that has no release: the delivery outbox refused
+// its deploy, so nothing of the deploy was recorded but its failure.
+func refusedBuildHandler(failures *fakeDeployFailures, buildStatus string) *BuildHandler {
+	orch := &fakeBuildOrch{
+		tenantID:     routestest.DefaultUserContext().TenantID,
+		statusResult: &BuildStatusResponse{BuildID: "bld-1", Status: buildStatus},
+	}
+	return NewBuildHandler(orch, nil).
+		WithReleaseStatuses(&fakeReleaseStatuses{}).
+		WithDeployFailures(failures)
+}
+
+func TestBuildGet_ADeployTheOutboxRefusedIsAFailedDeployWithItsCode(t *testing.T) {
+	reason := "[ENVIRONMENT_RECOVERING] shop/production is recovering from a database restore; the deploy of build bld-1 was not asked for, send it again in a moment"
+	h := refusedBuildHandler(&fakeDeployFailures{
+		byBuild: map[string]string{"bld-1": reason},
+		codes:   map[string]string{"bld-1": "ENVIRONMENT_RECOVERING"},
+	}, "FAILED")
+
+	_, body := getBuild(h)
+
+	if body["deploy_status"] != "failed" || body["deploy_error_code"] != "ENVIRONMENT_RECOVERING" || body["deploy_error"] != reason {
+		t.Errorf("deploy_status = %v, deploy_error_code = %v, deploy_error = %v",
+			body["deploy_status"], body["deploy_error_code"], body["deploy_error"])
+	}
+}
+
+func TestBuildGet_AFailedBuildWithNoDeployFailureHasNoDeployOutcome(t *testing.T) {
+	h := refusedBuildHandler(&fakeDeployFailures{}, "FAILED")
+
+	_, body := getBuild(h)
+
+	for _, field := range []string{"deploy_status", "deploy_error", "deploy_error_code"} {
+		if _, present := body[field]; present {
+			t.Errorf("%s = %v for a build whose deploy never failed", field, body[field])
+		}
+	}
+}
+
+func TestBuildGet_ABuildStillRunningLooksUpNoDeployFailure(t *testing.T) {
+	failures := &fakeDeployFailures{}
+	h := refusedBuildHandler(failures, "RUNNING")
+
+	getBuild(h)
+
+	if len(failures.asked) != 0 {
+		t.Errorf("looked up a deploy failure for a build still running: %v", failures.asked)
+	}
+}
+
+// A FAILED build with no release whose failure is not a refusal of the outbox (a transient
+// activation error recorded before the build failed for another cause) has no deploy outcome:
+// only a refusal fails a deploy that recorded no release.
+func TestBuildGet_AFailedBuildWhoseLastFailureIsNotARefusalHasNoDeployOutcome(t *testing.T) {
+	h := refusedBuildHandler(&fakeDeployFailures{
+		byBuild: map[string]string{"bld-1": "The built release could not be activated."},
+		codes:   map[string]string{"bld-1": "ACTIVATION_FAILED"},
+	}, "FAILED")
+
+	_, body := getBuild(h)
+
+	for _, field := range []string{"deploy_status", "deploy_error", "deploy_error_code"} {
+		if _, present := body[field]; present {
+			t.Errorf("%s = %v for a build whose deploy was never refused", field, body[field])
+		}
 	}
 }

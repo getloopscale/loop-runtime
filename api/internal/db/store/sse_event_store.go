@@ -160,27 +160,37 @@ func (s *PostgresEventStore) ListBuildsWithoutLiveTimeline(ctx context.Context, 
 	return builds, rows.Err()
 }
 
-// DeployFailureReason returns the reason of the build's latest deploy failure
-// event (events.DeployFailureEvents), or "" when the build has none (#428).
-func (s *PostgresEventStore) DeployFailureReason(ctx context.Context, buildID string) (string, error) {
+// DeployFailure returns the reason and reason_code of the build's latest deploy failure: an
+// event of events.DeployFailureEvents, or a build.failed whose reason_code is one of
+// events.DeployRefusalReasons, the failure of a deploy the delivery outbox refused. Both are
+// "" when none was recorded. The reason falls back to error, where events written before
+// reason existed carry their text.
+func (s *PostgresEventStore) DeployFailure(ctx context.Context, buildID string) (events.DeployFailure, error) {
+	refusals := make([]string, 0, len(events.DeployRefusalReasons))
+	for _, code := range events.DeployRefusalReasons {
+		refusals = append(refusals, string(code))
+	}
 	rows, err := s.queryDB.Query(ctx,
-		"SELECT COALESCE(data->>'reason', data->>'error', '') FROM sse_events WHERE build_id = $1 AND event_type = ANY($2::text[]) ORDER BY id DESC LIMIT 1",
-		buildID, events.DeployFailureEvents,
+		`SELECT COALESCE(data->>'reason', data->>'error', ''), COALESCE(data->>'reason_code', '') FROM sse_events
+		WHERE build_id = $1 AND (event_type = ANY($2::text[])
+			OR (event_type = 'build.failed' AND data->>'reason_code' = ANY($3::text[])))
+		ORDER BY id DESC LIMIT 1`,
+		buildID, events.DeployFailureEvents, refusals,
 	)
 	if err != nil {
-		return "", fmt.Errorf("event store: deploy failure reason: %w", err)
+		return events.DeployFailure{}, fmt.Errorf("event store: deploy failure: %w", err)
 	}
 	defer rows.Close()
-	var reason string
+	var failure events.DeployFailure
 	if rows.Next() {
-		if err := rows.Scan(&reason); err != nil {
-			return "", fmt.Errorf("event store: scan deploy failure reason: %w", err)
+		if err := rows.Scan(&failure.Reason, &failure.Code); err != nil {
+			return events.DeployFailure{}, fmt.Errorf("event store: scan deploy failure: %w", err)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("event store: deploy failure reason rows: %w", err)
+		return events.DeployFailure{}, fmt.Errorf("event store: deploy failure rows: %w", err)
 	}
-	return reason, nil
+	return failure, nil
 }
 
 // GetAfter returns all events for a build with ID greater than afterID, ordered by ID ascending.
