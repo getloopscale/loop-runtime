@@ -109,7 +109,9 @@ jobs:
           SCRIPT: ${{ matrix.script }}
         run: '"$SCRIPT" quick'
       # Written only after the script passed: the job "TLC (quick)" requires one
-      # for each group the scripts know, whatever the matrix lists.
+      # for each group the scripts know, whatever the matrix lists. It names the
+      # commit of the checkout, the head of a pull request, never GITHUB_SHA,
+      # which on a pull request is the merge GitHub synthesizes.
       - name: Record that the group passed
         env:
           GROUP: ${{ matrix.group }}
@@ -117,8 +119,9 @@ jobs:
           PASSED: ${{ runner.temp }}/formal-passed
         run: |
           set -euo pipefail
+          commit=$(git rev-parse HEAD)
           mkdir -p "$PASSED"
-          printf '%s quick %s\n' "$SCRIPT" "$GITHUB_SHA" >"$PASSED/$GROUP"
+          printf '%s quick %s\n' "$SCRIPT" "$commit" >"$PASSED/$GROUP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
         with:
           name: formal-passed-${{ matrix.group }}
@@ -158,4 +161,5 @@ jobs:
         run: |
           set -euo pipefail
           [ "$GROUPS_RESULT" = success ] || { echo "a group of models did not pass: $GROUPS_RESULT"; exit 1; }
-          bash formal/passed-groups.sh "$PASSED"
+          commit=$(git rev-parse HEAD)
+          bash formal/passed-groups.sh "$PASSED" "$commit"
