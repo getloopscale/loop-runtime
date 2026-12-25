@@ -170,6 +170,7 @@ type DeliveryCellObservation struct {
 	SessionID          pgtype.UUID        `json:"session_id"`
 	ObservationSession int64              `json:"observation_session"`
 	ReportSeq          int64              `json:"report_seq"`
+	SessionFirstSeq    int64              `json:"session_first_seq"`
 	ReportedAt         pgtype.Timestamptz `json:"reported_at"`
 	SeenAt             pgtype.Timestamptz `json:"seen_at"`
 	ObservationTimeout pgtype.Interval    `json:"observation_timeout"`
