@@ -22,6 +22,9 @@ webhooks:
   matchConditions:
   - expression: request.userInfo.username in ["system:serviceaccount:loop-runtime-system:loop-runtime-delivery-operator"]
     name: fenced
+  - expression: '!(request.resource.resource == ''events'' && (request.resource.group
+      == '''' || request.resource.group == ''events.k8s.io''))'
+    name: not-an-event
   name: barrier.runtime.getloopscale.com
   namespaceSelector:
     matchExpressions:
