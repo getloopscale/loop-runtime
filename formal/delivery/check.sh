@@ -8,7 +8,7 @@
 # and the property name all match; an evaluation error, a crash, running out of
 # memory or a timeout is a failure whatever the log says.
 #
-# Usage: formal/delivery/check.sh [quick|deep]
+# Usage: formal/delivery/check.sh [quick|deep|extended]
 #   quick (default): every model at the bounds CI checks, a few minutes.
 #   deep: larger bounds (three revisions, health that flaps, two epochs with
 #   progress, a return to the first cell, a status binding with three records
@@ -21,6 +21,13 @@
 #   and health that flaps (its liveness check ran for hours over 7.5 million
 #   states). Health that flaps is checked for safety in safety-flapping, and
 #   progress across two epochs in progress-deep, without flapping.
+#   extended: only the checks too large for deep, run by hand on a runner with a
+#   disk of their own, never in CI. cell-deadlines-two-cells-deep has 2.19 billion
+#   distinct states (the product of the one-cell check's states with the same
+#   clock, halved by symmetry; the same count predicts the two-cell quick check
+#   exactly), 10.5 to 16 hours with 4 workers and 155 to 255 GB of disk without
+#   checkpoints, measured on 2026-12-25. Its timeout and -checkpoint 0 come from
+#   that measurement.
 #
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
@@ -53,8 +60,8 @@ trap 'rm -rf "$work"' EXIT
 
 profile=${1:-quick}
 case "$profile" in
-  quick|deep) ;;
-  *) echo "usage: $0 [quick|deep]" >&2; exit 2 ;;
+  quick|deep|extended) ;;
+  *) echo "usage: $0 [quick|deep|extended]" >&2; exit 2 ;;
 esac
 
 group=${FORMAL_GROUP:-}
@@ -98,11 +105,18 @@ fi
 failures=0
 ran=0
 
-# check <config> <module> <expected> <minutes>, where expected is "pass",
-# "invariant:<Name>" or "property:<Name>" (an action or temporal property).
+# check <config> <module> <expected> <minutes> [extended], where expected is "pass",
+# "invariant:<Name>" or "property:<Name>" (an action or temporal property). A check
+# marked extended runs in the extended profile only, and that profile runs nothing else.
 check() {
-  local config=$1 module=$2 expected=$3 minutes=$4
-  local in
+  local config=$1 module=$2 expected=$3 minutes=$4 only=${5:-}
+  local in extra=()
+  if [ "$profile" = extended ]; then
+    [ "$only" = extended ] || return 0
+    extra=(-checkpoint 0)
+  elif [ "$only" = extended ]; then
+    return 0
+  fi
   in=$(group_of "$module" "$config")
   if [ -z "$in" ]; then
     echo "FAIL  ${config}: module ${module} has no group in group_of, so no CI job checks it"
@@ -120,7 +134,7 @@ check() {
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE -metadir "$work/${config}.states" \
+    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE "${extra[@]}" -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") > "$log" 2>&1 || status=$?
   local took=$((SECONDS - started))
 
@@ -382,9 +396,10 @@ else
   check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
-  check cell-deadlines-two-cells-deep CellDeadlines pass 240
   check cell-deadlines-liveness-deep CellDeadlines pass 240
 fi
+
+check cell-deadlines-two-cells-deep CellDeadlines pass 960 extended
 
 if [ "$FORMAL_KEEP_LOGS" = true ] && [ -z "${FORMAL_LOG_DIR:-}" ]; then
   kept=$(mktemp -d)
