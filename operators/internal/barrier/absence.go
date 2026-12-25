@@ -339,6 +339,41 @@ func (v *Verifier) Owned(ctx context.Context, namespace string, owner Owner, rec
 	return owned, nil
 }
 
+// Inventory lists, before the namespace is deleted, every object of a namespace of the
+// environment through its hold: every resource discovery serves and every recorded one. A
+// namespace without the operator's hold, or a listing that is incomplete, returns an error:
+// the operator lists a namespace only through its hold, and a namespace deleted without one
+// can never be proved empty (Verify). The hold itself is left out of the answer.
+func (v *Verifier) Inventory(ctx context.Context, namespace string, recorded []schema.GroupVersionResource) ([]string, error) {
+	hold := &rbacv1.RoleBinding{}
+	if err := v.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: HoldName}, hold); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: namespace %s has no hold", ErrNotHeld, namespace)
+		}
+		return nil, fmt.Errorf("read the hold of %s: %w", namespace, err)
+	}
+	if err := held(hold); err != nil {
+		return nil, err
+	}
+	resources, err := v.resources(recorded)
+	if err != nil {
+		return nil, err
+	}
+	objects, err := v.list(ctx, resources, namespace)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(objects))
+	for _, o := range objects {
+		if o.GetObjectKind().GroupVersionKind().Group == rbacv1.GroupName && o.resource == "rolebindings" && o.GetName() == HoldName {
+			continue
+		}
+		out = append(out, o.resource+"/"+o.GetName())
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 type listed struct {
 	unstructured.Unstructured
 	resource string

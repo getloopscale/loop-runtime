@@ -835,7 +835,8 @@ jobs:
   # ValidatingAdmissionPolicies and RBAC of charts/loop-runtime-admission-policies,
   # exercised by impersonating each identity, the write barrier of the cell operator
   # (operators/internal/barrier, #1071) with its webhook and the audit log, and the roots and
-  # the end of an environment (operators/internal/roots, operators/internal/exclusion), the guard
+  # the end of an environment (operators/internal/roots, operators/internal/exclusion,
+  # operators/internal/envdeletion), the guard
   # that keeps a paused workload at its paused count (operators/internal/scalebounds), and the cell's delivery
   # agent writing releases as its ServiceAccount (operators/internal/deliveryagent) and electing on
   # one lease in the binary's manager (operators/cmd/cell-operator), and the health
@@ -951,7 +952,7 @@ jobs:
       matrix:
         include:
           - shard: admission
-            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/ ./internal/releaseprop/
+            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envdeletion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/ ./internal/releaseprop/
           - shard: barrier-0
             packages: ./internal/barrier/
             mutants: 0/4
