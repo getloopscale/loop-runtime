@@ -5,7 +5,9 @@ package dogfood
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -195,4 +197,215 @@ func (e *Engine) DeleteEnvironment(ctx context.Context, project, environment str
 		deletion = current
 	}
 	return nil
+}
+
+// JWTTenant is the tenant_id claim of a JWT, read without checking the signature. The console
+// creates the team when it exchanges the session, so the journey knows the team before it has a
+// project, and pins it to cell-1 before production exists.
+func JWTTenant(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("the token is not a JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return "", fmt.Errorf("decode the JWT payload: %w", err)
+	}
+	var claims struct {
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", fmt.Errorf("read the JWT claims: %w", err)
+	}
+	if claims.TenantID == "" {
+		return "", errors.New("the JWT has no tenant_id claim")
+	}
+	return claims.TenantID, nil
+}
+
+// RefusalCode is the HTTP status and the body's code of a refusal of the engine; ok is false
+// for an error that is no refusal. A body that is not JSON has the status and no code.
+func RefusalCode(err error) (status int, code string, ok bool) {
+	var refusal *EngineRefusal
+	if !errors.As(err, &refusal) {
+		return 0, "", false
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal([]byte(refusal.Body), &body) // a body that is not JSON has no code
+	return refusal.Status, body.Code, true
+}
+
+// RemovedApp is the answer to the removal of an app: the operation that removes it.
+type RemovedApp struct {
+	OperationID string `json:"operation_id"`
+	Kind        string `json:"kind"`
+}
+
+// RemoveApp removes one app from an environment (DELETE
+// /api/v1/projects/{name}/environments/{env}/apps/{app}, answered with 202 and the operation).
+// An answer that names no operation, or an operation of another kind, is an error.
+func (e *Engine) RemoveApp(ctx context.Context, project, environment, app string) (RemovedApp, error) {
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/environments/" + url.PathEscape(environment) + "/apps/" + url.PathEscape(app)
+	var removed RemovedApp
+	if err := e.json(ctx, http.MethodDelete, path, idempotencyKey(), nil, &removed); err != nil {
+		return RemovedApp{}, err
+	}
+	if removed.OperationID == "" || removed.Kind != "remove_app" {
+		return RemovedApp{}, fmt.Errorf("DELETE %s answered operation %q of kind %q, want a remove_app operation", path, removed.OperationID, removed.Kind)
+	}
+	return removed, nil
+}
+
+// EnvironmentDetail is what GET /api/v1/environments/{name} says of an environment: its delivery
+// state and its apps.
+type EnvironmentDetail struct {
+	State string            `json:"state"`
+	Apps  []json.RawMessage `json:"apps"`
+}
+
+// Environment reads one environment of a project. An answer without the apps list is an error, so
+// it never reads as an environment with no apps.
+func (e *Engine) Environment(ctx context.Context, project, environment string) (EnvironmentDetail, error) {
+	path := "/api/v1/environments/" + url.PathEscape(environment) + "?project=" + url.QueryEscape(project)
+	var detail EnvironmentDetail
+	if err := e.json(ctx, http.MethodGet, path, nil, nil, &detail); err != nil {
+		return EnvironmentDetail{}, err
+	}
+	if detail.Apps == nil {
+		return EnvironmentDetail{}, fmt.Errorf("GET %s answered no apps list", path)
+	}
+	return detail, nil
+}
+
+// DeletedEnvironment checks that the status of an environment says it was deleted: 404 with the
+// code ENVIRONMENT_DELETED and the time of the deletion. A deletion still pending is an error
+// that names the cells it waits on, and any other answer is an error with what it said.
+func (e *Engine) DeletedEnvironment(ctx context.Context, project, environment string) error {
+	path := "/api/v1/projects/" + url.PathEscape(project) + "/status?env=" + url.QueryEscape(environment)
+	var status struct {
+		Deletion *struct {
+			State        string   `json:"state"`
+			CellsPending []string `json:"cells_pending"`
+		} `json:"deletion"`
+	}
+	err := e.json(ctx, http.MethodGet, path, nil, nil, &status)
+	if err == nil {
+		if status.Deletion != nil {
+			return fmt.Errorf("GET %s: the deletion is %s, waiting on %v", path, status.Deletion.State, status.Deletion.CellsPending)
+		}
+		return fmt.Errorf("GET %s answered 200 with no deletion: the environment is still there", path)
+	}
+	code, refusalCode, ok := RefusalCode(err)
+	if !ok || code != http.StatusNotFound || refusalCode != "ENVIRONMENT_DELETED" {
+		return fmt.Errorf("the status of a deleted environment is not 404 ENVIRONMENT_DELETED: %w", err)
+	}
+	var refusal *EngineRefusal
+	errors.As(err, &refusal)
+	var deleted struct {
+		DeletedAt string `json:"deleted_at"`
+	}
+	if json.Unmarshal([]byte(refusal.Body), &deleted) != nil || deleted.DeletedAt == "" {
+		return fmt.Errorf("GET %s answered ENVIRONMENT_DELETED without deleted_at: %s", path, refusal.Body)
+	}
+	return nil
+}
+
+// TenantDeletionRequest is the answer to the deletion of a team: it waits for its grace period.
+type TenantDeletionRequest struct {
+	TenantID   string `json:"tenant_id"`
+	Status     string `json:"status"`
+	GraceUntil string `json:"grace_until"`
+}
+
+// RequestTenantDeletion asks for the deletion of a team (DELETE /api/v1/tenants/{id}, answered
+// with 202). An answer whose status is not pending_deletion is an error.
+func (e *Engine) RequestTenantDeletion(ctx context.Context, id string) (TenantDeletionRequest, error) {
+	path := "/api/v1/tenants/" + url.PathEscape(id)
+	var request TenantDeletionRequest
+	if err := e.json(ctx, http.MethodDelete, path, idempotencyKey(), nil, &request); err != nil {
+		return TenantDeletionRequest{}, err
+	}
+	if request.Status != "pending_deletion" {
+		return TenantDeletionRequest{}, fmt.Errorf("DELETE %s answered status %q, want pending_deletion", path, request.Status)
+	}
+	return request, nil
+}
+
+// TenantDeletionStatus reads where the deletion of a team is (GET /api/v1/tenants/{id}/deletion):
+// pending_deletion, deleting or deleted. A team that is gone (410 TENANT_DELETED) is deleted. Any
+// other state or refusal is an error.
+func (e *Engine) TenantDeletionStatus(ctx context.Context, id string) (string, error) {
+	path := "/api/v1/tenants/" + url.PathEscape(id) + "/deletion"
+	var deletion struct {
+		Status string `json:"status"`
+	}
+	err := e.json(ctx, http.MethodGet, path, nil, nil, &deletion)
+	if err != nil {
+		if status, code, ok := RefusalCode(err); ok && status == http.StatusGone && code == "TENANT_DELETED" {
+			return "deleted", nil
+		}
+		return "", err
+	}
+	switch deletion.Status {
+	case "pending_deletion", "deleting", "deleted":
+		return deletion.Status, nil
+	default:
+		return "", fmt.Errorf("GET %s answered status %q, which is no state of a deletion", path, deletion.Status)
+	}
+}
+
+// EnvironmentEvent is the identity of one platform event about an environment, as its payload
+// carries it: the environment's uid and the operation. loop-runtime keys the event by them
+// (delivery/<environment_uid>/<operation_id>/<transition>), and loop-console sends neither the
+// event's id nor that key to a receiver (its Idempotency-Key names the delivery).
+type EnvironmentEvent struct {
+	EnvironmentUID string
+	OperationID    string
+	Project        string
+	Environment    string
+}
+
+// DistinctEnvironmentEvents returns, sorted, the distinct events of eventType among the
+// deliveries the receiver logged with marker. Deliveries of one event count once. A delivery of
+// the type whose body does not identify its event is an error, never left out: it may be the
+// second event.
+func DistinctEnvironmentEvents(received []ReceivedWebhook, marker, eventType string) ([]EnvironmentEvent, error) {
+	seen := map[EnvironmentEvent]bool{}
+	var events []EnvironmentEvent
+	for _, r := range received {
+		if r.Marker != marker || r.Event != eventType {
+			continue
+		}
+		body, err := r.Body()
+		if err != nil {
+			return nil, fmt.Errorf("delivery %s: the body is not base64: %w", r.IdempotencyKey, err)
+		}
+		var payload struct {
+			OperationID    string `json:"operation_id"`
+			Project        string `json:"project"`
+			Environment    string `json:"environment"`
+			EnvironmentUID string `json:"environment_uid"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return nil, fmt.Errorf("delivery %s: the body is not JSON: %w", r.IdempotencyKey, err)
+		}
+		if payload.OperationID == "" || payload.EnvironmentUID == "" {
+			return nil, fmt.Errorf("delivery %s of %s names no operation_id or environment_uid: %s", r.IdempotencyKey, eventType, truncate(string(body), 300))
+		}
+		event := EnvironmentEvent{EnvironmentUID: payload.EnvironmentUID, OperationID: payload.OperationID,
+			Project: payload.Project, Environment: payload.Environment}
+		if !seen[event] {
+			seen[event] = true
+			events = append(events, event)
+		}
+	}
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].EnvironmentUID != events[j].EnvironmentUID {
+			return events[i].EnvironmentUID < events[j].EnvironmentUID
+		}
+		return events[i].OperationID < events[j].OperationID
+	})
+	return events, nil
 }
