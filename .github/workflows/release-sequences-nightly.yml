@@ -1,0 +1,54 @@
+# release-sequences-nightly: every night, a long run of the release sequence property (200
+# sequences, seeds of their own each night) through operator-apply-kind.yml. It blocks nothing:
+# a failure opens an issue, or comments on the one already open, with the run that failed. The
+# run's log names each failed seed, and a dispatch of operator-apply-kind.yml with that seed
+# replays it.
+#
+# GitHub runs a schedule from the default branch (main), so this starts once it is released
+# there, against main.
+name: release-sequences-nightly
+on:
+  schedule:
+    - cron: "41 2 * * *"
+permissions:
+  contents: read
+
+concurrency:
+  group: release-sequences-nightly
+  cancel-in-progress: false
+
+jobs:
+  long-run:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/operator-apply-kind.yml
+    with:
+      sequences: "200"
+
+  report:
+    needs: long-run
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      # curl, not gh: the workflows also run where the runner has no GitHub CLI
+      # (infra/tests/unit/workflow_no_gh_cli_test.go).
+      - name: Open or update the issue
+        env:
+          TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          api() { curl -fsS --retry 3 -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" "$@"; }
+          title="The nightly long run of the release sequence property failed"
+          body="Run: ${RUN_URL} (commit ${GITHUB_SHA}). The log of its sequences shard prints the seed range; each failed subtest is named seed-<n>, and a dispatch of operator-apply-kind.yml with the input seed=<n> replays it."
+          number=$(api "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" |
+            jq -r --arg t "$title" 'map(select(.title == $t and (.pull_request | not)))[0].number // empty')
+          if [ -n "$number" ]; then
+            jq -n --arg b "$body" '{body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/${number}/comments" -d @- > /dev/null
+            echo "commented on #${number}"
+          else
+            jq -n --arg t "$title" --arg b "$body" '{title: $t, body: $b}' | api -X POST "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues" -d @- | jq -r '"opened #\(.number)"'
+          fi

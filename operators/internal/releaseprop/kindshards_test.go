@@ -92,3 +92,97 @@ func TestKindShardsSplitTheTestsOnce(t *testing.T) {
 		}
 	}
 }
+
+// nightlyWorkflow runs the long run of the release sequence property every night.
+const nightlyWorkflow = "../../../.github/workflows/release-sequences-nightly.yml"
+
+// A long run of the release sequence property is the kind job with more seeds: dispatched
+// (operator-apply-kind.yml) or every night (release-sequences-nightly.yml calls it). The guard
+// step hands the test the seed knobs under the names it reads, so a rename on either side cannot
+// leave a long run with CI's two seeds.
+func TestTheLongRunHandsTheSeedKnobsToTheTest(t *testing.T) {
+	type inputs struct {
+		Inputs map[string]any `json:"inputs"`
+	}
+	var kind struct {
+		On struct {
+			WorkflowCall     inputs `json:"workflow_call"`
+			WorkflowDispatch inputs `json:"workflow_dispatch"`
+		} `json:"on"`
+		Jobs map[string]struct {
+			Steps []struct {
+				Name string            `json:"name"`
+				Env  map[string]string `json:"env"`
+			} `json:"steps"`
+		} `json:"jobs"`
+	}
+	readWorkflow(t, kindWorkflow, &kind)
+	knobs := []string{"sequences", "first_seed", "seed"}
+	for _, in := range knobs {
+		if _, ok := kind.On.WorkflowDispatch.Inputs[in]; !ok {
+			t.Errorf("operator-apply-kind.yml: workflow_dispatch has no input %q", in)
+		}
+		if _, ok := kind.On.WorkflowCall.Inputs[in]; !ok {
+			t.Errorf("operator-apply-kind.yml: workflow_call has no input %q", in)
+		}
+	}
+	var env map[string]string
+	for _, s := range kind.Jobs["kind"].Steps {
+		if s.Name == "Guards against the cell" {
+			env = s.Env
+		}
+	}
+	if env == nil {
+		t.Fatal(`the kind job has no step "Guards against the cell"`)
+	}
+	for name, input := range map[string]string{SequencesEnv: "sequences", FirstSeedEnv: "first_seed", SeedEnv: "seed"} {
+		v, ok := env[name]
+		if !ok {
+			t.Errorf("the guard step does not set %s, the name the test reads", name)
+			continue
+		}
+		if !strings.Contains(v, "inputs."+input) {
+			t.Errorf("the guard step sets %s=%q, which does not come from the input %q", name, v, input)
+		}
+	}
+
+	var nightly struct {
+		On struct {
+			Schedule []map[string]string `json:"schedule"`
+		} `json:"on"`
+		Jobs map[string]struct {
+			Uses string            `json:"uses"`
+			With map[string]string `json:"with"`
+		} `json:"jobs"`
+	}
+	readWorkflow(t, nightlyWorkflow, &nightly)
+	if len(nightly.On.Schedule) == 0 {
+		t.Error("release-sequences-nightly.yml has no schedule")
+	}
+	called := false
+	for _, j := range nightly.Jobs {
+		if j.Uses == "./.github/workflows/operator-apply-kind.yml" {
+			called = true
+			if j.With["sequences"] == "" {
+				t.Error("release-sequences-nightly.yml calls the kind job without more sequences than CI's")
+			}
+		}
+	}
+	if !called {
+		t.Error("release-sequences-nightly.yml does not call operator-apply-kind.yml")
+	}
+}
+
+// readWorkflow decodes a workflow file, with its top-level key on read as the string "on".
+func readWorkflow(t *testing.T, path string, into any) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// YAML 1.1 reads a bare on as true; quoted, it stays the key GitHub reads.
+	raw = regexp.MustCompile(`(?m)^on:`).ReplaceAll(raw, []byte(`"on":`))
+	if err := yaml.Unmarshal(raw, into); err != nil {
+		t.Fatal(err)
+	}
+}

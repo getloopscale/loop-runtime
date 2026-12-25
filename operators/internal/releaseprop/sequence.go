@@ -146,9 +146,15 @@ func (s Sequence) String() string {
 	return strings.Join(lines, "\n")
 }
 
-// SeedEnv names the environment variable that replays one sequence: a test that reads it
-// runs only the sequence of that seed.
-const SeedEnv = "RELEASEPROP_SEED"
+// The environment variables a test of release sequences reads to run other seeds than its own.
+const (
+	// SeedEnv replays one sequence: a test that reads it runs only the sequence of that seed.
+	SeedEnv = "RELEASEPROP_SEED"
+	// SequencesEnv is how many sequences to run, from the seed FirstSeedEnv names on.
+	SequencesEnv = "RELEASEPROP_SEQUENCES"
+	// FirstSeedEnv is the seed of the first sequence SequencesEnv counts.
+	FirstSeedEnv = "RELEASEPROP_FIRST_SEED"
+)
 
 // Config bounds what Generate draws.
 type Config struct {

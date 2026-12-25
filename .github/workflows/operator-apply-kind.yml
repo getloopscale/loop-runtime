@@ -5,10 +5,43 @@
 # SHA-256 the repository pins (infra/tests/kind/operator-apply/install.sh).
 #
 # ci.yml calls it on every tier and `CI gate` requires it.
+#
+# A long run of the release sequence property (TestRandomReleaseSequences...) is this job with
+# more seeds in the `sequences` shard: by dispatch with `sequences` (and `first_seed`, or `seed`
+# to replay one), or every night from release-sequences-nightly.yml. ci.yml passes none, so the
+# gate runs the test's own two seeds. A sequence took 12 to 17 s in run 51767181651; a long run
+# gets 30 s a sequence on top of the shard's 14m floor, and at most 600 sequences fit the job's
+# 360 minutes.
 name: operator-apply-kind
 on:
   workflow_call:
+    inputs:
+      sequences:
+        description: Sequences of the release sequence property to run, empty for the test's own two.
+        type: string
+        default: ""
+      first_seed:
+        description: Seed of the first of them, empty for one derived from the run number.
+        type: string
+        default: ""
+      seed:
+        description: One seed to replay, alone.
+        type: string
+        default: ""
   workflow_dispatch:
+    inputs:
+      sequences:
+        description: Sequences of the release sequence property to run, empty for the test's own two.
+        type: string
+        default: ""
+      first_seed:
+        description: Seed of the first of them, empty for one derived from the run number.
+        type: string
+        default: ""
+      seed:
+        description: One seed to replay, alone.
+        type: string
+        default: ""
 permissions:
   contents: read
 
@@ -16,7 +49,8 @@ jobs:
   kind:
     name: "operator guards against a kind cell (${{ matrix.shard }})"
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
+    timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
     # Two cells, each with its own share of the tests. `sequences` runs the release sequence
     # property, ok-fail-fail-ok and their mutants; `cell` skips exactly those, so every test runs
     # in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
@@ -97,8 +131,25 @@ jobs:
           RUN: ${{ matrix.run }}
           SKIP: ${{ matrix.skip }}
           TIMEOUT: ${{ matrix.timeout }}
+          # The long run's knobs, for the sequences shard only (releaseprop.SequencesEnv,
+          # FirstSeedEnv and SeedEnv). Empty: the test runs its own seeds.
+          RELEASEPROP_SEQUENCES: ${{ matrix.shard == 'sequences' && inputs.sequences || '' }}
+          RELEASEPROP_FIRST_SEED: ${{ matrix.shard == 'sequences' && inputs.first_seed || '' }}
+          RELEASEPROP_SEED: ${{ matrix.shard == 'sequences' && inputs.seed || '' }}
         run: |
           set -euo pipefail
+          for v in RELEASEPROP_SEQUENCES RELEASEPROP_FIRST_SEED RELEASEPROP_SEED; do
+            [[ ${!v} =~ ^([1-9][0-9]{0,9})?$ ]] || { echo "::error::$v='${!v}' is not a positive whole number"; exit 1; }
+          done
+          if [ -n "${RELEASEPROP_SEQUENCES}" ] && [ -z "${RELEASEPROP_SEED}" ]; then
+            [ "${RELEASEPROP_SEQUENCES}" -le 600 ] || { echo "::error::${RELEASEPROP_SEQUENCES} sequences do not fit the job's 360 minutes; at most 600"; exit 1; }
+            # Every run its own seeds, past the test's 1 and 2.
+            export RELEASEPROP_FIRST_SEED="${RELEASEPROP_FIRST_SEED:-$((1000 + GITHUB_RUN_NUMBER * RELEASEPROP_SEQUENCES))}"
+            TIMEOUT="$((14 + (RELEASEPROP_SEQUENCES * 30 + 59) / 60))m"
+            echo "long run: ${RELEASEPROP_SEQUENCES} sequences from seed ${RELEASEPROP_FIRST_SEED}, go test -timeout ${TIMEOUT}; replay one with the dispatch input seed"
+          elif [ -n "${RELEASEPROP_SEED}" ]; then
+            echo "replaying seed ${RELEASEPROP_SEED}"
+          fi
           go test -tags kind -count=1 -timeout "${TIMEOUT}" -v ${RUN:+-run "${RUN}"} ${SKIP:+-skip "${SKIP}"} ./internal/kindtest/...
 
       - name: Cluster state after a failure
