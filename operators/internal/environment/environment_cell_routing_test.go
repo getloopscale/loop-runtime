@@ -50,14 +50,6 @@ func routedTenant(cellID string) *loopruntimev1.Tenant {
 	}
 }
 
-// gitOpsCredential is the ClusterCredential of a cell that delivers through GitOps.
-func gitOpsCredential(cellID string) *loopruntimev1.ClusterCredential {
-	return &loopruntimev1.ClusterCredential{
-		ObjectMeta: metav1.ObjectMeta{Name: cellID, Namespace: constants.NamespacePlatformSystem},
-		Spec:       loopruntimev1.ClusterCredentialSpec{ClusterName: cellID, CellID: cellID, Delivery: loopruntimev1.CellDeliveryGitOps},
-	}
-}
-
 func routedEnvironment() *loopruntimev1.Environment {
 	return &loopruntimev1.Environment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -103,7 +95,7 @@ func reconcileRouted(t *testing.T, r *EnvironmentReconciler) error {
 func TestEnvironmentReconcile_ProvisionsNamespaceInTheTenantCell(t *testing.T) {
 	s := environmentTestScheme(t)
 	mgmt := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(routedTenant("cell-1"), routedEnvironment(), gitOpsCredential("cell-1")).
+		WithObjects(routedTenant("cell-1"), routedEnvironment()).
 		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
 	cell0 := fake.NewClientBuilder().WithScheme(s).Build()
 	cell1 := fake.NewClientBuilder().WithScheme(s).Build()
@@ -125,7 +117,7 @@ func TestEnvironmentReconcile_ProvisionsNamespaceInTheTenantCell(t *testing.T) {
 func TestEnvironmentReconcile_RecordsTheCellItProvisionedIn(t *testing.T) {
 	s := environmentTestScheme(t)
 	mgmt := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(routedTenant("cell-1"), routedEnvironment(), gitOpsCredential("cell-1")).
+		WithObjects(routedTenant("cell-1"), routedEnvironment()).
 		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
 	cell1 := fake.NewClientBuilder().WithScheme(s).Build()
 	r := &EnvironmentReconciler{Client: mgmt, Scheme: s,
@@ -147,7 +139,7 @@ func TestEnvironmentReconcile_RecordsTheCellItProvisionedIn(t *testing.T) {
 func TestEnvironmentReconcile_FailsWhenTheCellClientCannotBeResolved(t *testing.T) {
 	s := environmentTestScheme(t)
 	mgmt := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(routedTenant("cell-1"), routedEnvironment(), gitOpsCredential("cell-1")).
+		WithObjects(routedTenant("cell-1"), routedEnvironment()).
 		WithStatusSubresource(&loopruntimev1.Environment{}).Build()
 	cell0 := fake.NewClientBuilder().WithScheme(s).Build()
 	factoryErr := errors.New("ClusterCredential secret unreadable")

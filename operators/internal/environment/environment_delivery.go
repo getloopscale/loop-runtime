@@ -62,8 +62,8 @@ func deliveryEntry(tenant *loopruntimev1.Tenant, env *loopruntimev1.Environment)
 }
 
 // cellDelivery is how the cell receives its releases, from the ClusterCredentials of the
-// platform namespace that name it: the record the API places tenants by. A cell no credential
-// names, or two credentials that disagree, is an error.
+// platform namespace that name it: the record the API places tenants by. Two credentials that
+// disagree are an error.
 func (r *EnvironmentReconciler) cellDelivery(ctx context.Context, cellID string) (loopruntimev1.CellDelivery, error) {
 	// The legacy single cluster has no ClusterCredential (cellrouting.RuntimeClientFactory):
 	// it delivers through GitOps.
@@ -90,8 +90,12 @@ func (r *EnvironmentReconciler) cellDelivery(ctx context.Context, cellID string)
 		}
 		mode, found = m, true
 	}
+	// A cell no credential names has no record of delivering by operator, and the delivery
+	// path needs that record: the environment stays on the GitOps path, where the cell's
+	// runtime client reports the missing credential, and a delivery record for it is a
+	// mismatch until the credential says Operator.
 	if !found {
-		return "", fmt.Errorf("cell %s: no ClusterCredential names it", cellID)
+		return loopruntimev1.CellDeliveryGitOps, nil
 	}
 	return mode, nil
 }
