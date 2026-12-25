@@ -100,6 +100,20 @@ func (f deliveryOutboxFixture) beginOwner(t *testing.T) pgx.Tx {
 	return tx
 }
 
+// beginSettler opens a transaction that may settle an operation, with its backend PID: the
+// schema's owner, scoped to the tenant. The request role settles nothing (000113), and the
+// worker calls the settlement alone in its transaction (000098), so a test that records and
+// settles in one transaction, or settles beside another statement, runs as the owner.
+func (f deliveryOutboxFixture) beginSettler(t *testing.T) (*db.PgxTxAdapter, int32) {
+	t.Helper()
+	tx := f.beginOwner(t)
+	var pid int32
+	if err := tx.QueryRow(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("backend pid: %v", err)
+	}
+	return &db.PgxTxAdapter{Tx: tx}, pid
+}
+
 func (f deliveryOutboxFixture) tryFinish(t *testing.T, fin finishing) (string, int64, error) {
 	t.Helper()
 	tx := f.beginOwner(t)
@@ -966,8 +980,7 @@ func TestRestoreStopsTheTerminalTransitionsOfAnOperation(t *testing.T) {
 			t.Fatalf("%s after the restore: err = %v, want LD020", fin.transition, err)
 		}
 	}
-	tx, _ := f.begin(t, doutTenant)
-	if err := f.outbox.SettleOperation(asTenant(doutTenant), tx, doutTenant, env.UID, op); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+	if err := f.trySettle(t, doutTenant, env, op); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
 		t.Fatalf("settlement after the restore = %v, want ErrDeliveryEnvironmentRecovering", err)
 	}
 	if state, _ := f.operationState(t, env, op); state != "in_flight" {

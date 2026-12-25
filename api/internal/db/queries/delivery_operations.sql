@@ -14,6 +14,17 @@ FROM delivery_begin_operation(@tenant_id::text, @environment_uid::uuid, @operati
     AS r(replayed, environment_uid, revision, placement_epoch, cell_id, operation_id, operation_kind,
          request_digest, snapshot_digest);
 
+-- name: RequestDeliveryOperation :one
+-- Asks for the operation (migration 000113): started, pending or replayed. Revision is 0 for
+-- an operation that has recorded none yet (revisions start at 1). Raises LD001, LD002,
+-- LD005, LD006, LD007 or LD020.
+SELECT r.outcome::text AS outcome, r.state::text AS state, COALESCE(r.revision, 0)::bigint AS revision,
+    r.superseded_operation_id::uuid AS superseded_operation_id
+FROM delivery_request_operation(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid,
+    @operation_kind::text, @request_digest::text, @snapshot::bytea, @release_id::text,
+    sqlc.narg(source_environment_uid)::uuid, @correlation_id::text)
+    AS r(outcome, state, revision, superseded_operation_id);
+
 -- name: DeliveryOperationsOfEnvironment :many
 SELECT * FROM delivery_operations
 WHERE tenant_id = @tenant_id AND environment_uid = @environment_uid
