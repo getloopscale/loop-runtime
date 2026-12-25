@@ -67,6 +67,10 @@ type Promotion struct {
 	// takes traffic in; the operator fills CandidateServiceArg. Nil when the promotion has no
 	// analysis: a step is then certified on the routers' evidence alone.
 	Analysis map[string]any
+	// Continue is the hold an administrator continues with this revision of the promotion,
+	// as the release status showed it; zero for none. Only the hold in force is continued,
+	// once: a hold that came after it is not.
+	Continue Hold
 }
 
 // Weights are the weights of step on each Service, by Service name, in recovery generation
@@ -100,6 +104,9 @@ var (
 	// ErrAnalysisFailed: the AnalysisRun of a step did not succeed. The promotion stops for
 	// good; what replaces it is the caller's decision.
 	ErrAnalysisFailed = errors.New("canary: the analysis of a step did not succeed")
+	// ErrHeld: the AnalysisRun of a step ended Inconclusive and the promotion waits for an
+	// administrator to continue or abort it. Nothing is compensated.
+	ErrHeld = errors.New("canary: the promotion is held")
 )
 
 // Routers tells whether every router serves the weights of a TraefikService.
@@ -399,12 +406,21 @@ func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
 	}
 	o := c.observe(obj, s.Generation)
 	o.Run = observeRun(r)
+	o.Continue = c.Promotion.Continue
 	d := Next(s, o)
 	switch d.Kind {
 	case Wait, AwaitAnalysis:
 		return d, nil
 	case Stop:
 		err = fmt.Errorf("%w: the AnalysisRun ended %s", ErrAnalysisFailed, s.Failed)
+	case Held:
+		err = fmt.Errorf("%w: %s at step %d, generation %d, run %d", ErrHeld, s.Held.Reason, s.Held.Step, s.Held.Generation, s.Held.Run)
+	case RecordHold:
+		if err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.HeldOn(), nil }); err == nil {
+			err = fmt.Errorf("%w: %s: AnalysisRun %s of step %d ended %s", ErrHeld, ReasonAnalysisInconclusive, c.runName(s.Analysis.Run), d.Step, o.Run.Phase)
+		}
+	case Continue:
+		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Continued(), nil })
 	case StartAnalysis:
 		err = c.startAnalysis(ctx, cl, s)
 	case RemoveRun:
