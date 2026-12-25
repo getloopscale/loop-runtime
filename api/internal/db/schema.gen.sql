@@ -417,6 +417,8 @@ BEGIN
             USING ERRCODE = 'LD030';
     END IF;
     IF op.state = 'pending' THEN
+        UPDATE public.delivery_environments e SET pending_operation_id = NULL
+        WHERE e.environment_uid = p_environment_uid;
         PERFORM public.delivery_record_operation_end(p_tenant_id, p_environment_uid, p_operation_id,
             'cancelled', 'CANCELLED_BY_USER', '', NULL);
         RETURN QUERY SELECT 'cancelled'::text, op.operation_id, NULL::bigint, ''::text;
@@ -931,13 +933,15 @@ BEGIN
         UPDATE public.delivery_environments e SET active_revision = op.revision
         WHERE e.environment_uid = env.environment_uid;
     END IF;
-    UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-    WHERE e.environment_uid = env.environment_uid;
 
     ev := public.delivery_record_operation_end(p_tenant_id, p_environment_uid, p_operation_id,
         p_transition, p_reason_code, p_reason, NULL);
-    -- The environment admits its next operation: the one that waited starts now.
-    PERFORM public.delivery_start_pending_operation(env.environment_uid);
+    -- The environment admits its next operation: the one that waited starts now, in this
+    -- operation's place; with none waiting the environment goes free.
+    IF public.delivery_start_pending_operation(env.environment_uid) IS NULL THEN
+        UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+        WHERE e.environment_uid = env.environment_uid;
+    END IF;
     RETURN QUERY SELECT 'finished'::text, ev;
 END
 $$;
@@ -1223,9 +1227,11 @@ CREATE TABLE public.delivery_environments (
     deleted_at timestamp with time zone,
     recovery_mode text DEFAULT 'serving'::text NOT NULL,
     active_revision bigint,
+    pending_operation_id uuid,
     CONSTRAINT delivery_environments_environment_uid_check CHECK ((environment_uid <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_environments_inflight_pair CHECK (((inflight_operation_id IS NULL) = (inflight_operation_kind IS NULL))),
     CONSTRAINT delivery_environments_last_revision_check CHECK ((last_revision >= 0)),
+    CONSTRAINT delivery_environments_pending_behind_inflight CHECK (((pending_operation_id IS NULL) OR (inflight_operation_id IS NOT NULL))),
     CONSTRAINT delivery_environments_placement_epoch_check CHECK ((placement_epoch >= 1)),
     CONSTRAINT delivery_environments_recovery_mode_check CHECK ((recovery_mode = ANY (ARRAY['serving'::text, 'recovering'::text, 'recovery_required'::text])))
 );
@@ -1655,6 +1661,8 @@ BEGIN
         revision, release_id, source_environment_uid, correlation_id, state, request_digest, pending_snapshot)
     VALUES (p_environment_uid, p_operation_id, p_tenant_id, p_operation_kind, NULL, p_release_id,
         p_source_environment_uid, NULLIF(p_correlation_id, ''), 'pending', p_request_digest, p_snapshot);
+    UPDATE public.delivery_environments e SET pending_operation_id = p_operation_id
+    WHERE e.environment_uid = p_environment_uid;
     RETURN QUERY SELECT 'pending'::text, 'pending'::text, NULL::bigint, waiting;
 END
 $$;
@@ -1668,6 +1676,25 @@ CREATE FUNCTION public.delivery_required_components(p_snapshot bytea) RETURNS te
     SELECT COALESCE(array_agg(r->>'name' ORDER BY r->>'name'), ARRAY[]::TEXT[])
     FROM jsonb_array_elements(convert_from(p_snapshot, 'UTF8')::jsonb -> 'roots') e(r)
     WHERE r->>'unit' = 'component'
+$$;
+
+-- Name: delivery_revisions_operation_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_revisions_operation_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    ended TEXT;
+BEGIN
+    SELECT o.state INTO ended FROM public.delivery_operations o
+    WHERE o.environment_uid = NEW.environment_uid AND o.operation_id = NEW.operation_id AND o.state <> 'pending';
+    IF FOUND THEN
+        RAISE EXCEPTION 'operation % of environment % was recorded as an operation that is %, not a revision',
+            NEW.operation_id, NEW.environment_uid, ended USING ERRCODE = 'LD002';
+    END IF;
+    RETURN NEW;
+END
 $$;
 
 -- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -1705,10 +1732,11 @@ BEGIN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
     END IF;
-    UPDATE public.delivery_environments e
-    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-    WHERE e.environment_uid = env.environment_uid;
-    PERFORM public.delivery_start_pending_operation(env.environment_uid);
+    IF public.delivery_start_pending_operation(env.environment_uid) IS NULL THEN
+        UPDATE public.delivery_environments e
+        SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+        WHERE e.environment_uid = env.environment_uid;
+    END IF;
 END
 $$;
 
@@ -1734,6 +1762,8 @@ BEGIN
     END IF;
     rev := public.delivery_append_revision(p_environment_uid, op.operation_id, op.operation_kind,
         op.request_digest, op.pending_snapshot);
+    UPDATE public.delivery_environments e SET pending_operation_id = NULL
+    WHERE e.environment_uid = p_environment_uid;
     UPDATE public.delivery_operations o
     SET state = 'in_flight', revision = rev.revision, pending_snapshot = NULL
     WHERE o.environment_uid = op.environment_uid AND o.operation_id = op.operation_id;
@@ -5691,6 +5721,10 @@ CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_envi
 -- Name: delivery_operations delivery_operations_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operations FOR EACH ROW EXECUTE FUNCTION public.delivery_operations_guard();
+
+-- Name: delivery_revisions delivery_revisions_operation_guard; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_revisions_operation_guard BEFORE INSERT ON public.delivery_revisions FOR EACH ROW EXECUTE FUNCTION public.delivery_revisions_operation_guard();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
