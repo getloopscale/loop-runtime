@@ -142,8 +142,7 @@ type WebhookConfig struct {
 // writes it before any effect of a revision, under its stable field manager, conditional on
 // the read. A release is the input of the effects, not one of them, and its spec is the
 // delivery agent's alone (loop-runtime-environment-release). Any leader would add the same
-// finalizer, so a stale one adding it changes nothing. Its removal, which lets the release
-// go, is still fenced.
+// finalizer, so a stale one adding it changes nothing.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
 	users := make([]string, 0, len(fenced))
 	for _, u := range fenced {

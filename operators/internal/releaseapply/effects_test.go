@@ -742,8 +742,9 @@ func TestTheReconcilerPutsItsFinalizerThroughTheBarrier(t *testing.T) {
 }
 
 // The fence lets through the reconciler's finalizer alone: any other write of the operator to
-// a release without an attempt is refused, a label added with the finalizer, another
-// finalizer, the finalizer's removal.
+// a release without an attempt that adds something is refused, a label added with the
+// finalizer, another finalizer, an annotation. (An update that only removes finalizers passes
+// the handler by design, releasesOnly, for every object.)
 func TestOtherReleaseWritesOfTheOperatorAreFenced(t *testing.T) {
 	f := effectsFor(t, faults{})
 	ctx := context.Background()
@@ -775,9 +776,6 @@ func TestOtherReleaseWritesOfTheOperatorAreFenced(t *testing.T) {
 	if got := read(t, key).Finalizers; !slices.Contains(got, loopruntimev1.EnvironmentReleaseFinalizer) {
 		t.Fatalf("finalizers %v after the reconciler's pass, want %s", got, loopruntimev1.EnvironmentReleaseFinalizer)
 	}
-	fenced("removal of the finalizer", func(r *loopruntimev1.EnvironmentRelease) {
-		r.Finalizers = slices.DeleteFunc(r.Finalizers, func(f string) bool { return f == loopruntimev1.EnvironmentReleaseFinalizer })
-	})
 	fenced("annotation", func(r *loopruntimev1.EnvironmentRelease) {
 		r.Annotations = map[string]string{"effects.test/added": "alone"}
 	})
