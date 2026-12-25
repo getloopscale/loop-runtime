@@ -269,3 +269,26 @@ func (f workerRetryFixture) waitBackendGone(t *testing.T, pid int32) {
 		}
 	}
 }
+
+// A call that wrote and then returned an error of its own, with no error from the
+// database, leaves the transaction open and able to commit: it is rolled back, so no part
+// of the call's writes survives.
+func TestADeliveryWorkerCallThatFailsAfterAWriteCommitsNothing(t *testing.T) {
+	f := newWorkerRetryFixture(t)
+	f.refuse(t, "40001", "", 0)
+	refused := errors.New("refused by the caller after the write")
+	ctx := context.Background()
+	_, err := store.InDeliveryWorkerTransaction(ctx, f.worker, func(tx pgx.Tx) (int64, error) {
+		var n int64
+		if err := tx.QueryRow(ctx, `SELECT `+f.name+`()`).Scan(&n); err != nil {
+			return 0, err
+		}
+		return n, refused
+	})
+	if !errors.Is(err, refused) {
+		t.Fatalf("run = %v, want the caller's error", err)
+	}
+	if tried, committed := f.attempts(t); tried != 1 || len(committed) != 0 {
+		t.Fatalf("attempts tried %d, committed %v; want one, its write rolled back", tried, committed)
+	}
+}
