@@ -41,6 +41,7 @@ import (
 type DeliveryEnvironments interface {
 	LiveEnvironment(ctx context.Context, q db.DBTX, tenantID, projectID, environment string) (ports.DeliveryEnvironment, bool, error)
 	RequestOperation(ctx context.Context, tx *db.PgxTxAdapter, in ports.DeliveryOperationRequest) (ports.DeliveryRequestAnswer, error)
+	ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error)
 }
 
 // OperatorDeployDeps holds the dependencies of OperatorDeploy.
@@ -226,6 +227,13 @@ type DeliveryRouter struct {
 // errOperatorRollbackNotYet refuses a rollback of an environment registered for delivery:
 // the outbox carries it as a new revision, which arrives with its caller in slice 1.
 var errOperatorRollbackNotYet = fmt.Errorf("a rollback of an environment registered for delivery: %w", ports.ErrDeliveryOperationNotSupported)
+
+// ReleaseHasDeliveryOperation reports whether a delivery operation names the release: the
+// release of a deploy the outbox path committed. The build orchestrator reads it to tell a
+// conflict of a delivered build from a real one.
+func (r *DeliveryRouter) ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error) {
+	return r.Operator.deps.Outbox.ReleaseHasDeliveryOperation(ctx, tenantID, releaseID)
+}
 
 // Activate delivers a completed build on the path of its environment.
 func (r *DeliveryRouter) Activate(ctx context.Context, build deploycontracts.ActivationBuild, result deploycontracts.BuildCallbackRequest) error {

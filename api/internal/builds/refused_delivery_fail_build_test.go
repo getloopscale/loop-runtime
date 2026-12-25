@@ -134,3 +134,56 @@ func TestRetryReleaseActivation_OperationConflictFailsTheBuildOnceWithItsCode(t 
 
 	assertFailedOnceWithCode(t, builds, eventStore, conflictRefusal, events.FailureDeliveryConflict)
 }
+
+// deliveredRefusal is a delivery that refuses and reads delivered releases, as
+// release.DeliveryRouter does.
+type deliveredRefusal struct {
+	*refusingDelivery
+	*fakeDeliveredReleases
+}
+
+// releaseOfBuild is a release store whose build has one recorded release.
+type releaseOfBuild struct {
+	*fakeReleaseStoreContainer
+	release *db.Release
+}
+
+func (r releaseOfBuild) GetLatestByBuildID(context.Context, string) (*db.Release, error) {
+	return r.release, nil
+}
+
+// A conflict means an earlier activation of the same build committed its release and
+// operation. When a delivery operation names that release, the deploy runs: the build is
+// completed, with no failure event.
+func TestRetryReleaseActivation_ConflictOfADeliveredBuildCompletesIt(t *testing.T) {
+	builds := newFakeBuildStoreOrch()
+	builds.builds["bld-1"] = &db.Build{ID: "bld-1", TenantID: "tn-1", ProjectID: "proj-1", Environment: "production", Status: "RELEASING"}
+	eventStore := &fakeEventStoreContainer{}
+	delivered := &fakeDeliveredReleases{named: map[string]bool{"rel-first": true}}
+	orch := NewBuildOrchestrator(BuildOrchestratorDeps{
+		Sources:    everySourceRecorded{},
+		BuildStore: builds,
+		ReleaseStore: releaseOfBuild{newFakeReleaseStoreContainer(),
+			&db.Release{ID: "rel-first", BuildID: "bld-1", TenantID: "tn-1", Status: "READY"}},
+		EnvTargetStore: newFakeEnvTargetStoreContainer(), Locker: &fakeLockerContainer{},
+		Workflow: &fakeWorkflowSubmitterOrch{}, EventStore: eventStore,
+		Sync: &fakeSyncContainer{}, GitOps: &fakeGitOpsContainer{},
+		Delivery: deliveredRefusal{&refusingDelivery{refusal: conflictRefusal}, delivered},
+	})
+
+	if err := orch.RetryReleaseActivation(context.Background(), builds.builds["bld-1"], succeededCallback); err != nil {
+		t.Fatalf("RetryReleaseActivation: %v", err)
+	}
+
+	if got := builds.builds["bld-1"].Status; got != string(statemachine.BuildSucceeded) {
+		t.Fatalf("build status = %s, want SUCCEEDED", got)
+	}
+	for _, event := range eventStore.events {
+		if event.EventType == "build.failed" || event.EventType == "deploy.sync_failed" {
+			t.Errorf("emitted %s for a build whose deploy committed", event.EventType)
+		}
+	}
+	if len(delivered.asked) != 1 || delivered.asked[0] != "tn-1/rel-first" {
+		t.Errorf("asked = %v, want the build's release in its tenant", delivered.asked)
+	}
+}
