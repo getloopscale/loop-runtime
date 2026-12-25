@@ -21,7 +21,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted"},
 		Cause:    "want the finalizer alone"},
 	{Name: "the reconciler starts effects on the read that decided the intent", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted", "TestNewRevisionIsIntendedBeforeItsEffects"},
 		Cause:    "no effect"},
 	{Name: "the intent is written without the resourceVersion of the read", Edits: []mutationtest.Edit{
@@ -349,6 +349,50 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`object.metadata.finalizers.all(f, true || f == '"}},
 		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
 		Cause:    "finalizer added with another one without an attempt"},
+	{Name: "a status-only update queues the release", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.GenerationChangedPredicate{},\n", To: "\t\tpredicate.ResourceVersionChangedPredicate{},\n"}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "the operator's status write = true, want false"},
+	{Name: "a status write waits for an event the filter drops", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil", To: "\t\treturn reconcile.Result{}, nil"}},
+		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
+		Cause:    "want a requeue after"},
+	{Name: "a finalizer change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\treturn !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())", To: "\t\t\t\treturn false"}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "the finalizer = false, want true"},
+	{Name: "a label change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.LabelChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "a label = false, want true"},
+	{Name: "an annotation change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.AnnotationChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "an annotation = false, want true"},
+	{Name: "the mark of deletion is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\tif e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {", To: "\t\t\t\tif false {"}},
+		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
+		Cause:    "the mark of deletion alone = false, want true"},
+	{Name: "the predicate is not registered", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "builder.WithPredicates(ReleaseChanged())", To: "builder.WithPredicates()"}},
+		CaughtBy: []string{"TestTheWatchAddsNoReleaseForAStatusOnlyUpdate"},
+		Cause:    "a status-only update was added"},
+	{Name: "a replacement of the release is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\tif e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {", To: "\t\t\t\tif false {"}},
+		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
+		Cause:    "another object of the name = false, want true"},
+	{Name: "an open attempt asks for no other pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tcomponents", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tcomponents"}},
+		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
+		Cause:    "want a requeue to look for its evidence again"},
+	{Name: "the effects' result is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\treturn r.Effects.Apply(ctx, release)\n", To: "\t_, err := r.Effects.Apply(ctx, release)\n\treturn reconcile.Result{}, err\n"}},
+		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
+		Cause:    "the effects' step: {"},
+	{Name: "a change of the spec is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.GenerationChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "a new revision = false, want true"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},

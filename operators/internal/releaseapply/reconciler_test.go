@@ -338,8 +338,9 @@ func TestNewRevisionIsIntendedBeforeItsEffects(t *testing.T) {
 	if err := admin.Update(context.Background(), next); err != nil {
 		t.Fatal(err)
 	}
-	if err := step(t, rec, key); err != nil {
-		t.Fatal(err)
+	res, err := rec.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+	if err != nil || res.RequeueAfter != releaseapply.NextStep {
+		t.Fatalf("revision 2's intent step: %+v, %v; want a requeue after %s", res, err, releaseapply.NextStep)
 	}
 	held = read(t, key)
 	ready := meta.FindStatusCondition(held.Status.Conditions, loopruntimev1.TypeReady)

@@ -16,6 +16,10 @@ to [Semantic Versioning](https://semver.org/).
 
 - A request that cannot get the environment or account lock within its timeout is answered 503 `LOCK_TIMEOUT` with `Retry-After: 1`, no longer 409 (#1441). The change the request asked for was not made, so it may be sent again as it was (the steps a build or a promote runs before its lock, such as provisioning the environment and resyncing its secrets, are safe to run again), and a client that repeats only on 503 with `Retry-After` does so. Secret create and delete answer the same instead of 409 `DEPLOY_IN_PROGRESS`, and 409 stays for conflicts of state that a repeat cannot fix. The answer is not stored under the `Idempotency-Key`, so repeating with the same key reaches the server again. The answer's message says which lock was busy. `engine.yaml` documents the 503 on every operation that answers it, and corrects the rollback 409, which is 404 `NO_PREVIOUS_RELEASE`.
 
+### Fixed
+
+- An update of an `EnvironmentRelease` queues the cell operator's release reconciler only when it changes the spec, the labels, the annotations or the finalizers, or marks the release for deletion (`releaseapply.ReleaseChanged`, #1247): a status write, the operator's own or another writer's, queues nothing, and a step that writes the status requeues the release itself.
+
 ## [0.6.0] - 2026-12-25
 
 ### Added
