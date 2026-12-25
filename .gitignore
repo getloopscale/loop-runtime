@@ -316,3 +316,6 @@ BACKLOG.md
 .claude/
 .squad/*
 !.squad/wiki/
+
+# Apalache, downloaded by formal/runs/induction.sh and checked against its SHA-256.
+/formal/tools/.apalache/

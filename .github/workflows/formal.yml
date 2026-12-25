@@ -2,7 +2,8 @@
 # cell operator's apply protocol (#1071) with formal/delivery/check.sh quick,
 # the source archive objects (#1072) with formal/sources/check.sh quick, and
 # the single execution of workflow runs (#1301) with formal/runs/check.sh
-# quick. ci.yml calls it for a pull request that changes the models and for
+# quick, and the inductive invariant of that model with Apalache
+# (formal/runs/induction.sh quick). ci.yml calls it for a pull request that changes the models and for
 # every push. Each group of models is its own job, in
 # parallel; the job "TLC (quick)" passes only when every group passed and each
 # group the scripts know left the proof that its job ran it to the end. The deep
@@ -117,6 +118,28 @@ jobs:
             script: formal/runs/check.sh
             minutes: 7
             job-minutes: 10
+          # The inductive invariant of WorkflowRun.tla, checked by Apalache
+          # (formal/runs/induction.sh): the protocol, and the mutants in three
+          # groups. On the EC2 test runner, init, step and action took 8s, 35s
+          # and 34s, and the mutants MUTANTS_TIME. The limits are twice that,
+          # plus the download of Apalache (184 MB); the first run on a GitHub
+          # runner replaces them.
+          - group: runs-induction
+            script: formal/runs/induction.sh
+            minutes: 10
+            job-minutes: 13
+          - group: runs-induction-mutants-1
+            script: formal/runs/induction.sh
+            minutes: MUTANTS_MIN
+            job-minutes: MUTANTS_JOB
+          - group: runs-induction-mutants-2
+            script: formal/runs/induction.sh
+            minutes: MUTANTS_MIN
+            job-minutes: MUTANTS_JOB
+          - group: runs-induction-mutants-3
+            script: formal/runs/induction.sh
+            minutes: MUTANTS_MIN
+            job-minutes: MUTANTS_JOB
           # Measured on run 51251074762 and on the first run of the pull request
           # that moved the models to develop, the slower of the two: apply-protocol
           # 33s, apply-design 10m57s, apply-design-scale 6m03s and
