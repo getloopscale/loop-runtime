@@ -450,13 +450,25 @@ jobs:
         working-directory: loop-runtime/infra/tests
         run: go vet -tags live ./livetest/...
 
+      # Every package of infra/tests with tests runs in a go test line of a workflow, or is in
+      # infraPackagesOutsideCI with the reason it stays out (infra_packages_in_ci_test.go).
+      # 27 packages ran nowhere and drifted behind what they test (#1516).
       - name: Test the charts, the infra unit tests, the load clients and the journeys' offline tests
         if: matrix.shard == 'infra'
         working-directory: loop-runtime/infra/tests
         run: |
           set -euo pipefail
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
-          go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+          go test -count=1 ./charts/ ./unit/ ./testimages/ ./config/ ./e2e/ ./scripts/ ./secrets/ ./livetest/alertsignals/ ./livetest/chaos/ ./livetest/cleanroom/ ./livetest/counterproof/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
+
+      # The render tests of the charts, behind the helm_render build tag (taskfiles/helm.yml,
+      # helm:test). No workflow ran them, and a chart change that broke one merged green
+      # (#1076). -p 1: each package runs `helm dep update`, and helm processes run side by side
+      # contend for helm's cache.
+      - name: Render the charts
+        if: matrix.shard == 'infra'
+        working-directory: loop-runtime/infra/tests
+        run: go test -tags helm_render -count=1 -p 1 ./helm/...
 
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
       # that restored the exact key has nothing new to save.

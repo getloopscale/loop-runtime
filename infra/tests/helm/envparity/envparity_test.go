@@ -47,7 +47,6 @@ var parityCharts = []string{
 	"loop-runtime-crds",
 	"loop-console-dashboard",
 	"loop-runtime-monitoring",
-	"loop-runtime-platform",
 	"loop-runtime-platform-operator",
 	"loop-runtime-preview-operator",
 	"loop-runtime-tenant-operator",

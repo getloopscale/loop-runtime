@@ -4,10 +4,10 @@
 // loop-runtime-admission-policies chart (Plan 2026-05-20 v1.1 T3.1 chart 9/10).
 //
 // The chart emits:
-//   - 6 ValidatingAdmissionPolicy (VAP)
-//   - 6 ValidatingAdmissionPolicyBinding (one per VAP)
+//   - the ValidatingAdmissionPolicies expectedPoliciesByInstall lists for each install
+//   - one ValidatingAdmissionPolicyBinding per policy
 //   - 1 ClusterImagePolicy (cosign signature gate)
-//   - 3 PrometheusRule (policy-controller, tenant-namespace and protect-platform-deletes alerts)
+//   - expectedPRs PrometheusRules
 //
 // Critical structural invariants:
 //   - Every VAP has exactly one matching VAPBinding
@@ -49,11 +49,17 @@ var expectedPoliciesByInstall = map[string]struct {
 }{
 	"cell": {"", []string{
 		"loop-runtime-argocd-managed-by",
+		"loop-runtime-cell-operator-cleanup-namespaces",
+		"loop-runtime-cell-operator-holds",
 		"loop-runtime-cell-operator-namespaces",
 		"loop-runtime-cell-operator-writes",
+		"loop-runtime-cleanup-namespaces-stay-closed",
+		"loop-runtime-cleanup-namespaces-take-no-objects",
 		"loop-runtime-crd-forward-only-" + releaseName,
 		"loop-runtime-disallow-latest-tag",
 		"loop-runtime-environment-release",
+		"loop-runtime-no-httpscaledobjects",
+		"loop-runtime-ownership-roots",
 		"loop-runtime-protect-platform-networkpolicies",
 		"loop-runtime-require-image-digest",
 		"loop-runtime-require-image-signature",
