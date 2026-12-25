@@ -39,6 +39,9 @@ const (
 var (
 	cell  *celltest.Cell
 	agent client.Client
+	// registry acts as the cell's registry writer, the only writer of the namespaces,
+	// registrations and parameters of delivery.
+	registry client.Client
 )
 
 func TestMain(m *testing.M) {
@@ -50,6 +53,7 @@ func runMain(m *testing.M) int {
 	defer t.cleanup()
 	cell = celltest.Start(t)
 	agent = cell.As(t, celltest.ServiceAccount(celltest.AgentSA))
+	registry = cell.As(t, celltest.ServiceAccount(celltest.RegistrySA))
 	if t.failed {
 		return 1
 	}
@@ -106,7 +110,7 @@ func newEnv(t *testing.T, epoch int64) *env {
 		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true"}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID}}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
 	e.reg = &loopruntimev1.EnvironmentRegistration{
@@ -218,7 +222,7 @@ func (e *env) setParameter(t *testing.T, nsUID string, epoch int64) {
 		t.Fatal(err)
 	default:
 		p.Spec.Epoch = epoch
-		if err := cell.Admin.Update(ctx, p); err != nil {
+		if err := registry.Update(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -269,9 +273,10 @@ func (e *env) awaitParameterGone(t *testing.T) {
 	}
 }
 
+// mustCreate creates an object of the registry as the registry writer.
 func mustCreate(t *testing.T, obj client.Object) {
 	t.Helper()
-	if err := cell.Admin.Create(context.Background(), obj); err != nil {
+	if err := registry.Create(context.Background(), obj); err != nil {
 		t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
 	}
 }
