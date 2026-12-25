@@ -74,8 +74,9 @@ type SnapshotRoot struct {
 	// Delivery is a workload's: DeliveryDirect or DeliveryProgressive. A progressive
 	// workload is promoted by the canary root that refers to its routes.
 	Delivery string `json:"delivery,omitempty"`
-	// DirectReason is why a workload of a progressive environment is delivered directly:
-	// DirectScaleToZero or DirectWorker. Empty outside a progressive environment.
+	// DirectReason is why a workload is delivered directly: DirectEnvironment, or, in an
+	// environment that runs canaries, DirectScaleToZero or DirectWorker. Required for a
+	// direct workload, absent from a progressive one.
 	DirectReason string `json:"directReason,omitempty"`
 	// Steps are a canary's: the candidate's weight at each step, in percent, strictly
 	// ascending from 0 to 100.
@@ -90,6 +91,9 @@ const (
 	DeliveryDirect      = "direct"
 	DeliveryProgressive = "progressive"
 
+	// DirectEnvironment: the environment runs no canary. Every workload of the snapshot is
+	// then delivered directly for this reason.
+	DirectEnvironment = "environment"
 	// DirectScaleToZero: a server that scales to zero has no canary (§6.8 of the plan): the
 	// HTTP add-on routes to a Service, never to a weighted TraefikService.
 	DirectScaleToZero = "scaleToZero"
@@ -272,12 +276,26 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 			canaryOf[workload] = r.Name
 		}
 	}
+	// An environment runs canaries or not as a whole: either every workload is delivered
+	// directly because of the environment, or none is.
+	environment, other := "", ""
 	for _, r := range s.Roots {
-		if r.Unit == loopruntimev1.OwnershipUnitWorkload && r.Delivery == DeliveryProgressive {
+		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
+			continue
+		}
+		if r.Delivery == DeliveryProgressive {
 			if _, ok := canaryOf[r.Name]; !ok {
 				return invalid("workload %s is progressive and no canary promotes it", r.Name)
 			}
 		}
+		if r.DirectReason == DirectEnvironment {
+			environment = r.Name
+		} else {
+			other = r.Name
+		}
+	}
+	if environment != "" && other != "" {
+		return invalid("workload %s is delivered directly because its environment runs no canary, and workload %s because it runs canaries", environment, other)
 	}
 	return nil
 }
@@ -292,7 +310,7 @@ func validateWorkload(r SnapshotRoot) error {
 	switch r.Delivery {
 	case DeliveryDirect:
 		switch r.DirectReason {
-		case "":
+		case DirectEnvironment:
 		case DirectScaleToZero:
 			if r.Role != RoleServer || *r.MinReplicas != 0 {
 				return invalid("workload %s: delivered directly to scale to zero, as a %s with a floor of %d", r.Name, r.Role, *r.MinReplicas)
@@ -302,7 +320,7 @@ func validateWorkload(r SnapshotRoot) error {
 				return invalid("workload %s: delivered directly as a worker, with role %s", r.Name, r.Role)
 			}
 		default:
-			return invalid("workload %s: directReason %q is not %s or %s", r.Name, r.DirectReason, DirectScaleToZero, DirectWorker)
+			return invalid("workload %s: directReason %q is not %s, %s or %s", r.Name, r.DirectReason, DirectEnvironment, DirectScaleToZero, DirectWorker)
 		}
 	case DeliveryProgressive:
 		if r.DirectReason != "" {
@@ -344,26 +362,36 @@ func validateCanary(r SnapshotRoot, known map[string]SnapshotRoot) (string, erro
 	if routes == "" {
 		return "", invalid("canary %s refers to no routes", r.Name)
 	}
-	var workload string
-	for _, ref := range known[routes].RefersTo {
-		if known[ref].Unit == loopruntimev1.OwnershipUnitWorkload {
-			workload = ref
+	// The canary weighs every route of its app: its routes, and each domain of those routes.
+	want := []string{routes}
+	for name, root := range known {
+		if root.Unit == loopruntimev1.OwnershipUnitDomain && slices.Contains(root.RefersTo, routes) {
+			want = append(want, name)
 		}
 	}
-	if w := known[workload]; workload == "" || w.Delivery != DeliveryProgressive {
-		return "", invalid("canary %s weighs the routes %s of workload %q, which is not progressive", r.Name, routes, workload)
+	slices.Sort(want)
+	if !slices.Equal(r.RefersTo, want) {
+		return "", invalid("canary %s refers to %v, the routes %s and their domains are %v", r.Name, r.RefersTo, routes, want)
 	}
-	return workload, nil
+	workloads := known[routes].RefersTo
+	if len(workloads) != 1 || known[workloads[0]].Unit != loopruntimev1.OwnershipUnitWorkload {
+		return "", invalid("canary %s weighs the routes %s, which refer to %v and not to one workload", r.Name, routes, workloads)
+	}
+	if w := known[workloads[0]]; w.Delivery != DeliveryProgressive {
+		return "", invalid("canary %s weighs the routes %s of workload %s, which is not progressive", r.Name, routes, w.Name)
+	}
+	return workloads[0], nil
 }
 
-// validateFloors checks each workload's minReplicas against its objects: the floor of its
-// ScaledObject, or the replicas of its Deployment when it has none.
+// validateFloors checks each workload's objects and its minReplicas: one Deployment, at most
+// one ScaledObject, which scales that Deployment, and the floor of the ScaledObject, or the
+// replicas of the Deployment when it has none.
 func (s Snapshot) validateFloors() error {
 	for _, r := range s.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
 			continue
 		}
-		var deployment, scaled *unstructured.Unstructured
+		var deployments, scaled []*unstructured.Unstructured
 		for _, o := range s.Objects {
 			if o.Root != r.Name {
 				continue
@@ -374,27 +402,37 @@ func (s Snapshot) validateFloors() error {
 			}
 			switch u.GroupVersionKind() {
 			case scalebounds.ScaledObjectGVK:
-				scaled = u
+				scaled = append(scaled, u)
 			case deploymentGVK:
-				deployment = u
+				deployments = append(deployments, u)
 			}
 		}
+		if len(deployments) != 1 || len(scaled) > 1 {
+			return invalid("workload %s holds %d Deployments and %d ScaledObjects: one Deployment and at most one ScaledObject", r.Name, len(deployments), len(scaled))
+		}
+		deployment := deployments[0]
 		var floor int64
-		switch {
-		case scaled != nil:
-			b, ok, err := scalebounds.BoundsOf(scaled)
+		if len(scaled) == 1 {
+			so := scaled[0]
+			target, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "name")
+			kind, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "kind")
+			if target != deployment.GetName() || (kind != "" && kind != "Deployment") {
+				return invalid("workload %s: ScaledObject %s scales %s %q, not Deployment %s", r.Name, so.GetName(), kind, target, deployment.GetName())
+			}
+			b, ok, err := scalebounds.BoundsOf(so)
 			if err != nil || !ok {
-				return invalid("workload %s: the bounds of ScaledObject %s: %v", r.Name, scaled.GetName(), err)
+				return invalid("workload %s: the bounds of ScaledObject %s: %v", r.Name, so.GetName(), err)
 			}
 			floor = int64(b.Min)
-		case deployment != nil:
+		} else {
 			replicas, ok, err := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
 			if err != nil || !ok {
 				return invalid("workload %s: Deployment %s has neither replicas nor a ScaledObject", r.Name, deployment.GetName())
 			}
 			floor = replicas
-		default:
-			return invalid("workload %s holds no Deployment", r.Name)
+		}
+		if r.MinReplicas == nil {
+			return invalid("workload %s declares no floor, its objects hold %d", r.Name, floor)
 		}
 		if *r.MinReplicas != floor {
 			return invalid("workload %s declares a floor of %d, its objects hold %d", r.Name, *r.MinReplicas, floor)
