@@ -154,7 +154,7 @@ func deliveryRequest(tenant string, env ports.DeliveryEnvironment, operationID, 
 		TenantID: tenant, EnvironmentUID: env.UID, OperationID: operationID,
 		OperationKind: ports.DeliveryOperationDeploy,
 		RequestDigest: store.SnapshotDigest([]byte("request:" + content)),
-		Snapshot:      []byte("snapshot:" + content),
+		Snapshot:      snapshotOf("snapshot:" + content),
 	}
 }
 
@@ -565,7 +565,7 @@ func TestDeliveryNewRevisionSupersedesThePendingCommand(t *testing.T) {
 	if got[0].OperationID != newest.OperationID || got[0].OperationKind != ports.DeliveryOperationDeploy {
 		t.Fatalf("claimed operation %s (%s), want %s", got[0].OperationID, got[0].OperationKind, newest.OperationID)
 	}
-	if string(got[0].Snapshot) != "snapshot:b" || got[0].SnapshotDigest != store.SnapshotDigest([]byte("snapshot:b")) {
+	if want := snapshotOf("snapshot:b"); string(got[0].Snapshot) != string(want) || got[0].SnapshotDigest != store.SnapshotDigest(want) {
 		t.Fatalf("claimed snapshot %q with digest %s", got[0].Snapshot, got[0].SnapshotDigest)
 	}
 }
@@ -1446,8 +1446,8 @@ func TestDeliveryCommandMustMatchItsRevision(t *testing.T) {
 	}
 	_, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_revisions (environment_uid, revision, tenant_id,
 		placement_epoch, cell_id, operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
-		VALUES ($1, 9, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, 'one', $4)`,
-		foreign.UID, doutTenant, store.SnapshotDigest([]byte("r")), store.SnapshotDigest([]byte("one")))
+		VALUES ($1, 9, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, '{}', $4)`,
+		foreign.UID, doutTenant, store.SnapshotDigest([]byte("r")), store.SnapshotDigest([]byte("{}")))
 	if err == nil || !strings.Contains(err.Error(), "foreign key") {
 		t.Errorf("a revision of another tenant's environment was stored: %v", err)
 	}
@@ -1460,7 +1460,7 @@ func TestDeliveryRevisionDigestMatchesItsSnapshot(t *testing.T) {
 	env := f.environment(t, doutTenant, "digest", "cell-0")
 	_, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_revisions (environment_uid, revision, tenant_id,
 		placement_epoch, cell_id, operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
-		VALUES ($1, 1, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, 'one', $4)`,
+		VALUES ($1, 1, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, '{}', $4)`,
 		env.UID, doutTenant, store.SnapshotDigest([]byte("r")), store.SnapshotDigest([]byte("two")))
 	if err == nil || !strings.Contains(err.Error(), "delivery_revisions_snapshot_digest") {
 		t.Fatalf("a snapshot with another snapshot's digest was stored: %v", err)
@@ -1475,8 +1475,8 @@ func TestDeliveryOperationRecordsOneRevision(t *testing.T) {
 	f.record(t, doutTenant, in)
 	_, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_revisions (environment_uid, revision, tenant_id,
 		placement_epoch, cell_id, operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
-		VALUES ($1, 2, $2, 1, 'cell-0', $3, 'deploy', $4, 'one', $5)`,
-		env.UID, doutTenant, in.OperationID, in.RequestDigest, store.SnapshotDigest([]byte("one")))
+		VALUES ($1, 2, $2, 1, 'cell-0', $3, 'deploy', $4, '{}', $5)`,
+		env.UID, doutTenant, in.OperationID, in.RequestDigest, store.SnapshotDigest([]byte("{}")))
 	if err == nil || !strings.Contains(err.Error(), "delivery_revisions_operation") {
 		t.Fatalf("a second revision of the same operation was stored: %v", err)
 	}
@@ -1490,7 +1490,7 @@ func TestDeliveryAtMostOnePendingCommandPerEnvironmentAndCell(t *testing.T) {
 	f.insertRevision(t, env, 2)
 	_, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_commands
 		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
-		VALUES ($1, $2, 'cell-0', 1, 2, 'cell-0', 'apply', encode(sha256('snapshot:direct'::bytea), 'hex'))`, doutTenant, env.UID)
+		VALUES ($1, $2, 'cell-0', 1, 2, 'cell-0', 'apply', encode(sha256(convert_to('{"roots": []}', 'UTF8')), 'hex'))`, doutTenant, env.UID)
 	if err == nil || !strings.Contains(err.Error(), "uq_delivery_commands_pending") {
 		t.Fatalf("a second pending command for the same environment and cell was stored: %v", err)
 	}
@@ -1503,7 +1503,7 @@ func (f deliveryOutboxFixture) insertRevision(t *testing.T, env ports.DeliveryEn
 		(environment_uid, revision, tenant_id, placement_epoch, cell_id, operation_id, operation_kind,
 		 request_digest, snapshot, snapshot_digest)
 		VALUES ($1, $2, $3, 1, 'cell-0', gen_random_uuid(), 'deploy', encode(sha256('r'::bytea), 'hex'),
-		 'snapshot:direct'::bytea, encode(sha256('snapshot:direct'::bytea), 'hex'))`, env.UID, n, env.TenantID); err != nil {
+		 convert_to('{"roots": []}', 'UTF8'), encode(sha256(convert_to('{"roots": []}', 'UTF8')), 'hex'))`, env.UID, n, env.TenantID); err != nil {
 		t.Fatalf("insert revision %d: %v", n, err)
 	}
 }
@@ -1584,7 +1584,7 @@ func TestDeliveryNewRevisionNeverSupersedesANewerCommand(t *testing.T) {
 	f.insertRevision(t, env, 10)
 	if _, err := f.admin.Exec(context.Background(), `INSERT INTO delivery_commands
 		(tenant_id, environment_uid, cell_id, placement_epoch, revision, revision_cell_id, kind, snapshot_digest)
-		VALUES ($1, $2, 'cell-0', 1, 10, 'cell-0', 'apply', encode(sha256('snapshot:direct'::bytea), 'hex'))`, doutTenant, env.UID); err != nil {
+		VALUES ($1, $2, 'cell-0', 1, 10, 'cell-0', 'apply', encode(sha256(convert_to('{"roots": []}', 'UTF8')), 'hex'))`, doutTenant, env.UID); err != nil {
 		t.Fatal(err)
 	}
 	_, err := f.tryRecord(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "a"))

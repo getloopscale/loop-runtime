@@ -35,15 +35,29 @@
 
 BEGIN;
 
--- The tables in the order the functions take their rows: a report running while this
--- migration applies waits for it instead of closing a cycle with it.
-LOCK TABLE delivery_environments, delivery_revisions, delivery_cell_states, delivery_cell_observations
-    IN ACCESS EXCLUSIVE MODE;
+-- The delivery tables this migration changes, all at once and never waiting while it holds
+-- part of them: the functions take them in more than one order, so waiting on one while
+-- holding another could close a cycle with a call in flight.
+DO $$
+DECLARE
+    deadline TIMESTAMPTZ := clock_timestamp() + interval '5 minutes';
+BEGIN
+    LOOP
+        BEGIN
+            LOCK TABLE delivery_environments, delivery_revisions, delivery_commands, delivery_cell_states,
+                delivery_cell_observations IN ACCESS EXCLUSIVE MODE NOWAIT;
+            EXIT;
+        EXCEPTION WHEN lock_not_available THEN
+            IF clock_timestamp() > deadline THEN
+                RAISE EXCEPTION '000107 could not take the delivery tables alone in 5 minutes'
+                    USING ERRCODE = 'lock_not_available';
+            END IF;
+            PERFORM pg_sleep(0.05);
+        END;
+    END LOOP;
+END
+$$;
 
--- The versions certification requests move to. A sequence gives no value twice, also
--- after a rollback, so a version a request handed out in a transaction that rolled back is
--- never the version of a later request (see delivery_request_certification).
-CREATE SEQUENCE delivery_certification_versions AS BIGINT MINVALUE 1;
 
 ALTER TABLE delivery_cell_observations
     ADD COLUMN clock_high_water TIMESTAMPTZ;
@@ -97,8 +111,6 @@ CREATE POLICY delivery_certification_requests_tenant_isolation ON delivery_certi
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 CREATE POLICY delivery_certification_requests_worker_functions ON delivery_certification_requests TO CURRENT_USER
     USING (session_user = 'loop_runtime_worker') WITH CHECK (session_user = 'loop_runtime_worker');
-CREATE POLICY delivery_certification_requests_worker_reads ON delivery_certification_requests
-    FOR SELECT TO loop_runtime_worker USING (true);
 
 CREATE OR REPLACE FUNCTION delivery_observe_cell(p_cell_id TEXT, p_session_id UUID, p_report_seq BIGINT,
     p_observation_timeout_seconds FLOAT8)
@@ -119,9 +131,6 @@ BEGIN
         RAISE EXCEPTION 'delivery_observe_cell: report % must be at least 1 and the timeout % s above 0 and at most a day',
             p_report_seq, p_observation_timeout_seconds USING ERRCODE = 'LD006';
     END IF;
-    -- The cell's row in cells, before its observation: a certification request that finds
-    -- no observation waits on it for a first report still uncommitted (000107).
-    PERFORM 1 FROM public.cells c WHERE c.cell_id = p_cell_id FOR NO KEY UPDATE;
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote. One instant for every column,
     -- so the row holds clock_high_water >= seen_at >= reported_at.
@@ -246,6 +255,12 @@ BEGIN
         IF obs.session_id = p_session_id AND p_report_seq BETWEEN obs.session_first_seq AND obs.report_seq THEN
             taken_in := obs.observation_session;
         END IF;
+    END IF;
+    -- A status of a report before the one last counted in its session is a message the
+    -- cell overtook: it replaces nothing (a Ready read before a status that counted not
+    -- Ready would otherwise certify).
+    IF taken_in IS NOT NULL AND st.progress_counted_session = taken_in AND p_report_seq < st.progress_counted_seq THEN
+        RETURN 'stale';
     END IF;
     -- The same content in the same session is unchanged, unless a certification request is
     -- newer than the version the status held was accepted from: then it is taken again, from
@@ -381,6 +396,12 @@ AS $$
     WHERE r->>'unit' = 'component'
 $$;
 
+-- A revision certifies only when one status reports every component of it, and a status
+-- holds at most 64 components (delivery_report_status): a revision of more could never
+-- activate, so none is written (manifests.MaxSnapshotComponents renders none either).
+ALTER TABLE delivery_revisions ADD CONSTRAINT delivery_revisions_component_bound
+    CHECK (cardinality(public.delivery_required_components(snapshot)) <= 64);
+
 -- Issues a certification request for the environment's operation in flight, or returns the
 -- one still current: of the operation, of the cell's current observation session, open
 -- and within its validity. A new request moves the environment's status version, so only
@@ -448,12 +469,8 @@ BEGIN
         RETURN;
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
-    IF NOT FOUND THEN
-        -- A first report of the cell still uncommitted holds the cell's row in cells: wait
-        -- for it, then read the observation it wrote.
-        PERFORM 1 FROM public.cells c WHERE c.cell_id = rev.cell_id FOR SHARE;
-        SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
-    END IF;
+    -- A cell's first report still uncommitted is not seen: the request answers that the
+    -- cell is not observed, and the activator asks again.
     IF obs.cell_id IS NOT NULL THEN
         now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
         UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
@@ -471,13 +488,12 @@ BEGIN
         RETURN QUERY SELECT 'current'::text, q.request_id, q.operation_id, q.revision, q.issued_at, q.valid_until;
         RETURN;
     END IF;
-    -- The version moves by a value of the sequence, never by 1: a request that rolled back
-    -- after a reader saw its version gave that version away, and a later request must not
-    -- hand it out again. The current version plus a value the sequence never gives twice is
-    -- above every version handed out before, the rolled back one included.
+    -- A version is only learnt from delivery_status_versions, a call of its own: no worker
+    -- reads it in the transaction that moved it, so a version a rolled back transaction
+    -- moved to was never handed out (the worker has no SELECT on the cell states or on the
+    -- requests).
     UPDATE public.delivery_cell_states s
-    SET status_version = s.status_version + nextval('public.delivery_certification_versions'),
-        updated_at = clock_timestamp()
+    SET status_version = s.status_version + 1, updated_at = clock_timestamp()
     WHERE s.environment_uid = st.environment_uid AND s.cell_id = st.cell_id
     RETURNING s.status_version INTO v;
     INSERT INTO public.delivery_certification_requests AS c (environment_uid, tenant_id, operation_id, revision,
@@ -700,8 +716,11 @@ END
 $$;
 
 REVOKE ALL ON delivery_certification_requests FROM PUBLIC;
+-- The worker learns a status version only from delivery_status_versions, a call of its
+-- own (000098): with a SELECT it could read a version in the transaction that moved it and
+-- hand it to the cell before a rollback gave the same version to the next status.
 REVOKE ALL ON delivery_certification_requests FROM loop_runtime_worker;
-GRANT SELECT ON delivery_certification_requests TO loop_runtime_worker;
+REVOKE SELECT ON delivery_cell_states FROM loop_runtime_worker;
 REVOKE ALL ON FUNCTION delivery_required_components(BYTEA),
     delivery_request_certification(UUID, FLOAT8),
     delivery_decide(UUID, UUID),

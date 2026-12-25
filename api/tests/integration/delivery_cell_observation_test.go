@@ -183,7 +183,8 @@ func TestADeadlineIgnoresAReportWithoutTheEnvironment(t *testing.T) {
 }
 
 // CellDeadlines -without-seq: a status of an earlier report, delivered again after a later
-// one was counted, counts nothing, and leaves the reference where the later one put it.
+// one was counted, is stale (000107), counts nothing, and leaves the reference where the
+// later one put it.
 func TestADeadlineCountsAReportOnce(t *testing.T) {
 	f := newObservationFixture(t)
 	env := f.acked(t, "obs-once", "cell-0", "uid-1")
@@ -194,7 +195,11 @@ func TestADeadlineCountsAReportOnce(t *testing.T) {
 	f.observe(t, "cell-0", s, 2)
 	f.carry(t, env, "uid-1", s, 2)
 	f.wantConsumed(t, env, 10*time.Second, 2)
-	f.carry(t, env, "uid-1", s, 1)
+	late := f.status(t, env, "uid-1", f.version(t, env), f.cellState(t, env).AckedRevision, false)
+	late.SessionID, late.ReportSeq = s, 1
+	if err := f.reportErr(late); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("a status of report 1 after report 2 counted: %v, want ErrDeliveryStatusStale", err)
+	}
 	f.carry(t, env, "uid-1", s, 2)
 	f.wantConsumed(t, env, 10*time.Second, 2)
 	f.elapse(t, "cell-0", 10*time.Second)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
@@ -249,34 +250,14 @@ func TestAnEnvironmentTheCellCouldNotObserveActivatesNothing(t *testing.T) {
 	})
 }
 
-// A version a request handed out in a transaction that rolled back is never the version
-// of a later request: a status read at it is stale.
-func TestARolledBackRequestGivesItsVersionToNoLaterOne(t *testing.T) {
+// The outbox runs a request and a decision only on the worker pool, in a statement the
+// database commits: a caller's transaction is refused.
+func TestARequestAndADecisionRefuseACallersTransaction(t *testing.T) {
 	f := newDecisionFixture(t)
-	env, op, rev := f.newDeployed(t, "dec-rolled-back", "web")
-	s := uuid.NewString()
-	f.observe(t, "cell-0", s, 1)
+	env, _, _ := f.newDeployed(t, "dec-callers-tx", "web")
+	f.observe(t, "cell-0", uuid.NewString(), 1)
 	ctx := context.Background()
-	tx, _ := f.beginWorker(t)
-	if _, err := tx.Exec(ctx, `SELECT delivery_request_certification($1, 30)`, env.UID); err != nil {
-		t.Fatal(err)
-	}
-	var seen int64
-	if err := tx.QueryRow(ctx, `SELECT status_version FROM delivery_certification_requests WHERE environment_uid = $1`, env.UID).Scan(&seen); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
 	r := f.request(t, env)
-	st := f.status(t, env, "uid-1", seen, rev, true)
-	st.SessionID, st.ReportSeq, st.Components = s, 1, []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
-	if _, err := f.agent.ReportStatus(ctx, st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
-		t.Fatalf("a status at the rolled back request's version %d: %v, want ErrDeliveryStatusStale", seen, err)
-	}
-	f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
-	f.ended(t, env, op, "in_flight", 0)
-	// The outbox refuses a caller's transaction for a request or a decision.
 	for what, call := range map[string]func(*store.PostgresDeliveryOutbox) error{
 		"a request": func(o *store.PostgresDeliveryOutbox) error {
 			_, err := o.RequestCertification(ctx, env.UID)
@@ -346,32 +327,24 @@ func TestARevisionWithoutAnOperationGetsNoRequest(t *testing.T) {
 	}
 }
 
-// #1518 for a cell's first report: a request that finds no observation waits for a first
-// report still uncommitted, and is issued once it commits.
-func TestARequestWaitsForTheCellsFirstReport(t *testing.T) {
+// A cell's first report still uncommitted is not seen: the request answers that the cell is
+// not observed, and the next one, after the report commits, is issued.
+func TestARequestBeforeTheCellsFirstReportCommitsAsksAgain(t *testing.T) {
 	f := newDecisionFixture(t)
 	env, _, _ := f.newDeployed(t, "dec-first-report", "web")
 	ctx := context.Background()
-	// The cell's first report, in a transaction the test holds.
-	held, holder := f.beginWorker(t)
+	held, _ := f.beginWorker(t)
 	if _, err := held.Exec(ctx, `SELECT delivery_observe_cell('cell-0', $1, 1, 30)`, uuid.NewString()); err != nil {
 		t.Fatal(err)
 	}
-	type result struct {
-		r   ports.DeliveryCertificationRequest
-		err error
+	if _, err := f.activator.RequestCertification(ctx, env.UID); !errors.Is(err, ports.ErrDeliveryObservationUnavailable) {
+		t.Fatalf("request during the first report: %v, want ErrDeliveryObservationUnavailable", err)
 	}
-	done := make(chan result, 1)
-	go func() {
-		r, err := f.activator.RequestCertification(ctx, env.UID)
-		done <- result{r, err}
-	}()
-	f.waitBlockedCount(t, holder, 1)
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if res := <-done; res.err != nil || !res.r.Issued {
-		t.Fatalf("request after the first report committed = %+v, %v; want issued", res.r, res.err)
+	if r := f.request(t, env); !r.Issued {
+		t.Fatalf("request after the first report committed = %+v, want issued", r)
 	}
 }
 
@@ -1150,4 +1123,166 @@ func TestTheDecisionRollbackRestoresTheCellsFunctions(t *testing.T) {
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_proc WHERE proname = 'delivery_decide'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("delivery_decide after 000107 again = %d, %v", n, err)
 	}
+}
+
+// A status the cell overtook, of a report before the one last counted in the session,
+// replaces nothing: a Ready read before a status that counted not Ready does not certify.
+func TestAStatusTheCellOvertookReplacesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-overtaken", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	negative := []ports.DeliveryComponent{component(env, rev, "web", "Stalled")}
+	f.statusIn(t, env, "uid-1", s, 1, false, negative...)
+	f.observe(t, "cell-0", s, 2)
+	late := f.status(t, env, "uid-1", f.version(t, env), rev, true)
+	late.SessionID, late.ReportSeq, late.Components = s, 2, []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
+	f.observe(t, "cell-0", s, 3)
+	// The same negative content in report 3: unchanged, and counted.
+	if f.statusIn(t, env, "uid-1", s, 3, false, negative...) {
+		t.Fatal("the same status in the next report was taken again")
+	}
+	if _, err := f.agent.ReportStatus(context.Background(), late); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("the overtaken status of report 2: %v, want ErrDeliveryStatusStale", err)
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNegative)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// A worker learns a status version only from delivery_status_versions, a call of its own:
+// in the transaction of a status or a request it reads no version, so none it moved to
+// before a rollback is handed out.
+func TestAWorkerReadsNoVersionInTheTransactionThatMovedIt(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, _, rev := f.newDeployed(t, "dec-version-leak", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	ctx := context.Background()
+	st := f.status(t, env, "uid-1", f.version(t, env), rev, true)
+	for what, call := range map[string]func(pgx.Tx) error{
+		"a status": func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `SELECT delivery_report_status($1, $2, $3, 'uid-1', $4, $5, $5, $5, true, $6, $7, 1, '[]')`,
+				env.CellID, env.UID, st.Version, env.PlacementEpoch, rev, st.SnapshotDigest, s)
+			return err
+		},
+		"a request": func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `SELECT delivery_request_certification($1, 30)`, env.UID)
+			return err
+		},
+	} {
+		for _, read := range []string{
+			`SELECT status_version FROM delivery_cell_states WHERE environment_uid = $1`,
+			`SELECT status_version FROM delivery_certification_requests WHERE environment_uid = $1`,
+		} {
+			tx, _ := f.beginWorker(t)
+			if err := call(tx); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
+				t.Fatal(err)
+			}
+			var v int64
+			err := tx.QueryRow(ctx, read, env.UID).Scan(&v)
+			_ = tx.Rollback(ctx)
+			if !isDeliverySQLState(err, "42501") {
+				t.Fatalf("%s, then %q in its transaction: %d, %v; want permission denied", what, read, v, err)
+			}
+		}
+		tx, _ := f.beginWorker(t)
+		if err := call(tx); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		_, err := tx.Exec(ctx, `SELECT delivery_status_versions($1, ARRAY[$2::uuid])`, env.CellID, env.UID)
+		_ = tx.Rollback(ctx)
+		if !isDeliverySQLState(err, workerRefusal) {
+			t.Fatalf("%s, then the versions in its transaction: %v, want %s", what, err, workerRefusal)
+		}
+	}
+}
+
+// 000107 and its rollback take the delivery tables all at once and never wait while they
+// hold part of them: a report that holds the cell states and then reads the environments
+// goes on while the migration waits, instead of closing a cycle with it. The up migration
+// runs over the schema it already made, so past its locks it stops at its first column.
+func TestTheDecisionMigrationWaitsHoldingNothing(t *testing.T) {
+	for _, step := range []struct {
+		file string
+		want string
+	}{
+		{"000107_delivery_decision.up.sql", "42701"},
+		{"000107_delivery_decision.down.sql", ""},
+	} {
+		t.Run(step.file, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			ctx := context.Background()
+			report, err := f.owner(t).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = report.Rollback(ctx) }()
+			if _, err := report.Exec(ctx, `LOCK TABLE delivery_cell_states IN ROW EXCLUSIVE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			migration, err := f.owner(t).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = migration.Rollback(ctx) }()
+			var pid int32
+			if err := migration.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := migration.Exec(ctx, migrationStatements(t, step.file))
+				done <- err
+			}()
+			// The migration is waiting: asleep between two tries, or, holding part of the
+			// tables, on the lock the report holds.
+			waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			for {
+				var waiting bool
+				if err := f.owner(t).QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE pid = $1 AND (wait_event = 'PgSleep' OR wait_event_type = 'Lock'))`, pid).Scan(&waiting); err != nil {
+					t.Fatalf("the migration's wait: %v", err)
+				}
+				if waiting {
+					break
+				}
+			}
+			if _, err := report.Exec(ctx, `SELECT count(*) FROM delivery_environments`); err != nil {
+				t.Fatalf("the report reads the environments while %s waits: %v", step.file, err)
+			}
+			if err := report.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = <-done
+			if step.want == "" && err != nil || step.want != "" && !isDeliverySQLState(err, step.want) {
+				t.Fatalf("%s after the report: %v, want %q", step.file, err, step.want)
+			}
+		})
+	}
+}
+
+// A status holds at most 64 components and a revision certifies only when one status
+// reports all of them: a revision of 65 is refused when it begins, one of 64 begins.
+func TestARevisionHoldsAtMostTheComponentsOneStatusReports(t *testing.T) {
+	f := newDecisionFixture(t)
+	env := f.environment(t, doutTenant, "dec-component-bound", "cell-0")
+	names := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("app-%02d", i)
+		}
+		return out
+	}
+	in := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "bound")
+	in.Snapshot = snapshotOf("bound", names(65)...)
+	if _, err := f.tryBegin(t, in); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
+		t.Fatalf("begin a revision of 65 components: %v, want ErrDeliveryInvalidRequest", err)
+	}
+	in.Snapshot = snapshotOf("bound", names(64)...)
+	f.beginOp(t, in)
 }
