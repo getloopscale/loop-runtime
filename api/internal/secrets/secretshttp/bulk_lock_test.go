@@ -129,7 +129,7 @@ func TestSecretBulk_ReportsLockTimeoutAsFailureForThatEnvironmentOnly(t *testing
 	}
 }
 
-// A set or delete that could not get the environment lock did nothing, and says so the way
+// A set or delete that could not get the environment lock wrote nothing, and says so the way
 // every other lock timeout does (#1441): 503 LOCK_TIMEOUT with Retry-After, never a
 // DEPLOY_IN_PROGRESS that names a deploy that may not exist.
 func TestSecretSetAndDeleteAnswerALockTimeoutAsOne(t *testing.T) {

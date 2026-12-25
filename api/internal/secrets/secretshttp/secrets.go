@@ -884,10 +884,10 @@ func (h *SecretHandler) Set(w http.ResponseWriter, r *http.Request) {
 		return setErr
 	})
 	if err != nil {
-		// The lock timed out and nothing was written: 503 LOCK_TIMEOUT with Retry-After,
+		// The lock timed out and the secret was not written: 503 LOCK_TIMEOUT with Retry-After,
 		// the answer every lock timeout gets (#1441).
 		if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
-			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout("another change to this environment holds its lock; send the request again"))
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout(""))
 			return
 		}
 		// #138 — a secrets backend that cannot encrypt is NOT a generic
@@ -1012,10 +1012,10 @@ func (h *SecretHandler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return delErr
 	})
 	if err != nil {
-		// The lock timed out and nothing was written: 503 LOCK_TIMEOUT with Retry-After,
+		// The lock timed out and the secret was not written: 503 LOCK_TIMEOUT with Retry-After,
 		// the answer every lock timeout gets (#1441).
 		if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
-			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout("another change to this environment holds its lock; send the request again"))
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout(""))
 			return
 		}
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)

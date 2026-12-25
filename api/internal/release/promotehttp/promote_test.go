@@ -227,7 +227,7 @@ func TestPromote_LockTimeout(t *testing.T) {
 
 	h.Create(w, req)
 
-	// Nothing was done, so the answer says when to send it again (#1441).
+	// The promote was not made, so the answer says when to send it again (#1441).
 	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 		t.Fatalf("want 503 with Retry-After, got %d Retry-After=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
 	}

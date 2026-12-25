@@ -17,7 +17,7 @@ import (
 func TestStatus_KnownCodeUsesRegistry(t *testing.T) {
 	got := Status(loopruntimeerrors.ErrLockTimeout)
 	if got != http.StatusServiceUnavailable {
-		t.Errorf("ErrLockTimeout should map to 503: nothing was done and the request may be sent again; got %d", got)
+		t.Errorf("ErrLockTimeout should map to 503: the change was not made and the request may be sent again; got %d", got)
 	}
 }
 

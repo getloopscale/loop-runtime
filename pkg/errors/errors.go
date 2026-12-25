@@ -178,7 +178,7 @@ var (
 	// within the 5-second timeout (spec §4.2).
 	ErrLockTimeout = &LoopRuntimeError{
 		Code:    "LOCK_TIMEOUT",
-		Message: "could not acquire environment lock within timeout",
+		Message: "another change to this environment holds its lock; send the request again in a moment",
 	}
 
 	// ErrInvalidTransition is returned when a state machine transition is
