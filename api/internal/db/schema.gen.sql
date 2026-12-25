@@ -1231,11 +1231,17 @@ BEGIN
             taken_in := obs.observation_session;
         END IF;
     END IF;
-    -- A status of a report before the one last counted in its session is a message the
-    -- cell overtook: it replaces nothing (a Ready read before a status that counted not
-    -- Ready would otherwise certify).
-    IF taken_in IS NOT NULL AND st.progress_counted_session = taken_in AND p_report_seq < st.progress_counted_seq THEN
-        RETURN 'stale';
+    -- A status of a report before the latest one of its session a status of the
+    -- environment named is a message the cell overtook: it replaces nothing (a Ready read
+    -- before a status not Ready would otherwise certify). The latest report is kept
+    -- whatever the status's outcome, unchanged included.
+    IF taken_in IS NOT NULL THEN
+        IF st.evidence_session = taken_in AND p_report_seq < st.evidence_seq THEN
+            RETURN 'stale';
+        END IF;
+        UPDATE public.delivery_cell_states s
+        SET evidence_session = taken_in, evidence_seq = p_report_seq
+        WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     END IF;
     -- The same content in the same session is unchanged, unless a certification request is
     -- newer than the version the status held was accepted from: then it is taken again, from
@@ -2006,11 +2012,14 @@ CREATE TABLE public.delivery_cell_states (
     progress_counted_seq bigint DEFAULT 0 NOT NULL,
     progress_counted_at timestamp with time zone,
     status_session bigint,
+    evidence_session bigint,
+    evidence_seq bigint,
     CONSTRAINT delivery_cell_states_acked_epoch_check CHECK ((acked_epoch >= 1)),
     CONSTRAINT delivery_cell_states_acked_resource_uid_check CHECK ((acked_resource_uid <> ''::text)),
     CONSTRAINT delivery_cell_states_acked_revision_check CHECK ((acked_revision >= 1)),
     CONSTRAINT delivery_cell_states_components_array CHECK (((status_components IS NULL) OR (jsonb_typeof(status_components) = 'array'::text))),
     CONSTRAINT delivery_cell_states_components_with_status CHECK (((status_components IS NULL) OR (status_uid IS NOT NULL))),
+    CONSTRAINT delivery_cell_states_evidence CHECK ((((evidence_session IS NULL) = (evidence_seq IS NULL)) AND (evidence_seq >= 1))),
     CONSTRAINT delivery_cell_states_progress_counted CHECK ((((progress_counted_at IS NULL) OR (progress_counted_session IS NOT NULL)) AND (progress_consumed >= '00:00:00'::interval))),
     CONSTRAINT delivery_cell_states_status_base_version CHECK (((status_base_version IS NULL) OR ((status_base_version >= 1) AND (status_base_version < status_version)))),
     CONSTRAINT delivery_cell_states_status_of_acked_key CHECK (((status_uid IS NULL) OR ((status_epoch = acked_epoch) AND (status_revision = acked_revision)))),
@@ -2107,7 +2116,6 @@ CREATE TABLE public.delivery_revisions (
     snapshot bytea NOT NULL,
     snapshot_digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT delivery_revisions_component_bound CHECK ((cardinality(public.delivery_required_components(snapshot)) <= 64)),
     CONSTRAINT delivery_revisions_operation_id_check CHECK ((operation_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
     CONSTRAINT delivery_revisions_operation_kind_check CHECK ((operation_kind = ANY (ARRAY['deploy'::text, 'rollback'::text, 'promote'::text, 'scale'::text, 'domain'::text, 'pause'::text, 'resume'::text, 'remove_app'::text, 'compensation'::text, 'move'::text, 'delete'::text, 'run_definition'::text]))),
     CONSTRAINT delivery_revisions_placement_epoch_check CHECK ((placement_epoch >= 1)),
@@ -3224,6 +3232,11 @@ ALTER TABLE public.delivery_retired_uids
 
 ALTER TABLE ONLY public.delivery_revisions
     ADD CONSTRAINT delivery_revisions_command_key UNIQUE (environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest);
+
+-- Name: delivery_revisions delivery_revisions_component_bound; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_revisions
+    ADD CONSTRAINT delivery_revisions_component_bound CHECK ((cardinality(public.delivery_required_components(snapshot)) <= 64)) NOT VALID;
 
 -- Name: delivery_revisions delivery_revisions_operation; Type: CONSTRAINT; Schema: public; Owner: -
 

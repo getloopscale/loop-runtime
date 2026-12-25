@@ -1329,3 +1329,134 @@ func (f decisionFixture) waitBehind(t *testing.T, call string, blocker int32) in
 		}
 	}
 }
+
+// A status the cell overtook stays overtaken when the status that overtook it came back
+// unchanged in a report the session had already passed: the Ready of report 2 does not
+// replace the same negative content of report 3, delivered after report 4 opened.
+func TestAStatusOvertakenByAnUnchangedOneReplacesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-overtaken-unchanged", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	negative := []ports.DeliveryComponent{component(env, rev, "web", "Stalled")}
+	f.statusIn(t, env, "uid-1", s, 1, false, negative...)
+	f.observe(t, "cell-0", s, 2)
+	late := f.status(t, env, "uid-1", f.version(t, env), rev, true)
+	late.SessionID, late.ReportSeq, late.Components = s, 2, []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
+	f.observe(t, "cell-0", s, 3)
+	again := f.status(t, env, "uid-1", f.version(t, env), rev, false)
+	again.SessionID, again.ReportSeq, again.Components = s, 3, negative
+	f.observe(t, "cell-0", s, 4)
+	if changed, err := f.agent.ReportStatus(context.Background(), again); err != nil || changed {
+		t.Fatalf("the same negative status of report 3 after report 4 opened: %v, %v; want unchanged", changed, err)
+	}
+	if _, err := f.agent.ReportStatus(context.Background(), late); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("the overtaken status of report 2: %v, want ErrDeliveryStatusStale", err)
+	}
+	if got := f.cellState(t, env); got.Status == nil || got.Status.Ready {
+		t.Fatalf("the held status after the overtaken one = %+v, want the negative one", got.Status)
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNegative)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// 000107 refuses only what it could never decide: a revision written before it, of more
+// than 64 components or not JSON, is kept, and the bound holds for every later one; an
+// operation in flight of such a revision stops the migration until it ends.
+func TestTheDecisionMigrationKeepsTheRevisionsWrittenBeforeIt(t *testing.T) {
+	f := newDecisionFixture(t)
+	ctx := context.Background()
+	inFlight := f.environment(t, doutTenant, "dec-migrate-in-flight", "cell-0")
+	ended := f.environment(t, doutTenant, "dec-migrate-ended", "cell-0")
+	names := make([]string, 65)
+	for i := range names {
+		names[i] = fmt.Sprintf("app-%02d", i)
+	}
+	for _, c := range []struct {
+		name     string
+		inFlight bool
+		want     string
+	}{
+		{"kept", false, ""},
+		{"in flight", true, "23514"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx, err := f.admin.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, migrationStatements(t, "000107_delivery_decision.down.sql")); err != nil {
+				t.Fatalf("roll back 000107: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO delivery_revisions (environment_uid, revision, tenant_id,
+				placement_epoch, cell_id, operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
+				VALUES ($1, 1, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, $4, $5),
+				       ($1, 2, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, $6, $7)`,
+				ended.UID, doutTenant, store.SnapshotDigest([]byte("r")), []byte("snapshot:opaque"),
+				store.SnapshotDigest([]byte("snapshot:opaque")), snapshotOf("wide", names...),
+				store.SnapshotDigest(snapshotOf("wide", names...))); err != nil {
+				t.Fatalf("revisions before 000107: %v", err)
+			}
+			if c.inFlight {
+				if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, `SELECT * FROM delivery_begin_operation($1, $2, gen_random_uuid(), 'deploy', $3, $4, 'rel-1', NULL, '')`,
+					doutTenant, inFlight.UID, store.SnapshotDigest([]byte("q")), []byte("snapshot:opaque")); err != nil {
+					t.Fatalf("an operation in flight before 000107: %v", err)
+				}
+			}
+			_, err = tx.Exec(ctx, migrationStatements(t, "000107_delivery_decision.up.sql"))
+			if c.want != "" {
+				if !isDeliverySQLState(err, c.want) {
+					t.Fatalf("000107 over an operation in flight of an opaque snapshot: %v, want %s", err, c.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("000107 over revisions written before it: %v", err)
+			}
+			_, err = tx.Exec(ctx, `INSERT INTO delivery_revisions (environment_uid, revision, tenant_id,
+				placement_epoch, cell_id, operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
+				VALUES ($1, 3, $2, 1, 'cell-0', gen_random_uuid(), 'deploy', $3, $4, $5)`,
+				ended.UID, doutTenant, store.SnapshotDigest([]byte("r")), snapshotOf("wide", names...),
+				store.SnapshotDigest(snapshotOf("wide", names...)))
+			if !isDeliverySQLState(err, "23514") {
+				t.Fatalf("a revision of 65 components after 000107: %v, want 23514", err)
+			}
+		})
+	}
+}
+
+// 000107 moves every status version by one: a status the cell read at a version a rolled
+// back transaction showed before the migration is stale after it.
+func TestTheDecisionMigrationMovesEveryStatusVersion(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, _, _ := f.newDeployed(t, "dec-migrate-version", "web")
+	ctx := context.Background()
+	tx, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	version := func() int64 {
+		t.Helper()
+		var v int64
+		if err := tx.QueryRow(ctx, `SELECT status_version FROM delivery_cell_states WHERE environment_uid = $1`, env.UID).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000107_delivery_decision.down.sql")); err != nil {
+		t.Fatalf("roll back 000107: %v", err)
+	}
+	before := version()
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000107_delivery_decision.up.sql")); err != nil {
+		t.Fatalf("000107: %v", err)
+	}
+	if got := version(); got != before+1 {
+		t.Fatalf("status version after 000107 = %d, want %d", got, before+1)
+	}
+}
