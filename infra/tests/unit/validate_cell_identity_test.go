@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package unit
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The cell identity journey checks the cells staging gives a delivery identity, under the
+// trust domain it gives them: the validation names what the environment provisions (#1094).
+func TestStagingValidatesTheCellsItGivesADeliveryIdentity(t *testing.T) {
+	var environment struct {
+		CellIdentity struct {
+			Enabled     bool     `yaml:"enabled"`
+			TrustDomain string   `yaml:"trustDomain"`
+			Cells       []string `yaml:"cells"`
+		} `yaml:"cellIdentity"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "infra", "helmfile", "environments", "staging.yaml")), &environment); err != nil {
+		t.Fatal(err)
+	}
+	if !environment.CellIdentity.Enabled || len(environment.CellIdentity.Cells) == 0 {
+		t.Fatal("staging gives no cell a delivery identity: this test checks nothing")
+	}
+	run := stagingRun(t)
+	if run.err != nil {
+		t.Fatalf("%v\n%s", run.err, run.out)
+	}
+	for name, want := range map[string]string{
+		"LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_CELLS":        strings.Join(environment.CellIdentity.Cells, " "),
+		"LOOP_RUNTIME_DOGFOOD_CELL_IDENTITY_TRUST_DOMAIN": environment.CellIdentity.TrustDomain,
+	} {
+		if !regexp.MustCompile(`(?m)^` + name + `=` + regexp.QuoteMeta(want) + `$`).MatchString(run.env) {
+			t.Errorf("the suite runs without %s=%s:\n%s", name, want, run.env)
+		}
+	}
+	if !slices.Contains(run.journeys(), "cell-identity") {
+		t.Errorf("staging does not run cell-identity: %v", run.journeys())
+	}
+}
+
+// A cell whose identity is broken fails the run: the spec is a live journey with the label its
+// group selects, and it never calls Skip.
+func TestTheCellIdentityJourneyFailsInsteadOfSkipping(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/journey_cell_identity_live_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spec), "//go:build live") {
+		t.Error("journey_cell_identity_live_test.go is not gated by the live build tag")
+	}
+	if !regexp.MustCompile(`Label\([^)]*"cell-identity"`).Match(spec) {
+		t.Error("journey_cell_identity_live_test.go carries no cell-identity label: the filter would select nothing of it")
+	}
+	if regexp.MustCompile(`\bSkip\(`).Match(spec) {
+		t.Error("the cell identity journey calls Skip: a broken identity must fail, not pass as skipped")
+	}
+}
