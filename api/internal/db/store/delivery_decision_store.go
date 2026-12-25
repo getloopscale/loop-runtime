@@ -16,7 +16,8 @@ import (
 
 // The decision that ends a delivery operation (migration 000107;
 // formal/delivery/ActivationDecision.tla). RequestCertification and Activate run on the
-// worker pool, across tenants; Cancel is scoped to the tenant of ctx. The rules are the
+// worker pool, across tenants, each in a statement the database commits; Cancel is scoped
+// to the tenant of ctx. The rules are the
 // database functions'; this file maps their answers.
 
 var _ ports.DeliveryActivator = (*PostgresDeliveryOutbox)(nil)
@@ -37,7 +38,13 @@ func (o *PostgresDeliveryOutbox) RequestCertification(ctx context.Context, envir
 		return ports.DeliveryCertificationRequest{}, err
 	}
 	what := "certification request of environment " + environmentUID
-	row, err := generated.New().RequestDeliveryCertification(ctx, db.Generated(o.DB), generated.RequestDeliveryCertificationParams{
+	// The request runs in a statement the database commits: a caller's transaction that
+	// rolled back would have shown its version for nothing.
+	pool, err := o.ownPool("request a certification")
+	if err != nil {
+		return ports.DeliveryCertificationRequest{}, err
+	}
+	row, err := generated.New().RequestDeliveryCertification(ctx, pool, generated.RequestDeliveryCertificationParams{
 		EnvironmentUid: envUID, ValiditySeconds: o.Deadlines.certificationValidity().Seconds(),
 	})
 	if err != nil {
@@ -92,7 +99,11 @@ func (o *PostgresDeliveryOutbox) Activate(ctx context.Context, environmentUID, r
 		return ports.DeliveryDecision{}, err
 	}
 	what := fmt.Sprintf("decision on request %s of environment %s", requestID, environmentUID)
-	row, err := generated.New().DecideDelivery(ctx, db.Generated(o.DB), generated.DecideDeliveryParams{
+	pool, err := o.ownPool("decide")
+	if err != nil {
+		return ports.DeliveryDecision{}, err
+	}
+	row, err := generated.New().DecideDelivery(ctx, pool, generated.DecideDeliveryParams{
 		EnvironmentUid: envUID, RequestID: reqID,
 	})
 	if err != nil {

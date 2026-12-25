@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
@@ -168,6 +169,240 @@ func TestACertifiedRevisionActivates(t *testing.T) {
 		t.Fatalf("active revision = %v, want %d", got, rev)
 	}
 	f.ended(t, env, op, "succeeded", 1)
+	var closed bool
+	if err := f.admin.QueryRow(context.Background(), `SELECT closed_at IS NOT NULL FROM delivery_certification_requests
+		WHERE request_id = $1`, r.ID).Scan(&closed); err != nil || !closed {
+		t.Fatalf("request closed %v, %v; want closed by the activation", closed, err)
+	}
+}
+
+// A status Ready for the revision, then one with a component not Ready before the
+// decision: the decision reads the latest, a negative observation.
+func TestTheLatestStatusDecides(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-latest", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	r := f.request(t, env)
+	f.ready(t, env, rev, s, 1, "web")
+	f.observe(t, "cell-0", s, 2)
+	f.statusIn(t, env, "uid-1", s, 2, true, component(env, rev, "web", "Stalled"))
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNegative)
+	f.ended(t, env, op, "in_flight", 0)
+}
+
+// The environment's latest word in the session decides whether it is observed: an
+// unavailable report after a status Ready leaves it unobserved until a status of the
+// operation counts again; a status not counted in the session, or counted for an earlier
+// operation, does not observe it either.
+func TestAnEnvironmentTheCellCouldNotObserveActivatesNothing(t *testing.T) {
+	t.Run("an unavailable report after the status", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-unobservable", "web")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		r := f.request(t, env)
+		f.ready(t, env, rev, s, 1, "web")
+		f.observe(t, "cell-0", s, 2)
+		if err := f.unavailableFor(env, s, 2, ports.DeliveryObservationReleaseMissing); err != nil {
+			t.Fatalf("unavailable report: %v", err)
+		}
+		f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+		f.ended(t, env, op, "in_flight", 0)
+		// A status of the next report counts again, and it certifies.
+		f.observe(t, "cell-0", s, 3)
+		f.ready(t, env, rev, s, 3, "web")
+		f.wantDecision(t, env, r, ports.DeliveryDecisionActivated)
+	})
+	t.Run("a status counted in an earlier session", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, op, rev := f.newDeployed(t, "dec-counted-earlier", "web")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		f.ready(t, env, rev, s, 1, "web")
+		f.elapse(t, "cell-0", observationTimeout+time.Second)
+		// The next observation session opens at report 2 and the cell reports report 3;
+		// a status naming report 2 is of the session but counts in no report.
+		f.observe(t, "cell-0", s, 2)
+		f.observe(t, "cell-0", s, 3)
+		r := f.request(t, env)
+		f.statusIn(t, env, "uid-1", s, 2, true, component(env, rev, "web", "Ready"))
+		f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+		f.ended(t, env, op, "in_flight", 0)
+	})
+	t.Run("a status counted for an earlier operation", func(t *testing.T) {
+		f := newDecisionFixture(t)
+		env, first, rev := f.newDeployed(t, "dec-counted-other", "web")
+		s := uuid.NewString()
+		f.observe(t, "cell-0", s, 1)
+		f.ready(t, env, rev, s, 1, "web")
+		if d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, first); err != nil || d.Outcome != ports.DeliveryDecisionCancelled {
+			t.Fatalf("cancel %s = %+v, %v", first, d, err)
+		}
+		second, rev2 := f.deployed(t, env, "dec-counted-other-2", "web")
+		f.observe(t, "cell-0", s, 2)
+		r := f.request(t, env)
+		// Of the session, naming report 1: it counts in no report.
+		f.ready(t, env, rev2, s, 1, "web")
+		f.wantDecision(t, env, r, ports.DeliveryDecisionObservationUnavailable)
+		f.ended(t, env, second, "in_flight", 0)
+	})
+}
+
+// A version a request handed out in a transaction that rolled back is never the version
+// of a later request: a status read at it is stale.
+func TestARolledBackRequestGivesItsVersionToNoLaterOne(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, rev := f.newDeployed(t, "dec-rolled-back", "web")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	ctx := context.Background()
+	tx, _ := f.beginWorker(t)
+	if _, err := tx.Exec(ctx, `SELECT delivery_request_certification($1, 30)`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	var seen int64
+	if err := tx.QueryRow(ctx, `SELECT status_version FROM delivery_certification_requests WHERE environment_uid = $1`, env.UID).Scan(&seen); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := f.request(t, env)
+	st := f.status(t, env, "uid-1", seen, rev, true)
+	st.SessionID, st.ReportSeq, st.Components = s, 1, []ports.DeliveryComponent{component(env, rev, "web", "Ready")}
+	if _, err := f.agent.ReportStatus(ctx, st); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("a status at the rolled back request's version %d: %v, want ErrDeliveryStatusStale", seen, err)
+	}
+	f.wantDecision(t, env, r, ports.DeliveryDecisionNotReady)
+	f.ended(t, env, op, "in_flight", 0)
+	// The outbox refuses a caller's transaction for a request or a decision.
+	for what, call := range map[string]func(*store.PostgresDeliveryOutbox) error{
+		"a request": func(o *store.PostgresDeliveryOutbox) error {
+			_, err := o.RequestCertification(ctx, env.UID)
+			return err
+		},
+		"a decision": func(o *store.PostgresDeliveryOutbox) error { _, err := o.Activate(ctx, env.UID, r.ID); return err },
+	} {
+		caller, _ := f.beginWorker(t)
+		err := call(&store.PostgresDeliveryOutbox{DB: &db.PgxTxAdapter{Tx: caller}})
+		_ = caller.Rollback(ctx)
+		if err == nil || !strings.Contains(err.Error(), "runs only on the worker pool") {
+			t.Fatalf("%s in a caller's transaction: %v, want a refusal", what, err)
+		}
+	}
+}
+
+// A cancellation before the acknowledgement takes the revision's command off the cell's
+// queue: a claim taken before cannot acknowledge it, and no claim after gets it.
+func TestACancelledRevisionIsNotDelivered(t *testing.T) {
+	for _, when := range []string{"claimed before", "not claimed"} {
+		t.Run(when, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			env := f.environment(t, doutTenant, "dec-cancel-pending", "cell-0")
+			op := uuid.NewString()
+			in := operationRequest(env, ports.DeliveryOperationDeploy, op, "dec-cancel-pending")
+			in.Snapshot = snapshotOf("dec-cancel-pending", "web")
+			f.beginOp(t, in)
+			var held []ports.ClaimedDeliveryCommand
+			if when == "claimed before" {
+				held = f.claim(t, env.CellID)
+				if len(held) != 1 {
+					t.Fatalf("claim = %+v, want one command", held)
+				}
+			}
+			if d, err := f.reader.Cancel(asTenant(doutTenant), env.UID, op); err != nil || d.Outcome != ports.DeliveryDecisionCancelled {
+				t.Fatalf("cancel = %+v, %v", d, err)
+			}
+			if got := f.claim(t, env.CellID); len(got) != 0 {
+				t.Fatalf("claim after the cancellation = %+v, want none", got)
+			}
+			if len(held) == 1 {
+				if err := f.dispatch.Acknowledge(context.Background(), ackOf(held[0], "uid-1", held[0].Revision)); !errors.Is(err, ports.ErrDeliveryClaimNotCurrent) {
+					t.Fatalf("acknowledge after the cancellation: %v, want ErrDeliveryClaimNotCurrent", err)
+				}
+			}
+			f.ended(t, env, op, "cancelled", 1)
+		})
+	}
+}
+
+// A revision recorded without an operation of 000106 ends by its settlement: no request is
+// issued for it.
+func TestARevisionWithoutAnOperationGetsNoRequest(t *testing.T) {
+	f := newDecisionFixture(t)
+	env := f.environment(t, doutTenant, "dec-settled-kind", "cell-0")
+	in := deliveryRequest(doutTenant, env, uuid.NewString(), "dec-settled-kind")
+	in.Snapshot = snapshotOf("dec-settled-kind", "web")
+	f.record(t, doutTenant, in)
+	f.acknowledged(t, env, "uid-1")
+	f.observe(t, "cell-0", uuid.NewString(), 1)
+	v := f.version(t, env)
+	if _, err := f.activator.RequestCertification(context.Background(), env.UID); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
+		t.Fatalf("request for a revision without an operation: %v, want ErrDeliveryOperationNotInFlight", err)
+	}
+	if got := f.version(t, env); got != v {
+		t.Fatalf("version after the refused request = %d, want %d", got, v)
+	}
+}
+
+// #1518 for a cell's first report: a request that finds no observation waits for a first
+// report still uncommitted, and is issued once it commits.
+func TestARequestWaitsForTheCellsFirstReport(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, _, _ := f.newDeployed(t, "dec-first-report", "web")
+	ctx := context.Background()
+	// The cell's first report, in a transaction the test holds.
+	held, holder := f.beginWorker(t)
+	if _, err := held.Exec(ctx, `SELECT delivery_observe_cell('cell-0', $1, 1, 30)`, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		r   ports.DeliveryCertificationRequest
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := f.activator.RequestCertification(ctx, env.UID)
+		done <- result{r, err}
+	}()
+	f.waitBlockedCount(t, holder, 1)
+	if err := held.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.err != nil || !res.r.Issued {
+		t.Fatalf("request after the first report committed = %+v, %v; want issued", res.r, res.err)
+	}
+}
+
+// Every writer of the cell's row keeps the cell's clock: whichever of them is the first to
+// see a loss, a step back of the clock after it does not make the cell observed again.
+func TestEveryWriterOfTheCellKeepsItsClock(t *testing.T) {
+	for _, writer := range []string{"a request", "a status", "an unavailable report"} {
+		t.Run(writer, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			env, _, rev := f.newDeployed(t, "dec-writer-clock", "web")
+			s := uuid.NewString()
+			f.observe(t, "cell-0", s, 1)
+			f.elapse(t, "cell-0", observationTimeout+time.Second)
+			switch writer {
+			case "a request":
+				if _, err := f.activator.RequestCertification(context.Background(), env.UID); !errors.Is(err, ports.ErrDeliveryObservationUnavailable) {
+					t.Fatalf("request after the loss: %v", err)
+				}
+			case "a status":
+				f.statusIn(t, env, "uid-1", s, 1, true, component(env, rev, "web", "Ready"))
+			case "an unavailable report":
+				if err := f.unavailableFor(env, s, 1, ports.DeliveryObservationReadFailed); err != nil {
+					t.Fatalf("unavailable report after the loss: %v", err)
+				}
+			}
+			f.elapse(t, "cell-0", -10*time.Second)
+			if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationUnknown {
+				t.Fatalf("observation after the step = %+v, %v; want unknown", o, err)
+			}
+		})
+	}
 }
 
 // ActivationDecision -without-validity: a request past its validity, by the cell's clock
@@ -528,8 +763,8 @@ func TestARequestStillCurrentIsReturnedAgain(t *testing.T) {
 	}
 	f.age(t, env, ports.DefaultCertificationValidity+time.Second)
 	expired := f.request(t, env)
-	if expired.ID == r.ID || !expired.Issued || f.version(t, env) != v+1 {
-		t.Fatalf("request after the expiry = %+v, want a new one at version %d", expired, v+1)
+	if expired.ID == r.ID || !expired.Issued || f.version(t, env) <= v {
+		t.Fatalf("request after the expiry = %+v at version %d, want a new one above version %d", expired, f.version(t, env), v)
 	}
 	s2 := uuid.NewString()
 	f.observe(t, "cell-0", s2, 1)
@@ -795,9 +1030,9 @@ func TestALossTheDecisionSawStaysALoss(t *testing.T) {
 	}
 }
 
-// The decision takes the environment's row before the cell's state and the cell's row; a
-// start of the environment's next operation waits for it, and an acknowledgement and a
-// report of the same cell wait in turn, with no deadlock whichever commits first.
+// The decision takes the environment's row before the cell's state and the cell's row. A
+// start of the environment's next operation waits for it on the environment's row, and a
+// report of the same cell on the cell's state: no deadlock when they go on.
 func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 	f := newDecisionFixture(t)
 	env, op, rev := f.newDeployed(t, "dec-locks", "web")
@@ -848,7 +1083,8 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 		}
 		results <- result{"report", err}
 	}()
-	f.waitBlockedTotal(t, 3)
+	// The decision behind the holder, the start and the report behind the decision.
+	f.waitBlockedCount(t, holder, 3)
 	if err := held.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -858,26 +1094,6 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 		}
 	}
 	f.ended(t, env, op, "succeeded", 1)
-}
-
-// waitBlockedTotal waits until n backends of the test's database wait for a lock.
-func (f decisionFixture) waitBlockedTotal(t *testing.T, n int) {
-	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		var blocked int
-		if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0`).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		if blocked >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d backends wait for a lock, want %d", blocked, n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 // The rollback of 000107 takes the decision away and gives the cell's functions their
