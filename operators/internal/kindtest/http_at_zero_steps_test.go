@@ -91,6 +91,8 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 	s := scaledEnvironment(t, "httpsteps")
 	host := hostOf("httpsteps")
 	app, _ := fixedServer(t, s, "web", host, 2)
+	// KEDA leaves the app at its two replicas through the test: only the HPA moves them.
+	app.Cooldown = 600
 	eventually(t, "the app runs its two replicas", 2*time.Minute, func() bool {
 		dep := &appsv1.Deployment{}
 		return admin.Get(context.Background(), client.ObjectKey{Namespace: s.ns, Name: "web"}, dep) == nil && dep.Status.ReadyReplicas == 2
@@ -143,6 +145,38 @@ func TestHTTPAtZeroStepsWaitForTheirConditions(t *testing.T) {
 	noService := real
 	noService.Routers = holding{real.Routers, "web"}
 	leaveHeld := func(ctx context.Context) error { _, err := noService.Leave(ctx, app, to); return err }
+
+	// The hold point keeps the HPA's next write of /scale, so the Deployment stays below the
+	// new minimum: the floor cannot be certified, and the route must stay on the interceptor.
+	held, release := scaleHolds.arm(s.ns)
+	t.Cleanup(release)
+	if err := leaveHeld(context.Background()); err != nil && !errors.Is(err, scaletozero.ErrNotYet) {
+		t.Logf("the first step of the way out: %v", err)
+	}
+	if minReplicas, _ := scaledObjectSpec(t, s.ns, "web"); minReplicas != to.Min {
+		t.Fatalf("the first step of the way out wrote minimum %d, want %d", minReplicas, to.Min)
+	}
+	select {
+	case <-held:
+	case <-time.After(2 * time.Minute):
+		t.Fatal("the HPA never wrote /scale after the new minimum")
+	}
+	heldAt := time.Now()
+	hold(t, 5, leaveHeld, func() error {
+		if err := onTheWayOut(); err != nil {
+			return err
+		}
+		if svc := routedService(t, s.ns, "web"); svc != "interceptor" {
+			return fmt.Errorf("the route went back to %s while the HPA's write was held", svc)
+		}
+		return nil
+	})
+	// The API server waits 30 seconds for the hold point: past that, the write fails on the
+	// webhook's timeout and the hold proved nothing.
+	if waited := time.Since(heldAt); waited > 25*time.Second {
+		t.Fatalf("the HPA's write was held for %s, past what the API server waits for", waited)
+	}
+	release()
 	driveChecked(t, "move the route back to the Service", 2*time.Minute, func(ctx context.Context) (bool, error) {
 		err := leaveHeld(ctx)
 		return routedService(t, s.ns, "web") == "web", err
