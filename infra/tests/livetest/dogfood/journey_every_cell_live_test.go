@@ -9,12 +9,14 @@
 //
 // The cells are the ones the ClusterCredentials on core name, and every cell context of the
 // run must be among them. For each cell, at the same time, the journey signs up a new
-// account, creates a project, pins the account's team to the cell through the admin route
+// account and pins the account's team to the cell through the admin route
 // (POST /api/v1/admin/tenants/pin, with the operator secret of the Secret
-// loop-runtime-api-admin on core), deploys the probe app, and waits for its release to be
-// ACTIVE and the app to answer /health. It then checks the Tenant resource names the cell
-// and the app's Rollout is on that cell and on no other. A cell that cannot do any of this
-// fails the journey with its own reason; the others still run to the end.
+// loop-runtime-api-admin on core) before the team has a project: the Tenant resource is
+// created at signup, so the pin moves it, and the journey checks it names the cell. It then
+// creates a project, checks the Tenant resource still names the cell, deploys the probe app,
+// and waits for its release to be ACTIVE and the app to answer /health. It then checks the
+// app's Rollout is on that cell and on no other. A cell that cannot do any of this fails the
+// journey with its own reason; the others still run to the end.
 //
 // At the end of each cell, whatever happened, the journey deletes the project, asks for the
 // team's deletion and deletes the account's identity.
@@ -172,13 +174,13 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 		return fmt.Errorf("the session of the new account was not exchanged for a token (HTTP %d)", exchanged.Status)
 	}
 	engine = NewEngine(env, token)
-
-	tenantID, err = engine.CreateProject(ctx, everyCellProject)
+	tenantID, err = TokenTenant(token)
 	if err != nil {
-		return fmt.Errorf("create the project %s: %w", everyCellProject, err)
+		return fmt.Errorf("read the team of the new account: %w", err)
 	}
-	created = true
 
+	// The pin comes before the first project, so the team is placed before anything is
+	// deployed for it.
 	pinned, err := PinTenant(ctx, env.HTTPClient, apiBase, operator, tenantID, cell.ID)
 	if err != nil {
 		return err
@@ -186,11 +188,26 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 	if pinned.NewCell != cell.ID {
 		return fmt.Errorf("the pin of team %s answered new_cell %q", tenantID, pinned.NewCell)
 	}
-	logf("team %s pinned (was on %q)", tenantID, pinned.PreviousCell)
+	logf("team %s pinned before its first project (was on %q)", tenantID, pinned.PreviousCell)
 	if placed, err := TenantCell(ctx, HostKubectl, core, tenantID); err != nil {
 		return err
 	} else if placed != cell.ID {
 		return fmt.Errorf("the Tenant %s names cell %q after the pin", tenantID, placed)
+	}
+
+	team, err := engine.CreateProject(ctx, everyCellProject)
+	if err != nil {
+		return fmt.Errorf("create the project %s: %w", everyCellProject, err)
+	}
+	created = true
+	if team != tenantID {
+		return fmt.Errorf("the project %s was created in team %s, not in the pinned team %s", everyCellProject, team, tenantID)
+	}
+	// The project create ensures the Tenant resource again, and must leave its cell alone.
+	if placed, err := TenantCell(ctx, HostKubectl, core, tenantID); err != nil {
+		return err
+	} else if placed != cell.ID {
+		return fmt.Errorf("the Tenant %s names cell %q after the project create, want %s, the cell of the pin", tenantID, placed, cell.ID)
 	}
 
 	manifest, err := ProbeAppManifest(everyCellProject)

@@ -174,6 +174,36 @@ func TenantCell(ctx context.Context, kubectl Kubectl, core, tenantID string) (st
 	return strings.TrimSpace(out), nil
 }
 
+// TokenTenant reads the team a session token names (its tenant_id claim, at the top level or
+// under ext) without verifying the token: the API verifies it, the journey only needs the team
+// to pin it before the first project.
+func TokenTenant(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("the session token is not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("the claims of the session token are not base64url: %w", err)
+	}
+	var claims struct {
+		TenantID string `json:"tenant_id"`
+		Ext      struct {
+			TenantID string `json:"tenant_id"`
+		} `json:"ext"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return "", fmt.Errorf("the claims of the session token are not JSON: %w", err)
+	}
+	if claims.TenantID != "" {
+		return claims.TenantID, nil
+	}
+	if claims.Ext.TenantID != "" {
+		return claims.Ext.TenantID, nil
+	}
+	return "", errors.New("the session token names no team (no tenant_id claim)")
+}
+
 // CellsRunningRollout returns the cells, among contexts, that hold a Rollout. A cell that
 // cannot be read is an error, never a cell without it.
 func CellsRunningRollout(ctx context.Context, kubectl Kubectl, contexts []string, namespace, name string) ([]string, error) {
