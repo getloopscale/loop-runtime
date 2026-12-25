@@ -249,6 +249,9 @@ check cell-deadlines-without-delivery-per-cell CellDeadlines property:DeliveryIn
 check cell-deadlines-without-delivery-ack-open CellDeadlines invariant:NoAckAfterDeliveryFailure 5
 check cell-deadlines-without-delivery-spent CellDeadlines invariant:NoDeliveryFailureBeforeBudget 5
 check cell-deadlines-without-delivery-current-op CellDeadlines invariant:DeliveryFailureEnabled 5
+check cell-deadlines-without-delivery-accumulation CellDeadlines invariant:DeliveryConsumedExactly 5
+check cell-deadlines-without-delivery-count-open CellDeadlines invariant:NoDeliveryCountAfterEnd 5
+check cell-deadlines-without-delivery-count-unacked CellDeadlines invariant:NoDeliveryCountAfterEnd 5
 
 # Field ownership of one applied object: the attempt's manager while it writes,
 # the stable manager at rest, and recovery after a restart (#1247).

@@ -92,7 +92,10 @@ CONSTANTS
     CheckDeliveryUnacked, \* no delivery failure once the cell acknowledged
     CheckDeliveryCurrentOp, \* the acknowledgement that stops it is the current operation's
     CheckDeliverySpent,   \* no delivery failure before the deadline is spent
-    CheckDeliveryAckOpen  \* an operation the deadline failed takes no acknowledgement
+    CheckDeliveryAckOpen, \* an operation the deadline failed takes no acknowledgement
+    DeliveryAccumulates,  \* each counted report adds its time to what the deadline consumed
+    CheckDeliveryCountOpen, \* nothing counts for the deadline once the operation ended
+    CheckDeliveryCountUnacked \* nothing counts for it once the cell acknowledged
 
 VARIABLES
     now,
@@ -130,10 +133,14 @@ VARIABLES
     delLate,     \* ghost: a delivery failure of an operation the cell acknowledged
     delUnspent,  \* ghost: a delivery failure before the deadline was spent
     delAckClosed, \* ghost: an acknowledgement taken for an operation that already ended
+    delAfterEnd, \* ghost: a report counted for the deadline after the operation ended or was acknowledged
+    delPrior,    \* ghost: [Cells -> Nat], what the deadline consumed before the current reference
+    delRefAt,    \* ghost: [Cells -> Nat], when the report that set the current reference was taken
     issuedAt     \* [Cells -> Nat]: the cell's report_seq when the operation's command was recorded
 
 delVars == <<delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delFailed,
-             delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, delAckClosed, issuedAt>>
+             delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, delAckClosed, delAfterEnd, delPrior, delRefAt,
+             issuedAt>>
 vars == <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
           consumed, outcome, observed, counted, carriedSeqs, blind, unseen, dark, darkCredit, delVars>>
 
@@ -161,7 +168,8 @@ Init ==
     /\ delObserved = [c \in Cells |-> 0] /\ delUnseen = FALSE /\ delFailed = FALSE
     /\ delCounted = [c \in Cells |-> 0] /\ delSeqs = [c \in Cells |-> {}]
     /\ delStale = FALSE /\ delEarly = FALSE /\ delLate = FALSE /\ issuedAt = [c \in Cells |-> 0]
-    /\ delUnspent = FALSE /\ delAckClosed = FALSE
+    /\ delUnspent = FALSE /\ delAckClosed = FALSE /\ delAfterEnd = FALSE
+    /\ delPrior = [c \in Cells |-> 0] /\ delRefAt = [c \in Cells |-> 0]
 
 Tick ==
     /\ now < MaxTicks
@@ -172,7 +180,8 @@ Tick ==
     /\ UNCHANGED <<avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
                    consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit,
                    delConsumed, delLastSeq, delLastAt, delLastSess, delUnseen, delFailed, delCounted, delSeqs,
-                   delStale, delEarly, delLate, delUnspent, delAckClosed, issuedAt>>
+                   delStale, delEarly, delLate, delUnspent, delAckClosed, delAfterEnd, delPrior, delRefAt,
+                   issuedAt>>
 
 \* The cell's observation comes up, and drops; the next one is a new session.
 Connect(c) ==
@@ -201,7 +210,8 @@ Ack(c) ==
     /\ UNCHANGED <<now, avail, op, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
                    consumed, outcome, counted, carriedSeqs, blind, unseen, dark, darkCredit,
                    delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delFailed,
-                   delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, issuedAt>>
+                   delCounted, delSeqs, delStale, delEarly, delLate, delUnspent, delAfterEnd, delPrior,
+                   delRefAt, issuedAt>>
 
 \* The operation ended, and the next one is recorded. The cell still holds the revision
 \* of the one before, and reports it, until it confirms the next one.
@@ -217,9 +227,11 @@ NextOp(c) ==
     /\ issuedAt' = IF DeliveryBudget > 0 THEN [issuedAt EXCEPT ![c] = seq[c]] ELSE issuedAt
     /\ delLastSeq' = IF DeliveryBudget > 0 /\ CheckDeliveryIssue THEN [delLastSeq EXCEPT ![c] = seq[c]]
                      ELSE delLastSeq
+    /\ delPrior' = IF DeliveryBudget > 0 THEN [delPrior EXCEPT ![c] = 0] ELSE delPrior
+    /\ delRefAt' = IF DeliveryBudget > 0 THEN [delRefAt EXCEPT ![c] = delLastAt[c]] ELSE delRefAt
     /\ UNCHANGED <<now, avail, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt, lastSess,
                    consumed, blind, unseen, dark, darkCredit, delLastAt, delUnseen, delFailed,
-                   delStale, delEarly, delLate, delUnspent, delAckClosed>>
+                   delStale, delEarly, delLate, delUnspent, delAckClosed, delAfterEnd>>
 
 \* The cell sends a report over its session: its environment's full status ("full"),
 \* nothing of it ("none"), or that it cannot observe it ("unavailable"). A report of the
@@ -256,15 +268,21 @@ Blinds(m) == m.kind = "unavailable" /\ m.sess = sess[m.cell] /\ avail[m.cell] /\
 \* the current session while the cell is observed; the first one after an interruption is
 \* a new reference.
 DeliveryCounts(m) ==
-    /\ DeliveryBudget > 0 /\ ~Acked(m.cell) /\ outcome[m.cell] = "open"
+    /\ DeliveryBudget > 0
+    /\ CheckDeliveryCountUnacked => ~Acked(m.cell)
+    /\ CheckDeliveryCountOpen => outcome[m.cell] = "open"
     /\ CheckDeliverySeq => m.seq > delLastSeq[m.cell]
     /\ CheckDeliverySession => m.sess = sess[m.cell]
 DeliveryCount(m) ==
     LET c == m.cell
-        credit == IF delLastSess[c] = m.sess \/ (~DeliveryNewReference /\ delLastSess[c] > 0)
-                  THEN m.at - delLastAt[c] ELSE 0
+        continues == delLastSess[c] = m.sess \/ (~DeliveryNewReference /\ delLastSess[c] > 0)
+        credit == IF continues THEN m.at - delLastAt[c] ELSE 0
     IN \/ /\ DeliveryCounts(m)
-          /\ delConsumed' = [delConsumed EXCEPT ![c] = delConsumed[c] + credit]
+          /\ delConsumed' = [delConsumed EXCEPT ![c] = IF DeliveryAccumulates
+                                                       THEN delConsumed[c] + credit ELSE credit]
+          /\ delPrior' = IF continues THEN delPrior ELSE [delPrior EXCEPT ![c] = delConsumed[c]]
+          /\ delRefAt' = IF continues THEN delRefAt ELSE [delRefAt EXCEPT ![c] = m.at]
+          /\ delAfterEnd' = (delAfterEnd \/ Acked(c) \/ outcome[c] # "open")
           /\ delLastSeq' = [delLastSeq EXCEPT ![c] = m.seq]
           /\ delLastAt' = [delLastAt EXCEPT ![c] = m.at]
           /\ delLastSess' = [delLastSess EXCEPT ![c] = m.sess]
@@ -347,7 +365,7 @@ FailDelivery(c) ==
     /\ UNCHANGED <<now, avail, op, ackedOp, progOp, sess, seq, burst, msgs, lastSeq, lastAt,
                    lastSess, consumed, observed, counted, carriedSeqs, unseen, dark, darkCredit,
                    delConsumed, delLastSeq, delLastAt, delLastSess, delObserved, delUnseen, delCounted, delSeqs,
-                   delStale, delEarly, delAckClosed, issuedAt>>
+                   delStale, delEarly, delAckClosed, delAfterEnd, delPrior, delRefAt, issuedAt>>
 
 Next ==
     \/ Tick
@@ -393,6 +411,11 @@ DeliveryCountsOnlyCurrentReports == ~delStale /\ ~delEarly
 NoDeliveryFailureAfterAck == ~delLate
 \* No delivery failure before the deadline is spent.
 NoDeliveryFailureBeforeBudget == ~delUnspent
+\* What the deadline consumed is exactly the time between the reports counted in each
+\* reference: nothing lost, nothing added.
+DeliveryConsumedExactly == \A c \in Cells : delConsumed[c] = delPrior[c] + (delLastAt[c] - delRefAt[c])
+\* Nothing counts for the deadline once the operation ended or the cell acknowledged it.
+NoDeliveryCountAfterEnd == ~delAfterEnd
 \* An operation the delivery deadline failed takes no acknowledgement: its command left
 \* the queue with the failure.
 NoAckAfterDeliveryFailure == ~delAckClosed
@@ -427,5 +450,5 @@ TypeOK ==
     /\ burst \in [Cells -> 0..MaxReports]
     /\ outcome \in [Cells -> {"open", "failed", "settled"}]
     /\ blind \in BOOLEAN /\ unseen \in BOOLEAN
-    /\ delUnspent \in BOOLEAN /\ delAckClosed \in BOOLEAN
+    /\ delUnspent \in BOOLEAN /\ delAckClosed \in BOOLEAN /\ delAfterEnd \in BOOLEAN
 =================================================================================
