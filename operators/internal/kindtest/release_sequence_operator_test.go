@@ -101,8 +101,13 @@ func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
 	if release.Spec.Revision != rev {
 		return false, fmt.Errorf("the release is at revision %d, not %d", release.Spec.Revision, rev)
 	}
-	if c := stalled(release); c != nil && r.Candidate == rev {
-		return false, o.life.abandon(ctx, rev, c)
+	if c := stalled(release); c != nil {
+		if r.Candidate == rev {
+			return false, o.life.abandon(ctx, rev, c)
+		}
+		// Stalled before its roots were prepared (a snapshot the operator cannot read): nothing
+		// of it is in the cell, and nothing will be.
+		return true, nil
 	}
 	// Whether this pass runs the effects, decided on the read the reconciler makes next: once
 	// the finalizer and the intent are on record, a pass that ends with no error and no
