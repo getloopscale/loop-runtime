@@ -46,6 +46,96 @@ func Copy(dir, chart string) (string, error) {
 	return dst, nil
 }
 
+// Repository lays out in dir a view of the repository at root for a tool that renders its
+// charts in place, as helmfile does: the entries of root are linked, except charts/, whose
+// charts are linked to their copies with dependencies built (Resolve). workDirs are the
+// directories, relative to root, the tool changes into: each is a real directory of the view,
+// as is every directory above it, because the kernel resolves .. from the target of a link. A
+// path the tool joins from infra/helmfile, such as ../../charts/loop-runtime-api, then lands on
+// the built copy, and the repository is never written. dir must be empty; the caller owns it.
+func Repository(root, dir string, workDirs ...string) error {
+	realDirs := map[string]bool{}
+	for _, work := range workDirs {
+		for rel := filepath.Clean(work); rel != "." && rel != string(filepath.Separator); rel = filepath.Dir(rel) {
+			realDirs[rel] = true
+		}
+	}
+	if err := layOut(root, dir, ".", realDirs); err != nil {
+		return err
+	}
+	return layOutCharts(filepath.Join(root, "charts"), filepath.Join(dir, "charts"))
+}
+
+// layOut links in dir/rel each entry of root/rel, except charts/ at the top, which
+// layOutCharts lays out, and the directories in realDirs, which it makes and lays out in turn.
+func layOut(root, dir, rel string, realDirs map[string]bool) error {
+	entries, err := os.ReadDir(filepath.Join(root, rel))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		child := filepath.Join(rel, entry.Name())
+		switch {
+		case child == "charts":
+		case realDirs[child]:
+			if err := os.Mkdir(filepath.Join(dir, child), 0o750); err != nil {
+				return err
+			}
+			if err := layOut(root, dir, child, realDirs); err != nil {
+				return err
+			}
+		default:
+			if err := os.Symlink(filepath.Join(root, child), filepath.Join(dir, child)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// layOutCharts links in dir each chart of the directory charts to its copy with dependencies
+// built, and any other entry to itself.
+func layOutCharts(charts, dir string) error {
+	entries, err := os.ReadDir(charts)
+	if err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		src := filepath.Join(charts, entry.Name())
+		chart, err := isChart(src)
+		if err != nil {
+			return err
+		}
+		if chart {
+			if src, err = Resolve(src); err != nil {
+				return fmt.Errorf("resolve the dependencies of chart %s: %w", filepath.Join(charts, entry.Name()), err)
+			}
+		}
+		if err := os.Symlink(src, filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isChart tells whether path is a chart directory: a directory with a Chart.yaml.
+func isChart(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false, err
+	}
+	if _, err := os.Stat(filepath.Join(path, "Chart.yaml")); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // Resolve is chart, an absolute path, with its dependencies built, in the machine's chart cache, under a
 // key of the content of the chart and of its file:// dependencies. The first process to need a
 // key builds it in a directory of its own and renames it in place, under an exclusive lock on
@@ -139,61 +229,88 @@ func fileDependencies(chart string) ([]string, error) {
 var repository = regexp.MustCompile(`(?m)^\s*repository:\s*["']?([^"'\s]+)["']?\s*$`)
 
 // skipped is what a chart directory holds that is not a source of the chart: what helm
-// dependency build writes.
-func skipped(rel string, d fs.DirEntry) bool {
-	return d.IsDir() && (rel == "charts" || strings.HasPrefix(rel, "tmpcharts"))
+// dependency build writes. rel is a directory, relative to the chart.
+func skipped(rel string) bool {
+	return rel == "charts" || strings.HasPrefix(rel, "tmpcharts")
 }
 
-// copySources copies the sources of the chart at src to dst.
+// copySources copies the sources of the chart at src to dst, each linked file as the file itself.
 func copySources(dst, src string) error {
-	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+	files, err := sourceFiles(src)
+	if err != nil {
+		return err
+	}
+	for _, rel := range files {
+		raw, err := os.ReadFile(filepath.Join(src, rel)) //nolint:gosec // G304: a file of a chart of this repository
 		if err != nil {
 			return err
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		if skipped(rel, d) {
-			return filepath.SkipDir
 		}
 		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o750)
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			return err
 		}
-		raw, err := os.ReadFile(path) //nolint:gosec // G304: a file of a chart of this repository
+		if err := os.WriteFile(target, raw, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sourceFiles are the paths, relative to dir and sorted, of the sources of the chart at dir. A
+// link is followed, as helm follows it when it loads the chart: loop-runtime-monitoring links
+// its dashboards and rules from infra/helm/monitoring. A link back into a directory already
+// being walked is refused rather than walked forever.
+func sourceFiles(dir string) ([]string, error) {
+	var files []string
+	var walk func(rel string, open []string) error
+	walk = func(rel string, open []string) error {
+		target, err := filepath.EvalSymlinks(filepath.Join(dir, rel))
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, raw, 0o600)
-	})
+		if slices.Contains(open, target) {
+			return fmt.Errorf("chart %s: %s links back to %s", dir, rel, target)
+		}
+		open = append(open, target)
+		entries, err := os.ReadDir(filepath.Join(dir, rel))
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			child := filepath.Join(rel, entry.Name())
+			info, err := os.Stat(filepath.Join(dir, child))
+			if err != nil {
+				return err
+			}
+			switch {
+			case info.IsDir() && skipped(child):
+			case info.IsDir():
+				if err := walk(child, open); err != nil {
+					return err
+				}
+			case info.Mode().IsRegular():
+				files = append(files, child)
+			default:
+				return fmt.Errorf("chart %s: %s is neither a file nor a directory", dir, child)
+			}
+		}
+		return nil
+	}
+	if err := walk(".", nil); err != nil {
+		return nil, err
+	}
+	slices.Sort(files)
+	return files, nil
 }
 
 // contentKey is a digest of the sources of the charts in dirs: their relative paths and bytes.
 func contentKey(dirs []string) (string, error) {
 	h := sha256.New()
 	for _, dir := range dirs {
-		var files []string
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(dir, path)
-			if err != nil {
-				return err
-			}
-			if skipped(rel, d) {
-				return filepath.SkipDir
-			}
-			if !d.IsDir() {
-				files = append(files, rel)
-			}
-			return nil
-		})
+		files, err := sourceFiles(dir)
 		if err != nil {
 			return "", err
 		}
-		slices.Sort(files)
 		for _, rel := range files {
 			raw, err := os.ReadFile(filepath.Join(dir, rel)) //nolint:gosec // G304: a file of a chart of this repository
 			if err != nil {
