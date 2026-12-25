@@ -80,6 +80,14 @@ func TestTheCellGetsItsDeliveryCertificateFromOpenBao(t *testing.T) {
 	if dig(binding, "subjects", 0, "name") != "cert-manager" || dig(binding, "subjects", 0, "namespace") != "cert-manager" {
 		t.Errorf("the token Role is not bound to cert-manager: %v", dig(binding, "subjects"))
 	}
+	if dig(binding, "roleRef", "kind") != "Role" || dig(binding, "roleRef", "name") != "loop-runtime-cell-identity-issuer-token" {
+		t.Errorf("the binding grants %v, not the token Role", dig(binding, "roleRef"))
+	}
+	for kind, obj := range map[string]map[string]any{"Role": role, "RoleBinding": binding} {
+		if ns := dig(obj, "metadata", "namespace"); ns != "loop-runtime-system" {
+			t.Errorf("the token %s is in %v, not the issuer's account's namespace", kind, ns)
+		}
+	}
 }
 
 // Without the identity on, the agent's Secret comes from elsewhere and the chart asks for none.
