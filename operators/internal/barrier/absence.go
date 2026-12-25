@@ -173,6 +173,12 @@ func (v *Verifier) Verify(ctx context.Context, writes *Store, environment string
 		if hold.DeletionTimestamp.IsZero() {
 			return Absence{}, fmt.Errorf("%w: the namespace controller has not deleted the hold of %s yet", ErrNotAbsent, name)
 		}
+		// A deletion timestamp means the DELETE was accepted, not that the hold is gone: a
+		// finalizer other than the operator's keeps it stored, and the namespace terminating
+		// on it (#1242).
+		if len(hold.Finalizers) > 0 {
+			return Absence{}, fmt.Errorf("%w: the hold of %s is kept by the finalizers %v", ErrNotAbsent, name, hold.Finalizers)
+		}
 	}
 	if r, err = writes.Get(ctx, environment); err != nil {
 		return Absence{}, err

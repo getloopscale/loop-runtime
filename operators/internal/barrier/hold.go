@@ -61,9 +61,11 @@ func (w *Writer) Hold(ctx context.Context, namespace string, operator rbacv1.Sub
 	return nil
 }
 
-// held returns nil if rb is a hold: it binds InventoryRole and carries HoldFinalizer.
+// held returns nil if rb is a hold: it binds InventoryRole and carries HoldFinalizer and no
+// other finalizer. Another finalizer would keep the hold, and so the namespace, stored after
+// the operator's release, and nothing the operator decides could end it (#1242).
 func held(rb *rbacv1.RoleBinding) error {
-	if rb.RoleRef.Kind != "ClusterRole" || rb.RoleRef.Name != InventoryRole || !slices.Contains(rb.Finalizers, HoldFinalizer) {
+	if rb.RoleRef.Kind != "ClusterRole" || rb.RoleRef.Name != InventoryRole || !slices.Equal(rb.Finalizers, []string{HoldFinalizer}) {
 		return fmt.Errorf("%w: %s/%s binds %s %s with finalizers %v", ErrNotHeld, rb.Namespace, rb.Name, rb.RoleRef.Kind, rb.RoleRef.Name, rb.Finalizers)
 	}
 	return nil
