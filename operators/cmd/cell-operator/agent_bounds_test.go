@@ -96,7 +96,7 @@ func (g *commandGateway) replies() replies {
 }
 
 var boundsIdentity = loopruntimev1.EnvironmentIdentity{
-	TenantUID: "0a000000-0000-4000-8000-0000000000b1", ProjectUID: "0b000000-0000-4000-8000-0000000000b1",
+	TenantID: "tn-bounds", ProjectID: "bounds",
 	EnvironmentUID: "0c000000-0000-4000-8000-0000000000b1",
 }
 
@@ -106,7 +106,7 @@ func applyCommand(revision int64) cellapi.Command {
 	sum := sha256.Sum256(snapshot)
 	return cellapi.Command{
 		ID: "1d000000-0000-4000-8000-0000000000b1", ClaimID: "1c000000-0000-4000-8000-0000000000b1",
-		TenantID: boundsIdentity.TenantUID, EnvironmentUID: boundsIdentity.EnvironmentUID,
+		TenantID: boundsIdentity.TenantID, EnvironmentUID: boundsIdentity.EnvironmentUID,
 		PlacementEpoch: 1, Revision: revision, Kind: cellapi.CommandApply, OperationKind: "deploy",
 		OperationID: "10000000-0000-4000-8000-0000000000b1", SnapshotDigest: hex.EncodeToString(sum[:]), Snapshot: snapshot,
 	}
