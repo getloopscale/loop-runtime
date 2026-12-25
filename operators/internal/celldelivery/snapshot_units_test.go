@@ -4,6 +4,7 @@
 package celldelivery_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -41,6 +42,51 @@ func rootOf(t *testing.T, s *celldelivery.Snapshot, name string) *celldelivery.S
 }
 
 func count(n int64) *int64 { return &n }
+
+func manifestOf(t *testing.T, s *celldelivery.Snapshot, kind, name string) map[string]any {
+	t.Helper()
+	for _, o := range s.Objects {
+		if o.Manifest["kind"] == kind && o.Manifest["metadata"].(map[string]any)["name"] == name {
+			return o.Manifest
+		}
+	}
+	t.Fatalf("no %s %s", kind, name)
+	return nil
+}
+
+func removeObject(t *testing.T, s *celldelivery.Snapshot, kind, name string) {
+	t.Helper()
+	for i, o := range s.Objects {
+		if o.Manifest["kind"] == kind && o.Manifest["metadata"].(map[string]any)["name"] == name {
+			s.Objects = append(s.Objects[:i], s.Objects[i+1:]...)
+			return
+		}
+	}
+	t.Fatalf("no %s %s", kind, name)
+}
+
+// addCopy adds a copy of an object under another name, which sorts right after it.
+func addCopy(t *testing.T, s *celldelivery.Snapshot, kind, name, copyName string) {
+	t.Helper()
+	for i, o := range s.Objects {
+		if o.Manifest["kind"] == kind && o.Manifest["metadata"].(map[string]any)["name"] == name {
+			raw, err := json.Marshal(o.Manifest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.UseNumber()
+			var m map[string]any
+			if err := dec.Decode(&m); err != nil {
+				t.Fatal(err)
+			}
+			m["metadata"].(map[string]any)["name"] = copyName
+			s.Objects = append(s.Objects[:i+1], append([]celldelivery.SnapshotObject{{Root: o.Root, Manifest: m}}, s.Objects[i+1:]...)...)
+			return
+		}
+	}
+	t.Fatalf("no %s %s", kind, name)
+}
 
 // The renderer's canary is read as the operator runs it: the workload says it is progressive,
 // with its role and floor, and the canary that promotes it carries its steps.
@@ -85,6 +131,34 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 		"negative floor": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
 			rootOf(t, s, "shop-api-workload").MinReplicas = count(-1)
 		}, "minReplicas must be a count"},
+		"direct without a reason": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-workload").DirectReason = ""
+		}, "directReason \"\" is not"},
+		"no canary beside canaries": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-jobs-workload").DirectReason = celldelivery.DirectEnvironment
+		}, "because its environment runs no canary"},
+		"a canary that leaves a domain out": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-canary").RefersTo = []string{"shop-api-routes"}
+		}, "their domains are [cd-api-example-org shop-api-routes]"},
+		"a canary of a domain of other routes": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			// cd-api-example-org moves to the web's routes; the api's canary still weighs it.
+			rootOf(t, s, "cd-api-example-org").RefersTo = []string{"shop-web-routes"}
+		}, "their domains are [shop-api-routes]"},
+		"a canary of routes of two workloads": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-routes").RefersTo = []string{"shop-api-workload", "shop-web-workload"}
+		}, "not to one workload"},
+		"a workload without a Deployment": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			removeObject(t, s, "Deployment", "shop-api")
+		}, "holds 0 Deployments and 1 ScaledObjects"},
+		"a workload of two Deployments": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
+			addCopy(t, s, "Deployment", "shop-api", "shop-api-z")
+		}, "holds 2 Deployments"},
+		"a workload of two ScaledObjects": {"direct-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			addCopy(t, s, "ScaledObject", "shop-api-scaledobject", "shop-api-scaledobject-z")
+		}, "and 2 ScaledObjects"},
+		"a ScaledObject of another Deployment": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			manifestOf(t, s, "ScaledObject", "shop-api-scaledobject")["spec"].(map[string]any)["scaleTargetRef"].(map[string]any)["name"] = "shop-web"
+		}, "not Deployment shop-api"},
 		"workload without a delivery": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
 			rootOf(t, s, "shop-api-workload").Delivery = ""
 		}, "delivery \"\" is not"},
@@ -98,13 +172,16 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectWorker
 		}, "delivered directly as a worker"},
 		"progressive without a canary": {"direct-manual", func(t *testing.T, s *celldelivery.Snapshot) {
-			rootOf(t, s, "shop-api-workload").Delivery = celldelivery.DeliveryProgressive
+			w := rootOf(t, s, "shop-api-workload")
+			w.Delivery, w.DirectReason = celldelivery.DeliveryProgressive, ""
 		}, "no canary promotes it"},
 		"progressive worker": {"worker-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
-			rootOf(t, s, "shop-jobs-workload").Delivery = celldelivery.DeliveryProgressive
+			w := rootOf(t, s, "shop-jobs-workload")
+			w.Delivery, w.DirectReason = celldelivery.DeliveryProgressive, ""
 		}, "a canary needs a server"},
 		"progressive at zero": {"direct-scale-to-zero", func(t *testing.T, s *celldelivery.Snapshot) {
-			rootOf(t, s, "shop-api-workload").Delivery = celldelivery.DeliveryProgressive
+			w := rootOf(t, s, "shop-api-workload")
+			w.Delivery, w.DirectReason = celldelivery.DeliveryProgressive, ""
 		}, "a canary needs a server"},
 		"progressive with a direct reason": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
 			rootOf(t, s, "shop-api-workload").DirectReason = celldelivery.DirectScaleToZero

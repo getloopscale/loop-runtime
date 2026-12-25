@@ -11,9 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode"
 
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -51,7 +54,8 @@ import (
 // weighted route, the stable one with priority 20 and the TraefikService as its backend, wins
 // while it is served. In a progressive environment every server with a positive floor is
 // delivered by canary; a server that scales to zero and a worker are delivered directly, and
-// their workload says why (§6.8 of the plan).
+// their workload says why (§6.8 of the plan). Every direct workload says why, so the cell
+// never guesses whether its environment runs canaries.
 
 // SnapshotSchemaVersion is the version of the snapshot this renderer produces.
 const SnapshotSchemaVersion = 1
@@ -80,7 +84,9 @@ const (
 const (
 	snapshotDeliveryDirect      = "direct"
 	snapshotDeliveryProgressive = "progressive"
-	// The reasons a workload of a progressive environment is delivered directly.
+	// The reasons a workload is delivered directly: its environment runs no canary, or, in
+	// one that does, the workload scales to zero or is a worker.
+	snapshotDirectEnvironment = "environment"
 	snapshotDirectScaleToZero = "scaleToZero"
 	snapshotDirectWorker      = "worker"
 )
@@ -163,7 +169,8 @@ type snapshotRoot struct {
 	MinReplicas *int64 `json:"minReplicas,omitempty"`
 	// Delivery is a workload's: direct or progressive.
 	Delivery string `json:"delivery,omitempty"`
-	// DirectReason is why a workload of a progressive environment is delivered directly.
+	// DirectReason is why a workload is delivered directly: environment, scaleToZero or
+	// worker.
 	DirectReason string `json:"directReason,omitempty"`
 	// Steps are a canary's: the candidate's weight at each step, from 0 to 100.
 	Steps []int64 `json:"steps,omitempty"`
@@ -241,6 +248,9 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		}
 		held[id] = true
 	}
+	if err := checkTraefikBackends(s.Objects); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("manifests: encode the snapshot: %w", err)
@@ -249,6 +259,49 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotTooLarge, len(raw), MaxSnapshotBytes)
 	}
 	return raw, nil
+}
+
+// checkTraefikBackends refuses two backends of the routes that Traefik takes for one. Traefik's
+// Kubernetes CRD provider names a backend by its namespace and name joined and normalized: every
+// run of characters that are not letters or digits becomes one '-' (provider.Normalize of
+// Traefik v3.8.2, without safeNaming, which the cell's chart leaves off). shop-cart-v2-canary
+// and shop-cart--v2-canary would be one weighted service.
+func checkTraefikBackends(objects []snapshotObject) error {
+	byKey := map[string]string{}
+	for _, o := range objects {
+		if objectString(o.Manifest, "kind") != "IngressRoute" {
+			continue
+		}
+		meta, _ := o.Manifest["metadata"].(map[string]any)
+		namespace := objectString(meta, "namespace")
+		for _, r := range ingressRoutes(o.Manifest) {
+			services, _ := r["services"].([]any)
+			for _, svc := range services {
+				m, _ := svc.(map[string]any)
+				kind, name := objectString(m, "kind"), objectString(m, "name")
+				if kind == "" {
+					kind = "Service"
+				}
+				ns := objectString(m, "namespace")
+				if ns == "" {
+					ns = namespace
+				}
+				id := kind + " " + ns + "/" + name
+				key := kind + " " + traefikNormalize(ns+"-"+name)
+				if other, ok := byKey[key]; ok && other != id {
+					return fmt.Errorf("%w: Traefik takes %s and %s for one backend", ErrSnapshotInvalid, other, id)
+				}
+				byKey[key] = id
+			}
+		}
+	}
+	return nil
+}
+
+// traefikNormalize is Traefik's provider.Normalize: the runs of letters and digits of name,
+// joined by '-'.
+func traefikNormalize(name string) string {
+	return strings.Join(strings.FieldsFunc(name, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsNumber(c) }), "-")
 }
 
 // SnapshotOperatorLevel is the operator level a snapshot requires, which the API records
@@ -347,6 +400,7 @@ func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, h
 	delivery, reason := snapshotDeliveryDirect, ""
 	switch {
 	case !progressive:
+		reason = snapshotDirectEnvironment
 	case appType == ServiceTypeWorker:
 		reason = snapshotDirectWorker
 	case isScaleToZero(app.Autoscaling):
@@ -526,13 +580,29 @@ func workloadFloor(objects []map[string]any) (int64, error) {
 	}
 	for _, m := range objects {
 		if m["kind"] == "ScaledObject" {
+			// KEDA reconciles a ScaledObject of at most MaxScaledObjectName characters, and the
+			// cell reads its counts as int32 (scalebounds.BoundsOf).
+			if name := objectName(m); len(name) > MaxScaledObjectName {
+				return 0, fmt.Errorf("%w: ScaledObject %s has %d characters, KEDA reconciles at most %d", ErrSnapshotInvalid, name, len(name), MaxScaledObjectName)
+			}
+			for _, field := range []string{"maxReplicaCount", "idleReplicaCount"} {
+				if n, _, err := count(m, field); err != nil || n > math.MaxInt32 {
+					return 0, fmt.Errorf("%w: ScaledObject %s: spec.%s is not a replica count (%d, %v)", ErrSnapshotInvalid, objectName(m), field, n, err)
+				}
+			}
 			n, _, err := count(m, "minReplicaCount")
+			if err == nil && n > math.MaxInt32 {
+				err = fmt.Errorf("%w: ScaledObject %s: spec.minReplicaCount %d is not a replica count", ErrSnapshotInvalid, objectName(m), n)
+			}
 			return n, err
 		}
 	}
 	for _, m := range objects {
 		if m["kind"] == "Deployment" {
 			n, ok, err := count(m, "replicas")
+			if err == nil && n > math.MaxInt32 {
+				err = fmt.Errorf("%w: Deployment %s: spec.replicas %d is not a replica count", ErrSnapshotInvalid, objectName(m), n)
+			}
 			if err == nil && !ok {
 				err = fmt.Errorf("%w: Deployment %s has neither replicas nor a ScaledObject", ErrSnapshotInvalid, objectName(m))
 			}
