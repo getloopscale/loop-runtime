@@ -4,10 +4,10 @@
 package integration
 
 import (
-	"context"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds/buildshttp"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/api/internal/release"
 )
 
@@ -17,8 +17,8 @@ import (
 // moves the release.
 //
 // This test fails until the decision worker moves the release at the operation's end, through
-// its redefinition of delivery_record_operation_end (#1657). It ends the operation by calling
-// that function, as the worker does.
+// its redefinition of delivery_record_operation_end (#1657). It ends the operation through
+// delivery_finish_operation, as the worker does, which records the end with that function.
 func TestTheReleaseOfAnOutboxDeployFollowsTheEndOfItsOperation(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
 		running, runningResult := f.completedBuild(t, "shop", "ended")
@@ -37,11 +37,8 @@ func TestTheReleaseOfAnOutboxDeployFollowsTheEndOfItsOperation(t *testing.T) {
 		if state, _, _ := f.operationOf(t, env, release.DeployOperationID(older.ID)); state != "superseded" {
 			t.Fatalf("the older deploy's operation is %s, want superseded", state)
 		}
-		if _, err := f.admin.Exec(context.Background(),
-			`SELECT delivery_record_operation_end($1, $2, $3, 'succeeded', '', '', NULL)`,
-			doutTenant, env.UID, release.DeployOperationID(running.ID)); err != nil {
-			t.Fatalf("end the running deploy's operation as succeeded: %v", err)
-		}
+		f.finish(t, finishing{env: env, operation: release.DeployOperationID(running.ID),
+			transition: ports.DeliveryTransitionSucceeded})
 
 		for _, want := range []struct {
 			build  string
