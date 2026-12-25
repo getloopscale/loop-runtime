@@ -70,8 +70,8 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "on the status in"},
 	{Name: "a stale leader's attempt is admitted", Edits: []mutationtest.Edit{
 		{File: "../barrier/record.go", From: "if !a.Controller && a.Generation != r.Generation {", To: "if false && !a.Controller && a.Generation != r.Generation {"}},
-		CaughtBy: []string{"TestAStaleLeaderWritesNoStatus"},
-		Cause:    "RecordStatus of a leader the record moved past: nil"},
+		CaughtBy: []string{"TestALeaderWhoseRecordMovesOnBeforeItsWriteArrivesWritesNoStatus"},
+		Cause:    "RecordStatus of a leader the record moved past before its write arrived: <nil>"},
 	{Name: "a new intent starts effects before it is recorded", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "return Decision{Status: st, Persist: true}", To: "return Decision{Status: st, Persist: true, Effects: true}"}},
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded"},
