@@ -26,8 +26,8 @@ const ProblemTypeBase = "https://getloopscale.com/errors/"
 //	  "type":     "https://getloopscale.com/errors/lock-timeout",
 //	  "title":    "Lock Timeout",
 //	  "status":   409,
-//	  "detail":   "could not acquire environment lock within timeout",
-//	  "message":  "could not acquire environment lock within timeout",
+//	  "detail":   "another change to this environment holds its lock; send the request again in a moment",
+//	  "message":  "another change to this environment holds its lock; send the request again in a moment",
 //	  "code":     "LOCK_TIMEOUT",
 //	  "instance": "/projects/foo/environments/staging"
 //	}

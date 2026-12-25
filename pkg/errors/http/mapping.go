@@ -66,7 +66,7 @@ func MustRegister(code string, status int) {
 // defaultStatusByCode is the status of every code pkg/errors defines.
 func defaultStatusByCode() map[string]int {
 	return map[string]int{
-		"LOCK_TIMEOUT":               http.StatusServiceUnavailable, // 503 with Retry-After: nothing was done (#1441)
+		"LOCK_TIMEOUT":               http.StatusServiceUnavailable, // 503 with Retry-After: the change was not made (#1441)
 		"INVALID_TRANSITION":         http.StatusConflict,           // 409
 		"DEPLOY_IN_PROGRESS":         http.StatusConflict,           // 409
 		"PROJECT_BEING_DELETED":      http.StatusConflict,           // 409
@@ -174,8 +174,8 @@ func IsRegistered(code string) bool {
 	return ok
 }
 
-// retryAfterSecondsByCode names the codes whose refusal did nothing and may be sent again
-// as it was, with the wait the answer's Retry-After asks for. A lock timeout already
+// retryAfterSecondsByCode names the codes whose refusal did not make the change asked for
+// and may be sent again as it was, with the wait the answer's Retry-After asks for. A lock timeout already
 // waited the lock's whole timeout on the server, so the client may repeat after one
 // second (#1441). A code absent here is never answered with Retry-After.
 var retryAfterSecondsByCode = map[string]int{

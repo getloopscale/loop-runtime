@@ -788,7 +788,7 @@ func (l *secondLockTimesOut) WithLock(_ context.Context, _, _, _ string, fn func
 	return fn(nil)
 }
 
-// A lock timeout answers 503 with Retry-After, which tells the client nothing was done and the
+// A lock timeout answers 503 with Retry-After, which tells the client the change was not made and the
 // request may be sent again (#1441). Promote's second lock comes after the manifests were
 // pushed, so its timeout must not read as one: a repeat would promote twice.
 func TestPromote_ASecondLockTimeoutAfterThePushIsNotALockTimeout(t *testing.T) {

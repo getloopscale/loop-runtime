@@ -101,7 +101,7 @@ func TestTitleFromCode(t *testing.T) {
 	}
 }
 
-// A refusal that did nothing and may be sent again says when (#1441): the client repeats a
+// A refusal that did not make the change and may be sent again says when (#1441): the client repeats a
 // 503 only when it carries Retry-After. Every other answer carries none, so no client
 // repeats a refusal of state.
 func TestWriteJSON_RetryAfterOnlyWhereNothingWasDone(t *testing.T) {
