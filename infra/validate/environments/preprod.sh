@@ -43,6 +43,7 @@ LOG_PLACE="the validate log in the run's evidence"
 LEFT_OUT=(
   "s3-edge: tests the Caddy in front of the AWS emulator, which lets only presigned S3 requests through; on preprod the browser talks to Amazon S3, where s3-upload proves the presigned upload and download and the bucket's CORS rule"
   "early-access-waves: preprod's console runs without the early access gate and names no first wave, so there is no wave to grant and no invite the gate would need"
+  "openbao-provisioning: the journey acts as OpenBao's root, and preprod revokes the root token once the initialisation is done (infra/preprod/openbao-init.sh)"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
@@ -84,6 +85,7 @@ LOOP_RUNTIME_DOGFOOD_TENANT_REPOSITORY_PREFIX=loop-runtime-preprod-tenants
 # Customer databases are reached as a customer does, at the address the console hands out: the
 # pooler presents the entry's public certificate, which a port-forward to it would not match.
 LOOP_RUNTIME_DOGFOOD_DB_ACCESS=public
+LOOP_RUNTIME_DOGFOOD_OPENBAO_INIT_FILE=""
 # The metadata service and the VPC's resolver; prepare adds the API of the sandboxes' cluster.
 LOOP_RUNTIME_DOGFOOD_SANDBOX_INTERNAL_ADDRS="169.254.169.254:80 10.50.0.2:53"
 # Each sandbox is a Firecracker microVM on cell-0's KVM node (values/preprod/loopsandbox.yaml.gotmpl).

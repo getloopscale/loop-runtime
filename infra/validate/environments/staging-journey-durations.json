@@ -21,9 +21,9 @@
       "seconds": 919,
       "measured_on": "e05964f (rounds compared: 3179067, 2fa0db1, 8298630, e05964f, bc38e77, 32ce93b)"
     },
-    "validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || plan-limits || early-access-waves": {
+    "validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves": {
       "seconds": 509,
-      "measured_on": "bc38e77 (rounds compared: 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b); early-access-waves and api-rbac joined the group after these rounds and are not in this value yet"
+      "measured_on": "bc38e77 (rounds compared: 2fa0db1, d9870df, 8298630, e05964f, bc38e77, 32ce93b); early-access-waves, api-rbac, argocd-sync and openbao-provisioning joined the group after these rounds and are not in this value yet"
     },
     "webhooks: webhooks": {
       "seconds": 631,
