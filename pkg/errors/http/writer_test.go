@@ -6,6 +6,7 @@ package http
 import (
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,8 +20,8 @@ func TestWriteJSON_EmitsRFC9457Shape(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/projects/foo/deploys", nil)
 	WriteJSON(rr, req, loopruntimeerrors.ErrLockTimeout)
 
-	if got := rr.Code; got != http.StatusConflict {
-		t.Errorf("status = %d, want 409", got)
+	if got := rr.Code; got != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", got)
 	}
 	if ct := rr.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want application/problem+json", ct)
@@ -96,6 +97,28 @@ func TestTitleFromCode(t *testing.T) {
 	for _, c := range cases {
 		if got := titleFromCode(c.in); got != c.want {
 			t.Errorf("titleFromCode(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A refusal that did nothing and may be sent again says when (#1441): the client repeats a
+// 503 only when it carries Retry-After. Every other answer carries none, so no client
+// repeats a refusal of state.
+func TestWriteJSON_RetryAfterOnlyWhereNothingWasDone(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{loopruntimeerrors.ErrLockTimeout, "1"},
+		{fmt.Errorf("submit: %w", loopruntimeerrors.NewLockTimeout("account lock busy")), "1"},
+		{&loopruntimeerrors.LoopRuntimeError{Code: "DEPLOY_IN_PROGRESS", Message: "a deploy runs"}, ""},
+		{loopruntimeerrors.ErrInvalidTransition, ""},
+		{stderrors.New("plain"), ""},
+	} {
+		rr := httptest.NewRecorder()
+		WriteJSON(rr, nil, tc.err)
+		if got := rr.Header().Get("Retry-After"); got != tc.want {
+			t.Errorf("%v: Retry-After = %q, want %q", tc.err, got, tc.want)
 		}
 	}
 }

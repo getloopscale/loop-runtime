@@ -379,7 +379,7 @@ func TestBuildsRoute(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /builds lock timeout returns 409", func(t *testing.T) {
+	t.Run("POST /builds lock timeout returns 503 with Retry-After", func(t *testing.T) {
 		// Arrange
 		orch := &fakeBuildOrchestrator{
 			submitErr: loopruntimeerrors.ErrLockTimeout,
@@ -396,8 +396,8 @@ func TestBuildsRoute(t *testing.T) {
 		handler.Create(rec, req)
 
 		// Assert
-		if rec.Code != http.StatusConflict {
-			t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("expected 503 with Retry-After, got %d Retry-After=%q: %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
 		}
 	})
 }

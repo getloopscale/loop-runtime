@@ -94,7 +94,7 @@ func TestAccountLock_RedeployOfExistingProjectDoesNotWaitForAnotherDeployOfTheAc
 
 // Two deploys that each add a new project do serialize on the account, so the
 // cap holds. When the wait passes lock_timeout, the second one gets
-// LOCK_TIMEOUT (409, send again), never a raw database error that the API
+// LOCK_TIMEOUT (503 with Retry-After, send again), never a raw database error that the API
 // answers as 500.
 func TestAccountLock_NewProjectThatCannotGetTheAccountLockIsALockTimeout(t *testing.T) {
 	store, std := projectCapStore(t)

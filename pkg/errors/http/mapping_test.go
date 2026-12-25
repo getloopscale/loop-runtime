@@ -16,8 +16,8 @@ import (
 
 func TestStatus_KnownCodeUsesRegistry(t *testing.T) {
 	got := Status(loopruntimeerrors.ErrLockTimeout)
-	if got != http.StatusConflict {
-		t.Errorf("ErrLockTimeout should map to 409, got %d", got)
+	if got != http.StatusServiceUnavailable {
+		t.Errorf("ErrLockTimeout should map to 503: nothing was done and the request may be sent again; got %d", got)
 	}
 }
 
@@ -93,7 +93,7 @@ func TestIsRegistered(t *testing.T) {
 
 func TestStatus_PreservesIsAsCompatibility(t *testing.T) {
 	wrapped := loopruntimeerrors.ErrLockTimeout.WrapWithStack("submit")
-	if got := Status(wrapped); got != http.StatusConflict {
+	if got := Status(wrapped); got != http.StatusServiceUnavailable {
 		t.Errorf("Status must traverse wrap chains; got %d", got)
 	}
 }
@@ -157,7 +157,7 @@ func TestRegister_RefusesAConflictingStatus(t *testing.T) {
 	if err := Register("LOCK_TIMEOUT", http.StatusTeapot); err == nil {
 		t.Fatal("re-mapping a registered code to another status must be refused")
 	}
-	if got := Status(&loopruntimeerrors.LoopRuntimeError{Code: "LOCK_TIMEOUT"}); got != http.StatusConflict {
+	if got := Status(&loopruntimeerrors.LoopRuntimeError{Code: "LOCK_TIMEOUT"}); got != http.StatusServiceUnavailable {
 		t.Fatalf("the original mapping must survive a refused registration, got %d", got)
 	}
 }

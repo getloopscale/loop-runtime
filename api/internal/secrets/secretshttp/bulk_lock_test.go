@@ -128,3 +128,47 @@ func TestSecretBulk_ReportsLockTimeoutAsFailureForThatEnvironmentOnly(t *testing
 		t.Fatalf("staging lock timeout must fail staging only: %+v", got)
 	}
 }
+
+// A set or delete that could not get the environment lock did nothing, and says so the way
+// every other lock timeout does (#1441): 503 LOCK_TIMEOUT with Retry-After, never a
+// DEPLOY_IN_PROGRESS that names a deploy that may not exist.
+func TestSecretSetAndDeleteAnswerALockTimeoutAsOne(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(h *SecretHandler, w http.ResponseWriter)
+	}{
+		{"set", func(h *SecretHandler, w http.ResponseWriter) {
+			body := `{"environment":"production","app":"api","name":"DB_PASS","value":"v"}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/secrets?project=proj-x", bytes.NewBufferString(body))
+			req.Header.Set("Content-Type", "application/json")
+			h.Set(w, routestest.WithAuth(req, routestest.DefaultUserContext()))
+		}},
+		{"delete", func(h *SecretHandler, w http.ResponseWriter) {
+			req := httptest.NewRequest(http.MethodDelete, "/api/v1/secrets/DB_PASS?project=proj-x&environment=production&app=api", nil)
+			req = routestest.WithChiParam(req, "name", "DB_PASS")
+			h.DeleteSecret(w, routestest.WithAuth(req, routestest.DefaultUserContext()))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			locker := &heldLocker{failEnv: "production"}
+			h := NewSecretHandler(&lockAssertingStore{t: t, locker: locker}, locker)
+			w := httptest.NewRecorder()
+
+			tc.call(h, w)
+
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("want 503 with Retry-After, got %d Retry-After=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v body=%s", err, w.Body.String())
+			}
+			if body["code"] != "LOCK_TIMEOUT" {
+				t.Fatalf("want code LOCK_TIMEOUT, got %v", body["code"])
+			}
+			if len(locker.calls) != 1 {
+				t.Fatalf("want one lock attempt, got %v", locker.calls)
+			}
+		})
+	}
+}

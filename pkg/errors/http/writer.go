@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	stderrors "errors"
 	"net/http"
+	"strconv"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 )
@@ -85,6 +86,9 @@ func WriteJSON(w http.ResponseWriter, r *http.Request, err error) {
 // (omitempty drops the field from the payload).
 func WriteJSONWithErrors(w http.ResponseWriter, r *http.Request, err error, fieldErrors []FieldError) {
 	w.Header().Set("Content-Type", "application/problem+json")
+	if seconds, ok := RetryAfterSeconds(err); ok {
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	}
 	status := Status(err)
 	w.WriteHeader(status)
 

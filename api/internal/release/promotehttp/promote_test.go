@@ -227,8 +227,9 @@ func TestPromote_LockTimeout(t *testing.T) {
 
 	h.Create(w, req)
 
-	if w.Code != http.StatusConflict {
-		t.Fatalf("want 409, got %d body=%s", w.Code, w.Body.String())
+	// Nothing was done, so the answer says when to send it again (#1441).
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("want 503 with Retry-After, got %d Retry-After=%q body=%s", w.Code, w.Header().Get("Retry-After"), w.Body.String())
 	}
 
 	// The lock's typed ErrLockTimeout reaches the client as LOCK_TIMEOUT
