@@ -1002,6 +1002,10 @@ ResidualJobGoes == \A r \in Runs : [](st[r] = "Cancelled" => <>(jobAt[r] = 0))
 \* A run is held as Unknown for a lost Job only when the bound Job is gone (or the WorkflowRun).
 LostChecksJob == [][\A r \in Runs : Lost(r) => jobAt[r] # apiJob[r] \/ wrGone[r]]_vars
 
+\* Once the API recorded a Job's condition lost, no condition read later replaces it: the
+\* loss is final, whatever was sealed or resolved on it.
+LossIsFinal == \A r \in Runs : apiLost[r] => apiCond[r] = "none"
+
 \* A producer that succeeded keeps its key until its run can no longer use it.
 NoEarlySeal ==
     \A r \in Runs, p \in Pods :
