@@ -9,10 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -252,62 +253,101 @@ func (s Snapshot) validate() error {
 	return s.validateCanaryRoutes(known)
 }
 
-// validateCanaryRoutes checks the objects of each canary: an IngressRoute for each stable
-// IngressRoute of the routes and domains it weighs, matching the same requests, every one to
-// one TraefikService, and the AnalysisTemplate, if any. Nothing else.
+// manifestName is the metadata.name of a manifest, for errors.
+func manifestName(m map[string]any) string {
+	name, _, _ := unstructured.NestedString(m, "metadata", "name")
+	return name
+}
+
+// validateCanaryRoutes checks the objects of each canary. For each stable IngressRoute of the
+// routes and domains it weighs, the canary holds one weighted IngressRoute with the same spec but
+// for the backend and a higher priority, so the weighted route takes the same requests first.
+// Every weighted route goes to the canary's own TraefikService, which bears the canary root's
+// name. Beside them a canary holds at most one AnalysisTemplate and nothing else.
 func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
-	matches := func(m map[string]any) (string, []map[string]any) {
-		routes, _, _ := unstructured.NestedSlice(m, "spec", "routes")
-		var rules []string
-		var out []map[string]any
-		for _, r := range routes {
-			route, _ := r.(map[string]any)
-			match, _ := route["match"].(string)
-			rules = append(rules, match)
-			out = append(out, route)
+	// shape is an IngressRoute's spec without each route's backend and priority, as JSON.
+	shape := func(m map[string]any) (string, []map[string]any, error) {
+		spec, _, _ := unstructured.NestedMap(m, "spec")
+		var routes []map[string]any
+		list, _ := spec["routes"].([]any)
+		for _, r := range list {
+			route, ok := r.(map[string]any)
+			if !ok {
+				return "", nil, invalid("IngressRoute %s holds a route that is not an object", manifestName(m))
+			}
+			routes = append(routes, route)
 		}
-		slices.Sort(rules)
-		return strings.Join(rules, "\n"), out
+		bares := make([]any, 0, len(routes))
+		for _, route := range routes {
+			bare := maps.Clone(route)
+			delete(bare, "services")
+			delete(bare, "priority")
+			bares = append(bares, bare)
+		}
+		spec["routes"] = bares
+		raw, err := json.Marshal(spec)
+		return string(raw), routes, err
+	}
+	priority := func(route map[string]any) int64 {
+		n, _ := route["priority"].(json.Number)
+		v, _ := n.Int64()
+		return v
 	}
 	for _, c := range s.Roots {
 		if c.Unit != loopruntimev1.OwnershipUnitCanary {
 			continue
 		}
 		var stable, weighted []string
-		backend := ""
+		var stableTop, weightedLow int64 = math.MinInt64, math.MaxInt64
+		templates := 0
 		for _, o := range s.Objects {
 			kind, _ := o.Manifest["kind"].(string)
+			ingress := kind == "IngressRoute"
 			switch {
-			case o.Root == c.Name && kind == "IngressRoute":
-				rules, routes := matches(o.Manifest)
+			case o.Root == c.Name && ingress:
+				spec, routes, err := shape(o.Manifest)
+				if err != nil {
+					return err
+				}
+				if len(routes) == 0 {
+					return invalid("canary %s: IngressRoute %s weighs no route", c.Name, manifestName(o.Manifest))
+				}
 				for _, route := range routes {
 					services, _ := route["services"].([]any)
-					svc, _ := func() (map[string]any, bool) {
-						if len(services) != 1 {
-							return nil, false
-						}
-						m, ok := services[0].(map[string]any)
-						return m, ok
-					}()
-					name, _ := svc["name"].(string)
-					if len(svc) != 2 || svc["kind"] != "TraefikService" || name == "" || (backend != "" && name != backend) {
-						return invalid("canary %s: a weighted route goes to %v, not to the canary's one TraefikService", c.Name, services)
+					var svc map[string]any
+					if len(services) == 1 {
+						svc, _ = services[0].(map[string]any)
 					}
-					backend = name
+					if len(svc) != 2 || svc["kind"] != "TraefikService" || svc["name"] != c.Name {
+						return invalid("canary %s: a weighted route goes to %v, not to the canary's TraefikService %s", c.Name, services, c.Name)
+					}
+					weightedLow = min(weightedLow, priority(route))
 				}
-				weighted = append(weighted, rules)
+				weighted = append(weighted, spec)
 			case o.Root == c.Name && kind == "AnalysisTemplate":
+				if templates++; templates > 1 {
+					return invalid("canary %s holds two AnalysisTemplates", c.Name)
+				}
 			case o.Root == c.Name:
 				return invalid("canary %s holds a %s: a canary holds weighted IngressRoutes and an AnalysisTemplate", c.Name, kind)
-			case kind == "IngressRoute" && slices.Contains(c.RefersTo, o.Root):
-				rules, _ := matches(o.Manifest)
-				stable = append(stable, rules)
+			case ingress && slices.Contains(c.RefersTo, o.Root):
+				spec, routes, err := shape(o.Manifest)
+				if err != nil {
+					return err
+				}
+				for _, route := range routes {
+					stableTop = max(stableTop, priority(route))
+				}
+				stable = append(stable, spec)
 			}
 		}
 		slices.Sort(stable)
 		slices.Sort(weighted)
 		if len(stable) == 0 || !slices.Equal(stable, weighted) {
-			return invalid("canary %s weighs the requests %q, its routes and domains route %q", c.Name, weighted, stable)
+			return invalid("canary %s weighs the routes %q, its routes and domains route %q", c.Name, weighted, stable)
+		}
+		if weightedLow <= stableTop {
+			return invalid("canary %s: a weighted route of priority %d does not come before a stable route of priority %d", c.Name, weightedLow, stableTop)
 		}
 	}
 	return nil
@@ -317,6 +357,7 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 // progressive workload.
 func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 	canaryOf := map[string]string{}
+	routesOf := map[string]string{}
 	for _, r := range s.Roots {
 		workloadFields := r.Role != "" || r.MinReplicas != nil || r.Delivery != "" || r.DirectReason != ""
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload && workloadFields {
@@ -330,6 +371,11 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 			if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitWorkload {
 				return invalid("routes %s refer to %v, not to one workload", r.Name, r.RefersTo)
 			}
+			// One routes per workload, so a canary that weighs them weighs every route of it.
+			if other, taken := routesOf[r.RefersTo[0]]; taken {
+				return invalid("routes %s and %s both route workload %s", other, r.Name, r.RefersTo[0])
+			}
+			routesOf[r.RefersTo[0]] = r.Name
 		case loopruntimev1.OwnershipUnitDomain:
 			if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitRoutes {
 				return invalid("domain %s refers to %v, not to one routes", r.Name, r.RefersTo)
@@ -446,8 +492,11 @@ func validateCanary(r SnapshotRoot, known map[string]SnapshotRoot) (string, erro
 	if !slices.Equal(r.RefersTo, want) {
 		return "", invalid("canary %s refers to %v, the routes %s and their domains are %v", r.Name, r.RefersTo, routes, want)
 	}
-	// The routes refer to one workload (validateUnits).
+	// validateUnits checks the routes too, but the canary may come first.
 	workloads := known[routes].RefersTo
+	if len(workloads) != 1 {
+		return "", invalid("canary %s weighs the routes %s, which refer to %v and not to one workload", r.Name, routes, workloads)
+	}
 	if w := known[workloads[0]]; w.Delivery != DeliveryProgressive {
 		return "", invalid("canary %s weighs the routes %s of workload %s, which is not progressive", r.Name, routes, w.Name)
 	}
@@ -485,9 +534,14 @@ func (s Snapshot) validateFloors() error {
 		var floor int64
 		if len(scaled) == 1 {
 			so := scaled[0]
-			target, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "name")
-			kind, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "kind")
-			apiVersion, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "apiVersion")
+			var target, kind, apiVersion string
+			for field, value := range map[string]*string{"name": &target, "kind": &kind, "apiVersion": &apiVersion} {
+				v, _, err := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", field)
+				if err != nil {
+					return invalid("workload %s: ScaledObject %s: scaleTargetRef.%s: %v", r.Name, so.GetName(), field, err)
+				}
+				*value = v
+			}
 			if target != deployment.GetName() || (kind != "" && kind != "Deployment") || (apiVersion != "" && apiVersion != "apps/v1") {
 				return invalid("workload %s: ScaledObject %s scales %s %s %q, not Deployment %s", r.Name, so.GetName(), apiVersion, kind, target, deployment.GetName())
 			}
