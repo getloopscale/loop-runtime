@@ -178,7 +178,7 @@ platformImages:
 # The platform's own PostgreSQL, on CloudNativePG, for the data-plane services: one
 # Cluster on the core cluster and one database per service. RDS stays the control plane's
 # database. A primary and two standbys, as production: a commit waits for one standby, and a
-# restore from the backups happens only after all three are lost (#1309, #1550).
+# restore from the backups happens only after all three are lost (#1550).
 platformPostgres:
   enabled: true
   image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"

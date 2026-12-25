@@ -18,8 +18,8 @@ spread:
 # lose the last commits if the primary is then lost.
 synchronous:
   dataDurability: required
-  # Promote only a standby that holds every acknowledged commit. A restore from the backups
-  # counts a commit as confirmed once the quorum holds it (#1309).
+  # Promote only a standby that holds every acknowledged commit, so a failover loses none of
+  # what a data-plane service was told was written (#1550).
   failoverQuorum: true
 
 storage:

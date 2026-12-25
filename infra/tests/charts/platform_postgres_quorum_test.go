@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-// A restore from the backups assumes that a commit is confirmed once a synchronous quorum
-// holds it, and that only a total loss sends the platform to its archive (#1309, #1550). The
-// environments where that design is proven run the quorum: three instances, and a commit
-// that waits for one standby and is refused when none answers.
+// A data-plane service's commit is acknowledged once a synchronous standby holds it, so a
+// failover loses none, and only a total loss sends the cluster to its archive (#1550). The
+// environments where that is proven run the quorum: three instances, and a commit that waits
+// for one standby and is refused when none answers.
 var quorumEnvironments = map[string][]string{
 	"staging": stagingOutputs,
 	"preprod": preprodOutputs,
