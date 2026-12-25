@@ -161,15 +161,18 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 		}, "not Deployment shop-api"},
 		"a canary that leaves a domain's route unweighed": {"canary-mixed", func(t *testing.T, s *celldelivery.Snapshot) {
 			removeObject(t, s, "IngressRoute", "cd-api-example-org-canary")
-		}, "weighs the requests"},
+		}, "weighs the routes"},
 		"a weighted route to a Service": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
-			route := manifestOf(t, s, "IngressRoute", "shop-api-canary")["spec"].(map[string]any)["routes"].([]any)[0].(map[string]any)
-			route["services"] = []any{map[string]any{"name": "shop-api", "port": json.Number("8080")}}
-		}, "not to the canary's one TraefikService"},
+			// Every weighted route goes to a Service of the canary's name, so only the kind is wrong.
+			for _, name := range []string{"shop-api-canary", "cd-api-example-org-canary"} {
+				route := manifestOf(t, s, "IngressRoute", name)["spec"].(map[string]any)["routes"].([]any)[0].(map[string]any)
+				route["services"] = []any{map[string]any{"name": "shop-api-canary", "port": json.Number("8080")}}
+			}
+		}, "not to the canary's TraefikService"},
 		"weighted routes to two TraefikServices": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
 			route := manifestOf(t, s, "IngressRoute", "cd-api-example-org-canary")["spec"].(map[string]any)["routes"].([]any)[0].(map[string]any)
 			route["services"] = []any{map[string]any{"kind": "TraefikService", "name": "other"}}
-		}, "not to the canary's one TraefikService"},
+		}, "not to the canary's TraefikService"},
 		"a canary that holds a Service": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
 			moved := celldelivery.SnapshotObject{Root: "shop-api-canary", Manifest: manifestOf(t, s, "Service", "shop-api")}
 			removeObject(t, s, "Service", "shop-api")
@@ -182,6 +185,42 @@ func TestSnapshotUnitFieldsAreChecked(t *testing.T) {
 			}
 			s.Objects = append(s.Objects[:last+1], append([]celldelivery.SnapshotObject{moved}, s.Objects[last+1:]...)...)
 		}, "a canary holds weighted IngressRoutes"},
+		"routes of no workload before their canary": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			rootOf(t, s, "shop-api-routes").RefersTo = []string{}
+		}, "not to one workload"},
+		"a second routes of a canary's workload": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			root := *rootOf(t, s, "shop-api-routes")
+			root.Name = "zz-routes"
+			s.Roots = append(s.Roots, root)
+			addCopy(t, s, "IngressRoute", "shop-api", "extra")
+			for i, o := range s.Objects {
+				if o.Manifest["metadata"].(map[string]any)["name"] == "extra" {
+					o.Root = "zz-routes"
+					s.Objects = append(append(s.Objects[:i:i], s.Objects[i+1:]...), o)
+					break
+				}
+			}
+		}, "both route workload shop-api-workload"},
+		"a weighted route behind the stable one": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			route := manifestOf(t, s, "IngressRoute", "shop-api-canary")["spec"].(map[string]any)["routes"].([]any)[0].(map[string]any)
+			route["priority"] = json.Number("10")
+		}, "does not come before a stable route"},
+		"a weighted route on fewer entry points": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			manifestOf(t, s, "IngressRoute", "shop-api-canary")["spec"].(map[string]any)["entryPoints"] = []any{"web"}
+		}, "weighs the routes"},
+		"routes without rules": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			for _, o := range s.Objects {
+				if o.Manifest["kind"] == "IngressRoute" {
+					o.Manifest["spec"].(map[string]any)["routes"] = []any{}
+				}
+			}
+		}, "weighs no route"},
+		"two AnalysisTemplates": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			addCopy(t, s, "AnalysisTemplate", "shop-api-canary", "shop-api-canary2")
+		}, "holds two AnalysisTemplates"},
+		"a ScaledObject target that is not a string": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
+			manifestOf(t, s, "ScaledObject", "shop-api-scaledobject")["spec"].(map[string]any)["scaleTargetRef"].(map[string]any)["apiVersion"] = json.Number("42")
+		}, "scaleTargetRef.apiVersion"},
 		"a ScaledObject of another API": {"canary-autoscaled", func(t *testing.T, s *celldelivery.Snapshot) {
 			manifestOf(t, s, "ScaledObject", "shop-api-scaledobject")["spec"].(map[string]any)["scaleTargetRef"].(map[string]any)["apiVersion"] = "other.example/v1"
 		}, "not Deployment shop-api"},
