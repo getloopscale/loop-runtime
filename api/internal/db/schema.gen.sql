@@ -1079,7 +1079,9 @@ CREATE FUNCTION public.delivery_reason_code_fits(p_transition text, p_reason_cod
             'IMAGE_SIZE_EXCEEDED',
             'CELL_CAPACITY_EXCEEDED',
             'MANIFEST_RENDER_FAILED',
-            'PLATFORM_ERROR')
+            'PLATFORM_ERROR',
+            'ENVIRONMENT_RECOVERING',
+            'DELIVERY_OPERATION_CONFLICT')
         WHEN 'cancelled' THEN p_reason_code = 'CANCELLED_BY_USER'
         WHEN 'superseded' THEN p_reason_code = 'SUPERSEDED'
         ELSE false

@@ -23,12 +23,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 
 	"github.com/go-chi/chi/v5"
 
@@ -564,7 +566,8 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 		resp.DeployStatus = DeployStatusOf(statuses[buildID])
 	}
 	// A failed release has a failed deploy. So has a FAILED build with no release whose
-	// deploy the delivery outbox refused: the refusal recorded nothing but its failure.
+	// deploy the delivery outbox refused (a code of events.DeployRefusalReasons): the
+	// refusal recorded nothing but its failure.
 	refusable := resp != nil && resp.DeployStatus == "" && resp.Status == "FAILED"
 	if h.failures != nil && resp != nil && (resp.DeployStatus == "failed" || refusable) {
 		failure, err := h.failures.DeployFailure(ctx, buildID)
@@ -573,7 +576,7 @@ func (h *BuildHandler) Get(w http.ResponseWriter, r *http.Request) {
 			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)
 			return
 		}
-		if refusable && failure.Reason != "" {
+		if refusable && slices.Contains(events.DeployRefusalReasons, events.FailureReason(failure.Code)) {
 			resp.DeployStatus = "failed"
 		}
 		if resp.DeployStatus == "failed" {

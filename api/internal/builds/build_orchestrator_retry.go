@@ -31,6 +31,9 @@ func (o *BuildOrchestrator) RetryReleaseActivation(ctx context.Context, build *d
 	metrics.RetryAmplificationTotal.WithLabelValues("release_activation").Inc()
 
 	activationErr := o.activate(ctx, build, result)
+	if activationErr != nil && o.deliveredDespiteConflict(ctx, build, activationErr) {
+		activationErr = nil
+	}
 	if activationErr != nil {
 		if o.failOnFinalActivationError(ctx, build, activationErr) {
 			return activationErr

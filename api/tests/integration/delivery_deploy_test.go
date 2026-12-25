@@ -652,3 +652,65 @@ func TestARefusedDeployReachesItsClientThroughTheBuild(t *testing.T) {
 		}
 	})
 }
+
+// refusalOrchestrator is the build orchestrator of a binary: real stores on the fixture's
+// pool and the deploy router, which also reads delivered releases.
+func (f deployFixture) refusalOrchestrator() (*builds.BuildOrchestrator, *store.BuildStoreSqlc) {
+	buildStore := store.NewBuildStoreSqlc(f.pool)
+	return builds.NewBuildOrchestrator(builds.BuildOrchestratorDeps{
+		BuildStore:     buildStore,
+		ReleaseStore:   store.NewReleaseStoreSqlc(f.pool),
+		EnvTargetStore: store.NewPostgresEnvironmentTargetStore(f.pool, f.pool),
+		EventStore:     store.NewPostgresEventStore(f.pool, f.pool),
+		Sync:           &fakeSyncClient{},
+		Locker:         &lock.PoolEnvironmentLocker{Pool: f.pool.Pool},
+		GitOps:         &fakeGitOpsPusher{},
+		Delivery:       f.router,
+	}), buildStore
+}
+
+// A second activation of a build whose deploy already committed gets the outbox's conflict:
+// its operation asked for the release the first one recorded. The deploy runs, so the build
+// is completed, never failed: two activators (an overlap of the leader lease), or one that
+// stopped between the commit and marking the build, reach this.
+func TestASecondActivationOfADeliveredBuildCompletesIt(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		ctx := asTenant(doutTenant)
+		build, result := f.completedBuild(t, "shop", "second-activation")
+		f.registered(t, build)
+		t.Cleanup(func() {
+			if _, err := f.admin.Exec(context.Background(), `DELETE FROM sse_events WHERE build_id = $1`, build.ID); err != nil {
+				t.Errorf("clean up the stream: %v", err)
+			}
+		})
+		orch, buildStore := f.refusalOrchestrator()
+		before, err := buildStore.GetByID(ctx, build.ID)
+		if err != nil {
+			t.Fatalf("read the build: %v", err)
+		}
+		first, err := f.deploy.Deploy(ctx, build, result)
+		if err != nil {
+			t.Fatalf("the first activation: %v", err)
+		}
+
+		if err := orch.RetryReleaseActivation(ctx, before, result); err != nil {
+			t.Fatalf("the second activation: %v", err)
+		}
+
+		after, err := buildStore.GetByID(ctx, build.ID)
+		if err != nil {
+			t.Fatalf("read the build: %v", err)
+		}
+		if after.Status != "SUCCEEDED" {
+			t.Fatalf("build = %s, want SUCCEEDED: its deploy committed as release %s", after.Status, first.ReleaseID)
+		}
+		var failed int
+		if err := f.admin.QueryRow(context.Background(),
+			`SELECT count(*) FROM sse_events WHERE build_id = $1 AND event_type IN ('build.failed', 'deploy.sync_failed')`, build.ID).Scan(&failed); err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		if ids, _ := f.releasesOf(t, build.ID); failed != 0 || len(ids) != 1 || ids[0] != first.ReleaseID {
+			t.Fatalf("%d failure event(s) and releases %v, want none and only %s", failed, ids, first.ReleaseID)
+		}
+	})
+}
