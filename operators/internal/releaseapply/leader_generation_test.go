@@ -8,9 +8,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
@@ -178,4 +182,43 @@ func TestADeposedLeaderWritesOnlyWhereTheNewLeaderHasNotWritten(t *testing.T) {
 		t.Fatalf("the record is at generation %d after the new leader's first pass, want 2", got)
 	}
 	refused(untouched, "after the new leader's first write there")
+}
+
+// The fence and the attempt's admission read the record before the write: a later leader can
+// advance the record after the earlier leader's attempt was admitted and before its write
+// arrives. The barrier decides the write on the record as it is when the write arrives, so
+// the earlier leader's status write is refused there and nothing of it is written.
+func TestALeaderWhoseRecordMovesOnBeforeItsWriteArrivesWritesNoStatus(t *testing.T) {
+	var (
+		armed atomic.Bool
+		f     *effectsFixture
+		moved error
+	)
+	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
+		// The status write is sent after the fence passed and the attempt was admitted.
+		if statusPatch(req) && armed.CompareAndSwap(true, false) {
+			// Not the request's context: it carries the operator's attempt, and the advance is
+			// the later leader's write.
+			moved = f.writes.Advance(context.Background(), releaseapply.Environment(f.release), f.applier.Generation+1)
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	release := read(t, key)
+	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "Current")); err != nil {
+		t.Fatalf("RecordStatus of the current leader: %v", err)
+	}
+	armed.Store(true)
+	release = read(t, key)
+	err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "Stale"))
+	if armed.Load() || moved != nil {
+		t.Fatalf("the record was not advanced before the status write arrived (armed %v, advance %v)", armed.Load(), moved)
+	}
+	if err == nil || !strings.Contains(err.Error(), barrier.ErrStaleGeneration.Error()) {
+		t.Fatalf("RecordStatus of a leader the record moved past before its write arrived: %v, want a refusal with %q", err, barrier.ErrStaleGeneration)
+	}
+	if c := meta.FindStatusCondition(read(t, key).Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != "Current" {
+		t.Errorf("Stalled %+v after the stale leader's write, want the reason Current kept", c)
+	}
 }
