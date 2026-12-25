@@ -64,6 +64,11 @@ const (
 	FailurePlatform FailureReason = "PLATFORM_ERROR"
 	// A user cancelled the operation before it became ACTIVE.
 	FailureCancelledByUser FailureReason = "CANCELLED_BY_USER"
+	// The environment is recovering from a database restore and takes no deploy until its
+	// cell was compared with the restored state. Deploy again once it serves.
+	FailureEnvironmentRecovering FailureReason = "ENVIRONMENT_RECOVERING"
+	// The deploy's operation already asked the environment for another release.
+	FailureDeliveryConflict FailureReason = "DELIVERY_OPERATION_CONFLICT"
 )
 
 // FailureReasons is every code, in a fixed order.
@@ -74,6 +79,7 @@ var FailureReasons = []FailureReason{
 	FailureProgressDeadline, FailureBuild, FailureBuildTimeout, FailureSourceUnavailable,
 	FailureAppSpecInvalid, FailureBuildSubmit, FailureBuildLost, FailureImageSize,
 	FailureCellCapacity, FailureManifest, FailurePlatform, FailureCancelledByUser,
+	FailureEnvironmentRecovering, FailureDeliveryConflict,
 }
 
 // Valid reports whether r is one of FailureReasons.
