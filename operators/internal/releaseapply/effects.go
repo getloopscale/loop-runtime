@@ -315,6 +315,43 @@ func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentR
 
 var _ Effects = (*Applier)(nil)
 
+// statusWriter is the writer of release's status, once the attempts a write before this one
+// left open end on their evidence: an attempt of a lost answer holds the status's fields,
+// and no write goes until it ends (barrier.ErrAttemptPending).
+func (a *Applier) statusWriter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
+	env := Environment(release)
+	if err := a.Writes.Open(ctx, env, a.Generation, release.Namespace); err != nil {
+		return nil, err
+	}
+	w := a.writer(env)
+	open, err := w.ResolvePending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(open) > 0 {
+		return nil, fmt.Errorf("status of release %s/%s: %w: %d attempts of %s have no evidence of their end yet",
+			release.Namespace, release.Name, barrier.ErrAttemptPending, len(open), env)
+	}
+	return w, nil
+}
+
+// RecoverStatus hands back to FieldManagerStatus the entries of the release's status that
+// attempts of the barrier hold, once those attempts end.
+func (a *Applier) RecoverStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease) error {
+	w, err := a.statusWriter(ctx, release)
+	if err != nil {
+		return err
+	}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
+	obj.SetNamespace(release.Namespace)
+	obj.SetName(release.Name)
+	if err := w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status()); err != nil {
+		return fmt.Errorf("recover the status of release %s/%s: %w", release.Namespace, release.Name, err)
+	}
+	return nil
+}
+
 // RecordStatus writes the apply RecordStatus builds as an attempt of the barrier, to the
 // release's status (barrier.Status), on condition that the release is still at the UID and
 // resourceVersion of the read it was decided on (barrier.Follows): a status another writer
@@ -327,10 +364,11 @@ func (a *Applier) RecordStatus(ctx context.Context, release *loopruntimev1.Envir
 		return err
 	}
 	env := Environment(release)
-	if err := a.Writes.Open(ctx, env, a.Generation, release.Namespace); err != nil {
+	w, err := a.statusWriter(ctx, release)
+	if err != nil {
 		return err
 	}
-	_, err = a.writer(env).Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
+	_, err = w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))
 	if rerr := a.resolve(ctx, env, err); rerr != nil {
 		return rerr
 	}

@@ -1886,7 +1886,7 @@ Fairness ==
   /\ WF_vars(Close) /\ WF_vars(Drain) /\ WF_vars(DeleteAppNs) /\ WF_vars(ListApp(AppObjects))
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
-  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(ApiConfirm \/ ApiReject)
+  /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject)
   /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
   /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
   /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)

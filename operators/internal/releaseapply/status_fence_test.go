@@ -5,14 +5,18 @@ package releaseapply_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
@@ -132,5 +136,159 @@ func TestAStaleLeaderWritesNoStatus(t *testing.T) {
 	}
 	if c := meta.FindStatusCondition(read(t, key).Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != "Current" {
 		t.Errorf("Stalled %+v after the stale leader's write, want the reason Current kept", c)
+	}
+}
+
+// statusPatch reports whether req is the operator's status write itself: a PATCH of the
+// release's status that is not a dry run.
+func statusPatch(req *http.Request) bool {
+	return req.Method == http.MethodPatch && strings.HasSuffix(req.URL.Path, "/status") && req.URL.Query().Get("dryRun") == ""
+}
+
+// releaseUpdate reports whether req is an update of the release itself (a rename or a hand
+// back of managedFields).
+func releaseUpdate(req *http.Request) bool {
+	return req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/environmentreleases/") && !strings.HasSuffix(req.URL.Path, "/status")
+}
+
+// A status write whose answer was lost holds the status's fields until its attempt ends: the
+// next write ends it on its evidence first (the release moved past the version it was
+// conditional on), then writes.
+func TestAStatusWriteAfterALostAnswerEndsItFirst(t *testing.T) {
+	var lose atomic.Bool
+	f := effectsFor(t, faults{lose: func(req *http.Request) bool { return lose.Load() && statusPatch(req) }})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	lose.Store(true)
+	release := read(t, key)
+	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "Lost")); err == nil {
+		t.Fatal("RecordStatus with its answer lost: nil, want the lost answer")
+	}
+	lose.Store(false)
+	if open := f.pending(t); len(open) != 1 {
+		t.Fatalf("attempts %v open after the lost answer, want the status write's", open)
+	}
+	release = read(t, key)
+	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "After")); err != nil {
+		t.Fatalf("the status write after a lost answer: %v", err)
+	}
+	got := read(t, key)
+	if c := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != "After" {
+		t.Errorf("Stalled %+v, want the reason After", c)
+	}
+	if open := f.pending(t); len(open) != 0 || barrier.HeldByAttempts(got, "status") {
+		t.Errorf("attempts %v open and entries of attempts %v on the status, want none", open, barrier.HeldByAttempts(got, "status"))
+	}
+}
+
+// A status write stored whose hand back failed leaves the status's fields with its
+// attempt's manager: the reconciler's next pass hands them back, with no other status write.
+func TestTheReconcilerHandsBackAStatusLeftWithAnAttempt(t *testing.T) {
+	var refuse atomic.Bool
+	f := effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if refuse.Load() && releaseUpdate(req) {
+			return errors.New("the hand back was cut")
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: f.operator, Reader: admin, Effects: f.applier, Events: events.NewFakeRecorder(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func(what string) reconcile.Result {
+		t.Helper()
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return res
+	}
+	pass("the finalizer's pass")
+	pass("the intent's pass")
+	refuse.Store(true)
+	release := read(t, key)
+	if err := f.applier.RecordStatus(ctx, release, stalledStatus(release, "Held")); err == nil {
+		t.Fatal("RecordStatus with its hand back cut: nil, want the failure")
+	}
+	refuse.Store(false)
+	if !barrier.HeldByAttempts(read(t, key), "status") {
+		t.Fatal("no entry of an attempt on the status after the cut hand back; the test sets up nothing")
+	}
+	pass("the pass after the cut hand back")
+	got := read(t, key)
+	if barrier.HeldByAttempts(got, "status") {
+		t.Errorf("entries of attempts left on the status after the reconciler's passes: %+v", got.ManagedFields)
+	}
+	if c := meta.FindStatusCondition(got.Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != "Held" {
+		t.Errorf("Stalled %+v after the hand back, want the reason Held kept", c)
+	}
+}
+
+// A status write decided on a release that was replaced under its name, or deleted, writes
+// nothing to what holds the name now, not even the hand back of an entry left there.
+func TestAStatusWriteFollowsTheReleaseItRead(t *testing.T) {
+	var refuse atomic.Bool
+	f := effectsFor(t, faults{refuse: func(req *http.Request) error {
+		if refuse.Load() && releaseUpdate(req) {
+			return errors.New("the hand back was cut")
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	first := read(t, key)
+	if err := admin.Delete(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	second := f.release.DeepCopy()
+	second.ResourceVersion, second.UID = "", ""
+	if err := admin.Create(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	// The replacement holds an entry of an attempt that ended: a hand back would write it.
+	refuse.Store(true)
+	replaced := read(t, key)
+	if err := f.applier.RecordStatus(ctx, replaced, stalledStatus(replaced, "Second")); err == nil {
+		t.Fatal("RecordStatus with its hand back cut: nil, want the failure")
+	}
+	refuse.Store(false)
+	held := read(t, key)
+	if !barrier.HeldByAttempts(held, "status") {
+		t.Fatal("no entry of an attempt on the replacement; the test sets up nothing")
+	}
+	err := f.applier.RecordStatus(ctx, first, stalledStatus(first, "First"))
+	if !errors.Is(err, barrier.ErrApplyConflict) {
+		t.Errorf("RecordStatus on the replaced release: %v; want %v", err, barrier.ErrApplyConflict)
+	}
+	if now := read(t, key); now.ResourceVersion != held.ResourceVersion {
+		t.Errorf("the replacement moved from %s to %s under a write decided on the release it replaced", held.ResourceVersion, now.ResourceVersion)
+	}
+	if err := admin.Delete(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.applier.RecordStatus(ctx, held, stalledStatus(held, "Gone")); !errors.Is(err, barrier.ErrApplyConflict) {
+		t.Errorf("RecordStatus on a deleted release: %v; want %v", err, barrier.ErrApplyConflict)
+	}
+}
+
+// The reconciler's own status writes (the intent) go through the barrier: a pass writes the
+// intent with no refusal of the fence.
+func TestTheReconcilersStatusWritesGoThroughTheBarrier(t *testing.T) {
+	f := effectsFor(t, faults{})
+	ctx := context.Background()
+	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: f.operator, Reader: admin, Effects: f.applier, Events: events.NewFakeRecorder(10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"the finalizer's pass", "the intent's pass"} {
+		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	if got := read(t, key); got.Status.ObservedGeneration != got.Generation || got.Status.Intent == nil {
+		t.Errorf("status %+v after the intent's pass, want the intent of generation %d", got.Status, got.Generation)
 	}
 }

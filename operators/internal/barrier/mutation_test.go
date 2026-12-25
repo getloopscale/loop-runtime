@@ -34,6 +34,8 @@ type mutant struct {
 }
 
 var mutants = []mutant{
+	{"the audit takes a status event for an attempt of the object", []edit{{"evidence.go", "ev.Subresource != a.Subresource ||", "false ||"}},
+		[]string{"TestAuditEvidenceOfAStatusAttemptIsOfTheStatus"}},
 	{"a write of another subresource is admitted", []edit{{"webhook.go", "\tdefault:\n\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits writes of objects and of their status", "\tcase \"scale\", \"approval\":\n\tdefault:\n\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits writes of objects and of their status"}},
 		[]string{"TestAttemptOfTakesTheStatusSubresourceOnly"}},
 	{"a status write that is not an update is admitted", []edit{{"webhook.go", "if req.Operation != admissionv1.Update {\n\t\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits updates of the status", "if false {\n\t\t\treturn Attempt{}, fmt.Errorf(\"the barrier admits updates of the status"}},
@@ -390,6 +392,7 @@ var mutants = []mutant{
 // causes are the failures that show a mutant caught for its guard, not for a problem of the
 // run: the message of the assertion that guards it.
 var causes = map[string]string{
+	"the audit takes a status event for an attempt of the object":  "a status event for an attempt of the object:",
 	"a write of another subresource is admitted":                   "an update of the scale: attempt",
 	"a status write that is not an update is admitted":             "a create of the status: attempt",
 	"a status attempt is recorded as one of the object":            "want an update of the status of u1",

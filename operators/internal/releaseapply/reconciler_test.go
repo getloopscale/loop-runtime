@@ -202,6 +202,10 @@ type directStatus struct {
 	c client.Client
 }
 
+func (d directStatus) RecoverStatus(context.Context, *loopruntimev1.EnvironmentRelease) error {
+	return nil
+}
+
 func (d directStatus) RecordStatus(ctx context.Context, r *loopruntimev1.EnvironmentRelease, st loopruntimev1.EnvironmentReleaseStatus) error {
 	return releaseapply.RecordStatus(ctx, d.c, r, st)
 }
