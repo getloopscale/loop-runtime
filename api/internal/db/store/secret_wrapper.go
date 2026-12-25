@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 
@@ -327,25 +328,9 @@ func (s *PostgresSecretStore) Set(ctx context.Context, tenantID, projectID, env,
 	bridge := s.bridge()
 	q := generated.New()
 
-	// V9 L19 fix: include environment in the deterministic PK. The unique
-	// constraint is (tenant_id, project_id, environment, app, name) — the
-	// PK MUST be derivable from the SAME tuple, otherwise an UPSERT for a
-	// row that differs only in environment from an existing one collides
-	// on the PK before reaching the ON CONFLICT clause (which compares
-	// the unique-constraint columns, not the PK).
-	//
-	// Pre-L19, two secrets with the same (tenant, project, app, name) but
-	// different env (e.g. j-secrets vs production) shared the same PK
-	// "sec-<tenant>-<project>-<app>-<name>" and the second INSERT failed
-	// with SQLSTATE 23505 ("duplicate key violates secrets_pkey") —
-	// returning HTTP 500 INTERNAL_ERROR even though the user's request
-	// was valid.
-	//
-	// LIVE-discovered via v9L16 dogfood: Journey 03 sets secret on env
-	// "j-secrets" for project "secret-app" while an earlier journey had
-	// set a secret on env "production" for the same project. The PK
-	// collision blocked the second INSERT before ON CONFLICT could fire.
-	id := fmt.Sprintf("sec-%s-%s-%s-%s-%s", tenantID, projectID, env, app, name)
+	// The PK is derived from the same tuple as the unique constraint, so the UPSERT
+	// reaches its ON CONFLICT clause instead of failing on the PK (see secretRowID).
+	id := secretRowID(tenantID, projectID, env, app, name)
 
 	created, err = q.UpsertSecret(ctx, bridge, generated.UpsertSecretParams{
 		ID:             id,
@@ -488,4 +473,17 @@ func (s *PostgresSecretStore) ReadValue(ctx context.Context, tenantID, projectID
 		return nil, fmt.Errorf("secret_store: read %s for tenant %s: %w", name, tenantID, err)
 	}
 	return s.decryptFromStore(ctx, tenantID, encrypted)
+}
+
+// secretRowID is the primary key of a secret row, derived from the tuple of the unique
+// constraint (tenant_id, project_id, environment, app, name).
+//
+// A key that leaves a column out collides for rows that differ only in it: without the
+// environment, a secret set in a second environment of one project failed with SQLSTATE
+// 23505 on secrets_pkey and answered 500 (V9 L19). A key that joins the columns with
+// hyphens collides for a project and environment split at another hyphen, (shop,
+// staging-validate) and (shop-staging, validate), the same way
+// (getloopscale/loop-runtime#1387). The pkg/naming IdentityHash keeps every column apart.
+func secretRowID(tenantID, projectID, env, app, name string) string {
+	return "sec-" + naming.IdentityHash(tenantID, projectID, env, app, name)
 }

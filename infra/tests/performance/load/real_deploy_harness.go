@@ -37,6 +37,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
@@ -712,7 +713,7 @@ func (h *RealDeployHarness) appURL(t TenantIdentity) string {
 // project. Used by L3-realistic against multi-app fixtures (e.g.
 // dogfood-monorepo where the public entry point is `gateway`, not `api`).
 func (h *RealDeployHarness) appURLForApp(t TenantIdentity, appName string) string {
-	return fmt.Sprintf("https://%s-%s-%s-production.%s", t.TenantID, t.ProjectName, appName, h.appDomain)
+	return naming.AppURL(t.TenantID, t.ProjectName, appName, "production", h.appDomain)
 }
 
 // --- Helpers ---

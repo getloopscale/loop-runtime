@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -444,7 +445,7 @@ func TestReleaseConvergenceLoop_TerminatesStuckOperationOnTimeout(t *testing.T) 
 	}
 	// #271: the Application's identity is {tenant}-{project}-{env}; omitting the project
 	// made two projects of the same tenant collide into a single object.
-	if terminatingSyncClient.getTerminatedApp() != "acme-my-app-production" {
+	if want, _ := naming.ArgoAppName("acme", "my-app", "production"); terminatingSyncClient.getTerminatedApp() != want {
 		t.Errorf("expected TerminateOperation for 'acme-my-app-production', got %q", terminatingSyncClient.getTerminatedApp())
 	}
 	// Release should be SYNC_FAILED

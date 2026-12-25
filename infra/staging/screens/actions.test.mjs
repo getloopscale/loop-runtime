@@ -240,41 +240,6 @@ test('every action in pillars.json is sound', () => {
   assert.deepEqual(problems, [])
 })
 
-// The API refuses an environment whose namespace, loop-runtime-<tenant>-<project>-<env>,
-// passes 63 characters (#434, #1058). Tenants are tn- and 16 hex characters. Every project
-// the pass creates gets production; the environments the actions create belong to the
-// project of the screen they run on. The names come from pillars.json, so a new screen that
-// creates a project or an environment is checked too.
-test('every project and environment the pass creates fits the namespace the API accepts', () => {
-  const pillars = JSON.parse(readFileSync(new URL('./pillars.json', import.meta.url), 'utf8'))
-  const vars = new Proxy({ run: 'd08666c2', RUN: 'D08666C2' }, { get: (known, name) => known[name] ?? 'x' })
-  const passProject = expand(pillars.project, vars)
-  const environments = new Map([[passProject, new Set(['production'])]])
-  const created = (step, dialog, api) => {
-    if (step.fill !== undefined && step.creates && step.fill.within?.name === dialog) return expand(step.with, vars)
-    if (step.api !== undefined && api.test(step.api) && step.body?.name) return expand(step.body.name, vars)
-    return undefined
-  }
-  for (const screen of pillars.pillars.flatMap((p) => p.screens)) {
-    for (const step of [...(screen.action.setup ?? []), ...screen.action.steps]) {
-      const project = created(step, 'New project', /^POST \/engine\/api\/v1\/projects$/)
-      if (project) environments.set(project, new Set([...(environments.get(project) ?? []), 'production']))
-      const environment = created(step, 'New environment', /^POST \/engine\/api\/v1\/projects\/[^/]+\/environments$/)
-      if (environment) {
-        assert.ok(screen.path?.includes('{project}'), `${screen.name} creates an environment outside the pass project; name its project here`)
-        environments.get(passProject).add(environment)
-      }
-    }
-  }
-  assert.ok(environments.size > 1 && environments.get(passProject).size > 1, 'the test found no project or environment an action creates')
-  for (const [project, names] of environments) {
-    for (const name of names) {
-      const namespace = `loop-runtime-tn-0123456789abcdef-${project}-${name}`
-      assert.ok(namespace.length <= 63, `${namespace} has ${namespace.length} characters, the API refuses more than 63`)
-    }
-  }
-})
-
 // #1038: the pass read the project staging-validate, which the app-lifecycle journey deletes.
 // It owns its project now: a name of this run with the screens- prefix, which no journey
 // touches and no other screen creates or deletes.

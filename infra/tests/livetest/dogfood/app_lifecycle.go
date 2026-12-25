@@ -33,6 +33,7 @@ import (
 	"time"
 
 	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/sourceupload"
 )
 
@@ -162,9 +163,15 @@ func SecretDigest(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// TenantNamespace is the namespace of a project's environment on its cell.
+// TenantNamespace is the namespace of a project's environment on its cell, composed by
+// pkg/naming as the operators compose it. A name the platform cannot compose is a broken
+// fixture, so it panics.
 func TenantNamespace(tenantID, project, environment string) string {
-	return "loop-runtime-" + tenantID + "-" + project + "-" + environment
+	ns, err := naming.Namespace(tenantID, project, environment)
+	if err != nil {
+		panic(fmt.Sprintf("TenantNamespace(%q, %q, %q): %v", tenantID, project, environment, err))
+	}
+	return ns
 }
 
 // WaitFor calls check every interval until it reports true, and fails
@@ -489,6 +496,26 @@ func ignoreGone(err error) error {
 		return nil
 	}
 	return err
+}
+
+// CreateEnvironment adds an environment to a project. An environment that already exists
+// (409) counts as created, so a run that an earlier one left behind can go on; any other
+// refusal is returned as it came.
+func (e *Engine) CreateEnvironment(ctx context.Context, project, name string) error {
+	err := e.json(ctx, http.MethodPost, "/api/v1/environments", idempotencyKey(),
+		map[string]string{"name": name, "project": project}, nil)
+	var refusal *EngineRefusal
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
+		return nil
+	}
+	return err
+}
+
+// DeleteEnvironment removes an environment of a project. An environment that is already
+// gone (404) counts as deleted.
+func (e *Engine) DeleteEnvironment(ctx context.Context, project, name string) error {
+	path := "/api/v1/environments/" + url.PathEscape(name) + "?project=" + url.QueryEscape(project)
+	return ignoreGone(e.json(ctx, http.MethodDelete, path, idempotencyKey(), nil, nil))
 }
 
 // SetSecret sets one secret of an app. The value is sent and never echoed.

@@ -187,7 +187,7 @@ func TestScalerDeliversTheStoredReplicasOfTheRunningRelease(t *testing.T) {
 	if push.BuildID != "build-1" || push.ReleaseID != "rel-1" {
 		t.Errorf("pushed as build %q release %q, want the running build-1 and rel-1", push.BuildID, push.ReleaseID)
 	}
-	if len(sync.apps) != 1 || sync.apps[0] != "tn-1-shop-production" {
+	if want, _ := naming.ArgoAppName("tn-1", "shop", "production"); len(sync.apps) != 1 || sync.apps[0] != want {
 		t.Errorf("synced %v, want [tn-1-shop-production]: the push alone changes no workload", sync.apps)
 	}
 }
@@ -341,7 +341,7 @@ func TestScalerAppliesTheScaleOnceTheRunningSyncEnds(t *testing.T) {
 	if len(gitops.pushes) != 1 {
 		t.Errorf("manifests pushed %d times, want 1", len(gitops.pushes))
 	}
-	if len(sync.apps) != 1 || sync.apps[0] != "tn-1-shop-production" {
+	if want, _ := naming.ArgoAppName("tn-1", "shop", "production"); len(sync.apps) != 1 || sync.apps[0] != want {
 		t.Errorf("synced %v after the running operation, want [tn-1-shop-production]", sync.apps)
 	}
 }

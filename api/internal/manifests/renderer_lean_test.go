@@ -57,7 +57,7 @@ func TestResources_LeanFlagIgnoresExplicit(t *testing.T) {
 	// lean mode MUST NOT override it. Otherwise lean mode would silently
 	// shrink production deploys where capacity planning is explicit.
 	ri := RenderInput{
-		Plan: "starter",
+		Plan:                 "starter",
 		LeanResources:        true,
 		DefaultCPURequest:    "200m",
 		DefaultMemoryRequest: "512Mi",

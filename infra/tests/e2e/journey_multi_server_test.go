@@ -18,6 +18,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/getloopscale/loop-runtime/infra/scripts/seed"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 var _ = Describe("Journey 02: Multi-Server", Ordered, Label("journey"), func() {
@@ -37,7 +38,7 @@ var _ = Describe("Journey 02: Multi-Server", Ordered, Label("journey"), func() {
 		skipIfNotE2E()
 		seedE2E()
 
-		apiHost = seed.TenantID + "-" + project + "-api-" + env + "." + e2eBaseDomain()
+		apiHost = naming.AppHostname(seed.TenantID, project, "api", env, e2eBaseDomain())
 		ns = mustE2ENamespace(project, env)
 
 		ensureProjectDeleted(project)

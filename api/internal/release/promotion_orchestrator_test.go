@@ -20,6 +20,7 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // --- Test doubles for PromotionOrchestrator ---
@@ -244,7 +245,7 @@ func TestPromote_HappyPath(t *testing.T) {
 		t.Errorf("expected to production, got %s", result.ToEnv)
 	}
 	// Red Team #159 canonical formula: `{tenant}-{project}-{entryApp}-{env}.{domain}`.
-	if result.URL != "https://tn-1-my-api-api-production.dev.getloopscale.com" {
+	if result.URL != naming.AppURL("tn-1", "my-api", "api", "production", "dev.getloopscale.com") {
 		t.Errorf("expected canonical URL, got %s", result.URL)
 	}
 
@@ -651,7 +652,7 @@ func TestPromote_PublicDomain_PreferredOverBase(t *testing.T) {
 		t.Errorf("Red Team #120 — URL %q must contain canonical PublicDomain 'prod-dev.getloopscale.app'", result.URL)
 	}
 	// Red Team #159 canonical FAANG formula: tn + project + entryApp + env
-	want := "https://tn-1-my-app-api-production.prod-dev.getloopscale.app"
+	want := naming.AppURL("tn-1", "my-app", "api", "production", "prod-dev.getloopscale.app")
 	if result.URL != want {
 		t.Errorf("expected URL %q, got %q", want, result.URL)
 	}
@@ -688,7 +689,7 @@ func TestPromote_PublicDomainEmpty_FallsBackToBaseDomain(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	// Red Team #159 canonical FAANG formula (fallback BaseDomain path).
-	want := "https://tn-1-my-app-api-production.dev.getloopscale.com"
+	want := naming.AppURL("tn-1", "my-app", "api", "production", "dev.getloopscale.com")
 	if result.URL != want {
 		t.Errorf("expected fallback URL %q, got %q", want, result.URL)
 	}
@@ -732,7 +733,7 @@ func TestPromote_URL_UsesCanonicalNamingFormula_RedTeam159(t *testing.T) {
 	// Canonical: `{tenant}-{project}-{entryApp}-{env}.{domain}` — matches
 	// IngressRoute Host rule + status.go emission (SAME URL both surfaces
 	// print → user can copy either and it opens).
-	wantCanonical := "https://tn-1ae1c0d930691e45-loopzerokit-example-app-production.prod-dev.getloopscale.app"
+	wantCanonical := naming.AppURL("tn-1ae1c0d930691e45", "loopzerokit-example", "app", "production", "prod-dev.getloopscale.app")
 	if result.URL != wantCanonical {
 		t.Errorf("Red Team #159 — URL %q must equal canonical FAANG %q", result.URL, wantCanonical)
 	}

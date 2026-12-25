@@ -14,6 +14,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 type deferral struct {
@@ -68,7 +69,7 @@ func TestScaleSyncLoopSyncsAQueuedEnvironmentOnceTheOperationEnds(t *testing.T) 
 	if err != nil {
 		t.Fatalf("RunOnce: %v", err)
 	}
-	if len(sync.apps) != 1 || sync.apps[0] != "tn-1-shop-production" {
+	if want, _ := naming.ArgoAppName("tn-1", "shop", "production"); len(sync.apps) != 1 || sync.apps[0] != want {
 		t.Errorf("synced %v, want [tn-1-shop-production]", sync.apps)
 	}
 	if len(queue.done) != 1 || len(queue.deferred) != 0 {

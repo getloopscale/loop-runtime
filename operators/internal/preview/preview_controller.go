@@ -225,11 +225,7 @@ func (r *PreviewReconciler) previewNamespaceName(preview *loopruntimev1.PreviewE
 	if preview.Spec.PRNumber <= 0 {
 		return "", fmt.Errorf("PR number must be positive, got %d", preview.Spec.PRNumber)
 	}
-	return naming.Namespace(
-		preview.Spec.TenantID,
-		preview.Spec.ProjectID,
-		fmt.Sprintf("preview-pr-%d", preview.Spec.PRNumber),
-	)
+	return naming.Namespace(preview.Spec.TenantID, preview.Spec.ProjectID, naming.PreviewEnvName(preview.Spec.PRNumber))
 }
 
 // failPreviewCondition is the canonical "set status condition False +
@@ -264,11 +260,14 @@ func (r *PreviewReconciler) reconcileCreating(ctx context.Context, preview, base
 	}
 
 	// Create namespace on runtime cluster
+	owner := previewOwner(preview)
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: nsName,
 			Labels: map[string]string{
-				constants.LabelTenant:              preview.Spec.TenantID,
+				constants.LabelTenant:              owner.Tenant,
+				constants.LabelProject:             owner.Project,
+				constants.LabelEnvironment:         owner.Environment,
 				constants.LabelManagedBy:           constants.ManagedByPreviewController,
 				"runtime.getloopscale.com/preview": fmt.Sprintf("pr%d", preview.Spec.PRNumber),
 			},
@@ -280,6 +279,11 @@ func (r *PreviewReconciler) reconcileCreating(ctx context.Context, preview, base
 		return ctrl.Result{}, err
 	}
 	if _, err := controllerutil.CreateOrUpdate(ctx, rtClient, ns, func() error {
+		// An existing namespace is adopted only when it was made for this preview: a
+		// name another environment shares must fail loudly (#1387).
+		if ns.ResourceVersion != "" && !madeForPreview(ns.Labels, preview) {
+			return fmt.Errorf("namespace %s exists and belongs to another environment: labels %v", nsName, ns.Labels)
+		}
 		ns.Labels["pod-security.kubernetes.io/enforce"] = "restricted"
 		ns.Labels["pod-security.kubernetes.io/warn"] = "restricted"
 		ns.Labels[constants.LabelImageSignatureInclude] = "true"
@@ -466,6 +470,21 @@ func findCondition(conds []metav1.Condition, name string) *metav1.Condition {
 // Reconcile entry — so TTL comparison is deterministic under mock clocks
 // and consistent with other time-dependent decisions in the same pass.
 func (r *PreviewReconciler) reconcileActive(ctx context.Context, preview, base *loopruntimev1.PreviewEnvironment, now time.Time) (ctrl.Result, error) {
+	// Check TTL first: Active -> Expiring via the state machine. An expired preview needs no
+	// policy, and a namespace missing from the cell must not keep it Active (#1387).
+	if preview.Spec.ExpiresAt != nil && now.After(preview.Spec.ExpiresAt.Time) {
+		log.FromContext(ctx).Info("preview TTL expired, transitioning to Expiring",
+			"preview", preview.Name,
+			"expiresAt", preview.Spec.ExpiresAt.Time)
+		preview.Status.Phase = loopruntimev1.PreviewPhase(
+			previewSM.Transition(statemachine.PPhActive, statemachine.PPEventExpirationTriggered),
+		)
+		if err := r.patchStatus(ctx, preview, base); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{Requeue: true}, nil
+	}
+
 	// The NetworkPolicies are applied on every pass, as for an environment: an operator upgrade
 	// reaches previews that already exist, and a policy changed or deleted in the cell is
 	// restored within one requeue (#740).
@@ -479,20 +498,6 @@ func (r *PreviewReconciler) reconcileActive(ctx context.Context, preview, base *
 	}
 	if err := r.reconcilePreviewNetworkPolicies(ctx, rtClient, nsName); err != nil {
 		return ctrl.Result{}, err
-	}
-
-	// Check TTL — transition Active -> Expiring via state machine.
-	if preview.Spec.ExpiresAt != nil && now.After(preview.Spec.ExpiresAt.Time) {
-		log.FromContext(ctx).Info("preview TTL expired, transitioning to Expiring",
-			"preview", preview.Name,
-			"expiresAt", preview.Spec.ExpiresAt.Time)
-		preview.Status.Phase = loopruntimev1.PreviewPhase(
-			previewSM.Transition(statemachine.PPhActive, statemachine.PPEventExpirationTriggered),
-		)
-		if err := r.patchStatus(ctx, preview, base); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{Requeue: true}, nil
 	}
 
 	// Still active, requeue for next TTL check
@@ -584,10 +589,23 @@ func (r *PreviewReconciler) reconcileDelete(ctx context.Context, preview *loopru
 	}
 	ns := &corev1.Namespace{}
 	getErr := rtClient.Get(ctx, client.ObjectKey{Name: nsName}, ns)
+	if getErr == nil && !madeForPreview(ns.Labels, preview) {
+		// Another environment's namespace under this name (#1387): it is not the
+		// preview's to delete, and the preview has nothing left there.
+		logger.Info("preview cleanup: the namespace under the preview's name belongs to another environment; leaving it",
+			"namespace", nsName, "labels", ns.Labels)
+		return r.completePreviewDeletion(ctx, preview, base)
+	}
 	if getErr == nil {
 		// Namespace still exists.
 		if ns.DeletionTimestamp.IsZero() {
-			delErr := rtClient.Delete(ctx, ns)
+			// The UID of the read: a namespace made again for another environment
+			// since then is refused by the API server, not deleted.
+			uid := ns.UID
+			delErr := rtClient.Delete(ctx, ns, client.Preconditions{UID: &uid})
+			if errors.IsConflict(delErr) {
+				return ctrl.Result{RequeueAfter: previewCleanupRequeueDelay}, nil
+			}
 			if delErr != nil && !errors.IsNotFound(delErr) {
 				attempts := r.bumpCleanupAttempts(preview)
 				logger.Error(delErr, "preview cleanup: namespace delete failed",
@@ -732,4 +750,17 @@ func SetupPreviewController(mgr ctrl.Manager, factory cellrouting.RuntimeClientF
 func (r *PreviewReconciler) patchStatus(ctx context.Context, preview, base *loopruntimev1.PreviewEnvironment) error {
 	conditions.SetReadinessSummaryViaPkg(&preview.Status.Conditions, preview.Generation, previewDetailTypes)
 	return r.Status().Patch(ctx, preview, client.MergeFrom(base))
+}
+
+// previewOwner is the tenant, project and environment a preview's namespace carries.
+func previewOwner(preview *loopruntimev1.PreviewEnvironment) naming.StandardLabels {
+	return naming.StandardLabels{Tenant: preview.Spec.TenantID, Project: preview.Spec.ProjectID, Environment: naming.PreviewEnvName(preview.Spec.PRNumber)}
+}
+
+// madeForPreview reports whether a namespace with these labels is the one this
+// controller made for preview. The controller label matters as much as the triple: a
+// permanent environment named preview-pr-<n> carries the same tenant, project and
+// environment as the preview of PR n (#1387).
+func madeForPreview(labels map[string]string, preview *loopruntimev1.PreviewEnvironment) bool {
+	return previewOwner(preview).Owns(labels) && labels[constants.LabelManagedBy] == constants.ManagedByPreviewController
 }

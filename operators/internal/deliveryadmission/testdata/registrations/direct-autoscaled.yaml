@@ -15,11 +15,11 @@ spec:
   cellID: cell-0
   epoch: 1
   namespaces:
-  - name: loop-runtime-tenant-a-shop-direct-auto
+  - name: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
     uid: assigned-by-the-api-server
     role: App
   hosts:
-  - tenant-a-shop-api-direct-auto.apps.example.com
+  - tenant-a-shop-api-direct-auto-4lt66txk6ztt.apps.example.com
   - api.example.org
   executionProfile:
     serviceAccountName: loop-runtime-app

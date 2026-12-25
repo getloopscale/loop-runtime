@@ -189,9 +189,9 @@ func TestNamespace_canonical(t *testing.T) {
 		want      string
 		wantError bool
 	}{
-		{name: "production", tenant: "tn-x", project: "sample", env: "production", want: "loop-runtime-tn-x-sample-production"},
-		{name: "staging", tenant: "tn-x", project: "api", env: "staging", want: "loop-runtime-tn-x-api-staging"},
-		{name: "preview", tenant: "tn-x", project: "web", env: "preview-pr-7", want: "loop-runtime-tn-x-web-preview-pr-7"},
+		{name: "production", tenant: "tn-x", project: "sample", env: "production", want: "loop-runtime-tn-x-sample-production-" + IdentityHash("tn-x", "sample", "production")},
+		{name: "staging", tenant: "tn-x", project: "api", env: "staging", want: "loop-runtime-tn-x-api-staging-" + IdentityHash("tn-x", "api", "staging")},
+		{name: "preview", tenant: "tn-x", project: "web", env: "preview-pr-7", want: "loop-runtime-tn-x-web-preview-pr-7-" + IdentityHash("tn-x", "web", "preview-pr-7")},
 		{name: "empty tenant", tenant: "", project: "p", env: "e", wantError: true},
 		{name: "empty project", tenant: "t", project: "", env: "e", wantError: true},
 		{name: "empty env", tenant: "t", project: "p", env: "", wantError: true},
@@ -215,65 +215,6 @@ func TestNamespace_canonical(t *testing.T) {
 	}
 }
 
-func TestRepoName_format(t *testing.T) {
-	got, err := RepoName("acme", "backend")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "acme-backend" {
-		t.Errorf("got %q, want %q", got, "acme-backend")
-	}
-}
-
-func TestRepoName_empty_team(t *testing.T) {
-	_, err := RepoName("", "backend")
-	if err == nil {
-		t.Error("should return error for empty team")
-	}
-}
-
-func TestRepoName_empty_project(t *testing.T) {
-	_, err := RepoName("acme", "")
-	if err == nil {
-		t.Error("should return error for empty project")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// GitOpsRepoName
-// ---------------------------------------------------------------------------
-
-func TestGitOpsRepoName_format(t *testing.T) {
-	got, err := GitOpsRepoName("acme", "backend", "production")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "acme-backend-production" {
-		t.Errorf("got %q, want %q", got, "acme-backend-production")
-	}
-}
-
-func TestGitOpsRepoName_empty_team(t *testing.T) {
-	_, err := GitOpsRepoName("", "backend", "production")
-	if err == nil {
-		t.Error("should return error for empty team")
-	}
-}
-
-func TestGitOpsRepoName_empty_project(t *testing.T) {
-	_, err := GitOpsRepoName("acme", "", "production")
-	if err == nil {
-		t.Error("should return error for empty project")
-	}
-}
-
-func TestGitOpsRepoName_empty_env(t *testing.T) {
-	_, err := GitOpsRepoName("acme", "backend", "")
-	if err == nil {
-		t.Error("should return error for empty env")
-	}
-}
-
 // ---------------------------------------------------------------------------
 // ArgoAppName
 // ---------------------------------------------------------------------------
@@ -283,8 +224,8 @@ func TestArgoAppName_format(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got != "acme-backend-production" {
-		t.Errorf("got %q, want %q", got, "acme-backend-production")
+	if want := "acme-backend-production-" + IdentityHash("acme", "backend", "production"); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
@@ -408,42 +349,6 @@ func TestStandardLabels_AsMap_independent_from_struct(t *testing.T) {
 // with the deprecated Labels() function (audit gap M04 #23 closure).
 
 // ---------------------------------------------------------------------------
-// GitRepoBindingName
-// ---------------------------------------------------------------------------
-
-func TestGitRepoBindingName_format(t *testing.T) {
-	got, err := GitRepoBindingName("tn-acme", "production")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "tn-acme-production" {
-		t.Errorf("got %q, want %q", got, "tn-acme-production")
-	}
-}
-
-func TestGitRepoBindingName_empty_tenant(t *testing.T) {
-	_, err := GitRepoBindingName("", "production")
-	if err == nil {
-		t.Error("should return error for empty tenant")
-	}
-}
-
-func TestGitRepoBindingName_empty_env(t *testing.T) {
-	_, err := GitRepoBindingName("tn-acme", "")
-	if err == nil {
-		t.Error("should return error for empty env")
-	}
-}
-
-func TestGitRepoBindingName_too_long(t *testing.T) {
-	// tenantName(30) + "-" + envName(33) = 64 chars, exceeds 63
-	_, err := GitRepoBindingName(strings.Repeat("a", 30), strings.Repeat("b", 33))
-	if err == nil {
-		t.Error("should return error when combined name exceeds 63 chars")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // ArgoRepoSecretName
 // ---------------------------------------------------------------------------
 
@@ -495,33 +400,18 @@ func TestDeterminism_all_functions(t *testing.T) {
 
 		// Preview is not special in the naming layer: it is the triple like any other environment.
 		pn, _ := Namespace("acme", "api", "preview-pr-42")
-		if pn != "loop-runtime-acme-api-preview-pr-42" {
+		if pn != "loop-runtime-acme-api-preview-pr-42-"+IdentityHash("acme", "api", "preview-pr-42") {
 			t.Fatalf("Namespace (preview) not deterministic on iteration %d", i)
 		}
 
-		rn, _ := RepoName("acme", "api")
-		if rn != "acme-api" {
-			t.Fatalf("RepoName not deterministic on iteration %d", i)
-		}
-
-		gn, _ := GitOpsRepoName("acme", "api", "prod")
-		if gn != "acme-api-prod" {
-			t.Fatalf("GitOpsRepoName not deterministic on iteration %d", i)
-		}
-
 		an, _ := ArgoAppName("acme", "api", "prod")
-		if an != "acme-api-prod" {
+		if an != "acme-api-prod-"+IdentityHash("acme", "api", "prod") {
 			t.Fatalf("ArgoAppName not deterministic on iteration %d", i)
 		}
 
 		cn, _ := CertSecretName("api-prod.example.com")
 		if cn != "api-prod-example-com-tls" {
 			t.Fatalf("CertSecretName not deterministic on iteration %d", i)
-		}
-
-		grb, _ := GitRepoBindingName("tn-acme", "prod")
-		if grb != "tn-acme-prod" {
-			t.Fatalf("GitRepoBindingName not deterministic on iteration %d", i)
 		}
 
 		ars, _ := ArgoRepoSecretName("tn-acme")
@@ -660,8 +550,8 @@ func TestEnvironmentCRName_includesTheProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnvironmentCRName: %v", err)
 	}
-	if got != "tn-acme-backend-production" {
-		t.Errorf("EnvironmentCRName = %q, want %q", got, "tn-acme-backend-production")
+	if want := "tn-acme-backend-production-" + IdentityHash("tn-acme", "backend", "production"); got != want {
+		t.Errorf("EnvironmentCRName = %q, want %q", got, want)
 	}
 }
 
@@ -710,41 +600,5 @@ func TestAppCertSecretName_emptyArgumentFailsLoudly(t *testing.T) {
 	}
 	if _, err := AppCertSecretName("alpha", ""); err == nil {
 		t.Error("an empty app must fail loudly")
-	}
-}
-
-// getloopscale/loop-runtime#434: the environment name that fits depends on the tenant and
-// project, and MaxEnvNameLength is the bound Namespace enforces.
-func TestMaxEnvNameLengthIsTheLongestNameNamespaceAccepts(t *testing.T) {
-	cases := []struct{ tenant, project string }{
-		{"tn-45a2c14357926ced", "staging-validate"},
-		{"tn-test-123", "web"},
-		{"t", "p"},
-	}
-	for _, c := range cases {
-		longest := MaxEnvNameLength(c.tenant, c.project)
-		if longest < 1 {
-			t.Fatalf("MaxEnvNameLength(%q, %q) = %d, want a positive length", c.tenant, c.project, longest)
-		}
-		if _, err := Namespace(c.tenant, c.project, strings.Repeat("e", longest)); err != nil {
-			t.Errorf("Namespace with a %d-character environment name: %v", longest, err)
-		}
-		if _, err := Namespace(c.tenant, c.project, strings.Repeat("e", longest+1)); err == nil {
-			t.Errorf("Namespace with a %d-character environment name fitted, want it refused", longest+1)
-		}
-	}
-}
-
-// The staging case from the issue: a 19-character tenant id and the project staging-validate
-// leave 13 characters for the environment name.
-func TestMaxEnvNameLengthForTheStagingValidationProject(t *testing.T) {
-	if got := MaxEnvNameLength("tn-45a2c14357926ced", "staging-validate"); got != 13 {
-		t.Errorf("MaxEnvNameLength = %d, want 13", got)
-	}
-}
-
-func TestMaxEnvNameLengthIsNotPositiveWhenTheProjectLeavesNoRoom(t *testing.T) {
-	if got := MaxEnvNameLength("tn-45a2c14357926ced", strings.Repeat("p", 30)); got > 0 {
-		t.Errorf("MaxEnvNameLength = %d, want 0 or less", got)
 	}
 }

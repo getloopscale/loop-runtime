@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // --- Test doubles for RollbackOrchestrator ---
@@ -455,7 +456,7 @@ func TestRollback_URLGeneration(t *testing.T) {
 	}
 	// The canonical host the IngressRoute serves (naming.AppURL), not the legacy
 	// "{project}-{env}.{domain}" that Traefik answered with 404 (loop-console#159).
-	expected := "https://tn-1-proj-1-web-staging.dev.getloopscale.com"
+	expected := naming.AppURL("tn-1", "proj-1", "web", "staging", "dev.getloopscale.com")
 	if result.URL != expected {
 		t.Errorf("URL = %q, want %q", result.URL, expected)
 	}
@@ -632,7 +633,7 @@ func TestRollback_URLPrefersThePublicDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if want := "https://tn-1-proj-1-web-production.apps.example.com"; result.URL != want {
+	if want := naming.AppURL("tn-1", "proj-1", "web", "production", "apps.example.com"); result.URL != want {
 		t.Errorf("URL = %q, want %q", result.URL, want)
 	}
 }

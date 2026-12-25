@@ -282,7 +282,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || env-name-split || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -295,6 +295,8 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 # mcp-platform, webhooks, probe-failure) are on different identities, so no two groups deploy to one
 # project. Two projects of one team deploying at the same time is a journey of its own,
 # gitops-pair (#447). Journeys that share other state share a group:
+#   - env-name-split runs on gitops-pair's identity, one after the other, because its two
+#     projects take the project slots gitops-pair frees (#1387);
 #   - the `sample` journeys push to one fixture repository, whose GitHub installation is
 #     bound to the team of FIXTURE_IDENTITY (bind_fixture_installation);
 #   - app-lifecycle deletes its project at the end, and j10, j11 and j14 use that project;
@@ -311,7 +313,7 @@ JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || 
 export JOURNEY_GROUPS_MAX_PARALLEL
 JOURNEY_GROUPS=(
 "sample: j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25"
-"pair: gitops-pair"
+"pair: gitops-pair || env-name-split"
 "validate: app-lifecycle || j10 || j11 || j14"
 "validate: db-restore || db-entry || team-roles || connected-apps || artifacts || workspace || promptly-discussion || promptly-edge || s3-edge || s3-upload || trust-edge || sandbox || rag-edge || skills-edge || memory-edge || lens-judge || j13 || j02 || j04 || j15 || j01 || j05 || j07 || j18 || j22 || console-admin || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves"
 "webhooks: webhooks"

@@ -13,7 +13,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-jobs
-  namespace: loop-runtime-tenant-a-shop-worker-auto
+  namespace: loop-runtime-tenant-a-shop-worker-auto-jjwfyd4jtobj
 spec:
   minReadySeconds: 10
   progressDeadlineSeconds: 210
@@ -101,7 +101,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-jobs-pdb
-  namespace: loop-runtime-tenant-a-shop-worker-auto
+  namespace: loop-runtime-tenant-a-shop-worker-auto-jjwfyd4jtobj
 spec:
   maxUnavailable: 1
   selector:
@@ -123,7 +123,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-jobs-scaledobject
-  namespace: loop-runtime-tenant-a-shop-worker-auto
+  namespace: loop-runtime-tenant-a-shop-worker-auto-jjwfyd4jtobj
 spec:
   maxReplicaCount: 4
   minReplicaCount: 1

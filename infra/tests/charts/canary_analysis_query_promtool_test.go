@@ -55,7 +55,7 @@ func TestCanaryAnalysisQueryScoresErrorsAsZero(t *testing.T) {
 	if query == "" {
 		t.Fatal("the canary-manual fixture holds no AnalysisTemplate with one metric")
 	}
-	const service = "loop-runtime-tenant-a-shop-canary-manual-shop-api-canary-8080@kubernetescrd"
+	const service = "loop-runtime-tenant-a-shop-canary-manual-ebdzcgqyls4s-shop-api-canary-8080@kubernetescrd"
 	if !strings.Contains(query, `service="`+service+`"`) {
 		t.Fatalf("the query does not select %s: %s", service, query)
 	}

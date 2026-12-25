@@ -165,8 +165,8 @@ func TestLoopRuntimeApplicationCRName_LongInputsTruncated(t *testing.T) {
 	}
 	parts := strings.Split(name, "-")
 	suffix := parts[len(parts)-1]
-	if len(suffix) != 8 {
-		t.Errorf("expected 8-char hash suffix after truncation, got %q (len=%d)", suffix, len(suffix))
+	if len(suffix) != naming.IdentityHashLength {
+		t.Errorf("expected a %d-char hash suffix after truncation, got %q (len=%d)", naming.IdentityHashLength, suffix, len(suffix))
 	}
 }
 
@@ -201,8 +201,8 @@ func TestLoopRuntimeApplicationCRName(t *testing.T) {
 	}
 	parts := strings.Split(name1, "-")
 	suffix := parts[len(parts)-1]
-	if len(suffix) != 8 {
-		t.Errorf("expected 8-char hash suffix, got %q (len=%d)", suffix, len(suffix))
+	if len(suffix) != naming.IdentityHashLength {
+		t.Errorf("expected a %d-char hash suffix, got %q (len=%d)", naming.IdentityHashLength, suffix, len(suffix))
 	}
 }
 

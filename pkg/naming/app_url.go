@@ -4,35 +4,23 @@ import (
 	"fmt"
 )
 
-// AppHostname returns the canonical internal hostname for a deployed app in
-// a permanent environment (production, staging, etc.). It is the single
-// source of truth previously inlined at
-// `api/internal/manifests/renderer_helpers.go:appHostname` (used by the
-// IngressRoute renderer) AND missing entirely at
-// `api/internal/routes/status.go:252` (which emitted a simplified
-// `<projectID>-<envName>.<baseDomain>` that did NOT match the IngressRoute
-// Host rule — the J-25 sponsor walkthrough LIVE catch on 2026-06-12).
+// AppSubdomain is the DNS label of a deployed app's hostname under the apps domain:
+// "{tenant}-{project}-{app}-{env}" cut to what fits, then "-" and
+// IdentityHash(tenant, project, app, env). It is at most 63 characters and never
+// ends with a hyphen.
 //
-// Format: "{tenantID}-{projectID}-{appName}-{envName}.{baseDomain}"
-//
-// RFC 1123 hard cap: the subdomain label MUST stay <= 63 chars and MUST NOT
-// end with a hyphen. Long inputs are truncated then right-trimmed of
-// trailing hyphens. Truncation is an exceptional path (typical inputs
-// produce ~30-40 char labels) but the cap is part of the contract — mirrors
-// PreviewSubdomain in preview.go.
-//
-// Cross-references:
-//   - `pkg/naming.PreviewSubdomain` (canonical formula for ephemeral PR previews)
-//   - `api/internal/manifests/renderer_helpers.go:appHostname` (delegates here post-refactor)
-//   - `api/internal/routes/status.go` (must call this to align status.url with IngressRoute)
-//
-// Plan: 2026-06-12-dashboard-journey-j25-live-url-discoverability (FAANG-level
-// canonical fix discovered during sponsor LIVE walkthrough — the simplified
-// formula at status.go:252 produced URLs that DNS+TLS+Caddy delivered correctly
-// but Traefik couldn't match against the canonical IngressRoute Host).
+// The hash is what tells two apps apart. Joined and cut alone, (shop, api-v2) and
+// (shop-api, v2) shared a hostname (getloopscale/loop-runtime#1387), and so did two
+// app names that differ only past the 63rd character (#796).
+func AppSubdomain(tenantID, projectID, appName, envName string) string {
+	return IdentityName("", tenantID+"-"+projectID+"-"+appName+"-"+envName, MaxKubernetesNameLength, tenantID, projectID, appName, envName)
+}
+
+// AppHostname returns the hostname of a deployed app: "{AppSubdomain}.{baseDomain}".
+// The IngressRoute renderer, the status and release paths and the app operator all
+// derive the host from here, so status.url names the host Traefik routes (J-25).
 func AppHostname(tenantID, projectID, appName, envName, baseDomain string) string {
-	subdomain := fmt.Sprintf("%s-%s-%s-%s", tenantID, projectID, appName, envName)
-	return fmt.Sprintf("%s.%s", truncateLabel(subdomain, MaxKubernetesNameLength), baseDomain)
+	return AppSubdomain(tenantID, projectID, appName, envName) + "." + baseDomain
 }
 
 // AppURL composes the full public URL exposed to users for a permanent

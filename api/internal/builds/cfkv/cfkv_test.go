@@ -83,18 +83,6 @@ func TestClient_Get_NotFound_ReturnsNil(t *testing.T) {
 	}
 }
 
-func TestSubdomain_TrailingHyphenTrimmed(t *testing.T) {
-	// When truncation cuts in the middle of a hyphen-separated name,
-	// the trailing hyphen should be trimmed.
-	result := Subdomain("tn-long-tenant", "long-project-name-here", "my-app", "prod")
-	if len(result) > 63 {
-		t.Errorf("length = %d, must be <= 63", len(result))
-	}
-	if strings.HasSuffix(result, "-") {
-		t.Error("subdomain should not end with a hyphen")
-	}
-}
-
 func TestClient_ListKeys_ContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

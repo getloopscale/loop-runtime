@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/infra/scripts/seed"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // A journey that builds the two-segment "loop-runtime-<tenant>-<env>" name inspects a
@@ -24,7 +25,7 @@ func TestE2ENamespaceIsTheTenantProjectEnvTriple(t *testing.T) {
 	if err != nil {
 		t.Fatalf("e2eNamespace: %v", err)
 	}
-	if want := "loop-runtime-" + seed.TenantID + "-shop-production"; ns != want {
+	if want := "loop-runtime-" + seed.TenantID + "-shop-production-" + naming.IdentityHash(seed.TenantID, "shop", "production"); ns != want {
 		t.Fatalf("e2eNamespace = %q, want %q", ns, want)
 	}
 }

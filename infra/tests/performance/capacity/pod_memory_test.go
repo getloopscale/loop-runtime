@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/infra/tests/performance/load"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // TestCapacityPodMemoryByFramework validates the cell-budget.md assumption:
@@ -159,17 +160,15 @@ func TestCapacityPodMemoryByFramework(t *testing.T) {
 		time.Sleep(stabilizeWait)
 
 		// Measure memory via kubectl top.
-		ns := fmt.Sprintf("%s-%s-production", tenant.TenantID, projectName)
+		ns, err := naming.Namespace(tenant.TenantID, projectName, "production")
+		if err != nil {
+			t.Logf("  ERROR namespace: %v", err)
+			continue
+		}
 		memMi, cpuMillis, podName, err := kubectlTopPod(ctx, runtimeCtx, ns)
 		if err != nil {
-			t.Logf("  ERROR kubectl top: %v (trying namespace variants...)", err)
-			// Try alternative namespace patterns.
-			ns = tenant.TenantID + "-production"
-			memMi, cpuMillis, podName, err = kubectlTopPod(ctx, runtimeCtx, ns)
-			if err != nil {
-				t.Logf("  ERROR kubectl top (alt ns): %v", err)
-				continue
-			}
+			t.Logf("  ERROR kubectl top in %s: %v", ns, err)
+			continue
 		}
 
 		t.Logf("  pod: %s — %d Mi, %d m CPU", podName, memMi, cpuMillis)

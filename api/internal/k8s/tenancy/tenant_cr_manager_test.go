@@ -483,11 +483,12 @@ func TestTenantCRManager_ListEnvironments_ReturnsProjectPerEntry(t *testing.T) {
 	}
 }
 
-// EC-4 pre-flight: a combined namespace `loop-runtime-<tenant>-<project>-<env>` over 63
-// chars fails BEFORE any client round-trip (fires on the naming validator).
+// EC-4 pre-flight: a namespace that cannot fit 63 characters fails BEFORE any client
+// round-trip (fires on the naming validator). The project and environment text is cut to
+// fit (#1387), so only a tenant id too long to leave room for the hash can overflow.
 func TestTenantCRManager_AddEnvironment_RejectsCombinedNamespaceOver63Chars(t *testing.T) {
 	mgr := newTenantMgr(t)
-	tenantID := "tn-08fa2ecedc3c7e"
+	tenantID := "tn-" + strings.Repeat("a", 40)
 	veryLongProject := "veryveryverylongprojectname-30"
 	envName := "staging-extra-12"
 

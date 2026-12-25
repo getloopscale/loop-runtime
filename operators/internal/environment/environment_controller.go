@@ -33,6 +33,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/tenantpolicy"
 	"github.com/getloopscale/loop-runtime/pkg/correlation"
 	"github.com/getloopscale/loop-runtime/pkg/domain"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -402,6 +403,16 @@ func (r *EnvironmentReconciler) reconcileDelete(ctx context.Context, env *loopru
 func (r *EnvironmentReconciler) pruneTenantEnvironmentEntry(ctx context.Context, env *loopruntimev1.Environment) error {
 	logger := log.FromContext(ctx)
 
+	// Only the CR the tuple names may take the tuple away. The tenant operator
+	// garbage-collects a CR whose name no longer matches pkg/naming (a CR written
+	// under an earlier formula, #1387) while the tuple is still in the spec: pruning
+	// it then would delete the live environment along with the stale CR.
+	if want, err := naming.EnvironmentCRName(env.Spec.TenantRef.Name, env.Spec.Project, env.Spec.Environment); err != nil || want != env.Name {
+		logger.Info("environment CR is not the one its tuple names; the tenant entry is kept",
+			"environment", env.Name, "project", env.Spec.Project, "tuple_cr", want)
+		return nil
+	}
+
 	var tenant loopruntimev1.Tenant
 	key := client.ObjectKey{Name: env.Spec.TenantRef.Name, Namespace: env.Namespace}
 	if err := r.Get(ctx, key, &tenant); err != nil {
@@ -483,16 +494,37 @@ func (r *EnvironmentReconciler) deleteNamespace(ctx context.Context, env *loopru
 		}
 		return false, fmt.Errorf("environment %s: get namespace %s in cell %q: %w", env.Name, nsName, cellID, err)
 	}
-	if ns.Labels[constants.LabelTenant] != env.Spec.TenantRef.Name {
-		// Not ours: never delete a namespace another tenant (or nobody) owns.
+	if !namespaceMayBeDeletedFor(ns.Labels, env) {
+		// Not ours: never delete a namespace another tenant, another environment
+		// (or nobody) owns.
 		return true, nil
 	}
 	if ns.DeletionTimestamp.IsZero() {
-		if err := runtimeClient.Delete(ctx, ns); err != nil && !errors.IsNotFound(err) {
+		// The UID of the read: a namespace deleted and made again for another
+		// environment since then is refused by the API server, not deleted.
+		uid := ns.UID
+		if err := runtimeClient.Delete(ctx, ns, client.Preconditions{UID: &uid}); err != nil && !errors.IsNotFound(err) && !errors.IsConflict(err) {
 			return false, err
 		}
 	}
 	return false, nil
+}
+
+// namespaceMayBeDeletedFor reports whether the namespace with these labels was made
+// for env: its tenant, project and environment labels all match, and this controller
+// made it. A namespace that carries another project or environment belongs to another
+// environment, and deleting it would take that environment's workloads (#1387).
+func namespaceMayBeDeletedFor(labels map[string]string, env *loopruntimev1.Environment) bool {
+	owner := naming.StandardLabels{Tenant: env.Spec.TenantRef.Name, Project: env.Spec.Project, Environment: env.Spec.Environment}
+	return madeForEnvironment(labels, owner)
+}
+
+// madeForEnvironment reports whether a namespace with these labels is the one this
+// controller made for owner. The controller label matters as much as the triple: the
+// preview of PR 42 and a permanent environment named preview-pr-42 carry the same
+// tenant, project and environment.
+func madeForEnvironment(labels map[string]string, owner naming.StandardLabels) bool {
+	return owner.Owns(labels) && labels[constants.LabelManagedBy] == constants.ManagedByEnvironmentController
 }
 
 // SetupEnvironmentControllerWithFactory registers the EnvironmentController.

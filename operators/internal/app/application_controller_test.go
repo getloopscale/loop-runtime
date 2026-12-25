@@ -45,9 +45,8 @@ var _ = Describe("ApplicationController", Ordered, func() {
 			project     = "myapi"
 			env         = "production"
 			serviceName = "myapi-svc"
-
-			routedHostname = "tn-acme-myapi-myapi-svc-production.dev.getloopscale.com"
 		)
+		routedHostname := naming.AppHostname(tenantRef, project, serviceName, env, "dev.getloopscale.com")
 
 		BeforeAll(func() {
 			app := newLoopRuntimeApplicationCR(appName, tenantRef, project, env, serviceName)
@@ -147,45 +146,6 @@ var _ = Describe("ApplicationController", Ordered, func() {
 		AfterAll(func() {
 			deleteAppWithFinalizer(appName)
 			// Also clean up the ExposedRoute (which now has a finalizer too)
-			route := &loopruntimev1.ExposedRoute{}
-			if err := k8sClient.Get(ctx, types.NamespacedName{Name: appName + "-route", Namespace: "default"}, route); err == nil {
-				_ = operatortest.UpdateWithRetry(ctx, k8sClient, route, func() {
-					route.Finalizers = nil
-				})
-				_ = k8sClient.Delete(ctx, route)
-			}
-		})
-	})
-
-	Context("when a CR written before spec.appName still holds the old default hostname", func() {
-		const (
-			appName     = "app-legacy-host"
-			tenantRef   = "tn-legacy"
-			project     = "shop"
-			env         = "production"
-			serviceName = "web"
-
-			legacyHostname = "shop-production.dev.getloopscale.com"
-			routedHostname = "tn-legacy-shop-web-production.dev.getloopscale.com"
-		)
-
-		BeforeAll(func() {
-			app := newLoopRuntimeApplicationCR(appName, tenantRef, project, env, serviceName)
-			app.Spec.AppName = ""
-			app.Spec.Hostname = legacyHostname
-			app.Labels = map[string]string{naming.LabelApp: serviceName}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-		})
-
-		It("should replace the old default with the routed hostname, reading the app from its label", func() {
-			withApp(appName, func(g Gomega, app *loopruntimev1.LoopRuntimeApplication) {
-				g.Expect(app.Spec.Hostname).To(Equal(routedHostname))
-				g.Expect(app.Status.URL).To(Equal("https://" + routedHostname))
-			})
-		})
-
-		AfterAll(func() {
-			deleteAppWithFinalizer(appName)
 			route := &loopruntimev1.ExposedRoute{}
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: appName + "-route", Namespace: "default"}, route); err == nil {
 				_ = operatortest.UpdateWithRetry(ctx, k8sClient, route, func() {

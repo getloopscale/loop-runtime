@@ -13,7 +13,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   minReadySeconds: 10
   progressDeadlineSeconds: 210
@@ -129,7 +129,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-pdb
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   maxUnavailable: 1
   selector:
@@ -151,7 +151,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   ports:
   - port: 8080
@@ -172,10 +172,10 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   dnsNames:
-  - tenant-a-shop-api-direct-auto.apps.example.com
+  - tenant-a-shop-api-direct-auto-4lt66txk6ztt.apps.example.com
   issuerRef:
     kind: ClusterIssuer
     name: letsencrypt
@@ -193,7 +193,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-body-limit
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   buffering:
     disableResponseBuffer: true
@@ -211,17 +211,17 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   entryPoints:
   - web
   - websecure
   routes:
   - kind: Rule
-    match: Host(`tenant-a-shop-api-direct-auto.apps.example.com`)
+    match: Host(`tenant-a-shop-api-direct-auto-4lt66txk6ztt.apps.example.com`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-direct-auto
+      namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
     services:
     - name: shop-api
       port: 8080
@@ -242,7 +242,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   dnsNames:
   - api.example.org
@@ -265,7 +265,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   entryPoints:
   - web
@@ -275,7 +275,7 @@ spec:
     match: Host(`api.example.org`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-direct-auto
+      namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
     services:
     - name: shop-api
       port: 8080
@@ -294,7 +294,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-scaledobject
-  namespace: loop-runtime-tenant-a-shop-direct-auto
+  namespace: loop-runtime-tenant-a-shop-direct-auto-abvl46unjwzr
 spec:
   maxReplicaCount: 5
   minReplicaCount: 2

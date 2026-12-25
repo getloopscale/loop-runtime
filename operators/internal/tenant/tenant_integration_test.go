@@ -55,7 +55,7 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 				for _, env := range []string{"production", "staging"} {
 					var ns corev1.Namespace
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-						Name: fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env),
+						Name: defaultProjectNamespace(tenantName, env),
 					}, &ns)).To(Succeed())
 					g.Expect(ns.Labels).To(HaveKeyWithValue("runtime.getloopscale.com/tenant", tenantName))
 					g.Expect(ns.Labels).To(HaveKeyWithValue("runtime.getloopscale.com/environment", env))
@@ -63,7 +63,7 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 					var quota corev1.ResourceQuota
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 						Name:      "tenant-quota",
-						Namespace: fmt.Sprintf("loop-runtime-%s-default-project-%s", tenantName, env),
+						Namespace: defaultProjectNamespace(tenantName, env),
 					}, &quota)).To(Succeed())
 					cpuVal := quota.Spec.Hard[corev1.ResourceRequestsCPU]
 					g.Expect(cpuVal.String()).To(Equal("8"))
@@ -71,11 +71,11 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 
 				var sa corev1.ServiceAccount
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: "loop-runtime-deployer", Namespace: "loop-runtime-" + tenantName + "-default-project-production",
+					Name: "loop-runtime-deployer", Namespace: defaultProjectNamespace(tenantName, "production"),
 				}, &sa)).To(Succeed())
 
 				var policies networkingv1.NetworkPolicyList
-				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace("loop-runtime-"+tenantName+"-default-project-production"))).To(Succeed())
+				g.Expect(k8sClient.List(ctx, &policies, client.InNamespace(defaultProjectNamespace(tenantName, "production")))).To(Succeed())
 				g.Expect(len(policies.Items)).To(BeNumerically(">=", 3))
 			}, timeout, interval).Should(Succeed())
 
@@ -109,7 +109,7 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 				for _, env := range []string{"production", "staging"} {
 					var envCR loopruntimev1.Environment
 					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-						Name: tenantName + "-default-project-" + env, Namespace: "default",
+						Name: defaultProjectCR(tenantName, env), Namespace: "default",
 					}, &envCR)).To(Succeed())
 					g.Expect(envCR.Status.Phase).To(Equal(loopruntimev1.EnvironmentPhaseActive))
 				}
@@ -127,7 +127,7 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 			for _, env := range []string{"production", "staging"} {
 				envCR := &loopruntimev1.Environment{}
 				if err := k8sClient.Get(ctx, types.NamespacedName{
-					Name: tenantName + "-default-project-" + env, Namespace: "default",
+					Name: defaultProjectCR(tenantName, env), Namespace: "default",
 				}, envCR); err == nil {
 					_ = operatortest.UpdateWithRetry(ctx, k8sClient, envCR, func() {
 						envCR.Finalizers = nil
@@ -136,8 +136,8 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 				}
 			}
 			for _, nsName := range []string{
-				"loop-runtime-" + tenantName + "-default-project-production",
-				"loop-runtime-" + tenantName + "-default-project-staging",
+				defaultProjectNamespace(tenantName, "production"),
+				defaultProjectNamespace(tenantName, "staging"),
 				"build-" + tenantName,
 			} {
 				ns := &corev1.Namespace{}
@@ -202,10 +202,10 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 				})).To(Succeed())
 
 				var policies networkingv1.NetworkPolicyList
-				Expect(k8sClient.List(ctx, &policies, client.InNamespace("loop-runtime-"+tenantName+"-default-project-production"))).To(Succeed())
+				Expect(k8sClient.List(ctx, &policies, client.InNamespace(defaultProjectNamespace(tenantName, "production")))).To(Succeed())
 
 				var quotas corev1.ResourceQuotaList
-				Expect(k8sClient.List(ctx, &quotas, client.InNamespace("loop-runtime-"+tenantName+"-default-project-production"))).To(Succeed())
+				Expect(k8sClient.List(ctx, &quotas, client.InNamespace(defaultProjectNamespace(tenantName, "production")))).To(Succeed())
 
 				return len(nsList.Items), len(policies.Items), len(quotas.Items)
 			}
@@ -281,7 +281,7 @@ var _ = Describe("TenantController Integration", Ordered, func() {
 			}, "10s", "500ms").Should(Succeed())
 
 			// Verify Role now includes secrets
-			expectDeployerRoleHasResource("loop-runtime-"+tenantName+"-default-project-production", "secrets")
+			expectDeployerRoleHasResource(defaultProjectNamespace(tenantName, "production"), "secrets")
 		})
 
 		AfterAll(func() {

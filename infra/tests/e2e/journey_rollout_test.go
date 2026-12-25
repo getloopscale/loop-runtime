@@ -35,8 +35,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-
-	"github.com/getloopscale/loop-runtime/infra/scripts/seed"
 )
 
 // argoRolloutsInstalled reports whether the Rollout CRD is registered on
@@ -74,10 +72,6 @@ var _ = Describe("Journey 13: Progressive Delivery (canary)", Ordered, Label("jo
 		}
 		seedE2E()
 
-		// Host is computed but not used in the assertion specs below — they
-		// query the Rollout/TraefikService directly. Project name + tenant
-		// suffice for kubectl scoping.
-		_ = seed.TenantID + "-" + project + "-" + app + "-" + env + "." + e2eBaseDomain()
 		ensureProjectDeleted(project)
 		// Dedicated fixture (project=rollout-canary-app) so this Describe
 		// does not collide with journey 01's solo-deploy (project=solo-server)

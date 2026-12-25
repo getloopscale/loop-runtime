@@ -219,8 +219,8 @@ func (r *ApplicationReconciler) patchStatus(ctx context.Context, app, base *loop
 	return r.Status().Patch(ctx, app, client.MergeFrom(base))
 }
 
-// reconcileHostname persists the routed hostname when spec.hostname is unset or
-// still holds the controller's old default (see hostnameToAssign).
+// reconcileHostname persists the routed hostname when spec.hostname is unset
+// (see hostnameToAssign).
 func (r *ApplicationReconciler) reconcileHostname(ctx context.Context, req ctrl.Request, app *loopruntimev1.LoopRuntimeApplication) error {
 	hostname, assign, err := hostnameToAssign(app, r.BaseDomain)
 	if err != nil {

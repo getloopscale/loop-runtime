@@ -28,7 +28,7 @@ func TestAnEnvironmentAddedAgainWhileTheOldOneTerminatesKeepsItsTuple(t *testing
 	s := environmentTestScheme(t)
 	terminatingNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:       "loop-runtime-tn-shop-shop-staging",
-		Labels:     map[string]string{constants.LabelTenant: "tn-shop"},
+		Labels:     map[string]string{constants.LabelTenant: "tn-shop", constants.LabelProject: "shop", constants.LabelEnvironment: "staging"},
 		Finalizers: []string{"kubernetes"},
 	}}
 	cl := fake.NewClientBuilder().
@@ -37,7 +37,7 @@ func TestAnEnvironmentAddedAgainWhileTheOldOneTerminatesKeepsItsTuple(t *testing
 		WithStatusSubresource(&loopruntimev1.Environment{}, &loopruntimev1.Tenant{}).
 		Build()
 	r := &EnvironmentReconciler{Client: cl, RuntimeFactory: cellrouting.NewStaticRuntimeClientFactory(cl), Scheme: s}
-	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: "env-shop-staging", Namespace: "default"}}
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Name: stagingCRName, Namespace: "default"}}
 	tenantKey := types.NamespacedName{Name: "tn-shop", Namespace: "default"}
 
 	// First pass: the namespace is still there, and the tuple leaves the Tenant.

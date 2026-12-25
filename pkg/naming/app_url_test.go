@@ -33,7 +33,7 @@ func TestAppHostname_canonical_full_formula(t *testing.T) {
 			appName:   "api",
 			envName:   "production",
 			base:      "loop-runtime.local",
-			want:      "tn-82988ea9aef248ef-sample-api-production.loop-runtime.local",
+			want:      "tn-82988ea9aef248ef-sample-api-production-" + IdentityHash("tn-82988ea9aef248ef", "sample", "api", "production") + ".loop-runtime.local",
 		},
 		{
 			name:      "public domain (dev-public prod-dev wildcard)",
@@ -42,7 +42,7 @@ func TestAppHostname_canonical_full_formula(t *testing.T) {
 			appName:   "api",
 			envName:   "production",
 			base:      "prod-dev.getloopscale.app",
-			want:      "tn-82988ea9aef248ef-sample-api-production.prod-dev.getloopscale.app",
+			want:      "tn-82988ea9aef248ef-sample-api-production-" + IdentityHash("tn-82988ea9aef248ef", "sample", "api", "production") + ".prod-dev.getloopscale.app",
 		},
 		{
 			name:      "staging env",
@@ -51,7 +51,7 @@ func TestAppHostname_canonical_full_formula(t *testing.T) {
 			appName:   "web",
 			envName:   "staging",
 			base:      "loop-runtime.local",
-			want:      "tn-abc-foo-web-staging.loop-runtime.local",
+			want:      "tn-abc-foo-web-staging-" + IdentityHash("tn-abc", "foo", "web", "staging") + ".loop-runtime.local",
 		},
 	}
 	for _, tc := range cases {
@@ -98,7 +98,7 @@ func TestAppHostname_truncates_over_63_chars_rfc1123(t *testing.T) {
 
 func TestAppURL_https_scheme_and_publicDomain(t *testing.T) {
 	got := AppURL("tn-82988ea9aef248ef", "sample", "api", "production", "prod-dev.getloopscale.app")
-	want := "https://tn-82988ea9aef248ef-sample-api-production.prod-dev.getloopscale.app"
+	want := "https://tn-82988ea9aef248ef-sample-api-production-" + IdentityHash("tn-82988ea9aef248ef", "sample", "api", "production") + ".prod-dev.getloopscale.app"
 	if got != want {
 		t.Fatalf("AppURL = %q; want %q", got, want)
 	}
@@ -124,7 +124,8 @@ func TestAppURL_consistent_with_AppHostname(t *testing.T) {
 // An empty trailing part leaves a trailing hyphen, which RFC 1123 forbids;
 // the label is trimmed even when it is well under the cap.
 func TestAppHostname_trims_a_trailing_hyphen_without_truncating(t *testing.T) {
-	if got := AppHostname("tn-a", "shop", "web", "", "apps.example.com"); got != "tn-a-shop-web.apps.example.com" {
+	want := "tn-a-shop-web-" + IdentityHash("tn-a", "shop", "web", "") + ".apps.example.com"
+	if got := AppHostname("tn-a", "shop", "web", "", "apps.example.com"); got != want {
 		t.Fatalf("got %q", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/status/statushttp"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // fakeStatusProjectStore implements routes.StatusProjectStore for testing.
@@ -149,8 +150,8 @@ func TestStatusRoute(t *testing.T) {
 		// `<tenantID>-<projectID>-<appName>-<envName>.<publicDomain>`
 		// (J-25 sponsor walkthrough 2026-06-12 catches #21+#22 — closes the
 		// mismatch between status.url and the IngressRoute Host rule).
-		if resp["url"] != "https://acme-my-app-web-production.dev.getloopscale.com" {
-			t.Errorf("expected canonical url 'https://acme-my-app-web-production.dev.getloopscale.com', got '%v'", resp["url"])
+		if want := naming.AppURL("acme", "my-app", "web", "production", "dev.getloopscale.com"); resp["url"] != want {
+			t.Errorf("expected canonical url %q, got '%v'", want, resp["url"])
 		}
 
 		lastBuild, ok := resp["last_build"].(map[string]interface{})

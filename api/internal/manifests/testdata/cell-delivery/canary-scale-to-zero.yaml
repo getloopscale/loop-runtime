@@ -13,7 +13,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   progressDeadlineSeconds: 300
   replicas: 1
@@ -142,7 +142,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-pdb
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   maxUnavailable: 1
   selector:
@@ -164,7 +164,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-stable
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   ports:
   - port: 8080
@@ -187,7 +187,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-canary
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   ports:
   - port: 8080
@@ -210,7 +210,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   weighted:
     services:
@@ -233,7 +233,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-canary-analysis
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   metrics:
   - consecutiveErrorLimit: 4
@@ -246,8 +246,8 @@ spec:
     provider:
       prometheus:
         address: http://prometheus.monitoring:9090
-        query: (sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd",code!~"5.."}[2m]))
-          or vector(0)) / sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-shop-api-canary-8080@kubernetescrd"}[2m]))
+        query: (sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5-shop-api-canary-8080@kubernetescrd",code!~"5.."}[2m]))
+          or vector(0)) / sum(rate(traefik_service_requests_total{service="loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5-shop-api-canary-8080@kubernetescrd"}[2m]))
     successCondition: len(result) > 0 && !isNaN(result[0]) && result[0] >= 0.95
 ---
 apiVersion: cert-manager.io/v1
@@ -262,10 +262,10 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-shop-api
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   dnsNames:
-  - tenant-a-shop-api-canary-zero.apps.example.com
+  - tenant-a-shop-api-canary-zero-xl4kndrnfoo6.apps.example.com
   issuerRef:
     kind: ClusterIssuer
     name: letsencrypt
@@ -283,7 +283,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-body-limit
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   buffering:
     disableResponseBuffer: true
@@ -301,11 +301,11 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-route
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   headers:
     customRequestHeaders:
-      X-LoopScale-Route: loop-runtime-tenant-a-shop-canary-zero/shop-api
+      X-LoopScale-Route: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5/shop-api
 ---
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
@@ -319,19 +319,19 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   entryPoints:
   - web
   - websecure
   routes:
   - kind: Rule
-    match: Host(`tenant-a-shop-api-canary-zero.apps.example.com`)
+    match: Host(`tenant-a-shop-api-canary-zero-xl4kndrnfoo6.apps.example.com`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-canary-zero
+      namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
     - name: shop-api-route
-      namespace: loop-runtime-tenant-a-shop-canary-zero
+      namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
     services:
     - name: interceptor
       port: 8080
@@ -352,7 +352,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: tls-cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   dnsNames:
   - api.example.org
@@ -375,7 +375,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: cd-api-example-org
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   entryPoints:
   - web
@@ -385,9 +385,9 @@ spec:
     match: Host(`api.example.org`)
     middlewares:
     - name: shop-api-body-limit
-      namespace: loop-runtime-tenant-a-shop-canary-zero
+      namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
     - name: shop-api-route
-      namespace: loop-runtime-tenant-a-shop-canary-zero
+      namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
     services:
     - name: interceptor
       port: 8080
@@ -408,7 +408,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api-scaledobject
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   cooldownPeriod: 300
   maxReplicaCount: 3
@@ -440,7 +440,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: shop-api
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   coldStart:
     maxPendingRequests: 500
@@ -448,7 +448,7 @@ spec:
   rules:
   - headers:
     - name: X-LoopScale-Route
-      value: loop-runtime-tenant-a-shop-canary-zero/shop-api
+      value: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5/shop-api
   scalingMetric:
     concurrency:
       targetValue: 100
@@ -474,7 +474,7 @@ metadata:
     runtime.getloopscale.com/project: shop
     runtime.getloopscale.com/tenant: tenant-a
   name: interceptor
-  namespace: loop-runtime-tenant-a-shop-canary-zero
+  namespace: loop-runtime-tenant-a-shop-canary-zero-a27mhrejzpf5
 spec:
   externalName: keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local
   ports:

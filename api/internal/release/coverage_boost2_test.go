@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -381,7 +382,7 @@ func TestReleaseAppsToActivationApps_PublicDomainPreferredOverBase_M61(t *testin
 	if len(apps) != 1 {
 		t.Fatalf("expected 1 app, got %d", len(apps))
 	}
-	wantURL := "https://tn-cb13ca5299a9391a-loopzerokit-example-app-preview.prod-dev.getloopscale.app"
+	wantURL := naming.AppURL("tn-cb13ca5299a9391a", "loopzerokit-example", "app", "preview", "prod-dev.getloopscale.app")
 	if apps[0].URL != wantURL {
 		t.Errorf("#61 regression: got URL %q, want %q (publicDomain MUST be preferred over .loop-runtime.local)",
 			apps[0].URL, wantURL)
@@ -406,7 +407,7 @@ func TestReleaseAppsToActivationApps_FallsBackToBaseDomainWhenPublicEmpty_M61(t 
 		Apps:        appsJSON,
 	}
 	apps := releaseAppsToActivationApps(release, "dev.getloopscale.com", "")
-	wantURL := "https://tn-acme-my-app-app-production.dev.getloopscale.com"
+	wantURL := naming.AppURL("tn-acme", "my-app", "app", "production", "dev.getloopscale.com")
 	if apps[0].URL != wantURL {
 		t.Errorf("expected fallback URL %q, got %q", wantURL, apps[0].URL)
 	}

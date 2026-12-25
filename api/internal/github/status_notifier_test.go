@@ -6,6 +6,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	"io"
 	"log/slog"
 	"net/http"
@@ -61,7 +62,7 @@ func TestOnBuildSucceededLinksToTheDeployedAppsRealURL(t *testing.T) {
 	n.OnBuildSucceeded(context.Background(), "tn-1", "shop", "build-1", "production")
 
 	// Assert
-	if want := "https://tn-1-shop-checkout-production.getloopscale.app"; (*got)["target_url"] != want {
+	if want := naming.AppURL("tn-1", "shop", "checkout", "production", "getloopscale.app"); (*got)["target_url"] != want {
 		t.Errorf("target_url = %q, want %q", (*got)["target_url"], want)
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/metrics"
@@ -212,15 +211,4 @@ func (c *Client) ListKeys(ctx context.Context) ([]string, error) {
 	}
 
 	return allKeys, nil
-}
-
-// Subdomain builds the flat subdomain key from tenant/project/app/env.
-// Format: {tenant}-{project}-{app}-{env} (max 63 chars, RFC 1123).
-func Subdomain(tenantID, projectID, appName, environment string) string {
-	subdomain := fmt.Sprintf("%s-%s-%s-%s", tenantID, projectID, appName, environment)
-	if len(subdomain) > 63 {
-		subdomain = subdomain[:63]
-	}
-	subdomain = strings.TrimRight(subdomain, "-")
-	return subdomain
 }

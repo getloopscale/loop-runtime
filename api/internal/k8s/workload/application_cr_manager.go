@@ -11,10 +11,7 @@ package workload
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"strings"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -120,25 +117,13 @@ func (m *ApplicationCRManager) EnsureLoopRuntimeApplication(ctx context.Context,
 // maxK8sNameLen is the maximum length for a Kubernetes metadata.name field.
 const maxK8sNameLen = 253
 
-// loopRuntimeApplicationCRName computes a deterministic, collision-free name for a LoopRuntimeApplication CR.
-// Uses a short hash suffix to avoid ambiguity when component names contain hyphens.
-// The name is truncated to 253 chars (K8s limit) if needed, preserving the hash suffix.
-// Example: "tn-loop-runtime-my-project-api-production-a1b2c3d4"
+// loopRuntimeApplicationCRName computes a deterministic, collision-free name for a
+// LoopRuntimeApplication CR: "{tenant}-{project}-{app}-{env}" cut to fit 253
+// characters, then the pkg/naming IdentityHash of the four parts, which keeps
+// (my-app, web) and (my, app-web) apart.
+// Example: "tn-loop-runtime-my-project-api-production-<12 characters>"
 func loopRuntimeApplicationCRName(tenant, project, app, env string) string {
-	// The hash input uses pipe separators to guarantee uniqueness even when
-	// components contain hyphens (e.g., project="my-app" vs project="my", app="app").
-	hashInput := fmt.Sprintf("%s|%s|%s|%s", tenant, project, app, env)
-	h := sha256.Sum256([]byte(hashInput))
-	suffix := hex.EncodeToString(h[:4]) // 8 hex chars = 4 bytes, collision-resistant
-
-	prefix := fmt.Sprintf("%s-%s-%s-%s", tenant, project, app, env)
-	// Truncate prefix if full name would exceed K8s limit (prefix + "-" + suffix).
-	if len(prefix)+1+len(suffix) > maxK8sNameLen {
-		prefix = prefix[:maxK8sNameLen-1-len(suffix)]
-		// Trim trailing hyphens to keep the name a valid RFC 1123 subdomain.
-		prefix = strings.TrimRight(prefix, "-")
-	}
-	return prefix + "-" + suffix
+	return naming.IdentityName("", tenant+"-"+project+"-"+app+"-"+env, maxK8sNameLen, tenant, project, app, env)
 }
 
 // buildLoopRuntimeApplicationCR constructs a typed LoopRuntimeApplication CR matching the CRD

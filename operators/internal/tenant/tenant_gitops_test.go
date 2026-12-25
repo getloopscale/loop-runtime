@@ -80,14 +80,14 @@ func TestCanonicalDestNamespace_UsesTheThreeSegmentFormula(t *testing.T) {
 			tenant:  "tn-08fa2ecedc3c7e77",
 			project: "sample",
 			env:     "production",
-			want:    "loop-runtime-tn-08fa2ecedc3c7e77-sample-production",
+			want:    testNamespace("tn-08fa2ecedc3c7e77", "sample", "production"),
 		},
 		{
 			name:    "canonical: preview env name (preview-pr-N)",
 			tenant:  "acme",
 			project: "webapp",
 			env:     "preview-pr-42",
-			want:    "loop-runtime-acme-webapp-preview-pr-42",
+			want:    testNamespace("acme", "webapp", "preview-pr-42"),
 		},
 		{
 			// T2.1 RED: empty project must error (was M1 fallback pre-T2.1).
@@ -192,7 +192,7 @@ func TestBuildAppProjectDestNamespaces(t *testing.T) {
 			envs: []loopruntimev1.TenantEnvironmentEntry{
 				{Name: "production", Cluster: "workload", Project: "myproject"},
 			},
-			want: []string{"loop-runtime-tn-test-myproject-production"},
+			want: []string{testNamespace("tn-test", "myproject", "production")},
 		},
 		{
 			name: "two projects each with production — Cartesian emits 2 M2 destinations (LIVE T6.1 workaround codified)",
@@ -201,8 +201,8 @@ func TestBuildAppProjectDestNamespaces(t *testing.T) {
 				{Name: "production", Cluster: "workload", Project: "proj-b"},
 			},
 			want: []string{
-				"loop-runtime-tn-test-proj-a-production",
-				"loop-runtime-tn-test-proj-b-production",
+				testNamespace("tn-test", "proj-a", "production"),
+				testNamespace("tn-test", "proj-b", "production"),
 			},
 		},
 		{
@@ -213,9 +213,9 @@ func TestBuildAppProjectDestNamespaces(t *testing.T) {
 				{Name: "dev", Cluster: "workload", Project: "myapp"},
 			},
 			want: []string{
-				"loop-runtime-tn-test-myapp-production",
-				"loop-runtime-tn-test-myapp-staging",
-				"loop-runtime-tn-test-myapp-dev",
+				testNamespace("tn-test", "myapp", "production"),
+				testNamespace("tn-test", "myapp", "staging"),
+				testNamespace("tn-test", "myapp", "dev"),
 			},
 		},
 		{
@@ -227,8 +227,8 @@ func TestBuildAppProjectDestNamespaces(t *testing.T) {
 				{Spec: loopruntimev1.PreviewEnvironmentSpec{ProjectID: "myapp", PRNumber: 7}},
 			},
 			want: []string{
-				"loop-runtime-tn-test-myapp-production",
-				"loop-runtime-tn-test-myapp-preview-pr-7",
+				testNamespace("tn-test", "myapp", "production"),
+				testNamespace("tn-test", "myapp", "preview-pr-7"),
 			},
 		},
 		{
@@ -312,9 +312,9 @@ func TestPruneOrphanPreviewApps_RemovesAppsNoEnvironmentOrPreviewClaims(t *testi
 			envs:          []string{"production"},
 			activePreview: []int{1, 2},
 			existing: []string{
-				"tn-acme-default-project-production",
-				"tn-acme-default-project-preview-pr-1",
-				"tn-acme-default-project-preview-pr-2",
+				testArgoApp("tn-acme", "default-project", "production"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-1"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-2"),
 			},
 			wantDeleted: []string{},
 		},
@@ -324,11 +324,11 @@ func TestPruneOrphanPreviewApps_RemovesAppsNoEnvironmentOrPreviewClaims(t *testi
 			envs:          []string{"production"},
 			activePreview: []int{1},
 			existing: []string{
-				"tn-acme-default-project-production",
-				"tn-acme-default-project-preview-pr-1",
-				"tn-acme-default-project-preview-pr-2", // PR 2 closed -> orphan
+				testArgoApp("tn-acme", "default-project", "production"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-1"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-2"), // PR 2 closed -> orphan
 			},
-			wantDeleted: []string{"tn-acme-default-project-preview-pr-2"},
+			wantDeleted: []string{testArgoApp("tn-acme", "default-project", "preview-pr-2")},
 		},
 		{
 			name:          "prune multiple orphans, keep production + active preview",
@@ -336,16 +336,16 @@ func TestPruneOrphanPreviewApps_RemovesAppsNoEnvironmentOrPreviewClaims(t *testi
 			envs:          []string{"production"},
 			activePreview: []int{5},
 			existing: []string{
-				"tn-acme-default-project-production",
-				"tn-acme-default-project-preview-pr-3",
-				"tn-acme-default-project-preview-pr-4",
-				"tn-acme-default-project-preview-pr-5",
-				"tn-acme-default-project-staging-orphan",
+				testArgoApp("tn-acme", "default-project", "production"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-3"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-4"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-5"),
+				testArgoApp("tn-acme", "default-project", "staging-orphan"),
 			},
 			wantDeleted: []string{
-				"tn-acme-default-project-preview-pr-3",
-				"tn-acme-default-project-preview-pr-4",
-				"tn-acme-default-project-staging-orphan",
+				testArgoApp("tn-acme", "default-project", "preview-pr-3"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-4"),
+				testArgoApp("tn-acme", "default-project", "staging-orphan"),
 			},
 		},
 		{
@@ -358,7 +358,7 @@ func TestPruneOrphanPreviewApps_RemovesAppsNoEnvironmentOrPreviewClaims(t *testi
 			envs:          []string{"production"},
 			activePreview: []int{},
 			existing: []string{
-				"tn-acme-default-project-production",
+				testArgoApp("tn-acme", "default-project", "production"),
 				"tn-acme-production",
 			},
 			wantDeleted: []string{"tn-acme-production"},
@@ -377,11 +377,11 @@ func TestPruneOrphanPreviewApps_RemovesAppsNoEnvironmentOrPreviewClaims(t *testi
 			envs:          []string{"production", "staging"},
 			activePreview: []int{},
 			existing: []string{
-				"tn-acme-default-project-production",
-				"tn-acme-default-project-staging",
-				"tn-acme-default-project-preview-pr-99",
+				testArgoApp("tn-acme", "default-project", "production"),
+				testArgoApp("tn-acme", "default-project", "staging"),
+				testArgoApp("tn-acme", "default-project", "preview-pr-99"),
 			},
-			wantDeleted: []string{"tn-acme-default-project-preview-pr-99"},
+			wantDeleted: []string{testArgoApp("tn-acme", "default-project", "preview-pr-99")},
 		},
 	}
 	for _, tc := range cases {
@@ -489,8 +489,8 @@ func TestBuildApplicationSpecs_DistinctProjectsDoNotCollide(t *testing.T) {
 		t.Errorf("each Application must see only its project's subtree; got %d path(s) %v "+
 			"(gitea_pusher.go:136 writes to {env}/{project}/)", len(paths), paths)
 	}
-	if !names["tn-test-alpha-preview"] || !names["tn-test-beta-preview"] {
-		t.Errorf("the canonical format is {tenant}-{project}-{env} (pkg/naming.ArgoAppName); got %v", names)
+	if !names[testArgoApp("tn-test", "alpha", "preview")] || !names[testArgoApp("tn-test", "beta", "preview")] {
+		t.Errorf("the names must come from pkg/naming.ArgoAppName; got %v", names)
 	}
 }
 
@@ -570,8 +570,8 @@ func TestBuildEnvironmentCRNames_DistinctProjectsDoNotCollide(t *testing.T) {
 		t.Errorf("two projects in one environment need 2 Environment CRs; got %d %v — "+
 			"the losing project is left without namespace, RBAC and NetworkPolicy (#273)", len(names), names)
 	}
-	if !names["tn-test-alpha-preview"] || !names["tn-test-beta-preview"] {
-		t.Errorf("the canonical format is {tenant}-{project}-{env}; got %v", names)
+	if !names[testEnvironmentCR("tn-test", "alpha", "preview")] || !names[testEnvironmentCR("tn-test", "beta", "preview")] {
+		t.Errorf("the names must come from pkg/naming.EnvironmentCRName; got %v", names)
 	}
 }
 
@@ -613,5 +613,61 @@ func TestEnvironmentCRDesiredMatchesWhatIsCreated(t *testing.T) {
 	if len(desired) != len(tenant.Spec.Environments) {
 		t.Errorf("desired has %d names for %d environments — protection is missing or excess",
 			len(desired), len(tenant.Spec.Environments))
+	}
+}
+
+// testNamespace, testArgoApp and testEnvironmentCR are the pkg/naming names of a triple,
+// the ones the operator must emit.
+func testNamespace(tenant, project, env string) string {
+	return mustComposed(naming.Namespace(tenant, project, env))
+}
+
+func testArgoApp(tenant, project, env string) string {
+	return mustComposed(naming.ArgoAppName(tenant, project, env))
+}
+
+func testEnvironmentCR(tenant, project, env string) string {
+	return mustComposed(naming.EnvironmentCRName(tenant, project, env))
+}
+
+func mustComposed(name string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return name
+}
+
+// getloopscale/loop-runtime#1387: two entries whose project and environment split at
+// another hyphen get two Environment CRs and two Applications.
+func TestEntriesOfAProjectAndEnvironmentSplitAtAnotherHyphenGetTheirOwnCRsAndApplications(t *testing.T) {
+	r := &TenantReconciler{WorkloadClusterURL: "https://workload:6443"}
+	tenant := tenantWithEnvs(
+		loopruntimev1.TenantEnvironmentEntry{Name: "staging-validate", Cluster: "workload", Project: "shop"},
+		loopruntimev1.TenantEnvironmentEntry{Name: "validate", Cluster: "workload", Project: "shop-staging"},
+	)
+	crs, err := buildEnvironmentCRNames(tenant)
+	if err != nil {
+		t.Fatalf("buildEnvironmentCRNames: %v", err)
+	}
+	if len(crs) != 2 {
+		t.Errorf("Environment CR names = %v, want 2", crs)
+	}
+	specs, err := r.buildApplicationSpecs(tenant, nil, "http://gitea/tn-test-gitops.git")
+	if err != nil {
+		t.Fatalf("buildApplicationSpecs: %v", err)
+	}
+	apps := map[string]bool{}
+	for _, s := range specs {
+		apps[s.Name] = true
+	}
+	if len(apps) != 2 {
+		t.Errorf("Application names = %v, want 2", apps)
+	}
+	dests, err := buildAppProjectDestNamespaces(tenant, nil)
+	if err != nil {
+		t.Fatalf("buildAppProjectDestNamespaces: %v", err)
+	}
+	if len(dests) != 2 || dests[0] == dests[1] {
+		t.Errorf("AppProject destinations = %v, want 2 distinct namespaces", dests)
 	}
 }

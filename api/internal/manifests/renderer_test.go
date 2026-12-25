@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 	sigsyaml "sigs.k8s.io/yaml"
 )
 
@@ -248,7 +249,7 @@ func TestRender_Hostname(t *testing.T) {
 
 	result, _ := Render(input)
 
-	expectedHost := "acme-webapp-api-production.getloopscale.app.com"
+	expectedHost := naming.AppHostname("acme", "webapp", "api", "production", "getloopscale.app.com")
 	if !strings.Contains(result, expectedHost) {
 		t.Errorf("expected hostname %q in IngressRoute", expectedHost)
 	}

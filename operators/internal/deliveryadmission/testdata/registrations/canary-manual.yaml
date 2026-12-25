@@ -15,11 +15,11 @@ spec:
   cellID: cell-0
   epoch: 1
   namespaces:
-  - name: loop-runtime-tenant-a-shop-canary-manual
+  - name: loop-runtime-tenant-a-shop-canary-manual-ebdzcgqyls4s
     uid: assigned-by-the-api-server
     role: App
   hosts:
-  - tenant-a-shop-api-canary-manual.apps.example.com
+  - tenant-a-shop-api-canary-manual-re2rog42k47a.apps.example.com
   - api.example.org
   executionProfile:
     serviceAccountName: loop-runtime-app
