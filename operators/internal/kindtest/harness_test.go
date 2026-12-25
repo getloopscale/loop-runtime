@@ -81,7 +81,8 @@ const (
 	externalSecretsUser = "system:serviceaccount:external-secrets:external-secrets"
 	// autoscalerUser is the user the HPA controller writes /scale as (kube-controller-manager
 	// with --use-service-account-credentials, kubeadm's default).
-	autoscalerUser = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
+	autoscalerUser   = "system:serviceaccount:kube-system:horizontal-pod-autoscaler"
+	kedaOperatorUser = "system:serviceaccount:keda:keda-operator"
 	// runLabel marks the namespaces of one run: the registrations that fence or hold
 	// cert-manager select them, so a run never acts on another run's namespaces.
 	runLabel = "kindtest.runtime.getloopscale.com/run"
@@ -116,6 +117,9 @@ var (
 	controllerAnswers = &answerLog{user: externalSecretsUser}
 	// scaleHolds holds a write of /scale by the HPA controller after the guard admitted it.
 	scaleHolds = &holdPoint{}
+	// kedaScaleHolds holds a write of /scale by KEDA's operator, which scales a workload below
+	// the minimum of its ScaledObject up to it without the HPA.
+	kedaScaleHolds = &holdPoint{}
 	// producerHolds holds a CREATE of a workload controller (a Pod, ReplicaSet, EndpointSlice
 	// or HorizontalPodAutoscaler) in this run's namespaces after admission.
 	producerHolds = &holdPoint{}
@@ -375,6 +379,7 @@ func startWebhooks(ctx context.Context) (func(), error) {
 	}
 	mux.Handle("/exclusive", exclusive)
 	mux.HandleFunc("/hold-scale", scaleHolds.serve)
+	mux.HandleFunc("/hold-keda-scale", kedaScaleHolds.serve)
 	mux.HandleFunc("/hold-producer", producerHolds.serve)
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}}
@@ -425,6 +430,17 @@ func startWebhooks(ctx context.Context) (func(), error) {
 		}},
 		NamespaceSelector: thisRun,
 		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "autoscaler", Expression: fmt.Sprintf("request.userInfo.username == %q", autoscalerUser)}},
+		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
+	})
+	// KEDA's operator's writes of /scale in this run's namespaces, which a test holds the same way.
+	hooks = append(hooks, admissionregistrationv1.ValidatingWebhook{
+		Name: "hold-keda-scale.kindtest.runtime.getloopscale.com", ClientConfig: url("/hold-keda-scale"),
+		Rules: []admissionregistrationv1.RuleWithOperations{{
+			Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Update},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"apps"}, APIVersions: []string{"*"}, Resources: []string{"deployments/scale"}, Scope: &namespaced},
+		}},
+		NamespaceSelector: thisRun,
+		MatchConditions:   []admissionregistrationv1.MatchCondition{{Name: "keda", Expression: fmt.Sprintf("request.userInfo.username == %q", kedaOperatorUser)}},
 		FailurePolicy:     &fail, SideEffects: &none, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	})
 	// The workload controllers' CREATEs of what they derive, which a test holds past the
