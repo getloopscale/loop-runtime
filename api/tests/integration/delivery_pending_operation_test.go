@@ -428,6 +428,34 @@ func TestDeliveryRequestAndTheTerminalTransitionInBothOrders(t *testing.T) {
 			t.Fatalf("the newer request = %+v, %v; want pending, superseding %s", got, reqErr, older)
 		}
 	})
+	t.Run("two requests, the later one first", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-race-two-rev", "cell-0")
+		running, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		secondTx, secondPID := f.begin(t, doutTenant)
+		if _, err := f.outbox.RequestOperation(asTenant(doutTenant), secondTx, operationRequest(env, ports.DeliveryOperationDeploy, second, "v3")); err != nil {
+			t.Fatal(err)
+		}
+		var got ports.DeliveryRequestAnswer
+		var reqErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, reqErr = f.tryRequest(t, operationRequest(env, ports.DeliveryOperationDeploy, first, "v2"))
+		}()
+		f.waitBlockedCount(t, secondPID, 1)
+		if err := secondTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if reqErr != nil || got.Outcome != ports.DeliveryRequestPending || got.SupersededOperationID != second {
+			t.Fatalf("the request that waited = %+v, %v; want pending, superseding %s", got, reqErr, second)
+		}
+		if row := f.operation(t, env, second); row.State != "superseded" {
+			t.Fatalf("the request that took the lock first = %+v, want superseded", row)
+		}
+	})
 }
 
 // A restored database takes no request until recovery ends (LD020), not even a repetition.
