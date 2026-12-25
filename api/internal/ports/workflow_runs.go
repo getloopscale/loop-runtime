@@ -105,6 +105,11 @@ var (
 	// back a transaction that deadlocked with another. Sending the request again later, in a
 	// new transaction, can succeed: the API answers it with 503 and Retry-After.
 	ErrRunBusy = errors.New("another request holds a lock the request needs")
+	// ErrRunEnvironmentRecovering is returned while the run's environment recovers from a
+	// database restore: no run starts or is retried in it, and no run of it ends. The same
+	// request can succeed once the environment serves again: the API answers it with 503
+	// and Retry-After, and the cell's agent reports again.
+	ErrRunEnvironmentRecovering = errors.New("the run's environment is recovering from a database restore")
 	// ErrRunInvalidRequest is returned for a request the store refuses before any
 	// statement, or the database refuses for its arguments. Sending it again cannot succeed.
 	ErrRunInvalidRequest = errors.New("the run request is malformed")

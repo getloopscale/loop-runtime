@@ -4,7 +4,7 @@
 -- Single executions of agentic workflows (phase 6.1 of #1062, #1301): the tables. The
 -- protocol is formal/runs: WorkflowRun.tla (the run, the cell, the pods and the outputs),
 -- RunDeadline.tla (how the output deadline counts time) and RunCommands.tla (requests,
--- placement and the commands to the cell). Migrations 000104 to 000107 hold the functions
+-- placement and the commands to the cell). Migrations 000108 to 000111 hold the functions
 -- that write these tables; the serving roles reach them only through those functions. The
 -- comment on each check names the guard of the model it holds.
 --

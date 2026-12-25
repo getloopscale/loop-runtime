@@ -2,7 +2,7 @@
 -- Copyright 2025-2026 The LoopRuntime Authors
 
 -- Single executions of agentic workflows: the decisions (WorkflowRun.tla) and the privileges
--- of the whole set (000103 to 000107).
+-- of the whole set (000107 to 000111).
 --
 -- Every decision is taken from the recorded facts, under the locks of workflow_run_lock, in
 -- one transaction with the terminal event it emits. Each step below is conditional on the
@@ -88,7 +88,18 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     run public.workflow_runs;
+    mode TEXT;
 BEGIN
+    -- No run ends while its environment recovers from a restore (LD020): the facts that
+    -- decided it may be replaced. The caller retries, and the run ends once the
+    -- environment serves again. workflow_run_lock holds the environment's row.
+    SELECT e.recovery_mode INTO mode FROM public.workflow_runs r
+    JOIN public.delivery_environments e ON e.environment_uid = r.environment_uid
+    WHERE r.run_id = p_run_id;
+    IF FOUND AND mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment of run % is in %: no run ends until recovery ends', p_run_id, mode
+            USING ERRCODE = 'LD020';
+    END IF;
     UPDATE public.workflow_runs r
     SET state = p_state, failure_reason = p_reason, unknown_reason = NULL, winner_output_id = p_winner,
         cell_generation = 2, terminal_at = clock_timestamp(), updated_at = clock_timestamp()

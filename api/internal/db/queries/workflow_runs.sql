@@ -1,5 +1,5 @@
--- queries/workflow_runs.sql: single executions of agentic workflows (migrations 000103 to
--- 000107, phase 6.1 of #1062). Every write is a call to one of the migrations' functions,
+-- queries/workflow_runs.sql: single executions of agentic workflows (migrations 000107 to
+-- 000111, phase 6.1 of #1062). Every write is a call to one of the migrations' functions,
 -- which hold the rules of each transition; the serving roles may only read the tables. A
 -- write that returns a run returns its ID, and the store reads the run back.
 

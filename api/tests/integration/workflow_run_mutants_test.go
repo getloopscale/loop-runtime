@@ -40,18 +40,18 @@ type mutant struct {
 // guard the schema holds twice, such as a check and the constraint behind it.
 var workflowRunMutants = []mutant{
 	{"success-needs-bound", "TestSuccessNeedsTheBoundJob", "an intact output of another Job: the run is Succeeded (), want AwaitingOutput", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`      AND o.job_uid = run.job_uid AND p.job_uid = run.job_uid
       AND p.state IN`,
 			"      AND p.state IN"},
 	}, false},
 	{"success-needs-pod", "TestTwoStageWorkflowPassesTheConfirmedOutput", "an output whose producer's outcome is not known: the run is Succeeded (), want AwaitingOutput", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"IF first_output IS NOT NULL AND first_succeeded THEN",
 			"IF first_output IS NOT NULL THEN"},
 	}, false},
 	{"success-needs-intact", "TestSuccessNeedsIntactOutputOfASucceededProducerAndAComplete", "the winner is the output of pod-a, want pod-b's", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`    WHERE o.run_id = run.run_id AND o.intact
       AND o.job_uid = run.job_uid AND p.job_uid = run.job_uid
       AND p.state IN`,
@@ -60,184 +60,184 @@ var workflowRunMutants = []mutant{
       AND p.state IN`},
 	}, false},
 	{"success-needs-complete", "TestAnUnknownRunWithAnEligibleOutputWaitsForComplete", "an eligible output and no Complete read: the run is Succeeded (), want Unknown", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"    IF run.state IN ('AwaitingOutput', 'Unknown') AND run.job_condition = 'complete' THEN",
 			"    IF run.state IN ('AwaitingOutput', 'Unknown') THEN"},
 	}, false},
 	{"success-first-recorded", "TestFirstRecordedOutputWins", "a later output while the earlier producer runs: the run is Succeeded (), want AwaitingOutput", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`      AND p.state IN ('admitted', 'succeeded')
     ORDER BY o.record_seq`,
 			`      AND p.state = 'succeeded'
     ORDER BY o.record_seq`},
 	}, false},
 	{"cancel-blocks-success-joint", "TestCancellingBlocksDecisionsUntilTheCellReportsTheStop", "a provable success after the cancel: the run is Succeeded (), want Cancelling", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"    IF run.state IN ('AwaitingOutput', 'Unknown') AND run.job_condition = 'complete' THEN",
 			"    IF run.state IN ('AwaitingOutput', 'Unknown', 'Cancelling') AND run.job_condition = 'complete' THEN"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"        ('Cancelling', 'Cancelled')) THEN",
 			"        ('Cancelling', 'Cancelled'), ('Cancelling', 'Succeeded')) THEN"},
 	}, false},
 	{"cancel-blocks-job-fail-joint", "TestCancellingBlocksDecisionsUntilTheCellReportsTheStop", "a Failed Job after the cancel: the run is Failed (JobFailed), want Cancelling", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"    IF run.state IN ('Running', 'Unknown') AND run.job_condition = 'failed' THEN",
 			"    IF run.state IN ('Running', 'Unknown', 'Cancelling') AND run.job_condition = 'failed' THEN"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"        ('Cancelling', 'Cancelled')) THEN",
 			"        ('Cancelling', 'Cancelled'), ('Cancelling', 'Failed')) THEN"},
 	}, false},
 	{"cancel-blocks-grant", "TestCancellingBlocksDecisionsUntilTheCellReportsTheStop", "the results service may renew an authorization after the cancel", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    IF run.state NOT IN ('Running', 'AwaitingOutput')",
 			"    IF run.state NOT IN ('Running', 'AwaitingOutput', 'Cancelling')"},
 	}, false},
 	{"grant-needs-admitted", "TestGateAdmitsOnlyTheBoundJob", "the results service may authorize a pod whose outcome is known (GrantNeedsAdmitted)", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"                        AND p.state = 'admitted') THEN",
 			"                        ) THEN"},
 	}, false},
 	{"cancel-needs-no-job", "TestCancellingBlocksDecisionsUntilTheCellReportsTheStop", "every outcome with a Job still at the run's name: the run is Cancelled (), want Cancelling", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`    SELECT run.cell_acked_generation = 2 AND run.name_empty
 `,
 			`    SELECT run.cell_acked_generation = 2
 `},
 	}, false},
 	{"cancel-needs-outcomes", "TestCancellingBlocksDecisionsUntilTheCellReportsTheStop", "the name empty with an admitted pod without its outcome: the run is Cancelled (), want Cancelling", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = run.run_id AND p.state = 'admitted')
 $$;`,
 			`
 $$;`},
 	}, false},
 	{"cancel-needs-stop-joint", "TestReportAheadOfItsAcknowledgementLeavesNoState", "a report of an unacknowledged stop left the run Cancelled", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"    SELECT run.cell_acked_generation = 2 AND run.name_empty",
 			"    SELECT run.name_empty"},
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			`    IF p_generation > run.cell_acked_generation THEN
         RETURN 'ahead';
     END IF;`,
 			`    IF false THEN
         RETURN 'ahead';
     END IF;`},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"    CONSTRAINT workflow_runs_name_empty_after_stop CHECK (NOT name_empty OR cell_acked_generation = 2),",
 			"    CONSTRAINT workflow_runs_name_empty_after_stop CHECK (true),"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"    reported_generation     SMALLINT    NOT NULL DEFAULT 0 CHECK (reported_generation BETWEEN 0 AND cell_acked_generation),",
 			"    reported_generation     SMALLINT    NOT NULL DEFAULT 0,"},
 	}, false},
 	{"start-gate-checks-job", "TestGateAdmitsOnlyTheBoundJob", "the gate admitted a pod of another Job into a Running run", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"    ELSIF NOT (run.state = 'Running' AND run.job_uid = p_job_uid) THEN",
 			"    ELSIF NOT (run.state = 'Running') THEN"},
 	}, false},
 	{"resolve-cond", "TestLostJobHoldsTheRunUnknownUntilNothingCanProveASuccess", "a resolution while the condition may still be read: got <nil>, want the run's state does not allow the transition", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"       OR (run.job_condition = 'none' AND run.job_uid IS NOT NULL AND NOT run.condition_lost) THEN",
 			"       THEN"},
 	}, false},
 	{"resolve-cond-without-job", "TestAPendingRunWhoseWorkflowRunIsGoneCanBeResolved", "a resolution of an Unknown run with no Job bound:", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"       OR (run.job_condition = 'none' AND run.job_uid IS NOT NULL AND NOT run.condition_lost) THEN",
 			"       OR (run.job_condition = 'none' AND NOT run.condition_lost) THEN"},
 	}, false},
 	{"resolve-outcomes", "TestLostJobHoldsTheRunUnknownUntilNothingCanProveASuccess", "a resolution with an admitted pod still running: got <nil>, want the run's state does not allow the transition", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`    IF run.state <> 'Unknown'
        OR EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.state = 'admitted')`,
 			"    IF run.state <> 'Unknown'"},
 	}, false},
 	{"resolve-intents", "TestLostJobHoldsTheRunUnknownUntilNothingCanProveASuccess", "a resolution with an open upload intent: got <nil>, want the run's state does not allow the transition", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`       OR EXISTS (SELECT 1 FROM public.workflow_run_intents i WHERE i.run_id = p_run_id AND i.state = 'open')
        OR (run.job_condition = 'complete'`,
 			"       OR (run.job_condition = 'complete'"},
 	}, false},
 	{"deadline-intents", "TestOutputDeadlineWaitsForIntentsAndKeepsLostEvidenceUnknown", "with an open intent the deadline left the run Failed, expired true; want AwaitingOutput, expired", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_intents i WHERE i.run_id = p_run_id AND i.state = 'open')
 `,
 			`
 `},
 	}, false},
 	{"deadline-pods-joint", "TestOutputDeadlineWaitsForIntentsAndKeepsLostEvidenceUnknown", "with a fenced producer the deadline left the run Failed (OutputDeadline), want Unknown (EvidenceLost)", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"                   WHERE i.run_id = p_run_id AND p.state = 'lost') THEN",
 			"                   WHERE false) THEN"},
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"                          WHERE i.run_id = p_run_id AND p.state NOT IN ('succeeded', 'failed')) THEN",
 			"                          WHERE i.run_id = p_run_id AND p.state NOT IN ('succeeded', 'failed', 'lost')) THEN"},
 	}, false},
 	{"deadline-pods-admitted-joint", "TestOutputDeadlineWaitsForTheOutcomeOfAProducer", "with a producer that recorded an output and has no outcome the deadline left the run Failed, expired true", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"                       WHERE i.run_id = p_run_id AND p.state = 'admitted') THEN",
 			"                       WHERE false) THEN"},
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"                          WHERE i.run_id = p_run_id AND p.state NOT IN ('succeeded', 'failed')) THEN",
 			"                          WHERE i.run_id = p_run_id AND p.state NOT IN ('succeeded', 'failed', 'admitted')) THEN"},
 	}, false},
 	{"cancel-blocks-deadline-joint", "TestCancellingBlocksTheDeadline", "a deadline that ran out before the cancel: the run is Failed (OutputDeadline), want Cancelling", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			"    IF run.state = 'AwaitingOutput' AND run.deadline_expired",
 			"    IF run.state IN ('AwaitingOutput', 'Cancelling') AND run.deadline_expired"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"        ('Cancelling', 'Cancelled')) THEN",
 			"        ('Cancelling', 'Cancelled'), ('Cancelling', 'Failed')) THEN"},
 	}, false},
 	{"release-needs-outcomes", "TestReleaseWaitsForEveryAdmittedPod", "the reservation went while an admitted pod's outcome is unknown", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`       AND run.cell_acked_generation = 2 AND run.name_empty
        AND NOT EXISTS (SELECT 1 FROM public.workflow_run_pods p WHERE p.run_id = p_run_id AND p.state = 'admitted') THEN`,
 			`       AND run.cell_acked_generation = 2 AND run.name_empty THEN`},
 	}, false},
 	{"gone-needs-adopted", "TestAReportMadeBeforeTheJobDoesNotLoseIt", "a report made before the Job existed: the run is Unknown (JobLost), want Running", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			`        job_gone = r.job_gone OR (r.job_uid IS NOT NULL AND p_job_at_name IS DISTINCT FROM r.job_uid
                                   AND (p_persisted_job_uid IS NOT DISTINCT FROM r.job_uid
                                        OR p_workflow_run_uid IS NULL)),`,
 			`        job_gone = r.job_gone OR (r.job_uid IS NOT NULL AND p_job_at_name IS DISTINCT FROM r.job_uid),`},
 	}, false},
 	{"latest-name-decides", "TestAStopReportOfAnEmptyNameGivesWayToANewerOne", "a Job at the name in the latest report: the run is Cancelled (), want Cancelling", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"        name_empty = CASE WHEN p_generation = 2 THEN p_job_at_name IS NULL ELSE r.name_empty END,",
 			"        name_empty = r.name_empty OR (p_generation = 2 AND p_job_at_name IS NULL),"},
 	}, false},
 	{"empty-needs-stop", "TestAReportMadeBeforeTheStopDoesNotEmptyTheName", "a report made before the stop: the run is Cancelled (), want Cancelling", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"        name_empty = CASE WHEN p_generation = 2 THEN p_job_at_name IS NULL ELSE r.name_empty END,",
 			"        name_empty = CASE WHEN run.cell_acked_generation = 2 THEN p_job_at_name IS NULL ELSE r.name_empty END,"},
 	}, false},
 	{"recorded-reads-only-retries", "TestAStartCommittedBetweenTheTwoReadsOfARequestIsAReplay", "the second start got {Replayed:false", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id AND r.component = p_component
       AND r.previous_run_id IS NOT NULL;`,
 			`    WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id AND r.component = p_component;`},
 	}, false},
 	{"one-report-per-stamp", "TestOutputDeadlineCountsOnlyObservedSlots", "same-stamp: the run is Failed with 1 slots counted, want AwaitingOutput", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			`      -- OneReportPerSlot: a report stamped like one already used is taken for it.
       AND NOT EXISTS (SELECT 1 FROM public.workflow_run_reports_used u
                       WHERE u.run_id = p_run_id AND u.stamp_slot = a.stamp_slot);`,
 			";"},
 	}, false},
 	{"lost-is-final-joint", "TestAConditionArrivingAfterItsLossIsIgnored", "a Complete after the loss left the run AwaitingOutput with condition complete, want Unknown with none", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"r.job_condition = 'none' AND NOT r.condition_lost\n",
 			"r.job_condition = 'none'\n"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"CHECK (NOT condition_lost OR (job_gone AND job_condition = 'none')),",
 			"CHECK (NOT condition_lost OR job_gone),"},
 	}, false},
 	{"lost-after-read-ignored", "TestALostConditionAfterTheConditionWasReadIsIgnored", "violates check constraint \"workflow_runs_condition_lost\"", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"            OR (p_condition_lost AND r.job_uid IS NOT NULL AND r.job_condition = 'none'\n",
 			"            OR (p_condition_lost AND r.job_uid IS NOT NULL\n"},
 	}, true},
 	{"retry-locks-environment-first", "TestRetryAndADeliveryOnItsEnvironmentDoNotDeadlock", "deadlock detected", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    -- in the delivery functions that lock it and then cancel the runs in it.
     SELECT`,
 			`    -- in the delivery functions that lock it and then cancel the runs in it.
@@ -245,60 +245,60 @@ $$;`},
     SELECT`},
 	}, false},
 	{"outbox-until-ack", "TestARunStaysDueUntilItsAcknowledgement", "a run whose create was not acknowledged is not due on every pull", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"    RETURN QUERY\n    SELECT r.run_id, r.tenant_id",
 			"    RETURN QUERY\n    WITH sent AS (UPDATE public.workflow_runs u SET cell_acked_generation = u.cell_generation\n" +
 				"        WHERE u.cell_id = p_cell_id AND u.cell_acked_generation < u.cell_generation RETURNING u.run_id)\n" +
 				"    SELECT r.run_id, r.tenant_id"},
 	}, false},
 	{"collect-reads-under-lock", "TestConcurrentCollectionsOfAnOutputAgree", "a collection of a losing output got false", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			`    -- Read again under the run's lock: a concurrent collection may have marked it since.
     SELECT * INTO o FROM public.workflow_run_outputs x WHERE x.output_id = p_output_id;
 `,
 			""},
 	}, true},
 	{"seal-waits-deadline", "TestSealAndCollectionKeepWhatCanStillWin", "may seal the key of a succeeded producer while its run awaits the output: true, <nil>", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"          AND (p.state <> 'succeeded' OR public.workflow_run_key_of_no_use(run)))",
 			"          )"},
 	}, false},
 	{"keep-winner", "TestSealAndCollectionKeepWhatCanStillWin", "collected the winner: true, <nil>", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    IF run.terminal_at IS NULL OR run.winner_output_id IS NOT DISTINCT FROM p_output_id",
 			"    IF run.terminal_at IS NULL"},
 	}, false},
 	{"collect-after-terminal", "TestSealAndCollectionKeepWhatCanStillWin", "collected an output of a run that has not ended: true, <nil>", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    IF run.terminal_at IS NULL OR run.winner_output_id",
 			"    IF run.winner_output_id"},
 	}, false},
 	{"retry-after-release", "TestRetryNeedsAnEndedReleasedAttemptInTheSamePlacement", "a retry of an attempt that still holds its capacity: got <nil>, want the run cannot be retried", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL",
 			"    IF prev.state NOT IN ('Failed', 'Cancelled')"},
 	}, false},
 	{"retry-after-terminal-joint", "TestRetryNeedsAnEndedReleasedAttemptInTheSamePlacement", "a retry of a Running attempt: got <nil>, want the run cannot be retried", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL",
 			"    IF false"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"CREATE UNIQUE INDEX uq_workflow_runs_open ON workflow_runs (workflow_id)",
 			"CREATE INDEX uq_workflow_runs_open ON workflow_runs (workflow_id)"},
 	}, false},
 	{"placement-epoch", "TestRetryNeedsAnEndedReleasedAttemptInTheSamePlacement", "a retry after the placement moved and came back to the same cell: got <nil>, want the environment's placement moved since the previous attempt", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    IF (env.cell_id, env.placement_epoch) IS DISTINCT FROM (prev.cell_id, prev.placement_epoch) THEN",
 			"    IF env.cell_id IS DISTINCT FROM prev.cell_id THEN"},
 	}, false},
 	{"replay-recheck-joint", "TestConcurrentStartReadsAgainUnderTheLock", "the second request got {Replayed:false", []sqlEdit{
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"    CONSTRAINT workflows_operation UNIQUE (environment_uid, operation_id, component),\n",
 			""},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"CREATE UNIQUE INDEX uq_workflow_runs_request ON workflow_runs",
 			"CREATE INDEX uq_workflow_runs_request ON workflow_runs"},
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    -- the first read and the lock.
     prior := public.workflow_request_recorded(p_environment_uid, p_operation_id, p_components[1], 'start',
         p_request_digest, NULL);`,
@@ -306,7 +306,7 @@ $$;`},
     prior := NULL;`},
 	}, false},
 	{"retry-replay-recheck", "TestRetryReplaysTheSameRequestAndRefusesAnother", "the second retry got {Replayed:false", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    -- the first read and the lock.
     prior := public.workflow_request_recorded(prev.environment_uid, p_operation_id, prev.component, 'retry',
         p_request_digest, prev.run_id);`,
@@ -314,24 +314,24 @@ $$;`},
     prior := NULL;`},
 	}, false},
 	{"retry-digest-checked", "TestRetryReplaysTheSameRequestAndRefusesAnother", "the same retry operation with another digest: got <nil>, want the operation ID already started a different request", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"        IF p_kind <> 'retry' OR run.request_digest IS DISTINCT FROM p_digest",
 			"        IF p_kind <> 'retry'"},
 	}, false},
 	{"identity-component", "TestStartIdentityIncludesTheComponent", "started workflow", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    WHERE w.environment_uid = p_environment_uid AND w.operation_id = p_operation_id AND w.component = p_component;",
 			"    WHERE w.environment_uid = p_environment_uid AND w.operation_id = p_operation_id;"},
 	}, false},
 	{"retry-waits-for-placement", "TestRetryWaitsForAPlacementMoveInFlight", "the retry did not wait for the placement move in flight: <nil>", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = prev.environment_uid AND e.deleted_at IS NULL
     FOR SHARE;`,
 			`    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = prev.environment_uid AND e.deleted_at IS NULL
     FOR KEY SHARE;`},
 	}, false},
 	{"retry-lock-budget", "TestRetryBehindAHeldRowLockIsBusyWithinItsBudget", "a retry behind a held workflow lock: got", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    p_request_digest TEXT, p_max_open INTEGER)
 RETURNS TABLE (replayed BOOLEAN, workflow_id UUID, run_id UUID)
 LANGUAGE plpgsql SECURITY DEFINER
@@ -345,17 +345,17 @@ SET search_path = pg_catalog, pg_temp
 `},
 	}, false},
 	{"cancel-decides", "TestCancelOfAStoppedUnknownRunEndsIt", "the cancel of an Unknown run the cell reported stopped: the run is Cancelling (), want Cancelled", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    RETURN public.workflow_run_decide(p_run_id);\nEND\n$$;\n\nREVOKE",
 			"    RETURN public.workflow_run_lock(p_run_id, NULL);\nEND\n$$;\n\nREVOKE"},
 	}, false},
 	{"digest-checked", "TestStartReplaysTheSameRequestAndRefusesAnother", "the same operation with another digest: got <nil>, want the operation ID already started a different request", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"        IF p_kind <> 'start' OR wf.request_digest IS DISTINCT FROM p_digest THEN",
 			"        IF p_kind <> 'start' THEN"},
 	}, false},
 	{"lock-budget-joint", "TestStartBehindAHeldLockIsBusyWithinItsBudget", "a start behind a held lock: got", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`SET lock_timeout = '2s'
 AS $$
 BEGIN
@@ -363,7 +363,7 @@ BEGIN
 			`AS $$
 BEGIN
     BEGIN`},
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`SET lock_timeout = '2s'
 AS $$
 #variable_conflict use_column
@@ -375,13 +375,13 @@ DECLARE
     env public.delivery_environments;`},
 	}, false},
 	{"ahead-rereported-joint", "TestReportAheadOfItsAcknowledgementLeavesNoState", "a report of an unacknowledged stop was accepted, want ahead", []sqlEdit{
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"    CONSTRAINT workflow_runs_name_empty_after_stop CHECK (NOT name_empty OR cell_acked_generation = 2),",
 			"    CONSTRAINT workflow_runs_name_empty_after_stop CHECK (true),"},
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"    reported_generation     SMALLINT    NOT NULL DEFAULT 0 CHECK (reported_generation BETWEEN 0 AND cell_acked_generation),",
 			"    reported_generation     SMALLINT    NOT NULL DEFAULT 0,"},
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			`    IF p_generation > run.cell_acked_generation THEN
         RETURN 'ahead';
     END IF;`,
@@ -390,42 +390,42 @@ DECLARE
     END IF;`},
 	}, false},
 	{"stale-ignored-joint", "TestStaleReportIsIgnored", "a create report after the stop's report was accepted, want stale", []sqlEdit{
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"       OR NEW.cell_acked_generation < OLD.cell_acked_generation\n       OR NEW.reported_generation < OLD.reported_generation THEN",
 			"       OR NEW.cell_acked_generation < OLD.cell_acked_generation THEN"},
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			`    IF p_generation < run.reported_generation THEN
         RETURN 'stale';
     END IF;`,
 			""},
 	}, false},
 	{"capacity", "TestStartCountsTheOpenWorkflowsAgainstThePlan", "a second open workflow on a plan of one: got <nil>, want the plan allows no more open workflows", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    IF open_count >= p_max_open THEN",
 			"    IF false THEN"},
 	}, false},
 	{"gap-resets", "TestOutputDeadlineCountsOnlyObservedSlots", "gap: the run is Failed with 1 slots counted, want AwaitingOutput", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    counts := pair AND prev_pair;",
 			"    counts := pair;"},
 	}, false},
 	{"unevaluated-is-gap", "TestOutputDeadlineTreatsAnUnevaluatedSlotAsAGap", "went unevaluated the run is Failed", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    prev_pair := run.deadline_prev_pair AND x = run.deadline_evaluated_slot + 1;",
 			"    prev_pair := run.deadline_prev_pair;"},
 	}, false},
 	{"fresh-check", "TestOutputDeadlineCountsOnlyObservedSlots", "old-stamp: the run is Failed with 1 slots counted, want AwaitingOutput", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"      AND a.stamp_slot + 1 >= x AND a.stamp_slot <= x",
 			"      AND true"},
 	}, false},
 	{"fresh-check-future", "TestOutputDeadlineCountsOnlyObservedSlots", "future-stamp: the run is Failed with 1 slots counted, want AwaitingOutput", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"      AND a.stamp_slot + 1 >= x AND a.stamp_slot <= x",
 			"      AND a.stamp_slot + 1 >= x AND a.stamp_slot <= x + 1"},
 	}, false},
 	{"report-once-joint", "TestOutputDeadlineCountsOnlyObservedSlots", "same-report: the run is Failed", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			`      AND NOT EXISTS (SELECT 1 FROM public.workflow_run_reports_used u
                       WHERE u.run_id = p_run_id AND u.report_id = a.report_id)
       -- OneReportPerSlot: a report stamped like one already used is taken for it.
@@ -434,12 +434,12 @@ DECLARE
 			";"},
 	}, false},
 	{"probe-needed", "TestOutputDeadlineNeedsTheResultsService", "a slot without a probe left the run Failed with 1 counted, want AwaitingOutput with none", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"    pair := cardinality(fresh_reports) > 0 AND probed;",
 			"    pair := cardinality(fresh_reports) > 0;"},
 	}, false},
 	{"read-committed-start", "TestARequestOutsideReadCommittedIsRefused", "a start in REPEATABLE READ", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`        RAISE EXCEPTION 'workflow_start takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
     PERFORM public.workflow_request_isolation_check();`,
@@ -447,7 +447,7 @@ DECLARE
     END IF;`},
 	}, false},
 	{"read-committed-retry", "TestARequestOutsideReadCommittedIsRefused", "a retry in REPEATABLE READ", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`        RAISE EXCEPTION 'workflow_retry takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
     PERFORM public.workflow_request_isolation_check();`,
@@ -455,64 +455,89 @@ DECLARE
     END IF;`},
 	}, false},
 	{"capacity-serialized", "TestConcurrentStartsOnAPlanOfOneAdmitOne", "both starts of a plan of one were admitted", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    PERFORM public.workflow_request_lock('workflow-capacity/' || p_tenant_id);
 `,
 			""},
 	}, false},
 	{"retry-counts-other-workflows", "TestARetryOfALaterStageDoesNotCountItsWorkflowTwice", "a retry of the second stage while the first holds", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			"    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, prev.workflow_id);",
 			"    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, NULL);"},
 	}, false},
 	// The attempts' unique key refuses the insert too, as a constraint violation instead of
 	// LW007: the refusal the guard gives is the one a caller can act on.
 	{"retry-of-newest", "TestRetryOfAnOlderAttemptIsRefused", "a retry of an older attempt", []sqlEdit{
-		{"000104_workflow_run_requests.up.sql",
+		{"000108_workflow_run_requests.up.sql",
 			`    IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL
        OR EXISTS (SELECT 1 FROM public.workflow_runs r
                   WHERE r.workflow_id = prev.workflow_id AND r.stage = prev.stage AND r.attempt > prev.attempt) THEN`,
 			"    IF prev.state NOT IN ('Failed', 'Cancelled') OR prev.reservation_released_at IS NULL THEN"},
 	}, true},
 	{"release-needs-no-job", "TestReleaseWaitsForTheNameToEmpty", "the reservation went with a Job at the run's name", []sqlEdit{
-		{"000107_workflow_run_decisions.up.sql",
+		{"000111_workflow_run_decisions.up.sql",
 			`       AND run.cell_acked_generation = 2 AND run.name_empty
 `,
 			`       AND run.cell_acked_generation = 2
 `},
 	}, false},
 	{"intact-needs-size", "TestAnOutputOfAnotherSizeIsNotIntact", "an output of another size than declared won", []sqlEdit{
-		{"000103_workflow_runs.up.sql",
+		{"000107_workflow_runs.up.sql",
 			"GENERATED ALWAYS AS (digest = declared_digest AND size_bytes = declared_size) STORED",
 			"GENERATED ALWAYS AS (digest = declared_digest) STORED"},
 	}, false},
 	{"report-once-by-id", "TestOutputDeadlineCountsOnlyObservedSlots", "same-report-new-stamp: the run is Failed", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			`      AND NOT EXISTS (SELECT 1 FROM public.workflow_run_reports_used u
                       WHERE u.run_id = p_run_id AND u.report_id = a.report_id)
       -- OneReportPerSlot`,
 			"      -- OneReportPerSlot"},
 	}, false},
 	{"deadline-rows-go-on-expiry", "TestTheDeadlineKeepsNoRowsItWillNotRead", "after the deadline ran out the run keeps", []sqlEdit{
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"(a.arrived_slot <= x OR expired);",
 			"a.arrived_slot <= x;"},
-		{"000106_workflow_run_outputs.up.sql",
+		{"000110_workflow_run_outputs.up.sql",
 			"(u.stamp_slot + 1 < x OR expired);",
 			"u.stamp_slot + 1 < x;"},
 	}, false},
 	{"no-arrival-after-expiry", "TestTheDeadlineKeepsNoRowsItWillNotRead", "a report after the deadline ran out left", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			"    IF run.state = 'AwaitingOutput' AND NOT run.deadline_expired THEN",
 			"    IF run.state = 'AwaitingOutput' THEN"},
 	}, false},
 	{"rows-go-when-awaiting-ends", "TestTheDeadlineKeepsNoRowsItWillNotRead", "the rows of a run that left AwaitingOutput", []sqlEdit{
-		{"000105_workflow_run_cell.up.sql",
+		{"000109_workflow_run_cell.up.sql",
 			`    ELSE
         DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id;
         DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id;
     END IF;`,
 			"    END IF;"},
+	}, false},
+	{"restore-fences-start", "TestNoRunStartsOrIsRetriedWhileItsEnvironmentRecovers", "a start during a restore", []sqlEdit{
+		{"000108_workflow_run_requests.up.sql",
+			`    -- A replay answers what was recorded; a new run waits for the environment to serve again.
+    IF env.recovery_mode <> 'serving' THEN`,
+			`    -- A replay answers what was recorded; a new run waits for the environment to serve again.
+    IF false THEN`},
+	}, false},
+	{"restore-fences-retry", "TestNoRunStartsOrIsRetriedWhileItsEnvironmentRecovers", "a retry during a restore", []sqlEdit{
+		{"000108_workflow_run_requests.up.sql",
+			`    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no run is retried until recovery ends'`,
+			`    IF false THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no run is retried until recovery ends'`},
+	}, false},
+	{"restore-fences-end", "TestARunEndsOnlyOnceItsEnvironmentServesAgain", "a report that would end a run during a restore", []sqlEdit{
+		{"000111_workflow_run_decisions.up.sql",
+			`    IF FOUND AND mode <> 'serving' THEN`,
+			`    IF false THEN`},
+	}, false},
+	{"decision-waits-for-restore", "TestADecisionWaitsForARestoreInFlight", "a decision during a restore in flight left the run Failed", []sqlEdit{
+		{"000108_workflow_run_requests.up.sql",
+			`    PERFORM 1 FROM public.delivery_environments e WHERE e.environment_uid = env_uid FOR KEY SHARE;
+`,
+			""},
 	}, false},
 }
 
