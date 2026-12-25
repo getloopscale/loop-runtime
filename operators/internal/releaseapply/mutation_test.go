@@ -465,6 +465,22 @@ var mutants = []mutationtest.Mutant{
 		{File: "../roots/lifecycle.go", From: "\t\tif r.Candidate != 0 {\n", To: "\t\tif r.Candidate != 0 && false {\n"}},
 		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"},
 		Cause:    "the pass of revision 2 while revision 1 is the candidate: <nil>, want another revision is being prepared"},
+	{Name: "a later leader writes without advancing the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn a.Writes.Advance(ctx, env, a.Generation)\n", To: "\treturn nil\n"}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestALaterLeadersStatusWriteAdvancesTheRecord", "TestALaterLeaderWritesNothingWhileAnEarlierAttemptIsOpen"},
+		Cause:    "the record is at generation 1"},
+	{Name: "a deposed leader goes on", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase rec.Generation > a.Generation:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing"},
+		Cause:    "generation 1 is not after 2, want"},
+	{Name: "a pass writes before it fences the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.fence(ctx, env); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing"},
+		Cause:    "the pass of leader generation 2:"},
+	{Name: "a status write goes before it fences the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.fence(ctx, Environment(release)); err != nil {\n\t\treturn nil, err\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestALaterLeadersStatusWriteAdvancesTheRecord"},
+		Cause:    "the status write of leader generation 2:"},
 	{Name: "a pass prepares a revision at or before the confirmed one", Edits: []mutationtest.Edit{
 		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "ok {"}},
 		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},

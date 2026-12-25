@@ -73,7 +73,8 @@ type Applier struct {
 	// Writes is the barrier's record; Roots keeps the environment's roots in it.
 	Writes *barrier.Store
 	Roots  *roots.Store
-	// Generation is the leader generation the writes are sent under.
+	// Generation is the leader generation the writes are sent under: the one
+	// barrier.Generations.Next gave this leader when it acquired leadership.
 	Generation int64
 }
 
@@ -110,6 +111,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	}
 	env, ns := Environment(release), release.Namespace
 	if err := a.Writes.Open(ctx, env, a.Generation, ns); err != nil {
+		return reconcile.Result{}, err
+	}
+	if err := a.fence(ctx, env); err != nil {
 		return reconcile.Result{}, err
 	}
 	if err := a.Roots.Open(ctx, env, ns); err != nil {
@@ -329,7 +333,32 @@ func (a *Applier) statusWriter(ctx context.Context, release *loopruntimev1.Envir
 	if err := a.Writes.Open(ctx, Environment(release), a.Generation, release.Namespace); err != nil {
 		return nil, err
 	}
+	if err := a.fence(ctx, Environment(release)); err != nil {
+		return nil, err
+	}
 	return a.endAttempts(ctx, release)
+}
+
+// fence makes the applier's generation the current one of the environment's record, before
+// the first write it sends there: a record at an older generation advances to it, and from
+// then on the barrier refuses every attempt of the older ones. A record at a newer generation
+// means a later leader took over, and this one writes nothing (barrier.ErrStaleGeneration).
+// The attempts of an older generation still open after the advance end on their evidence
+// before anything is written (ResolvePending and endAttempts), so no write of the old leader
+// can be stored after the new leader's first one.
+func (a *Applier) fence(ctx context.Context, env string) error {
+	rec, err := a.Writes.Get(ctx, env)
+	if err != nil {
+		return err
+	}
+	switch {
+	case rec.Generation == a.Generation:
+		return nil
+	case rec.Generation > a.Generation:
+		return fmt.Errorf("%w: leader generation %d, and the record of %s is at %d: a later leader took over",
+			barrier.ErrStaleGeneration, a.Generation, env, rec.Generation)
+	}
+	return a.Writes.Advance(ctx, env, a.Generation)
 }
 
 // endAttempts is the writer of release's environment once the attempts its record holds open

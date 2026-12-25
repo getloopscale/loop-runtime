@@ -486,6 +486,60 @@ spec:
   policyName: loop-runtime-ownership-roots
   validationActions: [Deny]
 ---
+# The cell operator's leader generation (barrier.Generations, #1466): a ConfigMap in the
+# platform namespace that the operator raises by one at each acquisition of leadership, and
+# that every environment's barrier record advances to. Only the operator writes it, from 1
+# and one step at a time, so no later leader gets a generation an earlier one had. No one
+# deletes it but the namespace controller with the namespace: a counter created again would
+# start at 1, below the records, and every leader would be refused until it passed them.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-leader-generation
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["configmaps"]
+        scope: Namespaced
+  matchConditions:
+    - name: the-leader-generation
+      expression: >-
+        request.namespace == 'loop-runtime-system' &&
+        (request.operation == 'DELETE' ? oldObject.metadata.name : object.metadata.name) == 'loop-runtime-leader-generation'
+    - name: not-the-namespace-controller
+      expression: "request.userInfo.username != 'system:serviceaccount:kube-system:namespace-controller'"
+  validations:
+    - expression: "request.operation != 'DELETE'"
+      message: "No one deletes the leader generation: one created again would start below every barrier record."
+      reason: Forbidden
+    - expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes the leader generation."
+      reason: Forbidden
+    - expression: >-
+        has(object.data) && object.data.size() == 1 && 'generation' in object.data &&
+        object.data.generation.matches('^[1-9][0-9]{0,17}$') && !has(object.binaryData)
+      message: "The leader generation holds one positive integer, data.generation, and nothing else."
+      reason: Invalid
+    - expression: >-
+        request.operation == 'CREATE' ? object.data.generation == '1' :
+        (has(oldObject.data) && 'generation' in oldObject.data &&
+         oldObject.data.generation.matches('^[1-9][0-9]{0,17}$') &&
+         int(object.data.generation) == int(oldObject.data.generation) + 1)
+      message: "The leader generation starts at 1 and grows by one at each acquisition."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-leader-generation
+spec:
+  policyName: loop-runtime-leader-generation
+  validationActions: [Deny]
+---
 # No parameter, so it holds in every namespace, the ones without a CellEnvironment
 # included.
 apiVersion: admissionregistration.k8s.io/v1
@@ -513,7 +567,7 @@ spec:
         request.resource.resource == 'rolebindings' && object.metadata.name == 'loop-runtime-delivery-operator-inventory') ||
         (request.namespace == 'loop-runtime-system' && request.resource.group == '' &&
         request.resource.resource == 'configmaps' && request.operation in ['CREATE', 'UPDATE'] &&
-        object.metadata.name.startsWith('barrier-'))
+        (object.metadata.name.startsWith('barrier-') || object.metadata.name == 'loop-runtime-leader-generation'))
       message: "The cell operator writes only into the delivery namespaces the tenant controller created."
       reason: Forbidden
 ---
