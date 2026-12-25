@@ -6,15 +6,15 @@
 // Usage:
 //
 //	# L0 — Baseline (current 2 tenants, single deploy)
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL0_Baseline -timeout 10m
 //
 //	# L1 — 10 tenants, concurrent deploys
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL1_10Tenants -timeout 30m
 //
 //	# L2 — 50 tenants, sustained load
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL2_50Tenants -timeout 60m
 //
 // This test is SKIPPED unless LOOP_RUNTIME_LOAD_TEST=1 is set.

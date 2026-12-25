@@ -26,7 +26,7 @@ import (
 
 // uniqueEnvOutputs holds what each environment's render reads from outside the repository.
 func uniqueEnvOutputs(env string) []string {
-	outputs := append([]string{}, helmfileDrillEnv...)
+	outputs := append([]string{}, helmfileCoreEnv...)
 	switch env {
 	case "staging":
 		outputs = append(outputs, stagingWithCellOrigins...)
@@ -40,7 +40,6 @@ func uniqueEnvOutputs(env string) []string {
 // notRendered names the releases that refuse to render today, by environment (#605). Any
 // other refusal fails the test.
 var notRendered = map[string][]string{
-	"drill":             {"loop-runtime-app-operator", "loop-runtime-preview-operator"},
 	"standalone-public": {"loop-console"},
 }
 

@@ -6,15 +6,15 @@
 // Usage:
 //
 //	# L0 — Baseline (current 2 tenants, single deploy)
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL0_Baseline -timeout 10m
 //
 //	# L1 — 10 tenants, concurrent deploys
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL1_10Tenants -timeout 30m
 //
 //	# L2 — 50 tenants, sustained load
-//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_DRILL_API_URL=https://api.drill.getloopscale.com LOOP_RUNTIME_AUTH_TOKEN=<token> \
+//	LOOP_RUNTIME_LOAD_TEST=1 LOOP_RUNTIME_API_URL=<api-url> LOOP_RUNTIME_AUTH_TOKEN=<token> \
 //	  go test ./infra/tests/load/ -v -run TestL2_50Tenants -timeout 60m
 //
 // This test is SKIPPED unless LOOP_RUNTIME_LOAD_TEST=1 is set.
@@ -308,18 +308,9 @@ func requireLoadTestEnv(t *testing.T) (string, *DeploySimulator) {
 	if os.Getenv("LOOP_RUNTIME_LOAD_TEST") != "1" {
 		t.Skip("skipping load test: set LOOP_RUNTIME_LOAD_TEST=1 to run")
 	}
-	// Plan 2026-05-16 T3.1: prefer LOOP_RUNTIME_DRILL_API_URL when running against
-	// drill prod-identical stack (per skill /drill-test). Fallback to
-	// LOOP_RUNTIME_API_URL for backward compat with dev cluster runs.
-	apiURL := os.Getenv("LOOP_RUNTIME_DRILL_API_URL")
+	apiURL := os.Getenv("LOOP_RUNTIME_API_URL")
 	if apiURL == "" {
-		apiURL = os.Getenv("LOOP_RUNTIME_API_URL")
-	}
-	if apiURL == "" {
-		t.Fatal("LOOP_RUNTIME_DRILL_API_URL or LOOP_RUNTIME_API_URL required")
-	}
-	if drillURL := os.Getenv("LOOP_RUNTIME_DRILL_API_URL"); drillURL != "" {
-		t.Logf("Running against drill prod-identical stack: %s", drillURL)
+		t.Fatal("LOOP_RUNTIME_API_URL required")
 	}
 
 	// Prefer service auth (no GitHub token needed)

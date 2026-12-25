@@ -53,8 +53,8 @@ var parityCharts = []string{
 	"loop-runtime-tenant-operator",
 }
 
-// parityEnvs mirrors the former dev_test.go / drill_test.go / prod_test.go triple.
-var parityEnvs = []string{"dev", "drill", "prod"}
+// parityEnvs mirrors the former dev_test.go / prod_test.go pair.
+var parityEnvs = []string{"dev", "prod"}
 
 func TestEnvParity(t *testing.T) {
 	for _, chart := range parityCharts {

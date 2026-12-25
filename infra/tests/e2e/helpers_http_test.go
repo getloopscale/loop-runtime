@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -62,25 +61,16 @@ func waitHTTP200WithHost(host, path string, timeout time.Duration) {
 
 	targetURL := fmt.Sprintf("https://%s%s", host, path)
 
-	// Plan 2026-05-19-drill-skills-rigor-restoration: drill validation against
-	// DOKS resolves host via public DNS (CF wildcard A record → runtime LB).
-	// Local k3d still dials localhost:8443 via Traefik port-forward.
+	// Local k3d dials the Traefik port-forward on localhost.
 	dialTarget := "127.0.0.1:" + port
-	if os.Getenv("DRILL_KUBECONFIG_DIR") != "" {
-		// Drill mode: let real DNS resolve to runtime cluster LB.
-		dialTarget = ""
-	}
-
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // E2E test against local k3d or drill DOKS
+			InsecureSkipVerify: true, //nolint:gosec // E2E test against local k3d
 			ServerName:         host,
 		},
-	}
-	if dialTarget != "" {
-		transport.DialContext = func(_ context.Context, _, _ string) (net.Conn, error) {
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return net.DialTimeout("tcp", dialTarget, 5*time.Second)
-		}
+		},
 	}
 	client := &http.Client{
 		Transport: transport,
@@ -121,21 +111,16 @@ func httpGetWithHost(host, path string) (int, string, error) {
 
 	targetURL := fmt.Sprintf("https://%s%s", host, path)
 
-	// Plan 2026-05-19-drill-skills-rigor-restoration: drill mode = real DNS.
+	// Local k3d dials the Traefik port-forward on localhost.
 	dialTarget := "127.0.0.1:" + port
-	if os.Getenv("DRILL_KUBECONFIG_DIR") != "" {
-		dialTarget = ""
-	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true, //nolint:gosec // E2E test against local k3d or drill DOKS
+			InsecureSkipVerify: true, //nolint:gosec // E2E test against local k3d
 			ServerName:         host,
 		},
-	}
-	if dialTarget != "" {
-		transport.DialContext = func(_ context.Context, _, _ string) (net.Conn, error) {
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return net.DialTimeout("tcp", dialTarget, 5*time.Second)
-		}
+		},
 	}
 	client := &http.Client{
 		Transport: transport,
