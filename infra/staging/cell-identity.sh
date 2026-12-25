@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+# Copyright 2025-2026 The LoopRuntime Authors
+#
+# cell-identity.sh
+#
+# Gives OpenBao what it needs to issue the cells' delivery identity on staging
+# (getloopscale/loop-runtime#1094). The openbao-init release mounts jwt-core and jwt-<cell> for
+# the cells environments/staging.yaml names under cellIdentity.cells; this script, run by
+# infra/staging/openbao.sh on every deploy after that release, writes each mount's keys and
+# issuer and points each of those cells at OpenBao:
+#
+#   1. For core and every such cell, the keys the cluster signs service account tokens with
+#      (`kubectl get --raw /openid/v1/jwks`, as PEM by `loop-runtime-ops jwks-pem`) and its
+#      issuer, read from the cluster itself, so a rebuilt cluster never keeps its old keys. A
+#      mount openbao-init did not create fails the run.
+#   2. On every such cell, Service secrets-system/openbao with no selector and its
+#      EndpointSlice at the secrets cluster's nodes on the NodePort, as core has it: the cell's
+#      cert-manager dials openbao.secrets-system.svc.cluster.local:8200, the name the server
+#      certificate carries.
+#
+# The root token travels on standard input and is never printed or passed as an argument.
+set -euo pipefail
+
+SECRETS_CONTEXT="${SECRETS_CONTEXT:-secrets}"
+INIT_FILE="${OPENBAO_INIT_FILE:-/var/lib/loop-runtime-staging/openbao-init.json}"
+NODE_PORT="${OPENBAO_NODE_PORT:-30200}"
+ENVIRONMENT_FILE="${CELL_IDENTITY_ENVIRONMENT_FILE:-infra/helmfile/environments/staging.yaml}"
+# The loop-runtime-ops binary (jwks-pem); empty builds it from this checkout.
+OPS="${LOOP_RUNTIME_OPS:-}"
+
+log() { printf 'staging-cell-identity: %s\n' "$*" >&2; }
+die() { log "$*"; exit 1; }
+
+# bao_root <stdin file> <args...>: bao as root on openbao-0; the token is the first line of stdin,
+# the rest of stdin is the command's own.
+bao_root() {
+  local input=$1; shift
+  { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["root_token"])' "$INIT_FILE"; cat "$input"; } |
+    kubectl --context "$SECRETS_CONTEXT" -n secrets-system exec -i -c openbao openbao-0 -- \
+      sh -c 'read -r BAO_TOKEN; export BAO_TOKEN BAO_SKIP_VERIFY=true; exec bao "$@"' bao "$@"
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+: > "$work/empty"
+
+if [[ "$(yq '.cellIdentity.enabled // false' "$ENVIRONMENT_FILE")" != true ]]; then
+  log "cellIdentity is off in $ENVIRONMENT_FILE: no cell has a delivery identity here"
+  exit 0
+fi
+mapfile -t cells < <(yq '.cellIdentity.cells[]' "$ENVIRONMENT_FILE")
+[[ ${#cells[@]} -gt 0 ]] || die "cellIdentity is on in $ENVIRONMENT_FILE and names no cell"
+clusters=(core "${cells[@]}")
+
+if [[ -z "$OPS" ]]; then
+  OPS="$work/loop-runtime-ops"
+  (cd cmd/loop-runtime-ops && GOWORK=off go build -o "$OPS" .) || die "could not build loop-runtime-ops from this checkout"
+fi
+
+bao_root "$work/empty" auth list -format=json > "$work/mounts.json"
+for cluster in "${clusters[@]}"; do
+  python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get(sys.argv[2]+"/"); sys.exit(0 if m and m.get("type")=="jwt" else 1)' \
+    "$work/mounts.json" "jwt-$cluster" || die "OpenBao has no JWT mount jwt-$cluster: the openbao-init release did not provision it"
+done
+
+mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
+  -l '!node-role.kubernetes.io/control-plane' \
+  -o 'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
+[[ ${#node_ips[@]} -gt 0 ]] || die "the secrets cluster has no worker node"
+
+for cluster in "${clusters[@]}"; do
+  kubectl config get-contexts -o name | grep -qxF "$cluster" ||
+    die "there is no kubectl context $cluster to read the keys of jwt-$cluster from"
+  kubectl --context "$cluster" get --raw /openid/v1/jwks > "$work/$cluster.jwks"
+  "$OPS" jwks-pem < "$work/$cluster.jwks" > "$work/$cluster.pem" || die "the keys of $cluster are not usable (jwks-pem)"
+  issuer=$(kubectl --context "$cluster" get --raw /.well-known/openid-configuration |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["issuer"])')
+  [[ -n "$issuer" ]] || die "$cluster publishes no service account issuer"
+  bao_root "$work/$cluster.pem" write "auth/jwt-$cluster/config" jwt_validation_pubkeys=- bound_issuer="$issuer" >/dev/null
+  log "jwt-$cluster validates the tokens of $cluster ($issuer, $(grep -c 'BEGIN PUBLIC KEY' "$work/$cluster.pem") key(s))"
+
+  [[ "$cluster" == core ]] && continue
+  endpoints=""
+  for ip in "${node_ips[@]}"; do
+    endpoints+="  - addresses: [\"$ip\"]"$'\n'"    conditions: {ready: true}"$'\n'
+  done
+  kubectl --context "$cluster" apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: secrets-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao
+  namespace: secrets-system
+  annotations:
+    loop-runtime.dev/points-at: "OpenBao on the secrets cluster (infra/staging/cell-identity.sh)"
+spec:
+  ports:
+    - name: https
+      port: 8200
+      targetPort: $NODE_PORT
+      protocol: TCP
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: openbao-secrets-cluster
+  namespace: secrets-system
+  labels:
+    kubernetes.io/service-name: openbao
+addressType: IPv4
+ports:
+  - name: https
+    port: $NODE_PORT
+    protocol: TCP
+endpoints:
+$endpoints
+EOF
+  log "$cluster secrets-system/openbao points at ${node_ips[*]}:$NODE_PORT"
+done

@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+//
+// How staging gives OpenBao the keys of each cluster's JWT mount, for the cells' delivery
+// identity (#1094): infra/staging/cell-identity.sh, run by infra/staging/openbao.sh.
+
+package unit
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// cellIdentityCommands: OpenBao on the secrets cluster mounts what $STUB/mounts holds; each
+// cluster X publishes the keys $STUB/jwks-X and the issuer https://X.example. A write to a
+// mount's config is kept in $STUB/written-<mount> (arguments, then stdin after the token line),
+// and the first line of every bao call's stdin, the token, in $STUB/tokens.
+var cellIdentityCommands = map[string]string{
+	"kubectl": `echo "kubectl $*" >>"$STUB/calls"
+ctx=""; [[ "$1" == --context ]] && ctx=$2
+case "$*" in
+  *"config get-contexts -o name"*) printf 'core\ncell-0\ncell-1\nsecrets\n' ;;
+  *"exec -i -c openbao openbao-0"*)
+    IFS= read -r token; echo "$token" >>"$STUB/tokens"
+    case "$*" in
+      *" auth list -format=json"*) cat "$STUB/mounts" ;;
+      *" write auth/"*/config*)
+        mount=$(sed -E 's|.* write auth/([^/]+)/config.*|\1|' <<<"$*")
+        { echo "$*"; cat; } >"$STUB/written-$mount" ;;
+      *) echo "unexpected bao call: $*" >&2; exit 99 ;;
+    esac ;;
+  *"get --raw /openid/v1/jwks"*) cat "$STUB/jwks-$ctx" ;;
+  *"get --raw /.well-known/openid-configuration"*) echo "{\"issuer\":\"https://$ctx.example\"}" ;;
+  *"get nodes"*) echo 10.40.0.9 ;;
+  *"apply -f -"*) cat >"$STUB/applied-$ctx" ;;
+  *) echo "unexpected kubectl $*" >&2; exit 99 ;;
+esac
+`,
+	// The keys of a set as jwks-pem prints them: one block per line of the set, its text as body.
+	"ops": `[[ "$1" == jwks-pem ]] || exit 2
+while IFS= read -r key || [ -n "$key" ]; do printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$key"; done
+`,
+}
+
+const cellIdentityMounts = `{"approle/": {"type": "approle"}, "jwt-core/": {"type": "jwt"}, "jwt-cell-1/": {"type": "jwt"}, "token/": {"type": "token"}}`
+
+func runCellIdentity(t *testing.T, environment, mounts string) (clusterStub, string, error) {
+	t.Helper()
+	s := newClusterStub(t, cellIdentityCommands, map[string]string{
+		"environment.yaml": environment, "mounts": mounts,
+		"jwks-core": "core-key", "jwks-cell-1": "cell-1-key", "jwks-cell-0": "cell-0-key",
+	})
+	out, err := s.run("cell-identity.sh",
+		"CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"),
+		"LOOP_RUNTIME_OPS="+filepath.Join(s.dir, "bin", "ops"))
+	return s, out, err
+}
+
+func (s clusterStub) file(name string) string {
+	b, err := os.ReadFile(filepath.Join(s.dir, name))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
+	s, out, err := runCellIdentity(t, "cellIdentity:\n  enabled: true\n  cells: [cell-1]\n", cellIdentityMounts)
+	if err != nil {
+		t.Fatalf("cell-identity.sh: %v\n%s", err, out)
+	}
+	for cluster, other := range map[string]string{"core": "cell-1-key", "cell-1": "core-key"} {
+		written := s.file("written-jwt-" + cluster)
+		if !strings.Contains(written, "bound_issuer=https://"+cluster+".example") {
+			t.Errorf("jwt-%s is not bound to %s's issuer:\n%s", cluster, cluster, written)
+		}
+		if !strings.Contains(written, "jwt_validation_pubkeys=-") || !strings.Contains(written, "BEGIN PUBLIC KEY-----\n"+cluster+"-key\n") {
+			t.Errorf("jwt-%s does not get %s's keys on stdin:\n%s", cluster, cluster, written)
+		}
+		if strings.Contains(written, other) {
+			t.Errorf("jwt-%s got another cluster's key:\n%s", cluster, written)
+		}
+	}
+	if s.file("written-jwt-cell-0") != "" || strings.Contains(s.calls(), "--context cell-0") {
+		t.Errorf("cell-0, which the environment does not name, was touched:\n%s", s.calls())
+	}
+	for _, token := range strings.Fields(s.file("tokens")) {
+		if token != "root-token-of-the-test" {
+			t.Errorf("a bao call got %q as its token line, want the root token on stdin", token)
+		}
+	}
+	if strings.Contains(s.calls(), "root-token-of-the-test") {
+		t.Errorf("the root token is on a command line:\n%s", s.calls())
+	}
+	applied := s.file("applied-cell-1")
+	for _, want := range []string{"kind: Service", "name: openbao", "namespace: secrets-system", "kind: EndpointSlice",
+		"kubernetes.io/service-name: openbao", `addresses: ["10.40.0.9"]`, "port: 30200"} {
+		if !strings.Contains(applied, want) {
+			t.Errorf("cell-1 does not get %q pointing at OpenBao:\n%s", want, applied)
+		}
+	}
+	if s.file("applied-core") != "" {
+		t.Error("core's openbao Service is openbao.sh's; cell-identity.sh applied one too")
+	}
+}
+
+func TestStagingFailsWhenACellOfTheEnvironmentHasNoJWTMount(t *testing.T) {
+	s, out, err := runCellIdentity(t, "cellIdentity:\n  enabled: true\n  cells: [cell-1]\n",
+		`{"jwt-core/": {"type": "jwt"}, "jwt-cell-1/": {"type": "kubernetes"}}`)
+	if err == nil {
+		t.Fatalf("cell-identity.sh succeeded without a JWT mount for cell-1:\n%s", out)
+	}
+	if !strings.Contains(out, "jwt-cell-1") {
+		t.Errorf("the failure does not name the missing mount:\n%s", out)
+	}
+	if s.file("written-jwt-core") != "" {
+		t.Error("a mount was written before every mount was found")
+	}
+}
+
+func TestStagingLeavesOpenBaoAloneWhenTheCellIdentityIsOff(t *testing.T) {
+	s, out, err := runCellIdentity(t, "cellIdentity:\n  enabled: false\n", cellIdentityMounts)
+	if err != nil {
+		t.Fatalf("cell-identity.sh: %v\n%s", err, out)
+	}
+	if calls := s.calls(); calls != "" {
+		t.Errorf("with the identity off, it ran:\n%s", calls)
+	}
+}
