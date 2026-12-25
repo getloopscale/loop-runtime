@@ -201,7 +201,23 @@ type Unseen struct {
 	// Evidence is a selector on a series the same exporter always has. It must match, so
 	// an exporter that died is not mistaken for a condition that did not happen.
 	Evidence string
+	// Disabled is set when the selector is absent because the environment does not run the
+	// component that exports it. Such an entry must go once the component runs, and Find
+	// reports it then.
+	Disabled Disabled
 }
+
+// Disabled is a component the environment does not run yet.
+type Disabled struct {
+	// Issue tracks turning the component on, as "#123".
+	Issue string
+	// Running is a selector that matches as soon as the component runs. It is not always the
+	// excused selector: a counter of the component's failures has no series while it is
+	// healthy, so it would never tell that the component now runs.
+	Running string
+}
+
+var issueRef = regexp.MustCompile(`^#[0-9]+$`)
 
 // FirstEvent is the Unseen of a labelled counter whose exporter starts the series of a label
 // value at the first event that carries it, as Traefik does for each response code. Its
@@ -232,15 +248,27 @@ func FirstEvent(selector, reason string) (Unseen, error) {
 }
 
 // Find returns the selectors of delivered alerts that matched no series within Lookback,
-// and the entries of unseen that no delivered alert reads any more. A selector listed in
-// unseen is judged by its evidence.
-func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unseen) (absent []Absent, stale []string, err error) {
+// the entries of unseen that no delivered alert reads any more, and the Disabled entries
+// whose component runs now (its Running selector matched). A selector listed in unseen is
+// judged by its evidence.
+func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unseen) (absent []Absent, stale, running []string, err error) {
+	for s, u := range unseen {
+		if u.Disabled == (Disabled{}) {
+			continue
+		}
+		if !issueRef.MatchString(u.Disabled.Issue) {
+			return nil, nil, nil, fmt.Errorf("%s: disabled by %q, which is not an issue as #123", s, u.Disabled.Issue)
+		}
+		if strings.TrimSpace(u.Disabled.Running) == "" {
+			return nil, nil, nil, fmt.Errorf("%s: disabled by %s with no selector that matches once the component runs", s, u.Disabled.Issue)
+		}
+	}
 	byAlert, err := Selectors(rules)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(byAlert) == 0 {
-		return nil, nil, fmt.Errorf("no delivered alert among %d rules", len(rules))
+		return nil, nil, nil, fmt.Errorf("no delivered alert among %d rules", len(rules))
 	}
 	count := map[string]int{}
 	read := map[string]bool{}
@@ -253,7 +281,7 @@ func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unse
 			n, asked := count[s]
 			if !asked {
 				if n, err = query(ctx, "last_over_time("+s+"["+Lookback+"])"); err != nil {
-					return nil, nil, fmt.Errorf("alert %s, %s: %w", alert, s, err)
+					return nil, nil, nil, fmt.Errorf("alert %s, %s: %w", alert, s, err)
 				}
 				count[s] = n
 			}
@@ -262,16 +290,28 @@ func Find(ctx context.Context, rules []Rule, query Query, unseen map[string]Unse
 			}
 		}
 	}
-	for s := range unseen {
+	for s, u := range unseen {
 		if !read[s] {
 			stale = append(stale, s)
+			continue
+		}
+		if u.Disabled == (Disabled{}) {
+			continue
+		}
+		n, err := query(ctx, "last_over_time("+u.Disabled.Running+"["+Lookback+"])")
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("%s, disabled by %s: %w", s, u.Disabled.Issue, err)
+		}
+		if n > 0 {
+			running = append(running, s)
 		}
 	}
 	sort.Slice(absent, func(i, j int) bool {
 		return absent[i].Alert+absent[i].Selector < absent[j].Alert+absent[j].Selector
 	})
 	sort.Strings(stale)
-	return absent, stale, nil
+	sort.Strings(running)
+	return absent, stale, running, nil
 }
 
 // PrometheusQuery asks the Prometheus at base.

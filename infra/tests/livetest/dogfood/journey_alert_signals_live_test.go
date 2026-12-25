@@ -109,16 +109,6 @@ var unseenOnStaging = map[string]alertsignals.Unseen{
 		Reason:   "exists while an application is progressing",
 		Evidence: `argocd_app_info`,
 	},
-	// The write barrier is off on staging (cellBarrier.enabled defaults to false, #1538):
-	// both entries come out when a staging cell runs it.
-	`kube_deployment_status_replicas_available{namespace="loop-runtime-system",deployment="loop-runtime-barrier"}`: {
-		Reason:   "no staging cell runs the write barrier (#1538), so it has no Deployment",
-		Evidence: `kube_deployment_status_replicas_available{namespace="loop-runtime-system"}`,
-	},
-	`apiserver_admission_webhook_rejection_count{error_type="calling_webhook_error",name=~".*(barrier|exclusive)\\.runtime\\.getloopscale\\.com|scale-(bounds|chain)\\.runtime\\.getloopscale\\.com"}`: {
-		Reason:   "no staging cell runs the write barrier (#1538), so no API server calls its webhooks",
-		Evidence: `apiserver_admission_webhook_rejection_count`,
-	},
 	`kubelet_volume_stats_used_bytes{persistentvolumeclaim=~".*tempo.*"}`: {
 		Reason:   "the kubelet measures CSI volumes such as EBS, and staging's are local-path",
 		Evidence: `kubelet_running_pods{cluster="core"}`,
@@ -147,11 +137,13 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 		Expect(err).ToNot(HaveOccurred())
 		unseen, err = withFirstEventCounters(unseen)
 		Expect(err).ToNot(HaveOccurred())
+		unseen, err = withBarrierOff(unseen, barrierRegistrationsFile)
+		Expect(err).ToNot(HaveOccurred())
 
 		query := alertsignals.PrometheusQuery(&http.Client{Timeout: 30 * time.Second}, store)
 		// An exporter the deploy just added is first scraped up to a minute after it starts.
 		Eventually(func(g Gomega, ctx context.Context) {
-			absent, stale, err := alertsignals.Find(ctx, rules, query, unseen)
+			absent, stale, running, err := alertsignals.Find(ctx, rules, query, unseen)
 			g.Expect(err).ToNot(HaveOccurred())
 			// Gomega cuts a long value short, and the cut would hide the last alerts.
 			lines := make([]string, 0, len(absent))
@@ -160,6 +152,7 @@ var _ = Describe("Alerts have a signal", Label("live", "dogfood", "alert-signals
 			}
 			g.Expect(lines).To(HaveLen(0), "these alerts cannot fire, because nothing exports what they read:\n%s", strings.Join(lines, "\n"))
 			g.Expect(stale).To(BeEmpty(), "no alert reads these any more: remove them from unseenOnStaging")
+			g.Expect(running).To(BeEmpty(), "the component these entries call disabled runs now, so remove them:\n%s", strings.Join(running, "\n"))
 		}).WithContext(context.Background()).WithTimeout(5 * time.Minute).WithPolling(20 * time.Second).Should(Succeed())
 	})
 })

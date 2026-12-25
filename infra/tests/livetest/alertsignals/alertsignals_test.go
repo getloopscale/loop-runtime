@@ -54,7 +54,7 @@ func TestFindReportsALabelValueNothingExports(t *testing.T) {
 		}
 		return 0, nil
 	}
-	absent, stale, err := Find(context.Background(), rules, query,
+	absent, stale, _, err := Find(context.Background(), rules, query,
 		map[string]Unseen{
 			`builds_total{status="failed"}`: {Reason: "no build failed", Evidence: `builds_total{status="succeeded"}`},
 			`volume_bytes`:                  {Reason: "this volume type reports none", Evidence: `kubelet_pods`},
@@ -76,10 +76,10 @@ func TestFindReportsALabelValueNothingExports(t *testing.T) {
 
 func TestFindFailsInsteadOfPassingWhenItCannotLook(t *testing.T) {
 	down := func(context.Context, string) (int, error) { return 0, errors.New("connection refused") }
-	if _, _, err := Find(context.Background(), []Rule{critical("A", "up == 0")}, down, nil); err == nil {
+	if _, _, _, err := Find(context.Background(), []Rule{critical("A", "up == 0")}, down, nil); err == nil {
 		t.Error("an unreachable store reads as no missing signal")
 	}
-	if _, _, err := Find(context.Background(), []Rule{{Record: "a", Expr: "b"}}, down, nil); err == nil {
+	if _, _, _, err := Find(context.Background(), []Rule{{Record: "a", Expr: "b"}}, down, nil); err == nil {
 		t.Error("a rule set with no alert reads as no missing signal")
 	}
 }
@@ -147,5 +147,52 @@ func TestFirstEventTakesOnlyALabelledCounter(t *testing.T) {
 	}
 	if _, err := FirstEvent(`x_total{code="500"}`, " "); err == nil {
 		t.Error("an entry without a reason was accepted")
+	}
+}
+
+func TestFindReportsADisabledComponentThatRunsNow(t *testing.T) {
+	rules := []Rule{
+		critical("BarrierLow", `replicas{deployment="barrier"} < 2`),
+		critical("BarrierDown", `rejections_total{error_type="calling"} > 0`),
+	}
+	series := map[string]int{
+		`replicas`: 1, `rejections_total`: 1,
+		// The barrier runs on this cell now, and its webhooks are called.
+		`requests_total{name="barrier"}`: 1,
+	}
+	query := func(_ context.Context, q string) (int, error) {
+		return series[strings.TrimSuffix(strings.TrimPrefix(q, "last_over_time("), "["+Lookback+"])")], nil
+	}
+	absent, stale, running, err := Find(context.Background(), rules, query, map[string]Unseen{
+		`replicas{deployment="barrier"}`: {Reason: "off", Evidence: `replicas`,
+			Disabled: Disabled{Issue: "#7", Running: `replicas{deployment="barrier"}`}},
+		`rejections_total{error_type="calling"}`: {Reason: "off", Evidence: `rejections_total`,
+			Disabled: Disabled{Issue: "#7", Running: `requests_total{name="barrier"}`}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(absent) != 0 || len(stale) != 0 {
+		t.Errorf("absent = %v, stale = %v, want none", absent, stale)
+	}
+	if want := []string{`rejections_total{error_type="calling"}`}; !reflect.DeepEqual(running, want) {
+		t.Errorf("running = %v, want %v", running, want)
+	}
+}
+
+func TestFindRefusesADisabledEntryWithoutItsIssueOrItsRunningSeries(t *testing.T) {
+	rules := []Rule{critical("Low", `replicas{deployment="barrier"} < 2`)}
+	query := func(context.Context, string) (int, error) { return 1, nil }
+	for name, d := range map[string]Disabled{
+		"no issue":          {Running: `replicas{deployment="barrier"}`},
+		"an issue's title":  {Issue: "barrier off", Running: `replicas{deployment="barrier"}`},
+		"no running series": {Issue: "#7"},
+	} {
+		_, _, _, err := Find(context.Background(), rules, query, map[string]Unseen{
+			`replicas{deployment="barrier"}`: {Reason: "off", Evidence: `replicas`, Disabled: d},
+		})
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
