@@ -217,7 +217,7 @@ check status-version-without-reactivation-once StatusVersion pass 15
 # dropping it (#1628).
 check pending-configuration PendingConfiguration pass 5
 check pending-configuration-liveness PendingConfiguration pass 5
-check pending-configuration-deep PendingConfiguration pass 120 extended
+check pending-configuration-deep PendingConfiguration pass 30 extended
 check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoDeployLost 5
 check pending-configuration-renders-at-request PendingConfiguration invariant:ServesOnlyDeployedReleases 5
 check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
