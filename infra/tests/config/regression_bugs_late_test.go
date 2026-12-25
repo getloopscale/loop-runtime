@@ -154,10 +154,11 @@ func TestB64AdmissionPoliciesAlertsConditional(t *testing.T) {
 
 func TestB77LoopRuntimeApiGiteaOrgConfigurable(t *testing.T) {
 	// The API and the controller build their GitOps pusher through one
-	// constructor, backgroundloops.NewGitOpsPusher; the org is set there.
+	// constructor, backgroundloops.NewGitOpsPusher; the org is set there. Since
+	// builds read a verified source archive, nothing else in the API builds a
+	// Gitea client, so that constructor is the only place the org is set.
 	files := []string{
 		"../../../api/internal/backgroundloops/clients.go",
-		"../../../api/cmd/setup_stores.go",
 	}
 	for _, root := range []string{"../../../api/cmd/setup_workflows.go", "../../../api/cmd/controller/setup_services.go"} {
 		data, err := os.ReadFile(root)
