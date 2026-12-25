@@ -168,6 +168,27 @@ cellDelivery:
       limits:
         cpu: 500m
         memory: 256Mi
+    # The cell's client certificate (#1094, cell-identity.yaml): cert-manager on this cell
+    # writes credentialsSecret from OpenBao's pki-delivery CA, logging in on the cell's own JWT
+    # auth mount (jwt-<cellID>) as role cell-identity with a token of serviceAccount. The key
+    # is generated here and only the CSR leaves the cell; ca.crt is the CA that also issues
+    # the gateway's certificate. Off: credentialsSecret comes from elsewhere.
+    identity:
+      enabled: false
+      # The certificate names spiffe://<trustDomain>/cell/<cellID>, as the gateway expects.
+      trustDomain: ""
+      issuer: loop-runtime-cell-identity
+      serviceAccount: loop-runtime-cell-identity-issuer
+      # OpenBao, as this cell names it, and the Secret in loop-runtime-system (key ca.crt)
+      # with the CA of its server certificate.
+      server: https://openbao.secrets-system.svc.cluster.local:8200
+      caSecret: openbao-ca
+      duration: 24h
+      renewBefore: 8h
+      # The service account cert-manager runs as, which asks for the issuer's token.
+      certManager:
+        serviceAccount: cert-manager
+        namespace: cert-manager
 
 # The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
 # webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
