@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func (e podEvent) container() string {
 // Application's resource tree, not by name prefix, so "web" never takes the
 // pods of "web-worker". Workloads with neither event are left out.
 func (c *SyncClient) ProbeFailures(ctx context.Context, appName string, workloads []string) ([]deploycontracts.ProbeFailure, error) {
-	resp, err := c.do(ctx, "GET", "/api/v1/applications/"+url.PathEscape(appName)+"/resource-tree", nil)
+	resp, err := c.appDo(ctx, http.MethodGet, appName, "/api/v1/applications/"+url.PathEscape(appName)+"/resource-tree", nil)
 	if err != nil {
 		return nil, withOp("read resource tree", err)
 	}
@@ -162,7 +163,7 @@ func (c *SyncClient) podEvents(ctx context.Context, appName string, pod treeRef)
 	q.Set("resourceNamespace", pod.Namespace)
 	q.Set("resourceName", pod.Name)
 	q.Set("resourceUID", pod.UID)
-	resp, err := c.do(ctx, "GET", "/api/v1/applications/"+url.PathEscape(appName)+"/events?"+q.Encode(), nil)
+	resp, err := c.appDo(ctx, http.MethodGet, appName, "/api/v1/applications/"+url.PathEscape(appName)+"/events?"+q.Encode(), nil)
 	if err != nil {
 		return nil, withOp("read events of pod "+pod.Name, err)
 	}

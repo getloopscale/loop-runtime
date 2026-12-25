@@ -8,8 +8,9 @@
 // Applications, refuses the hard refresh and the sync of an Application that does not exist,
 // and refuses a request with no token. These were the live tests of
 // api/internal/release/argocd, which no CI job could run (#1368). Argo CD answers 403, not
-// 404, for a missing Application (#1502); the journey records what the server does, which
-// is what the client has to handle.
+// 404, for a missing Application, so the client tells the two apart by listing the
+// Applications of that name, which shows only those the token may see (#1502): the journey
+// holds the server to both answers the client relies on.
 //
 // The journey leaves with the Argo CD path, when phase 9 removes it.
 //
@@ -111,9 +112,39 @@ var _ = Describe("Argo CD sync", Label("live", "dogfood", "argocd-sync"), Ordere
 		}
 	})
 
+	It("lists by name the one Application asked for, and none for one that does not exist", func() {
+		answer, err := argoCDCall(ctx, client, http.MethodGet, base+"/api/v1/applications", token, "")
+		Expect(err).ToNot(HaveOccurred())
+		names := applicationNames(answer.body)
+		Expect(names).ToNot(BeEmpty(), "the API's token sees no Application to list by name; the seed makes the sample tenant's")
+		for name, want := range map[string][]string{names[0]: {names[0]}, argoCDMissingApp: {}} {
+			answer, err := argoCDCall(ctx, client, http.MethodGet, base+"/api/v1/applications?name="+name, token, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(answer.status).To(Equal(http.StatusOK), "GET /api/v1/applications?name=%s: %s", name, truncate(answer.body, 300))
+			Expect(applicationNames(answer.body)).To(Equal(want), "the Applications named %s", name)
+		}
+	})
+
 	It("refuses a request with no token", func() {
 		answer, err := argoCDCall(ctx, client, http.MethodGet, base+"/api/v1/applications", "", "")
 		Expect(err).ToNot(HaveOccurred())
 		Expect(answer.status).To(Equal(http.StatusUnauthorized), "GET /api/v1/applications without a token: %s", truncate(answer.body, 300))
 	})
 })
+
+// applicationNames are the names of the Applications of a list answer.
+func applicationNames(body string) []string {
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	ExpectWithOffset(1, json.Unmarshal([]byte(body), &list)).To(Succeed(), "decode the Application list: %s", truncate(body, 300))
+	names := []string{}
+	for _, item := range list.Items {
+		names = append(names, item.Metadata.Name)
+	}
+	return names
+}

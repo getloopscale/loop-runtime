@@ -15,12 +15,20 @@ import (
 )
 
 // notifyingProvider records OnAuthFailure calls, as the minting provider
-// uses them to mint a fresh token.
-type notifyingProvider struct{ failures int }
+// uses them to mint a fresh token. It hands out token, "expired" when unset.
+type notifyingProvider struct {
+	failures int
+	token    string
+}
 
-func (p *notifyingProvider) Token() (string, error) { return "expired", nil }
-func (p *notifyingProvider) Refresh() error         { return nil }
-func (p *notifyingProvider) OnAuthFailure()         { p.failures++ }
+func (p *notifyingProvider) Token() (string, error) {
+	if p.token == "" {
+		return "expired", nil
+	}
+	return p.token, nil
+}
+func (p *notifyingProvider) Refresh() error { return nil }
+func (p *notifyingProvider) OnAuthFailure() { p.failures++ }
 
 // Every call the convergence loop makes must tell the token provider when the
 // token is rejected; otherwise an expired token observed there is never
