@@ -314,3 +314,8 @@ func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentR
 }
 
 var _ Effects = (*Applier)(nil)
+
+// RecordStatus writes the status of release that status holds, as RecordStatus does.
+func (a *Applier) RecordStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease, status loopruntimev1.EnvironmentReleaseStatus) error {
+	return RecordStatus(ctx, a.Client, release, status)
+}
