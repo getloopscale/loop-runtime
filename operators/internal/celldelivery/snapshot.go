@@ -15,8 +15,11 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // SnapshotSchemaVersion is the version of the snapshot format this cell reads. The API's
@@ -52,13 +55,47 @@ type Snapshot struct {
 // SnapshotRoot is one unit of the revision. Its name is the unit's identity in the
 // environment, stable across revisions; two revisions with the same name and content reuse
 // its root.
+//
+// The fields after RefersTo belong to one unit each and are absent elsewhere. Their order is
+// the order the API's renderer writes them (api/internal/manifests snapshotRoot), which the
+// canonical encoding follows.
 type SnapshotRoot struct {
 	Name    string                      `json:"name"`
 	Unit    loopruntimev1.OwnershipUnit `json:"unit"`
 	Content string                      `json:"content"`
 	// RefersTo are the roots of the same snapshot this one uses, sorted.
 	RefersTo []string `json:"refersTo"`
+	// Role is a workload's: RoleServer or RoleWorker.
+	Role string `json:"role,omitempty"`
+	// MinReplicas is a workload's floor: the minimum the scale admission holds it to, its
+	// ScaledObject's (scalebounds.BoundsOf) when it has one, its Deployment's replicas
+	// otherwise.
+	MinReplicas *int64 `json:"minReplicas,omitempty"`
+	// Delivery is a workload's: DeliveryDirect or DeliveryProgressive. A progressive
+	// workload is promoted by the canary root that refers to its routes.
+	Delivery string `json:"delivery,omitempty"`
+	// DirectReason is why a workload of a progressive environment is delivered directly:
+	// DirectScaleToZero or DirectWorker. Empty outside a progressive environment.
+	DirectReason string `json:"directReason,omitempty"`
+	// Steps are a canary's: the candidate's weight at each step, in percent, strictly
+	// ascending from 0 to 100.
+	Steps []int64 `json:"steps,omitempty"`
 }
+
+// The values of a workload root's fields.
+const (
+	RoleServer = "server"
+	RoleWorker = "worker"
+
+	DeliveryDirect      = "direct"
+	DeliveryProgressive = "progressive"
+
+	// DirectScaleToZero: a server that scales to zero has no canary (§6.8 of the plan): the
+	// HTTP add-on routes to a Service, never to a weighted TraefikService.
+	DirectScaleToZero = "scaleToZero"
+	// DirectWorker: a worker receives no traffic to weigh.
+	DirectWorker = "worker"
+)
 
 // SnapshotObject is one object of the revision and the root it hangs from. The manifest has
 // no owner references and no environment labels: the cell sets both.
@@ -166,6 +203,9 @@ func (s Snapshot) validate() error {
 	if cycle := referenceCycle(known); cycle != "" {
 		return invalid("the references of the roots form a cycle through %s", cycle)
 	}
+	if err := s.validateUnits(known); err != nil {
+		return err
+	}
 	if s.Objects == nil {
 		return invalid("objects must be a list")
 	}
@@ -201,7 +241,182 @@ func (s Snapshot) validate() error {
 			return invalid("objects are not sorted by root, apiVersion, kind and name, or %s %s repeats", u.GetKind(), u.GetName())
 		}
 	}
+	return s.validateFloors()
+}
+
+// validateUnits checks the fields that belong to one unit, and the canary of each
+// progressive workload.
+func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
+	canaryOf := map[string]string{}
+	for _, r := range s.Roots {
+		workloadFields := r.Role != "" || r.MinReplicas != nil || r.Delivery != "" || r.DirectReason != ""
+		if r.Unit != loopruntimev1.OwnershipUnitWorkload && workloadFields {
+			return invalid("%s root %s carries the role, floor or delivery of a workload", r.Unit, r.Name)
+		}
+		if r.Unit != loopruntimev1.OwnershipUnitCanary && r.Steps != nil {
+			return invalid("%s root %s carries the steps of a canary", r.Unit, r.Name)
+		}
+		switch r.Unit {
+		case loopruntimev1.OwnershipUnitWorkload:
+			if err := validateWorkload(r); err != nil {
+				return err
+			}
+		case loopruntimev1.OwnershipUnitCanary:
+			workload, err := validateCanary(r, known)
+			if err != nil {
+				return err
+			}
+			if other, ok := canaryOf[workload]; ok {
+				return invalid("workload %s is promoted by two canaries, %s and %s", workload, other, r.Name)
+			}
+			canaryOf[workload] = r.Name
+		}
+	}
+	for _, r := range s.Roots {
+		if r.Unit == loopruntimev1.OwnershipUnitWorkload && r.Delivery == DeliveryProgressive {
+			if _, ok := canaryOf[r.Name]; !ok {
+				return invalid("workload %s is progressive and no canary promotes it", r.Name)
+			}
+		}
+	}
 	return nil
+}
+
+func validateWorkload(r SnapshotRoot) error {
+	if r.Role != RoleServer && r.Role != RoleWorker {
+		return invalid("workload %s: role %q is not %s or %s", r.Name, r.Role, RoleServer, RoleWorker)
+	}
+	if r.MinReplicas == nil || *r.MinReplicas < 0 {
+		return invalid("workload %s: minReplicas must be a count of replicas", r.Name)
+	}
+	switch r.Delivery {
+	case DeliveryDirect:
+		switch r.DirectReason {
+		case "":
+		case DirectScaleToZero:
+			if r.Role != RoleServer || *r.MinReplicas != 0 {
+				return invalid("workload %s: delivered directly to scale to zero, as a %s with a floor of %d", r.Name, r.Role, *r.MinReplicas)
+			}
+		case DirectWorker:
+			if r.Role != RoleWorker {
+				return invalid("workload %s: delivered directly as a worker, with role %s", r.Name, r.Role)
+			}
+		default:
+			return invalid("workload %s: directReason %q is not %s or %s", r.Name, r.DirectReason, DirectScaleToZero, DirectWorker)
+		}
+	case DeliveryProgressive:
+		if r.DirectReason != "" {
+			return invalid("workload %s: a progressive delivery with directReason %q", r.Name, r.DirectReason)
+		}
+		if r.Role != RoleServer || *r.MinReplicas < 1 {
+			return invalid("workload %s: a progressive delivery of a %s with a floor of %d: a canary needs a server that serves", r.Name, r.Role, *r.MinReplicas)
+		}
+	default:
+		return invalid("workload %s: delivery %q is not %s or %s", r.Name, r.Delivery, DeliveryDirect, DeliveryProgressive)
+	}
+	return nil
+}
+
+// validateCanary checks a canary's steps and references, and returns the workload it
+// promotes: the canary refers to one routes root, of that workload, and to domain roots.
+func validateCanary(r SnapshotRoot, known map[string]SnapshotRoot) (string, error) {
+	if len(r.Steps) < 2 || r.Steps[0] != 0 || r.Steps[len(r.Steps)-1] != 100 {
+		return "", invalid("canary %s: steps %v must go from 0 to 100", r.Name, r.Steps)
+	}
+	for i := 1; i < len(r.Steps); i++ {
+		if r.Steps[i] <= r.Steps[i-1] {
+			return "", invalid("canary %s: steps %v must be strictly ascending", r.Name, r.Steps)
+		}
+	}
+	routes := ""
+	for _, ref := range r.RefersTo {
+		switch known[ref].Unit {
+		case loopruntimev1.OwnershipUnitRoutes:
+			if routes != "" {
+				return "", invalid("canary %s refers to two routes, %s and %s", r.Name, routes, ref)
+			}
+			routes = ref
+		case loopruntimev1.OwnershipUnitDomain:
+		default:
+			return "", invalid("canary %s refers to %s root %s: a canary weighs routes and domains", r.Name, known[ref].Unit, ref)
+		}
+	}
+	if routes == "" {
+		return "", invalid("canary %s refers to no routes", r.Name)
+	}
+	var workload string
+	for _, ref := range known[routes].RefersTo {
+		if known[ref].Unit == loopruntimev1.OwnershipUnitWorkload {
+			workload = ref
+		}
+	}
+	if w := known[workload]; workload == "" || w.Delivery != DeliveryProgressive {
+		return "", invalid("canary %s weighs the routes %s of workload %q, which is not progressive", r.Name, routes, workload)
+	}
+	return workload, nil
+}
+
+// validateFloors checks each workload's minReplicas against its objects: the floor of its
+// ScaledObject, or the replicas of its Deployment when it has none.
+func (s Snapshot) validateFloors() error {
+	for _, r := range s.Roots {
+		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
+			continue
+		}
+		var deployment, scaled *unstructured.Unstructured
+		for _, o := range s.Objects {
+			if o.Root != r.Name {
+				continue
+			}
+			u, err := typed(o.Manifest)
+			if err != nil {
+				return invalid("workload %s: %v", r.Name, err)
+			}
+			switch u.GroupVersionKind() {
+			case scalebounds.ScaledObjectGVK:
+				scaled = u
+			case deploymentGVK:
+				deployment = u
+			}
+		}
+		var floor int64
+		switch {
+		case scaled != nil:
+			b, ok, err := scalebounds.BoundsOf(scaled)
+			if err != nil || !ok {
+				return invalid("workload %s: the bounds of ScaledObject %s: %v", r.Name, scaled.GetName(), err)
+			}
+			floor = int64(b.Min)
+		case deployment != nil:
+			replicas, ok, err := unstructured.NestedInt64(deployment.Object, "spec", "replicas")
+			if err != nil || !ok {
+				return invalid("workload %s: Deployment %s has neither replicas nor a ScaledObject", r.Name, deployment.GetName())
+			}
+			floor = replicas
+		default:
+			return invalid("workload %s holds no Deployment", r.Name)
+		}
+		if *r.MinReplicas != floor {
+			return invalid("workload %s declares a floor of %d, its objects hold %d", r.Name, *r.MinReplicas, floor)
+		}
+	}
+	return nil
+}
+
+var deploymentGVK = schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+
+// typed is a manifest of the snapshot as the API server's clients hold one: integers as
+// int64, where the snapshot keeps them as written.
+func typed(manifest map[string]any) (*unstructured.Unstructured, error) {
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := utiljson.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	return &unstructured.Unstructured{Object: m}, nil
 }
 
 // nonCanonicalNumber returns a number of v that is not an integer in its shortest form

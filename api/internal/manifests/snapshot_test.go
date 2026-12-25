@@ -26,8 +26,13 @@ var updateCellSnapshotFixtures = flag.Bool("update-cell-snapshot-fixtures", fals
 const cellSnapshotDir = "testdata/cell-snapshot"
 
 // snapshotModalities are the modalities of cellDeliveryModalities a snapshot carries: direct
-// delivery with each scaling mode, and a worker. A canary is not one yet.
-var snapshotModalities = []string{"direct-manual", "direct-autoscaled", "direct-scale-to-zero", "worker-autoscaled"}
+// and canary delivery with each scaling mode (a canary that scales to zero is delivered
+// directly), and a worker.
+var snapshotModalities = []string{
+	"direct-manual", "direct-autoscaled", "direct-scale-to-zero",
+	"canary-manual", "canary-autoscaled", "canary-scale-to-zero",
+	"worker-autoscaled",
+}
 
 func writeFixture(t *testing.T, path string, b []byte) {
 	t.Helper()
@@ -186,7 +191,7 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"Deployment/shop-api":                "shop-api-workload",
 		"PodDisruptionBudget/shop-api-pdb":   "shop-api-workload",
 		"ScaledObject/shop-api-scaledobject": "shop-api-workload",
-		"Service/shop-api":                   "shop-api-routes",
+		"Service/shop-api":                   "shop-api-workload",
 		"Certificate/tls-shop-api":           "shop-api-routes",
 		"Middleware/shop-api-body-limit":     "shop-api-routes",
 		"IngressRoute/shop-api":              "shop-api-routes",
@@ -274,15 +279,6 @@ func TestComponentContentOutlivesReleases(t *testing.T) {
 	}
 }
 
-// A canary renders an Argo Rollout, which no snapshot carries: the producer refuses it rather
-// than hand the cell objects it does not deliver.
-func TestSnapshotRefusesProgressiveDelivery(t *testing.T) {
-	_, err := RenderSnapshot(cellDeliveryModalities()["canary-manual"])
-	if !errors.Is(err, ErrSnapshotUnsupported) {
-		t.Fatalf("want ErrSnapshotUnsupported for a canary, got %v", err)
-	}
-}
-
 // A snapshot of MaxSnapshotBytes is taken and one byte more is refused, at the API, before
 // it reaches the outbox.
 func TestSnapshotAboveTheCeilingIsRefused(t *testing.T) {
@@ -353,11 +349,15 @@ func TestSnapshotRefusesAKindNoUnitHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := appSnapshot(in.ProjectID, in.Apps[0], perApp[0]); err != nil {
+	scope, err := newRenderScope(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := appSnapshot(scope, false, in.Apps[0], perApp[0], nil); err != nil {
 		t.Fatalf("the app's own documents: %v", err)
 	}
 	rollout := K8sDoc{Kind: "Rollout", Name: "shop-api-extra", YAML: "apiVersion: argoproj.io/v1alpha1\nkind: Rollout\nmetadata:\n  name: shop-api-extra\n"}
-	_, _, err = appSnapshot(in.ProjectID, in.Apps[0], append(perApp[0], rollout))
+	_, _, err = appSnapshot(scope, false, in.Apps[0], append(perApp[0], rollout), nil)
 	if !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "no unit holds a Rollout") {
 		t.Fatalf("want ErrSnapshotInvalid naming the Rollout, got %v", err)
 	}
