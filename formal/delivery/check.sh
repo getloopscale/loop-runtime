@@ -216,11 +216,14 @@ check status-version-without-reactivation-once StatusVersion pass 15
 # Configuration requested while an operation runs: folded into a pending deploy, never
 # dropping it (#1628).
 check pending-configuration PendingConfiguration pass 5
+check pending-configuration-liveness PendingConfiguration pass 5
 check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoDeployLost 5
 check pending-configuration-renders-at-request PendingConfiguration invariant:ServesOnlyDeployedReleases 5
 check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
 check pending-configuration-supersedes-configuration PendingConfiguration invariant:ServesTheNewest 5
 check pending-configuration-without-version PendingConfiguration invariant:SucceededIsServed 5
+check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
+check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
