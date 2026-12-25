@@ -534,12 +534,18 @@ func (e *Engine) EnvironmentPauseState(ctx context.Context, project, environment
 			if c.Name == "" || c.State == "" {
 				return EnvironmentPause{}, fmt.Errorf("GET %s lists a component of %s/%s without a name or a state", path, project, environment)
 			}
+			if !componentStates[c.State] {
+				return EnvironmentPause{}, fmt.Errorf("GET %s lists the component %s of %s/%s in state %q, which is none of Ready, Progressing, Stalled, Unknown or Paused", path, c.Name, project, environment, c.State)
+			}
 			pause.States[c.Name] = c.State
 		}
 		return pause, nil
 	}
 	return EnvironmentPause{}, fmt.Errorf("GET %s does not list %s/%s", path, project, environment)
 }
+
+// componentStates are the states the API gives a component of an environment.
+var componentStates = map[string]bool{"Ready": true, "Progressing": true, "Stalled": true, "Unknown": true, "Paused": true}
 
 // AllPaused reports whether the API lists the environment paused with every component Paused.
 func AllPaused(p EnvironmentPause) (bool, string) {
