@@ -52,8 +52,9 @@ import (
 // once lifecycleStandIn gives way to them.
 
 // propertySequences is how many sequences TestRandomReleaseSequences runs in CI, from seed
-// firstSeed on. A longer run sets RELEASEPROP_SEQUENCES and RELEASEPROP_FIRST_SEED; one
-// sequence replays with releaseprop.SeedEnv.
+// firstSeed on. A longer run sets releaseprop.SequencesEnv and releaseprop.FirstSeedEnv (the
+// nightly and dispatched runs of operator-apply-kind.yml); one sequence replays with
+// releaseprop.SeedEnv.
 const (
 	propertySequences = 2
 	firstSeed         = 1
@@ -567,7 +568,7 @@ func seeds(t *testing.T) []uint64 {
 		return []uint64{s}
 	}
 	n, first := uint64(propertySequences), uint64(firstSeed)
-	for env, p := range map[string]*uint64{"RELEASEPROP_SEQUENCES": &n, "RELEASEPROP_FIRST_SEED": &first} {
+	for env, p := range map[string]*uint64{releaseprop.SequencesEnv: &n, releaseprop.FirstSeedEnv: &first} {
 		if v := os.Getenv(env); v != "" {
 			x, err := strconv.ParseUint(v, 10, 64)
 			if err != nil {
