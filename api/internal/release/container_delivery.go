@@ -265,165 +265,174 @@ func rollbackTargetApps(req deploycontracts.RollbackDeliveryRequest) []string {
 
 func (c *ContainerDeliveryActivator) phaseACreateRelease(ctx context.Context, build deploycontracts.ActivationBuild, result deploycontracts.BuildCallbackRequest) (*db.Release, error) {
 	var release *db.Release
-
 	err := c.locker.WithLock(ctx, build.TenantID, build.ProjectID, build.Environment, func(tx db.DBTX) error {
-		appsJSON, err := json.Marshal(result.Apps)
-		if err != nil {
-			return fmt.Errorf("activate release: marshal apps: %w", err)
-		}
-
-		var artifactsJSON json.RawMessage
-		if result.Manifests != "" {
-			artifactsJSON, err = json.Marshal(map[string]string{
-				"manifests": result.Manifests,
-			})
-			if err != nil {
-				return fmt.Errorf("activate release: marshal artifacts: %w", err)
-			}
-		}
-
-		release = &db.Release{
-			BuildID:     build.ID,
-			TenantID:    build.TenantID,
-			ProjectID:   build.ProjectID,
-			Environment: build.Environment,
-			CreatedBy:   build.CreatedBy,
-			Apps:        appsJSON,
-			Artifacts:   artifactsJSON,
-		}
-
-		// CHG-2026-04-25-ATTESTATION-WIRE Phase 5: persist supply-chain
-		// attestation columns from the first app's enriched data
-		// (Phase 4). Multi-app builds: only Apps[0] flows to the release
-		// row — multi-app per-release attestation is out of scope until
-		// admission policy needs it. Documented in ADR-0014.
-		// Defensive: only set ImageSignedAt when ImageSignature is also
-		// present (a timestamp without a signature reference is
-		// meaningless for verification).
-		if len(result.Apps) > 0 {
-			first := result.Apps[0]
-			if first.ImageDigestSHA256 != "" {
-				digest := first.ImageDigestSHA256
-				release.ImageDigest = &digest
-			}
-			if first.ImageSignature != "" {
-				sig := first.ImageSignature
-				release.ImageSignature = &sig
-			}
-			if first.ImageSignedAt != nil && first.ImageSignature != "" {
-				release.ImageSignedAt = first.ImageSignedAt
-			}
-			// T2.1 of plan 2026-05-27-tenant-build-pipeline-gaps-closure.
-			// Per ADR D1: SLSA L3 attestation chain — Rekor URL of
-			// cosign-attest step persisted alongside signature for
-			// downstream verification (loop-runtime deploy --verify-attestation).
-			// Empty when CosignAttestEnabled=false (default) or attest
-			// step never ran. Empty release column stays NULL.
-			if first.ImageAttestationRekorURL != "" {
-				url := first.ImageAttestationRekorURL
-				release.ImageAttestationRekorURL = &url
-			}
-		}
-
-		if err := c.releaseStore.Create(ctx, tx, release); err != nil {
-			return fmt.Errorf("activate release: create release: %w", err)
-		}
-
-		// Sprint 6 / T3.1: persist per-app attestation (signature + SBOM)
-		// for ALL apps in the build, not just Apps[0]. This is the data
-		// the admission policy needs (D5: "ALL images signed"). The store
-		// is optional during migration windows; absence is non-fatal.
-		if c.appAttestationStore != nil && len(result.Apps) > 0 {
-			atts := make([]store.AppAttestation, 0, len(result.Apps))
-			sbomCount := 0
-			for _, app := range result.Apps {
-				if app.Name == "" || app.ImageDigestSHA256 == "" {
-					continue // skip apps without a real digest
-				}
-				att := store.AppAttestation{
-					AppName:     app.Name,
-					ImageDigest: app.ImageDigestSHA256,
-				}
-				if app.ImageSignature != "" {
-					sig := app.ImageSignature
-					att.ImageSignature = &sig
-				}
-				if app.ImageSignedAt != nil && app.ImageSignature != "" {
-					ts := *app.ImageSignedAt
-					att.SignedAt = &ts
-				}
-				if app.SBOMS3Key != "" {
-					k := app.SBOMS3Key
-					att.SBOMS3Key = &k
-				}
-				if app.SBOMFormat != "" {
-					f := app.SBOMFormat
-					att.SBOMFormat = &f
-				}
-				if app.SBOMComponentCount > 0 {
-					n := app.SBOMComponentCount
-					att.SBOMComponentCount = &n
-				}
-				atts = append(atts, att)
-				if app.SBOMS3Key != "" {
-					sbomCount++
-				}
-
-				// Sprint 6 / T3.2: per-app attestation metric.
-				signed := "false"
-				if att.SignedAt != nil {
-					signed = "true"
-				}
-				metrics.ReleaseAppAttestationTotal.WithLabelValues(
-					build.TenantID, build.Environment, app.Name, signed,
-				).Inc()
-			}
-			if len(atts) > 0 {
-				// Plan T2.4 D7 — pass tx so release + attestations commit atomically.
-				// Previously SaveAppAttestations ran on a separate connection and
-				// raced ahead of the release commit, producing FK violation
-				// SQLSTATE 23503 in dogfood logs (F-S2-01). Now both rows live in
-				// the same transaction; if attestation insert fails the release
-				// rollback prevents orphaned rows.
-				if saveErr := c.appAttestationStore.SaveAppAttestationsTx(
-					ctx, tx, release.ID, build.TenantID, atts,
-				); saveErr != nil {
-					metrics.ReleaseAppAttestationSaveFailTotal.WithLabelValues(build.Environment).Inc()
-					slog.Warn("attestation persist failed (non-blocking) — release proceeds without per-app attestation rows",
-						"release_id", release.ID,
-						"tenant_id", build.TenantID,
-						"environment", build.Environment,
-						"attestation_count", len(atts),
-						"error", saveErr)
-				}
-			}
-			// Sprint 6 / T3.2: SBOM generation counter. One increment
-			// per release, regardless of how many apps had SBOMs (count is
-			// in the metric value via apps; here we count releases with
-			// at least one SBOM).
-			if sbomCount > 0 {
-				metrics.SBOMGeneratedTotal.WithLabelValues(
-					build.TenantID, build.Environment,
-				).Inc()
-			}
-		}
-
-		// CHG-2026-04-25-ATTESTATION-WIRE Phase 7: emit observability
-		// metric so dashboards can detect signing regressions even when
-		// the deploy itself stays green (signature missing != deploy
-		// failure, by design — see Phase 5 non-fatal contract).
-		signed := "false"
-		if release.ImageSignedAt != nil {
-			signed = "true"
-		}
-		metrics.ReleaseSignedTotal.WithLabelValues(build.TenantID, build.Environment, signed).Inc()
-
-		return nil
+		var err error
+		release, err = recordRelease(ctx, tx, c.releaseStore, c.appAttestationStore, "", build, result)
+		return err
 	})
-
 	if err != nil {
 		return nil, err
 	}
+	return release, nil
+}
+
+// recordRelease records the READY release of a completed build in tx, with the
+// attestation of every app it signs, under releaseID, or a new ID when it is empty. Both
+// delivery paths record their release here: the GitOps path before it pushes, an
+// environment registered for delivery in the transaction that asks for its operation.
+func recordRelease(ctx context.Context, tx db.DBTX, releases db.ReleaseStore, attestations store.AppAttestationStore, releaseID string, build deploycontracts.ActivationBuild, result deploycontracts.BuildCallbackRequest) (*db.Release, error) {
+	var release *db.Release
+	appsJSON, err := json.Marshal(result.Apps)
+	if err != nil {
+		return nil, fmt.Errorf("activate release: marshal apps: %w", err)
+	}
+
+	var artifactsJSON json.RawMessage
+	if result.Manifests != "" {
+		artifactsJSON, err = json.Marshal(map[string]string{
+			"manifests": result.Manifests,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("activate release: marshal artifacts: %w", err)
+		}
+	}
+
+	release = &db.Release{
+		ID:          releaseID,
+		BuildID:     build.ID,
+		TenantID:    build.TenantID,
+		ProjectID:   build.ProjectID,
+		Environment: build.Environment,
+		CreatedBy:   build.CreatedBy,
+		Apps:        appsJSON,
+		Artifacts:   artifactsJSON,
+	}
+
+	// CHG-2026-04-25-ATTESTATION-WIRE Phase 5: persist supply-chain
+	// attestation columns from the first app's enriched data
+	// (Phase 4). Multi-app builds: only Apps[0] flows to the release
+	// row — multi-app per-release attestation is out of scope until
+	// admission policy needs it. Documented in ADR-0014.
+	// Defensive: only set ImageSignedAt when ImageSignature is also
+	// present (a timestamp without a signature reference is
+	// meaningless for verification).
+	if len(result.Apps) > 0 {
+		first := result.Apps[0]
+		if first.ImageDigestSHA256 != "" {
+			digest := first.ImageDigestSHA256
+			release.ImageDigest = &digest
+		}
+		if first.ImageSignature != "" {
+			sig := first.ImageSignature
+			release.ImageSignature = &sig
+		}
+		if first.ImageSignedAt != nil && first.ImageSignature != "" {
+			release.ImageSignedAt = first.ImageSignedAt
+		}
+		// T2.1 of plan 2026-05-27-tenant-build-pipeline-gaps-closure.
+		// Per ADR D1: SLSA L3 attestation chain — Rekor URL of
+		// cosign-attest step persisted alongside signature for
+		// downstream verification (loop-runtime deploy --verify-attestation).
+		// Empty when CosignAttestEnabled=false (default) or attest
+		// step never ran. Empty release column stays NULL.
+		if first.ImageAttestationRekorURL != "" {
+			url := first.ImageAttestationRekorURL
+			release.ImageAttestationRekorURL = &url
+		}
+	}
+
+	if err := releases.Create(ctx, tx, release); err != nil {
+		return nil, fmt.Errorf("activate release: create release: %w", err)
+	}
+
+	// Sprint 6 / T3.1: persist per-app attestation (signature + SBOM)
+	// for ALL apps in the build, not just Apps[0]. This is the data
+	// the admission policy needs (D5: "ALL images signed"). The store
+	// is optional during migration windows; absence is non-fatal.
+	if attestations != nil && len(result.Apps) > 0 {
+		atts := make([]store.AppAttestation, 0, len(result.Apps))
+		sbomCount := 0
+		for _, app := range result.Apps {
+			if app.Name == "" || app.ImageDigestSHA256 == "" {
+				continue // skip apps without a real digest
+			}
+			att := store.AppAttestation{
+				AppName:     app.Name,
+				ImageDigest: app.ImageDigestSHA256,
+			}
+			if app.ImageSignature != "" {
+				sig := app.ImageSignature
+				att.ImageSignature = &sig
+			}
+			if app.ImageSignedAt != nil && app.ImageSignature != "" {
+				ts := *app.ImageSignedAt
+				att.SignedAt = &ts
+			}
+			if app.SBOMS3Key != "" {
+				k := app.SBOMS3Key
+				att.SBOMS3Key = &k
+			}
+			if app.SBOMFormat != "" {
+				f := app.SBOMFormat
+				att.SBOMFormat = &f
+			}
+			if app.SBOMComponentCount > 0 {
+				n := app.SBOMComponentCount
+				att.SBOMComponentCount = &n
+			}
+			atts = append(atts, att)
+			if app.SBOMS3Key != "" {
+				sbomCount++
+			}
+
+			// Sprint 6 / T3.2: per-app attestation metric.
+			signed := "false"
+			if att.SignedAt != nil {
+				signed = "true"
+			}
+			metrics.ReleaseAppAttestationTotal.WithLabelValues(
+				build.TenantID, build.Environment, app.Name, signed,
+			).Inc()
+		}
+		if len(atts) > 0 {
+			// Plan T2.4 D7 — pass tx so release + attestations commit atomically.
+			// Previously SaveAppAttestations ran on a separate connection and
+			// raced ahead of the release commit, producing FK violation
+			// SQLSTATE 23503 in dogfood logs (F-S2-01). Now both rows live in
+			// the same transaction; if attestation insert fails the release
+			// rollback prevents orphaned rows.
+			if saveErr := attestations.SaveAppAttestationsTx(
+				ctx, tx, release.ID, build.TenantID, atts,
+			); saveErr != nil {
+				metrics.ReleaseAppAttestationSaveFailTotal.WithLabelValues(build.Environment).Inc()
+				slog.Warn("attestation persist failed (non-blocking) — release proceeds without per-app attestation rows",
+					"release_id", release.ID,
+					"tenant_id", build.TenantID,
+					"environment", build.Environment,
+					"attestation_count", len(atts),
+					"error", saveErr)
+			}
+		}
+		// Sprint 6 / T3.2: SBOM generation counter. One increment
+		// per release, regardless of how many apps had SBOMs (count is
+		// in the metric value via apps; here we count releases with
+		// at least one SBOM).
+		if sbomCount > 0 {
+			metrics.SBOMGeneratedTotal.WithLabelValues(
+				build.TenantID, build.Environment,
+			).Inc()
+		}
+	}
+
+	// CHG-2026-04-25-ATTESTATION-WIRE Phase 7: emit observability
+	// metric so dashboards can detect signing regressions even when
+	// the deploy itself stays green (signature missing != deploy
+	// failure, by design — see Phase 5 non-fatal contract).
+	signed := "false"
+	if release.ImageSignedAt != nil {
+		signed = "true"
+	}
+	metrics.ReleaseSignedTotal.WithLabelValues(build.TenantID, build.Environment, signed).Inc()
 	return release, nil
 }
 

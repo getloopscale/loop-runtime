@@ -1,0 +1,481 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/lock"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/release"
+	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
+	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
+)
+
+// The deploy of a completed build, against a real PostgreSQL, through the service the build
+// orchestrator calls. An environment registered for delivery records the build's release and
+// asks for its operation in one transaction; any other environment takes the GitOps path.
+
+// gitOpsDelivery stands in for the GitOps path: it only counts the deploys sent to it.
+type gitOpsDelivery struct {
+	mu        sync.Mutex
+	activated []string
+}
+
+func (g *gitOpsDelivery) Activate(_ context.Context, build deploycontracts.ActivationBuild, _ deploycontracts.BuildCallbackRequest) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.activated = append(g.activated, build.ID)
+	return nil
+}
+
+func (g *gitOpsDelivery) Rollback(context.Context, deploycontracts.RollbackDeliveryRequest) error {
+	return errors.New("gitOpsDelivery: no rollback in these tests")
+}
+
+func (g *gitOpsDelivery) AwaitRollback(context.Context, deploycontracts.RollbackDeliveryRequest) error {
+	return errors.New("gitOpsDelivery: no rollback in these tests")
+}
+
+func (g *gitOpsDelivery) RollbackConverged(context.Context, deploycontracts.RollbackDeliveryRequest) (bool, error) {
+	return false, errors.New("gitOpsDelivery: no rollback in these tests")
+}
+
+func (g *gitOpsDelivery) builds() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.activated...)
+}
+
+type deployFixture struct {
+	deliveryOutboxFixture
+	deploy *release.OperatorDeploy
+	router *release.DeliveryRouter
+	gitOps *gitOpsDelivery
+}
+
+// Both pools deploy in production: the API's orchestrator on the tenant scoped request pool
+// (loop_runtime_api), the controller's on the background pool (loop_runtime_worker), whose
+// role runs an outbox function only as the first write of its transaction.
+var deployPools = []string{"request", "worker"}
+
+// eachDeployPool runs test once on each pool that deploys.
+func eachDeployPool(t *testing.T, test func(t *testing.T, f deployFixture)) {
+	for _, pool := range deployPools {
+		t.Run(pool, func(t *testing.T) { test(t, newDeployFixture(t, pool)) })
+	}
+}
+
+func newDeployFixture(t *testing.T, pool string) deployFixture {
+	t.Helper()
+	f := newDeliveryOutboxFixture(t)
+	adapter := f.request
+	if pool == "worker" {
+		adapter = &db.PgxAdapter{Pool: f.worker}
+	}
+	deploy := release.NewOperatorDeploy(release.OperatorDeployDeps{
+		Reader:   adapter,
+		Outbox:   &store.PostgresDeliveryOutbox{DB: adapter},
+		Locker:   &lock.PoolEnvironmentLocker{Pool: adapter.Pool},
+		Releases: store.NewReleaseStoreSqlc(adapter),
+	})
+	gitOps := &gitOpsDelivery{}
+	// Registered after the outbox fixture, so it runs first: releases refer to builds and
+	// builds to projects, which the fixture's cleanup removes with the tenants.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		for _, q := range []string{
+			`DELETE FROM releases WHERE tenant_id = $1`,
+			`DELETE FROM builds WHERE tenant_id = $1`,
+			`DELETE FROM projects WHERE tenant_id = $1`,
+		} {
+			if _, err := f.admin.Exec(ctx, q, doutTenant); err != nil {
+				t.Errorf("cleanup %q: %v", q, err)
+			}
+		}
+	})
+	return deployFixture{
+		deliveryOutboxFixture: f,
+		deploy:                deploy,
+		router:                &release.DeliveryRouter{Operator: deploy, GitOps: gitOps},
+		gitOps:                gitOps,
+	}
+}
+
+// completedBuild seeds a project of the environment, if it has none, and a build of it that
+// completed, and returns the build and the result its reconcile hands to the delivery.
+func (f deployFixture) completedBuild(t *testing.T, project, environment string) (deploycontracts.ActivationBuild, deploycontracts.BuildCallbackRequest) {
+	t.Helper()
+	ctx := context.Background()
+	projectRef := "prj-" + project
+	if _, err := f.admin.Exec(ctx, `INSERT INTO projects (id, tenant_id, name, created_by) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO NOTHING`, projectRef, doutTenant, project, doutOwner); err != nil {
+		t.Fatalf("seed project %s: %v", project, err)
+	}
+	build := deploycontracts.ActivationBuild{
+		ID: "bld-" + uuid.NewString(), TenantID: doutTenant, ProjectID: project, Environment: environment,
+		CreatedBy: doutOwner, CorrelationID: "corr-" + uuid.NewString(), CreatedAt: time.Now(),
+	}
+	if _, err := f.admin.Exec(ctx, `INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by, project_ref)
+		VALUES ($1, $2, $3, $4, 'RELEASING', $5, $6, $7)`,
+		build.ID, doutTenant, project, environment, build.CorrelationID, doutOwner, projectRef); err != nil {
+		t.Fatalf("seed build: %v", err)
+	}
+	render := manifests.RenderInput{
+		TenantID: doutTenant, ProjectID: project, Environment: environment, BuildID: build.ID,
+		BaseDomain: "apps.example.com", ClusterIssuerName: "letsencrypt", Plan: "pro", AppRequestBodyLimit: 32 << 20,
+		Apps: []manifests.AppManifestInput{{
+			Name: "web", Type: manifests.ServiceTypeServer, Port: 8080,
+			ImageRef: "registry.example/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		}},
+	}
+	text, err := manifests.Render(render)
+	if err != nil {
+		t.Fatalf("render the build: %v", err)
+	}
+	return build, deploycontracts.BuildCallbackRequest{
+		Status: "succeeded", Manifests: text, Render: &render,
+		Apps: []deploycontracts.AppRelease{{Name: "web"}},
+	}
+}
+
+// registered registers the build's environment for delivery, as the creation of an
+// environment in a cell of the operator does.
+func (f deployFixture) registered(t *testing.T, build deploycontracts.ActivationBuild) ports.DeliveryEnvironment {
+	t.Helper()
+	env, err := f.outbox.RegisterEnvironment(asTenant(doutTenant), doutTenant, build.ProjectID, build.Environment, "cell-1")
+	if err != nil {
+		t.Fatalf("register %s/%s: %v", build.ProjectID, build.Environment, err)
+	}
+	return env
+}
+
+func (f deployFixture) releasesOf(t *testing.T, buildID string) (ids []string, statuses []string) {
+	t.Helper()
+	rows, err := f.admin.Query(context.Background(), `SELECT id, status FROM releases WHERE build_id = $1 ORDER BY created_at`, buildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			t.Fatal(err)
+		}
+		ids, statuses = append(ids, id), append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return ids, statuses
+}
+
+// operationOf is what delivery_operations holds of the deploy's operation.
+func (f deployFixture) operationOf(t *testing.T, env ports.DeliveryEnvironment, operationID string) (state, releaseID string, revision *int64) {
+	t.Helper()
+	if err := f.admin.QueryRow(context.Background(), `SELECT state, release_id, revision FROM delivery_operations
+		WHERE environment_uid = $1 AND operation_id = $2`, env.UID, operationID).Scan(&state, &releaseID, &revision); err != nil {
+		t.Fatalf("operation %s: %v", operationID, err)
+	}
+	return state, releaseID, revision
+}
+
+func (f deployFixture) revisionSnapshotDigest(t *testing.T, env ports.DeliveryEnvironment, revision int64) string {
+	t.Helper()
+	var digest string
+	if err := f.admin.QueryRow(context.Background(), `SELECT snapshot_digest FROM delivery_revisions
+		WHERE environment_uid = $1 AND revision = $2`, env.UID, revision).Scan(&digest); err != nil {
+		t.Fatalf("revision %d: %v", revision, err)
+	}
+	return digest
+}
+
+func (f deployFixture) operationsOfTenant(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM delivery_operations WHERE tenant_id = $1`, doutTenant).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// An environment that is not registered for delivery keeps the GitOps path: the router hands
+// the build to it, and the outbox records nothing.
+func TestDeployOfAnEnvironmentNotRegisteredForDeliveryTakesTheGitOpsPath(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "gitops")
+
+		if err := f.router.Activate(asTenant(doutTenant), build, result); err != nil {
+			t.Fatalf("activate: %v", err)
+		}
+		if got := f.gitOps.builds(); len(got) != 1 || got[0] != build.ID {
+			t.Fatalf("builds sent to the GitOps path = %v, want [%s]", got, build.ID)
+		}
+		if registered, err := f.deploy.Registered(asTenant(doutTenant), doutTenant, build.ProjectID, build.Environment); err != nil || registered {
+			t.Fatalf("registered = %v, %v; want false", registered, err)
+		}
+		if n := f.operationsOfTenant(t); n != 0 {
+			t.Fatalf("delivery operations = %d, want none", n)
+		}
+		if ids, _ := f.releasesOf(t, build.ID); len(ids) != 0 {
+			t.Fatalf("releases recorded by the router = %v, want none: the GitOps path records its own", ids)
+		}
+	})
+}
+
+// A registered environment gets the build's release, READY, and the deploy's operation at
+// revision 1, whose snapshot is the render of the build; nothing goes to the GitOps path.
+func TestDeployOfARegisteredEnvironmentRecordsTheReleaseAndRevisionOne(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "operator")
+		env := f.registered(t, build)
+
+		if err := f.router.Activate(asTenant(doutTenant), build, result); err != nil {
+			t.Fatalf("activate: %v", err)
+		}
+		if got := f.gitOps.builds(); len(got) != 0 {
+			t.Fatalf("builds sent to the GitOps path = %v, want none", got)
+		}
+		ids, statuses := f.releasesOf(t, build.ID)
+		if len(ids) != 1 || statuses[0] != "READY" {
+			t.Fatalf("releases of the build = %v %v, want one READY", ids, statuses)
+		}
+		opID := release.DeployOperationID(build.ID)
+		if _, err := uuid.Parse(opID); err != nil {
+			t.Fatalf("operation ID %q: %v", opID, err)
+		}
+		if again := release.DeployOperationID(build.ID); again != opID {
+			t.Fatalf("operation ID of the same build = %s then %s", opID, again)
+		}
+		if other := release.DeployOperationID(build.ID + "x"); other == opID {
+			t.Fatalf("two builds share the operation ID %s", opID)
+		}
+		state, releaseID, revision := f.operationOf(t, env, opID)
+		if state != "in_flight" || releaseID != ids[0] || revision == nil || *revision != 1 {
+			t.Fatalf("operation = %s, release %s, revision %v; want in_flight, %s, 1", state, releaseID, revision, ids[0])
+		}
+		snapshot, err := manifests.RenderSnapshot(*result.Render)
+		if err != nil {
+			t.Fatalf("render the snapshot: %v", err)
+		}
+		if got, want := f.revisionSnapshotDigest(t, env, 1), store.SnapshotDigest(snapshot); got != want {
+			t.Fatalf("snapshot digest of revision 1 = %s, want the render's %s", got, want)
+		}
+		if all, pending := f.commandsOf(t, env); all != 1 || pending != 1 {
+			t.Fatalf("commands %d, pending %d, want one pending command", all, pending)
+		}
+	})
+}
+
+// The same deploy asked again for the release it recorded gets the same revision back, and
+// the outbox gains no command.
+func TestDeployAskedAgainForItsReleaseGetsTheSameRevision(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "replay")
+		env := f.registered(t, build)
+
+		first, err := f.deploy.Deploy(asTenant(doutTenant), build, result)
+		if err != nil {
+			t.Fatalf("deploy: %v", err)
+		}
+		if first.Outcome != ports.DeliveryRequestStarted || first.Revision != 1 || first.EnvironmentUID != env.UID ||
+			first.OperationID != release.DeployOperationID(build.ID) || first.ReleaseID == "" {
+			t.Fatalf("deploy = %+v, want started at revision 1 of %s", first, env.UID)
+		}
+		again, err := f.deploy.Request(asTenant(doutTenant), release.DeployRequest{Build: build, ReleaseID: first.ReleaseID, Render: *result.Render})
+		if err != nil {
+			t.Fatalf("ask again: %v", err)
+		}
+		if again.Outcome != ports.DeliveryRequestReplayed || again.Revision != 1 || again.State != ports.DeliveryOperationInFlight ||
+			again.OperationID != first.OperationID || again.ReleaseID != first.ReleaseID {
+			t.Fatalf("asked again = %+v, want replayed at revision 1", again)
+		}
+		if all, _ := f.commandsOf(t, env); all != 1 || f.lastRevision(t, env) != 1 {
+			t.Fatalf("commands %d and last revision %d after the replay, want 1 and 1", all, f.lastRevision(t, env))
+		}
+
+		// The same build and release with another render asks for other content under the
+		// same operation: a conflict, not a replay.
+		changed := *result.Render
+		changed.Apps = append([]manifests.AppManifestInput(nil), changed.Apps...)
+		changed.Apps[0].Port = 9090
+		_, err = f.deploy.Request(asTenant(doutTenant), release.DeployRequest{Build: build, ReleaseID: first.ReleaseID, Render: changed})
+		if !errors.Is(err, ports.ErrDeliveryOperationConflict) {
+			t.Fatalf("asked again with another render = %v, want the delivery operation conflict", err)
+		}
+		if all, _ := f.commandsOf(t, env); all != 1 {
+			t.Fatalf("commands after the conflicting request = %d, want 1", all)
+		}
+	})
+}
+
+// A build activated again records another release under the deploy's operation ID: the
+// outbox refuses it (LD002), the transaction leaves no second release, and the answer is a
+// 409 that names the conflict, never the first release reused in silence.
+func TestDeployThatRecordsAnotherReleaseUnderItsOperationFailsLoudly(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "conflict")
+		env := f.registered(t, build)
+		if _, err := f.deploy.Deploy(asTenant(doutTenant), build, result); err != nil {
+			t.Fatalf("first deploy: %v", err)
+		}
+
+		err := f.router.Activate(asTenant(doutTenant), build, result)
+		if !errors.Is(err, ports.ErrDeliveryOperationConflict) || !errors.Is(err, loopruntimeerrors.ErrDeliveryOperationConflict) {
+			t.Fatalf("second activation = %v, want the delivery operation conflict", err)
+		}
+		if got := errorshttp.Status(err); got != http.StatusConflict {
+			t.Fatalf("status of the conflict = %d, want 409", got)
+		}
+		if _, ok := errorshttp.RetryAfterSeconds(err); ok {
+			t.Fatal("the conflict asks for a retry; the same request gets it again")
+		}
+		if ids, _ := f.releasesOf(t, build.ID); len(ids) != 1 {
+			t.Fatalf("releases after the refused activation = %v, want the first only", ids)
+		}
+		if all, _ := f.commandsOf(t, env); all != 1 {
+			t.Fatalf("commands after the refused activation = %d, want 1", all)
+		}
+	})
+}
+
+// A registered environment that recovers from a database restore takes no deploy: the
+// outbox refuses it (LD020), nothing of the deploy is left, and the answer is a 503 with the
+// Retry-After of one observation timeout.
+func TestDeployOfARecoveringEnvironmentIsRefusedWithRetryAfter(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "recovering")
+		env := f.registered(t, build)
+		if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_environments SET recovery_mode = 'recovering'
+			WHERE environment_uid = $1`, env.UID); err != nil {
+			t.Fatalf("put the environment in recovery: %v", err)
+		}
+
+		err := f.router.Activate(asTenant(doutTenant), build, result)
+		if !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) || !errors.Is(err, loopruntimeerrors.ErrEnvironmentRecovering) {
+			t.Fatalf("activation = %v, want the environment recovering", err)
+		}
+		if errors.Is(err, deploycontracts.ErrActivationAlreadyHandled) {
+			t.Fatal("the refusal ends the deploy; the build must stay to be activated again")
+		}
+		if got := errorshttp.Status(err); got != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", got)
+		}
+		if got, ok := errorshttp.RetryAfterSeconds(err); !ok || got != int(store.DefaultObservationTimeout/time.Second) {
+			t.Fatalf("Retry-After = %d, %v; want the observation timeout, %v", got, ok, store.DefaultObservationTimeout)
+		}
+		if ids, _ := f.releasesOf(t, build.ID); len(ids) != 0 {
+			t.Fatalf("releases after the refusal = %v, want none", ids)
+		}
+		if n := f.operationsOfTenant(t); n != 0 {
+			t.Fatalf("operations after the refusal = %d, want none", n)
+		}
+	})
+}
+
+// Two deploys asked at once while another operation runs both wait: the environment's lock
+// orders them, the later one supersedes the earlier, and the outbox still holds the one
+// command of the operation in flight.
+func TestDeploysAskedWhileAnotherRunsWaitAndTheNewestWins(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		running, runningResult := f.completedBuild(t, "shop", "race")
+		env := f.registered(t, running)
+		if _, err := f.deploy.Deploy(asTenant(doutTenant), running, runningResult); err != nil {
+			t.Fatalf("deploy in flight: %v", err)
+		}
+		b, bResult := f.completedBuild(t, "shop", "race")
+		c, cResult := f.completedBuild(t, "shop", "race")
+
+		var wg sync.WaitGroup
+		answers := make([]release.DeployAnswer, 2)
+		errs := make([]error, 2)
+		for i, pair := range []struct {
+			build  deploycontracts.ActivationBuild
+			result deploycontracts.BuildCallbackRequest
+		}{{b, bResult}, {c, cResult}} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				answers[i], errs[i] = f.deploy.Deploy(asTenant(doutTenant), pair.build, pair.result)
+			}()
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("deploy %d: %v", i, err)
+			}
+			if answers[i].Outcome != ports.DeliveryRequestPending || answers[i].Revision != 0 {
+				t.Fatalf("deploy %d = %+v, want pending with no revision", i, answers[i])
+			}
+		}
+		states := map[string]int{}
+		for _, build := range []deploycontracts.ActivationBuild{b, c} {
+			state, _, revision := f.operationOf(t, env, release.DeployOperationID(build.ID))
+			if revision != nil {
+				t.Fatalf("waiting deploy of %s has revision %d", build.ID, *revision)
+			}
+			states[state]++
+		}
+		if states["pending"] != 1 || states["superseded"] != 1 {
+			t.Fatalf("states of the two waiting deploys = %v, want one pending and one superseded", states)
+		}
+		if state, _, _ := f.operationOf(t, env, release.DeployOperationID(running.ID)); state != "in_flight" {
+			t.Fatalf("the deploy in flight is %s", state)
+		}
+		if all, _ := f.commandsOf(t, env); all != 1 || f.lastRevision(t, env) != 1 {
+			t.Fatalf("commands %d and last revision %d, want 1 and 1", all, f.lastRevision(t, env))
+		}
+	})
+}
+
+// A rollback of an environment registered for delivery is refused until the outbox carries
+// it: it never falls back to GitOps, whose Application the environment does not have.
+func TestRollbackOfARegisteredEnvironmentIsRefusedAndNeverTakesGitOps(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, _ := f.completedBuild(t, "shop", "rollback")
+		f.registered(t, build)
+		req := deploycontracts.RollbackDeliveryRequest{TenantID: doutTenant, ProjectID: build.ProjectID, Environment: build.Environment}
+
+		if err := f.router.Rollback(asTenant(doutTenant), req); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
+			t.Fatalf("rollback = %v, want ErrDeliveryOperationNotSupported", err)
+		}
+		if err := f.router.AwaitRollback(asTenant(doutTenant), req); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
+			t.Fatalf("await rollback = %v, want ErrDeliveryOperationNotSupported", err)
+		}
+		if _, err := f.router.RollbackConverged(asTenant(doutTenant), req); !errors.Is(err, ports.ErrDeliveryOperationNotSupported) {
+			t.Fatalf("rollback converged = %v, want ErrDeliveryOperationNotSupported", err)
+		}
+	})
+}
+
+// A result without the render input cannot make the snapshot: the deploy fails and records
+// nothing, instead of sending the cell a revision of other content.
+func TestDeployWithoutTheRenderInputFailsAndRecordsNothing(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "norender")
+		f.registered(t, build)
+		result.Render = nil
+
+		if err := f.router.Activate(asTenant(doutTenant), build, result); err == nil {
+			t.Fatal("activation without the render input succeeded")
+		}
+		if ids, _ := f.releasesOf(t, build.ID); len(ids) != 0 {
+			t.Fatalf("releases = %v, want none", ids)
+		}
+		if n := f.operationsOfTenant(t); n != 0 {
+			t.Fatalf("operations = %d, want none", n)
+		}
+	})
+}
