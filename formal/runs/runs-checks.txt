@@ -39,6 +39,8 @@ quick runs-mutants without-empty-needs-stop WorkflowRun invariant:CancelledNoRel
 quick runs-mutants without-lost-is-final WorkflowRun invariant:NoEarlySeal 10 auto -
 quick runs-mutants without-lost-is-final-direct WorkflowRun invariant:LossIsFinal 10 auto -
 quick runs-mutants without-loss-rereads-status WorkflowRun invariant:NoProvableSuccessResolved 10 auto ReadRun,PersistCond,ExternalDelete,ObserveLost,Resolve
+quick runs-mutants without-loss-rereads-status-direct WorkflowRun property:LossIsReal 10 auto -
+quick runs-mutants without-collect-keeps-cond WorkflowRun property:CollectPreservesProof 10 auto -
 quick runs-mutants without-job-owned-by-run WorkflowRun property:ResidualJobGoes 10 auto -
 quick runs-mutants without-stop-keeps-cond WorkflowRun property:StopInUnknownPreservesProof 10 auto -
 quick runs-core runs-outputs WorkflowRun pass 20 auto -

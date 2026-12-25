@@ -105,8 +105,10 @@ CONSTANTS
                          \* ignored
     LossRereadsStatus,   \* a report shows the bound Job's condition lost only from a status read
                          \* after the agent saw the Job gone
-    JobOwnedByRun        \* the Job names the WorkflowRun as its owner, so the garbage collector
+    JobOwnedByRun,       \* the Job names the WorkflowRun as its owner, so the garbage collector
                          \* deletes it once the WorkflowRun is gone
+    CollectKeepsCond     \* the operator's finalizer on the Job holds the collector's deletion
+                         \* while the Job is bound and the API has not read its terminal condition
 
 Runs == {"a1", "a2"}
 None == "none"
@@ -218,14 +220,15 @@ Kill(r, sel(_)) ==
 (* name with an empty status is a loss only if the status, read again      *)
 (* after the absence, is still empty (LossRereadsStatus). The re-read is   *)
 (* part of the report step: once the bound Job is gone, its status never   *)
-(* receives a condition (PersistCond reads the Job), so only the deletion  *)
-(* of the WorkflowRun could fall between the two, and it leaves the        *)
-(* condition unreadable at both moments.                                   *)
+(* receives a condition (PersistCond reads the Job and writes the status   *)
+(* in one step), so only the deletion of the WorkflowRun could fall        *)
+(* between the two, and then the condition is unreadable when the report   *)
+(* is made, which is what the report says.                                 *)
 (*                                                                         *)
 (* The agent knows the Job UID from the WorkflowRun, or, once the          *)
-(* WorkflowRun is gone, from the API's command for the run, which carries  *)
-(* the UID the API bound. It never learns a UID from an object that is     *)
-(* gone.                                                                   *)
+(* WorkflowRun is gone, from the API's stop command (Deliver), which       *)
+(* carries the UID the API bound. It never learns a UID from an object     *)
+(* that is gone.                                                           *)
 (***************************************************************************)
 
 \* A report: the UID at the run's name, whether a Job had been adopted, whether the agent had
@@ -233,9 +236,10 @@ Kill(r, sel(_)) ==
 \* has none, "unavailable" once neither the Job nor the WorkflowRun's status holds it. NoPhoto:
 \* no report in flight.
 NoPhoto == [held |-> FALSE, name |-> 0, adopted |-> FALSE, stopped |-> FALSE, of |-> 0, cond |-> "none"]
-\* The agent's read of the WorkflowRun, or of the API's command for the run once it is gone.
+\* The agent's read of the WorkflowRun, or of the API's stop command once it is gone (the API
+\* binds a Job only while Pending or Running, before any stop, so the UID it carries is final).
 NoRead == [of |-> 0, adopted |-> FALSE, stopped |-> FALSE, status |-> "unread"]
-ReadOf(r) == [of |-> IF wrGone[r] THEN apiJob[r] ELSE crJob[r], adopted |-> crJob[r] # 0 \/ wrGone[r],
+ReadOf(r) == [of |-> IF ~wrGone[r] THEN crJob[r] ELSE IF crStop[r] THEN apiJob[r] ELSE 0, adopted |-> crJob[r] # 0 \/ wrGone[r],
               stopped |-> crStop[r], status |-> IF wrGone[r] THEN "none" ELSE crCond[r]]
 \* The condition a report shows, from the read d of the WorkflowRun and the name read now.
 ReportCond(r, d) ==
@@ -571,10 +575,14 @@ RunRemoved(r) ==
 
 \* The garbage collector deletes a Job whose owner, the WorkflowRun, is gone, in the
 \* background: it terminates the Job's pods it can reach. A create that lands after the
-\* WorkflowRun went makes a Job with the same owner, which goes the same way.
+\* WorkflowRun went makes a Job with the same owner, which goes the same way. The operator's
+\* finalizer holds the deletion of the bound Job while the API has not read its terminal
+\* condition (CollectKeepsCond), the same rule as the stop's (StopKeepsCond); only someone
+\* outside who removes the finalizer by force deletes it earlier (ExternalDelete).
 CollectJob(r) ==
     LET u == jobAt[r] IN
     /\ JobOwnedByRun /\ wrGone[r] /\ u # 0
+    /\ CollectKeepsCond => ~CondUnread(r)
     /\ jobAt' = [jobAt EXCEPT ![r] = 0]
     /\ Kill(r, LAMBDA p : podJob[r][p] = u)
     /\ UNCHANGED <<apiVars, late, rd, wrGone, crStop, crJob, crCond, created, createFlight, unsuspended,
@@ -860,8 +868,8 @@ CollectOutput(r, p) ==
     /\ object' = [object EXCEPT ![r][p] = "tomb"]
     /\ UNCHANGED <<apiVars, cellVars, podVars, upFlight, sealFlight, sealWon>>
 
-\* The agent reads the WorkflowRun (or, once it is gone, the API's command for the run) for its
-\* next report.
+\* The agent reads the WorkflowRun (or, once it is gone, the API's stop command) for its next
+\* report.
 ReadRun(r) ==
     /\ st[r] # "Absent"
     /\ rd' = [rd EXCEPT ![r] = ReadOf(r)]
@@ -1046,6 +1054,9 @@ StopPreservesProof == [][\A r \in Runs : Provable(r) /\ StopRun(r) => Provable(r
 
 \* The case of N01 in the second review: the stop of a run held as Unknown after the WorkflowRun
 \* was deleted keeps a success that was provable.
+\* The collection of a Job whose WorkflowRun is gone never destroys the last proof of a success.
+CollectPreservesProof == [][\A r \in Runs : Provable(r) /\ CollectJob(r) => Provable(r)']_vars
+
 StopInUnknownPreservesProof ==
     [][\A r \in Runs : st[r] = "Unknown" /\ wrGone[r] /\ Provable(r) /\ StopRun(r) => Provable(r)']_vars
 
@@ -1062,8 +1073,8 @@ CancelChecksName == [][\A r \in Runs : CancelConfirm(r) =>
     \/ jobAt[r] = 0
     \/ late[r].held /\ late[r].name = 0 /\ late[r].stopped /\ jobAt[r] \notin unsuspended[r]]_vars
 
-\* A Job left at the name of a cancelled run is deleted.
-ResidualJobGoes == \A r \in Runs : [](st[r] = "Cancelled" => <>(jobAt[r] = 0))
+\* A Job left at the name of an ended run is deleted, whatever the run ended as.
+ResidualJobGoes == \A r \in Runs : [](st[r] \in Terminal => <>(jobAt[r] = 0))
 
 \* A run is held as Unknown for a lost Job only when the bound Job is gone (or the WorkflowRun).
 LostChecksJob == [][\A r \in Runs : Lost(r) => jobAt[r] # apiJob[r] \/ wrGone[r]]_vars
