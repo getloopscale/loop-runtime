@@ -1,6 +1,8 @@
-# loop-edge: the Caddy that serves tenants' custom domains.
+# loop-edge: the Caddy that serves tenants' custom domains, and the edge resolver the
+# chart runs beside it.
 #
-# It is stock Caddy plus one module, the Redis storage of github.com/pberkel/caddy-storage-redis.
+# The build context is the repository root, for the resolver (api/cmd/edge-resolver). Caddy
+# is stock Caddy plus one module, the Redis storage of github.com/pberkel/caddy-storage-redis.
 # A fleet of Caddy instances shares its certificates through its storage, and the storage Caddy
 # ships with is a directory. With this module the certificates and the locks that keep two
 # instances from asking for the same certificate live in the platform's Valkey
@@ -36,6 +38,23 @@ RUN XCADDY_SETCAP=0 xcaddy build "${CADDY_VERSION}" \
     && /out/caddy version \
     && /out/caddy list-modules | grep -q '^caddy.storage.redis$'
 
+# The edge resolver answers Caddy's "which cell serves this host?" from the routes store the
+# API writes, so the fleet keeps serving custom domains while the API is down (#1632). It
+# imports two packages of api/ and public modules only: the go.mod files are copied for
+# module resolution, and the build downloads through the Go module proxy, checked against
+# api/go.sum.
+FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS resolver-build
+WORKDIR /src
+COPY api/go.mod api/go.sum ./api/
+COPY pkg/go.mod ./pkg/
+COPY operators/api/go.mod ./operators/api/
+COPY api/internal/edgeresolver ./api/internal/edgeresolver
+COPY api/internal/builds/cloudfrontkvs ./api/internal/builds/cloudfrontkvs
+COPY api/cmd/edge-resolver ./api/cmd/edge-resolver
+WORKDIR /src/api
+RUN CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly go build -trimpath \
+      -ldflags "-s -w" -o /out/edge-resolver ./cmd/edge-resolver
+
 FROM mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 ARG CADDY_VERSION=v2.11.9
@@ -47,6 +66,7 @@ LABEL org.opencontainers.image.source="https://github.com/getloopscale/loop-runt
       io.loop-runtime.caddy-storage-redis.version="${STORAGE_REDIS_VERSION}"
 
 COPY --from=build /out/caddy /usr/bin/caddy
+COPY --from=resolver-build /out/edge-resolver /usr/bin/edge-resolver
 
 # Caddy listens on unprivileged ports (the chart sets http_port and https_port), so the
 # binary needs no capability and the image no root.
