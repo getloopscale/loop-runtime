@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +249,56 @@ func TestNoDeliveryFailureAfterTheAcknowledgement(t *testing.T) {
 	}
 }
 
+// A command the agent gave up on, or that a diverged read-back blocked, is never
+// acknowledged, so its operation still ends by the delivery deadline. The command keeps the
+// state and the error the agent gave it.
+func TestTheDeliveryDeadlineEndsAnOperationWhoseCommandTheAgentGaveUpOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end  func(f ackDeadlineFixture, c ports.ClaimedDeliveryCommand) error
+		want ports.DeliveryCommandState
+	}{
+		"failed by the agent": {func(f ackDeadlineFixture, c ports.ClaimedDeliveryCommand) error {
+			return f.dispatch.Fail(context.Background(), claimOf(c), "the cell refused the release")
+		}, ports.DeliveryCommandFailed},
+		"blocked by a diverged read-back": {func(f ackDeadlineFixture, c ports.ClaimedDeliveryCommand) error {
+			ack := ackOf(c, "uid-1", c.Revision)
+			ack.SnapshotDigest = store.SnapshotDigest([]byte("other manifests"))
+			if err := f.dispatch.Acknowledge(context.Background(), ack); !errors.Is(err, ports.ErrDeliveryDigestDiverged) {
+				return fmt.Errorf("diverged acknowledgement: %v, want ErrDeliveryDigestDiverged", err)
+			}
+			return nil
+		}, ports.DeliveryCommandBlocked},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAckDeadlineFixture(t)
+			env, op := f.pending(t, "ackdl-gave-up", "cell-0")
+			claimed := f.claim(t, "cell-0")
+			if len(claimed) != 1 {
+				t.Fatalf("claim = %+v, want the operation's command", claimed)
+			}
+			if err := tc.end(f, claimed[0]); err != nil {
+				t.Fatal(err)
+			}
+			before := f.commandState(t, env, claimed[0].ID)
+			if before.State != tc.want {
+				t.Fatalf("command = %+v, want %s", before, tc.want)
+			}
+			s := uuid.NewString()
+			f.observe(t, "cell-0", s, 1)
+			f.elapse(t, "cell-0", deliveryBudget+time.Second)
+			f.observe(t, "cell-0", s, 2)
+			f.fail(t, env, op, ports.DeliveryDecisionFailed)
+			if state, code := f.operationState(t, env, op); state != "failed" || code != "DELIVERY_TIMEOUT" {
+				t.Fatalf("operation = %s %s, want failed DELIVERY_TIMEOUT", state, code)
+			}
+			if c := f.commandState(t, env, claimed[0].ID); c.State != before.State || c.LastError != before.LastError {
+				t.Fatalf("command after the failure = %+v, want it as the agent left it, %+v", c, before)
+			}
+			f.start(t, env, "ackdl-gave-up-next")
+		})
+	}
+}
+
 // An acknowledgement whose status shows the whole revision Ready never becomes a delivery
 // timeout, however much of the budget went by before it: the failure answers acknowledged
 // and the operation stays for its activation.
@@ -335,14 +386,14 @@ func TestTheDeliveryDeadlineFailureRefusesWhatTheDecisionsRefuse(t *testing.T) {
 			t.Errorf("budget %s: %v, want LD006", budget, err)
 		}
 	}
+	if _, err := f.failer.FailOnDeliveryDeadline(ctx, env.UID, uuid.NewString()); !errors.Is(err, ports.ErrDeliveryOperationNotInFlight) {
+		t.Fatalf("failure of an unknown operation: %v, want ErrDeliveryOperationNotInFlight", err)
+	}
 	if _, err := f.admin.Exec(ctx, `UPDATE delivery_environments SET recovery_mode = 'recovering' WHERE environment_uid = $1`, env.UID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.failer.FailOnDeliveryDeadline(ctx, env.UID, op); !errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
 		t.Fatalf("failure while recovering: %v, want ErrDeliveryEnvironmentRecovering", err)
-	}
-	if _, err := f.failer.FailOnDeliveryDeadline(ctx, env.UID, uuid.NewString()); err == nil {
-		t.Fatal("a failure of an unknown operation answered")
 	}
 }
 

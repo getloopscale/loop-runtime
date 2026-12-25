@@ -898,7 +898,7 @@ BEGIN
     why := format('cell %s did not acknowledge revision %s within %s of observed time', rev.cell_id, rev.revision, budget);
     UPDATE public.delivery_commands c
     SET state = 'failed', completed_at = clock_timestamp(), updated_at = clock_timestamp(), last_error = why
-    WHERE c.id = cmd.id;
+    WHERE c.id = cmd.id AND c.state = 'pending';
     PERFORM public.delivery_finish_operation(env.tenant_id, env.environment_uid, op.operation_id, op.revision,
         'failed', 'DELIVERY_TIMEOUT', why);
     RETURN QUERY SELECT 'failed'::text, op.operation_id, op.revision, why;
