@@ -4,9 +4,10 @@
 -- with their columns.
 BEGIN;
 
-DROP FUNCTION delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT, FLOAT8);
+DROP FUNCTION delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT);
 DROP FUNCTION delivery_observe_cell(TEXT, UUID, BIGINT, FLOAT8);
-DROP FUNCTION delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB, FLOAT8);
+DROP FUNCTION delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB);
+DROP FUNCTION delivery_component_is_whole(JSONB);
 
 CREATE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_version BIGINT,
     p_resource_uid TEXT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT,

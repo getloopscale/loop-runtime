@@ -172,7 +172,6 @@ func (o *PostgresDeliveryOutbox) ReportStatus(ctx context.Context, st ports.Deli
 		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
 		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
 		SessionID: session, ReportSeq: st.ReportSeq, Components: components,
-		ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
 	})
 	if err != nil {
 		return false, deliveryError(what, err)

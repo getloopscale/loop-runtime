@@ -87,16 +87,44 @@ func TestCellAPIClientSpeaksTheGatewayContract(t *testing.T) {
 	if err != nil || len(versions) != 2 || versions[0] != 1 || versions[1] != 0 {
 		t.Fatalf("status versions = %v, %v, want [1 0]", versions, err)
 	}
+	session := uuid.NewString()
+	if outcome, err := client.Observe(ctx, cellapi.Observation{SessionID: session, ReportSeq: 1}); err != nil || outcome != cellapi.OutcomeOpened {
+		t.Fatalf("open report 1: %s, %v; want opened", outcome, err)
+	}
 	status := cellapi.Status{
 		EnvironmentUID: ack.EnvironmentUID, Version: versions[0], ResourceUID: "uid-a", PlacementEpoch: ack.PlacementEpoch,
 		Revision: ack.Revision, Generation: 1, ObservedGeneration: 1, Ready: true, SnapshotDigest: ack.SnapshotDigest,
-		SessionID: fixtureObservationSession, ReportSeq: 1,
+		SessionID: session, ReportSeq: 1,
+		Components: []cellapi.Component{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 1, Generation: 1, State: "Ready", Reason: "Available"}},
 	}
 	if changed, err := client.ReportStatus(ctx, status); err != nil || !changed {
 		t.Fatalf("report a status: %v, %v", changed, err)
 	}
 	if _, err := client.ReportStatus(ctx, status); cellapi.CodeOf(err) != cellapi.CodeStatusStale {
 		t.Fatalf("the same status at the old version: %v, want %s", err, cellapi.CodeStatusStale)
+	}
+	// The deadline of the operation in flight counted report 1; the next report says the
+	// environment could not be observed, and it is undecidable.
+	deadlines := func() ports.DeliveryDeadline {
+		t.Helper()
+		d, err := f.outbox.DeliveryDeadlines(asTenant(doutTenant), ack.EnvironmentUID)
+		if err != nil {
+			t.Fatalf("deadlines of %s: %v", ack.EnvironmentUID, err)
+		}
+		return d.Progress
+	}
+	if p := deadlines(); !p.Decidable || p.LastCountedReportSeq != 1 {
+		t.Fatalf("progress after report 1 = %+v, want decidable with report 1 counted", p)
+	}
+	if outcome, err := client.Observe(ctx, cellapi.Observation{SessionID: session, ReportSeq: 2}); err != nil || outcome != cellapi.OutcomeTaken {
+		t.Fatalf("open report 2: %s, %v; want taken", outcome, err)
+	}
+	if _, err := client.ReportStatus(ctx, cellapi.Status{EnvironmentUID: ack.EnvironmentUID, SessionID: session, ReportSeq: 2,
+		UnavailableReason: cellapi.UnavailableReadFailed}); err != nil {
+		t.Fatalf("report the environment unobservable in report 2: %v", err)
+	}
+	if p := deadlines(); p.Decidable {
+		t.Fatalf("progress after report 2 said the environment could not be observed = %+v, want undecidable", p)
 	}
 
 	if err := client.Defer(ctx, deferred.ID, cellapi.Deferral{ClaimID: deferred.ClaimID, RetryAfterSeconds: 30, Reason: "cell busy"}); err != nil {

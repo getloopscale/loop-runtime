@@ -44,6 +44,9 @@ var (
 
 // DeliveryDeadlineSettings are the bounds of the deadlines the outbox counts.
 type DeliveryDeadlineSettings struct {
+	// ObservationTimeout is the timeout of each observation session the outbox opens; the
+	// database keeps it with the session, and every later call and reader judges the
+	// session by it.
 	ObservationTimeout time.Duration
 	Progress           time.Duration
 }
@@ -97,9 +100,7 @@ func (o *PostgresDeliveryOutbox) ObserveCell(ctx context.Context, r ports.CellRe
 
 // CellObservation reads the cell's observation. A cell that never reported is unknown.
 func (o *PostgresDeliveryOutbox) CellObservation(ctx context.Context, cellID string) (ports.CellObservation, error) {
-	row, err := generated.New().DeliveryCellObservation(ctx, db.Generated(o.DB), generated.DeliveryCellObservationParams{
-		CellID: cellID, ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
-	})
+	row, err := generated.New().DeliveryCellObservation(ctx, db.Generated(o.DB), cellID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ports.CellObservation{CellID: cellID, State: ports.CellObservationUnknown}, nil
 	}
@@ -131,7 +132,7 @@ func (o *PostgresDeliveryOutbox) DeliveryDeadlines(ctx context.Context, environm
 	out := ports.DeliveryDeadlines{EnvironmentUID: environmentUID}
 	out.Progress.Budget = o.Deadlines.progress()
 	row, err := generated.New().DeliveryProgressDeadline(ctx, db.Generated(o.DB), generated.DeliveryProgressDeadlineParams{
-		TenantID: tenant, EnvironmentUid: envUID, ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
+		TenantID: tenant, EnvironmentUid: envUID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
@@ -144,18 +145,20 @@ func (o *PostgresDeliveryOutbox) DeliveryDeadlines(ctx context.Context, environm
 		return out, nil
 	}
 	p := &out.Progress
-	p.LastCountedReportSeq = row.ProgressCountedSeq
 	p.Decidable = row.Decidable
+	// What was counted for the operation before is not this one's.
 	if pgtypeUUIDToString(row.ProgressOperationID) == out.OperationID {
 		p.Consumed = time.Duration(row.ConsumedUs) * time.Microsecond
+		p.LastCountedReportSeq = row.ProgressCountedSeq
 	}
 	p.Expired = p.Decidable && p.Consumed >= p.Budget
-	// The observation deadline: the time since the cell's latest message. A cell that
-	// never reported has run out of it.
+	// The observation deadline: the time since the cell's latest message, against its
+	// session's timeout. A cell that never reported has run out of it.
 	obs := &out.Observation
-	obs.Budget, obs.Decidable = o.Deadlines.observationTimeout(), true
-	obs.Expired = row.ObservationAgeUs < 0
-	if !obs.Expired {
+	obs.Decidable, obs.Expired = true, !row.Observed
+	obs.Budget = o.Deadlines.observationTimeout()
+	if row.Observed {
+		obs.Budget = time.Duration(row.ObservationTimeoutUs) * time.Microsecond
 		obs.Consumed = time.Duration(row.ObservationAgeUs) * time.Microsecond
 		obs.Expired = obs.Consumed > obs.Budget
 	}
@@ -238,7 +241,6 @@ func (o *PostgresDeliveryOutbox) reportUnobservable(ctx context.Context, st port
 	what := fmt.Sprintf("environment %s unobservable (%s) in report %d of cell %s", st.EnvironmentUID, st.UnavailableReason, st.ReportSeq, st.CellID)
 	outcome, err := generated.New().ReportDeliveryUnobservable(ctx, pool, generated.ReportDeliveryUnobservableParams{
 		CellID: st.CellID, EnvironmentUid: envUID, SessionID: session, ReportSeq: st.ReportSeq, Reason: string(st.UnavailableReason),
-		ObservationTimeoutSeconds: o.Deadlines.observationTimeout().Seconds(),
 	})
 	if err != nil {
 		return deliveryError(what, err)

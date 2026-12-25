@@ -116,6 +116,17 @@ func (f observationFixture) elapse(t *testing.T, cell string, d time.Duration) {
 	}
 }
 
+// unavailable reports that the environment could not be observed in report seq of
+// session, and wants it taken.
+func (f observationFixture) unavailable(t *testing.T, env ports.DeliveryEnvironment, session string, seq int64) {
+	t.Helper()
+	st := ports.DeliveryStatus{CellID: env.CellID, EnvironmentUID: env.UID, SessionID: session, ReportSeq: seq,
+		UnavailableReason: ports.DeliveryObservationReadFailed}
+	if _, err := f.agent.ReportStatus(context.Background(), st); err != nil {
+		t.Fatalf("report %s unobservable in report %d of session %s: %v", env.UID, seq, session, err)
+	}
+}
+
 func (f observationFixture) progress(t *testing.T, env ports.DeliveryEnvironment) ports.DeliveryDeadline {
 	t.Helper()
 	d, err := f.reader.DeliveryDeadlines(asTenant(doutTenant), env.UID)
@@ -407,6 +418,9 @@ func TestADeadlineNeverRunsBackwardWhenTheClockSteps(t *testing.T) {
 	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationAvailable || o.Session != 1 {
 		t.Fatalf("observation of cell-0 = %+v, %v; want available in its first session", o, err)
 	}
+	if d, err := f.reader.DeliveryDeadlines(asTenant(doutTenant), env.UID); err != nil || d.Observation.Expired || d.Observation.Consumed != 0 {
+		t.Fatalf("observation deadline while the clock is behind the cell's latest message = %+v, %v; want nothing consumed", d.Observation, err)
+	}
 }
 
 // CellDeadlines -without-seq, late: a status of an earlier report that arrives after a
@@ -502,6 +516,9 @@ func TestADeadlineCountsOnlyTheOperationTheCellAcknowledged(t *testing.T) {
 	f.carry(t, env, "uid-1", s, 1)
 	f.settle(t, doutTenant, env, first)
 	next := f.deliver(t, env, uuid.NewString(), "second")
+	if p := f.progress(t, env); p.LastCountedReportSeq != 0 {
+		t.Fatalf("progress of the next operation = %+v, want no report counted for it", p)
+	}
 	for seq := int64(2); seq <= 3; seq++ {
 		f.elapse(t, "cell-0", 10*time.Second)
 		f.observe(t, "cell-0", s, seq)
@@ -528,9 +545,12 @@ func TestADeadlineCountsOnlyTheOperationTheCellAcknowledged(t *testing.T) {
 func TestAReportThatWaitedPastTheTimeoutOpensTheNextSession(t *testing.T) {
 	f := newObservationFixture(t)
 	s := uuid.NewString()
-	f.observe(t, "cell-0", s, 1)
-	tx, pid := f.beginAdmin(t)
 	ctx := context.Background()
+	brief := f.outboxWithTimeout(time.Second)
+	if _, err := brief.ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	tx, pid := f.beginAdmin(t)
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM delivery_cell_observations WHERE cell_id = 'cell-0' FOR UPDATE`); err != nil {
 		t.Fatal(err)
 	}
@@ -539,13 +559,14 @@ func TestAReportThatWaitedPastTheTimeoutOpensTheNextSession(t *testing.T) {
 	var err error
 	go func() {
 		defer close(done)
-		outcome, err = f.outboxWithTimeout(time.Second).ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2})
+		outcome, err = brief.ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2})
 	}()
 	waitBlockedCountBehind(t, f.admin, pid, 1)
 	// While the report waits, the cell's latest message reaches the timeout.
-	if _, err := tx.Exec(ctx, `UPDATE delivery_cell_observations
+	var waited time.Time
+	if err := tx.QueryRow(ctx, `UPDATE delivery_cell_observations
 		SET reported_at = clock_timestamp() - interval '1 second', seen_at = clock_timestamp() - interval '1 second'
-		WHERE cell_id = 'cell-0'`); err != nil {
+		WHERE cell_id = 'cell-0' RETURNING clock_timestamp()`).Scan(&waited); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -554,6 +575,9 @@ func TestAReportThatWaitedPastTheTimeoutOpensTheNextSession(t *testing.T) {
 	<-done
 	if err != nil || outcome != ports.CellReportOpened {
 		t.Fatalf("report 2 after waiting past the timeout: %s, %v; want opened", outcome, err)
+	}
+	if o, err := f.reader.CellObservation(ctx, "cell-0"); err != nil || !o.ReportedAt.After(waited) {
+		t.Fatalf("observation of cell-0 = %+v, %v; want report 2 taken after its wait ended, past %s", o, err, waited)
 	}
 }
 
@@ -596,11 +620,7 @@ func TestAPassThatKeepsReportingKeepsTheCellObserved(t *testing.T) {
 			f.carry(t, env, "uid-1", s, 1)
 		},
 		"unavailable": func(t *testing.T, f observationFixture, env ports.DeliveryEnvironment, s string) {
-			st := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: env.UID, SessionID: s, ReportSeq: 1,
-				UnavailableReason: ports.DeliveryObservationReadFailed}
-			if _, err := f.agent.ReportStatus(context.Background(), st); err != nil {
-				t.Fatalf("report the environment unobservable: %v", err)
-			}
+			f.unavailable(t, env, s, 1)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -608,36 +628,52 @@ func TestAPassThatKeepsReportingKeepsTheCellObserved(t *testing.T) {
 			env := f.acked(t, "obs-pass-"+name, "cell-0", "uid-1")
 			other := f.acked(t, "obs-pass-other-"+name, "cell-0", "uid-2")
 			ctx := context.Background()
-			available := func(reader *store.PostgresDeliveryOutbox, after string) {
+			available := func(after string) {
 				t.Helper()
-				if o, err := reader.CellObservation(ctx, "cell-0"); err != nil || o.State != ports.CellObservationAvailable || o.Session != 1 {
+				if o, err := f.reader.CellObservation(ctx, "cell-0"); err != nil || o.State != ports.CellObservationAvailable || o.Session != 1 {
 					t.Fatalf("observation of cell-0 %s = %+v, %v; want available in its first session", after, o, err)
 				}
 			}
+			// A session of a 15 second timeout.
+			short := f.outboxWithTimeout(15 * time.Second)
 			s := uuid.NewString()
-			f.observe(t, "cell-0", s, 1)
-			f.carry(t, other, "uid-2", s, 1)
-			// 20 seconds into the pass, a message of report 1: by a 15 second timeout the
-			// cell is observed, though report 1 is older.
-			f.elapse(t, "cell-0", 20*time.Second)
-			renew(t, f, env, s)
-			short := &store.PostgresDeliveryOutbox{DB: f.request,
-				Deadlines: store.DeliveryDeadlineSettings{ObservationTimeout: 15 * time.Second, Progress: progressBudget}}
-			available(short, "right after a message")
-			if d, err := short.DeliveryDeadlines(asTenant(doutTenant), other.UID); err != nil || !d.Progress.Decidable {
-				t.Fatalf("deadlines of the environment the pass carried, by a 15 second timeout = %+v, %v; want decidable", d, err)
+			if _, err := short.ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 1}); err != nil {
+				t.Fatal(err)
 			}
-			// 40 seconds into the pass, past the 30 second timeout of report 1, a message
-			// 20 seconds after the last one still keeps the cell observed.
-			f.elapse(t, "cell-0", 20*time.Second)
+			f.carry(t, other, "uid-2", s, 1)
+			// 10 and 20 seconds into the pass, a message of report 1: past report 1's
+			// timeout, the cell is observed and the environment the pass carried decidable.
+			f.elapse(t, "cell-0", 10*time.Second)
 			renew(t, f, env, s)
-			f.elapse(t, "cell-0", 15*time.Second)
-			available(f.reader, "15 seconds after the last message, 55 after report 1")
-			f.observe(t, "cell-0", s, 2)
-			available(f.reader, "after report 2")
+			f.elapse(t, "cell-0", 10*time.Second)
+			available("10 seconds after a message, 20 after report 1")
+			if p := f.progress(t, other); !p.Decidable {
+				t.Fatalf("progress of the environment the pass carried = %+v, want decidable", p)
+			}
+			renew(t, f, env, s)
+			f.elapse(t, "cell-0", 10*time.Second)
+			available("10 seconds after the last message, 30 after report 1")
+			if _, err := short.ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2}); err != nil {
+				t.Fatal(err)
+			}
+			available("after report 2")
 			f.carry(t, other, "uid-2", s, 2)
-			f.wantConsumed(t, other, 55*time.Second, 2)
+			f.wantConsumed(t, other, 30*time.Second, 2)
 		})
+	}
+}
+
+// A report that the environment could not be observed, sent after the cell went silent,
+// does not make the cell observed again.
+func TestAnUnavailableReportAfterTheTimeoutKeepsTheCellUnknown(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-unavailable-silent", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.elapse(t, "cell-0", observationTimeout+time.Second)
+	f.unavailable(t, env, s, 1)
+	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.State != ports.CellObservationUnknown {
+		t.Fatalf("observation of cell-0 = %+v, %v; want unknown", o, err)
 	}
 }
 
@@ -717,5 +753,102 @@ func TestTheComponentsGoWithTheirStatus(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.ConstraintName != "delivery_cell_states_components_with_status" {
 		t.Fatalf("components without a status: %v, want delivery_cell_states_components_with_status refused", err)
+	}
+}
+
+// The first slice of an operation starts at its first status, after the cell
+// acknowledged it: a report the cell opened before the acknowledgement gives it no time
+// from before.
+func TestADeadlineStartsAtTheFirstStatusAfterTheAcknowledgement(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.environment(t, doutTenant, "obs-before-ack", "cell-0")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.elapse(t, "cell-0", 19*time.Second)
+	f.acknowledge(t, ackOf(f.deliver(t, env, uuid.NewString(), "first"), "uid-1", 1))
+	f.carry(t, env, "uid-1", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	f.wantConsumed(t, env, 0, 1)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 2)
+	f.carry(t, env, "uid-1", s, 2)
+	f.wantConsumed(t, env, 10*time.Second, 2)
+}
+
+// CellDeadlines' Blinds: a report that the environment could not be observed, later than
+// the last report counted for it, ends the interval even when it arrives after a later
+// report opened.
+func TestALateUnavailableReportOfAReportNotCountedEndsTheInterval(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-late-dark", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 2)
+	f.elapse(t, "cell-0", 10*time.Second)
+	f.observe(t, "cell-0", s, 3)
+	f.unavailable(t, env, s, 2)
+	f.carry(t, env, "uid-1", s, 3)
+	f.wantConsumed(t, env, 0, 3)
+	if p := f.progress(t, env); !p.Decidable {
+		t.Fatalf("progress = %+v: report 3 carried the environment after report 2 said it could not be observed", p)
+	}
+}
+
+// A report that said the environment could not be observed holds it back for that whole
+// report: a full status of the same report, or of an earlier one, counts nothing, and a
+// later unavailable report of an earlier one does not lift it.
+func TestAReportThatSaidUnavailableCountsNoFullStatus(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-dark-same", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.observe(t, "cell-0", s, 2)
+	f.observe(t, "cell-0", s, 3)
+	f.unavailable(t, env, s, 3)
+	f.unavailable(t, env, s, 2)
+	f.carry(t, env, "uid-1", s, 3)
+	if p := f.progress(t, env); p.Decidable || p.LastCountedReportSeq != 0 {
+		t.Fatalf("progress = %+v: a full status of the report that said unavailable counted", p)
+	}
+	f.observe(t, "cell-0", s, 4)
+	f.carry(t, env, "uid-1", s, 4)
+	if p := f.progress(t, env); !p.Decidable || p.LastCountedReportSeq != 4 {
+		t.Fatalf("progress = %+v: the next report that carried the environment did not count", p)
+	}
+}
+
+// A report that the environment could not be observed, of a report the cell has not
+// opened yet, is stale.
+func TestAnUnavailableReportOfAReportNotOpenedIsStale(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-dark-ahead", "cell-0", "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.carry(t, env, "uid-1", s, 1)
+	ahead := ports.DeliveryStatus{CellID: "cell-0", EnvironmentUID: env.UID, SessionID: s, ReportSeq: 2,
+		UnavailableReason: ports.DeliveryObservationReadFailed}
+	if _, err := f.agent.ReportStatus(context.Background(), ahead); !errors.Is(err, ports.ErrDeliveryStatusStale) {
+		t.Fatalf("unavailable status of report 2 before it opened: %v, want ErrDeliveryStatusStale", err)
+	}
+	if p := f.progress(t, env); !p.Decidable {
+		t.Fatalf("progress = %+v: a report not opened yet made the environment undecidable", p)
+	}
+}
+
+// The observation timeout is the session's, set when it opened: a later call naming a
+// longer one does not keep a session its own timeout ended.
+func TestTheObservationTimeoutIsTheSessions(t *testing.T) {
+	f := newObservationFixture(t)
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.elapse(t, "cell-0", observationTimeout+10*time.Second)
+	outcome, err := f.outboxWithTimeout(2*observationTimeout).ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 2})
+	if err != nil || outcome != ports.CellReportOpened {
+		t.Fatalf("report 2 past the session's timeout, naming a longer one: %s, %v; want opened", outcome, err)
+	}
+	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.Session != 2 {
+		t.Fatalf("observation of cell-0 = %+v, %v; want its second session", o, err)
 	}
 }

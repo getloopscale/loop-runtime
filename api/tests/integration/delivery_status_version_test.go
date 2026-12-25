@@ -78,7 +78,7 @@ func reportInTx(t *testing.T, tx pgx.Tx, st ports.DeliveryStatus) (string, error
 		CellID: st.CellID, EnvironmentUid: envUID, Version: st.Version, ResourceUid: st.ResourceUID,
 		Epoch: st.PlacementEpoch, Revision: st.Revision, Generation: st.Generation,
 		ObservedGeneration: st.ObservedGeneration, Ready: st.Ready, SnapshotDigest: st.SnapshotDigest,
-		SessionID: session, ReportSeq: st.ReportSeq, Components: []byte("[]"), ObservationTimeoutSeconds: 30,
+		SessionID: session, ReportSeq: st.ReportSeq, Components: []byte("[]"),
 	})
 }
 

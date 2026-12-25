@@ -63,11 +63,11 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"fail":   `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
 		"acknowledge": `SELECT delivery_acknowledge_command('cell-0', '` + id + `', '` + op + `', 'uid-1', 1, '` +
 			digest + `')`,
-		"status":   `SELECT delivery_report_status('cell-0', '` + env.UID + `', 1, 'uid-1', 1, 1, 1, 1, true, '` + digest + `', '` + fixtureObservationSession + `', 1, '[]', 30)`,
+		"status":   `SELECT delivery_report_status('cell-0', '` + env.UID + `', 1, 'uid-1', 1, 1, 1, 1, true, '` + digest + `', '` + fixtureObservationSession + `', 1, '[]')`,
 		"versions": `SELECT delivery_status_versions('cell-0', ARRAY['` + env.UID + `'::uuid])`,
 		"observe":  `SELECT delivery_observe_cell('cell-0', '` + fixtureObservationSession + `', 1, 30)`,
 		"unobservable": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', '` + fixtureObservationSession +
-			`', 1, 'READ_FAILED', 30)`,
+			`', 1, 'READ_FAILED')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `SAVEPOINT second_call`); err != nil {

@@ -164,8 +164,13 @@ func ready(status metav1.ConditionStatus, observedGeneration int64) metav1.Condi
 func onlyUnavailable(t *testing.T, g *statusGateway, uid, reason string) {
 	t.Helper()
 	got := onlyReport(t, g, uid)
-	want := cellapi.Status{EnvironmentUID: uid, SessionID: got.SessionID, ReportSeq: got.ReportSeq, UnavailableReason: reason}
-	if got.SessionID == "" || got.ReportSeq < 1 || !reflect.DeepEqual(got, want) {
+	if len(g.observations) == 0 {
+		t.Fatalf("report of %s %+v sent in no opened report", uid, got)
+	}
+	// The status names the report the pass opened.
+	opened := g.observations[len(g.observations)-1]
+	want := cellapi.Status{EnvironmentUID: uid, SessionID: opened.SessionID, ReportSeq: opened.ReportSeq, UnavailableReason: reason}
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report of %s %+v, want only that it is unavailable: %s", uid, got, reason)
 	}
 }

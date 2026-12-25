@@ -172,6 +172,7 @@ type DeliveryCellObservation struct {
 	ReportSeq          int64              `json:"report_seq"`
 	ReportedAt         pgtype.Timestamptz `json:"reported_at"`
 	SeenAt             pgtype.Timestamptz `json:"seen_at"`
+	ObservationTimeout pgtype.Interval    `json:"observation_timeout"`
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 }
 
