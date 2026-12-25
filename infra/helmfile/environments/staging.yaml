@@ -179,15 +179,18 @@ platformImages:
     # loop-mem develop 657089b on GHCR: reflect sends a user message (getloopscale/loop-mem#368),
     # a provider-rejected key answers 503 (#367) and the base image clears CVE-2026-136270 (#370).
     loopmem: "develop-657089b"
-    # loop-rag develop 7a63f86 is 0.0.0-rc.100: a limit of requests for each person
+    # loop-rag develop 5a9c405 is 0.0.0-rc.102: gpt-6-luna writes the answers, because OpenAI
+    # shuts down gpt-4o-mini on 2027-01-14 (getloopscale/loop-rag#408), and the search reads
+    # Portuguese and Spanish too (getloopscale/loop-rag#359). Its migration 0032 locks chunks
+    # until it ends. It keeps, from 0.0.0-rc.100, a limit of requests for each person
     # (getloopscale/loop-rag#351), POST /v1/search for the console's palette
     # (getloopscale/loop-console#899) and documents stored as Markdown
-    # (getloopscale/loop-rag#361). Its migration 0031 locks documents and chunks until it ends.
+    # (getloopscale/loop-rag#361).
     # It logs the worker's analytics sink failures
     # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
     # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
     # (getloopscale/loop-rag#322).
-    looprag: "develop-7a63f86"
+    looprag: "develop-5a9c405"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
