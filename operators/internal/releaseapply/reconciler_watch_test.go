@@ -5,6 +5,7 @@ package releaseapply_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,8 +15,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 )
 
 // withManager runs the reconciler under a manager of the test's API server, as the cell
@@ -60,38 +65,66 @@ func awaitEffects(t *testing.T, effects *recorder, n int, what string) int {
 	return effects.count()
 }
 
-// Under the manager, the reconciler takes a release from its creation to its effects, each
-// step from a fresh read, while an update that changes only the status queues nothing: a
-// status write, the operator's own or another writer's, does not start another pass. A
-// change of the release's labels does.
-func TestAStatusOnlyUpdateQueuesNoPassOfTheRelease(t *testing.T) {
+// Under the manager, as the cell operator registers it, the reconciler takes a new release
+// to its effects: the finalizer's update queues the next step, and each status write of the
+// operator requeues the release itself, since the filter drops the update it causes.
+func TestTheManagerTakesANewReleaseToItsEffects(t *testing.T) {
 	r := newRelease(t, 1, 1, "snapshot-1")
-	key := client.ObjectKeyFromObject(r)
 	effects := &recorder{}
 	withManager(t, r.Namespace, effects)
-	ran := awaitEffects(t, effects, 0, "a new release under the manager")
+	awaitEffects(t, effects, 0, "a new release under the manager")
+	seen := effects.calls[0]
+	if !slices.Contains(seen.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer) || seen.Status.Intent == nil {
+		t.Fatalf("the effects started on finalizers %v and intent %+v, want the finalizer and the intent", seen.Finalizers, seen.Status.Intent)
+	}
+}
 
+// ReleaseChanged, on updates the API server made, drops those that change only the status (the
+// operator's own write and another writer's condition) and lets through a change of the spec,
+// the labels, the annotations, the finalizers, and the mark of deletion.
+func TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus(t *testing.T) {
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
 	ctx := context.Background()
-	held := read(t, key)
-	patch := client.MergeFrom(held.DeepCopy())
-	meta.SetStatusCondition(&held.Status.Conditions, metav1.Condition{
-		Type: "example.test/Other", Status: metav1.ConditionTrue, Reason: "Other", ObservedGeneration: held.Generation,
+	filter := releaseapply.ReleaseChanged()
+	update := func(what string, want bool, change func(*loopruntimev1.EnvironmentRelease) error) {
+		t.Helper()
+		before := read(t, key)
+		if err := change(before.DeepCopy()); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		after := read(t, key)
+		if after.ResourceVersion == before.ResourceVersion {
+			t.Fatalf("%s stored nothing: the case tests no update", what)
+		}
+		if got := filter.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}); got != want {
+			t.Errorf("ReleaseChanged of the update by %s = %v, want %v", what, got, want)
+		}
+	}
+	merge := func(c func(*loopruntimev1.EnvironmentRelease)) func(*loopruntimev1.EnvironmentRelease) error {
+		return func(held *loopruntimev1.EnvironmentRelease) error {
+			patch := client.MergeFrom(held.DeepCopy())
+			c(held)
+			return admin.Patch(ctx, held, patch)
+		}
+	}
+	update("the finalizer", true, merge(func(h *loopruntimev1.EnvironmentRelease) {
+		h.Finalizers = append(h.Finalizers, loopruntimev1.EnvironmentReleaseFinalizer)
+	}))
+	update("the operator's status write", false, func(h *loopruntimev1.EnvironmentRelease) error {
+		return releaseapply.RecordStatus(ctx, admin, h, releaseapply.Admit(h).Status)
 	})
-	if err := admin.Status().Patch(ctx, held, patch, client.FieldOwner("example-other-writer")); err != nil {
-		t.Fatalf("another writer's condition: %v", err)
-	}
-	// The manager's watch delivers an update within milliseconds of the write; a pass it
-	// queued would have run within this window.
-	time.Sleep(3 * time.Second)
-	if got := effects.count(); got != ran {
-		t.Fatalf("the effects ran %d times after another writer's status write, want %d: a status-only update queued a pass", got, ran)
-	}
-
-	held = read(t, key)
-	patch = client.MergeFrom(held.DeepCopy())
-	held.Labels = map[string]string{"example.test/changed": "true"}
-	if err := admin.Patch(ctx, held, patch); err != nil {
-		t.Fatalf("label the release: %v", err)
-	}
-	awaitEffects(t, effects, ran, "a label change under the manager")
+	update("another writer's condition", false, func(h *loopruntimev1.EnvironmentRelease) error {
+		patch := client.MergeFrom(h.DeepCopy())
+		meta.SetStatusCondition(&h.Status.Conditions, metav1.Condition{
+			Type: "example.test/Other", Status: metav1.ConditionTrue, Reason: "Other", ObservedGeneration: h.Generation,
+		})
+		return admin.Status().Patch(ctx, h, patch, client.FieldOwner("example-other-writer"))
+	})
+	update("a label", true, merge(func(h *loopruntimev1.EnvironmentRelease) { h.Labels = map[string]string{"example.test/l": "1"} }))
+	update("an annotation", true, merge(func(h *loopruntimev1.EnvironmentRelease) { h.Annotations = map[string]string{"example.test/a": "1"} }))
+	update("a new revision", true, merge(func(h *loopruntimev1.EnvironmentRelease) {
+		h.Spec.Revision, h.Spec.Snapshot = 2, []byte("snapshot-2")
+	}))
+	update("the deletion", true, func(h *loopruntimev1.EnvironmentRelease) error { return admin.Delete(ctx, h) })
 }
