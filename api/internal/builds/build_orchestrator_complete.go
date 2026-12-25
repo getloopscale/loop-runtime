@@ -130,7 +130,7 @@ func (o *BuildOrchestrator) OnBuildCompleted(ctx context.Context, buildID string
 	activationErr := o.activate(ctx, build, result)
 
 	if activationErr != nil {
-		if o.failOnUndeliveredSecrets(ctx, build, activationErr) {
+		if o.failOnFinalActivationError(ctx, build, activationErr) {
 			return nil
 		}
 		// BRC-002 fix: if the delivery activator already handled the failure
