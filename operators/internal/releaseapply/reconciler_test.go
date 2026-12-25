@@ -110,8 +110,13 @@ func start() error {
 	if err := os.WriteFile(policy, []byte("apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n- level: Request\n"), 0o600); err != nil {
 		return err
 	}
+	// The routes the snapshot's routes units hold, for the effects that apply them.
+	routes, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_ingressroutes.yaml"))
+	if err != nil {
+		return err
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots},
+		CRDDirectoryPaths:     []string{crd, roots, routes},
 		ErrorIfCRDPathMissing: true,
 	}
 	env.ControlPlane.GetAPIServer().Configure().

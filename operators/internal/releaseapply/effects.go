@@ -147,7 +147,15 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		owners[r.Name] = root
 	}
-	for _, o := range snap.Objects {
+	placement, err := a.placement(ctx, env, snap, names)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	objects, err := celldelivery.Rewrite(snap, placement)
+	if err != nil {
+		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+	}
+	for _, o := range objects {
 		doc, err := json.Marshal(o.Manifest)
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
@@ -272,6 +280,30 @@ func (a *Applier) rootsOf(ctx context.Context, env string, revision int64, compo
 		return nil, fmt.Errorf("prepare the roots of revision %d: %w", revision, err)
 	}
 	return names, nil
+}
+
+// placement is where the revision's roots run: each under the root the record picked for it,
+// and each workload's routes leading to the confirmed revision's instance of it, or, while no
+// revision of the environment holds the workload confirmed, to the revision's own. A revision
+// being prepared never moves the traffic of what a confirmed one serves (#1505).
+func (a *Applier) placement(ctx context.Context, env string, snap celldelivery.Snapshot, names map[string]string) (celldelivery.Placement, error) {
+	rec, err := a.Roots.Get(ctx, env)
+	if err != nil {
+		return celldelivery.Placement{}, err
+	}
+	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}}
+	confirmed := rec.Snapshots[rec.Confirmed]
+	for _, r := range snap.Roots {
+		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
+			continue
+		}
+		if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {
+			p.Serving[r.Name] = served
+			continue
+		}
+		p.Serving[r.Name] = names[r.Name]
+	}
+	return p, nil
 }
 
 // ownedByRoot accepts an object whose controller is root, the root the snapshot hangs it

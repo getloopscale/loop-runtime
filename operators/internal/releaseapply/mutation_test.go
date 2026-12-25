@@ -485,6 +485,12 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
 		Cause:    "ConfigMap \"web-config\" is invalid"},
+	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tfor _, o := range objects {", To: "\tobjects = snap.Objects\n\tfor _, o := range objects {"}},
+		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
+	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},
+		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "the stable route leads to Service"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
