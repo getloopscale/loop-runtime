@@ -81,6 +81,7 @@ func (svc weightedService) usable(ready map[string]bool) bool {
 // rawRouter is a router of Traefik's /api/rawdata with what ServesWeights reads.
 type rawRouter struct {
 	Rule     string   `json:"rule"`
+	Service  string   `json:"service"`
 	Priority int64    `json:"priority"`
 	Status   string   `json:"status"`
 	Using    []string `json:"using"`
