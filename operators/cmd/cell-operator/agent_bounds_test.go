@@ -109,6 +109,7 @@ func applyCommand(revision int64) cellapi.Command {
 		TenantID: boundsIdentity.TenantID, EnvironmentUID: boundsIdentity.EnvironmentUID,
 		PlacementEpoch: 1, Revision: revision, Kind: cellapi.CommandApply, OperationKind: "deploy",
 		OperationID: "10000000-0000-4000-8000-0000000000b1", SnapshotDigest: hex.EncodeToString(sum[:]), Snapshot: snapshot,
+		RestoreGeneration: 1,
 	}
 }
 

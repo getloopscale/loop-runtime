@@ -97,7 +97,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 // Claim asks for up to batch due commands of the cell under a new claim.
 func (c *Client) Claim(ctx context.Context, batch int32) ([]Command, error) {
 	var out ClaimResponse
-	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch}, &out, c.maxClaimBytes); err != nil {
+	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch, ProtocolVersion: AgentProtocol}, &out, c.maxClaimBytes); err != nil {
 		return nil, err
 	}
 	return out.Commands, nil

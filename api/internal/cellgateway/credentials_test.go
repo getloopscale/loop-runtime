@@ -25,7 +25,7 @@ func TestGatewayTrustsTheClientCABundleOnDisk(t *testing.T) {
 	newCert, _, _ := next.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
 	status := func(c *http.Client) int {
 		t.Helper()
-		status, _, err := g.claim(t, c, `{"batch":1}`)
+		status, _, err := g.claim(t, c, `{"batch":1,"protocol_version":2}`)
 		if err != nil {
 			return 0
 		}

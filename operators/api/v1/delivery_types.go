@@ -147,6 +147,15 @@ type EnvironmentRegistrationSpec struct {
 	RestoreGeneration int64 `json:"restoreGeneration,omitempty"`
 }
 
+// RestoreGenerationOf is the restore generation a spec field holds: an absent field (0)
+// reads as 1, the generation of an API database never restored.
+func RestoreGenerationOf(field int64) int64 {
+	if field == 0 {
+		return 1
+	}
+	return field
+}
+
 var (
 	// ErrNamespaceNotAuthorized is returned for a namespace the registration
 	// does not list.

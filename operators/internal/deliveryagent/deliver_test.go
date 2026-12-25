@@ -588,3 +588,63 @@ func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.Environ
 		t.Fatalf("update the registration of %s: %v", e.namespace, err)
 	}
 }
+
+// The agent writes the command's restore generation into the release (#1309), under the
+// cell's production admission. A restored API database sends the revision the cell holds
+// again at its new generation, and the write raises only the generation. A command from
+// before the restore, at a lower generation, never lands: a newer revision is refused by
+// the admission policy, and the same revision fails on the read-back. A command without a
+// generation fails before anything is written.
+func TestAgentWritesTheCommandsRestoreGeneration(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	a := newAgent(t, g, nil)
+	generationOf := func() int64 {
+		t.Helper()
+		r := e.release(t)
+		if r == nil {
+			t.Fatal("no release")
+		}
+		return r.Spec.RestoreGeneration
+	}
+
+	none := e.command(1, 1, "one")
+	none.RestoreGeneration = 0
+	wantReply(t, roundOn(t, a, g, none), "fail", none, "carries restore generation 0, below 1")
+	if r := e.release(t); r != nil {
+		t.Fatalf("a command without a restore generation wrote %+v", r.Spec)
+	}
+
+	first := e.command(1, 1, "one")
+	first.RestoreGeneration = 2
+	wantAck(t, e, first, roundOn(t, a, g, first))
+	if got := generationOf(); got != 2 {
+		t.Fatalf("release at restore generation %d after the command of generation 2", got)
+	}
+
+	again := first
+	again.ID, again.ClaimID = uuidFor(0x1d, commandCounter.Add(1)), uuidFor(0x1c, commandCounter.Add(1))
+	again.RestoreGeneration = 3
+	wantAck(t, e, again, roundOn(t, a, g, again))
+	if got := generationOf(); got != 3 {
+		t.Fatalf("release at restore generation %d after the same revision sent again at generation 3", got)
+	}
+
+	stale := e.command(1, 1, "one")
+	stale.RestoreGeneration = 2
+	wantReply(t, roundOn(t, a, g, stale), "fail", stale, "the cell holds restore generation 3, above the command's 2")
+
+	staleNewer := e.command(1, 2, "two")
+	staleNewer.RestoreGeneration = 2
+	wantReply(t, roundOn(t, a, g, staleNewer), "fail", staleNewer, "restore generation")
+	if r := e.release(t); r.Spec.Revision != 1 || r.Spec.RestoreGeneration != 3 {
+		t.Fatalf("release %+v after a newer revision of an older generation, want revision 1 at generation 3", r.Spec)
+	}
+
+	next := e.command(1, 2, "two")
+	next.RestoreGeneration = 3
+	wantAck(t, e, next, roundOn(t, a, g, next))
+	if r := e.release(t); r.Spec.Revision != 2 || r.Spec.RestoreGeneration != 3 {
+		t.Fatalf("release %+v, want revision 2 at generation 3", r.Spec)
+	}
+}
