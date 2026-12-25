@@ -7,9 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -17,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
-	"github.com/getloopscale/loop-runtime/operators/internal/celltest"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -223,6 +225,23 @@ func TestAgentActsOnTheAPIServersRefusal(t *testing.T) {
 	e2 := newEnv(t, 1)
 	bad := e2.command(1, 1, "bad")
 	wantReply(t, roundOn(t, invalid, g, bad), "fail", bad, "refuses the release")
+
+	// The policy's own 422, for a spec changed under the same revision, is a refusal of
+	// the content too: only the 422 of a missing parameter is given back.
+	e3 := newEnv(t, 1)
+	first := e3.command(1, 1, "one")
+	wantAck(t, e3, first, roundOn(t, a, g, first))
+	r := e3.release(t)
+	r.Spec.Snapshot = []byte("changed under the same revision")
+	refused := agent.Update(context.Background(), r)
+	if !apierrors.IsInvalid(refused) || !strings.Contains(refused.Error(), "ValidatingAdmissionPolicy") {
+		t.Fatalf("a spec changed under the same revision: %v, want the policy's 422", refused)
+	}
+	byPolicy := newAgent(t, g, func(c *deliveryagent.Config) {
+		c.Writer = &writer{Client: agent, after: func(error) error { return refused }}
+	})
+	changed := e3.command(1, 2, "two")
+	wantReply(t, roundOn(t, byPolicy, g, changed), "fail", changed, "refuses the release")
 }
 
 // What the cell's registration says about a command: where its release goes, for which
@@ -404,95 +423,6 @@ func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 	}
 }
 
-// StatusBinding ReadRecord and CreateRecord: the acknowledgement carries the environment's
-// status record, read back after the claim. The first command creates it, at sequence 1,
-// which no status carries; later ones read the same record and leave its count alone.
-func TestAgentAcknowledgesTheRecordItReadBack(t *testing.T) {
-	e := newEnv(t, 1)
-	g := &gateway{}
-	a := newAgent(t, g, nil)
-	first := e.command(1, 1, "one")
-	ack := wantAck(t, e, first, roundOn(t, a, g, first))
-	rec := e.statusRecord(t)
-	if rec.Spec.Sequence != 1 || rec.Spec.EnvironmentUID != e.id.EnvironmentUID || rec.Spec.CellID != cellID {
-		t.Fatalf("record %+v, want the environment's in cell %s at sequence 1", rec.Spec, cellID)
-	}
-	next := e.command(1, 2, "two")
-	ack2 := wantAck(t, e, next, roundOn(t, a, g, next))
-	if ack2.RecordUID != ack.RecordUID || e.statusRecord(t).Spec.Sequence != 1 {
-		t.Fatalf("second acknowledgement under record %s with sequence %d, want record %s at 1", ack2.RecordUID, e.statusRecord(t).Spec.Sequence, ack.RecordUID)
-	}
-
-	// The record was deleted: the next command creates another, and its acknowledgement
-	// names the new UID.
-	if err := cell.Admin.Delete(context.Background(), rec); err != nil {
-		t.Fatal(err)
-	}
-	third := e.command(1, 3, "three")
-	ack3 := wantAck(t, e, third, roundOn(t, a, g, third))
-	if ack3.RecordUID == ack.RecordUID || ack3.ResourceUID != ack.ResourceUID {
-		t.Fatalf("acknowledgement after the record was deleted %+v, want a new record under the same release %s", ack3, ack.ResourceUID)
-	}
-}
-
-// StatusBinding's rebind: the agent writes no release, reads back the release and the record
-// after the claim, and acknowledges what it read. A rebind finds no release to bind when
-// there is none, and gives the command back without creating one.
-func TestAgentRebindsWithoutWritingTheRelease(t *testing.T) {
-	e := newEnv(t, 1)
-	g := &gateway{}
-	a := newAgent(t, g, nil)
-	apply := e.command(1, 1, "one")
-	first := wantAck(t, e, apply, roundOn(t, a, g, apply))
-	written := e.release(t)
-	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
-		t.Fatal(err)
-	}
-
-	rebind := e.command(1, 1, "one")
-	rebind.Kind = cellapi.CommandRebind
-	ack := wantAck(t, e, rebind, roundOn(t, a, g, rebind))
-	if r := e.release(t); r.ResourceVersion != written.ResourceVersion {
-		t.Fatalf("the rebind changed the release from %s to %s", written.ResourceVersion, r.ResourceVersion)
-	}
-	if ack.ResourceUID != first.ResourceUID || ack.RecordUID == first.RecordUID || ack.SnapshotDigest != apply.SnapshotDigest {
-		t.Fatalf("rebind acknowledged %+v after %+v, want the same release under a new record", ack, first)
-	}
-
-	// The release moved on to revision 2 and the rebind carries revision 1, the key last
-	// acknowledged: a rebind binds identities, so it acknowledges the release it finds.
-	newer := e.command(1, 2, "two")
-	wantAck(t, e, newer, roundOn(t, a, g, newer))
-	old := e.command(1, 1, "one")
-	old.Kind = cellapi.CommandRebind
-	moved := wantAck(t, e, old, roundOn(t, a, g, old))
-	if moved.SnapshotDigest != newer.SnapshotDigest || moved.ResourceUID != first.ResourceUID {
-		t.Fatalf("rebind of revision 1 acknowledged %+v, want the release at revision 2 (digest %s)", moved, newer.SnapshotDigest)
-	}
-
-	none := newEnv(t, 1)
-	lost := none.command(1, 1, "one")
-	lost.Kind = cellapi.CommandRebind
-	wantDeferral(t, roundOn(t, a, g, lost), lost, deliveryagent.RetryWrite, "not there")
-	if r := none.release(t); r != nil {
-		t.Fatalf("a rebind created a release: %+v", r.Spec)
-	}
-}
-
-// A record under the environment's name that counts for another cell is not this cell's:
-// the agent gives the command back for the delay of a refusal and replies with no record.
-func TestAgentRefusesAStatusRecordOfAnotherCell(t *testing.T) {
-	e := newEnv(t, 1)
-	g := &gateway{}
-	a := newAgent(t, g, nil)
-	mustCreate(t, &loopruntimev1.EnvironmentStatusRecord{
-		ObjectMeta: metav1.ObjectMeta{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID},
-		Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: e.id.EnvironmentUID, CellID: "cell-9", Sequence: 1},
-	})
-	cmd := e.command(1, 1, "one")
-	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "not this cell's")
-}
-
 // foreignReader reads as the agent does, and hands back every release as if it named
 // another environment: the namespace changed hands between the registration's read and
 // the release's.
@@ -511,7 +441,7 @@ func (r foreignReader) Get(ctx context.Context, key client.ObjectKey, obj client
 
 // The agent acknowledges only a release that names the command's environment, the one its
 // registration names: a release of another environment found in the namespace is not this
-// environment's to bind, for a rebind as for an apply.
+// environment's to acknowledge.
 func TestAgentAcknowledgesOnlyTheEnvironmentsRelease(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
@@ -519,17 +449,14 @@ func TestAgentAcknowledgesOnlyTheEnvironmentsRelease(t *testing.T) {
 	wantAck(t, e, first, roundOn(t, newAgent(t, g, nil), g, first))
 	other := "0f000000-0000-4000-8000-000000000099"
 	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Reader = foreignReader{Reader: agent, environmentUID: other} })
-	rebind := e.command(1, 1, "one")
-	rebind.Kind = cellapi.CommandRebind
-	wantDeferral(t, roundOn(t, a, g, rebind), rebind, deliveryagent.RetryWrite, "is environment "+other+"'s")
 	again := e.command(1, 1, "one")
 	wantDeferral(t, roundOn(t, a, g, again), again, deliveryagent.RetryWrite, "is environment "+other+"'s")
 }
 
-// Both reads an acknowledgement carries are taken under the attempt that sends it: after
-// an attempt whose acknowledgement was lost, the release and the record are replaced, and
-// the next attempt of the same command reads both again and acknowledges the new pair.
-func TestAgentReadsBothBackUnderEachAttempt(t *testing.T) {
+// The read-back an acknowledgement carries is taken under the attempt that sends it: after
+// an attempt whose acknowledgement was lost, the release is replaced, and the next attempt
+// of the same command reads it again and acknowledges the new UID.
+func TestAgentReadsTheReleaseBackUnderEachAttempt(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{answers: []error{errLost, errLost, errLost}}
 	a := newAgent(t, g, nil)
@@ -547,59 +474,120 @@ func TestAgentReadsBothBackUnderEachAttempt(t *testing.T) {
 	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := cell.Admin.Delete(context.Background(), e.statusRecord(t)); err != nil {
-		t.Fatal(err)
-	}
 	// The same command, claimed again: a new attempt.
 	next := first
 	next.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
 	after := wantAck(t, e, next, roundOn(t, a, g, next))
-	if after.ResourceUID == before.ResourceUID || after.RecordUID == before.RecordUID {
-		t.Fatalf("second attempt acknowledged %+v after %+v, want both UIDs read again", after, before)
+	if after.ResourceUID == before.ResourceUID {
+		t.Fatalf("second attempt acknowledged %+v after %+v, want the new UID read back", after, before)
 	}
 }
 
-// Another agent creates the record between this agent's read that found none and its
-// create: the create fails, and the agent acknowledges the record the API server holds.
-func TestAgentAcknowledgesTheRecordAnotherAgentCreated(t *testing.T) {
+// A namespace whose parameter is missing for now: the admission policy denies every
+// write there, and the API server reports it as 422 Invalid, not 403. The agent gives
+// the command back, as for any refusal by the policy, and the apply goes through once
+// the tenant controller writes the parameter again.
+func TestAgentGivesBackAWriteRefusedForAMissingParameter(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
-	var winner *loopruntimev1.EnvironmentStatusRecord
-	var lost error
-	w := &recordRace{Client: agent, race: func() {
-		winner = &loopruntimev1.EnvironmentStatusRecord{
-			ObjectMeta: metav1.ObjectMeta{Namespace: celltest.PlatformNamespace, Name: e.id.EnvironmentUID},
-			Spec:       loopruntimev1.EnvironmentStatusRecordSpec{EnvironmentUID: e.id.EnvironmentUID, CellID: cellID, Sequence: 1},
-		}
-		if err := agent.Create(context.Background(), winner); err != nil {
-			t.Errorf("the other agent's create: %v", err)
-		}
-	}, result: &lost}
-	a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
+	a := newAgent(t, g, nil)
+	var ns corev1.Namespace
+	if err := cell.Admin.Get(context.Background(), client.ObjectKey{Name: e.namespace}, &ns); err != nil {
+		t.Fatal(err)
+	}
+	p := &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{
+		Namespace: e.namespace, Name: loopruntimev1.CellEnvironmentParameterName}}
+	if err := cell.Admin.Delete(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	e.awaitParameterGone(t)
 	cmd := e.command(1, 1, "one")
-	ack := wantAck(t, e, cmd, roundOn(t, a, g, cmd))
-	if winner == nil || !apierrors.IsAlreadyExists(lost) {
-		t.Fatalf("the agent's create of the record answered %v with the other agent's %v, want AlreadyExists", lost, winner)
+	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryRefused, "forbids the release")
+	if r := e.release(t); r != nil {
+		t.Fatalf("a release was written without a parameter: %+v", r.Spec)
 	}
-	if ack.RecordUID != string(winner.UID) {
-		t.Fatalf("acknowledged record %s, want the other agent's %s", ack.RecordUID, winner.UID)
+
+	e.setParameter(t, string(ns.UID), 1)
+	e.awaitAdmission(t, 1)
+	again := cmd
+	again.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
+	wantAck(t, e, again, roundOn(t, a, g, again))
+}
+
+// An apply the registration approved when the agent took it, and that a tombstone
+// recorded right after leaves without authority. The tenant controller derives no
+// parameter from a tombstoned registration (EnvironmentRegistration.ParameterFor), so
+// once the parameter is gone the admission policy refuses the write. The API server
+// answers a missing parameter with 422 Invalid (#1245), and the agent gives the command
+// back with RetryRefused; the next claim reads the registration again and fails the
+// apply on the tombstone. While the parameter is still there the write is admitted and
+// acknowledged. Neither order leaves the command held without an outcome.
+func TestAgentEndsAnApplyTombstonedAfterItWasApproved(t *testing.T) {
+	for name, tc := range map[string]struct {
+		dropParameter bool
+		check         func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call)
+	}{
+		"the parameter is gone": {dropParameter: true, check: func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call) {
+			if r := e.release(t); r == nil || r.Spec.Epoch != 1 {
+				t.Fatalf("release %+v after a refused write, want the release of epoch 1 left as it was", r)
+			}
+			wantDeferral(t, first, cmd, deliveryagent.RetryRefused, "forbids the release")
+			again := cmd
+			again.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
+			wantReply(t, roundOn(t, a, g, again), "fail", again, "deleted in the cell up to epoch 2")
+		}},
+		"the parameter is still there": {check: func(t *testing.T, e *env, a *deliveryagent.Agent, g *gateway, cmd cellapi.Command, first []call) {
+			wantAck(t, e, cmd, first)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, 1)
+			g := &gateway{}
+			plain := newAgent(t, g, nil)
+			first := e.command(1, 1, "one")
+			wantAck(t, e, first, roundOn(t, plain, g, first))
+			updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Epoch = 2 })
+			var ns corev1.Namespace
+			if err := cell.Admin.Get(context.Background(), client.ObjectKey{Name: e.namespace}, &ns); err != nil {
+				t.Fatal(err)
+			}
+			e.setParameter(t, string(ns.UID), 2)
+			e.awaitAdmission(t, 2)
+
+			// The tombstone lands after Agent.target approved the apply, before its write.
+			var once sync.Once
+			w := &writer{Client: agent, before: func() {
+				once.Do(func() {
+					updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) {
+						s.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 2}
+					})
+					if tc.dropParameter {
+						p := &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{
+							Namespace: e.namespace, Name: loopruntimev1.CellEnvironmentParameterName}}
+						if err := cell.Admin.Delete(context.Background(), p); err != nil {
+							t.Error(err)
+						}
+						e.awaitParameterGone(t)
+					}
+				})
+			}}
+			a := newAgent(t, g, func(c *deliveryagent.Config) { c.Writer = w })
+			cmd := e.command(2, 2, "two")
+			tc.check(t, e, a, g, cmd, roundOn(t, a, g, cmd))
+		})
 	}
 }
 
-// recordRace lets another agent create the status record just before this agent's create
-// of it, after this agent read none, and keeps the answer this agent's create got.
-type recordRace struct {
-	client.Client
-	race   func()
-	result *error
-}
-
-func (w *recordRace) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
-	if _, ok := obj.(*loopruntimev1.EnvironmentStatusRecord); !ok {
-		return w.Client.Create(ctx, obj, opts...)
+// updateRegistration changes the spec of the environment's registration as the tenant
+// controller would.
+func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.EnvironmentRegistrationSpec)) {
+	t.Helper()
+	reg := &loopruntimev1.EnvironmentRegistration{}
+	if err := cell.Admin.Get(context.Background(), client.ObjectKeyFromObject(e.reg), reg); err != nil {
+		t.Fatal(err)
 	}
-	w.race()
-	err := w.Client.Create(ctx, obj, opts...)
-	*w.result = err
-	return err
+	change(&reg.Spec)
+	if err := cell.Admin.Update(context.Background(), reg); err != nil {
+		t.Fatalf("update the registration of %s: %v", e.namespace, err)
+	}
 }

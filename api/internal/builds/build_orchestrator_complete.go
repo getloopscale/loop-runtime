@@ -53,7 +53,7 @@ func (o *BuildOrchestrator) OnBuildCompleted(ctx context.Context, buildID string
 	// commit, emits build.failed. No activation follows.
 	if result.Status == "failed" {
 		if _, err := o.finalizer().fail(ctx, build, buildFailure{
-			reason: result.Error, route: routeToFailed, stageDeployFailed: true,
+			reason: result.Error, code: events.FailureBuild, route: routeToFailed, stageDeployFailed: true,
 		}); err != nil {
 			return fmt.Errorf("on build completed: %w", err)
 		}

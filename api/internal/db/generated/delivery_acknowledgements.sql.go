@@ -14,7 +14,7 @@ import (
 const acknowledgeDeliveryCommand = `-- name: AcknowledgeDeliveryCommand :one
 
 SELECT delivery_acknowledge_command($1::text, $2::uuid, $3::uuid, $4::text,
-    $5::text, $6::bigint, $7::text)::text AS outcome
+    $5::bigint, $6::text)::text AS outcome
 `
 
 type AcknowledgeDeliveryCommandParams struct {
@@ -22,13 +22,12 @@ type AcknowledgeDeliveryCommandParams struct {
 	ID             pgtype.UUID `json:"id"`
 	ClaimID        pgtype.UUID `json:"claim_id"`
 	ResourceUid    string      `json:"resource_uid"`
-	RecordUid      string      `json:"record_uid"`
 	Generation     int64       `json:"generation"`
 	SnapshotDigest string      `json:"snapshot_digest"`
 }
 
 // queries/delivery_acknowledgements.sql: acknowledgements and statuses of the delivery
-// outbox (migrations 000093 and 000099, #1094). The writes are calls to the migration's functions, on
+// outbox (migrations 000093 and 000103, #1094). The writes are calls to the migration's functions, on
 // the worker pool that serves the cells' agents, bound to the cell the agent authenticated
 // as; each returns its outcome.
 // tenantpredicate:exempt
@@ -38,7 +37,6 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 		arg.ID,
 		arg.ClaimID,
 		arg.ResourceUid,
-		arg.RecordUid,
 		arg.Generation,
 		arg.SnapshotDigest,
 	)
@@ -48,7 +46,7 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 }
 
 const deliveryCellStatesOfEnvironment = `-- name: DeliveryCellStatesOfEnvironment :many
-SELECT environment_uid, cell_id, tenant_id, bound_uid, acked_epoch, acked_revision, accepted_seq, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, bound_at, updated_at, bound_record_uid, binding_generation, status_record_uid FROM delivery_cell_states
+SELECT environment_uid, cell_id, tenant_id, acked_resource_uid, acked_epoch, acked_revision, status_uid, status_epoch, status_revision, status_generation, status_observed_generation, status_ready, status_digest, status_received_at, updated_at, status_version, status_base_version FROM delivery_cell_states
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY cell_id
 `
@@ -72,10 +70,9 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.EnvironmentUid,
 			&i.CellID,
 			&i.TenantID,
-			&i.BoundUid,
+			&i.AckedResourceUid,
 			&i.AckedEpoch,
 			&i.AckedRevision,
-			&i.AcceptedSeq,
 			&i.StatusUid,
 			&i.StatusEpoch,
 			&i.StatusRevision,
@@ -84,11 +81,9 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 			&i.StatusReady,
 			&i.StatusDigest,
 			&i.StatusReceivedAt,
-			&i.BoundAt,
 			&i.UpdatedAt,
-			&i.BoundRecordUid,
-			&i.BindingGeneration,
-			&i.StatusRecordUid,
+			&i.StatusVersion,
+			&i.StatusBaseVersion,
 		); err != nil {
 			return nil, err
 		}
@@ -100,19 +95,34 @@ func (q *Queries) DeliveryCellStatesOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
+const deliveryStatusVersions = `-- name: DeliveryStatusVersions :one
+SELECT delivery_status_versions($1::text, $2::uuid[])::bigint[] AS versions
+`
+
+type DeliveryStatusVersionsParams struct {
+	CellID          string        `json:"cell_id"`
+	EnvironmentUids []pgtype.UUID `json:"environment_uids"`
+}
+
+// tenantpredicate:exempt
+func (q *Queries) DeliveryStatusVersions(ctx context.Context, db DBTX, arg DeliveryStatusVersionsParams) ([]int64, error) {
+	row := db.QueryRow(ctx, deliveryStatusVersions, arg.CellID, arg.EnvironmentUids)
+	var versions []int64
+	err := row.Scan(&versions)
+	return versions, err
+}
+
 const reportDeliveryStatus = `-- name: ReportDeliveryStatus :one
-SELECT delivery_report_status($1::text, $2::uuid, $3::text,
-    $4::text, $5::bigint,
-    $6::bigint, $7::bigint, $8::bigint, $9::bigint,
-    $10::boolean, $11::text)::text AS outcome
+SELECT delivery_report_status($1::text, $2::uuid, $3::bigint,
+    $4::text, $5::bigint, $6::bigint, $7::bigint, $8::bigint,
+    $9::boolean, $10::text)::text AS outcome
 `
 
 type ReportDeliveryStatusParams struct {
 	CellID             string      `json:"cell_id"`
 	EnvironmentUid     pgtype.UUID `json:"environment_uid"`
+	Version            int64       `json:"version"`
 	ResourceUid        string      `json:"resource_uid"`
-	RecordUid          string      `json:"record_uid"`
-	Seq                int64       `json:"seq"`
 	Epoch              int64       `json:"epoch"`
 	Revision           int64       `json:"revision"`
 	Generation         int64       `json:"generation"`
@@ -126,9 +136,8 @@ func (q *Queries) ReportDeliveryStatus(ctx context.Context, db DBTX, arg ReportD
 	row := db.QueryRow(ctx, reportDeliveryStatus,
 		arg.CellID,
 		arg.EnvironmentUid,
+		arg.Version,
 		arg.ResourceUid,
-		arg.RecordUid,
-		arg.Seq,
 		arg.Epoch,
 		arg.Revision,
 		arg.Generation,

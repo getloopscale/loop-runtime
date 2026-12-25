@@ -16,12 +16,15 @@ const (
 	RouteDefer        = "POST /v1/cell/commands/{id}/defer"
 	RouteFail         = "POST /v1/cell/commands/{id}/fail"
 	RouteReportStatus = "POST /v1/cell/statuses"
+	// RouteStatusVersions returns the status versions of some of the cell's environments.
+	RouteStatusVersions = "POST /v1/cell/statuses/versions"
 )
 
 // The paths of the routes. A command ID is a UUID the gateway handed out.
 const (
-	claimPath  = "/v1/cell/commands/claim"
-	statusPath = "/v1/cell/statuses"
+	claimPath    = "/v1/cell/commands/claim"
+	statusPath   = "/v1/cell/statuses"
+	versionsPath = "/v1/cell/statuses/versions"
 )
 
 func commandPath(id, action string) string { return "/v1/cell/commands/" + id + "/" + action }
@@ -32,6 +35,10 @@ const MaxRequestBytes = 4 << 10
 // MaxRetryAfter bounds how long a cell may give a command back for.
 const MaxRetryAfter = time.Hour
 
+// MaxVersionsBatch bounds the environments one StatusVersionsRequest names, so the request
+// fits in MaxRequestBytes.
+const MaxVersionsBatch = 64
+
 // MaxReasonBytes bounds the reason a cell gives for deferring or failing a command.
 const MaxReasonBytes = 1024
 
@@ -41,11 +48,6 @@ const (
 	CommandApply = "apply"
 	// CommandRetire removes what the cell holds of the environment.
 	CommandRetire = "retire"
-	// CommandRebind writes no release: the agent reads back the environment's
-	// EnvironmentRelease and EnvironmentStatusRecord, creating the record when there is
-	// none, and acknowledges what it read, which the API binds. The API issues one when a status came from a pair it has not bound.
-	// It carries the key and snapshot the cell last acknowledged.
-	CommandRebind = "rebind"
 )
 
 // The codes of the answers. The agent acts on the code, never on the message:
@@ -58,12 +60,9 @@ const (
 //     which comes back in a later claim if it is still due.
 //   - digest_diverged, uid_retired, operation_not_supported: the outbox refused the
 //     acknowledgement for good; the command stays as the outbox left it.
-//   - status_stale: the status will never be accepted; the agent drops it.
-//   - status_ahead_of_ack: the acknowledgement of the status's key can still come; the
-//     agent keeps the status and reports it again after the acknowledgement.
-//   - pair_not_bound: the status's resource and record are not the pair the API bound.
-//     The binding comes back through the outbox (a rebind, or the pending command), so
-//     the agent drops the status; its next status is judged again.
+//   - status_stale: the outbox did not take the status: its version is not the current
+//     one, or it is not of the acknowledged key. The agent drops it, gets the version
+//     again and reads the release again.
 const (
 	CodeInvalidRequest        = "invalid_request"
 	CodeUnauthenticated       = "unauthenticated"
@@ -74,8 +73,6 @@ const (
 	CodeUIDRetired            = "uid_retired"
 	CodeOperationNotSupported = "operation_not_supported"
 	CodeStatusStale           = "status_stale"
-	CodeStatusAheadOfAck      = "status_ahead_of_ack"
-	CodePairNotBound          = "pair_not_bound"
 )
 
 // The outcomes of a reply the outbox took.
@@ -84,6 +81,8 @@ const (
 	OutcomeDeferred     = "deferred"
 	OutcomeFailed       = "failed"
 	OutcomeAccepted     = "accepted"
+	// OutcomeUnchanged: the status is the one the outbox holds; nothing changed.
+	OutcomeUnchanged = "unchanged"
 )
 
 // ClaimRequest asks for up to Batch due commands of the cell.
@@ -121,8 +120,6 @@ type Acknowledgement struct {
 	ResourceUID    string `json:"resource_uid"`
 	Generation     int64  `json:"generation"`
 	SnapshotDigest string `json:"snapshot_digest"`
-	// RecordUID is the environment's EnvironmentStatusRecord's. The API binds the pair.
-	RecordUID string `json:"record_uid"`
 }
 
 // Deferral gives a claimed command back, to be claimed again after RetryAfterSeconds.
@@ -138,13 +135,23 @@ type Failure struct {
 	Reason  string `json:"reason"`
 }
 
+// StatusVersionsRequest names up to MaxVersionsBatch of the cell's environments.
+type StatusVersionsRequest struct {
+	EnvironmentUIDs []string `json:"environment_uids"`
+}
+
+// StatusVersionsResponse holds the status version of each environment of the request, in
+// its order: 0 for one the cell never acknowledged.
+type StatusVersionsResponse struct {
+	Versions []int64 `json:"versions"`
+}
+
 // Status is one observation of an environment's EnvironmentRelease in the cell.
 type Status struct {
 	EnvironmentUID string `json:"environment_uid"`
-	ResourceUID    string `json:"resource_uid"`
-	// RecordUID is the EnvironmentStatusRecord Seq was reserved in.
-	RecordUID          string `json:"record_uid"`
-	Seq                int64  `json:"seq"`
+	// Version is the status version the agent got before it read the release.
+	Version            int64  `json:"version"`
+	ResourceUID        string `json:"resource_uid"`
 	PlacementEpoch     int64  `json:"placement_epoch"`
 	Revision           int64  `json:"revision"`
 	Generation         int64  `json:"generation"`

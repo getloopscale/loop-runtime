@@ -130,6 +130,12 @@ type WebhookConfig struct {
 // kubernetes.io/metadata.name, which the API server sets to the namespace's name. A
 // subresource is not registered: the handler refuses writes of subresources, and the
 // operator's own (status) go elsewhere. The webhook fails closed.
+//
+// The one kind left out is the Event, of the core group or events.k8s.io (notAnEventCEL, as
+// the cleanup admission leaves it out): the operator reports what it does with a release as
+// an event, through controller-runtime's recorder, which names no attempt. An event is part
+// of no revision and changes nothing an environment runs, it expires on its own, and the
+// proof that a namespace is empty does not count it.
 func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []string, platform ...string) []admissionregistrationv1.ValidatingWebhook {
 	users := make([]string, 0, len(fenced))
 	for _, u := range fenced {
@@ -166,7 +172,7 @@ func Webhooks(client admissionregistrationv1.WebhookClientConfig, fenced []strin
 		NamespaceSelector: selector,
 		MatchConditions: []admissionregistrationv1.MatchCondition{{
 			Name: "fenced", Expression: "request.userInfo.username in [" + strings.Join(users, ", ") + "]",
-		}},
+		}, {Name: "not-an-event", Expression: notAnEventCEL}},
 		FailurePolicy: &fail, SideEffects: &side, TimeoutSeconds: &timeout, AdmissionReviewVersions: []string{"v1"},
 	}, {
 		// Every user's DELETEs, which the handler only observes: it never refuses one, and a

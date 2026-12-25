@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
+	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
 // ExtractReaperReason pulls the rich reaper_reason text from a release's
@@ -54,6 +56,9 @@ func FormatBuildFailureReason(release *db.Release) string {
 	if reason := ExtractReaperReason(release); reason != "" {
 		return reason
 	}
+	if reason, _ := sideEffectString(release, failureReasonKey); reason != "" {
+		return sanitizeReaperText(reason)
+	}
 	// Fallback when no reaper_reason (e.g., legacy releases pre-reaper or
 	// non-timeout failures). Stays informative — uses release ID + status.
 	return fmt.Sprintf("Release %s failed: %s. Run `loopscale logs --build <id>` for application context.",
@@ -70,4 +75,42 @@ func sanitizeReaperText(s string) string {
 		s = strings.ReplaceAll(s, "  ", " ")
 	}
 	return strings.TrimSpace(s)
+}
+
+// The side_effects keys a failure that is not the reaper's records its cause under.
+const (
+	failureReasonCodeKey = "failure_reason_code"
+	failureReasonKey     = "failure_reason"
+)
+
+func sideEffectString(release *db.Release, key string) (string, bool) {
+	if release == nil || len(release.SideEffects) == 0 {
+		return "", false
+	}
+	var sideEffects map[string]any
+	if json.Unmarshal(release.SideEffects, &sideEffects) != nil {
+		return "", false
+	}
+	value, ok := sideEffects[key].(string)
+	return value, ok
+}
+
+// FailureReasonOf is the reason_code of a release that ended in SYNC_FAILED or
+// GIT_MIRROR_FAILED, for the build.failed event of its build. A refused sync
+// records its code; the reaper records the event it ended the release with; a
+// push that failed outright has neither.
+func FailureReasonOf(release *db.Release) events.FailureReason {
+	if code, _ := sideEffectString(release, failureReasonCodeKey); events.FailureReason(code).Valid() {
+		return events.FailureReason(code)
+	}
+	reaperEvent, _ := sideEffectString(release, "reaper_event")
+	switch {
+	case release != nil && release.Status == string(statemachine.ReleaseGitMirrorFailed):
+		if reaperEvent == string(statemachine.RPEventGitPushTimeout) {
+			return events.FailureDeliveryTimeout
+		}
+		return events.FailureDelivery
+	default:
+		return events.FailureSyncTimeout
+	}
 }

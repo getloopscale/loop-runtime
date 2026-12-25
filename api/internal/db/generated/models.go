@@ -169,10 +169,9 @@ type DeliveryCellState struct {
 	EnvironmentUid           pgtype.UUID        `json:"environment_uid"`
 	CellID                   string             `json:"cell_id"`
 	TenantID                 string             `json:"tenant_id"`
-	BoundUid                 string             `json:"bound_uid"`
+	AckedResourceUid         string             `json:"acked_resource_uid"`
 	AckedEpoch               int64              `json:"acked_epoch"`
 	AckedRevision            int64              `json:"acked_revision"`
-	AcceptedSeq              int64              `json:"accepted_seq"`
 	StatusUid                *string            `json:"status_uid"`
 	StatusEpoch              *int64             `json:"status_epoch"`
 	StatusRevision           *int64             `json:"status_revision"`
@@ -181,11 +180,9 @@ type DeliveryCellState struct {
 	StatusReady              bool               `json:"status_ready"`
 	StatusDigest             *string            `json:"status_digest"`
 	StatusReceivedAt         pgtype.Timestamptz `json:"status_received_at"`
-	BoundAt                  pgtype.Timestamptz `json:"bound_at"`
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
-	BoundRecordUid           string             `json:"bound_record_uid"`
-	BindingGeneration        int64              `json:"binding_generation"`
-	StatusRecordUid          *string            `json:"status_record_uid"`
+	StatusVersion            int64              `json:"status_version"`
+	StatusBaseVersion        *int64             `json:"status_base_version"`
 }
 
 type DeliveryCommand struct {
@@ -209,9 +206,6 @@ type DeliveryCommand struct {
 	CompletedAt         pgtype.Timestamptz `json:"completed_at"`
 	AckedResourceUid    *string            `json:"acked_resource_uid"`
 	AckedGeneration     *int64             `json:"acked_generation"`
-	TargetResourceUid   *string            `json:"target_resource_uid"`
-	TargetRecordUid     *string            `json:"target_record_uid"`
-	AckedRecordUid      *string            `json:"acked_record_uid"`
 	AckedSnapshotDigest *string            `json:"acked_snapshot_digest"`
 }
 
@@ -227,14 +221,6 @@ type DeliveryEnvironment struct {
 	InflightOperationKind *string            `json:"inflight_operation_kind"`
 	CreatedAt             pgtype.Timestamptz `json:"created_at"`
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
-}
-
-type DeliveryRetiredRecord struct {
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	CellID         string             `json:"cell_id"`
-	TenantID       string             `json:"tenant_id"`
-	RecordUid      string             `json:"record_uid"`
-	RetiredAt      pgtype.Timestamptz `json:"retired_at"`
 }
 
 type DeliveryRetiredUid struct {

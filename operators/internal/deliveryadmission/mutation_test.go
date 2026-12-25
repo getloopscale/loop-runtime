@@ -44,5 +44,13 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: releasePolicyTemplate, From: "(has(object.spec.externalName) && object.spec.externalName == 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local')", To: "true"}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
 			Cause:    "operator writes the interceptor Service naming a host outside the cell"},
+		{Name: "the operator cannot create an event", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\", \"patch\"]\n", To: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"patch\"]\n"}},
+			CaughtBy: []string{"TestOperatorReportsANewerStatusSchemaAsItsServiceAccount"},
+			Cause:    "no matching NewerStatusSchema event in namespace refusal-event within 30s (0 of that reason"},
+		{Name: "the operator cannot patch an event into a series", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\", \"patch\"]\n", To: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\"]\n"}},
+			CaughtBy: []string{"TestOperatorReportsANewerStatusSchemaAsItsServiceAccount"},
+			Cause:    "no matching NewerStatusSchema event in namespace refusal-event within 30s (1 of that reason"},
 	})
 }

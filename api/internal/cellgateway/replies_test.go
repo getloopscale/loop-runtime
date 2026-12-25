@@ -26,10 +26,10 @@ const (
 
 // replyBodies are one valid request of each reply route.
 var replyBodies = map[string]string{
-	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `","record_uid":"rec-1"}`,
+	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `"}`,
 	"/v1/cell/commands/" + replyCommand + "/defer":       `{"claim_id":"` + replyClaim + `","retry_after_seconds":30,"reason":"cell busy"}`,
 	"/v1/cell/commands/" + replyCommand + "/fail":        `{"claim_id":"` + replyClaim + `","reason":"bad manifest"}`,
-	"/v1/cell/statuses": `{"environment_uid":"` + replyCommand + `","resource_uid":"uid-2","record_uid":"rec-1","seq":7,"placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `"}`,
+	"/v1/cell/statuses": `{"environment_uid":"` + replyCommand + `","version":7,"resource_uid":"uid-2","placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `"}`,
 }
 
 func decodeAnswer(t *testing.T, raw []byte) map[string]string {
@@ -51,11 +51,11 @@ func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 		outcome string
 		call    any
 	}{
-		"/v1/cell/commands/" + replyCommand + "/acknowledge": {"acknowledged", ports.DeliveryAck{Claim: claim, ResourceUID: "uid-2", RecordUID: "rec-1", Generation: 3, SnapshotDigest: replyDigest}},
+		"/v1/cell/commands/" + replyCommand + "/acknowledge": {"acknowledged", ports.DeliveryAck{Claim: claim, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: replyDigest}},
 		"/v1/cell/commands/" + replyCommand + "/defer":       {"deferred", deferCall{claim, 30 * time.Second, "cell busy"}},
 		"/v1/cell/commands/" + replyCommand + "/fail":        {"failed", failCall{claim, "bad manifest"}},
 		"/v1/cell/statuses": {"accepted", ports.DeliveryStatus{
-			CellID: "cell-1", EnvironmentUID: replyCommand, ResourceUID: "uid-2", RecordUID: "rec-1", Seq: 7, PlacementEpoch: 1,
+			CellID: "cell-1", EnvironmentUID: replyCommand, Version: 7, ResourceUID: "uid-2", PlacementEpoch: 1,
 			Revision: 4, Generation: 3, ObservedGeneration: 3, Ready: true, SnapshotDigest: replyDigest,
 		}},
 	}
@@ -99,8 +99,6 @@ func TestGatewayAnswersEachRefusalOfTheOutboxWithItsCode(t *testing.T) {
 		{ports.ErrDeliveryUIDRetired, http.StatusConflict, "uid_retired"},
 		{ports.ErrDeliveryOperationNotSupported, http.StatusConflict, "operation_not_supported"},
 		{ports.ErrDeliveryStatusStale, http.StatusConflict, "status_stale"},
-		{ports.ErrDeliveryStatusAheadOfAck, http.StatusConflict, "status_ahead_of_ack"},
-		{ports.ErrDeliveryPairNotBound, http.StatusConflict, "pair_not_bound"},
 		{errors.New("pool closed: secret-host:5432"), http.StatusServiceUnavailable, "unavailable"},
 	} {
 		g.outbox.refuseWith(fmt.Errorf("delivery outbox: wrapped: %w", c.err))
@@ -117,6 +115,51 @@ func TestGatewayAnswersEachRefusalOfTheOutboxWithItsCode(t *testing.T) {
 				t.Errorf("%s: the answer %s carries the outbox's error", path, raw)
 			}
 		}
+	}
+}
+
+// A status the outbox already held is answered unchanged, so the agent can tell it from
+// one that moved the version.
+func TestGatewayAnswersUnchangedForAStatusTheOutboxHeld(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active"})
+	cell0, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
+	g.outbox.unchanged = true
+	status, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", replyBodies["/v1/cell/statuses"])
+	if err != nil || status != http.StatusOK || decodeAnswer(t, raw)["outcome"] != "unchanged" {
+		t.Fatalf("a status the outbox held: %d %s, %v, want 200 unchanged", status, raw, err)
+	}
+}
+
+// The status versions are read for the cell of the certificate, in the order asked, and
+// at most MaxVersionsBatch at a time.
+func TestGatewayReadsStatusVersionsOfTheCellOfTheCertificate(t *testing.T) {
+	g := startGateway(t, registry{"cell-0": "active", "cell-1": "active"})
+	cell1, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-1"))
+	status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", `{"environment_uids":["a","b"]}`)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("versions: %d %s, %v", status, raw, err)
+	}
+	var got cellapi.StatusVersionsResponse
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got.Versions, []int64{1, 2}) {
+		t.Fatalf("versions answer %s (%v), want [1 2]", raw, err)
+	}
+	if calls := g.outbox.recorded(); len(calls) != 1 || !reflect.DeepEqual(calls[0], versionsCall{"cell-1", []string{"a", "b"}}) {
+		t.Fatalf("the outbox was asked %+v, want the versions of a and b in cell-1", calls)
+	}
+	uids := make([]string, cellapi.MaxVersionsBatch+1)
+	for i := range uids {
+		uids[i] = fmt.Sprintf("%d", i)
+	}
+	body, _ := json.Marshal(cellapi.StatusVersionsRequest{EnvironmentUIDs: uids})
+	if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", string(body)); err != nil || status != http.StatusBadRequest {
+		t.Fatalf("%d environments: %d %s, %v, want 400", len(uids), status, raw, err)
+	}
+	if calls := g.outbox.recorded(); len(calls) != 1 {
+		t.Fatalf("a refused request reached the outbox: %+v", calls[1:])
+	}
+	g.outbox.refuseWith(ports.ErrDeliveryInvalidRequest)
+	if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", `{"environment_uids":["x"]}`); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+		t.Fatalf("a refusal of the outbox: %d %s, %v, want 400 invalid_request", status, raw, err)
 	}
 }
 
@@ -142,7 +185,7 @@ func TestGatewayRefusesAMalformedReply(t *testing.T) {
 		"status of unknown fields":  {"/v1/cell/statuses", `{"environment_uid":"e","state":"ready"}`},
 		"body above the size bound": {cmd + "/fail", `{"claim_id":"` + replyClaim + `","reason":"` + strings.Repeat("r", 5000) + `"}`},
 		"status and another":        {"/v1/cell/statuses", replyBodies["/v1/cell/statuses"] + "{}"},
-		"seq as a fraction":         {"/v1/cell/statuses", `{"seq":1.5}`},
+		"version as a fraction":     {"/v1/cell/statuses", `{"version":1.5}`},
 		"retry delay as a fraction": {cmd + "/defer", `{"claim_id":"` + replyClaim + `","retry_after_seconds":0.5,"reason":"r"}`},
 	}
 	for name, c := range cases {

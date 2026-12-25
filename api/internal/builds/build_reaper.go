@@ -13,6 +13,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/pkg/statemachine"
 )
 
@@ -314,6 +315,7 @@ func (r *BuildReaper) reap(ctx context.Context) int {
 		timeoutEvent := s.Event
 		transitioned, err := r.finalizer().fail(ctx, build, buildFailure{
 			reason: reason,
+			code:   events.FailureBuildTimeout,
 			route: func(statemachine.BuildPhase) ([]statemachine.BuildPhaseEvent, error) {
 				return []statemachine.BuildPhaseEvent{timeoutEvent}, nil
 			},

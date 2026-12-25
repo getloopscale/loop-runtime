@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 	errorshttp "github.com/getloopscale/loop-runtime/pkg/errors/http"
@@ -38,20 +39,24 @@ type BuildStoreReader interface {
 
 // streamTerminalEvents are event types that signal the stream should close.
 // These are events after which no more meaningful events will arrive.
-//   - deploy.completed / deploy.sync_failed / deploy.git_push_failed: Phase 2 finished
+//   - deploy.completed and events.DeployFailureEvents: Phase 2 finished
 //   - build.failed / build.cancelled: no deploy will follow
 //   - rollout.aborted: argo-rollouts-progressive-delivery-plan T4.1 — canary
 //     analysis failed and Argo Rollouts auto-aborted. Replaces deploy.completed
 //     in the abort path. Note: rollout.step is NON-terminal — stream stays open
 //     while canary progresses through pause/setWeight steps.
-var streamTerminalEvents = map[string]bool{
-	"deploy.completed":       true,
-	"deploy.sync_failed":     true,
-	"deploy.git_push_failed": true,
-	"build.failed":           true,
-	"build.cancelled":        true,
-	"rollout.aborted":        true,
-}
+var streamTerminalEvents = func() map[string]bool {
+	terminal := map[string]bool{
+		"deploy.completed": true,
+		"build.failed":     true,
+		"build.cancelled":  true,
+		"rollout.aborted":  true,
+	}
+	for _, eventType := range events.DeployFailureEvents {
+		terminal[eventType] = true
+	}
+	return terminal
+}()
 
 // isStreamTerminalEvent returns true if the event type signals the stream should close.
 func isStreamTerminalEvent(eventType string) bool {

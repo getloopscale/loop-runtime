@@ -17,6 +17,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 )
@@ -259,18 +260,19 @@ func (r *BuildReconcileLoop) WithImageSizeCap(sizeCap ImageSizeCap) {
 }
 
 // imageSizeRefusal checks every image of the build against the plan's size
-// cap and returns the reason to fail the build with, or "" when every image is
-// within it. Reused images are checked too, as reused, so the cap refuses one
+// cap and returns the code and the reason to fail the build with, or "" when every
+// image is within it. Only an image over the cap is IMAGE_SIZE_EXCEEDED; one that
+// could not be measured is PLATFORM_ERROR. Reused images are checked too, as reused, so the cap refuses one
 // over a smaller plan's cap without deleting what a release may run.
-func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Build, apps []deploycontracts.AppRelease) string {
+func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Build, apps []deploycontracts.AppRelease) (events.FailureReason, string) {
 	if r.imageSizeCap == nil {
-		return ""
+		return "", ""
 	}
 	for _, app := range apps {
 		if app.ImageDigestSHA256 == "" {
 			r.logger.Error("reconcile loop: an image has no digest to measure",
 				"build_id", build.ID, "app", app.Name)
-			return fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
+			return events.FailurePlatform, fmt.Sprintf("The size of the image of app %q could not be checked: the build reported no image digest. Retry the build.", app.Name)
 		}
 		refusal, err := r.imageSizeCap.Check(ctx, build.TenantID, build.ProjectID, app.Name, app.ImageDigestSHA256, app.ImageReused)
 		if refusal != "" {
@@ -278,15 +280,15 @@ func (r *BuildReconcileLoop) imageSizeRefusal(ctx context.Context, build *db.Bui
 				r.logger.Error("reconcile loop: an image over the size cap was not deleted",
 					"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
 			}
-			return refusal
+			return events.FailureImageSize, refusal
 		}
 		if err != nil {
 			r.logger.Error("reconcile loop: image size check failed",
 				"build_id", build.ID, "app", app.Name, "digest", app.ImageDigestSHA256, "error", err)
-			return fmt.Sprintf("The size of the image of app %q could not be checked against the plan's limit. Retry the build.", app.Name)
+			return events.FailurePlatform, fmt.Sprintf("The size of the image of app %q could not be checked against the plan's limit. Retry the build.", app.Name)
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // CapacityAdmitter admits a change to an environment's pods on the tenant's
@@ -303,15 +305,17 @@ func (r *BuildReconcileLoop) WithCapacity(capacity CapacityAdmitter) {
 }
 
 // capacityRefusal admits the pods input renders on the tenant's cell and
-// returns why the build fails when the cell cannot reach them, or "".
-func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Build, input manifests.RenderInput) string {
+// returns the code and the reason the build fails with when the cell cannot reach
+// them, or "". Only the cell's refusal is CELL_CAPACITY_EXCEEDED; a demand or an
+// admission that could not be read is PLATFORM_ERROR.
+func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Build, input manifests.RenderInput) (events.FailureReason, string) {
 	if r.capacity == nil {
-		return ""
+		return "", ""
 	}
 	demand, err := manifests.Demand(input)
 	if err != nil {
 		r.logger.Error("reconcile loop: release demand not measured", "build_id", build.ID, "error", err)
-		return "Failed to measure the CPU and memory of the release: platform configuration error"
+		return events.FailurePlatform, "Failed to measure the CPU and memory of the release: platform configuration error"
 	}
 	err = r.capacity.AdmitDemand(ctx, placement.AdmitRequest{
 		TenantID: build.TenantID, ProjectID: build.ProjectID, Environment: build.Environment,
@@ -320,13 +324,13 @@ func (r *BuildReconcileLoop) capacityRefusal(ctx context.Context, build *db.Buil
 	var refusal *placement.CapacityError
 	switch {
 	case err == nil:
-		return ""
+		return "", ""
 	case errors.As(err, &refusal):
 		r.logger.Warn("reconcile loop: the tenant's cell cannot reach the release", "build_id", build.ID, "error", err)
-		return refusal.Problem().Message
+		return events.FailureCellCapacity, refusal.Problem().Message
 	default:
 		r.logger.Error("reconcile loop: capacity admission failed", "build_id", build.ID, "error", err)
-		return "The capacity of the cell could not be checked before the release. Retry the deploy."
+		return events.FailurePlatform, "The capacity of the cell could not be checked before the release. Retry the deploy."
 	}
 }
 

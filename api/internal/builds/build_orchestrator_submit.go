@@ -242,7 +242,11 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		err = loopruntimeerrors.ErrSourceChanged
 	}
 	if err != nil {
-		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
+		if code := sourceFailureCode(err); code == events.FailureSourceUnavailable {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s changed or was collected before the build was recorded: %v", req.CommitSHA, err))
+		} else {
+			o.failQueuedBuild(ctx, buildID, req.TenantID, code, fmt.Sprintf("the source %s could not be read again before the build was recorded. Retry the deploy.", req.CommitSHA))
+		}
 		return nil, err
 	}
 	// The build waited QUEUED while its source resolved again, which waits for
@@ -268,7 +272,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 			// BRC-001 fix: fail the QUEUED build immediately so the environment
 			// is unblocked. Previously, the build sat QUEUED until the reaper
 			// fired (5min timeout), blocking all deploys to this environment.
-			o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("app normalization failed: %v", normErr))
+			o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureAppSpecInvalid, fmt.Sprintf("app normalization failed: %v", normErr))
 			return nil, wrapSubmitBuildError(StageNormalizeApp, fmt.Errorf("normalize app %q: %w", a.Name, normErr))
 		}
 		units = append(units, unit)
@@ -300,7 +304,7 @@ func (o *BuildOrchestrator) SubmitBuild(ctx context.Context, req deploycontracts
 		// Workflow submit failed -- immediately fail the build so the environment
 		// is unblocked. The build reaper is a safety net (5min QUEUED timeout)
 		// but immediate failure gives better UX.
-		o.failQueuedBuild(ctx, buildID, req.TenantID, fmt.Sprintf("Workflow submission failed: %v", submitErr))
+		o.failQueuedBuild(ctx, buildID, req.TenantID, events.FailureBuildSubmit, fmt.Sprintf("Workflow submission failed: %v", submitErr))
 		return nil, wrapSubmitBuildError(StageSubmitWorkflow, submitErr)
 	}
 
@@ -512,7 +516,7 @@ func enforceScaling(ctx context.Context, projectID string, apps []deploycontract
 // here is intentional (ADR 2026-07-03-m9-5b); a transactional outbox emit would
 // require a tx, reversing that ADR. Do NOT "fix" this into an emit — the
 // exclusion is the ratified design, not a gap.
-func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, tenantID, reason string) {
+func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, tenantID string, code events.FailureReason, reason string) {
 	// The request may have ended (the client left, or the second resolution
 	// outlived it); the build it created is failed anyway, on a context of its
 	// own that keeps the request's values and a bound of its own.
@@ -536,9 +540,11 @@ func (o *BuildOrchestrator) failQueuedBuild(parent context.Context, buildID, ten
 
 	// Emit SSE build.failed so CLI gets notified
 	eventData := events.SafeJSONMarshal(map[string]string{
-		"build_id": buildID,
-		"status":   "failed",
-		"error":    reason,
+		"build_id":    buildID,
+		"status":      "failed",
+		"reason":      reason,
+		"reason_code": string(code),
+		"error":       reason,
 	})
 	if _, err := o.eventStore.Append(ctx, buildID, "build.failed", eventData); err != nil {
 		slog.Error("submit build: failed to emit build.failed SSE event",
@@ -557,7 +563,7 @@ const failQueuedBuildTimeout = 10 * time.Second
 func (o *BuildOrchestrator) requireStillQueued(ctx context.Context, buildID, tenantID string) error {
 	b, err := o.buildStore.GetByIDForTenant(ctx, tenantID, buildID)
 	if err != nil {
-		o.failQueuedBuild(ctx, buildID, tenantID, fmt.Sprintf("the build could not be read back before its workflow: %v", err))
+		o.failQueuedBuild(ctx, buildID, tenantID, events.FailureBuildSubmit, fmt.Sprintf("the build could not be read back before its workflow: %v", err))
 		return wrapSubmitBuildError(StageCreateBuild, fmt.Errorf("read build %s before its workflow: %w", buildID, err))
 	}
 	if b == nil || b.Status != string(statemachine.BPhQueued) {
@@ -592,4 +598,14 @@ func (o *BuildOrchestrator) resolveSource(ctx context.Context, tenantID, ref str
 		return sourcearchive.Record{}, fmt.Errorf("submit build: resolve source %s: %w", ref, err)
 	}
 	return rec, nil
+}
+
+// sourceFailureCode is the reason_code of a source that failed its second
+// resolution: SOURCE_UNAVAILABLE only when it changed or is gone, PLATFORM_ERROR
+// when the registry could not be read.
+func sourceFailureCode(err error) events.FailureReason {
+	if errors.Is(err, loopruntimeerrors.ErrSourceChanged) || errors.Is(err, loopruntimeerrors.ErrSourceNotFound) {
+		return events.FailureSourceUnavailable
+	}
+	return events.FailurePlatform
 }

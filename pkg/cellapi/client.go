@@ -118,20 +118,47 @@ func (c *Client) Fail(ctx context.Context, commandID string, f Failure) error {
 	return c.reply(ctx, commandPath(commandID, "fail"), f, OutcomeFailed)
 }
 
-// ReportStatus reports one observation of an environment.
-func (c *Client) ReportStatus(ctx context.Context, s Status) error {
-	return c.reply(ctx, statusPath, s, OutcomeAccepted)
+// ReportStatus reports one observation of an environment. changed is false when the
+// outbox already held it.
+func (c *Client) ReportStatus(ctx context.Context, s Status) (changed bool, err error) {
+	outcome, err := c.replyOneOf(ctx, statusPath, s, OutcomeAccepted, OutcomeUnchanged)
+	return outcome == OutcomeAccepted, err
 }
 
+// StatusVersions returns the status version of each environment, in the order given.
+func (c *Client) StatusVersions(ctx context.Context, environmentUIDs []string) ([]int64, error) {
+	if len(environmentUIDs) > MaxVersionsBatch {
+		return nil, fmt.Errorf("cell API client: %d environments, above %d", len(environmentUIDs), MaxVersionsBatch)
+	}
+	var out StatusVersionsResponse
+	if err := c.post(ctx, versionsPath, StatusVersionsRequest{EnvironmentUIDs: environmentUIDs}, &out, maxVersionsBytes); err != nil {
+		return nil, err
+	}
+	if len(out.Versions) != len(environmentUIDs) {
+		return nil, fmt.Errorf("%w: %s answered %d versions for %d environments", ErrUnavailable, versionsPath, len(out.Versions), len(environmentUIDs))
+	}
+	return out.Versions, nil
+}
+
+// maxVersionsBytes bounds the answer of StatusVersions: MaxVersionsBatch numbers.
+const maxVersionsBytes = 64 + MaxVersionsBatch*21
+
 func (c *Client) reply(ctx context.Context, path string, body any, want string) error {
+	_, err := c.replyOneOf(ctx, path, body, want)
+	return err
+}
+
+func (c *Client) replyOneOf(ctx context.Context, path string, body any, want ...string) (string, error) {
 	var out OutcomeResponse
 	if err := c.post(ctx, path, body, &out, maxErrorBytes); err != nil {
-		return err
+		return "", err
 	}
-	if out.Outcome != want {
-		return fmt.Errorf("%w: %s answered outcome %q, want %q", ErrUnavailable, path, out.Outcome, want)
+	for _, w := range want {
+		if out.Outcome == w {
+			return w, nil
+		}
 	}
-	return nil
+	return "", fmt.Errorf("%w: %s answered outcome %q, want one of %q", ErrUnavailable, path, out.Outcome, want)
 }
 
 // post sends body and decodes a 200 answer into out. Any answer the client cannot read

@@ -122,8 +122,9 @@ func (c *ContainerDeliveryActivator) Activate(ctx context.Context, build deployc
 		return err
 	}
 	if deliveryFailed {
-		// Return error so BuildOrchestrator keeps build in RELEASING for retry
-		return fmt.Errorf("delivery failed: gitops push error")
+		// The build stays in RELEASING for a retry. deploy.delivery_failed already
+		// ended the deploy, so the orchestrator emits nothing more.
+		return fmt.Errorf("delivery failed: gitops push error: %w", deploycontracts.ErrActivationAlreadyHandled)
 	}
 
 	// Phase D is now ASYNC (MEET-2026-03-28-015).
@@ -455,9 +456,11 @@ func (c *ContainerDeliveryActivator) phaseCRecordResult(ctx context.Context, bui
 			}
 
 			failedData := events.SafeJSONMarshal(map[string]interface{}{
-				"deploy_id": deriveDeployID(release.ID),
-				"status":    "delivery_failed",
-				"error":     pushErr.Error(),
+				"deploy_id":   deriveDeployID(release.ID),
+				"status":      "delivery_failed",
+				"reason":      "The release's manifests could not be delivered to the cell. Retry the deploy; if it fails again, contact support with the build ID.",
+				"reason_code": events.FailureDelivery,
+				"error":       pushErr.Error(),
 			})
 			if _, err := c.eventStore.Append(ctx, build.ID, "deploy.delivery_failed", failedData); err != nil {
 				return fmt.Errorf("activate release: emit deploy.delivery_failed: %w", err)
@@ -524,11 +527,21 @@ func (c *ContainerDeliveryActivator) phaseEFinalize(ctx context.Context, build d
 				return fmt.Errorf("activate release: transition to SYNC_FAILED: %w", err)
 			}
 
-			// MEET-2026-04-04-029 P6: Use product language, not internal terms.
+			// The only caller is a sync the cell refused: the service never started,
+			// so the app's logs hold nothing about it. The release keeps the cause:
+			// the build reconcile loop fails the build later from the release alone.
+			const refusedSync = "The release could not be started in the cell. Retry the deploy; if it fails again, contact support with the build ID."
+			if err := c.releaseStore.AppendSideEffect(ctx, tx, release.ID, map[string]any{
+				failureReasonCodeKey: string(events.FailureDelivery),
+				failureReasonKey:     refusedSync,
+			}); err != nil {
+				return fmt.Errorf("activate release: record the refused sync: %w", err)
+			}
 			failedData := events.SafeJSONMarshal(map[string]interface{}{
-				"deploy_id": deriveDeployID(release.ID),
-				"status":    "failed",
-				"reason":    "Deploy verification failed. The service did not become healthy after sync. Run `loopscale logs` to check application errors.",
+				"deploy_id":   deriveDeployID(release.ID),
+				"status":      "failed",
+				"reason":      refusedSync,
+				"reason_code": events.FailureDelivery,
 			})
 			if _, err := c.eventStore.Append(ctx, build.ID, "deploy.sync_failed", failedData); err != nil {
 				return fmt.Errorf("activate release: emit deploy.sync_failed: %w", err)

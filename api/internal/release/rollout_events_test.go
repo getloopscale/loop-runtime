@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/api/internal/events"
 )
 
 // argo-rollouts-progressive-delivery-plan T4.1 — rollout event tests.
@@ -36,8 +38,8 @@ func TestEmitRolloutAborted_HappyPath(t *testing.T) {
 	logger := slog.Default()
 	err := EmitRolloutAborted(context.Background(), logger, es, "build-xyz", RolloutAbortedEvent{
 		Reason:  "analysis-failed",
-		Step:    3,
-		Weight:  20,
+		Step:    intRef(3),
+		Weight:  intRef(20),
 		Message: "success-rate dropped below threshold",
 	})
 	if err != nil {
@@ -53,7 +55,10 @@ func TestEmitRolloutAborted_HappyPath(t *testing.T) {
 	if err := json.Unmarshal(es.events[0].Data, &payload); err != nil {
 		t.Fatalf("unmarshal payload: %v", err)
 	}
-	if payload.Reason != "analysis-failed" || payload.Step != 3 || payload.Weight != 20 {
+	if payload.Reason != "analysis-failed" || payload.ReasonCode != events.FailureAnalysis ||
+		payload.Step == nil || *payload.Step != 3 || payload.Weight == nil || *payload.Weight != 20 {
 		t.Errorf("payload mismatch: %+v", payload)
 	}
 }
+
+func intRef(n int) *int { return &n }

@@ -56,8 +56,6 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&CellEnvironmentList{},
 		&EnvironmentRelease{},
 		&EnvironmentReleaseList{},
-		&EnvironmentStatusRecord{},
-		&EnvironmentStatusRecordList{},
 		&OwnershipRoot{},
 		&OwnershipRootList{},
 	)

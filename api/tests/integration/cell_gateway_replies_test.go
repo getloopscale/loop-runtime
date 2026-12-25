@@ -5,12 +5,14 @@ package integration
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 type gatewayCommand struct {
@@ -52,22 +54,22 @@ func (gw *cellGatewayOn) reply(t *testing.T, cellID, path string, body any, want
 }
 
 func gatewayAck(c gatewayCommand, uid string) map[string]any {
-	return map[string]any{"claim_id": c.ClaimID, "resource_uid": uid, "record_uid": testRecord, "generation": 1, "snapshot_digest": c.SnapshotDigest}
+	return map[string]any{"claim_id": c.ClaimID, "resource_uid": uid, "generation": 1, "snapshot_digest": c.SnapshotDigest}
 }
 
-func gatewayStatus(c gatewayCommand, uid string, seq int64) map[string]any {
+func gatewayStatus(c gatewayCommand, uid string, version int64) map[string]any {
 	return map[string]any{
-		"environment_uid": c.EnvironmentUID, "resource_uid": uid, "record_uid": testRecord, "seq": seq, "placement_epoch": c.PlacementEpoch,
+		"environment_uid": c.EnvironmentUID, "version": version, "resource_uid": uid, "placement_epoch": c.PlacementEpoch,
 		"revision": c.Revision, "generation": 1, "observed_generation": 1, "ready": true, "snapshot_digest": c.SnapshotDigest,
 	}
 }
 
-// AckAttempt's Lose and Accept and StatusBinding's Receive and RequestRebind through the
+// AckAttempt's Lose and Accept and StatusVersion's GetVersion and Receive through the
 // gateway, as the API serves them: a reply acts as the cell of the certificate, an
-// acknowledgement whose answer was lost is accepted again, a status binds nothing before
-// the first acknowledgement, a status of a new record is answered pair_not_bound and
-// issues a rebind the cell claims and acknowledges, and a cell cannot act on another
-// cell's command or report another cell's environment.
+// acknowledgement whose answer was lost is accepted again, a status is taken only at the
+// version the outbox holds and never before the first acknowledgement, the same status
+// again is unchanged, and a cell cannot act on another cell's command, read its versions or
+// report its environment.
 func TestCellGatewayRepliesActOnlyOnTheCellsOwnCommands(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "gateway-replies", "cell-0")
@@ -76,7 +78,8 @@ func TestCellGatewayRepliesActOnlyOnTheCellsOwnCommands(t *testing.T) {
 	cmd := gw.claimOne(t, "cell-0")
 	ackPath := "/v1/cell/commands/" + cmd.ID + "/acknowledge"
 
-	gw.reply(t, "cell-0", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 1), http.StatusConflict, "pair_not_bound")
+	gw.wantVersions(t, "cell-0", []string{cmd.EnvironmentUID}, []int64{0})
+	gw.reply(t, "cell-0", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 1), http.StatusConflict, "status_stale")
 	gw.reply(t, "cell-1", ackPath, gatewayAck(cmd, "uid-a"), http.StatusConflict, "claim_not_current")
 	gw.reply(t, "cell-1", "/v1/cell/commands/"+cmd.ID+"/fail", map[string]any{"claim_id": cmd.ClaimID, "reason": "not mine"}, http.StatusConflict, "claim_not_current")
 	if got := f.commandState(t, env, cmd.ID); got.State != ports.DeliveryCommandPending || got.LastError != "" {
@@ -87,34 +90,30 @@ func TestCellGatewayRepliesActOnlyOnTheCellsOwnCommands(t *testing.T) {
 	gw.reply(t, "cell-0", ackPath, gatewayAck(cmd, "uid-a"), http.StatusOK, "acknowledged")
 	// Another reply to the acknowledged command is not the attempt's reply.
 	gw.reply(t, "cell-0", ackPath, gatewayAck(cmd, "uid-b"), http.StatusConflict, "claim_not_current")
-	if st := f.cellState(t, env); st.CellID != "cell-0" || st.BoundUID != "uid-a" || st.AckedRevision != cmd.Revision {
-		t.Fatalf("cell state = %+v, want cell-0 bound to uid-a at revision %d", st, cmd.Revision)
+	if st := f.cellState(t, env); st.CellID != "cell-0" || st.AckedResourceUID != "uid-a" || st.AckedRevision != cmd.Revision {
+		t.Fatalf("cell state = %+v, want cell-0 at uid-a and revision %d", st, cmd.Revision)
 	}
 
+	gw.wantVersions(t, "cell-0", []string{cmd.EnvironmentUID}, []int64{1})
+	gw.wantVersions(t, "cell-1", []string{cmd.EnvironmentUID}, []int64{0})
 	gw.reply(t, "cell-0", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 1), http.StatusOK, "accepted")
 	gw.reply(t, "cell-0", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 1), http.StatusConflict, "status_stale")
-	gw.reply(t, "cell-1", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 2), http.StatusConflict, "pair_not_bound")
-	if st := f.cellState(t, env); st.AcceptedSeq != 1 || st.Status == nil || st.Status.CellID != "cell-0" {
-		t.Fatalf("cell state = %+v, want cell-0's status 1 only", st)
+	gw.reply(t, "cell-0", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 2), http.StatusOK, "unchanged")
+	gw.reply(t, "cell-1", "/v1/cell/statuses", gatewayStatus(cmd, "uid-a", 2), http.StatusConflict, "status_stale")
+	if st := f.cellState(t, env); st.StatusVersion != 2 || st.Status == nil || st.Status.CellID != "cell-0" {
+		t.Fatalf("cell state = %+v, want cell-0's status at version 2 only", st)
 	}
-
-	renewed := gatewayStatus(cmd, "uid-a", 1)
-	renewed["record_uid"] = "rec-2"
-	gw.reply(t, "cell-0", "/v1/cell/statuses", renewed, http.StatusConflict, "pair_not_bound")
-	if got := f.claim(t, "cell-1"); len(got) != 0 {
-		t.Fatalf("cell-1 claimed %+v, want nothing of cell-0's", got)
-	}
-	rebind := gw.claimOne(t, "cell-0")
-	if rebind.Kind != "rebind" || rebind.Revision != cmd.Revision {
-		t.Fatalf("claimed %+v, want the rebind of revision %d", rebind, cmd.Revision)
-	}
-	rebindAck := gatewayAck(rebind, "uid-a")
-	rebindAck["record_uid"] = "rec-2"
-	gw.reply(t, "cell-1", "/v1/cell/commands/"+rebind.ID+"/acknowledge", rebindAck, http.StatusConflict, "claim_not_current")
-	gw.reply(t, "cell-0", "/v1/cell/commands/"+rebind.ID+"/acknowledge", rebindAck, http.StatusOK, "acknowledged")
-	gw.reply(t, "cell-0", "/v1/cell/statuses", renewed, http.StatusOK, "accepted")
 	gw.reply(t, "cell-0", "/v1/cell/commands/not-a-command/acknowledge", gatewayAck(cmd, "uid-a"), http.StatusBadRequest, "invalid_request")
 	gw.stop(t)
+}
+
+// wantVersions reads the status versions as cellID and wants them.
+func (gw *cellGatewayOn) wantVersions(t *testing.T, cellID string, uids []string, want []int64) {
+	t.Helper()
+	var got cellapi.StatusVersionsResponse
+	if status := gw.post(t, cellID, "/v1/cell/statuses/versions", map[string]any{"environment_uids": uids}, &got); status != http.StatusOK || !reflect.DeepEqual(got.Versions, want) {
+		t.Fatalf("%s versions of %v: %d %v, want %v", cellID, uids, status, got.Versions, want)
+	}
 }
 
 // A deferral gives the command back with its reason, to be claimed again; a failure ends
@@ -155,10 +154,6 @@ func TestCellGatewayRefusesTextTheDatabaseCannotHold(t *testing.T) {
 	gw := startCellGatewayOn(t, f, "cell-0")
 	cmd := gw.claimOne(t, "cell-0")
 	path := "/v1/cell/commands/" + cmd.ID
-	record := gatewayAck(cmd, "uid-b")
-	record["record_uid"] = "rec\x00a"
-	recordStatus := gatewayStatus(cmd, "uid-b", 1)
-	recordStatus["record_uid"] = "rec\x00a"
 	for name, c := range map[string]struct {
 		path string
 		body any
@@ -166,9 +161,7 @@ func TestCellGatewayRefusesTextTheDatabaseCannotHold(t *testing.T) {
 		"failure reason":      {path + "/fail", map[string]any{"claim_id": cmd.ClaimID, "reason": "bad\x00manifest"}},
 		"deferral reason":     {path + "/defer", map[string]any{"claim_id": cmd.ClaimID, "retry_after_seconds": 0, "reason": "busy\x00"}},
 		"acknowledged UID":    {path + "/acknowledge", gatewayAck(cmd, "uid\x00a")},
-		"acknowledged record": {path + "/acknowledge", record},
 		"status resource UID": {"/v1/cell/statuses", gatewayStatus(cmd, "uid\x00a", 1)},
-		"status record UID":   {"/v1/cell/statuses", recordStatus},
 	} {
 		var got gatewayAnswer
 		if status := gw.post(t, "cell-0", c.path, c.body, &got); status != http.StatusBadRequest || got.Code != "invalid_request" || !strings.Contains(got.Error, "holds a NUL character") {
