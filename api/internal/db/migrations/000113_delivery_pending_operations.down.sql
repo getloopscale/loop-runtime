@@ -7,7 +7,7 @@
 
 BEGIN;
 
--- The tables this migration changes, both at once and never waiting while it holds one of
+-- The tables this migration changes, all at once and never waiting while it holds one of
 -- them, as 000107 takes its tables: a transaction that read delivery_operations and then
 -- calls a function that locks delivery_environments would otherwise close a cycle with it.
 DO $$
@@ -16,7 +16,7 @@ DECLARE
 BEGIN
     LOOP
         BEGIN
-            LOCK TABLE delivery_environments, delivery_operations IN ACCESS EXCLUSIVE MODE NOWAIT;
+            LOCK TABLE delivery_environments, delivery_operations, delivery_revisions IN ACCESS EXCLUSIVE MODE NOWAIT;
             EXIT;
         EXCEPTION WHEN lock_not_available THEN
             IF clock_timestamp() > deadline THEN
@@ -405,6 +405,12 @@ DROP FUNCTION delivery_request_operation(TEXT, UUID, UUID, TEXT, TEXT, BYTEA, TE
 DROP FUNCTION delivery_start_pending_operation(UUID);
 DROP FUNCTION delivery_record_operation_end(TEXT, UUID, UUID, TEXT, TEXT, TEXT, UUID);
 DROP FUNCTION delivery_append_revision(UUID, UUID, TEXT, TEXT, BYTEA);
+
+DROP TRIGGER delivery_revisions_operation_guard ON delivery_revisions;
+DROP FUNCTION delivery_revisions_operation_guard();
+ALTER TABLE delivery_environments
+    DROP CONSTRAINT delivery_environments_pending_behind_inflight,
+    DROP COLUMN pending_operation_id;
 
 DROP INDEX delivery_operations_one_pending;
 ALTER TABLE delivery_operations

@@ -590,31 +590,46 @@ func TestDeliveryRevisionCannotTakeTheIDOfAnOperationThatEndedWithoutOne(t *test
 	}
 }
 
-// A terminal transition under REPEATABLE READ is refused (LD035): its snapshot can predate the
-// request that left an operation pending, and it would clear the one in flight without
-// starting it. Under READ COMMITTED the same end starts it.
+// A terminal transition under REPEATABLE READ never ends the operation in flight without
+// starting the one that waits. When its snapshot predates the request that left an operation
+// pending, that request updated the environment's row, so the transition fails to serialize
+// (40001) as it locks the row. When its snapshot sees the pending operation, the start
+// refuses it anyway (LD035), so no older snapshot can be the one that decides. Under READ
+// COMMITTED the same end starts it.
 func TestDeliveryTerminalTransitionRunsUnderReadCommitted(t *testing.T) {
 	f := newDeliveryOutboxFixture(t)
 	env := f.environment(t, doutTenant, "pending-isolation", "cell-0")
 	running, waiting := uuid.NewString(), uuid.NewString()
 	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
 	ctx := context.Background()
-	tx, err := f.owner(t).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		t.Fatal(err)
+	repeatable := func() pgx.Tx {
+		tx, err := f.owner(t).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(ctx) })
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
+			t.Fatal(err)
+		}
+		return tx
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
-		t.Fatal(err)
-	}
+	end := finishing{env: env, operation: running, revision: 1,
+		transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery}
+
+	before := repeatable()
 	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2"))
-	if _, _, err := finishIn(ctx, tx, finishing{env: env, operation: running, revision: 1,
-		transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery}); pgCode(err) != "LD035" {
-		t.Fatalf("a finish under REPEATABLE READ: %v, want LD035", err)
+	if _, _, err := finishIn(ctx, before, end); pgCode(err) != "40001" {
+		t.Fatalf("a finish under REPEATABLE READ from before the request: %v, want 40001", err)
 	}
-	_ = tx.Rollback(ctx)
+	_ = before.Rollback(ctx)
+
+	after := repeatable()
+	if _, _, err := finishIn(ctx, after, end); pgCode(err) != "LD035" {
+		t.Fatalf("a finish under REPEATABLE READ that sees the request: %v, want LD035", err)
+	}
+	_ = after.Rollback(ctx)
 	if got := f.inflightOperation(t, env); got != running {
-		t.Fatalf("in flight %q after the refusal, want %s", got, running)
+		t.Fatalf("in flight %q after the refusals, want %s", got, running)
 	}
 	f.failInFlight(t, env, running)
 	if row := f.operation(t, env, waiting); row.State != "in_flight" {
@@ -798,10 +813,11 @@ func TestDeliveryPendingOperationsRollbackRefusesWhileASupersededOneIsRecorded(t
 	}
 }
 
-// 000113 and its rollback take the two delivery tables at once and never wait while they hold
-// one of them: a transaction that holds delivery_operations and then reads the environments
-// goes on while the migration waits, instead of closing a cycle with it. The up migration
-// runs over the schema it already made, so past its locks it stops at its first new column.
+// 000113 and its rollback take the three delivery tables they change at once and never wait
+// while they hold one of them: a transaction that holds delivery_operations or
+// delivery_revisions and then reads the environments goes on while the migration waits,
+// instead of closing a cycle with it. The up migration runs over the schema it already made,
+// so past its locks it stops at its first new column.
 func TestThePendingOperationsMigrationWaitsHoldingNothing(t *testing.T) {
 	for _, step := range []struct {
 		file string
@@ -810,55 +826,59 @@ func TestThePendingOperationsMigrationWaitsHoldingNothing(t *testing.T) {
 		{"000113_delivery_pending_operations.up.sql", "42701"},
 		{"000113_delivery_pending_operations.down.sql", ""},
 	} {
-		t.Run(step.file, func(t *testing.T) {
-			f := newDeliveryOutboxFixture(t)
-			ctx := context.Background()
-			holder, err := f.owner(t).Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = holder.Rollback(ctx) }()
-			if _, err := holder.Exec(ctx, `LOCK TABLE delivery_operations IN ROW EXCLUSIVE MODE`); err != nil {
-				t.Fatal(err)
-			}
-			migration, err := f.owner(t).Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = migration.Rollback(ctx) }()
-			var pid int32
-			if err := migration.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := migration.Exec(ctx, migrationStatements(t, step.file))
-				done <- err
-			}()
-			// The migration is waiting: asleep between two tries, or, holding part of the
-			// tables, on the lock the holder has.
-			waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			defer cancel()
-			for {
-				var waiting bool
-				if err := f.owner(t).QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-					WHERE pid = $1 AND (wait_event = 'PgSleep' OR wait_event_type = 'Lock'))`, pid).Scan(&waiting); err != nil {
-					t.Fatalf("the migration's wait: %v", err)
-				}
-				if waiting {
-					break
-				}
-			}
-			if _, err := holder.Exec(ctx, `SELECT count(*) FROM delivery_environments`); err != nil {
-				t.Fatalf("the holder reads the environments while %s waits: %v", step.file, err)
-			}
-			if err := holder.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			err = <-done
-			if step.want == "" && err != nil || step.want != "" && !isDeliverySQLState(err, step.want) {
-				t.Fatalf("%s after the holder: %v, want %q", step.file, err, step.want)
-			}
-		})
+		for _, held := range []string{"delivery_operations", "delivery_revisions"} {
+			t.Run(step.file+"/"+held, func(t *testing.T) { migrationWaitsHoldingNothing(t, step.file, step.want, held) })
+		}
+	}
+}
+
+func migrationWaitsHoldingNothing(t *testing.T, file, want, held string) {
+	f := newDeliveryOutboxFixture(t)
+	ctx := context.Background()
+	holder, err := f.owner(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `LOCK TABLE `+held+` IN ROW EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := f.owner(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = migration.Rollback(ctx) }()
+	var pid int32
+	if err := migration.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := migration.Exec(ctx, migrationStatements(t, file))
+		done <- err
+	}()
+	// The migration is waiting: asleep between two tries, or, holding part of the
+	// tables, on the lock the holder has.
+	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for {
+		var waiting bool
+		if err := f.owner(t).QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE pid = $1 AND (wait_event = 'PgSleep' OR wait_event_type = 'Lock'))`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("the migration's wait: %v", err)
+		}
+		if waiting {
+			break
+		}
+	}
+	if _, err := holder.Exec(ctx, `SELECT count(*) FROM delivery_environments`); err != nil {
+		t.Fatalf("the holder reads the environments while %s waits: %v", file, err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	if want == "" && err != nil || want != "" && !isDeliverySQLState(err, want) {
+		t.Fatalf("%s after the holder: %v, want %q", file, err, want)
 	}
 }

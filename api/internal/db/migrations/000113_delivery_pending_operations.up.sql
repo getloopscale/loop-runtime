@@ -40,6 +40,17 @@
 -- operation recorded here ends only through its terminal transition, and the settlement
 -- of a bare revision belongs to the outbox's worker.
 --
+-- The environment's row names the operation that waits for it (pending_operation_id), and a
+-- check holds that an environment that runs nothing has none waiting. A call to a function
+-- of an older migration that started before this one committed keeps its compiled body,
+-- even when it waits for this migration's locks and runs after them (#1573). The check and
+-- the guard on delivery_revisions bind that body too: an old settlement or terminal
+-- transition that would free an environment holding a pending operation fails, and the
+-- worker's next call, through the new body, starts the one that waits; an old revision under
+-- the ID of an operation that ended is refused. Under REPEATABLE READ the request that waits
+-- updates the environment's row, so the old body that locks it after fails to serialize
+-- instead of reading an older snapshot.
+--
 -- Errors as 000106; delivery_request_operation raises:
 --   LD001 the environment is not live in the tenant, or a source is not in it
 --   LD002 the operation ID was recorded with another request
@@ -54,7 +65,7 @@
 
 BEGIN;
 
--- The tables this migration changes, both at once and never waiting while it holds one of
+-- The tables this migration changes, all at once and never waiting while it holds one of
 -- them, as 000107 takes its tables: a transaction that read delivery_operations and then
 -- calls a function that locks delivery_environments would otherwise close a cycle with it.
 DO $$
@@ -63,7 +74,7 @@ DECLARE
 BEGIN
     LOOP
         BEGIN
-            LOCK TABLE delivery_environments, delivery_operations IN ACCESS EXCLUSIVE MODE NOWAIT;
+            LOCK TABLE delivery_environments, delivery_operations, delivery_revisions IN ACCESS EXCLUSIVE MODE NOWAIT;
             EXIT;
         EXCEPTION WHEN lock_not_available THEN
             IF clock_timestamp() > deadline THEN
@@ -105,6 +116,40 @@ ALTER TABLE delivery_operations
 
 CREATE UNIQUE INDEX delivery_operations_one_pending ON delivery_operations (environment_uid)
     WHERE state = 'pending';
+
+-- The operation that waits, on the environment's row: whatever frees the environment writes
+-- the row this check reads, so no body, old or new, frees it while one waits.
+ALTER TABLE delivery_environments
+    ADD COLUMN pending_operation_id UUID,
+    ADD CONSTRAINT delivery_environments_pending_behind_inflight
+        CHECK (pending_operation_id IS NULL OR inflight_operation_id IS NOT NULL);
+
+-- A revision never takes the ID of an operation that ended: one that ended without a
+-- revision keeps its ID (LD002, as delivery_record_revision refuses it), and one that ran
+-- has its revision already. Only the start of a pending operation records a revision under
+-- the ID of an operation row. The insert passes the row security of delivery_revisions
+-- under the same tenant or worker scope that delivery_operations grants, so the read below
+-- sees the operation whenever the insert is allowed.
+CREATE FUNCTION delivery_revisions_operation_guard() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    ended TEXT;
+BEGIN
+    SELECT o.state INTO ended FROM public.delivery_operations o
+    WHERE o.environment_uid = NEW.environment_uid AND o.operation_id = NEW.operation_id AND o.state <> 'pending';
+    IF FOUND THEN
+        RAISE EXCEPTION 'operation % of environment % was recorded as an operation that is %, not a revision',
+            NEW.operation_id, NEW.environment_uid, ended USING ERRCODE = 'LD002';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+REVOKE ALL ON FUNCTION delivery_revisions_operation_guard() FROM PUBLIC;
+CREATE TRIGGER delivery_revisions_operation_guard BEFORE INSERT ON delivery_revisions
+    FOR EACH ROW EXECUTE FUNCTION delivery_revisions_operation_guard();
 
 -- The reason codes of each transition, now with the pending state, which takes none.
 CREATE OR REPLACE FUNCTION delivery_reason_code_fits(p_transition TEXT, p_reason_code TEXT)
@@ -343,8 +388,10 @@ END
 $$;
 
 -- Starts the environment's pending operation, if it has one, after the caller locked the
--- environment's row and let it admit its next operation: records the operation's revision
--- and command and puts the operation in flight. Not executable by any role.
+-- environment's row and ended the operation in flight: records the operation's revision and
+-- command and puts the operation in flight in the environment's place, so the environment
+-- never runs nothing while it waits. Returns NULL when none waits; the caller then frees
+-- the environment. Not executable by any role.
 CREATE FUNCTION delivery_start_pending_operation(p_environment_uid UUID)
 RETURNS UUID
 LANGUAGE plpgsql SECURITY DEFINER
@@ -366,6 +413,8 @@ BEGIN
     END IF;
     rev := public.delivery_append_revision(p_environment_uid, op.operation_id, op.operation_kind,
         op.request_digest, op.pending_snapshot);
+    UPDATE public.delivery_environments e SET pending_operation_id = NULL
+    WHERE e.environment_uid = p_environment_uid;
     UPDATE public.delivery_operations o
     SET state = 'in_flight', revision = rev.revision, pending_snapshot = NULL
     WHERE o.environment_uid = op.environment_uid AND o.operation_id = op.operation_id;
@@ -492,13 +541,14 @@ BEGIN
         revision, release_id, source_environment_uid, correlation_id, state, request_digest, pending_snapshot)
     VALUES (p_environment_uid, p_operation_id, p_tenant_id, p_operation_kind, NULL, p_release_id,
         p_source_environment_uid, NULLIF(p_correlation_id, ''), 'pending', p_request_digest, p_snapshot);
+    UPDATE public.delivery_environments e SET pending_operation_id = p_operation_id
+    WHERE e.environment_uid = p_environment_uid;
     RETURN QUERY SELECT 'pending'::text, 'pending'::text, NULL::bigint, waiting;
 END
 $$;
 
--- 000106's terminal transition, which now starts the environment's pending operation once
--- the environment admits its next one, and writes its end through
--- delivery_record_operation_end.
+-- 000106's terminal transition, which now hands the environment to its pending operation, or
+-- frees it when none waits, and writes its end through delivery_record_operation_end.
 CREATE OR REPLACE FUNCTION delivery_finish_operation(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID,
     p_expected_revision BIGINT, p_transition TEXT, p_reason_code TEXT, p_reason TEXT)
 RETURNS TABLE (outcome TEXT, event_id BIGINT)
@@ -575,19 +625,21 @@ BEGIN
         UPDATE public.delivery_environments e SET active_revision = op.revision
         WHERE e.environment_uid = env.environment_uid;
     END IF;
-    UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-    WHERE e.environment_uid = env.environment_uid;
 
     ev := public.delivery_record_operation_end(p_tenant_id, p_environment_uid, p_operation_id,
         p_transition, p_reason_code, p_reason, NULL);
-    -- The environment admits its next operation: the one that waited starts now.
-    PERFORM public.delivery_start_pending_operation(env.environment_uid);
+    -- The environment admits its next operation: the one that waited starts now, in this
+    -- operation's place; with none waiting the environment goes free.
+    IF public.delivery_start_pending_operation(env.environment_uid) IS NULL THEN
+        UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+        WHERE e.environment_uid = env.environment_uid;
+    END IF;
     RETURN QUERY SELECT 'finished'::text, ev;
 END
 $$;
 
--- 000106's settlement, which starts the environment's pending operation once it lets the
--- environment admit its next one.
+-- 000106's settlement, which hands the environment to its pending operation, or frees it when
+-- none waits.
 CREATE OR REPLACE FUNCTION delivery_settle_operation(p_tenant_id TEXT, p_environment_uid UUID, p_operation_id UUID)
 RETURNS VOID
 LANGUAGE plpgsql SECURITY DEFINER
@@ -622,10 +674,11 @@ BEGIN
         RAISE EXCEPTION 'operation % is not in flight in environment %', p_operation_id, p_environment_uid
             USING ERRCODE = 'LD004';
     END IF;
-    UPDATE public.delivery_environments e
-    SET inflight_operation_id = NULL, inflight_operation_kind = NULL
-    WHERE e.environment_uid = env.environment_uid;
-    PERFORM public.delivery_start_pending_operation(env.environment_uid);
+    IF public.delivery_start_pending_operation(env.environment_uid) IS NULL THEN
+        UPDATE public.delivery_environments e
+        SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+        WHERE e.environment_uid = env.environment_uid;
+    END IF;
 END
 $$;
 
@@ -664,6 +717,8 @@ BEGIN
             USING ERRCODE = 'LD030';
     END IF;
     IF op.state = 'pending' THEN
+        UPDATE public.delivery_environments e SET pending_operation_id = NULL
+        WHERE e.environment_uid = p_environment_uid;
         PERFORM public.delivery_record_operation_end(p_tenant_id, p_environment_uid, p_operation_id,
             'cancelled', 'CANCELLED_BY_USER', '', NULL);
         RETURN QUERY SELECT 'cancelled'::text, op.operation_id, NULL::bigint, ''::text;
