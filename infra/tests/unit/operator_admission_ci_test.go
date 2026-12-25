@@ -38,6 +38,8 @@ func TestCIGateRequiresTheOperatorAdmissionJob(t *testing.T) {
 		{"green with the controllers-tenant shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_CONTROLLERS_TENANT": ""}, true},
 		{"green with the controllers-routes shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_CONTROLLERS_ROUTES": ""}, true},
 		{"green with a shard of the barrier mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_BARRIER_1": ""}, true},
+		{"green with the first releaseapply shard silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_0": ""}, true},
+		{"green with a shard of the releaseapply mutants silent", map[string]string{"OPERATOR_ADMISSION": "success", "OPERATOR_ADMISSION_RELEASEAPPLY_3": ""}, true},
 		{"a push to develop, red", map[string]string{"IS_PR": "false", "FULL_TIER": "true", "RACE": "success", "CHANGES": "skipped", "PREPROD_PINS": "skipped", "OPERATOR_ADMISSION": "failure"}, true},
 	}
 	for _, c := range cases {
