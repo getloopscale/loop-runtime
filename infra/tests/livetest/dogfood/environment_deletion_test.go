@@ -5,6 +5,7 @@ package dogfood
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -300,5 +301,252 @@ func TestDeleteEnvironmentRefusesAnAnswerWithNothingToFollow(t *testing.T) {
 	engine, _ := deletionServer(t, http.StatusAccepted, `{"state":"deleting"}`)
 	if err := engine.DeleteEnvironment(context.Background(), "p1", "e1"); err == nil {
 		t.Fatal("DeleteEnvironment returned nil for an answer with no status_url")
+	}
+}
+
+func unsignedJWT(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "e30." + base64.RawURLEncoding.EncodeToString(raw) + ".c2ln"
+}
+
+// The team exists once the session is exchanged, and its id is the token's tenant_id: the journey
+// pins it before it creates the project, so production is born on cell-1.
+func TestJWTTenantReadsTheTenantClaim(t *testing.T) {
+	got, err := JWTTenant(unsignedJWT(t, map[string]any{"sub": "u1", "tenant_id": "tn-1"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "tn-1" {
+		t.Errorf("tenant %q, want tn-1", got)
+	}
+}
+
+func TestJWTTenantRefusesATokenWithoutATenant(t *testing.T) {
+	for name, token := range map[string]string{
+		"no claim":   unsignedJWT(t, map[string]any{"sub": "u1"}),
+		"not a JWT":  "opaque",
+		"bad base64": "e30.%%%.c2ln",
+	} {
+		if got, err := JWTTenant(token); err == nil {
+			t.Errorf("%s: tenant %q, want an error", name, got)
+		}
+	}
+}
+
+func TestRefusalCodeReadsTheCodeOfTheAnswer(t *testing.T) {
+	err := fmt.Errorf("wrapped: %w", &EngineRefusal{Method: "GET", Path: "/x", Status: 404, Body: `{"code":"ENVIRONMENT_DELETED","deleted_at":"2027-01-11T10:00:00Z"}`})
+	status, code, ok := RefusalCode(err)
+	if !ok || status != 404 || code != "ENVIRONMENT_DELETED" {
+		t.Errorf("RefusalCode = %d %q %v, want 404 ENVIRONMENT_DELETED true", status, code, ok)
+	}
+	if _, _, ok := RefusalCode(errors.New("dial tcp: refused")); ok {
+		t.Error("an error that is no refusal has a code")
+	}
+}
+
+const removeAppKey = "DELETE /engine/api/v1/projects/p1/environments/e1/apps/web"
+
+func TestRemoveAppReturnsTheOperation(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers[removeAppKey] = stubAnswer{202, `{"operation_id":"op-1","kind":"remove_app"}`}
+	got, err := NewEngine(env, "token-1").RemoveApp(context.Background(), "p1", "e1", "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.OperationID != "op-1" || got.Kind != "remove_app" {
+		t.Errorf("RemoveApp = %+v", got)
+	}
+	if stub.headers[removeAppKey].Get("Idempotency-Key") == "" {
+		t.Error("the removal was sent without an Idempotency-Key")
+	}
+}
+
+// An answer that names no operation, or another kind, is not the removal the journey asked for.
+func TestRemoveAppRefusesAnAnswerThatIsNoRemoval(t *testing.T) {
+	for _, body := range []string{`{"kind":"remove_app"}`, `{"operation_id":"op-1","kind":"deploy"}`} {
+		stub, env := newEngineStub(t)
+		stub.answers[removeAppKey] = stubAnswer{202, body}
+		if got, err := NewEngine(env, "token-1").RemoveApp(context.Background(), "p1", "e1", "web"); err == nil {
+			t.Errorf("RemoveApp accepted %s as %+v", body, got)
+		}
+	}
+}
+
+func TestEnvironmentReadsTheStateAndTheApps(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["GET /engine/api/v1/environments/e1?project=p1"] = stubAnswer{200, `{"name":"e1","state":"empty","apps":[]}`}
+	got, err := NewEngine(env, "token-1").Environment(context.Background(), "p1", "e1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "empty" || got.Apps == nil || len(got.Apps) != 0 {
+		t.Errorf("Environment = %+v, want state empty and an empty apps list", got)
+	}
+}
+
+// An answer without the apps list must not read as an environment with no apps.
+func TestEnvironmentRefusesAnAnswerWithoutTheAppsList(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers["GET /engine/api/v1/environments/e1?project=p1"] = stubAnswer{200, `{"name":"e1","state":"empty"}`}
+	if got, err := NewEngine(env, "token-1").Environment(context.Background(), "p1", "e1"); err == nil {
+		t.Errorf("Environment = %+v for an answer with no apps, want an error", got)
+	}
+}
+
+const statusKey = "GET /engine/api/v1/projects/p1/status?env=e1"
+
+func TestDeletedEnvironmentAcceptsOnlyTheDeletedCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer stubAnswer
+		ok     bool
+	}{
+		"deleted":            {stubAnswer{404, `{"code":"ENVIRONMENT_DELETED","deleted_at":"2027-01-11T10:00:00Z"}`}, true},
+		"deleted, no time":   {stubAnswer{404, `{"code":"ENVIRONMENT_DELETED"}`}, false},
+		"another 404":        {stubAnswer{404, `{"code":"PROJECT_NOT_FOUND","deleted_at":"2027-01-11T10:00:00Z"}`}, false},
+		"deletion pending":   {stubAnswer{200, `{"deletion":{"state":"pending","cells_pending":["cell-1"]}}`}, false},
+		"still served":       {stubAnswer{200, `{"url":"https://e1.example"}`}, false},
+		"the API is failing": {stubAnswer{500, `{"code":"INTERNAL"}`}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub, env := newEngineStub(t)
+			stub.answers[statusKey] = tc.answer
+			err := NewEngine(env, "token-1").DeletedEnvironment(context.Background(), "p1", "e1")
+			if (err == nil) != tc.ok {
+				t.Errorf("DeletedEnvironment = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestDeletedEnvironmentNamesTheCellsAPendingDeletionWaitsOn(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers[statusKey] = stubAnswer{200, `{"deletion":{"state":"pending","cells_pending":["cell-1"]}}`}
+	err := NewEngine(env, "token-1").DeletedEnvironment(context.Background(), "p1", "e1")
+	if err == nil || !strings.Contains(err.Error(), "cell-1") {
+		t.Errorf("DeletedEnvironment = %v, want an error naming cell-1", err)
+	}
+}
+
+const tenantKey = "DELETE /engine/api/v1/tenants/tn-1"
+
+func TestRequestTenantDeletionReturnsTheGracePeriod(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers[tenantKey] = stubAnswer{202, `{"tenant_id":"tn-1","status":"pending_deletion","requested_at":"2027-01-11T10:00:00Z","grace_until":"2027-01-11T10:05:00Z","message":"m"}`}
+	got, err := NewEngine(env, "token-1").RequestTenantDeletion(context.Background(), "tn-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "pending_deletion" || got.GraceUntil != "2027-01-11T10:05:00Z" {
+		t.Errorf("RequestTenantDeletion = %+v", got)
+	}
+}
+
+func TestRequestTenantDeletionRefusesAnotherStatus(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers[tenantKey] = stubAnswer{202, `{"tenant_id":"tn-1","status":"active"}`}
+	if got, err := NewEngine(env, "token-1").RequestTenantDeletion(context.Background(), "tn-1"); err == nil {
+		t.Errorf("RequestTenantDeletion accepted %+v", got)
+	}
+}
+
+const tenantDeletionKey = "GET /engine/api/v1/tenants/tn-1/deletion"
+
+func TestTenantDeletionStatusReadsEachState(t *testing.T) {
+	for want, answer := range map[string]stubAnswer{
+		"pending_deletion": {200, `{"status":"pending_deletion","grace_until":"2027-01-11T10:05:00Z","projects_remaining":1}`},
+		"deleting":         {200, `{"status":"deleting","projects_remaining":1}`},
+		"deleted":          {200, `{"status":"deleted","completed_at":"2027-01-11T10:06:00Z"}`},
+	} {
+		stub, env := newEngineStub(t)
+		stub.answers[tenantDeletionKey] = answer
+		got, err := NewEngine(env, "token-1").TenantDeletionStatus(context.Background(), "tn-1")
+		if err != nil || got != want {
+			t.Errorf("TenantDeletionStatus = %q, %v, want %q", got, err, want)
+		}
+	}
+}
+
+// Once the team is gone its deletion answers 410 TENANT_DELETED: that is deleted too.
+func TestTenantDeletionStatusReadsGoneAsDeleted(t *testing.T) {
+	stub, env := newEngineStub(t)
+	stub.answers[tenantDeletionKey] = stubAnswer{410, `{"code":"TENANT_DELETED"}`}
+	got, err := NewEngine(env, "token-1").TenantDeletionStatus(context.Background(), "tn-1")
+	if err != nil || got != "deleted" {
+		t.Errorf("TenantDeletionStatus = %q, %v, want deleted", got, err)
+	}
+}
+
+func TestTenantDeletionStatusRefusesWhatItDoesNotKnow(t *testing.T) {
+	for name, answer := range map[string]stubAnswer{
+		"unknown state": {200, `{"status":"archived"}`},
+		"another 410":   {410, `{"code":"GONE"}`},
+		"a 404":         {404, `{"code":"TENANT_NOT_FOUND"}`},
+	} {
+		stub, env := newEngineStub(t)
+		stub.answers[tenantDeletionKey] = answer
+		if got, err := NewEngine(env, "token-1").TenantDeletionStatus(context.Background(), "tn-1"); err == nil {
+			t.Errorf("%s: TenantDeletionStatus = %q, want an error", name, got)
+		}
+	}
+}
+
+func receivedEvent(t *testing.T, marker, event, deliveryID string, payload map[string]any) ReceivedWebhook {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ReceivedWebhook{Msg: "webhook", Marker: marker, Event: event, IdempotencyKey: "delivery-" + deliveryID,
+		BodyB64: base64.StdEncoding.EncodeToString(raw)}
+}
+
+func deletedPayload(operation string) map[string]any {
+	return map[string]any{"event": "environment.deleted", "operation_id": operation, "project": "p1",
+		"environment": "e1", "environment_uid": "uid-1", "revision": 3, "occurred_at": "2027-01-11T10:00:00Z"}
+}
+
+// The receiver sees each event by the delivery of one webhook: a retry repeats the delivery, and
+// the console fans one platform event out once per webhook. The identity of the event is in the
+// body, so two deliveries of one event count once and two events count twice.
+func TestDistinctEnvironmentEventsCountsEventsNotDeliveries(t *testing.T) {
+	received := []ReceivedWebhook{
+		receivedEvent(t, "m1", "environment.deleted", "d1", deletedPayload("op-1")),
+		receivedEvent(t, "m1", "environment.deleted", "d1", deletedPayload("op-1")),
+		receivedEvent(t, "m1", "environment.deleted", "d2", deletedPayload("op-2")),
+		receivedEvent(t, "m2", "environment.deleted", "d3", deletedPayload("op-3")),
+		receivedEvent(t, "m1", "remove_app.succeeded", "d4", map[string]any{"operation_id": "op-4"}),
+	}
+	got, err := DistinctEnvironmentEvents(received, "m1", "environment.deleted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []EnvironmentEvent{
+		{EnvironmentUID: "uid-1", OperationID: "op-1", Project: "p1", Environment: "e1"},
+		{EnvironmentUID: "uid-1", OperationID: "op-2", Project: "p1", Environment: "e1"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("events %+v, want %+v", got, want)
+	}
+}
+
+// A delivery the journey cannot identify must not be dropped: it may be the second event.
+func TestDistinctEnvironmentEventsRefusesADeliveryItCannotIdentify(t *testing.T) {
+	noOperation := deletedPayload("")
+	delete(noOperation, "operation_id")
+	noEnvironment := deletedPayload("op-1")
+	delete(noEnvironment, "environment_uid")
+	for name, r := range map[string]ReceivedWebhook{
+		"no operation_id":    receivedEvent(t, "m1", "environment.deleted", "d1", noOperation),
+		"no environment_uid": receivedEvent(t, "m1", "environment.deleted", "d1", noEnvironment),
+		"body not JSON":      {Msg: "webhook", Marker: "m1", Event: "environment.deleted", BodyB64: base64.StdEncoding.EncodeToString([]byte("<html>"))},
+		"body not base64":    {Msg: "webhook", Marker: "m1", Event: "environment.deleted", BodyB64: "%%%"},
+	} {
+		if got, err := DistinctEnvironmentEvents([]ReceivedWebhook{r}, "m1", "environment.deleted"); err == nil {
+			t.Errorf("%s: events %+v, want an error", name, got)
+		}
 	}
 }
