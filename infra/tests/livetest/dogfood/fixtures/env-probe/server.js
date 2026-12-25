@@ -7,6 +7,8 @@
 //                     there instead and /health is 404 (journey_mcp_platform_live_test.go
 //                     deploys it that way to prove the probes use the declared path)
 //   GET /env/<NAME>   {"present": bool, "sha256": hex or null} for the variable NAME
+//   GET /version      {"version": the text of version.txt beside this file, or null}; the
+//                     cell operator rollback journey adds the file to tell its deploys apart
 //   POST /hook        a webhook receiver (journey_webhooks_live_test.go): logs the
 //                     delivery as one JSON line, with its signature, event and
 //                     idempotency headers and the body in base64, and answers 200
@@ -44,12 +46,24 @@ const crypto = require("node:crypto");
 const net = require("node:net");
 const tls = require("node:tls");
 const fs = require("node:fs");
+const path = require("node:path");
 const os = require("node:os");
 
 const port = Number(process.env.PORT) || 3000;
 const probeName = /^PROBE_[A-Z0-9_]{1,64}$/;
 const healthFlag = process.argv.slice(2).find((arg) => arg.startsWith("--health-path="));
 const healthPath = healthFlag ? healthFlag.slice("--health-path=".length) : "/health";
+const version = readVersion();
+
+// readVersion is the text of version.txt beside this file, or null when there is none.
+function readVersion() {
+  try {
+    return fs.readFileSync(path.join(__dirname, "version.txt"), "utf8").trim() || null;
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+}
 
 function send(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -188,6 +202,9 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === "/dial") {
     return dial(res, url);
+  }
+  if (url.pathname === "/version") {
+    return send(res, 200, { version });
   }
   if (url.pathname === healthPath) {
     return send(res, 200, { status: "ok" });
