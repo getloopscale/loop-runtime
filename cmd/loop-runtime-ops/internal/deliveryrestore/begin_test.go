@@ -6,6 +6,7 @@ package deliveryrestore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -15,20 +16,25 @@ const segmentSize = 16 << 20
 // at is a position in segment n of timeline 1, past its start.
 func at(n uint64) Position { return Position{Timeline: 1, LSN: n*segmentSize + 0x100} }
 
-// bound is a bound version in retention.
-func bound(p Position) Version { return Version{Position: p, Locked: true} }
+// bound is a bound version in retention, written by a writer that saw only its timeline.
+func bound(p Position) Version {
+	return Version{Position: p, Locked: true, Timelines: []uint32{p.Timeline}}
+}
+
+// fence is the version Begin puts before it lists.
+var fence = Version{Fence: true, Locked: true}
 
 type fakeBounds struct {
 	versions []Version
 	fenceErr error
 	listErr  error
-	// calls records the order of the calls.
+	// calls records the order of the calls, and the generation of the fence.
 	calls *[]string
 }
 
 func (b fakeBounds) Fence(_ context.Context, generation int64) error {
 	if b.calls != nil {
-		*b.calls = append(*b.calls, "fence")
+		*b.calls = append(*b.calls, fmt.Sprintf("fence %d", generation))
 	}
 	return b.fenceErr
 }
@@ -132,7 +138,7 @@ func TestRestoreWhoseNewestBoundIsOutOfRetentionRequiresRecovery(t *testing.T) {
 // The writer's PUTs are conditional, so the bounds grow in write order. A lower bound after a
 // higher one means that broke, and the newest no longer stands for the rest.
 func TestRestoreWithABoundLowerThanAnEarlierOneRequiresRecovery(t *testing.T) {
-	res, calls := begin(t, at(3), bound(at(5)), bound(at(2)))
+	res, calls := begin(t, at(6), bound(at(5)), bound(at(2)), fence)
 	requireRecovery(t, res, calls)
 }
 
@@ -188,7 +194,7 @@ func TestRestoreFencesTheObjectBeforeListingIt(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 2 || calls[0] != "fence" || calls[1] != "list" {
+	if len(calls) != 2 || calls[0] != "fence 7" || calls[1] != "list" {
 		t.Errorf("calls = %v, want the fence and then the listing", calls)
 	}
 }
@@ -236,5 +242,45 @@ func TestRestoreTakesGenerationTwoAndNotBelow(t *testing.T) {
 	db = &fakeDatabase{end: at(3)}
 	if _, err := Begin(context.Background(), Procedure{Bounds: fakeBounds{versions: []Version{bound(at(3))}}, Database: db, Generation: 2}); err != nil || len(db.began) != 1 {
 		t.Errorf("generation 2: err = %v, asked %v", err, db.began)
+	}
+}
+
+// What a real Begin lists: the bounds, then its own fence. The newest bound may repeat
+// (the daily re-put), and an older one may be out of retention.
+func TestRestoreThatListsItsOwnFenceIsJudgedByTheBounds(t *testing.T) {
+	expired := bound(at(2))
+	expired.Locked = false
+	for name, versions := range map[string][]Version{
+		"one bound":            {bound(at(2)), fence},
+		"a repeated bound":     {bound(at(2)), bound(at(2)), fence},
+		"an older one expired": {expired, bound(at(3)), fence},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, calls := begin(t, at(3), versions...)
+			requireComplete(t, res, calls)
+		})
+	}
+	res, calls := begin(t, at(3), expired)
+	requireRecovery(t, res, calls)
+}
+
+// A failover opens a timeline whose fork may come before a commit the old one confirmed.
+// Once the old timeline's bounds expire, only the timelines the newest bound carries say so
+// (Codex review round 2 of #1551).
+func TestRestoreAfterAFailoverWhoseOldBoundsExpiredRequiresRecovery(t *testing.T) {
+	on2 := Position{Timeline: 2, LSN: at(6).LSN}
+	carried := Version{Position: on2, Locked: true, Timelines: []uint32{1, 2}}
+	res, calls := begin(t, on2, carried, carried, fence)
+	requireRecovery(t, res, calls)
+	res, calls = begin(t, Position{Timeline: 1, LSN: at(3).LSN}, bound(at(1)), bound(Position{Timeline: 2, LSN: at(2).LSN}))
+	requireRecovery(t, res, calls)
+}
+
+func TestRestoreWithGenerationZeroCallsNothing(t *testing.T) {
+	var calls []string
+	db := &fakeDatabase{end: at(3)}
+	_, err := Begin(context.Background(), Procedure{Bounds: fakeBounds{versions: []Version{bound(at(3))}, calls: &calls}, Database: db, Generation: 0})
+	if !errors.Is(err, ErrNoGeneration) || len(calls) != 0 || len(db.began) != 0 {
+		t.Errorf("generation 0: err = %v, bound calls %v, database calls %v", err, calls, db.began)
 	}
 }

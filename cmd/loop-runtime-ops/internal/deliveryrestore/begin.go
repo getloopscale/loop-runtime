@@ -47,6 +47,10 @@ type Version struct {
 	// Locked says that the version's retention had not ended when it was listed, by the
 	// object store's clock.
 	Locked bool
+	// Timelines are every timeline a bound was ever written on, the version's own
+	// included: the writer carries them forward from the version it read. A bound of an
+	// older timeline can expire, and this keeps what it said.
+	Timelines []uint32
 }
 
 // Bounds is the bound object.
@@ -151,6 +155,12 @@ func judge(versions []Version, end Position) Result {
 		return res
 	}
 	res.Bound = newest.Position
+	for _, tl := range newest.Timelines {
+		if tl != end.Timeline {
+			res.Why = fmt.Sprintf("a bound was written on timeline %d and the replay ended on timeline %d: that timeline may hold a confirmed commit past its fork", tl, end.Timeline)
+			return res
+		}
+	}
 	switch {
 	case !newest.Locked:
 		res.Why = fmt.Sprintf("the newest bound left, %s, is out of retention: a newer one may have been deleted", newest.Position)

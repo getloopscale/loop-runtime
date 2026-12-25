@@ -15,7 +15,14 @@
 (* one can land after the other.                                          *)
 (*                                                                         *)
 (* Retention ends in write order, as S3 counts it from each version's     *)
-(* write. A version out of retention can be deleted (lifecycle).          *)
+(* write. A noncurrent version out of retention can be deleted            *)
+(* (lifecycle). The current one never is: the bucket policy denies every  *)
+(* deletion but the lifecycle's, an infrastructure requirement, since     *)
+(* deleting the current version would make an older one current again    *)
+(* and could take the fence away.                                         *)
+(*                                                                         *)
+(* One timeline. Bounds on several timelines are judged in deliveryrestore *)
+(* by the timelines the newest bound carries.                              *)
 (*                                                                         *)
 (* The archiver copies positions in order and may lose one. A total loss  *)
 (* ends the primary, its standbys and the archiver, but not the API: a    *)
@@ -125,6 +132,7 @@ Unlock ==
 
 Delete ==
     /\ \E i \in Idx :
+         /\ i < Len(versions)
          /\ ~versions[i].locked /\ ~versions[i].gone
          /\ versions' = [versions EXCEPT ![i].gone = TRUE]
     /\ UNCHANGED <<flushed, confirmed, inflight, archived, cursor, gaps, lost, fenced, decision, replayEnd>>
