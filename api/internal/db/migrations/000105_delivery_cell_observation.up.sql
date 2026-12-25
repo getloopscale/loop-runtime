@@ -412,7 +412,7 @@ BEGIN
        OR (st.progress_counted_session = obs.observation_session AND st.progress_counted_seq >= p_report_seq) THEN
         RETURN 'stale';
     END IF;
-    IF p_report_seq = obs.report_seq AND obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
+    IF obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
         UPDATE public.delivery_cell_observations o
         SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;

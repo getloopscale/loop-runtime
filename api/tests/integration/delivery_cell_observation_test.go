@@ -851,4 +851,41 @@ func TestTheObservationTimeoutIsTheSessions(t *testing.T) {
 	if o, err := f.reader.CellObservation(context.Background(), "cell-0"); err != nil || o.Session != 2 {
 		t.Fatalf("observation of cell-0 = %+v, %v; want its second session", o, err)
 	}
+	// The second session opened with the longer timeout, and keeps it; so does a session
+	// a new session ID opens.
+	long := f.outboxWithTimeout(2 * observationTimeout)
+	f.elapse(t, "cell-0", observationTimeout+10*time.Second)
+	if outcome, err := f.agent.ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 3}); err != nil || outcome != ports.CellReportTaken {
+		t.Fatalf("report 3 within the second session's timeout: %s, %v; want taken", outcome, err)
+	}
+	next := uuid.NewString()
+	if outcome, err := long.ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: next, ReportSeq: 1}); err != nil || outcome != ports.CellReportOpened {
+		t.Fatalf("report 1 of a new session ID: %s, %v; want opened", outcome, err)
+	}
+	f.elapse(t, "cell-0", observationTimeout+10*time.Second)
+	if outcome, err := f.agent.ObserveCell(context.Background(), ports.CellReport{CellID: "cell-0", SessionID: next, ReportSeq: 2}); err != nil || outcome != ports.CellReportTaken {
+		t.Fatalf("report 2 within the new session's timeout: %s, %v; want taken", outcome, err)
+	}
+}
+
+// Readers judge a session by its own timeout, not by theirs: a session of a 15 second
+// timeout is unknown after 20 seconds, its environments undecidable, and its
+// observation deadline is 15 seconds.
+func TestReadersJudgeASessionByItsTimeout(t *testing.T) {
+	f := newObservationFixture(t)
+	env := f.acked(t, "obs-session-timeout", "cell-0", "uid-1")
+	s := uuid.NewString()
+	ctx := context.Background()
+	if _, err := f.outboxWithTimeout(15*time.Second).ObserveCell(ctx, ports.CellReport{CellID: "cell-0", SessionID: s, ReportSeq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.carry(t, env, "uid-1", s, 1)
+	f.elapse(t, "cell-0", 20*time.Second)
+	if o, err := f.reader.CellObservation(ctx, "cell-0"); err != nil || o.State != ports.CellObservationUnknown {
+		t.Fatalf("observation of cell-0 20 seconds into a 15 second session = %+v, %v; want unknown", o, err)
+	}
+	d, err := f.reader.DeliveryDeadlines(asTenant(doutTenant), env.UID)
+	if err != nil || d.Progress.Decidable || d.Observation.Budget != 15*time.Second || !d.Observation.Expired {
+		t.Fatalf("deadlines = %+v, %v; want progress undecidable and the observation's 15 seconds run out", d, err)
+	}
 }
