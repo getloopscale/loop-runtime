@@ -16,10 +16,11 @@ SELECT c.id::uuid AS id, c.tenant_id::text AS tenant_id, c.environment_uid::uuid
     c.cell_id::text AS cell_id, c.placement_epoch::bigint AS placement_epoch, c.revision::bigint AS revision,
     c.kind::text AS kind, c.snapshot_digest::text AS snapshot_digest, c.claim_id::uuid AS claim_id,
     c.claim_expires_at::timestamptz AS claim_expires_at, c.attempts::integer AS attempts,
-    c.operation_id::uuid AS operation_id, c.operation_kind::text AS operation_kind, c.snapshot::bytea AS snapshot
+    c.operation_id::uuid AS operation_id, c.operation_kind::text AS operation_kind, c.snapshot::bytea AS snapshot,
+    c.restore_generation::bigint AS restore_generation
 FROM delivery_claim_commands($1::text, $2::float8, $3::integer)
     AS c(id, tenant_id, environment_uid, cell_id, placement_epoch, revision, kind, snapshot_digest,
-         claim_id, claim_expires_at, attempts, operation_id, operation_kind, snapshot)
+         claim_id, claim_expires_at, attempts, operation_id, operation_kind, snapshot, restore_generation)
 `
 
 type ClaimDeliveryCommandsParams struct {
@@ -29,20 +30,21 @@ type ClaimDeliveryCommandsParams struct {
 }
 
 type ClaimDeliveryCommandsRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	TenantID       string             `json:"tenant_id"`
-	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
-	CellID         string             `json:"cell_id"`
-	PlacementEpoch int64              `json:"placement_epoch"`
-	Revision       int64              `json:"revision"`
-	Kind           string             `json:"kind"`
-	SnapshotDigest string             `json:"snapshot_digest"`
-	ClaimID        pgtype.UUID        `json:"claim_id"`
-	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
-	Attempts       int32              `json:"attempts"`
-	OperationID    pgtype.UUID        `json:"operation_id"`
-	OperationKind  string             `json:"operation_kind"`
-	Snapshot       []byte             `json:"snapshot"`
+	ID                pgtype.UUID        `json:"id"`
+	TenantID          string             `json:"tenant_id"`
+	EnvironmentUid    pgtype.UUID        `json:"environment_uid"`
+	CellID            string             `json:"cell_id"`
+	PlacementEpoch    int64              `json:"placement_epoch"`
+	Revision          int64              `json:"revision"`
+	Kind              string             `json:"kind"`
+	SnapshotDigest    string             `json:"snapshot_digest"`
+	ClaimID           pgtype.UUID        `json:"claim_id"`
+	ClaimExpiresAt    pgtype.Timestamptz `json:"claim_expires_at"`
+	Attempts          int32              `json:"attempts"`
+	OperationID       pgtype.UUID        `json:"operation_id"`
+	OperationKind     string             `json:"operation_kind"`
+	Snapshot          []byte             `json:"snapshot"`
+	RestoreGeneration int64              `json:"restore_generation"`
 }
 
 // tenantpredicate:exempt
@@ -71,6 +73,7 @@ func (q *Queries) ClaimDeliveryCommands(ctx context.Context, db DBTX, arg ClaimD
 			&i.OperationID,
 			&i.OperationKind,
 			&i.Snapshot,
+			&i.RestoreGeneration,
 		); err != nil {
 			return nil, err
 		}

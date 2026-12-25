@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -202,6 +203,15 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 	if !cfg.decode(w, r, "claim request", &req) {
 		return
 	}
+	if req.ProtocolVersion < cellapi.MinAgentProtocol {
+		metrics.CellAgentProtocolRefusals.WithLabelValues(id.CellID).Inc()
+		cfg.Logger.Warn("cell gateway: claim from an agent of an older protocol", "cell_id", id.CellID,
+			"protocol_version", req.ProtocolVersion, "min_protocol_version", cellapi.MinAgentProtocol)
+		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, fmt.Sprintf(
+			"the agent speaks protocol %d and this gateway hands commands to protocol %d or later: upgrade the cell's delivery agent",
+			req.ProtocolVersion, cellapi.MinAgentProtocol))
+		return
+	}
 	if req.Batch < 1 || req.Batch > cfg.MaxBatch {
 		cfg.writeError(w, http.StatusBadRequest, cellapi.CodeInvalidRequest, fmt.Sprintf("batch %d is outside 1 to %d", req.Batch, cfg.MaxBatch))
 		return
@@ -242,6 +252,7 @@ func (cfg Config) claim(w http.ResponseWriter, r *http.Request) {
 			EnvironmentUID: c.EnvironmentUID, PlacementEpoch: c.PlacementEpoch, Revision: c.Revision,
 			Kind: string(c.Kind), OperationID: c.OperationID, OperationKind: string(c.OperationKind),
 			SnapshotDigest: c.SnapshotDigest, Snapshot: snapshot, SnapshotEncoding: encoding,
+			RestoreGeneration: c.RestoreGeneration,
 		})
 	}
 	cfg.writeJSON(w, http.StatusOK, out)
