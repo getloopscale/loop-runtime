@@ -162,7 +162,10 @@ platformImages:
     # The Knowledge Base is organized by spaces (getloopscale/loop-console#906), and its key
     # asks for the scope rag:act-for-user, which loop-rag refuses before 0.0.0-rc.100: move the
     # looprag pin with this one, and never back alone.
-    loopconsole: "develop-5e2359e"
+    # Backend build 65b6de6 (sha256:0030d856ee961cc4047ee7c4ef5cc338b2191b502bc85a534b37fade8a5856ac)
+    # keeps the Correlation-ID the CLI sends on the /engine proxy, so the API logs the same ID
+    # (getloopscale/loop-console#924). The dashboard did not change and stays on 5e2359e.
+    loopconsole: "develop-65b6de6"
     loopconsole-dashboard: "develop-5e2359e"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
