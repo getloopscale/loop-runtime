@@ -97,3 +97,24 @@ func TestRetryReleaseActivation_ReadyReleaseLookupFailureWaits(t *testing.T) {
 		t.Fatalf("build = %s, want RELEASING", got)
 	}
 }
+
+// The attempt cap counts failed activations. A build whose delivered release committed on
+// the last attempt, with the reply lost, is done: the cap must not fail it.
+func TestRetryReleaseActivation_DeliveredReleaseCompletesBuildPastTheAttemptCap(t *testing.T) {
+	// Arrange
+	fakes := newReconcileLoopFakes()
+	b := defaultBuild("bld-delivered-at-cap", string(statemachine.BuildReleasing))
+	fakes.buildStore.builds[b.ID] = b
+	readyReleaseOfBuild(fakes, b.ID)
+	loop := fakes.buildLoop(BuildReconcileLoopConfig{})
+	loop.WithDeliveredReleases(&fakeDeliveredReleases{named: map[string]bool{"rel-ready": true}})
+	loop.activationAttempts.Store(b.ID, maxActivationAttempts)
+
+	// Act
+	loop.retryReleaseActivation(context.Background(), b)
+
+	// Assert
+	if got := fakes.buildStore.builds[b.ID].Status; got != string(statemachine.BuildSucceeded) {
+		t.Fatalf("build = %s, want SUCCEEDED", got)
+	}
+}
