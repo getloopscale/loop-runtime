@@ -43,6 +43,7 @@ type tenantCellQuerier interface {
 // the store's one read-path dispatcher.
 type secretValueReader interface {
 	ReadValue(ctx context.Context, tenantID, projectID, env, name string) ([]byte, error)
+	ReadVersionValue(ctx context.Context, tenantID, versionID, name string) ([]byte, error)
 }
 
 // brokerSecretReader implements secrets.InternalSecretReader for the endpoint
@@ -72,8 +73,27 @@ func (r *brokerSecretReader) ReadSecret(ctx context.Context, tenantID, project, 
 	return plain, nil
 }
 
-// Compile-time interface assertion.
-var _ secretshttp.InternalSecretReader = (*brokerSecretReader)(nil)
+// ReadSecretVersion satisfies secrets.InternalSecretVersionReader: one secret of
+// the immutable version a delivery revision pins. An absent one maps to
+// secrets.ErrSecretNotFound (404), a revoked one to ErrSecretVersionRevoked (410).
+func (r *brokerSecretReader) ReadSecretVersion(ctx context.Context, tenantID, versionID, secretName string) ([]byte, error) {
+	plain, err := r.store.ReadVersionValue(ctx, tenantID, versionID, secretName)
+	switch {
+	case errors.Is(err, store.ErrSecretNotFound):
+		return nil, secretshttp.ErrSecretNotFound
+	case errors.Is(err, store.ErrSecretVersionRevoked):
+		return nil, secretshttp.ErrSecretVersionRevoked
+	case err != nil:
+		return nil, fmt.Errorf("secret_fetch: %w", err)
+	}
+	return plain, nil
+}
+
+// Compile-time interface assertions.
+var (
+	_ secretshttp.InternalSecretReader        = (*brokerSecretReader)(nil)
+	_ secretshttp.InternalSecretVersionReader = (*brokerSecretReader)(nil)
+)
 
 // inlineTenantBinding satisfies secrets.TenantCellBindingLookup using the
 // existing PostgresCellStore.GetTenantCellID.
@@ -116,9 +136,11 @@ func setupSecretFetchDeps(secretStore secretValueReader, cellStore tenantCellQue
 	if secretStore == nil || cellStore == nil || auditLogger == nil {
 		return nil
 	}
+	reader := &brokerSecretReader{store: secretStore}
 	return &secretshttp.SecretFetchHandlerDeps{
 		TenantBinding: &inlineTenantBinding{cellStore: cellStore},
-		SecretReader:  &brokerSecretReader{store: secretStore},
+		SecretReader:  reader,
+		VersionReader: reader,
 		AuditWriter:   secretshttp.NewSecretReadAuditAdapter(auditLogger),
 	}
 }

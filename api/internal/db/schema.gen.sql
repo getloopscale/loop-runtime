@@ -2022,6 +2022,112 @@ BEGIN
 END;
 $$;
 
+-- Name: secret_revoke_previous_values(text, text, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.secret_revoke_previous_values(p_tenant_id text, p_project_id text, p_environment text, p_app text, p_name text) RETURNS bigint
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    revoked BIGINT;
+BEGIN
+    IF num_nulls(p_tenant_id, p_project_id, p_environment, p_app, p_name) > 0
+       OR p_tenant_id = '' OR p_name = '' THEN
+        RAISE EXCEPTION 'secret_revoke_previous_values takes no NULL or empty identity' USING ERRCODE = 'LS001';
+    END IF;
+    -- The scope's lock: no change of the scope runs between reading what it holds and revoking.
+    PERFORM 1 FROM public.secret_version_heads h
+    WHERE h.tenant_id = p_tenant_id AND h.project_id = p_project_id
+      AND h.environment = p_environment AND h.app = p_app
+    FOR UPDATE;
+    UPDATE public.secret_versions v SET revoked_at = now()
+    FROM public.secret_version_entries e
+    WHERE e.version_id = v.version_id AND e.name = p_name
+      AND v.tenant_id = p_tenant_id AND v.project_id = p_project_id
+      AND v.environment = p_environment AND v.app = p_app AND v.revoked_at IS NULL
+      AND e.encrypted_value IS DISTINCT FROM (
+          SELECT s.encrypted_value FROM public.secrets s
+          WHERE s.tenant_id = p_tenant_id AND s.project_id = p_project_id
+            AND s.environment = p_environment AND s.app = p_app AND s.name = p_name);
+    GET DIAGNOSTICS revoked = ROW_COUNT;
+    RETURN revoked;
+END
+$$;
+
+-- Name: secret_version_immutable_guard(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.secret_version_immutable_guard() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    -- A field of OLD is read only under its table's name: PL/pgSQL resolves it when it plans
+    -- the expression, whatever the other operands are.
+    IF TG_TABLE_NAME = 'secret_versions' THEN
+        IF OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+           AND (to_jsonb(NEW) - 'revoked_at') = (to_jsonb(OLD) - 'revoked_at') THEN
+            RETURN NEW;
+        END IF;
+    END IF;
+    RAISE EXCEPTION '% rows never change but by a revocation', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+END
+$$;
+
+-- Name: secret_write(text, text, text, text, text, text, bytea); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.secret_write(p_id text, p_tenant_id text, p_project_id text, p_environment text, p_app text, p_name text, p_encrypted_value bytea) RETURNS TABLE(changed boolean, created boolean, version_id uuid, version bigint)
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    head public.secret_version_heads;
+    was_created BOOLEAN := false;
+    removed BIGINT := 0;
+    next_id UUID;
+BEGIN
+    IF num_nulls(p_id, p_tenant_id, p_project_id, p_environment, p_app, p_name) > 0
+       OR p_id = '' OR p_tenant_id = '' OR p_name = '' THEN
+        RAISE EXCEPTION 'secret_write takes no NULL or empty identity' USING ERRCODE = 'LS001';
+    END IF;
+    INSERT INTO public.secret_version_heads (tenant_id, project_id, environment, app, version)
+    VALUES (p_tenant_id, p_project_id, p_environment, p_app, 0)
+    ON CONFLICT DO NOTHING;
+    SELECT * INTO STRICT head FROM public.secret_version_heads h
+    WHERE h.tenant_id = p_tenant_id AND h.project_id = p_project_id
+      AND h.environment = p_environment AND h.app = p_app
+    FOR UPDATE;
+
+    IF p_encrypted_value IS NULL THEN
+        DELETE FROM public.secrets s
+        WHERE s.tenant_id = p_tenant_id AND s.project_id = p_project_id
+          AND s.environment = p_environment AND s.app = p_app AND s.name = p_name;
+        GET DIAGNOSTICS removed = ROW_COUNT;
+        IF removed = 0 THEN
+            RETURN QUERY SELECT false, false, head.version_id, head.version;
+            RETURN;
+        END IF;
+    ELSE
+        INSERT INTO public.secrets AS s (id, tenant_id, project_id, environment, app, name, encrypted_value)
+        VALUES (p_id, p_tenant_id, p_project_id, p_environment, p_app, p_name, p_encrypted_value)
+        ON CONFLICT (tenant_id, project_id, environment, app, name)
+        DO UPDATE SET encrypted_value = EXCLUDED.encrypted_value, updated_at = now()
+        RETURNING (xmax = 0) INTO was_created;
+    END IF;
+
+    INSERT INTO public.secret_versions (tenant_id, project_id, environment, app, version)
+    VALUES (p_tenant_id, p_project_id, p_environment, p_app, head.version + 1)
+    RETURNING secret_versions.version_id INTO next_id;
+    INSERT INTO public.secret_version_entries (version_id, tenant_id, name, encrypted_value)
+    SELECT next_id, s.tenant_id, s.name, s.encrypted_value FROM public.secrets s
+    WHERE s.tenant_id = p_tenant_id AND s.project_id = p_project_id
+      AND s.environment = p_environment AND s.app = p_app;
+    UPDATE public.secret_version_heads h SET version = head.version + 1, version_id = next_id
+    WHERE h.tenant_id = p_tenant_id AND h.project_id = p_project_id
+      AND h.environment = p_environment AND h.app = p_app;
+    RETURN QUERY SELECT true, was_created, next_id, head.version + 1;
+END
+$$;
+
 -- Name: set_cells_updated_at(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.set_cells_updated_at() RETURNS trigger
@@ -4231,6 +4337,48 @@ CREATE TABLE public.schema_migrations (
     dirty boolean NOT NULL
 );
 
+-- Name: secret_version_entries; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.secret_version_entries (
+    version_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    name text NOT NULL,
+    encrypted_value bytea NOT NULL
+);
+
+ALTER TABLE ONLY public.secret_version_entries FORCE ROW LEVEL SECURITY;
+
+-- Name: secret_version_heads; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.secret_version_heads (
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    app text NOT NULL,
+    version bigint NOT NULL,
+    version_id uuid,
+    CONSTRAINT secret_version_heads_check CHECK (((version = 0) = (version_id IS NULL))),
+    CONSTRAINT secret_version_heads_version_check CHECK ((version >= 0))
+);
+
+ALTER TABLE ONLY public.secret_version_heads FORCE ROW LEVEL SECURITY;
+
+-- Name: secret_versions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.secret_versions (
+    version_id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    app text NOT NULL,
+    version bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT secret_versions_version_check CHECK ((version > 0))
+);
+
+ALTER TABLE ONLY public.secret_versions FORCE ROW LEVEL SECURITY;
+
 -- Name: secrets; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.secrets (
@@ -5125,6 +5273,26 @@ ALTER TABLE ONLY public.scale_sync_queue
 ALTER TABLE ONLY public.schema_migrations
     ADD CONSTRAINT schema_migrations_pkey PRIMARY KEY (version);
 
+-- Name: secret_version_entries secret_version_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.secret_version_entries
+    ADD CONSTRAINT secret_version_entries_pkey PRIMARY KEY (version_id, name);
+
+-- Name: secret_version_heads secret_version_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.secret_version_heads
+    ADD CONSTRAINT secret_version_heads_pkey PRIMARY KEY (tenant_id, project_id, environment, app);
+
+-- Name: secret_versions secret_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.secret_versions
+    ADD CONSTRAINT secret_versions_pkey PRIMARY KEY (version_id);
+
+-- Name: secret_versions secret_versions_tenant_id_project_id_environment_app_versio_key; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.secret_versions
+    ADD CONSTRAINT secret_versions_tenant_id_project_id_environment_app_versio_key UNIQUE (tenant_id, project_id, environment, app, version);
+
 -- Name: secrets secrets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.secrets
@@ -5849,6 +6017,14 @@ CREATE TRIGGER releases_attestation_url_audit AFTER INSERT ON public.releases FO
 
 CREATE TRIGGER releases_attestation_url_immutable BEFORE UPDATE ON public.releases FOR EACH ROW EXECUTE FUNCTION public.reject_attestation_url_mutation();
 
+-- Name: secret_version_entries secret_version_entries_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER secret_version_entries_immutable BEFORE UPDATE ON public.secret_version_entries FOR EACH ROW EXECUTE FUNCTION public.secret_version_immutable_guard();
+
+-- Name: secret_versions secret_versions_immutable; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER secret_versions_immutable BEFORE UPDATE ON public.secret_versions FOR EACH ROW EXECUTE FUNCTION public.secret_version_immutable_guard();
+
 -- Name: subscriptions subscriptions_derive_delinquent_since; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER subscriptions_derive_delinquent_since BEFORE INSERT OR UPDATE ON public.subscriptions FOR EACH ROW EXECUTE FUNCTION public.subscriptions_derive_delinquent_since();
@@ -6219,6 +6395,11 @@ ALTER TABLE ONLY public.rollbacks
 
 ALTER TABLE ONLY public.scale_sync_queue
     ADD CONSTRAINT scale_sync_queue_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+-- Name: secret_version_entries secret_version_entries_version_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.secret_version_entries
+    ADD CONSTRAINT secret_version_entries_version_id_fkey FOREIGN KEY (version_id) REFERENCES public.secret_versions(version_id) ON DELETE CASCADE;
 
 -- Name: source_archives source_archives_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -6902,6 +7083,42 @@ CREATE POLICY scale_sync_queue_tenant_isolation ON public.scale_sync_queue USING
 -- Name: scale_sync_queue scale_sync_queue_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY scale_sync_queue_worker_cross_tenant ON public.scale_sync_queue TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: secret_version_entries; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.secret_version_entries ENABLE ROW LEVEL SECURITY;
+
+-- Name: secret_version_entries secret_version_entries_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_version_entries_tenant_isolation ON public.secret_version_entries USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: secret_version_entries secret_version_entries_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_version_entries_worker_cross_tenant ON public.secret_version_entries FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: secret_version_heads; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.secret_version_heads ENABLE ROW LEVEL SECURITY;
+
+-- Name: secret_version_heads secret_version_heads_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_version_heads_tenant_isolation ON public.secret_version_heads USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: secret_version_heads secret_version_heads_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_version_heads_worker_cross_tenant ON public.secret_version_heads FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: secret_versions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.secret_versions ENABLE ROW LEVEL SECURITY;
+
+-- Name: secret_versions secret_versions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_versions_tenant_isolation ON public.secret_versions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: secret_versions secret_versions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY secret_versions_worker_cross_tenant ON public.secret_versions FOR SELECT TO loop_runtime_worker USING (true);
 
 -- Name: secrets; Type: ROW SECURITY; Schema: public; Owner: -
 

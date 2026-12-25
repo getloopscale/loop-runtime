@@ -7,7 +7,7 @@ package store
 //
 // Pure unit tests for the encryptForStore / decryptFromStore dispatchers.
 // No PG dependency: tests the routing logic between Vault Transit and AES
-// legacy in isolation. PG-backed tests live in secret_wrapper_test.go.
+// legacy in isolation. PG-backed tests live in api/tests/integration/secret_versions_test.go.
 
 import (
 	"context"

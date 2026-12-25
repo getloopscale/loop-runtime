@@ -728,6 +728,33 @@ type Secret struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+type SecretVersion struct {
+	VersionID   pgtype.UUID        `json:"version_id"`
+	TenantID    string             `json:"tenant_id"`
+	ProjectID   string             `json:"project_id"`
+	Environment string             `json:"environment"`
+	App         string             `json:"app"`
+	Version     int64              `json:"version"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	RevokedAt   pgtype.Timestamptz `json:"revoked_at"`
+}
+
+type SecretVersionEntry struct {
+	VersionID      pgtype.UUID `json:"version_id"`
+	TenantID       string      `json:"tenant_id"`
+	Name           string      `json:"name"`
+	EncryptedValue []byte      `json:"encrypted_value"`
+}
+
+type SecretVersionHead struct {
+	TenantID    string      `json:"tenant_id"`
+	ProjectID   string      `json:"project_id"`
+	Environment string      `json:"environment"`
+	App         string      `json:"app"`
+	Version     int64       `json:"version"`
+	VersionID   pgtype.UUID `json:"version_id"`
+}
+
 type SourceArchive struct {
 	TenantID   string             `json:"tenant_id"`
 	SourceRef  string             `json:"source_ref"`

@@ -29,6 +29,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	loopruntimeerrors "github.com/getloopscale/loop-runtime/pkg/errors"
 
@@ -306,48 +307,50 @@ func (s *PostgresSecretStore) decryptFromStore(ctx context.Context, tenantID str
 	return plain, nil
 }
 
-// Set creates or updates a secret. Uses sqlc-generated UpsertSecret
-// (ON CONFLICT DO UPDATE returning xmax=0 to distinguish INSERT
-// from UPDATE).
+// SecretVersion is one immutable version of a scope's secrets (migration 000114): its ID,
+// which a delivery revision pins, and its number, one higher than the scope's version before.
+type SecretVersion struct {
+	ID     string
+	Number int64
+}
+
+// Set creates or updates a secret, and records the scope's new version in the same
+// statement (secret_write). The scope is (tenant, project, environment, app).
 //
 // SEC-001: Values are encrypted via s.encryptForStore before persistence.
 // Returns true if the secret was created, false if updated.
-// Single atomic statement — no race condition between concurrent
-// Set calls for the same secret (the legacy SELECT+INSERT race
-// is structurally absent).
 func (s *PostgresSecretStore) Set(ctx context.Context, tenantID, projectID, env, app, name string, value []byte) (created bool, err error) {
 	// SEC-001 + T3.5 + T10.3: the only blob that reaches encrypted_value
 	// is Transit ciphertext ("vault:v1:...", per-tenant key). Without a
-	// Transit client this errors out before the UPSERT.
+	// Transit client this errors out before the write.
 	encrypted, err := s.encryptForStore(ctx, tenantID, value)
 	if err != nil {
 		return false, fmt.Errorf("secret_store: encrypt: %w", err)
 	}
+	row, err := s.write(ctx, tenantID, projectID, env, app, name, encrypted)
+	if err != nil {
+		return false, fmt.Errorf("secret_store: set: %w", err)
+	}
+	return row.Created, nil
+}
 
-	bridge := s.bridge()
-	q := generated.New()
+// Delete removes a secret by name within tenant/project/env/app scope, and records the
+// scope's new version when it existed. Returns true if a secret was deleted, false if it
+// didn't exist.
+func (s *PostgresSecretStore) Delete(ctx context.Context, tenantID, projectID, env, app, name string) (deleted bool, err error) {
+	row, err := s.write(ctx, tenantID, projectID, env, app, name, nil)
+	if err != nil {
+		return false, fmt.Errorf("secret_store: delete: %w", err)
+	}
+	return row.Changed, nil
+}
 
-	// V9 L19 fix: include environment in the deterministic PK. The unique
-	// constraint is (tenant_id, project_id, environment, app, name) — the
-	// PK MUST be derivable from the SAME tuple, otherwise an UPSERT for a
-	// row that differs only in environment from an existing one collides
-	// on the PK before reaching the ON CONFLICT clause (which compares
-	// the unique-constraint columns, not the PK).
-	//
-	// Pre-L19, two secrets with the same (tenant, project, app, name) but
-	// different env (e.g. j-secrets vs production) shared the same PK
-	// "sec-<tenant>-<project>-<app>-<name>" and the second INSERT failed
-	// with SQLSTATE 23505 ("duplicate key violates secrets_pkey") —
-	// returning HTTP 500 INTERNAL_ERROR even though the user's request
-	// was valid.
-	//
-	// LIVE-discovered via v9L16 dogfood: Journey 03 sets secret on env
-	// "j-secrets" for project "secret-app" while an earlier journey had
-	// set a secret on env "production" for the same project. The PK
-	// collision blocked the second INSERT before ON CONFLICT could fire.
+// write runs secret_write: a NULL value deletes. The row ID derives from the same tuple as
+// the unique constraint (V9 L19): with the environment out of it, the same secret in two
+// environments collided on the primary key before ON CONFLICT could fire.
+func (s *PostgresSecretStore) write(ctx context.Context, tenantID, projectID, env, app, name string, encrypted []byte) (generated.WriteSecretRow, error) {
 	id := fmt.Sprintf("sec-%s-%s-%s-%s-%s", tenantID, projectID, env, app, name)
-
-	created, err = q.UpsertSecret(ctx, bridge, generated.UpsertSecretParams{
+	return generated.New().WriteSecret(ctx, s.bridge(), generated.WriteSecretParams{
 		ID:             id,
 		TenantID:       tenantID,
 		ProjectID:      projectID,
@@ -356,18 +359,60 @@ func (s *PostgresSecretStore) Set(ctx context.Context, tenantID, projectID, env,
 		Name:           name,
 		EncryptedValue: encrypted,
 	})
-	if err != nil {
-		return false, fmt.Errorf("secret_store: set: %w", err)
-	}
-	return created, nil
 }
 
-// Delete removes a secret by name within tenant/project/env/app scope.
-// Returns true if a secret was deleted, false if it didn't exist.
-func (s *PostgresSecretStore) Delete(ctx context.Context, tenantID, projectID, env, app, name string) (deleted bool, err error) {
-	bridge := s.bridge()
-	q := generated.New()
-	n, err := q.DeleteSecret(ctx, bridge, generated.DeleteSecretParams{
+// CurrentVersion returns the version the scope holds now. found is false for a scope that
+// never held a secret.
+func (s *PostgresSecretStore) CurrentVersion(ctx context.Context, tenantID, projectID, env, app string) (version SecretVersion, found bool, err error) {
+	row, err := generated.New().GetSecretVersionHead(ctx, s.bridge(), generated.GetSecretVersionHeadParams{
+		TenantID:    tenantID,
+		ProjectID:   projectID,
+		Environment: env,
+		App:         app,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SecretVersion{}, false, nil
+	}
+	if err != nil {
+		return SecretVersion{}, false, fmt.Errorf("secret_store: current version of %s/%s/%s/%s: %w", tenantID, projectID, env, app, err)
+	}
+	return SecretVersion{ID: row.VersionID.String(), Number: row.Version}, true, nil
+}
+
+// ErrSecretVersionRevoked is returned by ReadVersionValue for a version whose values were
+// revoked: it is never served again.
+var ErrSecretVersionRevoked = errors.New("secret_store: the secret version is revoked")
+
+// ReadVersionValue returns the plaintext of one secret of one version, for the broker. A
+// version of another tenant, or one that does not hold the name, is ErrSecretNotFound; a
+// revoked one is ErrSecretVersionRevoked. Nothing is cached: every read asks the database.
+func (s *PostgresSecretStore) ReadVersionValue(ctx context.Context, tenantID, versionID, name string) ([]byte, error) {
+	var id pgtype.UUID
+	if err := id.Scan(versionID); err != nil {
+		return nil, ErrSecretNotFound
+	}
+	row, err := generated.New().GetSecretVersionEntry(ctx, s.bridge(), generated.GetSecretVersionEntryParams{
+		TenantID:  tenantID,
+		VersionID: id,
+		Name:      name,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrSecretNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secret_store: read %s of version %s for tenant %s: %w", name, versionID, tenantID, err)
+	}
+	if row.RevokedAt.Valid {
+		return nil, ErrSecretVersionRevoked
+	}
+	return s.decryptFromStore(ctx, tenantID, row.EncryptedValue)
+}
+
+// RevokePreviousValues revokes every version of the scope that holds a value of the secret
+// other than the one it holds now, or every version holding it once it is deleted. Returns
+// how many versions it revoked.
+func (s *PostgresSecretStore) RevokePreviousValues(ctx context.Context, tenantID, projectID, env, app, name string) (int64, error) {
+	n, err := generated.New().RevokePreviousSecretValues(ctx, s.bridge(), generated.RevokePreviousSecretValuesParams{
 		TenantID:    tenantID,
 		ProjectID:   projectID,
 		Environment: env,
@@ -375,9 +420,9 @@ func (s *PostgresSecretStore) Delete(ctx context.Context, tenantID, projectID, e
 		Name:        name,
 	})
 	if err != nil {
-		return false, fmt.Errorf("secret_store: delete: %w", err)
+		return 0, fmt.Errorf("secret_store: revoke the earlier values of %s: %w", name, err)
 	}
-	return n > 0, nil
+	return n, nil
 }
 
 // SecretResyncEntry is a (name, app, plaintext-value) tuple returned by

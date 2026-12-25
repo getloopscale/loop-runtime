@@ -68,6 +68,9 @@ var TenantOwnedTables = []string{
 	"delivery_commands",             // 000092: the delivery outbox (#1094)
 	"delivery_cell_states",          // 000093: acknowledged keys and accepted statuses per cell (#1094)
 	"delivery_retired_uids",         // 000093: resource UIDs a rebinding replaced (#1094)
+	"secret_version_heads",          // 000114: the version each secret scope holds
+	"secret_versions",               // 000114: immutable versions of a secret scope
+	"secret_version_entries",        // 000114: the ciphertext of each version
 	"team_invites",                  // 000097: invites for addresses with no user yet (loop-console#880)
 }
 
