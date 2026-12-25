@@ -23,10 +23,10 @@
 #          run (RunCommands.tla), each with its mutants. CI runs it, one job
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
-#          (runs-retry-outputs.cfg), liveness with outside deletions and a node
-#          cut off at once (runs-live.cfg), everything at once
-#          (runs-deep.cfg), and everything at once with late reports
-#          (runs-late-deep.cfg), by hand on a dedicated host, never in a workflow.
+#          (runs-retry-outputs.cfg) and liveness with outside deletions and a
+#          node cut off at once (runs-live.cfg), by hand on a dedicated host,
+#          never in a workflow. Everything at once has too many states for TLC;
+#          induction.sh checks its safety properties with an inductive invariant.
 #
 # configs.py writes the configurations and the list of checks (runs-checks.txt);
 # check.sh refuses to run when they differ from what configs.py writes.
