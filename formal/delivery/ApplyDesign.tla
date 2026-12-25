@@ -377,34 +377,6 @@ Certify ==
   /\ UNCHANGED <<auth, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
-\* With "status": the certification is the operator's write of the release's
-\* status, decided on what the current leader sees and sent as an attempt;
-\* the attempt carries the request (rv), the revision (u) and the canary
-\* generation (nrv) it certifies. It reaches the core only once stored.
-CertifySend ==
-  /\ On("status") /\ Open /\ Writer /\ dec.phase = "promoting" /\ CandidateServes
-  /\ core.req.valid /\ dec.known # "confirmed"
-  /\ GActivationIntent => core.req.rev = dec.candidate
-  /\ core.cert.req # core.req.id
-  /\ ~Pending("status", <<dec.candidate, "srv">>)
-  /\ \E a \in FreeSlot :
-       att' = [att EXCEPT ![a] = [NoAtt EXCEPT !.st = "sent", !.kind = "status", !.u = <<dec.candidate, "srv">>,
-                                               !.rv = core.req.id, !.nrv = cn.gen, !.gen = auth.gen,
-                                               !.phaseRead = auth.phase]]
-  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
-  /\ Mon
-
-\* The API server stores the status write; a late one is a stale mutation.
-StoreStatus(a) ==
-  /\ Running(a) /\ att[a].kind = "status"
-  /\ att' = [att EXCEPT ![a].st = "stored"]
-  /\ core' = [core EXCEPT !.cert = [req |-> att[a].rv, rev |-> att[a].u[1], gen |-> att[a].nrv, w |-> 0, on |-> TRUE],
-                          !.answer = "none"]
-  /\ dec' = [dec EXCEPT !.known = "none"]
-  /\ LateStore(a)
-  /\ UNCHANGED <<auth, pend, rsv, plan, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
-  /\ Mon
-
 \* Activation transaction of the core: the request is current, the evidence
 \* answers it and is for the current intent. The answer to the cell can be lost.
 CertAcceptable ==
@@ -580,6 +552,34 @@ StoreSecret(a) ==
        /\ fl' = [fl EXCEPT !.leaked = @ \/ Gone, !.stale = @ \/ att[a].gen < auth.applied,
                            !.foreignHit = @ \/ (secret[d] \notin {NoUnit, u} /\ Live(st[secret[d]]))]
   /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, ns, wk>>
+  /\ Mon
+
+\* With "status": the certification is the operator's write of the release's
+\* status, decided on what the current leader sees and sent as an attempt;
+\* the attempt carries the request (rv), the revision (u) and the canary
+\* generation (nrv) it certifies. It reaches the core only once stored.
+CertifySend ==
+  /\ On("status") /\ Open /\ Writer /\ dec.phase = "promoting" /\ CandidateServes
+  /\ core.req.valid /\ dec.known # "confirmed"
+  /\ GActivationIntent => core.req.rev = dec.candidate
+  /\ core.cert.req # core.req.id
+  /\ ~Pending("status", <<dec.candidate, "srv">>)
+  /\ \E a \in FreeSlot :
+       att' = [att EXCEPT ![a] = [NoAtt EXCEPT !.st = "sent", !.kind = "status", !.u = <<dec.candidate, "srv">>,
+                                               !.rv = core.req.id, !.nrv = cn.gen, !.gen = auth.gen,
+                                               !.phaseRead = auth.phase]]
+  /\ UNCHANGED <<auth, pend, rsv, coreVars, decVars, unitVars, cn, trafVars, scaleVars, worldVars>>
+  /\ Mon
+
+\* The API server stores the status write; a late one is a stale mutation.
+StoreStatus(a) ==
+  /\ Running(a) /\ att[a].kind = "status"
+  /\ att' = [att EXCEPT ![a].st = "stored"]
+  /\ core' = [core EXCEPT !.cert = [req |-> att[a].rv, rev |-> att[a].u[1], gen |-> att[a].nrv, w |-> 0, on |-> TRUE],
+                          !.answer = "none"]
+  /\ dec' = [dec EXCEPT !.known = "none"]
+  /\ LateStore(a)
+  /\ UNCHANGED <<auth, pend, rsv, plan, unitVars, cn, trafVars, scaleVars, secret, ns, wk>>
   /\ Mon
 
 Refuse(a) ==

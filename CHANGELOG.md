@@ -19,6 +19,7 @@ to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - An update of an `EnvironmentRelease` queues the cell operator's release reconciler only when it changes the spec, the labels, the annotations or the finalizers, or marks the release for deletion (`releaseapply.ReleaseChanged`, #1247): a status write, the operator's own or another writer's, queues nothing, and a step that writes the status requeues the release itself.
+- The write barrier fences the cell operator's writes of a status subresource in an environment's namespace (#1546). Its registration matched `*`, which covers no subresource, so a status write of a stale leader reached the API server with no attempt on record. The fence now registers `*/status` too, the handler admits an update of the status as an attempt of its own (`Attempt.Subresource`), and `Writer.Apply` writes a status with `barrier.Status()`, conditional on the read it was decided on with `barrier.Follows`. The release reconciler writes every status through `Effects.RecordStatus`, which `Applier.RecordStatus` sends through the barrier. Other subresources stay unregistered, and the handler refuses those that reach it.
 
 ## [0.6.0] - 2026-12-25
 
