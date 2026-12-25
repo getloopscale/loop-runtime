@@ -58,9 +58,11 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"record": `SELECT delivery_record_revision('` + doutTenant + `', '` + env.UID + `', '` + op + `', 'deploy', '` +
 			digest + `', '\x00'::bytea)`,
 		"settle": `SELECT delivery_settle_operation('` + doutTenant + `', '` + env.UID + `', '` + op + `')`,
-		"claim":  `SELECT delivery_claim_commands('cell-0', 60, 1)`,
-		"defer":  `SELECT delivery_defer_command('cell-0', '` + id + `', '` + op + `', 0, 'x')`,
-		"fail":   `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
+		"request": `SELECT delivery_request_operation('` + doutTenant + `', '` + env.UID + `', '` + op + `', 'deploy', '` +
+			digest + `', '{"roots":[]}'::bytea, 'rel', NULL, '')`,
+		"claim": `SELECT delivery_claim_commands('cell-0', 60, 1)`,
+		"defer": `SELECT delivery_defer_command('cell-0', '` + id + `', '` + op + `', 0, 'x')`,
+		"fail":  `SELECT delivery_fail_command('cell-0', '` + id + `', '` + op + `', 'x')`,
 		"acknowledge": `SELECT delivery_acknowledge_command('cell-0', '` + id + `', '` + op + `', 'uid-1', 1, '` +
 			digest + `')`,
 		"status":   `SELECT delivery_report_status('cell-0', '` + env.UID + `', 1, 'uid-1', 1, 1, 1, 1, true, '` + digest + `', '` + fixtureObservationSession + `', 1, '[]')`,
