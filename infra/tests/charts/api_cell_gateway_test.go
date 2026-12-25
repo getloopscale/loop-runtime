@@ -99,6 +99,9 @@ func TestStagingServesTheCellGatewayWithACertificateFromOpenBao(t *testing.T) {
 		fmt.Sprint(dig(svc, "spec", "ports", 0, "port")) != "8443" || dig(svc, "spec", "ports", 0, "targetPort") != "cell-gateway" {
 		t.Errorf("the gateway Service is not NodePort 30843 to port cell-gateway: %v", dig(svc, "spec"))
 	}
+	if sel, pods := fmt.Sprint(dig(svc, "spec", "selector")), fmt.Sprint(dig(deployment, "spec", "selector", "matchLabels")); sel != pods {
+		t.Errorf("the gateway Service selects %s, not the API's pods %s", sel, pods)
+	}
 
 	issuer := renderedObject(t, rendered, "Issuer", "loop-runtime-cell-gateway")
 	if issuer == nil {
@@ -162,6 +165,9 @@ func TestStagingServesTheCellGatewayWithACertificateFromOpenBao(t *testing.T) {
 	if dig(binding, "subjects", 0, "name") != "cert-manager" || dig(binding, "subjects", 0, "namespace") != "cert-manager" {
 		t.Errorf("the token Role is not bound to cert-manager: %v", dig(binding, "subjects"))
 	}
+	if dig(binding, "roleRef", "kind") != "Role" || dig(binding, "roleRef", "name") != "loop-runtime-cell-gateway-issuer-token" {
+		t.Errorf("the binding grants %v, not the token Role", dig(binding, "roleRef"))
+	}
 
 	// Staging's API has no NetworkPolicy (values-bootstrap.yaml): the gateway adds none, which
 	// would isolate the API's pods and shut every other port.
@@ -185,6 +191,10 @@ func TestTheCellGatewayPortIsOpenWhereTheAPIIsIsolated(t *testing.T) {
 	rules, _ := dig(policy, "spec", "ingress").([]any)
 	if len(rules) != 1 || fmt.Sprint(dig(rules[0], "ports", 0, "port")) != "8443" || dig(rules[0], "from", 0, "ipBlock", "cidr") != "10.40.0.0/16" {
 		t.Errorf("the gateway's policy is not port 8443 from 10.40.0.0/16: %v", rules)
+	}
+	deployment := renderedObject(t, out, "Deployment", "loop-runtime-api")
+	if sel, pods := fmt.Sprint(dig(policy, "spec", "podSelector", "matchLabels")), fmt.Sprint(dig(deployment, "spec", "selector", "matchLabels")); sel != pods {
+		t.Errorf("the gateway's policy selects %s, not the API's pods %s", sel, pods)
 	}
 	delete(values, "cellGateway.from[0].ipBlock.cidr")
 	if _, err := renderChartE(t, uniqueChart(t, "loop-runtime-api"), "loop-runtime-api", values); err == nil {
