@@ -1709,9 +1709,9 @@ BEGIN
 END
 $$;
 
--- Name: workflow_capacity_check(text, integer); Type: FUNCTION; Schema: public; Owner: -
+-- Name: workflow_capacity_check(text, integer, uuid); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.workflow_capacity_check(p_tenant_id text, p_max_open integer) RETURNS void
+CREATE FUNCTION public.workflow_capacity_check(p_tenant_id text, p_max_open integer, p_workflow_id uuid) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1720,7 +1720,8 @@ DECLARE
 BEGIN
     PERFORM public.workflow_request_lock('workflow-capacity/' || p_tenant_id);
     SELECT count(DISTINCT r.workflow_id) INTO open_count FROM public.workflow_runs r
-    WHERE r.tenant_id = p_tenant_id AND r.reservation_released_at IS NULL;
+    WHERE r.tenant_id = p_tenant_id AND r.reservation_released_at IS NULL
+      AND r.workflow_id IS DISTINCT FROM p_workflow_id;
     IF open_count >= p_max_open THEN
         RAISE EXCEPTION 'tenant % holds % open workflows, its plan allows %', p_tenant_id, open_count, p_max_open
             USING ERRCODE = 'LW008';
@@ -1765,6 +1766,20 @@ BEGIN
         END IF;
     END IF;
     RAISE EXCEPTION '% rows never change but along their protocol', TG_TABLE_NAME USING ERRCODE = 'check_violation';
+END
+$$;
+
+-- Name: workflow_request_isolation_check(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.workflow_request_isolation_check() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'workflow requests run in READ COMMITTED, not in %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LW006';
+    END IF;
 END
 $$;
 
@@ -1883,11 +1898,10 @@ BEGIN
         WHERE r.workflow_id = wf.workflow_id AND r.stage = 1 AND r.attempt = 1;
         RETURN run;
     END IF;
-    -- Between the two reads, a shared advisory lock taken and released at once: nothing holds
-    -- it exclusively but the test that puts a start between them
+    -- Between the two reads, a shared advisory lock until the end of the transaction: nothing
+    -- holds it exclusively but the test that puts a start between them
     -- (TestAStartCommittedBetweenTheTwoReadsOfARequestIsAReplay), where its request waits.
-    PERFORM pg_advisory_lock_shared(hashtextextended('workflow-request-between-reads', 0));
-    PERFORM pg_advisory_unlock_shared(hashtextextended('workflow-request-between-reads', 0));
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('workflow-request-between-reads', 0));
     SELECT * INTO run FROM public.workflow_runs r
     WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id AND r.component = p_component
       AND r.previous_run_id IS NOT NULL;
@@ -1934,6 +1948,7 @@ BEGIN
     IF num_nulls(p_tenant_id, p_previous_run_id, p_operation_id, p_request_digest, p_max_open) > 0 THEN
         RAISE EXCEPTION 'workflow_retry takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
+    PERFORM public.workflow_request_isolation_check();
     IF p_max_open < 0 OR p_request_digest !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'workflow_retry takes a hex digest and no negative limit' USING ERRCODE = 'LW006';
     END IF;
@@ -1983,7 +1998,9 @@ BEGIN
             prev.environment_uid, prev.cell_id, prev.placement_epoch, env.cell_id, env.placement_epoch, prev.run_id
             USING ERRCODE = 'LW010';
     END IF;
-    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+    -- A later stage's retry adds a run to a workflow that may still hold capacity through an
+    -- earlier stage; it does not open another one.
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, prev.workflow_id);
 
     SELECT * INTO stg FROM public.workflow_stages s WHERE s.workflow_id = prev.workflow_id AND s.stage = prev.stage;
     INSERT INTO public.workflow_runs (tenant_id, workflow_id, stage, attempt, previous_run_id, input_output_id,
@@ -2230,12 +2247,18 @@ BEGIN
     END LOOP;
 
     run := public.workflow_run_decide(p_run_id);
-    -- The deadline counts slots in which reports of the cell arrived (RunDeadline.tla).
-    IF run.state = 'AwaitingOutput' THEN
+    -- The deadline counts slots in which reports of the cell arrived (RunDeadline.tla), while
+    -- it has not run out. Once it ran out, or the run left AwaitingOutput, nothing reads the
+    -- arrivals again: they go, with the reports they used. Every run ends with the cell's
+    -- report of the stop, so none outlives it.
+    IF run.state = 'AwaitingOutput' AND NOT run.deadline_expired THEN
         SELECT * INTO wf FROM public.workflows w WHERE w.workflow_id = run.workflow_id;
         INSERT INTO public.workflow_run_report_arrivals (run_id, report_id, stamp_slot, arrived_slot)
         VALUES (p_run_id, p_report_id, p_stamp_slot, public.workflow_clock_slot(wf.deadline_slot_ms))
         ON CONFLICT DO NOTHING;
+    ELSE
+        DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id;
+        DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id;
     END IF;
     RETURN 'accepted';
 END
@@ -2662,6 +2685,7 @@ DECLARE
     probed BOOLEAN;
     pair BOOLEAN;
     counts BOOLEAN;
+    expired BOOLEAN;
 BEGIN
     PERFORM public.delivery_worker_call_alone('workflow_run_tick_deadline');
     IF p_run_id IS NULL THEN
@@ -2702,8 +2726,10 @@ BEGIN
         deadline_expired = r.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END >= wf.output_deadline_slots,
         updated_at = clock_timestamp()
     WHERE r.run_id = p_run_id;
-    DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id AND a.arrived_slot <= x;
-    DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id AND u.stamp_slot + 1 < x;
+    -- Once the deadline ran out no slot is evaluated again, and its rows all go.
+    expired := run.deadline_credit + CASE WHEN counts THEN 1 ELSE 0 END >= wf.output_deadline_slots;
+    DELETE FROM public.workflow_run_report_arrivals a WHERE a.run_id = p_run_id AND (a.arrived_slot <= x OR expired);
+    DELETE FROM public.workflow_run_reports_used u WHERE u.run_id = p_run_id AND (u.stamp_slot + 1 < x OR expired);
     RETURN public.workflow_run_decide(p_run_id);
 END
 $$;
@@ -2777,6 +2803,7 @@ BEGIN
                  p_deadline_slot_ms, p_output_retention_seconds, p_max_open) > 0 THEN
         RAISE EXCEPTION 'workflow_start takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
+    PERFORM public.workflow_request_isolation_check();
     n := coalesce(cardinality(p_components), 0);
     IF n < 1 OR n > 16
        OR cardinality(p_active_deadlines) IS DISTINCT FROM n OR cardinality(p_snapshots) IS DISTINCT FROM n
@@ -2816,7 +2843,7 @@ BEGIN
         RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
         RETURN;
     END IF;
-    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, NULL);
 
     INSERT INTO public.workflows (tenant_id, environment_uid, operation_id, component, request_digest, revision,
         cell_id, placement_epoch, stage_count, output_deadline_slots, deadline_slot_ms, output_retention_seconds)

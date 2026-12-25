@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -48,12 +49,24 @@ var workflowRunFunctionErrors = map[string]error{
 	"LW010": ports.ErrRunPlacementMoved,
 	// lock_not_available: a row lock waited past the lock_timeout of a function.
 	"55P03": ports.ErrRunBusy,
+	// deadlock_detected: two transactions that each made more than one request waited on
+	// each other's locks; the one PostgreSQL rolled back can run again from the start.
+	"40P01": ports.ErrRunBusy,
 	"LD007": ports.ErrRunWorkerCallNotAlone,
 }
 
 func workflowRunError(what string, err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("workflow runs: %s: %w", what, ports.ErrRunNotFound)
+	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
+		// Two outputs of one key, written by runs of different workflows at once: each
+		// function checks the key under its own workflow's lock, so the second writer meets
+		// the unique key instead of the check (LW004 when the writes do not overlap).
+		if pgErr.Code == "23505" && pgErr.ConstraintName == "workflow_run_outputs_key" {
+			return fmt.Errorf("workflow runs: %s: another object holds the output key: %w", what, ports.ErrRunIntegrity)
+		}
 		if domain, ok := workflowRunFunctionErrors[pgErr.Code]; ok {
 			return fmt.Errorf("workflow runs: %s: %s: %w", what, pgErr.Message, domain)
 		}

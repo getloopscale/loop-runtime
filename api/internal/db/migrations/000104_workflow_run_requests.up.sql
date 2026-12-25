@@ -25,6 +25,12 @@
 --   LW008 the tenant's plan allows no more open workflows
 --   LW009 another request holds the lock of the identity or of the tenant's capacity
 --   LW010 the environment's placement moved since the previous attempt
+--
+-- The re-reads under a lock see what the request that held the lock committed only in READ
+-- COMMITTED, where each statement takes a new snapshot: workflow_start and workflow_retry
+-- refuse any other isolation level (LW006). Each lock is waited for at most the function's
+-- lock_timeout, per acquisition. A transaction that makes more than one request can deadlock
+-- with another; PostgreSQL rolls one of them back (40P01), and the store answers it as busy.
 
 BEGIN;
 
@@ -91,9 +97,25 @@ BEGIN
 END
 $$;
 
--- Counts the workflows of the tenant that hold capacity, under the tenant's capacity lock, and
--- raises LW008 when the plan allows no more.
-CREATE FUNCTION workflow_capacity_check(p_tenant_id TEXT, p_max_open INTEGER)
+-- Refuses a request that does not run in READ COMMITTED (LW006).
+CREATE FUNCTION workflow_request_isolation_check()
+RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'workflow requests run in READ COMMITTED, not in %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LW006';
+    END IF;
+END
+$$;
+
+-- Counts the workflows of the tenant that hold capacity, other than p_workflow_id (the
+-- workflow a retry adds a run to, or NULL for a start), under the tenant's capacity lock, and
+-- raises LW008 when the plan allows no more: the request opens one workflow at most, so it
+-- needs the others to be fewer than the plan allows.
+CREATE FUNCTION workflow_capacity_check(p_tenant_id TEXT, p_max_open INTEGER, p_workflow_id UUID)
 RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -103,7 +125,8 @@ DECLARE
 BEGIN
     PERFORM public.workflow_request_lock('workflow-capacity/' || p_tenant_id);
     SELECT count(DISTINCT r.workflow_id) INTO open_count FROM public.workflow_runs r
-    WHERE r.tenant_id = p_tenant_id AND r.reservation_released_at IS NULL;
+    WHERE r.tenant_id = p_tenant_id AND r.reservation_released_at IS NULL
+      AND r.workflow_id IS DISTINCT FROM p_workflow_id;
     IF open_count >= p_max_open THEN
         RAISE EXCEPTION 'tenant % holds % open workflows, its plan allows %', p_tenant_id, open_count, p_max_open
             USING ERRCODE = 'LW008';
@@ -138,11 +161,10 @@ BEGIN
         WHERE r.workflow_id = wf.workflow_id AND r.stage = 1 AND r.attempt = 1;
         RETURN run;
     END IF;
-    -- Between the two reads, a shared advisory lock taken and released at once: nothing holds
-    -- it exclusively but the test that puts a start between them
+    -- Between the two reads, a shared advisory lock until the end of the transaction: nothing
+    -- holds it exclusively but the test that puts a start between them
     -- (TestAStartCommittedBetweenTheTwoReadsOfARequestIsAReplay), where its request waits.
-    PERFORM pg_advisory_lock_shared(hashtextextended('workflow-request-between-reads', 0));
-    PERFORM pg_advisory_unlock_shared(hashtextextended('workflow-request-between-reads', 0));
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('workflow-request-between-reads', 0));
     SELECT * INTO run FROM public.workflow_runs r
     WHERE r.environment_uid = p_environment_uid AND r.operation_id = p_operation_id AND r.component = p_component
       AND r.previous_run_id IS NOT NULL;
@@ -184,6 +206,7 @@ BEGIN
                  p_deadline_slot_ms, p_output_retention_seconds, p_max_open) > 0 THEN
         RAISE EXCEPTION 'workflow_start takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
+    PERFORM public.workflow_request_isolation_check();
     n := coalesce(cardinality(p_components), 0);
     IF n < 1 OR n > 16
        OR cardinality(p_active_deadlines) IS DISTINCT FROM n OR cardinality(p_snapshots) IS DISTINCT FROM n
@@ -223,7 +246,7 @@ BEGIN
         RETURN QUERY SELECT true, prior.workflow_id, prior.run_id;
         RETURN;
     END IF;
-    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, NULL);
 
     INSERT INTO public.workflows (tenant_id, environment_uid, operation_id, component, request_digest, revision,
         cell_id, placement_epoch, stage_count, output_deadline_slots, deadline_slot_ms, output_retention_seconds)
@@ -272,6 +295,7 @@ BEGIN
     IF num_nulls(p_tenant_id, p_previous_run_id, p_operation_id, p_request_digest, p_max_open) > 0 THEN
         RAISE EXCEPTION 'workflow_retry takes no NULL argument' USING ERRCODE = 'LW006';
     END IF;
+    PERFORM public.workflow_request_isolation_check();
     IF p_max_open < 0 OR p_request_digest !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'workflow_retry takes a hex digest and no negative limit' USING ERRCODE = 'LW006';
     END IF;
@@ -321,7 +345,9 @@ BEGIN
             prev.environment_uid, prev.cell_id, prev.placement_epoch, env.cell_id, env.placement_epoch, prev.run_id
             USING ERRCODE = 'LW010';
     END IF;
-    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open);
+    -- A later stage's retry adds a run to a workflow that may still hold capacity through an
+    -- earlier stage; it does not open another one.
+    PERFORM public.workflow_capacity_check(p_tenant_id, p_max_open, prev.workflow_id);
 
     SELECT * INTO stg FROM public.workflow_stages s WHERE s.workflow_id = prev.workflow_id AND s.stage = prev.stage;
     INSERT INTO public.workflow_runs (tenant_id, workflow_id, stage, attempt, previous_run_id, input_output_id,
@@ -370,7 +396,8 @@ END
 $$;
 
 REVOKE ALL ON FUNCTION workflow_request_lock(TEXT), workflow_run_lock(UUID, TEXT),
-    workflow_run_event(public.workflow_runs, TEXT), workflow_capacity_check(TEXT, INTEGER),
+    workflow_run_event(public.workflow_runs, TEXT), workflow_capacity_check(TEXT, INTEGER, UUID),
+    workflow_request_isolation_check(),
     workflow_request_recorded(UUID, UUID, TEXT, TEXT, TEXT, UUID),
     workflow_start(TEXT, UUID, UUID, TEXT, BIGINT, TEXT[], INTEGER[], BIGINT[], BIGINT[], BYTEA[], INTEGER,
         INTEGER, INTEGER, INTEGER),
