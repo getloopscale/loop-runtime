@@ -337,6 +337,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
 		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
 		Cause:    "want True with reason FieldOwned"},
+	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
+		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
+		Cause:    "was prepared before"},
 	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif len(open) > 0 {", To: "\tif len(open) > 0 && false {"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
