@@ -31,7 +31,27 @@ const cellSnapshotDir = "testdata/cell-snapshot"
 var snapshotModalities = []string{
 	"direct-manual", "direct-autoscaled", "direct-scale-to-zero",
 	"canary-manual", "canary-autoscaled", "canary-scale-to-zero",
-	"worker-autoscaled",
+	"worker-autoscaled", "canary-mixed",
+}
+
+// snapshotInputs are the renders of the snapshot fixtures: those of cellDeliveryModalities,
+// and canary-mixed, a progressive environment with a canary beside a server at zero and a
+// worker, delivered directly.
+func snapshotInputs() map[string]RenderInput {
+	m := cellDeliveryModalities()
+	mixed := m["canary-autoscaled"]
+	mixed.Environment = "canary-mixed"
+	mixed.Apps = append(slices.Clone(mixed.Apps),
+		AppManifestInput{
+			Name: "web", Type: ServiceTypeServer, Port: 3000, ImageRef: "registry.example/web" + fixtureDigest,
+			Autoscaling: &AutoscalingConfig{MinReplicas: 0, MaxReplicas: 3},
+		},
+		AppManifestInput{
+			Name: "jobs", Type: ServiceTypeWorker, ImageRef: "registry.example/jobs" + fixtureDigest,
+			Autoscaling: &AutoscalingConfig{MinReplicas: 1, MaxReplicas: 4, TargetCPU: 70},
+		})
+	m["canary-mixed"] = mixed
+	return m
 }
 
 func writeFixture(t *testing.T, path string, b []byte) {
@@ -91,7 +111,7 @@ func rootContent(t *testing.T, raw []byte, name string) string {
 // The shared fixtures are the renderer's output byte for byte, and each .sha256 is the digest
 // of its file, which is the digest the outbox stores for the revision.
 func TestSnapshotFixturesAreTheRenderersOutput(t *testing.T) {
-	modalities := cellDeliveryModalities()
+	modalities := snapshotInputs()
 	for _, name := range snapshotModalities {
 		t.Run(name, func(t *testing.T) {
 			got := mustSnapshot(t, modalities[name])
