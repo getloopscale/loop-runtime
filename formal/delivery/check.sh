@@ -74,7 +74,7 @@ group_of() {
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
     ActivationDecision) echo activation-decision ;;
     AlternationReach) echo apply-design ;;
-    RestoreRecovery|OperatorUpgrade) echo evolution ;;
+    RestoreRecovery|RestoreCompleteness|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -315,6 +315,15 @@ check restore-without-cancel-confirmation RestoreRecovery invariant:CancelledNev
 check restore-without-mode RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
+
+# Restore completeness after a total loss (hypothesis H1 of RestoreRecovery, #1309):
+# confirm only below a bound written ahead, and judge the highest of every version.
+check restore-completeness RestoreCompleteness pass 2
+check restore-completeness-witness RestoreCompleteness invariant:CompleteAfterConfirmingUnreached 2
+check restore-completeness-witness-gap RestoreCompleteness invariant:RequiredAfterGapUnreached 2
+check restore-completeness-witness-gap-above-bound RestoreCompleteness invariant:CompleteDespiteGapUnreached 2
+check restore-completeness-without-bound-ahead RestoreCompleteness invariant:CompleteHoldsConfirmed 2
+check restore-completeness-without-all-versions RestoreCompleteness invariant:CompleteHoldsConfirmed 2
 
 # Operator upgrade and downgrade in the middle of a rollout (phase 8 of #1062).
 check operator-upgrade OperatorUpgrade pass 2
