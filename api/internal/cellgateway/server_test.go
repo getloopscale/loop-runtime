@@ -4,6 +4,7 @@
 package cellgateway_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -143,6 +144,25 @@ type gateway struct {
 	dir      string
 	outbox   *recordingOutbox
 	clock    *clock
+	logs     *syncBuffer
+}
+
+// syncBuffer is the gateway's log in a test, written by the server's goroutines.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // clock is the gateway's clock in a test: fixed at its start, moved only by advance.
@@ -160,7 +180,7 @@ const testMaxConnectionAge = 10 * time.Minute
 
 func startGateway(t *testing.T, reg registry) *gateway {
 	t.Helper()
-	g := &gateway{serverCA: cellapitest.NewCA(t, "server"), cellCA: cellapitest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}}
+	g := &gateway{serverCA: cellapitest.NewCA(t, "server"), cellCA: cellapitest.NewCA(t, "cells"), dir: t.TempDir(), outbox: &recordingOutbox{}, clock: &clock{start: time.Now()}, logs: &syncBuffer{}}
 	_, certPEM, keyPEM := g.serverCA.Issue(t, cellapitest.ServerLeaf())
 	creds := &cellgateway.FileCredentials{
 		CertFile:     cellapitest.WriteFile(t, g.dir, "tls.crt", certPEM),
@@ -173,7 +193,7 @@ func startGateway(t *testing.T, reg registry) *gateway {
 	server, err := cellgateway.NewServer(cellgateway.Config{
 		TrustDomain: trustDomain, ClientCAs: creds.ClientCAs, MaxConnectionAge: testMaxConnectionAge, Now: g.clock.Now,
 		Registry: reg, Outbox: g.outbox, Lease: time.Minute, MaxBatch: 8,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.NewJSONHandler(g.logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
