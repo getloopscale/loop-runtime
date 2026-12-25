@@ -141,11 +141,59 @@ func (f deliveryOutboxFixture) finish(t *testing.T, fin finishing) int64 {
 func operationRequest(env ports.DeliveryEnvironment, kind ports.DeliveryOperationKind, operationID, content string) ports.DeliveryOperationRequest {
 	rev := deliveryRequest(doutTenant, env, operationID, content)
 	rev.OperationKind = kind
-	return ports.DeliveryOperationRequest{DeliveryRevisionRequest: rev, ReleaseID: "rel-" + content, CorrelationID: "corr-" + content}
+	return ports.DeliveryOperationRequest{DeliveryRevisionRequest: rev, ReleaseID: releaseOf(env, content), CorrelationID: "corr-" + content}
+}
+
+// releaseOf is the release operationRequest names for content: one per environment, since
+// a release belongs to one environment.
+func releaseOf(env ports.DeliveryEnvironment, content string) string {
+	return "rel-" + env.UID + "-" + content
+}
+
+// ensureRelease records, unless it exists, the READY release a deploy through the outbox
+// records with its operation, with the project and build it refers to: a deploy names a
+// release of its environment that exists, and other kinds name none that is checked.
+func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUID, releaseID string) {
+	t.Helper()
+	ctx := context.Background()
+	var project, environment string
+	if err := f.admin.QueryRow(ctx, `SELECT project_id, environment FROM delivery_environments WHERE environment_uid = $1`,
+		environmentUID).Scan(&project, &environment); err != nil {
+		t.Fatalf("environment %s of release %s: %v", environmentUID, releaseID, err)
+	}
+	projectRef := "prj-dout-" + project
+	build := "bld-dout-" + uuid.NewString()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO projects (id, tenant_id, name, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`,
+			[]any{projectRef, tenant, project, doutOwner}},
+		{`INSERT INTO builds (id, tenant_id, project_id, environment, status, correlation_id, created_by)
+			VALUES ($1, $2, $3, $4, 'RELEASING', $5, $6)`,
+			[]any{build, tenant, project, environment, "corr-" + build, doutOwner}},
+		{`INSERT INTO releases (id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by)
+			VALUES ($1, $2, $3, $4, $5, 'READY', $6, $7) ON CONFLICT (id) DO NOTHING`,
+			[]any{releaseID, build, tenant, project, environment, "corr-" + build, doutOwner}},
+	} {
+		if _, err := f.admin.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("seed release %s: %s: %v", releaseID, q.sql, err)
+		}
+	}
+}
+
+// withRelease is in, after its release is recorded when it is a deploy.
+func (f deliveryOutboxFixture) withRelease(t *testing.T, in ports.DeliveryOperationRequest) ports.DeliveryOperationRequest {
+	t.Helper()
+	if in.OperationKind == ports.DeliveryOperationDeploy && in.ReleaseID != "" {
+		f.ensureRelease(t, in.TenantID, in.EnvironmentUID, in.ReleaseID)
+	}
+	return in
 }
 
 func (f deliveryOutboxFixture) tryBegin(t *testing.T, in ports.DeliveryOperationRequest) (ports.DeliveryRevision, error) {
 	t.Helper()
+	in = f.withRelease(t, in)
 	tx, _ := f.begin(t, doutTenant)
 	rev, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, in)
 	if err != nil {
@@ -297,7 +345,7 @@ func TestDeliveryOperationSucceedsMovingThePointerWithOneEvent(t *testing.T) {
 		want := map[string]any{
 			"event": c.eventType, "deploy_id": op, "operation_id": op, "operation": string(c.kind),
 			"project": "proj-op-ok", "environment": "op-ok", "environment_uid": env.UID,
-			"revision": float64(rev.Revision), "release_id": "rel-" + string(c.kind), "status": "success",
+			"revision": float64(rev.Revision), "release_id": releaseOf(env, string(c.kind)), "status": "success",
 		}
 		if c.source != "" {
 			want["source_environment"] = "op-ok-src"
@@ -654,7 +702,7 @@ func TestDeliveryOperationsOfOneEnvironmentSerialize(t *testing.T) {
 
 	tx, pid := f.begin(t, doutTenant)
 	first := uuid.NewString()
-	if _, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, operationRequest(env, ports.DeliveryOperationDeploy, first, "a")); err != nil {
+	if _, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, first, "a"))); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
@@ -851,7 +899,7 @@ func TestDeliveryFinishWaitsForAnUncommittedStart(t *testing.T) {
 	for i, commit := range []bool{false, true} {
 		op := uuid.NewString()
 		tx, pid := f.begin(t, doutTenant)
-		rev, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, operationRequest(env, ports.DeliveryOperationDeploy, op, fmt.Sprintf("v%d", i)))
+		rev, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, op, fmt.Sprintf("v%d", i))))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -889,7 +937,7 @@ func TestDeliverySettlementWaitsForTheStartItRefuses(t *testing.T) {
 	env := f.environment(t, doutTenant, "op-settle-race", "cell-0")
 	op := uuid.NewString()
 	tx, pid := f.begin(t, doutTenant)
-	if _, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, operationRequest(env, ports.DeliveryOperationDeploy, op, "v1")); err != nil {
+	if _, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, op, "v1"))); err != nil {
 		t.Fatal(err)
 	}
 	var settleErr error
@@ -1050,7 +1098,7 @@ func TestDeliveryOperationStartsOnTheWorkerPool(t *testing.T) {
 	env := f.environment(t, doutTenant, "op-worker", "cell-0")
 	op := uuid.NewString()
 	tx, _ := f.beginWorker(t)
-	rev, err := f.dispatch.BeginOperation(context.Background(), &db.PgxTxAdapter{Tx: tx}, operationRequest(env, ports.DeliveryOperationDeploy, op, "v1"))
+	rev, err := f.dispatch.BeginOperation(context.Background(), &db.PgxTxAdapter{Tx: tx}, f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, op, "v1")))
 	if err != nil {
 		t.Fatalf("begin on the worker pool: %v", err)
 	}
