@@ -18,7 +18,8 @@ import (
 //
 // This test fails until the decision worker moves the release at the operation's end, through
 // its redefinition of delivery_record_operation_end (#1657). It ends the operation through
-// delivery_finish_operation, as the worker does, which records the end with that function.
+// delivery_finish_operation once the cell acknowledged the revision, as the worker does; that
+// function records the end with delivery_record_operation_end.
 func TestTheReleaseOfAnOutboxDeployFollowsTheEndOfItsOperation(t *testing.T) {
 	eachDeployPool(t, func(t *testing.T, f deployFixture) {
 		running, runningResult := f.completedBuild(t, "shop", "ended")
@@ -37,6 +38,7 @@ func TestTheReleaseOfAnOutboxDeployFollowsTheEndOfItsOperation(t *testing.T) {
 		if state, _, _ := f.operationOf(t, env, release.DeployOperationID(older.ID)); state != "superseded" {
 			t.Fatalf("the older deploy's operation is %s, want superseded", state)
 		}
+		f.acknowledged(t, env, "uid-ended")
 		f.finish(t, finishing{env: env, operation: release.DeployOperationID(running.ID),
 			transition: ports.DeliveryTransitionSucceeded})
 
