@@ -187,41 +187,6 @@ func startProbeApp(t *testing.T, dir string) string {
 	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }
 
-func TestRollbackDomainFromEnvReadsTheJourneysOwnDomain(t *testing.T) {
-	t.Setenv(RollbackDomainEnv, "rollback.example.dev")
-	t.Setenv(RollbackVerifyRecordEnv, "_loopscale-verify.rollback")
-	t.Setenv(VerifyZoneEnv, "example.com")
-	t.Setenv(DNSTokenFileEnv, "/etc/token")
-	t.Setenv(CustomDomainEnv, "lifecycle.example.dev")
-	setup, err := RollbackDomainFromEnv()
-	if err != nil {
-		t.Fatalf("RollbackDomainFromEnv: %v", err)
-	}
-	want := CustomDomainSetup{Domain: "rollback.example.dev", Zone: "example.com", Record: "_loopscale-verify.rollback", TokenFile: "/etc/token"}
-	if setup != want {
-		t.Errorf("setup = %+v, want %+v", setup, want)
-	}
-}
-
-func TestRollbackDomainFromEnvNamesEveryMissingVariable(t *testing.T) {
-	t.Setenv(RollbackDomainEnv, "")
-	t.Setenv(RollbackVerifyRecordEnv, "")
-	t.Setenv(VerifyZoneEnv, "example.com")
-	t.Setenv(DNSTokenFileEnv, "")
-	_, err := RollbackDomainFromEnv()
-	if err == nil {
-		t.Fatal("a setup without a domain was accepted")
-	}
-	for _, name := range []string{RollbackDomainEnv, RollbackVerifyRecordEnv, DNSTokenFileEnv} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the error does not name %s: %v", name, err)
-		}
-	}
-	if strings.Contains(err.Error(), VerifyZoneEnv) {
-		t.Errorf("the error names %s, which is set: %v", VerifyZoneEnv, err)
-	}
-}
-
 // versionServer answers GET /version with the version current holds, and the status and body
 // of override when it is set.
 func versionServer(t *testing.T, current *atomic.Value, override *atomic.Value) *httptest.Server {
@@ -365,7 +330,8 @@ func waitForSample(t *testing.T, w *RouteWatch, what string, done func([]RouteSa
 	t.Fatalf("the watch had no %s within 5 seconds", what)
 }
 
-// switchAt is the time the API reported the change done in the judgement tests.
+// switchAt is the time the journey saw the API report the change done, in the judgement tests.
+// No window follows it: from then on only the new version may answer.
 var switchAt = time.Date(2027, 1, 4, 12, 0, 0, 0, time.UTC)
 
 func sample(offset time.Duration, status int, version string) RouteSample {
@@ -379,9 +345,9 @@ func sample(offset time.Duration, status int, version string) RouteSample {
 func TestJudgeRouteSwitchPassesAChangeServedWithoutAFailedRequest(t *testing.T) {
 	samples := []RouteSample{
 		sample(-20*time.Second, 200, "v1"), sample(-5*time.Second, 200, "v2"), sample(-4*time.Second, 200, "v1"),
-		sample(5*time.Second, 200, "v1"), sample(12*time.Second, 200, "v2"), sample(20*time.Second, 200, "v2"),
+		sample(time.Millisecond, 200, "v2"), sample(20*time.Second, 200, "v2"),
 	}
-	if err := JudgeRouteSwitch(samples, "v1", "v2", switchAt, 10*time.Second); err != nil {
+	if err := JudgeRouteSwitch(samples, "v1", "v2", switchAt); err != nil {
 		t.Errorf("JudgeRouteSwitch: %v", err)
 	}
 }
@@ -399,10 +365,11 @@ func TestJudgeRouteSwitchFailsWhatAVisitorWouldHaveSeenFail(t *testing.T) {
 		{"a 404", sample(-time.Second, 404, ""), "404"},
 		{"a transport error", RouteSample{At: switchAt, Problem: "connection reset by peer"}, "connection reset by peer"},
 		{"another version", sample(-time.Second, 200, "v0-earlier-run"), "v0-earlier-run"},
-		{"the old version after the settle", sample(11*time.Second, 200, "v1"), "v1"},
+		{"the old version right after the switch", sample(time.Millisecond, 200, "v1"), "v1"},
+		{"the old version a while after the switch", sample(11*time.Second, 200, "v1"), "v1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := JudgeRouteSwitch([]RouteSample{before, tc.bad, after}, "v1", "v2", switchAt, 10*time.Second)
+			err := JudgeRouteSwitch([]RouteSample{before, tc.bad, after}, "v1", "v2", switchAt)
 			if err == nil {
 				t.Fatal("the change was judged served")
 			}
@@ -420,10 +387,10 @@ func TestJudgeRouteSwitchNeedsTheWatchToCoverTheChange(t *testing.T) {
 	}{
 		{"no sample", nil},
 		{"started after the old version was gone", []RouteSample{sample(-time.Second, 200, "v2"), sample(20*time.Second, 200, "v2")}},
-		{"stopped before the settle ended", []RouteSample{sample(-time.Second, 200, "v1"), sample(5*time.Second, 200, "v2")}},
+		{"stopped before a request after the switch", []RouteSample{sample(-time.Second, 200, "v1"), sample(0, 200, "v2")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := JudgeRouteSwitch(tc.samples, "v1", "v2", switchAt, 10*time.Second); err == nil {
+			if err := JudgeRouteSwitch(tc.samples, "v1", "v2", switchAt); err == nil {
 				t.Error("the change was judged served")
 			}
 		})
@@ -436,7 +403,7 @@ func TestJudgeRouteSwitchCountsEveryFailure(t *testing.T) {
 		samples = append(samples, sample(time.Duration(i)*time.Second, 503, ""))
 	}
 	samples = append(samples, sample(20*time.Second, 200, "v2"))
-	err := JudgeRouteSwitch(samples, "v1", "v2", switchAt, 10*time.Second)
+	err := JudgeRouteSwitch(samples, "v1", "v2", switchAt)
 	if err == nil || !strings.Contains(err.Error(), "7 of 9") {
 		t.Errorf("the judgement does not count the 7 failed requests of 9: %v", err)
 	}
@@ -446,11 +413,11 @@ func TestJudgeRouteSwitchCountsEveryFailure(t *testing.T) {
 // first request on: a deploy that must not activate never reaches a visitor.
 func TestJudgeRouteSwitchHoldsARouteToOneVersion(t *testing.T) {
 	steady := []RouteSample{sample(-20*time.Second, 200, "v2"), sample(0, 200, "v2"), sample(20*time.Second, 200, "v2")}
-	if err := JudgeRouteSwitch(steady, "v2", "v2", switchAt, 0); err != nil {
+	if err := JudgeRouteSwitch(steady, "v2", "v2", switchAt); err != nil {
 		t.Errorf("a route that kept serving v2 failed: %v", err)
 	}
 	leaked := []RouteSample{sample(-20*time.Second, 200, "v2"), sample(0, 200, "bad"), sample(20*time.Second, 200, "v2")}
-	if err := JudgeRouteSwitch(leaked, "v2", "v2", switchAt, 0); err == nil || !strings.Contains(err.Error(), "bad") {
+	if err := JudgeRouteSwitch(leaked, "v2", "v2", switchAt); err == nil || !strings.Contains(err.Error(), "bad") {
 		t.Errorf("a route that served the version that must not activate was judged served: %v", err)
 	}
 }
@@ -551,5 +518,42 @@ func TestReadyAppPodsSelectsTheAppsPodsByItsLabel(t *testing.T) {
 	}
 	if got != 1 {
 		t.Errorf("ready pods = %d, want 1", got)
+	}
+}
+
+func TestParseDeployOutcomeReadsTheTypedCodeOfAFailedDeploy(t *testing.T) {
+	got, err := ParseDeployOutcome(`{"build_id":"b","status":"SUCCEEDED","deploy_status":"failed","deploy_error":"probe GET :3000/ready answered 404","deploy_error_code":"HEALTH_PROBE_FAILED"}`)
+	if err != nil {
+		t.Fatalf("ParseDeployOutcome: %v", err)
+	}
+	want := DeployOutcome{Status: "failed", Error: "probe GET :3000/ready answered 404", Code: "HEALTH_PROBE_FAILED"}
+	if got != want {
+		t.Errorf("outcome = %+v, want %+v", got, want)
+	}
+	if err := got.FailedWithCode(); err != nil {
+		t.Errorf("a failed deploy with its code was refused: %v", err)
+	}
+}
+
+func TestADeployFailureWithoutItsTypedCodeIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outcome DeployOutcome
+	}{
+		{"no code", DeployOutcome{Status: "failed", Error: "it failed"}},
+		{"a code that is free text", DeployOutcome{Status: "failed", Code: "the probe failed"}},
+		{"a deploy that did not fail", DeployOutcome{Status: "succeeded", Code: "HEALTH_PROBE_FAILED"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.outcome.FailedWithCode(); err == nil {
+				t.Errorf("%+v was accepted as a failed deploy with its code", tc.outcome)
+			}
+		})
+	}
+}
+
+func TestParseDeployOutcomeRefusesWhatIsNotJSON(t *testing.T) {
+	if _, err := ParseDeployOutcome("<html>"); err == nil {
+		t.Error("an answer that is not JSON was read")
 	}
 }

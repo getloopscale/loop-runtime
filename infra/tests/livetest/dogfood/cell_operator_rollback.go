@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -28,14 +28,6 @@ const (
 	// another source, another build and another image.
 	probeVersionFile = "version.txt"
 
-	// RollbackDomainEnv names the custom domain the rollback journey attaches. It is not the
-	// app lifecycle journey's domain: the two groups run at the same time, and a domain
-	// belongs to one team. Unset, the journey fails.
-	RollbackDomainEnv = "LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN"
-	// RollbackVerifyRecordEnv names the record of VerifyZoneEnv that the verification name of
-	// that domain points to.
-	RollbackVerifyRecordEnv = "LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD"
-
 	// appNameLabel is the label of an app's pods that names the app, in every snapshot the API
 	// renders (api/internal/manifests/testdata/cell-snapshot).
 	appNameLabel = "runtime.getloopscale.com/app-name"
@@ -51,30 +43,6 @@ func VersionedProbeAppBundle(project, version string) ([]byte, error) {
 		return nil, errors.New("a versioned probe app needs a version")
 	}
 	return probeBundle(project, map[string][]byte{probeVersionFile: []byte(version)})
-}
-
-// RollbackDomainFromEnv reads the domain the rollback journey attaches and where its
-// verification record is written. It fails naming every variable that is not set.
-func RollbackDomainFromEnv() (CustomDomainSetup, error) {
-	setup := CustomDomainSetup{
-		Domain:    os.Getenv(RollbackDomainEnv),
-		Zone:      os.Getenv(VerifyZoneEnv),
-		Record:    os.Getenv(RollbackVerifyRecordEnv),
-		TokenFile: os.Getenv(DNSTokenFileEnv),
-	}
-	var missing []string
-	for _, v := range []struct{ name, value string }{
-		{RollbackDomainEnv, setup.Domain}, {VerifyZoneEnv, setup.Zone},
-		{RollbackVerifyRecordEnv, setup.Record}, {DNSTokenFileEnv, setup.TokenFile},
-	} {
-		if v.value == "" {
-			missing = append(missing, v.name)
-		}
-	}
-	if len(missing) > 0 {
-		return setup, fmt.Errorf("the rollback journey's custom domain is not set up: set %s", strings.Join(missing, ", "))
-	}
-	return setup, nil
 }
 
 // RouteSample is one request of a RouteWatch: when it was sent, and what came back.
@@ -171,17 +139,17 @@ func (w *RouteWatch) Stop() []RouteSample {
 }
 
 // JudgeRouteSwitch judges what a route answered while it moved from serving version from to
-// serving version to, the API having reported the change done at switchedAt. Every request
-// must have been answered 200 with one of the two versions: an error, any other status (a 5xx
-// above all) or another version fails. The first answer must be from, so the watch covered
-// the change. No answer sent later than switchedAt plus settle may be from, and at least one
-// sent after it must be to. With from equal to to it judges a route that must keep serving
-// one version, from the first sample on.
-func JudgeRouteSwitch(samples []RouteSample, from, to string, switchedAt time.Time, settle time.Duration) error {
+// serving version to, the journey having seen the API report the change done at switchedAt.
+// Every request must have been answered 200 with one of the two versions: an error, any other
+// status (a 5xx above all) or another version fails. The first answer must be from, so the
+// watch covered the change. No window follows switchedAt: an answer from from to a request
+// sent after it fails, and at least one request sent after it must be answered by to. With
+// from equal to to it judges a route that must keep serving one version, from the first
+// sample on.
+func JudgeRouteSwitch(samples []RouteSample, from, to string, switchedAt time.Time) error {
 	if len(samples) == 0 {
 		return errors.New("the route was never asked")
 	}
-	settled := switchedAt.Add(settle)
 	type finding struct {
 		count int
 		first RouteSample
@@ -209,14 +177,14 @@ func JudgeRouteSwitch(samples []RouteSample, from, to string, switchedAt time.Ti
 			note("HTTP 200 without a version: "+s.Problem, s)
 		case s.Version != from && s.Version != to:
 			note("version "+s.Version+", which is neither "+from+" nor "+to, s)
-		case s.Version == from && from != to && s.At.After(settled):
-			note(fmt.Sprintf("version %s after %s, %s past the switch", from, settled.UTC().Format(time.RFC3339), settle), s)
+		case s.Version == from && from != to && s.At.After(switchedAt):
+			note(fmt.Sprintf("version %s after the switch at %s", from, switchedAt.UTC().Format(time.RFC3339Nano)), s)
 		default:
 			bad = false
 		}
 		if bad {
 			failed++
-		} else if s.Version == to && s.At.After(settled) {
+		} else if s.Version == to && s.At.After(switchedAt) {
 			servedTo = true
 		}
 	}
@@ -232,7 +200,7 @@ func JudgeRouteSwitch(samples []RouteSample, from, to string, switchedAt time.Ti
 		problems = append(problems, fmt.Sprintf("the first request, at %s, was not answered by %s: the watch did not cover the change", first.At.UTC().Format(time.RFC3339Nano), from))
 	}
 	if !servedTo {
-		problems = append(problems, fmt.Sprintf("no request sent after %s was answered by %s", settled.UTC().Format(time.RFC3339), to))
+		problems = append(problems, fmt.Sprintf("no request sent after %s was answered by %s", switchedAt.UTC().Format(time.RFC3339Nano), to))
 	}
 	if len(problems) > 0 {
 		return errors.New("the route did not serve the change without a failed request: " + strings.Join(problems, "; "))
@@ -332,4 +300,38 @@ func ReadyAppPods(ctx context.Context, kubectl Kubectl, cell, namespace, app str
 		return 0, err
 	}
 	return CountReadyPods(out)
+}
+
+// DeployOutcome is what GET /api/v1/builds/{id} says about the deploy of a build.
+type DeployOutcome struct {
+	Status string `json:"deploy_status"`
+	Error  string `json:"deploy_error"`
+	Code   string `json:"deploy_error_code"`
+}
+
+// failureCode is the shape of the API's typed failure codes (api/internal/events
+// FailureReason): upper case words joined by underscores, such as HEALTH_PROBE_FAILED.
+var failureCode = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
+
+// ParseDeployOutcome reads the deploy fields of a build's answer.
+func ParseDeployOutcome(raw string) (DeployOutcome, error) {
+	var o DeployOutcome
+	if err := json.Unmarshal([]byte(raw), &o); err != nil {
+		return o, fmt.Errorf("the build's answer is not JSON: %w: %s", err, truncate(raw, 200))
+	}
+	return o, nil
+}
+
+// FailedWithCode reports why the outcome is not a failed deploy that names its cause with a
+// typed code, or nil when it is one.
+func (o DeployOutcome) FailedWithCode() error {
+	switch {
+	case o.Status != "failed":
+		return fmt.Errorf("deploy_status is %q, not failed", o.Status)
+	case o.Code == "":
+		return fmt.Errorf("the failed deploy has no deploy_error_code (deploy_error %q)", o.Error)
+	case !failureCode.MatchString(o.Code):
+		return fmt.Errorf("deploy_error_code %q is not a typed code", o.Code)
+	}
+	return nil
 }

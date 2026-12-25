@@ -230,13 +230,15 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     that the Tenant names the cell and the app's Rollout is on that cell alone (#1002).
 #     Then it deletes the project, asks for the team's deletion and deletes the identity.
 #     A cell that cannot deploy fails the run. About as long as one first build and release.
-#   cell-operator-rollback: on a new account's team pinned to cell-1, which the cell operator
-#     delivers, deploys v1 of env-probe, then v2 while a watch asks the public URL for its
-#     version four times a second, then a build whose healthcheck the app does not serve, and
-#     rolls back. No request may fail or answer another version, the bad deploy fails without
-#     taking v2's place, and the rollback brings v1's own release back with the saved scale
-#     and the journey's custom domain (#625). It reads the cell's EnvironmentRelease and the
-#     app's Ready pods. It removes its domain and identity; the team stays until the rebuild.
+#   cell-operator-rollback: signs up a new account, pins its team to cell-1, which the cell
+#     operator delivers, before the team has a project, and deploys v1 of env-probe, then v2
+#     while a watch asks the public URL for its version four times a second, then a build
+#     whose healthcheck the app does not serve, and rolls back. No request may fail or answer
+#     another status than 200, and once a release is seen ACTIVE only its version may answer.
+#     The bad deploy fails with a typed code without taking v2's place, and the rollback
+#     brings v1's own release back on the same URL with the descriptor's replica count. It
+#     reads the cell's EnvironmentRelease and the app's Ready pods, and deletes its identity;
+#     the team stays until the rebuild.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
