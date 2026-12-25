@@ -114,6 +114,10 @@ spec:
       method: any
       number: 1
       dataDurability: {{ .Values.synchronous.dataDurability }}
+      # A standby is promoted only when it is sure to hold every acknowledged commit: with
+      # the primary and the standby that acknowledged lost together, the one left may lack
+      # them, and the operator does not promote it (#1309).
+      failoverQuorum: {{ .Values.synchronous.failoverQuorum }}
       # The spread above is a preference, so two instances can share a failure domain.
       # The standby that acknowledges a commit is taken from another one.
       nodeFailureDomainKeys:

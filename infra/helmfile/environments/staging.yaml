@@ -224,10 +224,12 @@ platformPostgres:
   # the minimal one leaves out. It ships vector 0.8.7, which the databases that store
   # embeddings declare (measured 2026-11-30 on this digest).
   image: "ghcr.io/cloudnative-pg/postgresql:19.0-standard-trixie@sha256:6f17393bf934a41fec47439306a17e087c5c2f419ddd5bf4b8dc0241da4bceb0"
-  # One instance, in one zone: no standby, so no synchronous commit and no failover. A
-  # production environment sets 3, which spreads them over zones and makes commits wait
-  # for one standby (infra/helm/platform-postgres).
-  instances: 1
+  # A primary and two standbys, as production: a commit waits for one standby, and a
+  # restore from the backups happens only after all three are lost (#1309, #1550). The
+  # core workers are in two zones, so a standby in the primary's zone is never the one that
+  # acknowledges, and writes stop while the other zone has none. The two standbys used
+  # 0.16 CPU and 600Mi together, estimated from the primary's peak over 24 h (#1550).
+  instances: 3
   storage: 5Gi
   # WAL on a volume of its own, as production has it.
   walStorage: 2Gi

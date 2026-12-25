@@ -97,6 +97,9 @@ func TestPlatformPostgres_ThreeInstancesSurviveAZoneAndLoseNoCommit(t *testing.T
 	if sync["method"] != "any" || sync["number"] != 1 {
 		t.Errorf("synchronous = %v, want a quorum of one standby", sync)
 	}
+	if sync["failoverQuorum"] != true {
+		t.Errorf("synchronous.failoverQuorum = %v, want true: only a standby that holds every acknowledged commit is promoted", sync["failoverQuorum"])
+	}
 	if got := dig(cluster, "spec", "primaryUpdateMethod"); got != "switchover" {
 		t.Errorf("primaryUpdateMethod = %v, want switchover: a standby is promoted before the primary restarts", got)
 	}

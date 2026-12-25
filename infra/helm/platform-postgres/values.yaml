@@ -18,6 +18,9 @@ spread:
 # lose the last commits if the primary is then lost.
 synchronous:
   dataDurability: required
+  # Promote only a standby that holds every acknowledged commit. A restore from the backups
+  # counts a commit as confirmed once the quorum holds it (#1309).
+  failoverQuorum: true
 
 storage:
   size: 5Gi
