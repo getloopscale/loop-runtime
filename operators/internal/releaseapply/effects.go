@@ -125,11 +125,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	for _, r := range snap.Roots {
 		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
 	}
-	names, _, err := a.Roots.Prepare(ctx, env, a.Generation, release.Spec.Revision, components)
+	names, err := a.rootsOf(ctx, env, release.Spec.Revision, components)
 	if err != nil {
-		// roots.ErrPreparing: another revision's candidate holds the record until it is
-		// confirmed or abandoned.
-		return reconcile.Result{}, fmt.Errorf("prepare the roots of revision %d: %w", release.Spec.Revision, err)
+		return reconcile.Result{}, err
 	}
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
@@ -247,6 +245,26 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 		return nil, err
 	}
 	return want, nil
+}
+
+// rootsOf returns the root of each component of revision: those the record holds for a
+// confirmed revision, which a later pass applies again and never prepares, or else those
+// Prepare picks.
+func (a *Applier) rootsOf(ctx context.Context, env string, revision int64, components []roots.Component) (map[string]string, error) {
+	rec, err := a.Roots.Get(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Confirmed == revision {
+		return rec.Snapshots[revision], nil
+	}
+	names, _, err := a.Roots.Prepare(ctx, env, a.Generation, revision, components)
+	if err != nil {
+		// roots.ErrPreparing: another revision's candidate holds the record until it is
+		// confirmed or abandoned.
+		return nil, fmt.Errorf("prepare the roots of revision %d: %w", revision, err)
+	}
+	return names, nil
 }
 
 // ownedByRoot accepts an object whose controller is root, the root the snapshot hangs it

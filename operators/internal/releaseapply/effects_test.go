@@ -691,3 +691,29 @@ func randomUID(t *testing.T) string {
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
+
+// A confirmed revision is applied again on every later pass (a resync, a restart, a status
+// change) from the roots the record holds for it: it is not prepared again, and no root is
+// created.
+func TestAConfirmedRevisionIsAppliedAgain(t *testing.T) {
+	f := effectsFor(t, faults{})
+	if err := f.apply(t); err != nil {
+		t.Fatalf("first pass: %v", err)
+	}
+	ctx, env := context.Background(), releaseapply.Environment(f.release)
+	if err := f.roots.Confirm(ctx, env, f.applier.Generation, f.release.Spec.Revision); err != nil {
+		t.Fatalf("confirm revision %d: %v", f.release.Spec.Revision, err)
+	}
+	before := len(f.sink.all())
+	if err := f.apply(t); err != nil {
+		t.Fatalf("the pass after the confirmation: %v", err)
+	}
+	for _, e := range f.sink.all()[before:] {
+		if e.Resource.Resource == "ownershiproots" && e.Verb == releaseapply.VerbCreate {
+			t.Fatalf("the pass after the confirmation created a root: %+v", e)
+		}
+	}
+	if c := f.controllerOf(t); c == nil || c.UID != f.rootRecord(t, "web-r1").UID {
+		t.Fatalf("web-config controller %+v, want the confirmed root web-r1", c)
+	}
+}
