@@ -18,19 +18,25 @@ source_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/kubernetes/version
 want="${KUBERNETES_MINOR:?cluster-version-check: error: $source_file sets no KUBERNETES_MINOR}"
 
 failed=0
+behind=0
 for ctx in "$@"; do
   if ! json=$(kubectl --context "$ctx" version -o json 2>&1); then
     echo "cluster-version-check: error: cluster $ctx did not report its version: $json" >&2
     failed=1
     continue
   fi
-  got=$(printf '%s' "$json" | jq -r '.serverVersion // empty | "\(.major).\(.minor | sub("[^0-9]"; ""; "g"))"' 2>/dev/null || true)
-  if [ -z "$got" ]; then
-    echo "cluster-version-check: error: cluster $ctx reported no server version" >&2
+  if ! got=$(printf '%s' "$json" | jq -er '.serverVersion | "\(.major).\(.minor | sub("[^0-9]"; ""; "g"))"' 2>/dev/null); then
+    echo "cluster-version-check: error: cluster $ctx reported a version the check cannot read: $json" >&2
     failed=1
   elif [ "$got" != "$want" ]; then
-    echo "cluster-version-check: error: cluster $ctx runs Kubernetes $got, but infra/kubernetes/version.conf sets KUBERNETES_MINOR to $want; the EKS version infra-live gives the environment (eks_kubernetes_version, _envcommon/compute-eks.hcl) and this file must name the same minor" >&2
+    echo "cluster-version-check: error: cluster $ctx runs Kubernetes $got; infra/kubernetes/version.conf sets $want" >&2
+    behind=$((behind + 1))
     failed=1
   fi
 done
+if [ "$behind" -gt 0 ]; then
+  # A cluster keeps the version it was created with, so right after version.conf moves to a new
+  # minor this fails on purpose until the environment is rebuilt (staging) or upgraded.
+  echo "cluster-version-check: error: $behind of $# clusters are not on Kubernetes $want. The EKS version infra-live gives the environment (eks_kubernetes_version, _envcommon/compute-eks.hcl) and infra/kubernetes/version.conf must name the same minor. Right after either changes, this fails until the clusters are rebuilt or upgraded to $want." >&2
+fi
 exit "$failed"
