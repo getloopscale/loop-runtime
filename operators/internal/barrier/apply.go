@@ -96,14 +96,15 @@ func (w *Writer) Apply(ctx context.Context, obj *unstructured.Unstructured, stab
 	if err != nil {
 		return "", err
 	}
-	if !found && o.subresource != "" {
-		return "", fmt.Errorf("apply of the %s of %s: the object does not exist", o.subresource, obj.GetName())
-	}
 	if o.follows != nil {
-		// After the hand back: one that moved the object makes the caller read again.
+		// After the hand back: an object gone, or one the hand back moved, makes the caller
+		// read again.
 		if err := o.follows.check(obj, live, found); err != nil {
 			return "", err
 		}
+	}
+	if !found && o.subresource != "" {
+		return "", fmt.Errorf("apply of the %s of %s: the object does not exist", o.subresource, obj.GetName())
 	}
 	if found && o.expect != nil {
 		// On the read every write of the apply is conditional on: an object that changed

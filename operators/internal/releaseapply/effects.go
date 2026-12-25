@@ -97,7 +97,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		// the revision does not move. The status write that stalled it may have left its
 		// last attempt open (the answer to its hand back lost): that attempt ends on its
 		// evidence, since no later write of the release would look for it.
-		if _, err := a.statusWriter(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {
+		if _, err := a.endAttempts(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {
 			return reconcile.Result{RequeueAfter: pendingRetry}, nil
 		} else if err != nil {
 			return reconcile.Result{}, err
@@ -326,10 +326,17 @@ var _ Effects = (*Applier)(nil)
 // left open end on their evidence: an attempt of a lost answer holds the status's fields,
 // and no write goes until it ends (barrier.ErrAttemptPending).
 func (a *Applier) statusWriter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
-	env := Environment(release)
-	if err := a.Writes.Open(ctx, env, a.Generation, release.Namespace); err != nil {
+	if err := a.Writes.Open(ctx, Environment(release), a.Generation, release.Namespace); err != nil {
 		return nil, err
 	}
+	return a.endAttempts(ctx, release)
+}
+
+// endAttempts is the writer of release's environment once the attempts its record holds open
+// end on their evidence: while one has none, ErrAttemptPending. It reads the record, and
+// writes it only to end an attempt.
+func (a *Applier) endAttempts(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (*barrier.Writer, error) {
+	env := Environment(release)
 	w := a.writer(env)
 	open, err := w.ResolvePending(ctx)
 	if err != nil {

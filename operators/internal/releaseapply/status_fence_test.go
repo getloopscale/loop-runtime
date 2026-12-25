@@ -360,8 +360,8 @@ func TestAHandBackFollowsTheReleaseItRead(t *testing.T) {
 	var held *loopruntimev1.EnvironmentRelease
 	var f *effectsFixture
 	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
-		// The second read of the release is the hand back's, after the write's own.
-		if counting.Load() && releaseGet(req) && gets.Add(1) == 2 {
+		// The first read of the release is the hand back's, which the write starts with.
+		if counting.Load() && releaseGet(req) && gets.Add(1) == 1 {
 			counting.Store(false)
 			held = heldReplacement(t, types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}, f.release)
 		}
@@ -373,7 +373,7 @@ func TestAHandBackFollowsTheReleaseItRead(t *testing.T) {
 	counting.Store(true)
 	err := f.applier.RecordStatus(ctx, first, stalledStatus(first, "First"))
 	if held == nil {
-		t.Fatal("the status write read the release fewer than twice: the test replaced nothing")
+		t.Fatal("the status write read no release: the test replaced nothing")
 	}
 	if !errors.Is(err, barrier.ErrApplyConflict) {
 		t.Errorf("RecordStatus on a release replaced before its hand back: %v; want %v", err, barrier.ErrApplyConflict)
