@@ -76,11 +76,19 @@ cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs an
     ["p1"], props=liveness)
 cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
     ["p1"], dark=True, props=liveness)
-# Liveness by pairs of features (#1532, part (b) of the exit criterion of phase 6.1): every
-# feature at once has too many states for TLC, so each pair of features runs on its own, with
-# every other feature off, in the deep profile. The pairs runs-live-dark (outputs, dark),
-# runs-live-outside (outputs, outside), runs-live-late (creates, late) and runs-live (outputs,
-# outside, dark) already check are not repeated.
+# Liveness by pairs and triples of features (#1532, part (b) of the exit criterion of phase 6.1):
+# every feature at once has too many states for TLC, so each pair and each triple of features
+# runs on its own, with every other feature off, in the deep profile. The ones runs-live-dark
+# (outputs, dark), runs-live-outside (outputs, outside), runs-live-late (creates, late) and
+# runs-live (outputs, outside, dark) already check are not repeated.
+#
+# A second attempt (retry) is checked alone, in runs-live-retry, and left out of the pairs and
+# triples. It adds no liveness behavior of its own: its run starts from the values Init gives the
+# first (lemma AbsentIsEmpty of WorkflowRunInduction.tla), and no step of one run reads the other
+# run's variables but Retry, which reads only that the first ended (Failed or Cancelled) and
+# gave its reservation back. With retry in a pair the state space does not fit:
+# runs-live-pods-retry ran out of a 2 GB heap during the liveness check after 95 minutes, with
+# 2.5 million distinct states found and 746 thousand left on the queue.
 LIVE_FEATURES = {
     "outputs": dict(outputs=True),
     "pods": dict(pods=["p1", "p2"]),
@@ -91,8 +99,10 @@ LIVE_FEATURES = {
     "late": dict(late=True),
 }
 LIVE_PAIRS_ELSEWHERE = {("outputs", "dark"), ("outputs", "outside"), ("creates", "late"), ("dark", "outside")}
+cfg("runs-live-retry", "Liveness, every guard on: one pod with no outputs and a second attempt, nobody outside, no node cut off (deep profile only).",
+    ["p1"], attempts=2, outputs=False, outside=False, props=liveness)
 LIVE_PAIRS = []
-names = list(LIVE_FEATURES)
+names = [n for n in LIVE_FEATURES if n != "retry"]
 for i, a in enumerate(names):
     for b in names[i + 1:]:
         if (a, b) in LIVE_PAIRS_ELSEWHERE:
@@ -105,12 +115,7 @@ for i, a in enumerate(names):
         cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
             pods, props=liveness, **kw)
         LIVE_PAIRS.append(name)
-# Liveness by triples of the six features other than retry: a second attempt adds no liveness
-# behavior of its own (#1532: its run starts from the values Init gives the first, lemma
-# AbsentIsEmpty, and no step of one run reads the other's variables but Retry), so the triples
-# leave it out. runs-live already checks outputs, dark and outside.
 LIVE_TRIPLES = []
-names = [n for n in LIVE_FEATURES if n != "retry"]
 for i, a in enumerate(names):
     for j, b in enumerate(names[i + 1:], i + 1):
         for c in names[j + 1:]:
@@ -339,7 +344,7 @@ CHECKS += [
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
     ("deep", "runs-simulate", "WorkflowRun", "simulate:100000", 150),
     ("deep", "runs-simulate-live", "WorkflowRun", "simulate:5000", 150),
-] + [("deep", name, "WorkflowRun", "pass", 600) for name in LIVE_PAIRS + LIVE_TRIPLES]
+] + [("deep", name, "WorkflowRun", "pass", 600) for name in ["runs-live-retry"] + LIVE_PAIRS + LIVE_TRIPLES]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
         sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")

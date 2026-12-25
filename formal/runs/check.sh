@@ -24,8 +24,9 @@
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
 #          (runs-retry-outputs.cfg), liveness with outside deletions and a
-#          node cut off at once (runs-live.cfg), liveness for each pair and
-#          triple of features (runs-live-<a>-<b>[-<c>].cfg), and every feature
+#          node cut off at once (runs-live.cfg), liveness with a second attempt
+#          (runs-live-retry.cfg) and for each pair and triple of the other
+#          features (runs-live-<a>-<b>[-<c>].cfg), and every feature
 #          at once in simulation mode (runs-simulate*.cfg), by hand on a dedicated host,
 #          never in a workflow. Everything at once has too many states for TLC;
 #          induction.sh checks its safety properties with an inductive invariant.
