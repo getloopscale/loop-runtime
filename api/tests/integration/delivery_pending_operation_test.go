@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -688,5 +689,176 @@ func TestDeliveryCancelOfTheOperationInFlightStartsTheOneThatWaits(t *testing.T)
 	}
 	if all, pending := f.commandsOf(t, env); all != 2 || pending != 1 || f.lastRevision(t, env) != 2 {
 		t.Fatalf("commands %d, pending %d, last revision %d; want 2, 1 and 2", all, pending, f.lastRevision(t, env))
+	}
+}
+
+// The cancel of a pending operation and the end of the one in flight, in both orders, by the
+// environment's row lock. The cancel first: the end finds nothing waiting and the environment
+// runs nothing. The end first: the pending operation starts, and the cancel ends it in flight.
+func TestDeliveryCancelOfAPendingOperationAndTheEndInBothOrders(t *testing.T) {
+	t.Run("the cancel holds the lock", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-cancel-race-c", "cell-0")
+		running, waiting := uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2"))
+		cancelTx, cancelPID := f.begin(t, doutTenant)
+		var outcome string
+		if err := cancelTx.Tx.QueryRow(asTenant(doutTenant), `SELECT outcome FROM delivery_cancel($1, $2, $3)`,
+			doutTenant, env.UID, waiting).Scan(&outcome); err != nil || outcome != "cancelled" {
+			t.Fatalf("cancel of the pending operation = %q, %v; want cancelled", outcome, err)
+		}
+		var endErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _, endErr = f.tryFinish(t, finishing{env: env, operation: running,
+				transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery})
+		}()
+		f.waitBlockedCount(t, cancelPID, 1)
+		if err := cancelTx.Tx.Commit(asTenant(doutTenant)); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if endErr != nil {
+			t.Fatalf("the end behind the cancel: %v", endErr)
+		}
+		if row := f.operation(t, env, waiting); row.State != "cancelled" || row.Revision != nil {
+			t.Fatalf("the cancelled operation after the end = %+v, want cancelled with no revision", row)
+		}
+		if got := f.inflightOperation(t, env); got != "" || f.lastRevision(t, env) != 1 {
+			t.Fatalf("in flight %q, last revision %d; want none and 1", got, f.lastRevision(t, env))
+		}
+	})
+	t.Run("the end holds the lock", func(t *testing.T) {
+		f := newDeliveryOutboxFixture(t)
+		env := f.environment(t, doutTenant, "pending-cancel-race-e", "cell-0")
+		running, waiting := uuid.NewString(), uuid.NewString()
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+		f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, waiting, "v2"))
+		endTx, endPID := f.beginSettler(t)
+		if _, _, err := finishIn(context.Background(), endTx.Tx, finishing{env: env, operation: running,
+			transition: ports.DeliveryTransitionFailed, reasonCode: events.FailureDelivery}); err != nil {
+			t.Fatal(err)
+		}
+		var got ports.DeliveryDecision
+		var cancelErr error
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			got, cancelErr = f.outbox.Cancel(asTenant(doutTenant), env.UID, waiting)
+		}()
+		f.waitBlockedCount(t, endPID, 1)
+		if err := endTx.Tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if cancelErr != nil || got.Outcome != ports.DeliveryDecisionCancelled || got.Revision != 2 {
+			t.Fatalf("the cancel behind the end = %+v, %v; want the operation it started cancelled at revision 2", got, cancelErr)
+		}
+		if row := f.operation(t, env, waiting); row.State != "cancelled" || row.Revision == nil || *row.Revision != 2 {
+			t.Fatalf("the cancelled operation = %+v, want cancelled at revision 2", row)
+		}
+		var command string
+		if err := f.admin.QueryRow(context.Background(), `SELECT state FROM delivery_commands
+			WHERE environment_uid = $1 AND revision = 2`, env.UID).Scan(&command); err != nil || command != "superseded" {
+			t.Fatalf("the command of revision 2 = %q, %v; want superseded", command, err)
+		}
+		if got := f.inflightOperation(t, env); got != "" {
+			t.Fatalf("in flight %q after the cancel, want none", got)
+		}
+	})
+}
+
+// A superseded operation never ran, so it holds no revision either: the rollback refuses
+// while it is the only operation without one.
+func TestDeliveryPendingOperationsRollbackRefusesWhileASupersededOneIsRecorded(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	env := f.environment(t, doutTenant, "pending-down-superseded", "cell-0")
+	running, superseded, newest := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, running, "v1"))
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, superseded, "v2"))
+	f.requestOp(t, operationRequest(env, ports.DeliveryOperationDeploy, newest, "v3"))
+	f.failInFlight(t, env, running)
+	if row := f.operation(t, env, newest); row.State != "in_flight" {
+		t.Fatalf("the newest request after the end = %+v, want in flight", row)
+	}
+	if row := f.operation(t, env, superseded); row.State != "superseded" || row.Revision != nil {
+		t.Fatalf("the superseded request = %+v, want superseded with no revision", row)
+	}
+	ctx := context.Background()
+	tx, err := f.owner(t).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = tx.Exec(ctx, migrationStatements(t, "000113_delivery_pending_operations.down.sql"))
+	_ = tx.Rollback(ctx)
+	if pgCode(err) != "55000" || !strings.Contains(err.Error(), "without a revision") {
+		t.Fatalf("the rollback with a superseded operation: %v, want 55000 naming the operations without a revision", err)
+	}
+}
+
+// 000113 and its rollback take the two delivery tables at once and never wait while they hold
+// one of them: a transaction that holds delivery_operations and then reads the environments
+// goes on while the migration waits, instead of closing a cycle with it. The up migration
+// runs over the schema it already made, so past its locks it stops at its first new column.
+func TestThePendingOperationsMigrationWaitsHoldingNothing(t *testing.T) {
+	for _, step := range []struct {
+		file string
+		want string
+	}{
+		{"000113_delivery_pending_operations.up.sql", "42701"},
+		{"000113_delivery_pending_operations.down.sql", ""},
+	} {
+		t.Run(step.file, func(t *testing.T) {
+			f := newDeliveryOutboxFixture(t)
+			ctx := context.Background()
+			holder, err := f.owner(t).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			if _, err := holder.Exec(ctx, `LOCK TABLE delivery_operations IN ROW EXCLUSIVE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			migration, err := f.owner(t).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = migration.Rollback(ctx) }()
+			var pid int32
+			if err := migration.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := migration.Exec(ctx, migrationStatements(t, step.file))
+				done <- err
+			}()
+			// The migration is waiting: asleep between two tries, or, holding part of the
+			// tables, on the lock the holder has.
+			waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			for {
+				var waiting bool
+				if err := f.owner(t).QueryRow(waitCtx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+					WHERE pid = $1 AND (wait_event = 'PgSleep' OR wait_event_type = 'Lock'))`, pid).Scan(&waiting); err != nil {
+					t.Fatalf("the migration's wait: %v", err)
+				}
+				if waiting {
+					break
+				}
+			}
+			if _, err := holder.Exec(ctx, `SELECT count(*) FROM delivery_environments`); err != nil {
+				t.Fatalf("the holder reads the environments while %s waits: %v", step.file, err)
+			}
+			if err := holder.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			err = <-done
+			if step.want == "" && err != nil || step.want != "" && !isDeliverySQLState(err, step.want) {
+				t.Fatalf("%s after the holder: %v, want %q", step.file, err, step.want)
+			}
+		})
 	}
 }
