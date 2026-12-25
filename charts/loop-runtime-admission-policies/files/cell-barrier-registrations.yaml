@@ -25,6 +25,21 @@ webhooks:
   - expression: '!(request.resource.resource == ''events'' && (request.resource.group
       == '''' || request.resource.group == ''events.k8s.io''))'
     name: not-an-event
+  - expression: '!(request.resource.group == ''runtime.getloopscale.com'' && request.resource.resource
+      == ''environmentreleases'' && request.subResource == '''' && request.operation
+      == ''UPDATE'' && object.spec == oldObject.spec && (has(object.metadata.labels)
+      ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels
+      : {}) && (has(object.metadata.annotations) ? object.metadata.annotations : {})
+      == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+      && (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences :
+      []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences
+      : []) && has(object.metadata.finalizers) && ''runtime.getloopscale.com/environment-release''
+      in object.metadata.finalizers && !(has(oldObject.metadata.finalizers) && ''runtime.getloopscale.com/environment-release''
+      in oldObject.metadata.finalizers) && object.metadata.finalizers.all(f, f ==
+      ''runtime.getloopscale.com/environment-release'' || (has(oldObject.metadata.finalizers)
+      && f in oldObject.metadata.finalizers)) && (!has(oldObject.metadata.finalizers)
+      || oldObject.metadata.finalizers.all(f, f in object.metadata.finalizers)))'
+    name: not-the-release-finalizer
   name: barrier.runtime.getloopscale.com
   namespaceSelector:
     matchExpressions:
