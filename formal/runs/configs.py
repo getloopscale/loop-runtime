@@ -76,6 +76,35 @@ cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs an
     ["p1"], props=liveness)
 cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
     ["p1"], dark=True, props=liveness)
+# Liveness by pairs of features (#1532, part (b) of the exit criterion of phase 6.1): every
+# feature at once has too many states for TLC, so each pair of features runs on its own, with
+# every other feature off, in the deep profile. The pairs runs-live-dark (outputs, dark),
+# runs-live-outside (outputs, outside), runs-live-late (creates, late) and runs-live (outputs,
+# outside, dark) already check are not repeated.
+LIVE_FEATURES = {
+    "outputs": dict(outputs=True),
+    "pods": dict(pods=["p1", "p2"]),
+    "retry": dict(attempts=2),
+    "creates": dict(creates=2),
+    "dark": dict(dark=True),
+    "outside": dict(outside=True),
+    "late": dict(late=True),
+}
+LIVE_PAIRS_ELSEWHERE = {("outputs", "dark"), ("outputs", "outside"), ("creates", "late"), ("dark", "outside")}
+LIVE_PAIRS = []
+names = list(LIVE_FEATURES)
+for i, a in enumerate(names):
+    for b in names[i + 1:]:
+        if (a, b) in LIVE_PAIRS_ELSEWHERE:
+            continue
+        kw = dict(pods=["p1"], outputs=False, outside=False)
+        kw.update(LIVE_FEATURES[a])
+        kw.update(LIVE_FEATURES[b])
+        pods = kw.pop("pods")
+        name = f"runs-live-{a}-{b}"
+        cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
+            pods, props=liveness, **kw)
+        LIVE_PAIRS.append(name)
 # Reports that arrive late, after newer ones and after the cell changed: what the API decides
 # on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
 # made after. No order between reports is assumed.
@@ -281,7 +310,7 @@ CHECKS += [
     ("quick", "runs-commands", "RunCommands", "pass", 10),
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
-]
+] + [("deep", name, "WorkflowRun", "pass", 600) for name in LIVE_PAIRS]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
         sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")

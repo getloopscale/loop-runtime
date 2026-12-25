@@ -23,14 +23,17 @@
 #          run (RunCommands.tla), each with its mutants. CI runs it, one job
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
-#          (runs-retry-outputs.cfg) and liveness with outside deletions and a
-#          node cut off at once (runs-live.cfg), by hand on a dedicated host,
+#          (runs-retry-outputs.cfg), liveness with outside deletions and a
+#          node cut off at once (runs-live.cfg), and liveness for each pair of
+#          features (runs-live-<a>-<b>.cfg), by hand on a dedicated host,
 #          never in a workflow. Everything at once has too many states for TLC;
 #          induction.sh checks its safety properties with an inductive invariant.
 #
 # configs.py writes the configurations and the list of checks (runs-checks.txt);
 # check.sh refuses to run when they differ from what configs.py writes.
 #
+# FORMAL_CONFIG runs only that configuration of the profile, so the deep checks can run on
+# separate hosts at once; a name the profile does not list fails, with nothing checked.
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor).
 # FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory). TLC is the
 # jar in formal/tools, checked against its SHA-256 (see formal/tools/NOTICE).
@@ -65,6 +68,7 @@ jar="$here/../tools/tla2tools.jar"
 echo "${TLA_SHA256}  ${jar}" | sha256sum --check --quiet
 
 group=${FORMAL_GROUP:-}
+only=${FORMAL_CONFIG:-}
 listing=${FORMAL_LIST_GROUPS:-false}
 if [ "$listing" != true ]; then
   java -version 2>&1 | head -1
@@ -141,6 +145,7 @@ while read -r scope in config module expected minutes workers trace; do
     echo "$in"
     continue
   fi
+  [ -z "$only" ] || [ "$only" = "$config" ] || continue
   if [ -z "$group" ] || [ "$group" = "$in" ]; then
     check "$config" "$expected" "$minutes" "$module" "$workers" "$trace"
     ran=$((ran + 1))
@@ -148,7 +153,7 @@ while read -r scope in config module expected minutes workers trace; do
 done < "$here/runs-checks.txt"
 
 if [ "$listing" != true ] && [ "$ran" -eq 0 ]; then
-  echo "FAIL  no ${profile} check in group '${group}'"
+  echo "FAIL  no ${profile} check in group '${group}' and configuration '${only}' (empty is any)"
   exit 1
 fi
 exit "$failures"
