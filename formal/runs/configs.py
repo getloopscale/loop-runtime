@@ -89,7 +89,9 @@ cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside d
 # run's variables but Retry, which reads only that the first ended (Failed or Cancelled) and
 # gave its reservation back. With retry in a pair the state space does not fit:
 # runs-live-pods-retry ran out of a 2 GB heap during the liveness check after 95 minutes, with
-# 2.5 million distinct states found and 746 thousand left on the queue.
+# 2.5 million distinct states found and 746 thousand left on the queue; with a 6.75 GB heap it
+# filled 8 GB of disk after 129 minutes, with 4.9 million distinct states found and 1.3 million
+# left on the queue, still growing. Neither run found a violation.
 LIVE_FEATURES = {
     "outputs": dict(outputs=True),
     "pods": dict(pods=["p1", "p2"]),
