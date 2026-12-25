@@ -186,12 +186,13 @@ func TestServingAtNeedsExactlyThatManyReadyPodsAndNoneTerminating(t *testing.T) 
 		scale WorkloadScale
 		want  bool
 	}{
-		"serving":           {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c"}}, true},
-		"one not ready":     {WorkloadScale{Desired: 3, Ready: 2, Pods: []string{"a", "b", "c"}}, false},
-		"asks for another":  {WorkloadScale{Desired: 2, Ready: 3, Pods: []string{"a", "b", "c"}}, false},
-		"one terminating":   {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c", "d"}, Terminating: 1}, false},
-		"an extra pod":      {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c", "d"}}, false},
-		"zero is not three": {WorkloadScale{}, false},
+		"serving":            {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c"}}, true},
+		"one not ready":      {WorkloadScale{Desired: 3, Ready: 2, Pods: []string{"a", "b", "c"}}, false},
+		"asks for another":   {WorkloadScale{Desired: 2, Ready: 3, Pods: []string{"a", "b", "c"}}, false},
+		"one terminating":    {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c", "d"}, Terminating: 1}, false},
+		"an extra pod":       {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c", "d"}}, false},
+		"one being replaced": {WorkloadScale{Desired: 3, Ready: 3, Pods: []string{"a", "b", "c"}, Terminating: 1}, false},
+		"zero is not three":  {WorkloadScale{}, false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -370,13 +371,18 @@ func TestFirstRequestFailsPastItsDeadline(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 
-	started := time.Now()
-	_, _, err := FirstRequest(context.Background(), server.Client(), server.URL+"/health", 50*time.Millisecond)
-	if err == nil {
-		t.Fatal("a request that outlived its deadline passed")
-	}
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("the request was given up after %s, far past its 50ms", elapsed)
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := FirstRequest(context.Background(), server.Client(), server.URL+"/health", 50*time.Millisecond)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a request that outlived its deadline passed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the request was not given up within 2s, far past its 50ms deadline")
 	}
 }
 
@@ -395,5 +401,84 @@ func TestPodsThatLoggedNamesThePodsWhoseLogHoldsTheMarker(t *testing.T) {
 
 	if _, err := PodsThatLogged(context.Background(), kubectl, scaleWorkload, []string{"p1", "gone"}, "run-42"); err == nil {
 		t.Fatal("a log that could not be read passed as a log without the marker")
+	}
+}
+
+// The status of the API is where the journey reads the scale config it asked for and the release
+// a change of scale must keep.
+func TestScalingReadsTheScaleConfigAndTheActiveReleaseOfTheStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/engine/api/v1/projects/shop/status" || r.URL.Query().Get("env") != "production" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"active_release":{"id":"rel-1","status":"ACTIVE"},"scaling":{"replicas":0,"min":0,"max":2,"scaled_to_zero":true}}`))
+	}))
+	defer srv.Close()
+	engine := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1")
+
+	got, err := engine.Scaling(context.Background(), "shop", "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ScalingState{ActiveReleaseID: "rel-1", Replicas: 0, Min: 0, Max: 2, ScaledToZero: true}
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// A status without a scaling block or an active release has nothing the journey can compare,
+// which is an error, never a zero.
+func TestScalingRefusesAStatusWithoutScaleOrRelease(t *testing.T) {
+	for name, body := range map[string]string{
+		"no scaling": `{"active_release":{"id":"rel-1"}}`,
+		"no release": `{"scaling":{"replicas":2,"min":2,"max":2}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+			defer srv.Close()
+			_, err := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1").Scaling(context.Background(), "shop", "production")
+			if err == nil {
+				t.Fatalf("%s: got no error", body)
+			}
+		})
+	}
+}
+
+func TestScaleToZeroAsksForMinZeroAndTheMax(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/engine/api/v1/projects/shop/scale" || r.Header.Get("Idempotency-Key") == "" {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"status":"applied"}`))
+	}))
+	defer srv.Close()
+
+	err := NewEngine(Env{CloudBaseURL: srv.URL, HTTPClient: srv.Client()}, "token-1").ScaleToZero(context.Background(), "shop", "production", "app", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"environment": "production", "app": "app", "min": float64(0), "max": float64(2)}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("sent %v, want %v", got, want)
+	}
+}
+
+// Until develop has them, the pause, the resume and the plan the journey needs fail with the
+// question they wait on, so the journey is red at that step and says why.
+func TestMissingStepsFailWithTheirQuestion(t *testing.T) {
+	engine := NewEngine(Env{CloudBaseURL: "http://127.0.0.1:1", HTTPClient: http.DefaultClient}, "token-1")
+	for name, err := range map[string]error{
+		"pause":  engine.PauseEnvironment(context.Background(), "shop", "production"),
+		"resume": engine.ResumeEnvironment(context.Background(), "shop", "production"),
+		"plan":   engine.PutTeamOnPlanForScale(context.Background(), "t1"),
+	} {
+		var missing *MissingCapability
+		if !errors.As(err, &missing) || missing.Question == "" || !strings.Contains(err.Error(), missing.Question) {
+			t.Fatalf("%s: got %v, want a MissingCapability that states its question", name, err)
+		}
 	}
 }
