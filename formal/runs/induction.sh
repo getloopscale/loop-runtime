@@ -52,9 +52,10 @@ if [ "${FORMAL_LIST_GROUPS:-false}" = true ]; then
   exit 0
 fi
 # The group must be one of the list, whole: a part of it, or two names, would select no line
-# of induction-checks.txt and pass with nothing checked.
+# of induction-checks.txt and pass with nothing checked. grep reads each line of a pattern as a
+# pattern of its own, so a value with a newline is refused first.
 group=${FORMAL_GROUP:-}
-if [ -n "$group" ] && ! grep -qxF -- "$group" <<<"$groups"; then
+if [ -n "$group" ] && { [[ "$group" == *$'\n'* ]] || ! grep -qxF -- "$group" <<<"$groups"; }; then
   echo "FORMAL_GROUP='$group' is none of: $(tr '\n' ' ' <<<"$groups")" >&2
   exit 2
 fi
