@@ -82,7 +82,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|PendingConfiguration) echo delivery ;;
     StatusVersion)
       case "$2" in
         status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
@@ -212,6 +212,14 @@ check status-version-without-observed-generation StatusVersion invariant:Activat
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
 check status-version-without-reactivation-once StatusVersion pass 15
+
+# Configuration requested while an operation runs: folded into a pending deploy, never
+# dropping it (#1628).
+check pending-configuration PendingConfiguration pass 5
+check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoDeployLost 5
+check pending-configuration-renders-at-request PendingConfiguration invariant:ServesOnlyDeployedReleases 5
+check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
+check pending-configuration-supersedes-configuration PendingConfiguration invariant:ServesTheNewest 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
