@@ -11,7 +11,7 @@
 //
 //	EDGE_RESOLVER_KVS_ARN         the CloudFront KeyValueStore the API publishes the routes to
 //	EDGE_RESOLVER_LISTEN          the address of /ask and /healthz (127.0.0.1:9181)
-//	EDGE_RESOLVER_METRICS_LISTEN  the address of /metrics (127.0.0.1:9182)
+//	EDGE_RESOLVER_METRICS_LISTEN  the address of /metrics and /healthz (127.0.0.1:9182)
 //	EDGE_RESOLVER_INTERVAL        how often the store is read (30s)
 //	EDGE_RESOLVER_MAX_AGE         how long the last good read serves while the store fails (1h)
 //
@@ -84,6 +84,15 @@ func orDefault(value, fallback string) string {
 	return value
 }
 
+// metricsHandler serves /metrics and /healthz on the metrics address, the one a kubelet
+// probe and Prometheus reach. /ask is not here: it stays on the loopback address.
+func metricsHandler(registry *prometheus.Registry, resolver *edgeresolver.Resolver) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
+	mux.Handle("/healthz", resolver.Handler())
+	return mux
+}
+
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	if err := run(logger); err != nil {
@@ -114,11 +123,9 @@ func run(logger *slog.Logger) error {
 		logger.Warn("edge resolver: the routes store could not be read; the last good index keeps serving", "error", err)
 	})
 
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	servers := []*http.Server{
 		{Addr: cfg.listen, Handler: resolver.Handler(), ReadHeaderTimeout: 5 * time.Second},
-		{Addr: cfg.metricsListen, Handler: metricsMux, ReadHeaderTimeout: 5 * time.Second},
+		{Addr: cfg.metricsListen, Handler: metricsHandler(registry, resolver), ReadHeaderTimeout: 5 * time.Second},
 	}
 	errs := make(chan error, len(servers))
 	for _, s := range servers {

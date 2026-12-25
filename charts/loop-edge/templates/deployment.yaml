@@ -20,6 +20,10 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      serviceAccountName: {{ include "loop-edge.serviceAccountName" . }}
+      # Nothing here calls the Kubernetes API. The resolver's AWS credentials come from the
+      # web identity token EKS projects for the role on the ServiceAccount, which does not
+      # need this mount.
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -67,11 +71,6 @@ spec:
               value: /tmp/caddy/data
             - name: XDG_CONFIG_HOME
               value: /tmp/caddy/config
-            - name: EDGE_ROUTE_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.routeLookup.tokenSecret.name }}
-                  key: {{ .Values.routeLookup.tokenSecret.key }}
             {{- if .Values.storage.passwordSecret.name }}
             - name: EDGE_STORAGE_PASSWORD
               valueFrom:
@@ -122,6 +121,41 @@ spec:
               mountPath: /etc/loop-edge/upstream-ca
               readOnly: true
             {{- end }}
+        - name: edge-resolver
+          image: {{ include "loop-edge.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /usr/bin/edge-resolver
+          ports:
+            - name: resolver-metrics
+              containerPort: {{ include "loop-edge.resolverMetricsPort" . }}
+              protocol: TCP
+          env:
+            - name: EDGE_RESOLVER_KVS_ARN
+              value: {{ required "resolver.kvsArn is not set: the resolver reads the routes store the API writes" .Values.resolver.kvsArn }}
+            - name: EDGE_RESOLVER_LISTEN
+              value: 127.0.0.1:{{ include "loop-edge.resolverPort" . }}
+            - name: EDGE_RESOLVER_METRICS_LISTEN
+              value: ":{{ include "loop-edge.resolverMetricsPort" . }}"
+            - name: EDGE_RESOLVER_INTERVAL
+              value: {{ .Values.resolver.interval | quote }}
+            - name: EDGE_RESOLVER_MAX_AGE
+              value: {{ .Values.resolver.maxAge | quote }}
+          # Ready while its index can be trusted: read once, and not older than maxAge. A pod
+          # that cannot read the store leaves the load balancer and the others keep serving.
+          # No liveness probe: a restart reads the same store with the same credentials.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: resolver-metrics
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resolver.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
       volumes:
         - name: caddyfile
           configMap:

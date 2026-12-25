@@ -181,6 +181,28 @@ extraScrapeConfigs: |
     {{- end }}
     scrape_interval: 30s
   {{- end }}
+  # The resolver beside Caddy in every loop-edge pod (charts/loop-edge, #1632), on its
+  # metrics port, labelled with its pod. Each pod keeps its own index, so each one is
+  # scraped. Where no fleet runs the job finds no pod.
+  - job_name: loop-edge-resolver
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names:
+            - loop-runtime-system
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        regex: loop-edge
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_container_port_name]
+        regex: resolver-metrics
+        action: keep
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+    scrape_interval: 30s
+    scrape_timeout: 10s
   {{- /*
     The public address of each cell's edge canary (infra/helm/edge-canary), in the
     environments whose store has no prober of its own outside the clusters:
