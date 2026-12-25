@@ -521,7 +521,7 @@ func buildAppPodSpec(ri renderScope, container k8sContainer) k8sPodSpec {
 		}
 	}
 	return k8sPodSpec{
-		ServiceAccountName:           "loop-runtime-app",
+		ServiceAccountName:           AppServiceAccountName,
 		AutomountServiceAccountToken: &falseVal,
 		PriorityClassName:            apiv1.PlanTier(ri.Plan).PriorityClass().Name,
 		SecurityContext: &k8sPodSecurityContext{

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/health/healthhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/secrets"
 	"github.com/getloopscale/loop-runtime/api/internal/sourcearchive"
@@ -89,7 +90,16 @@ func main() {
 		logger.Error("failed to create K8s managers", "error", err)
 		os.Exit(1)
 	}
-	envEnsurer := newEnvironmentEnsurer(cfg, k8sDeps, logger)
+	// Environments are created through one path, which needs the database to register an
+	// environment of a cell that delivers by operator: the creator and the ensurer are built
+	// once the database is up, or without it when there is none.
+	cellDeliveries, err := newCellDeliveryReader(cfg)
+	if err != nil {
+		logger.Error("failed to create the cell delivery reader", "error", err)
+		os.Exit(1)
+	}
+	var envCreator *environments.DeliveryRegistration
+	var envEnsurer *environments.EnvironmentEnsurer
 
 	dbDeps, err := setupDatabase(cfg, logger)
 	if err != nil {
@@ -179,6 +189,8 @@ func main() {
 		// through loop_runtime_worker. See internal/db/store/project_wrapper.go.
 		wireCrossTenantLookups(dbDeps, bgAdapter)
 		wirePlanEnforcement(dbDeps, bgAdapter, cfg.BillingStanding, logger)
+		envCreator = newEnvironmentCreator(k8sDeps, cellDeliveries, dbAdapter, dbDeps.PlanLimits)
+		envEnsurer = newEnvironmentEnsurer(cfg, k8sDeps, envCreator, logger)
 		projectCap := newProjectCapEnforcement(dbDeps.PlanLimiter, bgAdapter)
 		wireProjectCap(dbDeps.PostgresProjects, projectCap)
 		workflows, err = setupWorkflows(cfg, httpTransport, logger)
@@ -197,6 +209,10 @@ func main() {
 			orchDeps.ReleaseScaler.Capacity = cellCapacity
 		}
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
+	}
+	if envCreator == nil {
+		envCreator = newEnvironmentCreator(k8sDeps, cellDeliveries, nil, nil)
+		envEnsurer = newEnvironmentEnsurer(cfg, k8sDeps, envCreator, logger)
 	}
 
 	// Plan J-17 T1.3 — start the Argo step watcher in a background
@@ -291,7 +307,7 @@ func main() {
 
 	srvCfg := buildServerConfig(serverWiring{
 		cfg: cfg, dbAdapter: dbAdapter, crossTenant: bgAdapter, dbDeps: dbDeps, stores: stores,
-		orchDeps: orchDeps, ghDeps: ghDeps, k8sDeps: k8sDeps,
+		orchDeps: orchDeps, ghDeps: ghDeps, k8sDeps: k8sDeps, envCreator: envCreator,
 		cellRouter: cellRouter, cellStore: cellStore, capacity: cellCapacity,
 		domainHandler: domainHandler, buildHandler: buildHandler,
 		healthServices: healthServices, deployDependencies: deployDependencies, tokenValidator: authDeps.TokenValidator,

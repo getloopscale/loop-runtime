@@ -189,6 +189,29 @@ func isEnvMatch(entry apiv1.TenantEnvironmentEntry, envName, project string) boo
 // pointing the operator to project/env name choice — the operator-side
 // CRD validation provides the second defence-in-depth layer.
 func (m *TenantCRManager) AddEnvironment(ctx context.Context, tenantID, project, envName string) error {
+	return m.addEnvironmentEntry(ctx, tenantID, project, envName, nil)
+}
+
+// AddDeliveredEnvironment adds the entry of an environment its cell's operator delivers,
+// with the delivery record the tenant controller projects into the cell's registration. Like
+// AddEnvironment it returns ports.ErrEnvironmentExists when the (envName, project) pair is
+// already present, and changes nothing then: a record is written only with the entry it is
+// for.
+func (m *TenantCRManager) AddDeliveredEnvironment(ctx context.Context, tenantID, project, envName string, delivery apiv1.EnvironmentDelivery) error {
+	return m.addEnvironmentEntry(ctx, tenantID, project, envName, &delivery)
+}
+
+// TenantPlacement reads the cell the tenant is placed in and its plan from the Tenant CR. A
+// tenant without a CR has no placement yet: the CR is created with its first project.
+func (m *TenantCRManager) TenantPlacement(ctx context.Context, tenantID string) (cellID, plan string, err error) {
+	var t apiv1.Tenant
+	if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+		return "", "", fmt.Errorf("k8s: get tenant CR %q for its placement: %w", tenantID, err)
+	}
+	return t.Spec.CellID, string(t.Spec.Plan), nil
+}
+
+func (m *TenantCRManager) addEnvironmentEntry(ctx context.Context, tenantID, project, envName string, delivery *apiv1.EnvironmentDelivery) error {
 	// EC-4 pre-flight: reject combined namespace > 63 chars before the
 	// k8s round-trip. Legacy callers (project="") bypass this check —
 	// the legacy `loop-runtime-<tenant>-<env>` path is enforced elsewhere.
@@ -217,9 +240,10 @@ func (m *TenantCRManager) AddEnvironment(ctx context.Context, tenantID, project,
 		}
 
 		t.Spec.Environments = append(t.Spec.Environments, apiv1.TenantEnvironmentEntry{
-			Name:    envName,
-			Cluster: "workload",
-			Project: project,
+			Name:     envName,
+			Cluster:  "workload",
+			Project:  project,
+			Delivery: delivery,
 		})
 		return m.Client.Update(ctx, &t) // RetryOnConflict handles Conflict errors
 	})

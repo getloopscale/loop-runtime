@@ -85,8 +85,11 @@ type serverWiring struct {
 	orchDeps    *OrchestratorDeps
 	ghDeps      *GitHubDeps
 	k8sDeps     *K8sDeps
-	cellRouter  placement.Router
-	cellStore   *store.PostgresCellStore
+	// envCreator creates environments on the path their cell delivers by
+	// (newEnvironmentCreator).
+	envCreator *environments.DeliveryRegistration
+	cellRouter placement.Router
+	cellStore  *store.PostgresCellStore
 	// capacity measures the cells for placement and for the admission of
 	// deploys and scales (newCellCapacity). Nil builds one from crossTenant.
 	capacity       *placement.RoundRobinEngine
@@ -179,7 +182,7 @@ func baseServerConfig(w serverWiring) server.Config {
 // handler falls open without it, and it is absent only when there is no
 // database — the same condition that makes the routes it guards unreachable.
 func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler {
-	h := environmentshttp.NewEnvironmentHandler(w.k8sDeps.TenantCRMgr)
+	h := environmentshttp.NewEnvironmentHandler(deliveryAwareEnvironments{TenantCRManager: w.k8sDeps.TenantCRMgr, creator: w.envCreator})
 	if w.dbAdapter != nil {
 		h = h.WithKPILookup(&environmentsadapter.EnvKPILookup{DB: w.dbAdapter})
 		h = h.WithReadiness(&environmentsadapter.EnvReadinessLookup{DB: w.dbAdapter})
