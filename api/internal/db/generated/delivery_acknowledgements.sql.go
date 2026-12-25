@@ -47,15 +47,10 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 
 const deliveryCellObservation = `-- name: DeliveryCellObservation :one
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
-    (o.seen_at >= clock_timestamp() - make_interval(secs => $1::float8))::boolean AS available
+    (o.seen_at >= clock_timestamp() - o.observation_timeout)::boolean AS available
 FROM delivery_cell_observations o
-WHERE o.cell_id = $2
+WHERE o.cell_id = $1
 `
-
-type DeliveryCellObservationParams struct {
-	ObservationTimeoutSeconds float64 `json:"observation_timeout_seconds"`
-	CellID                    string  `json:"cell_id"`
-}
 
 type DeliveryCellObservationRow struct {
 	CellID             string             `json:"cell_id"`
@@ -66,9 +61,10 @@ type DeliveryCellObservationRow struct {
 }
 
 // The cell's observation (migration 000105): its session, latest report, and whether the
-// latest message of that report is within the observation timeout by the database's clock.
-func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, arg DeliveryCellObservationParams) (DeliveryCellObservationRow, error) {
-	row := db.QueryRow(ctx, deliveryCellObservation, arg.ObservationTimeoutSeconds, arg.CellID)
+// latest message of that report is within the session's observation timeout by the
+// database's clock.
+func (q *Queries) DeliveryCellObservation(ctx context.Context, db DBTX, cellID string) (DeliveryCellObservationRow, error) {
+	row := db.QueryRow(ctx, deliveryCellObservation, cellID)
 	var i DeliveryCellObservationRow
 	err := row.Scan(
 		&i.CellID,
@@ -143,45 +139,51 @@ const deliveryProgressDeadline = `-- name: DeliveryProgressDeadline :one
 SELECT e.inflight_operation_id, s.progress_operation_id,
     (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
     s.progress_counted_seq,
-    COALESCE((EXTRACT(EPOCH FROM clock_timestamp() - o.seen_at) * 1000000)::bigint, -1)::bigint AS observation_age_us,
+    (o.cell_id IS NOT NULL)::boolean AS observed,
+    COALESCE((EXTRACT(EPOCH FROM GREATEST(clock_timestamp() - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
+    COALESCE((EXTRACT(EPOCH FROM o.observation_timeout) * 1000000)::bigint, 0)::bigint AS observation_timeout_us,
     (o.cell_id IS NOT NULL
-     AND o.seen_at >= clock_timestamp() - make_interval(secs => $1::float8)
+     AND o.seen_at >= clock_timestamp() - o.observation_timeout
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
      AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable
 FROM delivery_environments e
 JOIN delivery_cell_states s ON s.environment_uid = e.environment_uid AND s.cell_id = e.cell_id
 LEFT JOIN delivery_cell_observations o ON o.cell_id = s.cell_id
-WHERE e.tenant_id = $2 AND e.environment_uid = $3
+WHERE e.tenant_id = $1 AND e.environment_uid = $2
 `
 
 type DeliveryProgressDeadlineParams struct {
-	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
-	TenantID                  string      `json:"tenant_id"`
-	EnvironmentUid            pgtype.UUID `json:"environment_uid"`
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
 }
 
 type DeliveryProgressDeadlineRow struct {
-	InflightOperationID pgtype.UUID `json:"inflight_operation_id"`
-	ProgressOperationID pgtype.UUID `json:"progress_operation_id"`
-	ConsumedUs          int64       `json:"consumed_us"`
-	ProgressCountedSeq  int64       `json:"progress_counted_seq"`
-	ObservationAgeUs    int64       `json:"observation_age_us"`
-	Decidable           bool        `json:"decidable"`
+	InflightOperationID  pgtype.UUID `json:"inflight_operation_id"`
+	ProgressOperationID  pgtype.UUID `json:"progress_operation_id"`
+	ConsumedUs           int64       `json:"consumed_us"`
+	ProgressCountedSeq   int64       `json:"progress_counted_seq"`
+	Observed             bool        `json:"observed"`
+	ObservationAgeUs     int64       `json:"observation_age_us"`
+	ObservationTimeoutUs int64       `json:"observation_timeout_us"`
+	Decidable            bool        `json:"decidable"`
 }
 
 // Request pool: the progress deadline of the environment's operation in flight in its cell
 // (migration 000105): decidable when the cell is observed and its current session counted
 // the environment's full status for that operation. observation_age_us is the time since
-// the cell's latest message, -1 for a cell that never reported.
+// the cell's latest message, 0 when the clock is behind it; observed is whether the cell
+// ever reported.
 func (q *Queries) DeliveryProgressDeadline(ctx context.Context, db DBTX, arg DeliveryProgressDeadlineParams) (DeliveryProgressDeadlineRow, error) {
-	row := db.QueryRow(ctx, deliveryProgressDeadline, arg.ObservationTimeoutSeconds, arg.TenantID, arg.EnvironmentUid)
+	row := db.QueryRow(ctx, deliveryProgressDeadline, arg.TenantID, arg.EnvironmentUid)
 	var i DeliveryProgressDeadlineRow
 	err := row.Scan(
 		&i.InflightOperationID,
 		&i.ProgressOperationID,
 		&i.ConsumedUs,
 		&i.ProgressCountedSeq,
+		&i.Observed,
 		&i.ObservationAgeUs,
+		&i.ObservationTimeoutUs,
 		&i.Decidable,
 	)
 	return i, err
@@ -234,24 +236,23 @@ const reportDeliveryStatus = `-- name: ReportDeliveryStatus :one
 SELECT delivery_report_status($1::text, $2::uuid, $3::bigint,
     $4::text, $5::bigint, $6::bigint, $7::bigint, $8::bigint,
     $9::boolean, $10::text, $11::uuid, $12::bigint,
-    $13::jsonb, $14::float8)::text AS outcome
+    $13::jsonb)::text AS outcome
 `
 
 type ReportDeliveryStatusParams struct {
-	CellID                    string      `json:"cell_id"`
-	EnvironmentUid            pgtype.UUID `json:"environment_uid"`
-	Version                   int64       `json:"version"`
-	ResourceUid               string      `json:"resource_uid"`
-	Epoch                     int64       `json:"epoch"`
-	Revision                  int64       `json:"revision"`
-	Generation                int64       `json:"generation"`
-	ObservedGeneration        int64       `json:"observed_generation"`
-	Ready                     bool        `json:"ready"`
-	SnapshotDigest            string      `json:"snapshot_digest"`
-	SessionID                 pgtype.UUID `json:"session_id"`
-	ReportSeq                 int64       `json:"report_seq"`
-	Components                []byte      `json:"components"`
-	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
+	CellID             string      `json:"cell_id"`
+	EnvironmentUid     pgtype.UUID `json:"environment_uid"`
+	Version            int64       `json:"version"`
+	ResourceUid        string      `json:"resource_uid"`
+	Epoch              int64       `json:"epoch"`
+	Revision           int64       `json:"revision"`
+	Generation         int64       `json:"generation"`
+	ObservedGeneration int64       `json:"observed_generation"`
+	Ready              bool        `json:"ready"`
+	SnapshotDigest     string      `json:"snapshot_digest"`
+	SessionID          pgtype.UUID `json:"session_id"`
+	ReportSeq          int64       `json:"report_seq"`
+	Components         []byte      `json:"components"`
 }
 
 // tenantpredicate:exempt
@@ -270,7 +271,6 @@ func (q *Queries) ReportDeliveryStatus(ctx context.Context, db DBTX, arg ReportD
 		arg.SessionID,
 		arg.ReportSeq,
 		arg.Components,
-		arg.ObservationTimeoutSeconds,
 	)
 	var outcome string
 	err := row.Scan(&outcome)
@@ -279,16 +279,15 @@ func (q *Queries) ReportDeliveryStatus(ctx context.Context, db DBTX, arg ReportD
 
 const reportDeliveryUnobservable = `-- name: ReportDeliveryUnobservable :one
 SELECT delivery_report_unobservable($1::text, $2::uuid, $3::uuid,
-    $4::bigint, $5::text, $6::float8)::text AS outcome
+    $4::bigint, $5::text)::text AS outcome
 `
 
 type ReportDeliveryUnobservableParams struct {
-	CellID                    string      `json:"cell_id"`
-	EnvironmentUid            pgtype.UUID `json:"environment_uid"`
-	SessionID                 pgtype.UUID `json:"session_id"`
-	ReportSeq                 int64       `json:"report_seq"`
-	Reason                    string      `json:"reason"`
-	ObservationTimeoutSeconds float64     `json:"observation_timeout_seconds"`
+	CellID         string      `json:"cell_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	SessionID      pgtype.UUID `json:"session_id"`
+	ReportSeq      int64       `json:"report_seq"`
+	Reason         string      `json:"reason"`
 }
 
 // tenantpredicate:exempt
@@ -300,7 +299,6 @@ func (q *Queries) ReportDeliveryUnobservable(ctx context.Context, db DBTX, arg R
 		arg.SessionID,
 		arg.ReportSeq,
 		arg.Reason,
-		arg.ObservationTimeoutSeconds,
 	)
 	var outcome string
 	err := row.Scan(&outcome)

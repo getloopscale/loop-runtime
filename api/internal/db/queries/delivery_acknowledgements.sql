@@ -13,7 +13,7 @@ SELECT delivery_acknowledge_command(@cell_id::text, @id::uuid, @claim_id::uuid, 
 SELECT delivery_report_status(@cell_id::text, @environment_uid::uuid, @version::bigint,
     @resource_uid::text, @epoch::bigint, @revision::bigint, @generation::bigint, @observed_generation::bigint,
     @ready::boolean, @snapshot_digest::text, @session_id::uuid, @report_seq::bigint,
-    @components::jsonb, @observation_timeout_seconds::float8)::text AS outcome;
+    @components::jsonb)::text AS outcome;
 
 -- tenantpredicate:exempt
 -- name: ObserveDeliveryCell :one
@@ -25,13 +25,14 @@ SELECT delivery_observe_cell(@cell_id::text, @session_id::uuid, @report_seq::big
 -- name: ReportDeliveryUnobservable :one
 -- Worker pool: the agent could not observe the environment in this report (migration 000105).
 SELECT delivery_report_unobservable(@cell_id::text, @environment_uid::uuid, @session_id::uuid,
-    @report_seq::bigint, @reason::text, @observation_timeout_seconds::float8)::text AS outcome;
+    @report_seq::bigint, @reason::text)::text AS outcome;
 
 -- name: DeliveryCellObservation :one
 -- The cell's observation (migration 000105): its session, latest report, and whether the
--- latest message of that report is within the observation timeout by the database's clock.
+-- latest message of that report is within the session's observation timeout by the
+-- database's clock.
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
-    (o.seen_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8))::boolean AS available
+    (o.seen_at >= clock_timestamp() - o.observation_timeout)::boolean AS available
 FROM delivery_cell_observations o
 WHERE o.cell_id = @cell_id;
 
@@ -39,13 +40,16 @@ WHERE o.cell_id = @cell_id;
 -- Request pool: the progress deadline of the environment's operation in flight in its cell
 -- (migration 000105): decidable when the cell is observed and its current session counted
 -- the environment's full status for that operation. observation_age_us is the time since
--- the cell's latest message, -1 for a cell that never reported.
+-- the cell's latest message, 0 when the clock is behind it; observed is whether the cell
+-- ever reported.
 SELECT e.inflight_operation_id, s.progress_operation_id,
     (EXTRACT(EPOCH FROM s.progress_consumed) * 1000000)::bigint AS consumed_us,
     s.progress_counted_seq,
-    COALESCE((EXTRACT(EPOCH FROM clock_timestamp() - o.seen_at) * 1000000)::bigint, -1)::bigint AS observation_age_us,
+    (o.cell_id IS NOT NULL)::boolean AS observed,
+    COALESCE((EXTRACT(EPOCH FROM GREATEST(clock_timestamp() - o.seen_at, interval '0')) * 1000000)::bigint, 0)::bigint AS observation_age_us,
+    COALESCE((EXTRACT(EPOCH FROM o.observation_timeout) * 1000000)::bigint, 0)::bigint AS observation_timeout_us,
     (o.cell_id IS NOT NULL
-     AND o.seen_at >= clock_timestamp() - make_interval(secs => @observation_timeout_seconds::float8)
+     AND o.seen_at >= clock_timestamp() - o.observation_timeout
      AND s.progress_counted_session IS NOT DISTINCT FROM o.observation_session
      AND s.progress_operation_id IS NOT DISTINCT FROM e.inflight_operation_id)::boolean AS decidable
 FROM delivery_environments e

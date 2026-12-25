@@ -9,8 +9,9 @@
 -- one (Lose and Connect). Nothing counted in one session gives credit in the next.
 --
 -- The cell is observed (the model's avail) while the latest message of its session's
--- latest report, the report's opening or one of its statuses, is within the observation
--- timeout, by this database's clock: a long pass that keeps reporting keeps the cell
+-- latest report, the report's opening or one of its statuses, is within the session's
+-- observation timeout, by this database's clock. The timeout is the session's, set when it
+-- opened, so every call and every reader judges the same session by the same timeout: a long pass that keeps reporting keeps the cell
 -- observed. An environment of the cell is decidable only once the session carried the
 -- environment's full status for the operation in flight (EnvObserved, CheckOpDecidable):
 -- an environment the cell has not reported in the session, or last reported as
@@ -26,8 +27,11 @@
 -- cannot observe the environment ends the interval (ResetOnUnavailable). The instants of
 -- a cell's reports never go back, even when the database's clock does, so no slice of
 -- the clock is counted twice; a clock that steps back counts nothing until it passes
--- the latest instant again. The slice ends at the report's instant, so the same report
--- counted again adds nothing. The delivery deadline, before the acknowledgement, is not
+-- the latest instant again. The first slice of an operation starts when its status first
+-- arrives, after the cell acknowledged it, never at a report opened before. A report
+-- that the environment could not be observed holds it back for that report and every
+-- earlier one: a full status of the same report counts nothing. The slice ends at the
+-- report's instant, so the same report counted again adds nothing. The delivery deadline, before the acknowledgement, is not
 -- counted yet (#1481).
 BEGIN;
 
@@ -41,6 +45,8 @@ CREATE TABLE delivery_cell_observations (
     reported_at         TIMESTAMPTZ NOT NULL,
     -- The latest message of the latest report: what keeps the cell observed.
     seen_at             TIMESTAMPTZ NOT NULL,
+    -- The session's observation timeout, set when it opened.
+    observation_timeout INTERVAL    NOT NULL CHECK (observation_timeout > interval '0'),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (seen_at >= reported_at)
 );
@@ -206,8 +212,9 @@ BEGIN
     -- The cell's first report. Of two first reports at once one inserts, and the other
     -- waits for it and goes on below with the row it wrote.
     INSERT INTO public.delivery_cell_observations AS o (cell_id, session_id, observation_session,
-        report_seq, reported_at, seen_at, updated_at)
-    VALUES (p_cell_id, p_session_id, 1, p_report_seq, clock_timestamp(), clock_timestamp(), clock_timestamp())
+        report_seq, reported_at, seen_at, observation_timeout, updated_at)
+    VALUES (p_cell_id, p_session_id, 1, p_report_seq, clock_timestamp(), clock_timestamp(),
+        make_interval(secs => p_observation_timeout_seconds), clock_timestamp())
     ON CONFLICT (cell_id) DO NOTHING
     RETURNING * INTO obs;
     IF FOUND THEN
@@ -217,7 +224,7 @@ BEGIN
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
     now_ := GREATEST(clock_timestamp(), obs.reported_at);
-    silent := obs.seen_at < clock_timestamp() - make_interval(secs => p_observation_timeout_seconds);
+    silent := obs.seen_at < clock_timestamp() - obs.observation_timeout;
     IF obs.session_id = p_session_id THEN
         IF p_report_seq < obs.report_seq THEN
             RETURN 'stale';
@@ -226,6 +233,8 @@ BEGIN
         END IF;
         UPDATE public.delivery_cell_observations o
         SET observation_session = CASE WHEN silent THEN o.observation_session + 1 ELSE o.observation_session END,
+            observation_timeout = CASE WHEN silent THEN make_interval(secs => p_observation_timeout_seconds)
+                ELSE o.observation_timeout END,
             report_seq = p_report_seq, reported_at = now_, seen_at = now_,
             updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
@@ -240,6 +249,7 @@ BEGIN
     END IF;
     UPDATE public.delivery_cell_observations o
     SET session_id = p_session_id, observation_session = o.observation_session + 1,
+        observation_timeout = make_interval(secs => p_observation_timeout_seconds),
         report_seq = p_report_seq, reported_at = now_, seen_at = now_,
         updated_at = clock_timestamp()
     WHERE o.cell_id = p_cell_id;
@@ -253,7 +263,7 @@ DROP FUNCTION delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, B
 CREATE FUNCTION delivery_report_status(p_cell_id TEXT, p_environment_uid UUID, p_version BIGINT,
     p_resource_uid TEXT, p_epoch BIGINT, p_revision BIGINT, p_generation BIGINT,
     p_observed_generation BIGINT, p_ready BOOLEAN, p_snapshot_digest TEXT,
-    p_session_id UUID, p_report_seq BIGINT, p_components JSONB, p_observation_timeout_seconds FLOAT8)
+    p_session_id UUID, p_report_seq BIGINT, p_components JSONB)
 RETURNS TEXT
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -267,7 +277,7 @@ BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_report_status');
     IF num_nulls(p_cell_id, p_environment_uid, p_version, p_resource_uid, p_epoch, p_revision,
                  p_generation, p_observed_generation, p_ready, p_snapshot_digest,
-                 p_session_id, p_report_seq, p_components, p_observation_timeout_seconds) > 0 THEN
+                 p_session_id, p_report_seq, p_components) > 0 THEN
         RAISE EXCEPTION 'delivery_report_status takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
     -- Version 0 is what delivery_status_versions returns before the first acknowledgement;
@@ -275,9 +285,17 @@ BEGIN
     IF p_resource_uid = '' OR octet_length(p_resource_uid) > 128 OR p_version < 0 OR p_epoch < 1
        OR p_revision < 1 OR p_generation < 1 OR p_observed_generation < 0
        OR p_snapshot_digest !~ '^[0-9a-f]{64}$' OR p_report_seq < 1
-       OR jsonb_typeof(p_components) <> 'array' OR jsonb_array_length(p_components) > 64
-       OR p_observation_timeout_seconds <= 0 THEN
-        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, a digest that is not hex SHA-256, a report below 1, components that are not an array of at most 64, or a timeout that is not positive'
+       OR jsonb_typeof(p_components) <> 'array' OR jsonb_array_length(p_components) > 64 THEN
+        RAISE EXCEPTION 'delivery_report_status: an empty UID or one above 128 bytes, a version below 0, an epoch, revision or generation below 1, an observed generation below 0, a digest that is not hex SHA-256, a report below 1, or components that are not an array of at most 64'
+            USING ERRCODE = 'LD006';
+    END IF;
+    -- Each component as the release's status holds it (operators/api/v1, ComponentStatus):
+    -- the seven fields and no other, the names unique.
+    IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_components) e(c)
+               WHERE NOT public.delivery_component_is_whole(c))
+       OR (SELECT count(DISTINCT c->>'name') FROM jsonb_array_elements(p_components) e(c))
+          <> jsonb_array_length(p_components) THEN
+        RAISE EXCEPTION 'delivery_report_status: a component that is not the seven fields of a release component, or a repeated name'
             USING ERRCODE = 'LD006';
     END IF;
     SELECT * INTO st FROM public.delivery_cell_states s
@@ -314,17 +332,22 @@ BEGIN
 
     -- The progress deadline. The status counts only in the session's latest report and
     -- while the cell is observed; it then keeps the cell observed. It counts for the
-    -- operation in flight only when the cell acknowledged that operation's revision, for
-    -- the time from the last report counted in the same session to this one; the first
-    -- report of a session, or of the operation, gets no credit.
+    -- operation in flight only when the cell acknowledged that operation's revision, and
+    -- not in a report that said the environment could not be observed. It counts the time
+    -- from the last report counted in the same session to this one; the first report of
+    -- a session gets no credit, and the first status of an operation starts its slice at
+    -- its own arrival, after the acknowledgement.
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
     IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq
-       OR obs.seen_at < clock_timestamp() - make_interval(secs => p_observation_timeout_seconds) THEN
+       OR obs.seen_at < clock_timestamp() - obs.observation_timeout THEN
         RETURN outcome;
     END IF;
     UPDATE public.delivery_cell_observations o
     SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
     WHERE o.cell_id = p_cell_id;
+    IF st.unobservable_session = obs.observation_session AND st.unobservable_seq >= p_report_seq THEN
+        RETURN outcome;
+    END IF;
     SELECT e.inflight_operation_id INTO op FROM public.delivery_environments e
     JOIN public.delivery_revisions r ON r.environment_uid = e.environment_uid
         AND r.revision = st.acked_revision AND r.operation_id = e.inflight_operation_id
@@ -336,61 +359,94 @@ BEGIN
     SET progress_consumed = CASE
             WHEN st.progress_operation_id IS DISTINCT FROM op THEN interval '0'
             WHEN st.progress_counted_session = obs.observation_session
-            THEN st.progress_consumed + (obs.reported_at - st.progress_counted_at)
+            THEN st.progress_consumed + GREATEST(obs.reported_at - st.progress_counted_at, interval '0')
             ELSE st.progress_consumed END,
+        progress_counted_at = CASE
+            WHEN st.progress_operation_id IS DISTINCT FROM op THEN GREATEST(obs.reported_at, clock_timestamp())
+            WHEN st.progress_counted_session = obs.observation_session
+            THEN GREATEST(st.progress_counted_at, obs.reported_at)
+            ELSE obs.reported_at END,
         progress_operation_id = op,
         progress_counted_session = obs.observation_session, progress_counted_seq = p_report_seq,
-        progress_counted_at = obs.reported_at, updated_at = clock_timestamp()
+        updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN outcome;
 END
 $$;
 
--- The agent could not observe the environment in this report, and says why. It carries
--- nothing of the environment: the status held and its version stay. It ends the
--- interval the deadline counts (ResetOnUnavailable): the environment is not decidable,
--- and the next report that carries it is a new reference. Outcomes: taken, or stale (no
--- acknowledgement of the environment in the cell, or not the session's latest report).
+-- The agent could not observe the environment in a report of the cell's current session,
+-- and says why. It carries nothing of the environment: the status held and its version
+-- stay. It ends the interval the deadline counts (ResetOnUnavailable): the environment is
+-- not decidable, and only a status of a later report counts again. A report later than
+-- the last one counted for the environment is taken even when a later report opened
+-- since; the model's Blinds. Outcomes: taken, or stale (no acknowledgement of the
+-- environment in the cell, another session, a report not opened yet, or one no later than
+-- the last report counted for the environment).
 CREATE FUNCTION delivery_report_unobservable(p_cell_id TEXT, p_environment_uid UUID,
-    p_session_id UUID, p_report_seq BIGINT, p_reason TEXT, p_observation_timeout_seconds FLOAT8)
+    p_session_id UUID, p_report_seq BIGINT, p_reason TEXT)
 RETURNS TEXT
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+    st public.delivery_cell_states;
     obs public.delivery_cell_observations;
 BEGIN
     PERFORM public.delivery_worker_call_alone('delivery_report_unobservable');
-    IF num_nulls(p_cell_id, p_environment_uid, p_session_id, p_report_seq, p_reason, p_observation_timeout_seconds) > 0 THEN
+    IF num_nulls(p_cell_id, p_environment_uid, p_session_id, p_report_seq, p_reason) > 0 THEN
         RAISE EXCEPTION 'delivery_report_unobservable takes no NULL argument' USING ERRCODE = 'LD006';
     END IF;
-    IF p_report_seq < 1 OR p_observation_timeout_seconds <= 0 OR p_reason NOT IN ('DUPLICATE_REGISTRATION',
+    IF p_report_seq < 1 OR p_reason NOT IN ('DUPLICATE_REGISTRATION',
             'APP_NAMESPACE_AMBIGUOUS', 'RELEASE_MISSING', 'READ_FAILED') THEN
-        RAISE EXCEPTION 'delivery_report_unobservable: report % must be at least 1, the timeout % s positive, and % a reason',
-            p_report_seq, p_observation_timeout_seconds, p_reason USING ERRCODE = 'LD006';
+        RAISE EXCEPTION 'delivery_report_unobservable: report % must be at least 1 and % a reason',
+            p_report_seq, p_reason USING ERRCODE = 'LD006';
     END IF;
-    PERFORM 1 FROM public.delivery_cell_states s
+    SELECT * INTO st FROM public.delivery_cell_states s
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id
     FOR UPDATE;
     IF NOT FOUND THEN
         RETURN 'stale';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
-    IF NOT FOUND OR obs.session_id <> p_session_id OR obs.report_seq <> p_report_seq THEN
+    IF NOT FOUND OR obs.session_id <> p_session_id OR p_report_seq > obs.report_seq
+       OR (st.progress_counted_session = obs.observation_session AND st.progress_counted_seq >= p_report_seq) THEN
         RETURN 'stale';
     END IF;
-    IF obs.seen_at >= clock_timestamp() - make_interval(secs => p_observation_timeout_seconds) THEN
+    IF p_report_seq = obs.report_seq AND obs.seen_at >= clock_timestamp() - obs.observation_timeout THEN
         UPDATE public.delivery_cell_observations o
         SET seen_at = GREATEST(o.seen_at, clock_timestamp()), updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
     END IF;
     UPDATE public.delivery_cell_states s
-    SET unobservable_session = obs.observation_session, unobservable_seq = p_report_seq,
+    SET unobservable_session = obs.observation_session,
+        unobservable_seq = CASE WHEN st.unobservable_session = obs.observation_session
+            THEN GREATEST(st.unobservable_seq, p_report_seq) ELSE p_report_seq END,
         unobservable_reason = p_reason, progress_counted_session = NULL, progress_counted_at = NULL,
         updated_at = clock_timestamp()
     WHERE s.environment_uid = p_environment_uid AND s.cell_id = p_cell_id;
     RETURN 'taken';
 END
+$$;
+
+-- Whether c is a component as the release's status holds it: the seven fields, the
+-- names, roles and reasons of the CRD's patterns, a state of its enum, and the epoch,
+-- revision and generation integers from 1 that a BIGINT holds.
+CREATE FUNCTION delivery_component_is_whole(c JSONB)
+RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT jsonb_typeof(c) = 'object'
+       AND (SELECT count(*) FROM jsonb_object_keys(c)) = 7
+       AND c ?& ARRAY['name', 'role', 'epoch', 'revision', 'generation', 'state', 'reason']
+       AND jsonb_typeof(c->'name') = 'string' AND (c->>'name') ~ '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+       AND jsonb_typeof(c->'role') = 'string' AND (c->>'role') ~ '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+       AND jsonb_typeof(c->'state') = 'string'
+       AND (c->>'state') IN ('Ready', 'Progressing', 'Stalled', 'Unknown', 'Paused')
+       AND jsonb_typeof(c->'reason') = 'string' AND (c->>'reason') ~ '^[A-Za-z]([A-Za-z0-9_,:]{0,126}[A-Za-z0-9_])?$'
+       AND (SELECT bool_and(jsonb_typeof(c->k) = 'number' AND (c->>k) ~ '^[1-9][0-9]{0,18}$'
+                            AND (c->>k)::numeric <= 9223372036854775807)
+            FROM unnest(ARRAY['epoch', 'revision', 'generation']) k)
 $$;
 
 -- Privileges, as in 000093: the serving roles write these tables only through the
@@ -402,12 +458,13 @@ REVOKE ALL ON delivery_cell_observations, delivery_cell_observation_sessions FRO
 REVOKE ALL ON delivery_cell_observations, delivery_cell_observation_sessions FROM loop_runtime_worker;
 GRANT SELECT ON delivery_cell_observations, delivery_cell_observation_sessions TO loop_runtime_worker;
 REVOKE ALL ON FUNCTION delivery_observe_cell(TEXT, UUID, BIGINT, FLOAT8),
-    delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB, FLOAT8),
-    delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT, FLOAT8)
+    delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB),
+    delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT),
+    delivery_component_is_whole(JSONB)
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION delivery_observe_cell(TEXT, UUID, BIGINT, FLOAT8),
-    delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB, FLOAT8),
-    delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT, FLOAT8)
+    delivery_report_status(TEXT, UUID, BIGINT, TEXT, BIGINT, BIGINT, BIGINT, BIGINT, BOOLEAN, TEXT, UUID, BIGINT, JSONB),
+    delivery_report_unobservable(TEXT, UUID, UUID, BIGINT, TEXT)
     TO loop_runtime_worker;
 
 DO $$

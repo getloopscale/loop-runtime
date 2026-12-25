@@ -243,14 +243,24 @@ func TestGatewayBoundsTheBodyOfAReply(t *testing.T) {
 	if status, raw, err := g.post(t, g.client(&cell0), path, padded(4097)); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
 		t.Fatalf("4097 bytes: %d %s, %v, want 400 invalid_request", status, raw, err)
 	}
-	// A status has room for its components: its own bound.
+	// A status has room for its components: its own bound, 32 KiB.
 	status := replyBodies["/v1/cell/statuses"]
 	pad := func(n int) string { return status + strings.Repeat(" ", n-len(status)) }
-	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(cellapi.MaxStatusRequestBytes)); err != nil || code != http.StatusOK {
-		t.Fatalf("status of %d bytes: %d %s, %v, want 200", cellapi.MaxStatusRequestBytes, code, raw, err)
+	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(32<<10)); err != nil || code != http.StatusOK {
+		t.Fatalf("status of 32 KiB: %d %s, %v, want 200", code, raw, err)
 	}
-	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(cellapi.MaxStatusRequestBytes+1)); err != nil || code != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
-		t.Fatalf("status of %d bytes: %d %s, %v, want 400 invalid_request", cellapi.MaxStatusRequestBytes+1, code, raw, err)
+	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", pad(32<<10+1)); err != nil || code != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+		t.Fatalf("status of 32 KiB and 1 byte: %d %s, %v, want 400 invalid_request", code, raw, err)
+	}
+	// 65 components fit in the bytes and are still refused.
+	component := `{"name":"c%d","role":"r","epoch":1,"revision":1,"generation":1,"state":"Ready","reason":"A"}`
+	var many []string
+	for i := range cellapi.MaxComponents + 1 {
+		many = append(many, fmt.Sprintf(component, i))
+	}
+	tooMany := strings.Replace(status, `"components":[`, `"components":[`+strings.Join(many, ",")+`,`, 1)
+	if code, raw, err := g.post(t, g.client(&cell0), "/v1/cell/statuses", tooMany); err != nil || code != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+		t.Fatalf("status of %d components: %d %s, %v, want 400 invalid_request", cellapi.MaxComponents+2, code, raw, err)
 	}
 	if got := g.outbox.recorded(); len(got) != 2 {
 		t.Fatalf("the outbox acted on %d replies, want the two within their bounds", len(got))

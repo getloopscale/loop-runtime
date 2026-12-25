@@ -205,7 +205,9 @@ type DeliveryStatus struct {
 	SnapshotDigest     string
 	// SessionID and ReportSeq name the report of the cell's observation session the status
 	// belongs to (CellReport). A status counts toward the environment's progress deadline
-	// only in the session's latest report, once.
+	// only in the session's latest report, once. They are the report's, not the content's:
+	// the status held is the release at its version, whoever read it (StatusVersion), so
+	// CellStates returns them empty.
 	SessionID string
 	ReportSeq int64
 	// Components is the health of each component of the release, as the cell's operator

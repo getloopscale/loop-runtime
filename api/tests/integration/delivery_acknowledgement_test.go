@@ -570,9 +570,9 @@ func TestDeliveryAcknowledgementsAreWrittenOnlyThroughTheFunctions(t *testing.T)
 	}
 	for _, q := range []string{
 		`SELECT delivery_acknowledge_command('cell-0', gen_random_uuid(), gen_random_uuid(), 'uid-x', 1, $1)`,
-		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 1, 'uid-x', 1, 1, 1, 1, true, $1, gen_random_uuid(), 1, '[]', 30)`,
+		`SELECT delivery_report_status('cell-0', gen_random_uuid(), 1, 'uid-x', 1, 1, 1, 1, true, $1, gen_random_uuid(), 1, '[]')`,
 		`SELECT delivery_observe_cell('cell-0', gen_random_uuid(), 1, 30) WHERE $1 <> ''`,
-		`SELECT delivery_report_unobservable('cell-0', gen_random_uuid(), gen_random_uuid(), 1, 'READ_FAILED', 30) WHERE $1 <> ''`,
+		`SELECT delivery_report_unobservable('cell-0', gen_random_uuid(), gen_random_uuid(), 1, 'READ_FAILED') WHERE $1 <> ''`,
 		`SELECT delivery_status_versions('cell-0', ARRAY[gen_random_uuid()]) WHERE $1 <> ''`,
 	} {
 		_, err := f.request.Exec(asTenant(doutTenant), q, strings.Repeat("a", 64))
@@ -734,10 +734,10 @@ func TestDeliveryAcknowledgementFunctionsRefuseNullArguments(t *testing.T) {
 			{lit("uid-1"), "text"}, {"1", "bigint"}, {lit(digest), "text"}}},
 		{"delivery_report_status", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {"1", "bigint"}, {lit("uid-1"), "text"},
 			{"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"1", "bigint"}, {"true", "boolean"}, {lit(digest), "text"},
-			{lit(fixtureObservationSession), "uuid"}, {"1", "bigint"}, {lit("[]"), "jsonb"}, {"30", "float8"}}},
+			{lit(fixtureObservationSession), "uuid"}, {"1", "bigint"}, {lit("[]"), "jsonb"}}},
 		{"delivery_observe_cell", []arg{{lit("cell-0"), "text"}, {lit(fixtureObservationSession), "uuid"}, {"1", "bigint"}, {"30", "float8"}}},
 		{"delivery_report_unobservable", []arg{{lit("cell-0"), "text"}, {lit(env.UID), "uuid"}, {lit(fixtureObservationSession), "uuid"},
-			{"1", "bigint"}, {lit("READ_FAILED"), "text"}, {"30", "float8"}}},
+			{"1", "bigint"}, {lit("READ_FAILED"), "text"}}},
 		{"delivery_status_versions", []arg{{lit("cell-0"), "text"}, {"ARRAY[" + lit(env.UID) + "::uuid]", "uuid[]"}}},
 	}
 	before := f.deliveryTenantRows(t, doutTenant)
@@ -803,7 +803,7 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 		{"malformed digest", "uid-1", 1, "x"},
 		{"upper-case digest", "uid-1", 1, strings.ToUpper(d)},
 	}
-	status := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, $4, $5, $6, $7, true, $8, $9::uuid, $10, $11::jsonb, $12)`
+	status := `SELECT delivery_report_status('cell-0', $1::uuid, $2, $3, $4, $5, $6, $7, true, $8, $9::uuid, $10, $11::jsonb)`
 	statuses := []struct {
 		name                      string
 		version                   int64
@@ -812,20 +812,30 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 		digest                    string
 		seq                       int64
 		components                string
-		timeout                   float64
 	}{
-		{"empty UID", 1, "", 1, 1, 1, 1, d, 1, "[]", 30},
-		{"UID above 128 bytes", 1, long, 1, 1, 1, 1, d, 1, "[]", 30},
-		{"version -1", -1, "uid-1", 1, 1, 1, 1, d, 1, "[]", 30},
-		{"epoch 0", 1, "uid-1", 0, 1, 1, 1, d, 1, "[]", 30},
-		{"revision 0", 1, "uid-1", 1, 0, 1, 1, d, 1, "[]", 30},
-		{"generation 0", 1, "uid-1", 1, 1, 0, 0, d, 1, "[]", 30},
-		{"observed generation -1", 1, "uid-1", 1, 1, 1, -1, d, 1, "[]", 30},
-		{"malformed digest", 1, "uid-1", 1, 1, 1, 1, "x", 1, "[]", 30},
-		{"report 0", 1, "uid-1", 1, 1, 1, 1, d, 0, "[]", 30},
-		{"components not an array", 1, "uid-1", 1, 1, 1, 1, d, 1, "{}", 30},
-		{"65 components", 1, "uid-1", 1, 1, 1, 1, d, 1, "[" + strings.TrimSuffix(strings.Repeat("{},", 65), ",") + "]", 30},
-		{"timeout 0", 1, "uid-1", 1, 1, 1, 1, d, 1, "[]", 0},
+		{"empty UID", 1, "", 1, 1, 1, 1, d, 1, "[]"},
+		{"UID above 128 bytes", 1, long, 1, 1, 1, 1, d, 1, "[]"},
+		{"version -1", -1, "uid-1", 1, 1, 1, 1, d, 1, "[]"},
+		{"epoch 0", 1, "uid-1", 0, 1, 1, 1, d, 1, "[]"},
+		{"revision 0", 1, "uid-1", 1, 0, 1, 1, d, 1, "[]"},
+		{"generation 0", 1, "uid-1", 1, 1, 0, 0, d, 1, "[]"},
+		{"observed generation -1", 1, "uid-1", 1, 1, 1, -1, d, 1, "[]"},
+		{"malformed digest", 1, "uid-1", 1, 1, 1, 1, "x", 1, "[]"},
+		{"report 0", 1, "uid-1", 1, 1, 1, 1, d, 0, "[]"},
+		{"components not an array", 1, "uid-1", 1, 1, 1, 1, d, 1, "{}"},
+		{"65 components", 1, "uid-1", 1, 1, 1, 1, d, 1, "[" + strings.TrimSuffix(strings.Repeat("{},", 65), ",") + "]"},
+		{"a component that is a string", 1, "uid-1", 1, 1, 1, 1, d, 1, `["web"]`},
+		{"an empty component", 1, "uid-1", 1, 1, 1, 1, d, 1, `[{}]`},
+		{"a component with a field more", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"extra":1`)},
+		{"a component name the CRD refuses", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"name":"Web"`)},
+		{"a component role the CRD refuses", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"role":""`)},
+		{"a component state the CRD refuses", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"state":"Done"`)},
+		{"a component reason the CRD refuses", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"reason":"not ready"`)},
+		{"a component epoch 0", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"epoch":0`)},
+		{"a component revision as text", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"revision":"1"`)},
+		{"a component generation above a BIGINT", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"generation":9223372036854775808`)},
+		{"a component generation that is not whole", 1, "uid-1", 1, 1, 1, 1, d, 1, componentJSON(`"generation":1.5`)},
+		{"a repeated component name", 1, "uid-1", 1, 1, 1, 1, d, 1, "[" + componentJSON("")[1:len(componentJSON(""))-1] + "," + componentJSON("")[1:len(componentJSON(""))-1] + "]"},
 	}
 	before := f.deliveryTenantRows(t, doutTenant)
 	for _, c := range acks {
@@ -835,7 +845,7 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 	}
 	for _, c := range statuses {
 		if _, err := f.worker.Exec(context.Background(), status, env.UID, c.version, c.uid, c.epoch, c.rev, c.gen, c.observed, c.digest,
-			fixtureObservationSession, c.seq, c.components, c.timeout); !isDeliverySQLState(err, "LD006") {
+			fixtureObservationSession, c.seq, c.components); !isDeliverySQLState(err, "LD006") {
 			t.Errorf("status with %s: %v, want LD006", c.name, err)
 		}
 	}
@@ -851,9 +861,8 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 	for name, q := range map[string]string{
 		"observation report 0":     `SELECT delivery_observe_cell('cell-0', ` + sess + `, 0, 30)`,
 		"observation timeout 0":    `SELECT delivery_observe_cell('cell-0', ` + sess + `, 1, 0)`,
-		"unobservable report 0":    `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 0, 'READ_FAILED', 30)`,
-		"unobservable reason none": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'GONE', 30)`,
-		"unobservable timeout 0":   `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'READ_FAILED', 0)`,
+		"unobservable report 0":    `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 0, 'READ_FAILED')`,
+		"unobservable reason none": `SELECT delivery_report_unobservable('cell-0', '` + env.UID + `', ` + sess + `, 1, 'GONE')`,
 	} {
 		if _, err := f.worker.Exec(context.Background(), q); !isDeliverySQLState(err, "LD006") {
 			t.Errorf("%s: %v, want LD006", name, err)
@@ -868,4 +877,23 @@ func TestDeliveryAcknowledgementFunctionsRefuseInvalidArguments(t *testing.T) {
 func isDeliverySQLState(err error, code string) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == code
+}
+
+// componentJSON is one release component as JSON, with override replacing or adding one
+// field.
+func componentJSON(override string) string {
+	fields := map[string]string{"name": `"web"`, "role": `"server-direct"`, "epoch": "1", "revision": "1",
+		"generation": "1", "state": `"Ready"`, "reason": `"Available"`}
+	extra := ""
+	if override != "" {
+		key, value, _ := strings.Cut(override, ":")
+		key = strings.Trim(key, `"`)
+		if _, ok := fields[key]; ok {
+			fields[key] = value
+		} else {
+			extra = "," + override
+		}
+	}
+	return `[{"name":` + fields["name"] + `,"role":` + fields["role"] + `,"epoch":` + fields["epoch"] + `,"revision":` + fields["revision"] +
+		`,"generation":` + fields["generation"] + `,"state":` + fields["state"] + `,"reason":` + fields["reason"] + extra + `}]`
 }
