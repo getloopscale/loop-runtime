@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -200,6 +201,14 @@ func pendingOperationsDown(t *testing.T, owner interface {
 		}
 		return tx.Commit(ctx)
 	}
+	// The migrations above 000113 go first and come back after it: one may replace a
+	// function 000113 defines.
+	above := migrationsDownAbove(t, 113)
+	for _, down := range above {
+		if err := apply(down); err != nil {
+			t.Fatalf("%s: %v", down, err)
+		}
+	}
 	if err := apply("000113_delivery_pending_operations.down.sql"); err != nil {
 		t.Fatalf("000113 down: %v", err)
 	}
@@ -212,6 +221,14 @@ func pendingOperationsDown(t *testing.T, owner interface {
 		if !applied {
 			if err := apply("000113_delivery_pending_operations.up.sql"); err != nil {
 				t.Errorf("000113 up again: %v", err)
+				return
+			}
+		}
+		for i := len(above) - 1; i >= 0; i-- {
+			up := strings.TrimSuffix(above[i], ".down.sql") + ".up.sql"
+			if err := apply(up); err != nil {
+				t.Errorf("%s again: %v", up, err)
+				return
 			}
 		}
 	})

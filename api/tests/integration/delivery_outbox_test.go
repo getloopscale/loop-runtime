@@ -101,6 +101,9 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_environments WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM releases WHERE tenant_id IN ($1, $2) AND build_id LIKE 'bld-dout-%'`,
+			`DELETE FROM builds WHERE tenant_id IN ($1, $2) AND id LIKE 'bld-dout-%'`,
+			`DELETE FROM projects WHERE tenant_id IN ($1, $2) AND id LIKE 'prj-dout-%'`,
 		} {
 			if _, err := tx.Exec(ctx, q, doutTenant, doutOther); err != nil {
 				t.Errorf("cleanup %q: %v", q, err)
