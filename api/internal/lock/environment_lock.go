@@ -72,37 +72,13 @@ func WithEnvironmentLock[T any](ctx context.Context, pool *pgxpool.Pool, tenant,
 		_ = tx.Rollback(ctx)
 	}()
 
-	// Set lock timeout to 5 seconds (spec section 4.2).
-	// SET LOCAL scopes the setting to this transaction only.
-	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
-		return zero, fmt.Errorf("lock: set lock_timeout: %w", err)
-	}
-
-	// MEET-2026-03-31-024: Set tenant context for RLS enforcement.
-	// All queries inside this transaction will be scoped to this tenant.
-	// This is defense-in-depth: even if a query forgets WHERE tenant_id,
-	// the RLS policy enforces isolation.
-	// Uses set_config() with parameterized value ($1) instead of SET LOCAL
-	// to avoid string concatenation in SQL.
-	if tenant != "" {
-		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenant); err != nil {
-			return zero, fmt.Errorf("lock: set tenant_id for RLS: %w", err)
-		}
-	}
-
-	// Acquire the transaction-scoped advisory lock.
-	// hashtext() converts the composite key string to int4 for pg_advisory_xact_lock.
-	lockKey := fmt.Sprintf("%s:%s:%s", tenant, project, env)
 	lockStart := time.Now()
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", lockKey); err != nil {
-		if isLockTimeoutError(err) {
-			metrics.LockConflicts.WithLabelValues(tenant, env).Inc()
+	if err := HoldEnvironmentLock(ctx, tx, tenant, project, env); err != nil {
+		if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
 			span.SetStatus(codes.Error, "lock timeout")
-			return zero, loopruntimeerrors.ErrLockTimeout
 		}
-		return zero, fmt.Errorf("lock: acquire advisory lock: %w", err)
+		return zero, err
 	}
-	metrics.LockAcquired.WithLabelValues(tenant, env).Inc()
 
 	// Execute the caller's function within the locked transaction.
 	// On panic: defer above handles rollback; we recover and re-panic
@@ -149,4 +125,42 @@ func isLockTimeoutError(err error) bool {
 		return pgErr.Code == "55P03"
 	}
 	return false
+}
+
+// HoldEnvironmentLock takes the environment's lock in tx, a READ COMMITTED transaction the
+// caller runs and commits: the same lock_timeout, tenant scope and advisory lock as
+// WithEnvironmentLock, for a caller whose transaction is begun and repeated by another
+// helper (store.InDeliveryWorkerTransaction). The lock is held until tx ends; a lock not
+// taken within the timeout is ErrLockTimeout.
+func HoldEnvironmentLock(ctx context.Context, tx Tx, tenant, project, env string) error {
+	// Set lock timeout to 5 seconds (spec section 4.2).
+	// SET LOCAL scopes the setting to this transaction only.
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
+		return fmt.Errorf("lock: set lock_timeout: %w", err)
+	}
+
+	// MEET-2026-03-31-024: Set tenant context for RLS enforcement.
+	// All queries inside this transaction will be scoped to this tenant.
+	// This is defense-in-depth: even if a query forgets WHERE tenant_id,
+	// the RLS policy enforces isolation.
+	// Uses set_config() with parameterized value ($1) instead of SET LOCAL
+	// to avoid string concatenation in SQL.
+	if tenant != "" {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tenant); err != nil {
+			return fmt.Errorf("lock: set tenant_id for RLS: %w", err)
+		}
+	}
+
+	// Acquire the transaction-scoped advisory lock.
+	// hashtext() converts the composite key string to int4 for pg_advisory_xact_lock.
+	lockKey := fmt.Sprintf("%s:%s:%s", tenant, project, env)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", lockKey); err != nil {
+		if isLockTimeoutError(err) {
+			metrics.LockConflicts.WithLabelValues(tenant, env).Inc()
+			return loopruntimeerrors.ErrLockTimeout
+		}
+		return fmt.Errorf("lock: acquire advisory lock: %w", err)
+	}
+	metrics.LockAcquired.WithLabelValues(tenant, env).Inc()
+	return nil
 }

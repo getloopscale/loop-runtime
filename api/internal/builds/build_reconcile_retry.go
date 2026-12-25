@@ -98,8 +98,28 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 				"release_status", existingRelease.Status)
 			r.failBuild(ctx, build, release.FailureReasonOf(existingRelease), release.FormatBuildFailureReason(existingRelease))
 			return
+		case "READY":
+			// A READY release that a delivery operation names was recorded in the
+			// transaction that asked for its deploy: the deploy was asked for, and only
+			// marking the build was lost. A READY release of GitOps waits for its push.
+			delivered, lookupErr := r.releaseDelivered(ctx, existingRelease)
+			if lookupErr != nil {
+				r.logger.Error("reconcile loop: failed to read whether the release was delivered through the outbox",
+					"build_id", build.ID, "release_id", existingRelease.ID, "error", lookupErr)
+				return
+			}
+			if delivered {
+				r.logger.Info("reconcile loop: release delivered through the outbox, completing build",
+					"build_id", build.ID, "release_id", existingRelease.ID)
+				r.completeBuild(ctx, build)
+				return
+			}
+			r.logger.Debug("reconcile loop: release in transient state, skipping",
+				"build_id", build.ID, "release_id", existingRelease.ID,
+				"release_status", existingRelease.Status)
+			return
 		default:
-			// Release in transient state (READY, PENDING) — wait for it to resolve
+			// Release in transient state (PENDING): wait for it to resolve
 			r.logger.Debug("reconcile loop: release in transient state, skipping",
 				"build_id", build.ID, "release_id", existingRelease.ID,
 				"release_status", existingRelease.Status)
@@ -230,4 +250,13 @@ func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, cod
 		r.logger.Error("reconcile loop: failed to transition build",
 			"build_id", build.ID, "error", err)
 	}
+}
+
+// releaseDelivered reports whether a delivery operation names the release. Without a
+// DeliveredReleases the loop delivers only through GitOps, and no release is.
+func (r *BuildReconcileLoop) releaseDelivered(ctx context.Context, release *db.Release) (bool, error) {
+	if r.deliveredReleases == nil {
+		return false, nil
+	}
+	return r.deliveredReleases.ReleaseHasDeliveryOperation(ctx, release.TenantID, release.ID)
 }
