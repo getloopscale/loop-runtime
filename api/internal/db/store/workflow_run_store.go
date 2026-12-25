@@ -55,6 +55,8 @@ var workflowRunFunctionErrors = map[string]error{
 	"LD007": ports.ErrRunWorkerCallNotAlone,
 	// The environment left Serving after a database restore (migration 000104).
 	"LD020": ports.ErrRunEnvironmentRecovering,
+	// The environment's deletion is recorded: it takes no workflow request (migration 000116).
+	"LD040": ports.ErrDeliveryEnvironmentDeleting,
 }
 
 func workflowRunError(what string, err error) error {

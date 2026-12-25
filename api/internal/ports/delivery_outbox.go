@@ -98,6 +98,9 @@ var (
 	// cell or UID, a UID above 128 bytes, a number below its floor, a digest that is not a
 	// hex SHA-256 or a negative delay. Sending it again cannot succeed.
 	ErrDeliveryInvalidRequest = errors.New("the delivery request is malformed")
+	// ErrDeliveryEnvironmentDeleting is returned for a revision of an environment whose
+	// deletion is recorded (migration 000116): nothing is delivered to it after its deletion.
+	ErrDeliveryEnvironmentDeleting = errors.New("the delivery environment is being deleted")
 	// ErrDeliveryWorkerCallNotAlone is returned when the worker calls a delivery function
 	// in a transaction that already wrote or locked a row. Each of the worker's calls runs
 	// in a transaction of its own (migration 000098), so that no call holds a command or a
@@ -262,4 +265,39 @@ type DeliveryCellState struct {
 	// Status is the last accepted status, of the acknowledged key; nil before the first one
 	// and after an acknowledgement.
 	Status *DeliveryStatus
+}
+
+// DeliveryDeletionRequest asks for the deletion of an environment in every cell that may
+// hold it (migration 000116).
+type DeliveryDeletionRequest struct {
+	TenantID       string
+	EnvironmentUID string
+	// OperationID identifies the request: the same ID and digest get the deletion already
+	// recorded; the same ID with another digest is refused. Another ID gets the deletion
+	// already recorded too: an environment has one deletion.
+	OperationID string
+	// RequestDigest is the hex SHA-256 of the canonical form of what was asked.
+	RequestDigest string
+}
+
+// DeliveryDeletion is the recorded deletion of an environment.
+type DeliveryDeletion struct {
+	EnvironmentUID string
+	OperationID    string
+	Revision       int64
+	PlacementEpoch int64
+	// Replayed is true when the deletion was recorded before this request.
+	Replayed bool
+	// Completed is true once every cell confirmed its retirement: the environment is
+	// deleted and environment.deleted was written.
+	Completed bool
+}
+
+// DeliveryDeletionCell is the deletion of an environment in one cell.
+type DeliveryDeletionCell struct {
+	CellID         string
+	PlacementEpoch int64
+	Revision       int64
+	// Confirmed is true once the cell confirmed its retirement at this key or a newer one.
+	Confirmed bool
 }
