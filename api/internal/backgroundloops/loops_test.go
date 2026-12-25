@@ -13,6 +13,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
 	"github.com/getloopscale/loop-runtime/api/internal/orchestrationbreaker"
@@ -159,5 +160,23 @@ func TestBuildAddsTheSourceCollectorOnlyWithAnObjectRemover(t *testing.T) {
 	}
 	if slices.Contains(without, "source-archive-reconciler") {
 		t.Errorf("loops without an object store = %v, want no reconciler", without)
+	}
+}
+
+// The build reconcile reads on the background pool whether a READY release was delivered
+// through the outbox; without it a build whose process stopped after the deploy committed
+// would wait on its release and fail at the attempt cap.
+func TestReconcileLoopReadsDeliveredReleasesOnTheWorkerPool(t *testing.T) {
+	// Arrange
+	worker := &db.PgxAdapter{}
+	d := Deps{WorkerPool: worker}
+
+	// Act
+	loop := newReconcileLoop(config.Config{BaseDomain: "example.test"}, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	// Assert
+	outbox, ok := loop.DeliveredReleases().(*store.PostgresDeliveryOutbox)
+	if !ok || outbox.DB != worker {
+		t.Fatalf("delivered releases = %#v, want the delivery outbox on the worker pool", loop.DeliveredReleases())
 	}
 }

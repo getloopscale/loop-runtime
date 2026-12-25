@@ -357,6 +357,12 @@ func (r *BuildReconcileLoop) WithDeliveredReleases(delivered DeliveredReleases) 
 	r.deliveredReleases = delivered
 }
 
+// DeliveredReleases is where the loop reads whether a READY release was delivered through
+// the outbox; nil when the loop delivers only through GitOps.
+func (r *BuildReconcileLoop) DeliveredReleases() DeliveredReleases {
+	return r.deliveredReleases
+}
+
 // resolvePlan is manifests.ResolveTenantPlan over the loop's lookup. A failed
 // lookup is an error: the build fails rather than deploy the app at the
 // starter priority, or with a body cap the next render would change.

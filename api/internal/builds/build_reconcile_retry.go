@@ -51,6 +51,13 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	r.activationAttempts.Store(build.ID, attempts)
 
 	if attempts > maxActivationAttempts {
+		// The cap counts failed activations; one that committed its deploy through the
+		// outbox on the last attempt, with the reply lost, is not a failure.
+		if r.deliveredReadyRelease(ctx, build) {
+			r.activationAttempts.Delete(build.ID)
+			r.completeBuild(ctx, build)
+			return
+		}
 		r.logger.Error("reconcile loop: activation exceeded max attempts, failing build",
 			"build_id", build.ID, "attempts", attempts, "max", maxActivationAttempts)
 		r.activationAttempts.Delete(build.ID)
@@ -259,4 +266,24 @@ func (r *BuildReconcileLoop) releaseDelivered(ctx context.Context, release *db.R
 		return false, nil
 	}
 	return r.deliveredReleases.ReleaseHasDeliveryOperation(ctx, release.TenantID, release.ID)
+}
+
+// deliveredReadyRelease reports whether the build's release is READY and named by a delivery
+// operation. A lookup that fails is logged and answers false.
+func (r *BuildReconcileLoop) deliveredReadyRelease(ctx context.Context, build *db.Build) bool {
+	existing, err := r.orch.FindReleaseForBuild(ctx, build.ID)
+	if err != nil || existing == nil || existing.Status != "READY" {
+		if err != nil {
+			r.logger.Error("reconcile loop: failed to look up the release of a build past the attempt cap",
+				"build_id", build.ID, "error", err)
+		}
+		return false
+	}
+	delivered, err := r.releaseDelivered(ctx, existing)
+	if err != nil {
+		r.logger.Error("reconcile loop: failed to read whether the release was delivered through the outbox",
+			"build_id", build.ID, "release_id", existing.ID, "error", err)
+		return false
+	}
+	return delivered
 }
