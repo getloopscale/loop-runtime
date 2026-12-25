@@ -26,12 +26,12 @@ import (
 // kept, shared by every test process of the machine. Unset, it is under os.TempDir().
 const chartCacheEnv = "CELLTEST_CHART_CACHE"
 
-// chartWorkingCopy is a copy of chart, in a directory of the test alone, with its file://
+// ChartWorkingCopy is a copy of chart, in a directory of the test alone, with its file://
 // dependencies built and, under a mutant (mutationtest.FilesEnv), its mutated files in
 // place. helm dependency build writes into the chart it builds, so it never runs on the chart
 // of the repository: test processes run in parallel (one per mutant, one per package), and
 // one building a chart while another renders it fails the second (#1503).
-func chartWorkingCopy(t testing.TB, chart string) string {
+func ChartWorkingCopy(t testing.TB, chart string) string {
 	t.Helper()
 	chart, err := filepath.Abs(chart)
 	if err != nil {
@@ -41,7 +41,14 @@ func chartWorkingCopy(t testing.TB, chart string) string {
 	if err != nil {
 		t.Fatalf("resolve the dependencies of chart %s: %v", chart, err)
 	}
-	dir := filepath.Join(t.TempDir(), filepath.Base(chart))
+	// os.MkdirTemp, not t.TempDir: a TestMain renders charts through a testing.TB of its own
+	// (the shared API server of deliveryagent), which only provides Cleanup.
+	tmp, err := os.MkdirTemp("", "celltest-chart-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+	dir := filepath.Join(tmp, filepath.Base(chart))
 	if err := os.CopyFS(dir, os.DirFS(resolved)); err != nil {
 		t.Fatalf("copy chart %s: %v", chart, err)
 	}

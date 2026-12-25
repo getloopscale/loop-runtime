@@ -207,12 +207,8 @@ func chartGeneration(t *testing.T) int {
 func chartCopy(t *testing.T, want int, column string) string {
 	t.Helper()
 	src := filepath.Join(celltest.ChartsDir(), "loop-runtime-crds")
-	// HelmTemplate builds the chart's file:// dependency into its charts/ directory.
-	celltest.HelmTemplate(t, "loop-runtime-crds", src, "--values", filepath.Join(src, "values-cell.yaml"))
-	dir := filepath.Join(t.TempDir(), "loop-runtime-crds")
-	if err := os.CopyFS(dir, os.DirFS(src)); err != nil {
-		t.Fatal(err)
-	}
+	// A copy of the chart with its file:// dependency built, outside the repository.
+	dir := celltest.ChartWorkingCopy(t, src)
 	tmpl := releaseTemplate(dir)
 	b, err := os.ReadFile(tmpl) //nolint:gosec // G304: the copy this test made
 	if err != nil {
