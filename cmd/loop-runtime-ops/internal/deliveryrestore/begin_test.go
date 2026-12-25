@@ -284,3 +284,42 @@ func TestRestoreWithGenerationZeroCallsNothing(t *testing.T) {
 		t.Errorf("generation 0: err = %v, bound calls %v, database calls %v", err, calls, db.began)
 	}
 }
+
+// on is a bound in retention at n on timeline tl, carrying the timelines given.
+func on(tl uint32, n uint64, carried ...uint32) Version {
+	return Version{Position: Position{Timeline: tl, LSN: at(n).LSN}, Locked: true, Timelines: carried}
+}
+
+// Every bound is judged, not only the first or the newest, and every timeline it carries
+// (Codex review round 3 of #1551).
+func TestRestoreJudgesEveryBoundAndEveryTimelineItCarries(t *testing.T) {
+	end1 := Position{Timeline: 1, LSN: at(3).LSN}
+	end2 := Position{Timeline: 2, LSN: at(3).LSN}
+	for name, c := range map[string]struct {
+		end      Position
+		versions []Version
+	}{
+		"a middle bound on another timeline":         {end1, []Version{on(1, 1, 1), on(2, 2, 2), on(1, 3, 1)}},
+		"an older bound on a lower timeline":         {end2, []Version{on(1, 1, 1), on(2, 2, 2)}},
+		"another timeline carried second":            {end2, []Version{on(2, 2, 2, 1)}},
+		"another timeline carried by the newest":     {end1, []Version{on(1, 1, 1), on(1, 2, 1, 2)}},
+		"a bound past a fence, above the replay end": {end1, []Version{on(1, 2, 1), fence, on(1, 5, 1), fence}},
+		"a bound that carries nothing":               {end2, []Version{on(2, 3)}},
+		"a bound that drops its own timeline":        {end2, []Version{on(2, 3, 1)}},
+		"a refresh that dropped the other timeline":  {end2, []Version{on(2, 3, 1, 2), on(2, 3, 2)}},
+		"a refresh that carries nothing":             {end2, []Version{on(2, 3, 1, 2), on(2, 3)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, calls := begin(t, c.end, c.versions...)
+			requireRecovery(t, res, calls)
+		})
+	}
+}
+
+func TestCompleteRestoreReportsTheBoundAndTheReplayEnd(t *testing.T) {
+	res, calls := begin(t, at(3), bound(at(2)), fence)
+	requireComplete(t, res, calls)
+	if res.Bound != at(2) || res.ReplayEnd != at(3) {
+		t.Errorf("result %+v: want bound %s and replay end %s", res, at(2), at(3))
+	}
+}

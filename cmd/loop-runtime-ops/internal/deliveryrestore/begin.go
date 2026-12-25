@@ -140,6 +140,21 @@ func judge(versions []Version, end Position) Result {
 			res.Why = fmt.Sprintf("a bound is on timeline %d and the replay ended on timeline %d", v.Position.Timeline, end.Timeline)
 			return res
 		}
+		// Every bound carries the timelines before it, its own included. One that does not
+		// lost what an older bound said, and one that names another timeline says that
+		// timeline may hold a confirmed commit past its fork.
+		if !carries(v.Timelines, v.Position.Timeline) {
+			res.Bound = v.Position
+			res.Why = fmt.Sprintf("the bound %s does not carry its own timeline", v.Position)
+			return res
+		}
+		for _, tl := range v.Timelines {
+			if tl != end.Timeline {
+				res.Bound = v.Position
+				res.Why = fmt.Sprintf("a bound was written on timeline %d and the replay ended on timeline %d: that timeline may hold a confirmed commit past its fork", tl, end.Timeline)
+				return res
+			}
+		}
 		if newest != nil && v.Position.LSN < newest.Position.LSN {
 			// The writer's conditional PUTs make the bounds grow in write order; a lower one
 			// after a higher one means that guarantee broke, and retention no longer tells
@@ -155,12 +170,6 @@ func judge(versions []Version, end Position) Result {
 		return res
 	}
 	res.Bound = newest.Position
-	for _, tl := range newest.Timelines {
-		if tl != end.Timeline {
-			res.Why = fmt.Sprintf("a bound was written on timeline %d and the replay ended on timeline %d: that timeline may hold a confirmed commit past its fork", tl, end.Timeline)
-			return res
-		}
-	}
 	switch {
 	case !newest.Locked:
 		res.Why = fmt.Sprintf("the newest bound left, %s, is out of retention: a newer one may have been deleted", newest.Position)
@@ -170,4 +179,13 @@ func judge(versions []Version, end Position) Result {
 		res.HistoryComplete = true
 	}
 	return res
+}
+
+func carries(timelines []uint32, timeline uint32) bool {
+	for _, tl := range timelines {
+		if tl == timeline {
+			return true
+		}
+	}
+	return false
 }

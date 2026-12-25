@@ -191,6 +191,8 @@ TypeOK ==
 CompleteHoldsConfirmed == decision = "complete" => confirmed <= replayEnd
 \* The same, judged by the archive and not by the replay's end.
 CompleteContainsConfirmedHistory == decision = "complete" => (1..confirmed) \subseteq archived
+\* The replay ends where the archive stops being contiguous, whatever the decision.
+ContiguousReplay == decision # "none" => replayEnd \in Contiguous
 
 \* Witnesses, which the safe model must violate.
 CompleteAfterConfirmingUnreached == ~(decision = "complete" /\ confirmed > 0)
