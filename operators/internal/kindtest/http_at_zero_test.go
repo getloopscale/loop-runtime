@@ -7,6 +7,7 @@ package kindtest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -109,6 +110,57 @@ func interceptorProbe(ctx context.Context, app scaletozero.App) error {
 		return nil
 	}
 	return fmt.Errorf("no interceptor pod matching %s in %s has an address", interceptorSelector, interceptorNamespace)
+}
+
+// interceptorPending sums the requests of the app's InterceptorRoute on every interceptor
+// pod, from the add-on's /queue on the admin port the pod's KEDA_HTTP_ADMIN_PORT names. The
+// add-on keys its counts by the InterceptorRoute's namespace and name (pkg/queue, v0.16.1).
+func interceptorPending(ctx context.Context, app scaletozero.App) (int64, error) {
+	kube, err := kubernetes.NewForConfig(adminCfg)
+	if err != nil {
+		return 0, err
+	}
+	pods, err := kube.CoreV1().Pods(interceptorNamespace).List(ctx, metav1.ListOptions{LabelSelector: interceptorSelector})
+	if err != nil {
+		return 0, err
+	}
+	key := app.Namespace + "/" + app.InterceptorRoute.GetName()
+	var pending int64
+	read := 0
+	for _, p := range pods.Items {
+		if p.Status.PodIP == "" || p.DeletionTimestamp != nil {
+			continue
+		}
+		port := ""
+		for _, c := range p.Spec.Containers {
+			for _, e := range c.Env {
+				if e.Name == "KEDA_HTTP_ADMIN_PORT" {
+					port = e.Value
+				}
+			}
+		}
+		if port == "" {
+			return 0, fmt.Errorf("interceptor pod %s sets no KEDA_HTTP_ADMIN_PORT", p.Name)
+		}
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + net.JoinHostPort(p.Status.PodIP, port) + "/queue")
+		if err != nil {
+			return 0, err
+		}
+		var counts map[string]struct {
+			Concurrency int `json:"Concurrency"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&counts)
+		_ = resp.Body.Close()
+		if err != nil {
+			return 0, fmt.Errorf("interceptor pod %s answered an unreadable /queue: %w", p.Name, err)
+		}
+		pending += int64(counts[key].Concurrency)
+		read++
+	}
+	if read == 0 {
+		return 0, fmt.Errorf("no interceptor pod has an address")
+	}
+	return pending, nil
 }
 
 // drive calls step until it reports done, failing the test past d.
@@ -214,7 +266,7 @@ func TestHTTPAddonUsesOperatorScaledObject(t *testing.T) {
 	})
 	before := uids(t, s.ns, "web")
 
-	mode := scaletozero.Mode{Writer: s.w, Reader: operatorAPI, Chain: s.chain(), Routers: operatorRouters(t), Probe: interceptorProbe}
+	mode := scaletozero.Mode{Writer: s.w, Reader: operatorAPI, Chain: s.chain(), Routers: operatorRouters(t), Probe: interceptorProbe, Pending: interceptorPending}
 	drive(t, "enter HTTP at zero", 5*time.Minute, func(ctx context.Context) (bool, error) { return mode.Enter(ctx, app) })
 
 	if !interceptorRouteExists(t, s.ns, "web") {
