@@ -22,7 +22,6 @@ func TestCoreReadsLokiAtTheBuildClustersAddress(t *testing.T) {
 		"preprod":           "http://internal-loki-test.us-east-1.elb.amazonaws.com",
 		"standalone-public": "http://host.k3d.internal:30120",
 		"dev":               "http://172.18.0.3:30094",
-		"drill":             "http://loki-internal.drill.drill.getloopscale.com:3100",
 		"prod":              "http://loki.loop-runtime-platform.internal:3100",
 	} {
 		t.Run(env, func(t *testing.T) {
@@ -57,7 +56,7 @@ func TestCoreLeavesLokiOutUntilTheBuildSyncNamesIt(t *testing.T) {
 // and returns the Loki URL each is given ("" when none).
 func coreLokiAddresses(t *testing.T, env string, extraEnv []string) (grafana, api string) {
 	t.Helper()
-	outputs := append(append(append([]string{}, helmfileBuildEnv...), uniqueEnvOutputs(env)...), drillDatabaseEnv...)
+	outputs := append(append(append([]string{}, helmfileBuildEnv...), uniqueEnvOutputs(env)...), managedDatabaseEnv...)
 	outputs = append(outputs, extraEnv...)
 	dir := t.TempDir()
 	helmfileRun(t, outputs, "-f", "infra/helmfile/core.helmfile.yaml.gotmpl", "-e", env,

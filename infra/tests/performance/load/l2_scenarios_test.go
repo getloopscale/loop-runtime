@@ -22,7 +22,7 @@ import (
 //
 // CTO Golden Rule #2: support 20k tenants, target 50k. L1 validated
 // 10-concurrent on local k3d (the limit of a workstation). L2
-// validates 50-concurrent on a real cloud cluster (pulumi-drill).
+// validates 50-concurrent on a real cloud cluster.
 //
 // All scenarios use the RealDeployHarness. Gated on LOOP_RUNTIME_REAL_DEPLOY=1
 // + LOOP_RUNTIME_LOAD_LEVEL=l2 (or "all"). NEVER run against production or
@@ -50,25 +50,19 @@ func requireL2Harness(t *testing.T) *RealDeployHarness {
 	if level != "l2" && level != "all" {
 		t.Skipf("L2 scenarios are gated — set LOOP_RUNTIME_LOAD_LEVEL=l2 (got %q). "+
 			"L2 stresses 50-concurrent and MUST run against a real cloud "+
-			"cluster (pulumi-drill), NOT local k3d.", level)
+			"cluster, NOT local k3d.", level)
 	}
 
 	// EC-3 pre-flight: verify cluster has enough memory.
 	if err := l2EnsureClusterCapacity(t); err != nil {
 		t.Fatalf("L2 pre-flight FAILED: %v\n\n"+
-			"Either scale up the drill cluster OR override concurrency "+
+			"Either scale up the cluster OR override concurrency "+
 			"via LOOP_RUNTIME_L2_CONCURRENCY=<n>. Do NOT proceed against an "+
 			"under-provisioned cluster — pod schedule failures will "+
 			"mask real concurrency bugs.", err)
 	}
 
-	// Plan 2026-05-16 T3.1: prefer LOOP_RUNTIME_DRILL_API_URL when running against
-	// drill prod-identical stack (per skill /drill-test). Fallback to
-	// LOOP_RUNTIME_API_URL for backward compat with non-drill runs.
-	apiURL := os.Getenv("LOOP_RUNTIME_DRILL_API_URL")
-	if apiURL == "" {
-		apiURL = os.Getenv("LOOP_RUNTIME_API_URL")
-	}
+	apiURL := os.Getenv("LOOP_RUNTIME_API_URL")
 	harness, err := NewRealDeployHarness(RealDeployConfig{
 		APIURL:      apiURL,
 		AppDomain:   os.Getenv("LOOP_RUNTIME_APP_DOMAIN"),
@@ -138,7 +132,7 @@ func l2EnsureClusterCapacity(t *testing.T) error {
 	if totalGib < requiredGib {
 		return fmt.Errorf("cluster has %d Gi allocatable memory, "+
 			"need >= %d Gi for concurrency=%d (%d Gi per tenant). "+
-			"Either scale up the drill cluster OR reduce "+
+			"Either scale up the cluster OR reduce "+
 			"LOOP_RUNTIME_L2_CONCURRENCY", totalGib, requiredGib, concurrency, perTenant)
 	}
 	return nil
@@ -192,7 +186,7 @@ func TestL2_1_FiftyConcurrentDeploys(t *testing.T) {
 	if v := os.Getenv("LOOP_RUNTIME_L2_CONCURRENCY"); v != "" {
 		n, _ = strconv.Atoi(v)
 	}
-	t.Logf("L2.1 — %d concurrent deploys (drill cluster)", n)
+	t.Logf("L2.1 — %d concurrent deploys ", n)
 
 	// Provision distinct tenants first so the lock contention is
 	// across-build (not within same-tenant which would just

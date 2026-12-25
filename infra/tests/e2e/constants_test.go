@@ -130,9 +130,6 @@ const (
 	// e2eBaseDomainLocal is the local k3d base domain.
 	e2eBaseDomainLocal = "loop-runtime.local"
 
-	// e2eBaseDomainDrill is the drill DOKS base domain (CF wildcard A record).
-	e2eBaseDomainDrill = "drill.getloopscale.com"
-
 	// mgmtKubeContext is the kubectl context for the management cluster.
 	mgmtKubeContext = "k3d-loop-runtime-core"
 

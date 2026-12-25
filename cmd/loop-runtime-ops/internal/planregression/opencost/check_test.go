@@ -151,9 +151,9 @@ func TestValuesSchema_Valid(t *testing.T) {
 }
 
 // TestEnvStubs_AllEnvsHaveOpenCostFile — per-env override stubs exist
-// for all 5 environments (consistent with prometheus/grafana pattern).
+// for all 4 environments (consistent with prometheus/grafana pattern).
 func TestEnvStubs_AllEnvsHaveOpenCostFile(t *testing.T) {
-	envs := []string{"dev", "drill", "prod", "standalone", "standalone-multi"}
+	envs := []string{"dev", "prod", "standalone", "standalone-multi"}
 	for _, env := range envs {
 		p := filepath.Join(repoRoot, "infra/helmfile/values", env, "opencost.yaml.gotmpl")
 		abs, _ := filepath.Abs(p)

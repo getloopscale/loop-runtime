@@ -40,16 +40,8 @@ else
   set --
 fi
 
-# Plan 2026-05-16 T2.4 — parameterize cluster reference for drill.
-#
-# Two modes:
-#   1. Local k3d (default): kubectl --context k3d-loop-runtime-core
-#   2. Drill DOKS:          kubectl --kubeconfig <DRILL_KUBECONFIG>
-#
-# Drill mode triggered when DRILL_KUBECONFIG env var is set + readable.
-# This avoids hardcoding `k3d-loop-runtime-core` (which doesn't exist in drill DOKS
-# kubeconfig) and prevents the current-context drift surface that caused
-# finding-2026-05-16-drill-teardown-kubeconfig-orphan.md.
+# The cluster is named by its kubectl context (CORE_CONTEXT), so the script
+# never depends on the current-context of the caller's kubeconfig.
 
 CORE_CONTEXT="${CORE_CONTEXT:-k3d-loop-runtime-core}"
 NAMESPACE="${NAMESPACE:-loop-runtime-system}"
@@ -65,28 +57,17 @@ fi
 PG_DB="${PG_DB:-loop_runtime}"
 PG_HOST="${PG_HOST:-postgresql.${NAMESPACE}.svc.cluster.local}"
 PG_PORT="${PG_PORT:-5432}"
-# SSL mode — local k3d bitnami uses sslmode=disable; DO managed PG REQUIRES
-# sslmode=require (DSN handshake fails otherwise). Drill helmfile bootstrap
-# wrapper sets PG_SSLMODE=require explicitly. Default preserves local k3d.
-# L2-unlock plan T2.1.bis (EC-02 MUST FIX).
+# SSL mode: local k3d uses sslmode=disable; a managed PG needs sslmode=require
+# (the DSN handshake fails otherwise), so its caller sets PG_SSLMODE.
 PG_SSLMODE="${PG_SSLMODE:-disable}"
 # Use the K8s Service DNS so this works regardless of pod IP rotation.
-# Drill sets PG_HOST + PG_PORT to managed PG endpoint (Pulumi output).
+# A managed PG caller sets PG_HOST + PG_PORT to its endpoint.
 DSN_DEFAULT="postgres://${PG_USER}:${PG_PASS}@${PG_HOST}:${PG_PORT}/${PG_DB}?sslmode=${PG_SSLMODE}&x-migrations-table=schema_migrations"
 DSN="${DSN:-$DSN_DEFAULT}"
 
-# kctl: kubectl dispatcher. Selects --kubeconfig (drill) OR --context (local k3d)
-# based on DRILL_KUBECONFIG presence. Replaces direct `kubectl --context` calls.
+# kctl: kubectl against CORE_CONTEXT. Replaces direct `kubectl --context` calls.
 kctl() {
-  if [[ -n "${DRILL_KUBECONFIG:-}" ]]; then
-    if [[ ! -r "$DRILL_KUBECONFIG" ]]; then
-      echo "[run-migrations] ERROR: DRILL_KUBECONFIG not readable: $DRILL_KUBECONFIG" >&2
-      return 1
-    fi
-    command kubectl --kubeconfig "$DRILL_KUBECONFIG" "$@"
-  else
-    command kubectl --context "$CORE_CONTEXT" "$@"
-  fi
+  command kubectl --context "$CORE_CONTEXT" "$@"
 }
 
 log() { echo "[run-migrations] $*"; }

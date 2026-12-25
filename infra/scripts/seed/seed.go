@@ -234,31 +234,9 @@ ON CONFLICT (id) DO NOTHING;
 	return sql + bootstrap, nil
 }
 
-// kubectlArgs returns ["kubectl", "--kubeconfig", path] when DRILL_KUBECONFIG
-// is set (drill validation against DOKS), otherwise ["kubectl", "--context", ctx]
-// for local k3d. Plan 2026-05-19-drill-skills-rigor-restoration.
-//
-// Per-cluster kubeconfig resolution (drill multi-cluster):
-//   - mgmt: $DRILL_KUBECONFIG (default for any context not in DRILL_KUBECONFIG_DIR)
-//   - k3d-loop-runtime-build / k3d-loop-runtime-cell-0: $DRILL_KUBECONFIG_DIR/build.yaml /
-//     $DRILL_KUBECONFIG_DIR/runtime.yaml if DRILL_KUBECONFIG_DIR set, else
-//     defaults to mgmt kubeconfig.
+// kubectlArgs returns ["kubectl", "--context", ctx] for the local k3d cluster
+// the seed targets.
 func kubectlArgs(kubeContext string) []string {
-	dir := os.Getenv("DRILL_KUBECONFIG_DIR")
-	if dir != "" {
-		// Map well-known local k3d contexts to drill cluster kubeconfigs.
-		switch kubeContext {
-		case "k3d-loop-runtime-build":
-			return []string{"kubectl", "--kubeconfig", dir + "/build.yaml", "--insecure-skip-tls-verify"}
-		case "k3d-loop-runtime-cell-0":
-			return []string{"kubectl", "--kubeconfig", dir + "/runtime.yaml", "--insecure-skip-tls-verify"}
-		case "k3d-loop-runtime-core", "":
-			return []string{"kubectl", "--kubeconfig", dir + "/mgmt.yaml", "--insecure-skip-tls-verify"}
-		}
-	}
-	if kc := os.Getenv("DRILL_KUBECONFIG"); kc != "" {
-		return []string{"kubectl", "--kubeconfig", kc, "--insecure-skip-tls-verify"}
-	}
 	return []string{"kubectl", "--context", kubeContext}
 }
 

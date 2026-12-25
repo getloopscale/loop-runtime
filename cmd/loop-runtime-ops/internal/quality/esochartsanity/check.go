@@ -2,8 +2,8 @@
 // infra/helm/loop-runtime-external-secrets (plan 2026-06-02-loop-runtime-api-vault-
 // integration v1.8).
 //
-// Renders the chart across 5 canonical envs (vault-local + standalone-multi
-// + dev + drill + prod) and asserts 8 invariants that span the entire
+// Renders the chart across 4 canonical envs (vault-local + standalone-multi
+// + dev + prod) and asserts 8 invariants that span the entire
 // rendered output:
 //
 //  1. renders ExternalSecret CRs matching inventory count
@@ -11,7 +11,7 @@
 //  2. all metadata.name entries are unique (no duplicate target Secret names)
 //  3. all CRs have refreshInterval set
 //  4. all CRs reference the loop-runtime-secrets-secrets ClusterSecretStore
-//  5. chart renders successfully for standalone-multi + dev + drill + prod
+//  5. chart renders successfully for standalone-multi + dev + prod
 //  6. vaultBinaryOverride: loop-runtime-tenant-operator CR data block resolves
 //     GITEA_TOKEN from api/secrets/gitea/token
 //  7. envName empty fail-fast: rendering without envName → helm error
@@ -41,7 +41,7 @@ const (
 	valuesRelPath = "values.yaml"
 )
 
-var canonicalEnvs = []string{"standalone-multi", "dev", "drill", "prod"}
+var canonicalEnvs = []string{"standalone-multi", "dev", "prod"}
 
 // Config controls the check.
 type Config struct {
