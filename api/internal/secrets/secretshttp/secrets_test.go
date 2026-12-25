@@ -149,7 +149,7 @@ func TestSecretDelete_AcquiresEnvLock(t *testing.T) {
 // DELETE without ?environment= must 400 BEFORE the locker is consulted.
 // Rationale: with the locker wired (A1), an empty env produces lock key
 // "{tenant}:{project}:" (trailing colon) — two concurrent empty-env deletes
-// would contend on that bogus bucket → spurious DEPLOY_IN_PROGRESS 409s, and
+// would contend on that bogus bucket → spurious LOCK_TIMEOUT answers, and
 // store.Delete would match L19 PK rows that include the empty-env slot. The
 // guard at secrets.go:300-303 mirrors Set handler validation; this test
 // proves the guard fires AND that the locker is never invoked when env is

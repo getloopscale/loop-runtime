@@ -884,11 +884,10 @@ func (h *SecretHandler) Set(w http.ResponseWriter, r *http.Request) {
 		return setErr
 	})
 	if err != nil {
+		// The lock timed out and nothing was written: 503 LOCK_TIMEOUT with Retry-After,
+		// the answer every lock timeout gets (#1441).
 		if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
-			httpio.WriteJSON(w, http.StatusConflict, map[string]string{
-				"code":    "DEPLOY_IN_PROGRESS",
-				"message": "Another operation is in progress for this environment. Retry shortly.",
-			})
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout("another change to this environment holds its lock; send the request again"))
 			return
 		}
 		// #138 — a secrets backend that cannot encrypt is NOT a generic
@@ -997,8 +996,8 @@ func (h *SecretHandler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 	// Sprint A T1.1 EC-1: validate environment query param. Without this,
 	// with the locker wired, empty-env DELETEs produce lock key
 	// "{tenant}:{project}:" (trailing colon) — two concurrent empty-env
-	// deletes contend on that single bucket → bogus DEPLOY_IN_PROGRESS
-	// 409s, and the store.Delete matches L19 PK rows that include the
+	// deletes contend on that single bucket → bogus LOCK_TIMEOUT
+	// answers, and the store.Delete matches L19 PK rows that include the
 	// empty-env slot. Mirror the Set handler validation pattern.
 	if env == "" {
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrMissingField.Wrap("environment is required"))
@@ -1013,11 +1012,10 @@ func (h *SecretHandler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return delErr
 	})
 	if err != nil {
+		// The lock timed out and nothing was written: 503 LOCK_TIMEOUT with Retry-After,
+		// the answer every lock timeout gets (#1441).
 		if errors.Is(err, loopruntimeerrors.ErrLockTimeout) {
-			httpio.WriteJSON(w, http.StatusConflict, map[string]string{
-				"code":    "DEPLOY_IN_PROGRESS",
-				"message": "Another operation is in progress for this environment. Retry shortly.",
-			})
+			httpio.WriteLoopRuntimeError(w, loopruntimeerrors.NewLockTimeout("another change to this environment holds its lock; send the request again"))
 			return
 		}
 		httpio.WriteLoopRuntimeError(w, loopruntimeerrors.ErrInternalError)

@@ -24,8 +24,8 @@ import (
 )
 
 // The lock returns the typed ErrLockTimeout, and services wrap it; the handler
-// must still answer the typed 409 through errors.As, with no string matching.
-func TestRollback_WrappedLockTimeoutIs409LockTimeout(t *testing.T) {
+// must still answer the typed 503 LOCK_TIMEOUT through errors.As, with no string matching.
+func TestRollback_WrappedLockTimeoutIs503LockTimeout(t *testing.T) {
 	projects := &fakeRollbackProjectStore{project: &ports.ProjectResult{ID: "p1", Name: "my-api"}}
 	svc := &fakeRollbackService{err: fmt.Errorf("rollback: %w", loopruntimeerrors.ErrLockTimeout)}
 	h := NewRollbackHandler(projects, svc, "dev.getloopscale.com")
@@ -37,13 +37,13 @@ func TestRollback_WrappedLockTimeoutIs409LockTimeout(t *testing.T) {
 
 	h.Create(w, req)
 
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "LOCK_TIMEOUT") {
-		t.Fatalf("want 409 LOCK_TIMEOUT, got %d body=%s", w.Code, w.Body.String())
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "LOCK_TIMEOUT") {
+		t.Fatalf("want 503 LOCK_TIMEOUT, got %d body=%s", w.Code, w.Body.String())
 	}
 }
 
 // An error that merely mentions "lock timeout" is not one: it is unexpected,
-// and answers 500 rather than being guessed into a retryable 409.
+// and answers 500 rather than being guessed into a retryable 503.
 func TestRollback_ErrorMentioningLockTimeoutIsNotOne(t *testing.T) {
 	projects := &fakeRollbackProjectStore{project: &ports.ProjectResult{ID: "p1", Name: "my-api"}}
 	svc := &fakeRollbackService{err: errors.New("upstream said: lock timeout")}

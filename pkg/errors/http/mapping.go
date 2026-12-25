@@ -66,16 +66,16 @@ func MustRegister(code string, status int) {
 // defaultStatusByCode is the status of every code pkg/errors defines.
 func defaultStatusByCode() map[string]int {
 	return map[string]int{
-		"LOCK_TIMEOUT":               http.StatusConflict, // 409
-		"INVALID_TRANSITION":         http.StatusConflict, // 409
-		"DEPLOY_IN_PROGRESS":         http.StatusConflict, // 409
-		"PROJECT_BEING_DELETED":      http.StatusConflict, // 409
-		"BUILD_ALREADY_COMPLETED":    http.StatusConflict, // 409
-		"PROJECT_EXISTS":             http.StatusConflict, // 409
-		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict, // 409
-		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict, // 409
-		"SOURCE_CHANGED":             http.StatusConflict, // 409
-		"CONCURRENT_ACTIVATION":      http.StatusConflict, // 409 — partial unique index idx_releases_active_unique (migration 000022)
+		"LOCK_TIMEOUT":               http.StatusServiceUnavailable, // 503 with Retry-After: nothing was done (#1441)
+		"INVALID_TRANSITION":         http.StatusConflict,           // 409
+		"DEPLOY_IN_PROGRESS":         http.StatusConflict,           // 409
+		"PROJECT_BEING_DELETED":      http.StatusConflict,           // 409
+		"BUILD_ALREADY_COMPLETED":    http.StatusConflict,           // 409
+		"PROJECT_EXISTS":             http.StatusConflict,           // 409
+		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict,           // 409
+		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict,           // 409
+		"SOURCE_CHANGED":             http.StatusConflict,           // 409
+		"CONCURRENT_ACTIVATION":      http.StatusConflict,           // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
 		"TENANT_NOT_FOUND":           http.StatusNotFound,   // 404
 		"PROJECT_NOT_FOUND":          http.StatusNotFound,   // 404
@@ -172,4 +172,23 @@ func IsRegistered(code string) bool {
 	defer registryMu.RUnlock()
 	_, ok := statusByCode[code]
 	return ok
+}
+
+// retryAfterSecondsByCode names the codes whose refusal did nothing and may be sent again
+// as it was, with the wait the answer's Retry-After asks for. A lock timeout already
+// waited the lock's whole timeout on the server, so the client may repeat after one
+// second (#1441). A code absent here is never answered with Retry-After.
+var retryAfterSecondsByCode = map[string]int{
+	"LOCK_TIMEOUT": 1,
+}
+
+// RetryAfterSeconds returns the Retry-After of err's answer, and false when the answer
+// carries none.
+func RetryAfterSeconds(err error) (int, bool) {
+	var loopRuntimeErr *loopruntimeerrors.LoopRuntimeError
+	if !stderrors.As(err, &loopRuntimeErr) {
+		return 0, false
+	}
+	seconds, ok := retryAfterSecondsByCode[loopRuntimeErr.Code]
+	return seconds, ok
 }
