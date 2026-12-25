@@ -89,6 +89,11 @@ jobs:
             script: formal/runs/check.sh
             minutes: 2
             job-minutes: 5
+          # runs-live-late took 29s on the test runner host (2 processors), not yet on a runner.
+          - group: runs-live-late
+            script: formal/runs/check.sh
+            minutes: 3
+            job-minutes: 6
           - group: runs-live-outside
             script: formal/runs/check.sh
             minutes: 6

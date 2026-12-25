@@ -32,7 +32,7 @@ invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound Ru
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
 ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
-NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline""".split()
+NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline LossIsFinal""".split()
 actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
@@ -124,6 +124,7 @@ mutants = [
  ("without-gone-needs-adopted", ["GoneNeedsAdopted"], "property:LostChecksJob", dict(pods=P1, outputs=False, outside=False, late=True), "A report made before a Job was adopted arrives after the bind and shows the bound Job gone: the run is held as Unknown with its Job running."),
  ("without-empty-needs-stop", ["EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, creates=2, outputs=False, outside=False, late=True), "A report made before the stop shows the name empty and arrives once a Job was created and released: Cancelled with that Job running."),
  ("without-lost-is-final", ["LostIsFinal"], "invariant:NoEarlySeal", dict(pods=P1, late=True), "A Complete reported before the Job and the WorkflowRun's copy went arrives after the API recorded the loss and sealed a producer's key: the key may serve the run again."),
+ ("without-lost-is-final-direct", ["LostIsFinal"], "invariant:LossIsFinal", dict(pods=P1, late=True, outputs=False), "A Complete reported before the Job went arrives after the API recorded the loss, and the API takes it."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
