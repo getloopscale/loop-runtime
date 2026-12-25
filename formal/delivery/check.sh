@@ -26,8 +26,7 @@
 #   distinct states (the product of the one-cell check's states with the same
 #   clock, halved by symmetry; the same count predicts the two-cell quick check
 #   exactly), 10.5 to 16 hours with 4 workers and 155 to 255 GB of disk without
-#   checkpoints, measured on 2026-12-25. Its timeout and -checkpoint 0 come from
-#   that measurement.
+#   checkpoints, measured on 2026-12-25. Its timeout comes from that measurement.
 #
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
@@ -38,6 +37,9 @@
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
 # success). TLC is the jar in formal/tools, checked against its SHA-256 (see formal/tools/NOTICE).
+# TLC runs without checkpoints: a run is never resumed, and a checkpoint copies the queue, which
+# doubles the disk a large check needs. Its state files go under TMPDIR, so a host gives a run a
+# disk of its own by pointing TMPDIR there.
 set -euo pipefail
 
 # TLC is formal/tools/tla2tools.jar, a build of tlaplus master at 7c00e6c that the
@@ -110,10 +112,9 @@ ran=0
 # marked extended runs in the extended profile only, and that profile runs nothing else.
 check() {
   local config=$1 module=$2 expected=$3 minutes=$4 only=${5:-}
-  local in extra=()
+  local in
   if [ "$profile" = extended ]; then
     [ "$only" = extended ] || return 0
-    extra=(-checkpoint 0)
   elif [ "$only" = extended ]; then
     return 0
   fi
@@ -134,7 +135,7 @@ check() {
   local log="$logs/${config}.log" status=0 started=$SECONDS
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
     java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE "${extra[@]}" -metadir "$work/${config}.states" \
+    -workers "${FORMAL_WORKERS:-auto}" -noGenerateSpecTE -checkpoint 0 -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") > "$log" 2>&1 || status=$?
   local took=$((SECONDS - started))
 
