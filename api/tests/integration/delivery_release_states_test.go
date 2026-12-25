@@ -499,3 +499,41 @@ func TestTheReleaseReaperLeavesTheReleaseOfADeliveryDeploy(t *testing.T) {
 		t.Fatalf("stale releases = %v, want only %s", stale, plain)
 	}
 }
+
+// The end of a deploy locks only the releases it may change: its own and the environment's
+// ACTIVE one. A rollback holds the release it rolls back and then takes its target, and the
+// GitOps activation holds the ACTIVE release and then takes its new one, each in its own
+// order. An end that also locked those rows, in id order, would close a cycle with them.
+// Here another transaction holds a release rolling back, its target and a GitOps release
+// waiting for activation, and the deploy still ends within its call's timeout.
+func TestADeliveryDeployEndLeavesTheReleasesItDoesNotChange(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	w.CallTimeout = 10 * time.Second
+	env, op, rev := f.certified(t, w, "drs-leaves")
+	released := releaseOf(env, "drs-leaves")
+	held := map[string]string{
+		releaseOf(env, "a-target"):  "SUPERSEDED",
+		releaseOf(env, "z-current"): "ROLLING_BACK",
+		releaseOf(env, "gitops"):    "PENDING",
+	}
+	ids := make([]string, 0, len(held))
+	for id, status := range held {
+		f.seedRelease(t, env, id, status)
+		ids = append(ids, id)
+	}
+	ctx := context.Background()
+	hold, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	if _, err := hold.Exec(ctx, `SELECT 1 FROM releases WHERE id = ANY($1) FOR UPDATE`, ids); err != nil {
+		t.Fatal(err)
+	}
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.succeededOnce(t, env, op, rev)
+	if got := f.releaseStatus(t, released); got != "ACTIVE" {
+		t.Fatalf("the release is %s, want ACTIVE", got)
+	}
+}
