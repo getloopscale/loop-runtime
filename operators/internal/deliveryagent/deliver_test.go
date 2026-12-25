@@ -292,7 +292,6 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 	copyReg := twice.reg.DeepCopy()
 	copyReg.ObjectMeta = metav1.ObjectMeta{Name: twice.namespace + "-copy", Namespace: twice.reg.Namespace}
 	mustCreate(t, copyReg)
-	t.Cleanup(func() { _ = cell.Admin.Delete(ctx, copyReg) })
 	cmd = twice.command(1, 1, "x")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryNotRegistered, "has 2 registrations in cell cell-0")
 
@@ -471,9 +470,7 @@ func TestAgentReadsTheReleaseBackUnderEachAttempt(t *testing.T) {
 		}
 	}
 	before := calls[0].ack
-	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
-		t.Fatal(err)
-	}
+	e.recreateNamespace(t, 1)
 	// The same command, claimed again: a new attempt.
 	next := first
 	next.ClaimID = uuidFor(0x1c, commandCounter.Add(1))

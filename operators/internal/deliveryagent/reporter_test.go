@@ -92,6 +92,19 @@ func (g *statusGateway) ReportStatus(_ context.Context, s cellapi.Status) (bool,
 }
 
 // reportsOf returns the reports of one environment, in the order sent.
+// orderOf is order with the statuses of other environments left out.
+func (g *statusGateway) orderOf(uid string) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for _, o := range g.order {
+		if o == "observe" || o == uid {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func (g *statusGateway) reportsOf(uid string) []cellapi.Status {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -585,9 +598,7 @@ func TestReporterReadsARecreatedReleaseAgain(t *testing.T) {
 	g := &statusGateway{versions: map[string]int64{uid: 4}, next: []map[string]int64{{uid: 5}}}
 	r := newReporter(t, g, nil)
 	report(t, r)
-	if err := cell.Admin.Delete(context.Background(), old); err != nil {
-		t.Fatal(err)
-	}
+	e.recreateNamespace(t, 1)
 	ga := &gateway{}
 	again := e.command(1, 1, "recreated")
 	wantAck(t, e, again, roundOn(t, newAgent(t, ga, nil), ga, again))
@@ -625,8 +636,10 @@ func TestReporterOpensEachReportOfItsSessionBeforeItsStatuses(t *testing.T) {
 		!reflect.DeepEqual(g.observations, want) {
 		t.Fatalf("observations %+v, want reports 1 and 2 of one session", g.observations)
 	}
-	if want := []string{"observe", uid, "observe", uid}; !reflect.DeepEqual(g.order, want) {
-		t.Fatalf("requests %v, want each report opened before its status", g.order)
+	// The cell holds the registrations of the package's other tests too: only this
+	// environment's statuses count.
+	if want := []string{"observe", uid, "observe", uid}; !reflect.DeepEqual(g.orderOf(uid), want) {
+		t.Fatalf("requests %v, want each report opened before its status", g.orderOf(uid))
 	}
 	for i, s := range g.reportsOf(uid) {
 		if s.SessionID != session || s.ReportSeq != int64(i+1) {
@@ -707,8 +720,8 @@ func TestReporterOpensANewSessionAfterItsSessionWasReplaced(t *testing.T) {
 	if next.SessionID == replaced.SessionID || next.ReportSeq != 1 {
 		t.Fatalf("after its session was replaced the reporter opened %+v after %+v, want report 1 of a new session", next, replaced)
 	}
-	if len(g.reports) != 1 || g.reports[0].SessionID != next.SessionID {
-		t.Fatalf("reported %+v, want one status in the new session", g.reports)
+	if mine := g.reportsOf(uid); len(mine) != 1 || mine[0].SessionID != next.SessionID {
+		t.Fatalf("reported %+v, want one status in the new session", mine)
 	}
 }
 
