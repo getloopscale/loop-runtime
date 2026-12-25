@@ -251,6 +251,9 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	if err := checkTraefikBackends(s.Objects); err != nil {
 		return nil, err
 	}
+	if err := checkInstanceNames(s); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("manifests: encode the snapshot: %w", err)
@@ -765,4 +768,38 @@ func countComponents(roots []snapshotRoot) int {
 		}
 	}
 	return n
+}
+
+// The cell names each object after its root (operators/internal/celldelivery, InstanceName): a
+// hyphen and 8 hex digits more than the name the render gives it. A Certificate keeps its
+// name, and so do a component unit's objects.
+const (
+	instanceSuffixLength = 9
+	// MaxInstanceBaseName is the longest name of an object the cell names per root, so that
+	// its instance name stays a DNS label.
+	MaxInstanceBaseName = 63 - instanceSuffixLength
+)
+
+// checkInstanceNames refuses a render whose objects the cell could not name per root. A
+// ScaledObject's name in the cell is its Deployment's instance name with the ScaledObject
+// suffix, so its own name here is bound by what KEDA reconciles, less the instance suffix.
+func checkInstanceNames(s snapshot) error {
+	units := map[string]string{}
+	for _, r := range s.Roots {
+		units[r.Name] = r.Unit
+	}
+	for _, o := range s.Objects {
+		kind, name := objectString(o.Manifest, "kind"), objectName(o.Manifest)
+		if kind == "Certificate" || units[o.Root] == snapshotUnitComponent {
+			continue
+		}
+		limit := MaxInstanceBaseName
+		if kind == "ScaledObject" {
+			limit = MaxScaledObjectName - instanceSuffixLength
+		}
+		if len(name) > limit {
+			return fmt.Errorf("%w: %s %s has %d characters; the cell names it per root, which leaves at most %d", ErrSnapshotInvalid, kind, name, len(name), limit)
+		}
+	}
+	return nil
 }
