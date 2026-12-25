@@ -11,21 +11,24 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
-// withManager runs rec under a manager of the test's API server, as the cell operator
-// registers it (SetupWithManager), until the test ends.
-func withManager(t *testing.T, effects *recorder) {
+// withManager runs the reconciler under a manager of the test's API server, as the cell
+// operator registers it (SetupWithManager), until the test ends. Its cache holds namespace
+// alone: the API server is shared with every other test and their releases.
+func withManager(t *testing.T, namespace string, effects *recorder) {
 	t.Helper()
 	mgr, err := manager.New(adminConfig, manager.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
+		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +68,7 @@ func TestAStatusOnlyUpdateQueuesNoPassOfTheRelease(t *testing.T) {
 	r := newRelease(t, 1, 1, "snapshot-1")
 	key := client.ObjectKeyFromObject(r)
 	effects := &recorder{}
-	withManager(t, effects)
+	withManager(t, r.Namespace, effects)
 	ran := awaitEffects(t, effects, 0, "a new release under the manager")
 
 	ctx := context.Background()
