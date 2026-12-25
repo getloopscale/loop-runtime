@@ -37,6 +37,7 @@ case "$*" in
   *"get --raw /.well-known/openid-configuration"*) echo "{\"issuer\":\"https://$ctx.example\"}" ;;
   *"get nodes"*) echo 10.40.0.9 ;;
   *"get secret openbao-tls"*) printf '%s' "$(printf -- '-----BEGIN CERTIFICATE-----\nopenbao-ca-body\n-----END CERTIFICATE-----\n' | base64 -w0)" ;;
+  *"create namespace "*) printf 'kind: Namespace\nname: %s\n' "$(sed -E 's/.*create namespace ([^ ]+).*/\1/' <<<"$*")" ;;
   *"create secret generic openbao-ca"*)
     file=$(sed -E 's/.*--from-file=ca.crt=([^ ]+).*/\1/' <<<"$*")
     printf 'kind: Secret\nname: openbao-ca\nnamespace: %s\nca.crt: %s\n' "$(sed -E 's/.* -n ([^ ]+) .*/\1/' <<<"$*")" "$(cat "$file")" ;;
@@ -119,6 +120,12 @@ func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
 	// The CA of OpenBao's server certificate, which each cluster's cert-manager Vault Issuer
 	// trusts it by, from the secrets cluster's openbao-tls.
 	for _, cluster := range []string{"core", "cell-1"} {
+		// A rebuilt cell has no loop-runtime-system until its own sync, which comes later.
+		applied := s.file("applied-" + cluster)
+		ns, secret := strings.Index(applied, "kind: Namespace\nname: loop-runtime-system\n"), strings.Index(applied, "kind: Secret\nname: openbao-ca")
+		if ns < 0 || secret < ns {
+			t.Errorf("%s: namespace loop-runtime-system is not applied before the Secret:\n%s", cluster, applied)
+		}
 		if !strings.Contains(s.file("applied-"+cluster), "kind: Secret\nname: openbao-ca\nnamespace: loop-runtime-system\nca.crt: -----BEGIN CERTIFICATE-----\nopenbao-ca-body\n") {
 			t.Errorf("%s does not get loop-runtime-system/openbao-ca with OpenBao's CA:\n%s", cluster, s.file("applied-"+cluster))
 		}

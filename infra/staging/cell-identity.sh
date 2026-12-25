@@ -106,6 +106,9 @@ sys.stdout.write(",".join(blocks))
   [[ -n "$issuer" ]] || die "$cluster publishes no service account issuer"
   bao_root "$work/$cluster.keys" write "auth/jwt-$cluster/config" jwt_validation_pubkeys=- bound_issuer="$issuer" >/dev/null
   log "jwt-$cluster validates the tokens of $cluster ($issuer, $(grep -c 'BEGIN PUBLIC KEY' "$work/$cluster.pem") key(s))"
+  # A rebuilt cell has no loop-runtime-system until its own sync, which runs after this script.
+  kubectl --context "$cluster" create namespace loop-runtime-system --dry-run=client -o yaml |
+    kubectl --context "$cluster" apply -f - >/dev/null
   kubectl --context "$cluster" -n loop-runtime-system create secret generic openbao-ca \
     --from-file=ca.crt="$work/openbao-ca.crt" --dry-run=client -o yaml | kubectl --context "$cluster" apply -f - >/dev/null
   log "$cluster loop-runtime-system/openbao-ca holds OpenBao's CA"
