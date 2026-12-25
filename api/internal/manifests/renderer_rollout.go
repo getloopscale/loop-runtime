@@ -350,42 +350,42 @@ func buildTraefikService(ri renderScope, app AppManifestInput, port int) traefik
 //
 // The caller emits it only when PrometheusAddress is set.
 func buildAnalysisTemplate(ri renderScope, app AppManifestInput, port int) analysisTemplate {
-	ns := ri.ns
-	labels := commonLabels(ri, app)
 	resName := resourceName(ri.ProjectID, app.Name)
 	if port == 0 {
 		port = DefaultAppPort
 	}
-	canaryService := fmt.Sprintf("%s-%s-canary-%d@kubernetescrd", ns, resName, port)
+	canaryService := fmt.Sprintf("%s-%s-canary-%d@kubernetescrd", ri.ns, resName, port)
 	return analysisTemplate{
 		APIVersion: "argoproj.io/v1alpha1",
 		Kind:       "AnalysisTemplate",
 		Metadata: k8sMetadata{
 			Name:      canaryAnalysisTemplateName(ri.ProjectID, app.Name),
-			Namespace: ns,
-			Labels:    labels,
+			Namespace: ri.ns,
+			Labels:    commonLabels(ri, app),
 		},
-		Spec: analysisTemplateSpec{
-			Metrics: []analysisTemplateMetric{
-				{
-					Name:                  "success-rate",
-					Interval:              "30s",
-					InitialDelay:          "30s",
-					Count:                 3,
-					SuccessCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] >= 0.95",
-					FailureCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] < 0.90",
-					FailureLimit:          new(int32), // 0: Rollouts fails the metric when failed > failureLimit
-					ConsecutiveErrorLimit: 4,          // EC-7
-					Provider: analysisTemplateProvider{
-						Prometheus: &analysisPrometheus{
-							Address: ri.PrometheusAddress,
-							Query: fmt.Sprintf(
-								`(sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) or vector(0)) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
-								canaryService, canaryService,
-							),
-						},
-					},
-				},
+		Spec: analysisTemplateSpec{Metrics: []analysisTemplateMetric{canarySuccessRate(ri, canaryService)}},
+	}
+}
+
+// canarySuccessRate is the metric of a canary's analysis: the share of the requests Traefik
+// sent to the service named service that did not answer 5xx. See buildAnalysisTemplate.
+func canarySuccessRate(ri renderScope, service string) analysisTemplateMetric {
+	return analysisTemplateMetric{
+		Name:                  "success-rate",
+		Interval:              "30s",
+		InitialDelay:          "30s",
+		Count:                 3,
+		SuccessCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] >= 0.95",
+		FailureCondition:      "len(result) > 0 && !isNaN(result[0]) && result[0] < 0.90",
+		FailureLimit:          new(int32), // 0: Rollouts fails the metric when failed > failureLimit
+		ConsecutiveErrorLimit: 4,          // EC-7
+		Provider: analysisTemplateProvider{
+			Prometheus: &analysisPrometheus{
+				Address: ri.PrometheusAddress,
+				Query: fmt.Sprintf(
+					`(sum(rate(traefik_service_requests_total{service="%s",code!~"5.."}[2m])) or vector(0)) / sum(rate(traefik_service_requests_total{service="%s"}[2m]))`,
+					service, service,
+				),
 			},
 		},
 	}
