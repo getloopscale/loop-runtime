@@ -120,7 +120,7 @@ func (f *fakeQuerier) GetTenantCellID(_ context.Context, tenantID string) (strin
 func newMultiCellRouter(cells ...string) *multiCellRouter {
 	var configs []CellConfig
 	for _, c := range cells {
-		configs = append(configs, CellConfig{CellID: c})
+		configs = append(configs, CellConfig{CellID: c, Delivery: DeliveryGitOps})
 	}
 	return &multiCellRouter{cells: configs}
 }

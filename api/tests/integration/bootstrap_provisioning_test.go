@@ -32,7 +32,7 @@ func bootstrapHandler(t *testing.T) *bootstraphttp.BootstrapHandler {
 	t.Helper()
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
 	engine := placement.NewRoundRobinEngine(
-		placement.NewPassthroughRouter(placement.CellConfig{CellID: domain.DefaultCellID}),
+		placement.NewPassthroughRouter(placement.CellConfig{CellID: domain.DefaultCellID, Delivery: placement.DeliveryGitOps}),
 		&store.PostgresCellStore{DB: worker}, 0,
 	).WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool))
 	return bootstraphttp.NewBootstrapHandler(&store.PostgresBootstrapStore{DB: worker}, bootstrapTestSecret, engine)

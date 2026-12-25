@@ -23,7 +23,7 @@ func bootstrapRun(t *testing.T) []string {
 
 // bootstrapRunWith runs post-core with Argo CD's application controllers at `replicas` and
 // the cells in `cells`. Each recorded call ends with the ARGOCD_SHARD it was given.
-func bootstrapRunWith(t *testing.T, replicas, cells string) []string {
+func bootstrapRunWith(t *testing.T, replicas, cells string, env ...string) []string {
 	t.Helper()
 	root := t.TempDir()
 	scripts := filepath.Join(root, "infra", "helmfile", "scripts")
@@ -41,7 +41,7 @@ func bootstrapRunWith(t *testing.T, replicas, cells string) []string {
 	writeExec(t, filepath.Join(scripts, "bootstrap-aws-clusters.sh"), string(src))
 
 	calls := filepath.Join(root, "calls.log")
-	recorder := "#!/usr/bin/env bash\necho \"$(basename \"$0\") $* ARGOCD_SHARD=${ARGOCD_SHARD-unset}\" >>" + calls + "\n"
+	recorder := "#!/usr/bin/env bash\necho \"$(basename \"$0\") $* DELIVERY=${DELIVERY-unset} ARGOCD_SHARD=${ARGOCD_SHARD-unset}\" >>" + calls + "\n"
 	for _, name := range []string{"argocd-register.sh", "clustercredential-create.sh"} {
 		writeExec(t, filepath.Join(lib, name), recorder)
 	}
@@ -59,7 +59,7 @@ func bootstrapRunWith(t *testing.T, replicas, cells string) []string {
 	writeExec(t, filepath.Join(bin, "go"), "#!/usr/bin/env bash\nwhile [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then printf '#!/usr/bin/env bash\\n' >\"$2\"; chmod +x \"$2\"; fi; shift; done\n")
 
 	cmd := exec.Command("bash", filepath.Join(scripts, "bootstrap-aws-clusters.sh"), "post-core")
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CELL_CONTEXTS="+cells)
+	cmd.Env = append(append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "CELL_CONTEXTS="+cells), env...)
 	cmd.Stdin = strings.NewReader("")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bootstrap-aws-clusters.sh post-core: %v\n%s", err, out)
@@ -219,5 +219,40 @@ func TestShardsStayBelowTheControllerReplicasWhenClustersOutnumberThem(t *testin
 		if shards[cluster] != shard {
 			t.Errorf("%s: shard %q, want %q; all: %v", cluster, shards[cluster], shard, shards)
 		}
+	}
+}
+
+// OPERATOR_CELLS names the cells the cell operator delivers; each one's ClusterCredential says
+// so, and every other cell's says GitOps, so the API never places a new tenant on them.
+func TestTheOperatorCellsAreRegisteredWithOperatorDelivery(t *testing.T) {
+	calls := bootstrapRunWith(t, "3", "cell-0 cell-1", "OPERATOR_CELLS=cell-1")
+	delivery := map[string]string{}
+	for _, c := range calls {
+		f := strings.Fields(c)
+		if len(f) < 2 || f[0] != "clustercredential-create.sh" {
+			continue
+		}
+		for _, v := range f {
+			if strings.HasPrefix(v, "DELIVERY=") {
+				delivery[f[1]] = strings.TrimPrefix(v, "DELIVERY=")
+			}
+		}
+	}
+	if delivery["cell-0"] != "GitOps" || delivery["cell-1"] != "Operator" {
+		t.Fatalf("delivery = %v, want cell-0 GitOps and cell-1 Operator; calls:\n%s", delivery, strings.Join(calls, "\n"))
+	}
+}
+
+// A name in OPERATOR_CELLS that is not one of the cells would leave the cell meant for the
+// operator on GitOps without a word: the bootstrap refuses it.
+func TestAnOperatorCellOutsideTheCellsIsRefused(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(repoRoot(), "infra", "helmfile", "scripts", "bootstrap-aws-clusters.sh")
+	cmd := exec.Command("bash", src, "post-core")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "CELL_CONTEXTS=cell-0 cell-1", "OPERATOR_CELLS=cell-7")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "cell-7") {
+		t.Fatalf("OPERATOR_CELLS=cell-7 with cells cell-0 cell-1: err %v, want a refusal naming cell-7\n%s", err, out)
 	}
 }

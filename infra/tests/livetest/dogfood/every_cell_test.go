@@ -59,7 +59,7 @@ func TestPlatformCellsListsEveryCellOfTheClusterCredentialsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PlatformCell{{ID: "cell-0", Connected: true}, {ID: "cell-1", Connected: false}}
+	want := []PlatformCell{{ID: "cell-0", Connected: true, Delivery: "GitOps"}, {ID: "cell-1", Connected: false, Delivery: "GitOps"}}
 	if !reflect.DeepEqual(cells, want) {
 		t.Fatalf("cells = %+v, want %+v", cells, want)
 	}
@@ -79,6 +79,30 @@ func TestPlatformCellsReportsACellWithOneDisconnectedCredentialAsDisconnected(t 
 	}
 	if len(cells) != 1 || cells[0].Connected {
 		t.Fatalf("cells = %+v, want cell-0 disconnected", cells)
+	}
+}
+
+// The every-cell journey deploys through Argo CD, which a cell the operator delivers refuses:
+// it covers the GitOps cells, and the cell-operator-deploy journey covers the others.
+func TestTheEveryCellJourneyDeploysOnlyOnTheGitOpsCells(t *testing.T) {
+	operator := credential("cell-1", "cell-1", true)
+	operator["spec"].(map[string]any)["delivery"] = "Operator"
+	kubectl := answeringKubectl(map[string]string{credentialsCommand: credentialList(t,
+		credential("cell-0", "cell-0", true), operator)})
+
+	cells, err := PlatformCells(context.Background(), kubectl, "core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitops, err := GitOpsCells(cells)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []PlatformCell{{ID: "cell-0", Connected: true, Delivery: "GitOps"}}; !reflect.DeepEqual(gitops, want) {
+		t.Fatalf("GitOps cells = %+v, want %+v", gitops, want)
+	}
+	if _, err := GitOpsCells([]PlatformCell{{ID: "cell-1", Connected: true, Delivery: "Operator"}}); err == nil {
+		t.Fatal("no GitOps cell, and no error: the journey would deploy nowhere and pass")
 	}
 }
 

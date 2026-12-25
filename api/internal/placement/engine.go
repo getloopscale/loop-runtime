@@ -226,8 +226,8 @@ func (e *RoundRobinEngine) AssignCell(ctx context.Context) (string, error) {
 // engine is used from multiple goroutines / replicas.
 //
 // A cell is eligible when the router lists it (its ClusterCredential is
-// connected), its cells.status accepts tenants (#784) and it is under its
-// tenant capacity. Among eligible cells the engine picks the one with the most
+// connected), it delivers through GitOps, its cells.status accepts tenants (#784)
+// and it is under its tenant capacity. Among eligible cells the engine picks the one with the most
 // free CPU, measured on the cell, when every eligible cell has a fresh usage
 // sample; otherwise the one with the fewest tenants.
 //
@@ -259,6 +259,11 @@ func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, *CapacityE
 
 	var cands []candidate
 	for _, cell := range cells {
+		if cell.Delivery != DeliveryGitOps {
+			// A tenant of the operator's cells is placed there by an admin pin, with its
+			// environments registered for delivery; one placed on its own would deploy nowhere.
+			continue
+		}
 		if _, isClosed := closed[cell.CellID]; isClosed {
 			continue // draining, maintenance or retired: no new tenant (#784)
 		}
@@ -269,7 +274,7 @@ func (e *RoundRobinEngine) assignLocked(ctx context.Context) (string, *CapacityE
 		cands = append(cands, candidate{cellID: cell.CellID, tenants: count})
 	}
 	if len(cands) == 0 {
-		return "", nil, fmt.Errorf("%w: none of %d cells is open and under capacity (platform default %d tenants per cell)", ErrNoCellAvailable, len(cells), e.maxPerCell)
+		return "", nil, fmt.Errorf("%w: none of %d cells delivers through GitOps, is open and is under capacity (platform default %d tenants per cell)", ErrNoCellAvailable, len(cells), e.maxPerCell)
 	}
 
 	if e.usage == nil {

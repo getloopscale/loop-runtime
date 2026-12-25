@@ -534,7 +534,10 @@ tasks:
         for ctx in core cell-0 cell-1; do
           bash infra/helm/traefik/render-middlewares.sh infra/helmfile/environments/staging.yaml | kubectl --context "$ctx" apply -f -
         done
-        bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
+        # The cells the operator delivers, from the environment's `cells`: their
+        # ClusterCredentials say so, and the API places no new tenant on them.
+        OPERATOR_CELLS="$(yq -r '.cells[] | select(.delivery == "Operator") | .id' infra/helmfile/environments/staging.yaml | tr '\n' ' ')" \
+          bash infra/helmfile/scripts/bootstrap-aws-clusters.sh post-core
       - task: platform:verify
       # One secret-fetch broker token per cell, for loop-runtime-api and each cell's broker
       # store. After platform:verify: the seed restarts the API and waits for it to be

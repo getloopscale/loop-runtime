@@ -484,9 +484,15 @@ giteaVolume:
 
 cell0Id: cell-0
 cell1Id: cell-1
+# delivery is how a cell's releases reach it: GitOps (Argo CD, the default) or Operator (the
+# cell operator applies the revisions its agent pulls). cell-1 is the operator's delivery
+# cell; cell-0 stays on GitOps until the cutover. The API places new tenants only on GitOps
+# cells (bootstrap-aws-clusters.sh OPERATOR_CELLS writes it into each ClusterCredential).
 cells:
   - id: cell-0
+    delivery: GitOps
   - id: cell-1
+    delivery: Operator
 dynamicRouter: true
 # The cells' delivery identity (#1094): OpenBao's pki-delivery CA and a JWT mount per
 # cluster (openbao-init, cellIdentity), whose keys infra/staging/cell-identity.sh writes on
