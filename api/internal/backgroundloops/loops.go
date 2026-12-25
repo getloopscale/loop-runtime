@@ -15,6 +15,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/deliverydecision"
 	"github.com/getloopscale/loop-runtime/api/internal/deploycontracts"
 	"github.com/getloopscale/loop-runtime/api/internal/domains"
 	"github.com/getloopscale/loop-runtime/api/internal/domains/cfzone"
@@ -133,6 +134,11 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 	if d.WorkerPool != nil && d.WorkerPool.Pool != nil {
 		loops = append(loops, Loop{"domain-work-listener",
 			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
+		// The decision that ends each delivery operation (#1094): the outbox decides only on
+		// the worker pool itself, in transactions of its own.
+		loops = append(loops, Loop{"delivery-decision", (&deliverydecision.Worker{
+			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool}, Logger: logger,
+		}).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{

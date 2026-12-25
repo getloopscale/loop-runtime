@@ -79,6 +79,44 @@ func (q *Queries) DecideDelivery(ctx context.Context, db DBTX, arg DecideDeliver
 	return i, err
 }
 
+const deliveryEnvironmentsToDecide = `-- name: DeliveryEnvironmentsToDecide :many
+SELECT e.environment_uid::uuid AS environment_uid
+FROM delivery_environments e
+JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
+WHERE e.recovery_mode = 'serving' AND e.environment_uid > $1::uuid
+ORDER BY e.environment_uid
+LIMIT $2::int
+`
+
+type DeliveryEnvironmentsToDecideParams struct {
+	After pgtype.UUID `json:"after"`
+	Batch int32       `json:"batch"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the serving environments whose operation in flight ends by a
+// decision (an operation of 000106; a revision recorded without one ends by its settlement),
+// in UUID order after @after, at most @batch. The decision worker's pass.
+func (q *Queries) DeliveryEnvironmentsToDecide(ctx context.Context, db DBTX, arg DeliveryEnvironmentsToDecideParams) ([]pgtype.UUID, error) {
+	rows, err := db.Query(ctx, deliveryEnvironmentsToDecide, arg.After, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var environment_uid pgtype.UUID
+		if err := rows.Scan(&environment_uid); err != nil {
+			return nil, err
+		}
+		items = append(items, environment_uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const requestDeliveryCertification = `-- name: RequestDeliveryCertification :one
 
 SELECT q.outcome::text AS outcome, q.request_id::uuid AS request_id, q.operation_id::uuid AS operation_id,
