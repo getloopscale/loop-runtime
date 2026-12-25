@@ -48,11 +48,19 @@ const (
 	DeliveryDecisionObservationUnavailable DeliveryDecisionOutcome = "observation_unavailable"
 	// DeliveryDecisionStale: the operation already ended; this call changed nothing.
 	DeliveryDecisionStale DeliveryDecisionOutcome = "stale"
+	// DeliveryDecisionFailed: the operation failed by a deadline that ran out, with the
+	// deadline in Reason; nothing was activated.
+	DeliveryDecisionFailed DeliveryDecisionOutcome = "failed"
+	// DeliveryDecisionWithinDeadline: the deadline asked about is not spent; ask again later.
+	DeliveryDecisionWithinDeadline DeliveryDecisionOutcome = "within_deadline"
+	// DeliveryDecisionAcknowledged: the cell acknowledged the operation's command, so its
+	// delivery deadline is over and the progress deadline runs instead.
+	DeliveryDecisionAcknowledged DeliveryDecisionOutcome = "acknowledged"
 )
 
 // Terminal reports whether the outcome ended the operation.
 func (o DeliveryDecisionOutcome) Terminal() bool {
-	return o == DeliveryDecisionActivated || o == DeliveryDecisionCancelled
+	return o == DeliveryDecisionActivated || o == DeliveryDecisionCancelled || o == DeliveryDecisionFailed
 }
 
 // DeliveryCertificationRequest is one request for a certification of the environment's
@@ -79,6 +87,10 @@ var (
 	// ErrDeliveryCertificationRequestUnknown: the request names no certification request
 	// of the environment.
 	ErrDeliveryCertificationRequestUnknown = errors.New("the certification request is unknown to the environment")
+	// ErrDeliveryNoApplyCommand: the operation's revision has no apply command for its cell,
+	// which the outbox records with every revision; the delivery deadline has nothing to
+	// count.
+	ErrDeliveryNoApplyCommand = errors.New("the operation's revision has no apply command for its cell")
 )
 
 // DeliveryDecision is the answer of one decision.
@@ -103,6 +115,11 @@ type DeliveryActivator interface {
 	// Cancel ends the operation by cancellation, unless the decision already went the
 	// other way (then DeliveryDecisionStale, with the operation's outcome unchanged).
 	Cancel(ctx context.Context, environmentUID, operationID string) (DeliveryDecision, error)
+	// FailOnDeliveryDeadline ends the operation as failed (DELIVERY_TIMEOUT) when the cell
+	// left its command unacknowledged for the delivery budget of observed time, and takes
+	// the command out of delivery. Otherwise it answers why not: within_deadline,
+	// acknowledged, observation_unavailable or stale.
+	FailOnDeliveryDeadline(ctx context.Context, environmentUID, operationID string) (DeliveryDecision, error)
 }
 
 // DeliveryOperationTerminal is what the decision hands to delivery_finish_operation, in
@@ -200,7 +217,8 @@ type DeliveryDeadline struct {
 }
 
 // DeliveryDeadlines are the three deadlines of an environment's operation in flight:
-// delivery (the command acknowledged; not counted yet, #1481), progress (the components
+// delivery (the command acknowledged: the cell's reports from the command on, until the
+// acknowledgement), progress (the components
 // advancing, from the acknowledgement on) and observation (the cell's reports: Consumed is
 // the time since its latest report, and it expires when the cell's observation drops).
 type DeliveryDeadlines struct {

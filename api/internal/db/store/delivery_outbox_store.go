@@ -81,6 +81,7 @@ var deliveryFunctionErrors = map[string]error{
 	"LD032": ports.ErrDeliveryNotAcknowledged,
 	"LD033": ports.ErrDeliveryOperationEndsByTerminal,
 	"LD034": ports.ErrDeliveryCertificationRequestUnknown,
+	"LD035": ports.ErrDeliveryNoApplyCommand,
 }
 
 // deliveryError wraps err with what failed, and with the outbox's own error when a
