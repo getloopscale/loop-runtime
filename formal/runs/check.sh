@@ -24,8 +24,9 @@
 #          per group (FORMAL_GROUP).
 #   deep:  the parts too big for CI: a second attempt with outputs
 #          (runs-retry-outputs.cfg), liveness with outside deletions and a
-#          node cut off at once (runs-live.cfg), and liveness for each pair of
-#          features (runs-live-<a>-<b>.cfg), by hand on a dedicated host,
+#          node cut off at once (runs-live.cfg), liveness for each pair and
+#          triple of features (runs-live-<a>-<b>[-<c>].cfg), and every feature
+#          at once in simulation mode (runs-simulate*.cfg), by hand on a dedicated host,
 #          never in a workflow. Everything at once has too many states for TLC;
 #          induction.sh checks its safety properties with an inductive invariant.
 #
@@ -52,6 +53,12 @@ esac
 # in formal/tools/NOTICE).
 TLA_VERSION=v1.8.0
 TLA_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+
+# A check whose expected result is "simulate:<N>" runs TLC's simulation mode: N random behaviors
+# per worker, each up to SIMULATE_DEPTH steps, with every property of the configuration checked on
+# each (a temporal property only on a behavior that closes a cycle). It is a signal, not a proof:
+# a pass says no violation was met on those behaviors.
+SIMULATE_DEPTH=1000
 
 # TLC exit codes (tlc2.output.EC.ExitStatus in v1.8.0).
 EXIT_PASS=0
@@ -80,14 +87,16 @@ failures=0
 # TLC's fingerprint function and seed are fixed (-fp 1 -seed 1), so a check on one worker
 # gives the same counterexample on every run.
 # check <config> <expected> <minutes> [module] [workers] [trace], where expected is "pass",
-# "invariant:<Name>" or "property:<Name>", and module defaults to WorkflowRun.
+# "invariant:<Name>", "property:<Name>" or "simulate:<behaviors per worker>", and module defaults
+# to WorkflowRun.
 check() {
   local config=$1 expected=$2 minutes=$3 module=${4:-WorkflowRun} workers=${5:-auto} trace=${6:--}
   [ "$workers" = auto ] && workers=${FORMAL_WORKERS:-auto}
-  local log="$logs/${config}.log" status=0 started=$SECONDS
+  local log="$logs/${config}.log" status=0 started=$SECONDS mode=()
+  case "$expected" in simulate:*) mode=(-simulate "num=${expected#simulate:}" -depth "$SIMULATE_DEPTH") ;; esac
   (cd "$here" && sha256sum "${module}.tla" "${config}.cfg") > "$log"
   (cd "$here" && timeout --kill-after=30 "${minutes}m" \
-    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC "${mode[@]}" \
     -workers "$workers" -fp 1 -seed 1 -noGenerateSpecTE -metadir "$work/${config}.states" \
     -config "${config}.cfg" "${module}.tla") >> "$log" 2>&1 || status=$?
   local took=$((SECONDS - started)) why
@@ -96,6 +105,10 @@ check() {
   case "$expected" in
     pass)
       [ "$status" -eq "$EXIT_PASS" ] && grep -q 'No error has been found' "$log" && ok=true ;;
+    simulate:*)
+      # Simulation prints no "No error" line: a pass is exit 0, the count of traces and no error.
+      [ "$status" -eq "$EXIT_PASS" ] && grep -qE '[0-9]+ traces generated' "$log" &&
+        ! grep -qE '^Error:' "$log" && ok=true ;;
     invariant:*)
       [ "$status" -eq "$EXIT_INVARIANT" ] &&
         grep -qE "^Error: Invariant ${expected#invariant:} is violated" "$log" && ok=true ;;
@@ -111,7 +124,9 @@ check() {
   fi
 
   if [ "$ok" = true ]; then
-    if [ "$expected" = pass ]; then
+    if [[ "$expected" == simulate:* ]]; then
+      echo "ok    ${config} (${took}s): no violation in $(grep -oE '[0-9]+ traces generated \(trace length: mean=[0-9]+' "$log" | tail -1)), depth up to ${SIMULATE_DEPTH}"
+    elif [ "$expected" = pass ]; then
       echo "ok    ${config} (${took}s): $(grep -E 'distinct states found' "$log" | tail -1)"
     else
       echo "ok    ${config} (${took}s): ${expected#*:} violated, as expected" \
