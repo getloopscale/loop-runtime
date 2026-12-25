@@ -46,14 +46,16 @@ EXIT_PASS=0
 EXIT_VIOLATION=12
 
 here=$(cd "$(dirname "$0")" && pwd)
-groups=$(awk '!/^#/ && NF { print $1 }' "$here/induction-checks.txt" | sort -u | tr '\n' ' ')
+groups=$(awk '!/^#/ && NF { print $1 }' "$here/induction-checks.txt" | sort -u)
 if [ "${FORMAL_LIST_GROUPS:-false}" = true ]; then
-  tr ' ' '\n' <<<"$groups" | sed '/^$/d'
+  printf '%s\n' "$groups"
   exit 0
 fi
+# The group must be one of the list, whole: a part of it, or two names, would select no line
+# of induction-checks.txt and pass with nothing checked.
 group=${FORMAL_GROUP:-}
-if [ -n "$group" ] && [[ " $groups " != *" $group "* ]]; then
-  echo "FORMAL_GROUP=$group is none of: $groups" >&2
+if [ -n "$group" ] && ! grep -qxF -- "$group" <<<"$groups"; then
+  echo "FORMAL_GROUP='$group' is none of: $(tr '\n' ' ' <<<"$groups")" >&2
   exit 2
 fi
 
@@ -93,7 +95,8 @@ run() {
   log="$logs/${constants}-${kind/:/-}.log"
   status=0
   (cd "$here" && sha256sum WorkflowRun.tla WorkflowRunInduction.tla MCWorkflowRunInduction.tla) > "$log"
-  (cd "$here" && timeout --kill-after=30 "${APALACHE_MINUTES:-30}m" "$apalache" \
+  # The launcher runs $APALACHE_JAR when it is set: unset, it runs the JAR of the checked archive.
+  (cd "$here" && timeout --kill-after=30 "${APALACHE_MINUTES:-30}m" env -u APALACHE_JAR "$apalache" \
     --out-dir="$work/out/${constants}-${kind}" --run-dir="$work/run/${constants}-${kind}" \
     check --cinit="$constants" --init="$init" --next=Next --inv="$inv" --length="$length" \
     MCWorkflowRunInduction.tla) >> "$log" 2>&1 || status=$?
@@ -108,9 +111,11 @@ fail() {
   failures=$((failures + 1))
 }
 
+ran=0
 while read -r check_group constants name expected; do
   case "$check_group" in '#'* | '') continue ;; esac
   [ -z "$group" ] || [ "$group" = "$check_group" ] || continue
+  ran=$((ran + 1))
   if [[ "$expected" == lemma:* ]]; then
     started=$SECONDS
     run "$constants" "$expected"
@@ -158,6 +163,10 @@ while read -r check_group constants name expected; do
   fi
 done < "$here/induction-checks.txt"
 
+if [ "$ran" -eq 0 ]; then
+  echo "FAIL  no induction check in group '${group}'"
+  exit 1
+fi
 if [ "$failures" -gt 0 ]; then
   echo "${failures} induction check(s) failed"
   exit 1
