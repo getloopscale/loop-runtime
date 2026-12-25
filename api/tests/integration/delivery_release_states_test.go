@@ -9,9 +9,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/deliverydecision"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
@@ -249,21 +253,26 @@ func TestADeliveryDeployThatNamesAnotherEnvironmentsReleaseIsRefused(t *testing.
 			t.Fatalf("commit = %v, want LD036", err)
 		}
 	})
-	t.Run("ended", func(t *testing.T) {
-		f := newDecisionFixture(t)
-		env, op, rev := f.newDeployed(t, "drs-other-ended", "web")
-		released := releaseOf(env, "drs-other-ended")
-		if _, err := f.admin.Exec(context.Background(), `UPDATE releases SET environment = 'elsewhere' WHERE id = $1`, released); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.tryFinish(t, env, op, rev, "failed", "DELIVERY_FAILED"); pgCode(err) != "LD036" {
-			t.Fatalf("finish = %v, want LD036", err)
-		}
-		if got := f.releaseStatus(t, released); got != "READY" {
-			t.Fatalf("the release is %s, want READY", got)
-		}
-		f.ended(t, env, op, "in_flight", 0)
-	})
+	for _, c := range []struct{ name, column string }{
+		{"ended, of another environment", "environment"},
+		{"ended, of another project", "project_id"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			env, op, rev := f.newDeployed(t, "drs-other-"+strings.ReplaceAll(c.column, "_", "-"), "web")
+			released := releaseOf(env, "drs-other-"+strings.ReplaceAll(c.column, "_", "-"))
+			if _, err := f.admin.Exec(context.Background(), `UPDATE releases SET `+c.column+` = 'elsewhere' WHERE id = $1`, released); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.tryFinish(t, env, op, rev, "failed", "DELIVERY_FAILED"); pgCode(err) != "LD036" {
+				t.Fatalf("finish = %v, want LD036", err)
+			}
+			if got := f.releaseStatus(t, released); got != "READY" {
+				t.Fatalf("the release is %s, want READY", got)
+			}
+			f.ended(t, env, op, "in_flight", 0)
+		})
+	}
 }
 
 func (f decisionFixture) tryFinish(t *testing.T, env ports.DeliveryEnvironment, op string, rev int64, transition, reasonCode string) error {
@@ -318,5 +327,175 @@ func TestADeliveryDeployMayRecordItsReleaseAfterItsOperation(t *testing.T) {
 	}
 	if got := f.inflightOperation(t, env); got != in.OperationID {
 		t.Fatalf("in flight %q, want %s", got, in.OperationID)
+	}
+}
+
+// A release already PENDING goes on to ACTIVE in one step.
+func TestADeliveryDeployActivatesAPendingRelease(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.certified(t, w, "drs-pending")
+	released := releaseOf(env, "drs-pending")
+	f.setReleaseStatus(t, released, "PENDING")
+	steps := f.releaseSteps(t, released)
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.succeededOnce(t, env, op, rev)
+	wantSteps(t, released, steps(released), releaseStep{"PENDING", "ACTIVE"})
+}
+
+// A success supersedes the ACTIVE release of its own environment only: the ACTIVE release of
+// another environment of the project, and of an environment of the same name in another
+// project, stay ACTIVE.
+func TestADeliveryDeploySupersedesOnlyItsEnvironmentsRelease(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.certified(t, w, "drs-scope")
+	sibling := ports.DeliveryEnvironment{ProjectID: env.ProjectID, Environment: "drs-scope-sibling"}
+	namesake := ports.DeliveryEnvironment{ProjectID: env.ProjectID + "-other", Environment: env.Environment}
+	siblingRelease, namesakeRelease := releaseOf(env, "sibling"), releaseOf(env, "namesake")
+	f.seedRelease(t, sibling, siblingRelease, "ACTIVE")
+	f.seedRelease(t, namesake, namesakeRelease, "ACTIVE")
+	steps := f.releaseSteps(t, siblingRelease, namesakeRelease)
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.succeededOnce(t, env, op, rev)
+	wantSteps(t, siblingRelease, steps(siblingRelease))
+	wantSteps(t, namesakeRelease, steps(namesakeRelease))
+}
+
+// The end of a deploy and the project-delete cascade take the environment's releases in one
+// order. The cascade, waiting behind an end that activates the release, reads the release as
+// ACTIVE once the end commits and cancels it: no release of a deleted project stays ACTIVE.
+func TestADeliveryDeployEndingAsItsProjectIsDeletedLeavesNoActiveRelease(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.certified(t, w, "drs-deleted")
+	released := releaseOf(env, "drs-deleted")
+	ctx := context.Background()
+	end, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = end.Rollback(ctx) }()
+	var ender int32
+	if err := end.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&ender); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := end.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, doutTenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := end.Exec(ctx, `SELECT * FROM delivery_finish_operation($1, $2, $3, $4, 'succeeded', '', '')`,
+		doutTenant, env.UID, op, rev); err != nil {
+		t.Fatalf("end the deploy: %v", err)
+	}
+	cascade, cascader := f.begin(t, doutTenant)
+	done := make(chan struct{})
+	var cancelled int
+	var cancelErr error
+	go func() {
+		defer close(done)
+		cancelled, cancelErr = store.NewReleaseStoreSqlc(f.deliveryOutboxFixture.request).CancelAllByEnv(asTenant(doutTenant), cascade,
+			doutTenant, env.ProjectID, env.Environment)
+	}()
+	waitBlockedBehind(t, f.admin, cascader, ender, done)
+	if err := end.Commit(ctx); err != nil {
+		t.Fatalf("commit the end: %v", err)
+	}
+	<-done
+	if cancelErr != nil || cancelled != 1 {
+		t.Fatalf("cascade = %d, %v; want the one release cancelled", cancelled, cancelErr)
+	}
+	if err := cascade.Tx.Commit(asTenant(doutTenant)); err != nil {
+		t.Fatalf("commit the cascade: %v", err)
+	}
+	if got := f.releaseStatus(t, released); got != "CANCELLED" {
+		t.Fatalf("the release of the deleted project is %s, want CANCELLED", got)
+	}
+}
+
+// The end of a deploy locks the environment's releases in id order before it changes any.
+// While it waits for the first, held by another transaction, it holds none of the others: a
+// writer that locks them in the same order cannot deadlock with it.
+func TestADeliveryDeployEndLocksTheEnvironmentsReleasesInOrder(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.certified(t, w, "drs-order")
+	released, previous := releaseOf(env, "drs-order"), releaseOf(env, "before")
+	if previous >= released {
+		t.Fatalf("release %s does not sort before %s", previous, released)
+	}
+	f.seedRelease(t, env, previous, "ACTIVE")
+	ctx := context.Background()
+	hold, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	var holder int32
+	if err := hold.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hold.Exec(ctx, `SELECT 1 FROM releases WHERE id = $1 FOR UPDATE`, previous); err != nil {
+		t.Fatal(err)
+	}
+	type outcome struct {
+		results []deliverydecision.Result
+		err     error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		results, err := w.Pass(context.Background())
+		done <- outcome{results, err}
+	}()
+	waiter := f.waitBehind(t, "delivery_decide", holder)
+	probe, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = probe.Rollback(ctx) }()
+	if _, err := probe.Exec(ctx, `SELECT 1 FROM releases WHERE id = $1 FOR UPDATE NOWAIT`, released); err != nil {
+		t.Fatalf("backend %d holds release %s while it waits for %s: %v", waiter, released, previous, err)
+	}
+	if err := probe.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	o := <-done
+	if o.err != nil {
+		t.Fatalf("pass: %v", o.err)
+	}
+	if r, ok := resultOf(o.results, env); !ok || r.Decision.Outcome != ports.DeliveryDecisionActivated {
+		t.Fatalf("pass on %s = %+v (taken %v), want activated", env.UID, r, ok)
+	}
+	f.succeededOnce(t, env, op, rev)
+}
+
+// The release reaper times out a READY release the GitOps path never moved, and leaves a
+// READY release a delivery deploy names, which moves only with the end of its operation. A
+// deploy waiting behind another, or a cell slow to come up, takes longer than the reaper's
+// timeout: reaped, the release would be failed while its operation goes on to succeed.
+func TestTheReleaseReaperLeavesTheReleaseOfADeliveryDeploy(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, _, _ := f.newDeployed(t, "drs-reaper", "web")
+	released, plain := releaseOf(env, "drs-reaper"), releaseOf(env, "plain")
+	f.seedRelease(t, env, plain, "READY")
+	ctx := context.Background()
+	if _, err := f.admin.Exec(ctx, `UPDATE releases SET created_at = now() - interval '100 years' WHERE id = ANY($1)`,
+		[]string{released, plain}); err != nil {
+		t.Fatal(err)
+	}
+	scanner := &store.PostgresStaleScanner{DB: &db.PgxAdapter{Pool: f.deliveryOutboxFixture.worker}}
+	before := time.Now().AddDate(-50, 0, 0)
+	rows, err := scanner.StaleReleaseRows(ctx, "", before, before)
+	if err != nil {
+		t.Fatalf("stale releases: %v", err)
+	}
+	var stale []string
+	for _, r := range rows {
+		stale = append(stale, r.ID)
+	}
+	if !slices.Equal(stale, []string{plain}) {
+		t.Fatalf("stale releases = %v, want only %s", stale, plain)
 	}
 }
