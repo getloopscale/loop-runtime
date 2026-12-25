@@ -28,5 +28,40 @@
     "tag": "v0.5.0",
     "writable": 1,
     "table": null
+  },
+  {
+    "tag": "v0.6.0",
+    "writable": 1,
+    "table": {
+      "1": [
+        "components[].diagnosis.container",
+        "components[].diagnosis.message",
+        "components[].diagnosis.pod",
+        "components[].diagnosis.reason",
+        "components[].diagnosis.restartCount",
+        "components[].epoch",
+        "components[].generation",
+        "components[].message",
+        "components[].name",
+        "components[].reason",
+        "components[].revision",
+        "components[].role",
+        "components[].state",
+        "conditions[].lastTransitionTime",
+        "conditions[].message",
+        "conditions[].observedGeneration",
+        "conditions[].reason",
+        "conditions[].status",
+        "conditions[].type",
+        "intent.epoch",
+        "intent.generation",
+        "intent.revision",
+        "intent.snapshotDigest",
+        "observedGeneration",
+        "observedRevision",
+        "phase",
+        "schemaVersion"
+      ]
+    }
   }
 ]
