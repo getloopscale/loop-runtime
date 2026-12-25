@@ -141,3 +141,21 @@ func TestBuildGet_ABuildStillRunningLooksUpNoDeployFailure(t *testing.T) {
 		t.Errorf("looked up a deploy failure for a build still running: %v", failures.asked)
 	}
 }
+
+// A FAILED build with no release whose failure is not a refusal of the outbox (a transient
+// activation error recorded before the build failed for another cause) has no deploy outcome:
+// only a refusal fails a deploy that recorded no release.
+func TestBuildGet_AFailedBuildWhoseLastFailureIsNotARefusalHasNoDeployOutcome(t *testing.T) {
+	h := refusedBuildHandler(&fakeDeployFailures{
+		byBuild: map[string]string{"bld-1": "The built release could not be activated."},
+		codes:   map[string]string{"bld-1": "ACTIVATION_FAILED"},
+	}, "FAILED")
+
+	_, body := getBuild(h)
+
+	for _, field := range []string{"deploy_status", "deploy_error", "deploy_error_code"} {
+		if _, present := body[field]; present {
+			t.Errorf("%s = %v for a build whose deploy was never refused", field, body[field])
+		}
+	}
+}
