@@ -126,17 +126,32 @@ func TestOpenBaoIsLeftRunningWhenNothingChanged(t *testing.T) {
 }
 
 // openbao-init runs on every deploy, not only on a fresh vault, so what it provisions follows
-// the commit deployed; the keys of the JWT mounts it makes come after it.
+// the commit deployed. The keys of the JWT mounts it makes come after it (a new cell's mount
+// exists only once it ran), and after core's endpoints, so a cell that does not answer never
+// leaves core's loop-runtime-api at OpenBao's old addresses.
 func TestOpenBaoProvisioningRunsOnARunningVaultBeforeTheCellIdentityKeys(t *testing.T) {
-	s, out, err := runOpenBaoScript(t, map[string]string{"claims": "data audit ", "revision": "same", "pod": "same", "sealed": "false"})
+	commands := map[string]string{}
+	for name, body := range rollCommands {
+		commands[name] = body
+	}
+	commands["helmfile"] = "echo \"stub-helmfile $*\" >&2\n" + rollCommands["helmfile"]
+	state := map[string]string{"claims": "data audit ", "revision": "same", "pod": "same", "sealed": "false",
+		"environment.yaml": "cellIdentity:\n  enabled: false\n"}
+	s := newClusterStub(t, commands, state)
+	out, err := s.run("openbao.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"),
+		"OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id", "OPENBAO_SEAL_SECRET_ACCESS_KEY=secret",
+		"OPENBAO_ROLL_TIMEOUT_SECONDS=2", "OPENBAO_ROLL_POLL_SECONDS=0.1")
 	if err != nil {
 		t.Fatalf("openbao.sh: %v\n%s", err, out)
 	}
-	if !strings.Contains(s.calls(), "--selector name=openbao-init sync") {
-		t.Errorf("a deploy of a running vault does not sync openbao-init:\n%s", s.calls())
+	initSync := strings.Index(out, "--selector name=openbao-init sync")
+	coreEndpoints := strings.Index(out, "core secrets-system/openbao points at")
+	keys := strings.Index(out, "staging-cell-identity: cellIdentity is off")
+	if initSync < 0 || coreEndpoints < 0 || keys < 0 {
+		t.Fatalf("want openbao-init synced, core's endpoints written and cell-identity.sh run; got:\n%s", out)
 	}
-	if !strings.Contains(out, "staging-cell-identity: cellIdentity is off") {
-		t.Errorf("openbao.sh does not run cell-identity.sh after openbao-init:\n%s", out)
+	if !(initSync < keys && coreEndpoints < keys) {
+		t.Errorf("cell-identity.sh runs before openbao-init's sync or before core's endpoints:\n%s", out)
 	}
 }
 
