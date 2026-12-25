@@ -116,9 +116,34 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a failed analysis is forgotten after a loss", Edits: []mutationtest.Edit{
 		{File: "decide.go", From: "\tif s.Failed != \"\" {\n\t\treturn Decision{Kind: Stop}\n\t}\n", To: ""}},
 		CaughtBy: []string{"TestFailedAnalysisStopsThePromotion"}},
+	// The hold on an Inconclusive analysis.
+	{Name: "an inconclusive analysis stops the promotion", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tcase r.Phase == RunFailed || r.Phase == RunError:\n", To: "\tcase r.Phase == RunFailed || r.Phase == RunError || r.Phase == RunInconclusive:\n"}},
+		CaughtBy: []string{"TestInconclusiveAnalysisHoldsThePromotion"}},
 	{Name: "an inconclusive analysis lets the promotion wait", Edits: []mutationtest.Edit{
-		{File: "decide.go", From: " || r.Phase == RunInconclusive:", To: ":"}},
-		CaughtBy: []string{"TestFailedAnalysisStopsThePromotion"}},
+		{File: "decide.go", From: "\tcase r.Phase == RunInconclusive:\n\t\treturn Decision{Kind: RecordHold, Step: o.Step}\n", To: ""}},
+		CaughtBy: []string{"TestInconclusiveAnalysisHoldsThePromotion"}},
+	{Name: "the hold does not name the generation it ended in", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "Generation: s.Analysis.Evidence.Generation, Run:", To: "Generation: 0, Run:"}},
+		CaughtBy: []string{"TestInconclusiveAnalysisHoldsThePromotion"}},
+	{Name: "a held promotion renews its run without the administrator's action", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tcase RecordLoss, Remove, Create, Publish:\n", To: "\tcase RecordLoss, Remove, Create, Publish, RenewRun:\n"}},
+		CaughtBy: []string{"TestInconclusiveAnalysisHoldsThePromotion"}},
+	{Name: "the recovery of a held promotion starts an analysis", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tcase RecordLoss, Remove, Create, Publish:\n", To: "\tcase RecordLoss, Remove, Create, Publish, Verify:\n"}},
+		CaughtBy: []string{"TestHeldPromotionRecoversALossAndStaysHeld"}},
+	{Name: "a held promotion leaves a loss unrecovered", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "if d := s.next(o); recovers(d) {", To: "if d := s.next(o); false && recovers(d) {"}},
+		CaughtBy: []string{"TestHeldPromotionRecoversALossAndStaysHeld"}},
+	{Name: "a held promotion is continued without the administrator's action", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tif o.Continue == s.Held {\n", To: "\t\tif true {\n"}},
+		CaughtBy: []string{"TestInconclusiveAnalysisHoldsThePromotion", "TestContinueAsksForANewRunOnlyOnTheAdministratorsAction"}},
+	{Name: "a continue spent on one hold continues the next one", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\tif o.Continue == s.Held {\n", To: "\t\tif o.Continue != (Hold{}) && o.Continue.Step == s.Held.Step {\n"}},
+		CaughtBy: []string{"TestContinueAsksForANewRunOnlyOnTheAdministratorsAction"}},
+	{Name: "a continue judges the held step on the held run again", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif s.Analysis.Run == s.Held.Run {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestContinueAsksForANewRunOnlyOnTheAdministratorsAction"}},
 	{Name: "the certification on an analysis does not read the object again", Edits: []mutationtest.Edit{
 		{File: "canary.go", From: "return cur.Certified(s.Analysis.Evidence, c.observe(after, s.Generation))", To: "_ = after\n\t\treturn cur.Certified(s.Analysis.Evidence, Observation{Present: true, UID: s.Analysis.Evidence.UID, Version: s.Analysis.Evidence.Version, Step: s.Analysis.Evidence.Step})"}},
 		CaughtBy: []string{"TestCertificationOnAnAnalysisReadsTheObjectAgain"}},
