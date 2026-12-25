@@ -35,7 +35,7 @@ case "$*" in
     esac ;;
   *"get --raw /openid/v1/jwks"*) cat "$STUB/jwks-$ctx" ;;
   *"get --raw /.well-known/openid-configuration"*) echo "{\"issuer\":\"https://$ctx.example\"}" ;;
-  *"get nodes"*) echo 10.40.0.9 ;;
+  *"get nodes"*) if [[ "$ctx" == core ]]; then echo 10.40.1.5; else echo 10.40.0.9; fi ;;
   *"get secret openbao-tls"*) printf '%s' "$(printf -- '-----BEGIN CERTIFICATE-----\nopenbao-ca-body\n-----END CERTIFICATE-----\n' | base64 -w0)" ;;
   *"create namespace "*) printf 'kind: Namespace\nname: %s\n' "$(sed -E 's/.*create namespace ([^ ]+).*/\1/' <<<"$*")" ;;
   *"create secret generic openbao-ca"*)
@@ -74,9 +74,26 @@ func (s clusterStub) file(name string) string {
 }
 
 func TestStagingGivesEachJWTMountTheKeysAndIssuerOfItsOwnCluster(t *testing.T) {
-	s, out, err := runCellIdentity(t, "cellIdentity:\n  enabled: true\n  cells: [cell-1]\n", cellIdentityMounts)
+	s, out, err := runCellIdentity(t, "cellIdentity:\n  enabled: true\n  cells: [cell-1]\n  gatewayPort: 8443\n  gatewayNodePort: 30843\n", cellIdentityMounts)
 	if err != nil {
 		t.Fatalf("cell-identity.sh: %v\n%s", err, out)
+	}
+	// cell-1 reaches core's cell gateway through core's nodes, under the name the gateway's
+	// certificate carries (loop-runtime-cell-gateway.loop-runtime-system.svc).
+	gateway := s.file("applied-cell-1")
+	if i := strings.Index(gateway, "name: loop-runtime-cell-gateway"); i < 0 {
+		t.Errorf("cell-1 gets no loop-runtime-cell-gateway Service:\n%s", gateway)
+	} else {
+		gateway = gateway[i:]
+		for _, want := range []string{"namespace: loop-runtime-system", "port: 8443", "targetPort: 30843", "kind: EndpointSlice",
+			"kubernetes.io/service-name: loop-runtime-cell-gateway", `addresses: ["10.40.1.5"]`, "port: 30843"} {
+			if !strings.Contains(gateway, want) {
+				t.Errorf("cell-1's way to the gateway lacks %q:\n%s", want, gateway)
+			}
+		}
+		if strings.Contains(gateway, "10.40.0.9") {
+			t.Errorf("cell-1's way to the gateway points at the secrets cluster's nodes:\n%s", gateway)
+		}
 	}
 	for cluster, other := range map[string]string{"core": "cell-1-key", "cell-1": "core-key"} {
 		written := s.file("written-jwt-" + cluster)
