@@ -50,6 +50,10 @@ var requestPoolOnly = map[string]string{
 		"DeliveryDeadlines, which take the tenant from the request (dbtx.TenantScope) and run on the " +
 		"request pool; the worker learns a status version only from delivery_status_versions, and " +
 		"000107 revokes its SELECT so it never reads a version in the transaction that moved it",
+	"delivery_acknowledgement_deadlines": "read only through PostgresDeliveryOutbox.DeliveryDeadlines, " +
+		"which takes the tenant from the request (dbtx.TenantScope) and runs on the request pool; " +
+		"the worker writes and reads it only inside delivery_observe_cell and " +
+		"delivery_fail_on_delivery_deadline, which run as their owner",
 	"preview_slot": "read and written only through StoreDeps.PreviewSlotStore of the request " +
 		"stores (cmd/setup_server.go newEnvironmentHandler and wirePreviews, cmd/setup_github.go " +
 		"preview service); backgroundloops.Deps carries no preview slot store and the controller " +

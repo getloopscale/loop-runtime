@@ -34,7 +34,13 @@
 -- the acknowledgement takes the command and then the cell's state, never the environment),
 -- then the cell's observation row, and reads the deadline row under it. The deadline rows
 -- reference the revision, not the operation, so the count never waits on the operation's
--- row, which delivery_finish_operation locks FOR UPDATE.
+-- row, which delivery_finish_operation locks FOR UPDATE. The first count of an operation
+-- takes FOR KEY SHARE on the environment's row through the foreign key, which no FOR NO KEY
+-- UPDATE holder waits on.
+--
+-- A command the agent failed or a diverged read-back blocked is never acknowledged, so
+-- its operation still ends by the deadline; the failure takes out of delivery only a
+-- command still pending and leaves any other as the agent left it.
 --
 -- Errors as in 000092, 000106 and 000107. New:
 --   LD035 the operation's revision has no apply command for its cell
@@ -287,7 +293,7 @@ BEGIN
     why := format('cell %s did not acknowledge revision %s within %s of observed time', rev.cell_id, rev.revision, budget);
     UPDATE public.delivery_commands c
     SET state = 'failed', completed_at = clock_timestamp(), updated_at = clock_timestamp(), last_error = why
-    WHERE c.id = cmd.id;
+    WHERE c.id = cmd.id AND c.state = 'pending';
     PERFORM public.delivery_finish_operation(env.tenant_id, env.environment_uid, op.operation_id, op.revision,
         'failed', 'DELIVERY_TIMEOUT', why);
     RETURN QUERY SELECT 'failed'::text, op.operation_id, op.revision, why;
