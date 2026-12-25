@@ -15,7 +15,16 @@ var mutants = []mutationtest.Mutant{
 	{Name: "GPublishBeforeAdvance: a step is published before the last one is certified", Edits: []mutationtest.Edit{
 		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\tif o.Step == last {",
 			To: "\t\tif o.Step == last {"}},
-		CaughtBy: []string{"TestEveryStepIsCertifiedBeforeTheNext", "TestCanaryRecoversFromMissingWeightedService"}},
+		CaughtBy: []string{"TestEveryStepIsCertifiedBeforeTheNext", "TestCanaryRecoversFromMissingWeightedService", "TestNewLeaderGoesOnFromTheStoredStep"}},
+	// Operator upgrade and rollback (formal/delivery/OperatorUpgrade.tla).
+	{Name: "a new leader's Start records a started promotion again", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif ok {\n\t\t\treturn s, nil\n\t\t}\n\t\treturn Started(id), nil", To: "\t\treturn Started(id), nil"}},
+		CaughtBy: []string{"TestNewLeaderGoesOnFromTheStoredStep"},
+		Cause:    "the new leader"},
+	{Name: "CheckLossless: an older operator decodes a newer operator's state into its own", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tdec.DisallowUnknownFields()\n", To: ""}},
+		CaughtBy: []string{"TestOlderOperatorRefusesAPromotionStateItCannotRead"},
+		Cause:    "was written back as"},
 	{Name: "GResumeExact: the recovery resumes on the frozen step before it is certified", Edits: []mutationtest.Edit{
 		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\treturn Decision{Kind: Resume}",
 			To: "\t\treturn Decision{Kind: Resume}"}},

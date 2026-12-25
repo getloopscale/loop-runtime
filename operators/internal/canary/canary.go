@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 
 	corev1 "k8s.io/api/core/v1"
@@ -79,6 +80,9 @@ var (
 	// started with, a Service sends traffic elsewhere, or the route changed. The promotion
 	// stops; what replaces it is the caller's decision.
 	ErrIdentityChanged = errors.New("canary: the objects of the promotion are not the ones it started with")
+	// ErrNewerState: the promotion's state holds a field this operator does not know, so a
+	// newer operator wrote it. This one neither acts on it nor writes it back.
+	ErrNewerState = errors.New("canary: the promotion's state was written by a newer operator")
 )
 
 // Routers tells whether every router serves the weights of a TraefikService.
@@ -159,9 +163,19 @@ func (c *Canary) stateOf(extra map[string]string) (State, bool, error) {
 	if !ok {
 		return State{}, false, nil
 	}
+	// A field State does not have is one a newer operator wrote: decoding it into State
+	// would drop it, and so would every write of the state that follows.
+	dec := json.NewDecoder(strings.NewReader(v))
+	dec.DisallowUnknownFields()
 	var s State
-	if err := json.Unmarshal([]byte(v), &s); err != nil {
+	if err := dec.Decode(&s); err != nil {
+		if strings.HasPrefix(err.Error(), "json: unknown field ") {
+			return State{}, false, fmt.Errorf("%w: the state of %s: %w", ErrNewerState, c.key(), err)
+		}
 		return State{}, false, fmt.Errorf("canary: the state of %s: %w", c.key(), err)
+	}
+	if dec.More() {
+		return State{}, false, fmt.Errorf("canary: the state of %s: data after the state", c.key())
 	}
 	return s, true, nil
 }
