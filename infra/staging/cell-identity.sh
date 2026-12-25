@@ -45,11 +45,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 : > "$work/empty"
 
-if [[ "$(yq '.cellIdentity.enabled // false' "$ENVIRONMENT_FILE")" != true ]]; then
+# Read into variables first: a failure inside [[ ]] or <( ) would not stop the script, and an
+# environment yq cannot read would pass for the identity off.
+enabled=$(yq '.cellIdentity.enabled // false' "$ENVIRONMENT_FILE") || die "cannot read cellIdentity from $ENVIRONMENT_FILE"
+if [[ "$enabled" != true ]]; then
   log "cellIdentity is off in $ENVIRONMENT_FILE: no cell has a delivery identity here"
   exit 0
 fi
-mapfile -t cells < <(yq '.cellIdentity.cells[]' "$ENVIRONMENT_FILE")
+cell_list=$(yq '.cellIdentity.cells[]' "$ENVIRONMENT_FILE") || die "cannot read cellIdentity.cells from $ENVIRONMENT_FILE"
+mapfile -t cells <<<"$cell_list"
+[[ -n "$cell_list" ]] || cells=()
 [[ ${#cells[@]} -gt 0 ]] || die "cellIdentity is on in $ENVIRONMENT_FILE and names no cell"
 clusters=(core "${cells[@]}")
 

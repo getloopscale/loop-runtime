@@ -135,3 +135,25 @@ func TestStagingLeavesOpenBaoAloneWhenTheCellIdentityIsOff(t *testing.T) {
 		t.Errorf("with the identity off, it ran:\n%s", calls)
 	}
 }
+
+// An environment file yq cannot read fails the deploy; it never reads as the identity off.
+func TestStagingFailsWhenTheEnvironmentCannotBeRead(t *testing.T) {
+	for name, environment := range map[string]string{"not YAML": "cellIdentity: [unclosed\n", "absent": ""} {
+		t.Run(name, func(t *testing.T) {
+			s := newClusterStub(t, cellIdentityCommands, map[string]string{"mounts": cellIdentityMounts})
+			file := filepath.Join(s.dir, "environment.yaml")
+			if environment != "" {
+				if err := os.WriteFile(file, []byte(environment), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := s.run("cell-identity.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+file, "LOOP_RUNTIME_OPS="+filepath.Join(s.dir, "bin", "ops"))
+			if err == nil {
+				t.Fatalf("cell-identity.sh succeeded with an environment it cannot read:\n%s", out)
+			}
+			if strings.Contains(out, "cellIdentity is off") {
+				t.Errorf("an unreadable environment reads as the identity off:\n%s", out)
+			}
+		})
+	}
+}
