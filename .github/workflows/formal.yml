@@ -73,6 +73,12 @@ jobs:
             script: formal/runs/check.sh
             minutes: 5
             job-minutes: 8
+          # runs-late took 2m35s on the test runner (5 CPU) once the agent's reads became two
+          # steps, not yet on a runner; runs-core kept the other four configurations.
+          - group: runs-late
+            script: formal/runs/check.sh
+            minutes: 5
+            job-minutes: 8
           - group: runs-mutants
             script: formal/runs/check.sh
             minutes: 11

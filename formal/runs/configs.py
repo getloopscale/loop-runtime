@@ -27,13 +27,13 @@ CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop Cancel
 CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
 DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
 CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
-StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal""".split()
+StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal LossRereadsStatus JobOwnedByRun""".split()
 invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
 WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
 NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
 ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
 NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline LossIsFinal""".split()
-actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob".split()  # action properties, checked with the invariants
+actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob LossIsReal".split()  # action properties, checked with the invariants
 liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds".split()
 constrained = set()  # a constraint removes behaviors, so it may only narrow a search for a violation
 def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
@@ -81,6 +81,8 @@ cfg("runs-late", "Late reports, every guard on: one pod, a create sent twice, ou
     ["p1"], creates=2, outputs=False, dark=True, late=True)
 cfg("runs-late-outputs", "Late reports, every guard on: one producer with outputs and outside deletions.",
     ["p1"], late=True)
+cfg("runs-late-deep", "Late reports, every guard on: two producers with outputs, a create sent twice, outside deletions, a node cut off and a second attempt (deep profile only).",
+    ["p1", "p2"], attempts=2, creates=2, dark=True, late=True)
 cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job left at a cancelled run's name goes.",
     ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness + ["ResidualJobGoes"])
 # One mutant per guard: name -> (guards off, expected, kwargs, comment).
@@ -125,6 +127,8 @@ mutants = [
  ("without-empty-needs-stop", ["EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, creates=2, outputs=False, outside=False, late=True), "A report made before the stop shows the name empty and arrives once a Job was created and released: Cancelled with that Job running."),
  ("without-lost-is-final", ["LostIsFinal"], "invariant:NoEarlySeal", dict(pods=P1, late=True), "A Complete reported before the Job and the WorkflowRun's copy went arrives after the API recorded the loss and sealed a producer's key: the key may serve the run again."),
  ("without-lost-is-final-direct", ["LostIsFinal"], "invariant:LossIsFinal", dict(pods=P1, late=True, outputs=False), "A Complete reported before the Job went arrives after the API recorded the loss, and the API takes it."),
+ ("without-loss-rereads-status", ["LossRereadsStatus"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "The agent reads the WorkflowRun before the operator copies the Job's Complete to its status, and the name after someone deletes the Job: without reading the status again it reports the condition lost, and the owner resolves a success that the status still proves."),
+ ("without-job-owned-by-run", ["JobOwnedByRun"], "property:ResidualJobGoes", dict(pods=P1, creates=2, outputs=False, outside=False, late=True, props=["ResidualJobGoes"]), "A create sent before the stop lands after the reservation went and the reconciliation ended: the Job stays at the name of a cancelled run."),
  ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
 ]
 for name, off, expected, kw, comment in mutants:
@@ -196,6 +200,7 @@ CHECKS += [
     ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
     ("deep", "runs-live", "WorkflowRun", "pass", 600),
     ("deep", "runs-deep", "WorkflowRun", "pass", 600),
+    ("deep", "runs-late-deep", "WorkflowRun", "pass", 1440),
 ]
 for scope, config, module, expected, minutes in CHECKS:
     if expected == "pass" and config in constrained:
@@ -208,9 +213,10 @@ def group_of(scope, config, module):
         return "-"
     if module == "RunCommands":
         return "runs-commands"
-    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry",
-                                                     "runs-late", "runs-late-outputs"):
+    if module == "RunDeadline" or config in ("runs-outputs", "runs-outside", "runs-dark", "runs-retry"):
         return "runs-core"
+    if config in ("runs-late", "runs-late-outputs"):
+        return "runs-late"
     if config.startswith("runs-live-"):
         return config
     return "runs-mutants"
@@ -225,7 +231,10 @@ ONE_WORKER = {"commands-without-ahead-rereported"}
 # the finding a review quotes: the API kept the last ahead report to arrive, so the older one
 # replaced the newer one before both acknowledgements (in either order) and the fact stayed old.
 # A step without arguments matches the action with any arguments.
-TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive,AckArrive"}
+TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive,AckArrive",
+          # The Complete that becomes a loss: the read of the WorkflowRun comes before the copy of
+          # the condition to its status, and the Job goes before the read of the name.
+          "without-loss-rereads-status": "ReadRun,PersistCond,ExternalDelete,ObserveLost,Resolve"}
 for config in TRACES:
     if not any(c == config and e != "pass" for _, c, _, e, _ in CHECKS):
         sys.exit(f"{config} has a trace but no check that expects a violation")
