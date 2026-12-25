@@ -21,7 +21,8 @@
 --
 -- delivery_fail_on_delivery_deadline ends an operation whose delivery deadline is spent:
 -- only while the cell is observed and the deadline was counted in its current session
--- (CheckDeliveryObserved), only before the acknowledgement (CheckDeliveryUnacked), only once
+-- (CheckDeliveryObserved; the session holds by construction, since every report that opens
+-- a session counts in the same transaction), only before the acknowledgement (CheckDeliveryUnacked), only once
 -- the time counted reaches the budget (CheckDeliverySpent). The same step takes the command
 -- out of delivery, so no claim acknowledges an operation that failed
 -- (NoAckAfterDeliveryFailure). It records the terminal through delivery_finish_operation
