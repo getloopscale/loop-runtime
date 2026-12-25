@@ -169,8 +169,8 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
 			return reconcile.Result{RequeueAfter: pendingRetry}, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
-			// The object moved since the read: read and decide again.
-			return reconcile.Result{Requeue: true}, nil
+			// The object moved since the read: read and decide again, at once.
+			return reconcile.Result{RequeueAfter: nextStep}, nil
 		case err != nil:
 			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}

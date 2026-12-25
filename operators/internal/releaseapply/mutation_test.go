@@ -389,6 +389,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "reconciler.go", From: "\treturn r.Effects.Apply(ctx, release)\n", To: "\t_, err := r.Effects.Apply(ctx, release)\n\treturn reconcile.Result{}, err\n"}},
 		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
 		Cause:    "the effects' step: {"},
+	{Name: "a change of the spec is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.GenerationChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "a new revision = false, want true"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
