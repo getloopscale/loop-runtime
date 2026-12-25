@@ -81,6 +81,11 @@ const (
 	// AnnotationCredentialHash stores the SHA256 hash of credentials for rotation detection.
 	AnnotationCredentialHash = "platform.runtime.getloopscale.com/credential-hash"
 
+	// AnnotationLiveCASnapshot is set on an Argo CD cluster Secret whose CA was fetched live
+	// from the cell: the hex SHA-256 of the kubeconfig CA it was fetched for. A failed fetch
+	// keeps that live CA while the kubeconfig is the same.
+	AnnotationLiveCASnapshot = "runtime.getloopscale.com/live-ca-snapshot"
+
 	// AnnotationProbeURLOverride allows tests to inject a probe URL.
 	AnnotationProbeURLOverride = "runtime.getloopscale.com/probe-url-override"
 
