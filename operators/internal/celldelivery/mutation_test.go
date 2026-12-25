@@ -194,5 +194,56 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "a ScaledObject target of any type is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "\t\t\t\tif err != nil {\n\t\t\t\t\treturn invalid(\"workload %s: ScaledObject %s: scaleTargetRef", To: "\t\t\t\tif false {\n\t\t\t\t\treturn invalid(\"workload %s: ScaledObject %s: scaleTargetRef"}},
 			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_target_that_is_not_a_string"},
+		{Name: "a kind its unit does not hold is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\tcase !held:\n", To: "\t\tcase !held && false:\n"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_kind_the_unit_does_not_hold"},
+		{Name: "an instance name above a DNS label is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if len(name) > validation.DNS1123LabelMaxLength {", To: "if false {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_ScaledObject_whose_instance_name_is_not_a_DNS_label"},
+		{Name: "a ScaledObject of another workload's Deployment is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if rw.owner[target] != root {", To: "if false {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_ScaledObject_of_a_Deployment_of_another_workload"},
+		{Name: "a scaler waits on an InterceptorRoute the snapshot does not hold", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\tif !held {\n\t\t\treturn invalid(\"ScaledObject %s: trigger", To: "\t\tif !held && false {\n\t\t\treturn invalid(\"ScaledObject %s: trigger"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_scaler_that_waits_on_an_InterceptorRoute"},
+		{Name: "a route through an unknown Middleware is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\t\tif !held {\n\t\t\t\treturn invalid(\"IngressRoute %s: route %d uses Middleware", To: "\t\t\tif !held && false {\n\t\t\t\treturn invalid(\"IngressRoute %s: route %d uses Middleware"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_route_through_a_Middleware"},
+		{Name: "a route to an unknown Service is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\tif !held {\n\t\treturn \"\", invalid(\"Service %q is not in the snapshot\", base)", To: "\tif !held && false {\n\t\treturn \"\", invalid(\"Service %q is not in the snapshot\", base)"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_route_to_a_Service_the_snapshot_does_not_hold"},
+		{Name: "a workload with no serving instance is routed", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\tif !ok {\n\t\treturn \"\", invalid(\"workload %s has no serving instance\", root)", To: "\tif !ok && false {\n\t\treturn \"\", invalid(\"workload %s has no serving instance\", root)"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_workload_with_no_serving_instance"},
+		{Name: "a route to the TraefikService of no canary is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if !ok || r.Unit != loopruntimev1.OwnershipUnitCanary {", To: "if !ok || r.Unit == \"\" {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_route_to_a_TraefikService_of_no_canary"},
+		{Name: "a root with no root of the record is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if _, ok := p.Roots[r.Name]; !ok {", To: "if _, ok := p.Roots[r.Name]; !ok && false {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_root_with_no_root_of_the_record"},
+		{Name: "a Deployment without selector labels is applied", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if err != nil || !ok || len(labels) == 0 {", To: "if err != nil || !ok && false || len(labels) < 0 {"}},
+			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_Deployment_without_selector_labels"},
+		{Name: "a workload Service selects every instance", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\t\terr = label(m, instance, \"spec\", \"selector\")\n", To: "\t\t\terr = nil\n"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "selects instance"},
+		{Name: "a Deployment's pods are not marked", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\t\tlabel(m, instance, \"spec\", \"template\", \"metadata\", \"labels\"))", To: "\t\t\tnil)"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "pods of instance"},
+		{Name: "a route leads to the candidate's Service", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\tserving, ok := rw.place.Serving[root]\n", To: "\tserving, ok := rw.place.Roots[root]\n"}},
+			CaughtBy: []string{"TestRoutesLeadToTheServingInstance"}, Cause: "want the serving instance's Service"},
+		{Name: "a Certificate is named per root", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "Domain: {kindIngressRoute: true, kindCertificate: false}", To: "Domain: {kindIngressRoute: true, kindCertificate: true}"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "Certificate"},
+		{Name: "a Middleware reference keeps its base name", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\t\tref[\"name\"] = renamed\n", To: "\t\t\t_ = renamed\n"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "uses Middleware"},
+		{Name: "a ScaledObject keeps scaling the base Deployment", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if err := unstructured.SetNestedField(m, rw.renamed[objectKey{kindDeployment, target}], \"spec\", \"scaleTargetRef\", \"name\"); err != nil {", To: "if err := unstructured.SetNestedField(m, target, \"spec\", \"scaleTargetRef\", \"name\"); err != nil {"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "not the canonical one"},
+		{Name: "an InterceptorRoute keeps the base Service", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "err = rw.reference(m, func(name string) (string, error) { return rw.service(name) }, \"spec\", \"target\", \"service\")", To: "err = nil"}},
+			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "InterceptorRoute"},
 	})
 }
