@@ -837,7 +837,7 @@ jobs:
       matrix:
         include:
           - shard: admission
-            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/... ./internal/mutationtest/
+            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/
           - shard: barrier-0
             packages: ./internal/barrier/
             mutants: 0/4
