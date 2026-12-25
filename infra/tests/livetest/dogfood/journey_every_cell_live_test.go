@@ -284,7 +284,7 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 
 	// A cell that delivers by operator points at OpenBao and at core's cell gateway: its
 	// tenants' egress policy must drop both, at the Services and at the nodes behind them.
-	targets, err := PlatformTargetsOfCell(ctx, HostKubectl, cell.ID)
+	targets, err := PlatformTargetsOfCell(ctx, HostKubectl, cell.ID, slices.Contains(strings.Fields(os.Getenv(CellIdentityCellsEnv)), cell.ID))
 	if err != nil {
 		return err
 	}

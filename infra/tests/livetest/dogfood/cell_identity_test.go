@@ -167,21 +167,34 @@ func TestSerialHex_IsTheGatewaysForm(t *testing.T) {
 	}
 }
 
-// A renewal is what `cmctl renew` asks: an Issuing condition on the Certificate's status.
-func TestRenewCertificate_AddsAnIssuingConditionToTheStatus(t *testing.T) {
-	var asked string
+// A renewal is what `cmctl renew` asks: the Certificate's Issuing condition set to True,
+// in place of one it already has, on the status of the version read.
+func TestRenewCertificate_SetsTheIssuingConditionInPlace(t *testing.T) {
+	var patched string
 	kubectl := func(_ context.Context, args ...string) (string, error) {
-		asked = strings.Join(args, " ")
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "get certificate creds") {
+			return `{"metadata":{"resourceVersion":"42"},"status":{"conditions":[` +
+				`{"type":"Ready","status":"True","reason":"Ready"},` +
+				`{"type":"Issuing","status":"False","reason":"Failed","message":"vault down"}]}}`, nil
+		}
+		patched = joined
 		return "", nil
 	}
 	if err := RenewCertificate(context.Background(), kubectl, "cell-1", "loop-runtime-system", "creds", time.Date(2026, 12, 25, 21, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--context cell-1", "-n loop-runtime-system", "patch certificate creds", "--subresource=status", "--type=json",
-		`"op":"add","path":"/status/conditions/-"`, `"type":"Issuing"`, `"status":"True"`, `"reason":"ManuallyTriggered"`, `"lastTransitionTime":"2026-12-25T21:00:00Z"`} {
-		if !strings.Contains(asked, want) {
-			t.Errorf("the renewal %q lacks %s", asked, want)
+	for _, want := range []string{"--context cell-1", "-n loop-runtime-system", "patch certificate creds", "--subresource=status", "--type=merge",
+		`"resourceVersion":"42"`, `{"reason":"Ready","status":"True","type":"Ready"}`, `"reason":"ManuallyTriggered"`, `"lastTransitionTime":"2026-12-25T21:00:00Z"`} {
+		if !strings.Contains(patched, want) {
+			t.Errorf("the renewal %q lacks %s", patched, want)
 		}
+	}
+	if n := strings.Count(patched, `"type":"Issuing"`); n != 1 {
+		t.Errorf("the renewal leaves %d Issuing conditions: %s", n, patched)
+	}
+	if strings.Contains(patched, "vault down") {
+		t.Errorf("the renewal keeps the old Issuing condition: %s", patched)
 	}
 }
 
@@ -241,7 +254,7 @@ func TestPlatformTargetsOfACell_AreTheServicesAndTheNodesTheyPointAt(t *testing.
 		t.Fatalf("unexpected kubectl %s", joined)
 		return "", nil
 	}
-	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-1")
+	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +277,28 @@ func TestPlatformTargetsOfACell_AreNoneWithoutTheServices(t *testing.T) {
 		}
 		return "", nil
 	}
-	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-0")
+	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-0", false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("PlatformTargetsOfCell = %v, %v", got, err)
+	}
+}
+
+// A cell that must have the identity fails without either Service.
+func TestPlatformTargetsOfACell_FailsWhenAnIdentityCellLacksOne(t *testing.T) {
+	kubectl := func(_ context.Context, args ...string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case strings.Contains(joined, "get service openbao"):
+			return "10.100.0.7 8200", nil
+		case strings.Contains(joined, "-n secrets-system get endpointslices"):
+			return "30200 10.40.0.9\n", nil
+		}
+		return "", nil
+	}
+	if _, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-1", true); err == nil || !strings.Contains(err.Error(), CellGatewayService) {
+		t.Errorf("PlatformTargetsOfCell = %v, want an error naming %s", err, CellGatewayService)
+	}
+	if got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-0", false); err != nil || len(got) != 2 {
+		t.Errorf("a cell without the identity: %v, %v", got, err)
 	}
 }

@@ -150,21 +150,44 @@ func GatewayConnections(logs string) []GatewayConnection {
 }
 
 // RenewCertificate asks cert-manager to issue the Certificate again now, as `cmctl renew`
-// does: an Issuing condition on its status.
+// does: it sets the Issuing condition to True in place of the one the status has, on the
+// version it read, so a concurrent change of the status is refused instead of overwritten.
 func RenewCertificate(ctx context.Context, kubectl Kubectl, kubeContext, namespace, name string, now time.Time) error {
-	patch, err := json.Marshal([]map[string]any{{
-		"op": "add", "path": "/status/conditions/-",
-		"value": map[string]any{
-			"type": "Issuing", "status": "True", "reason": "ManuallyTriggered",
-			"message": "Certificate re-issuance manually triggered by the cell identity journey",
-			"lastTransitionTime": now.UTC().Format(time.RFC3339),
-		},
-	}})
+	out, err := kubectl(ctx, "--context", kubeContext, "-n", namespace, "get", "certificate", name, "-o", "json")
+	if err != nil {
+		return fmt.Errorf("%s: read Certificate %s/%s: %w", kubeContext, namespace, name, err)
+	}
+	var current struct {
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+		Status struct {
+			Conditions []map[string]any `json:"conditions"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &current); err != nil {
+		return fmt.Errorf("%s: Certificate %s/%s is not JSON: %w", kubeContext, namespace, name, err)
+	}
+	conditions := []map[string]any{}
+	for _, c := range current.Status.Conditions {
+		if c["type"] != "Issuing" {
+			conditions = append(conditions, c)
+		}
+	}
+	conditions = append(conditions, map[string]any{
+		"type": "Issuing", "status": "True", "reason": "ManuallyTriggered",
+		"message": "Certificate re-issuance manually triggered by the cell identity journey",
+		"lastTransitionTime": now.UTC().Format(time.RFC3339),
+	})
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"resourceVersion": current.Metadata.ResourceVersion},
+		"status":   map[string]any{"conditions": conditions},
+	})
 	if err != nil {
 		return err
 	}
 	if _, err := kubectl(ctx, "--context", kubeContext, "-n", namespace, "patch", "certificate", name,
-		"--subresource=status", "--type=json", "-p", string(patch)); err != nil {
+		"--subresource=status", "--type=merge", "-p", string(patch)); err != nil {
 		return fmt.Errorf("%s: renew Certificate %s/%s: %w", kubeContext, namespace, name, err)
 	}
 	return nil
@@ -206,8 +229,9 @@ type PlatformTarget struct {
 // PlatformTargetsOfCell lists what a cell with a delivery identity points at outside itself:
 // OpenBao (Service secrets-system/openbao) and core's cell gateway (Service
 // loop-runtime-system/loop-runtime-cell-gateway), each at its Service address and at every
-// address of its EndpointSlices. A cell without them gives none.
-func PlatformTargetsOfCell(ctx context.Context, kubectl Kubectl, cell string) ([]PlatformTarget, error) {
+// address of its EndpointSlices. A cell without them gives none, unless required: a cell that
+// delivers by operator must have both.
+func PlatformTargetsOfCell(ctx context.Context, kubectl Kubectl, cell string, required bool) ([]PlatformTarget, error) {
 	var targets []PlatformTarget
 	for _, svc := range []struct{ what, namespace, name string }{
 		{"OpenBao", "secrets-system", "openbao"},
@@ -219,6 +243,9 @@ func PlatformTargetsOfCell(ctx context.Context, kubectl Kubectl, cell string) ([
 			return nil, fmt.Errorf("%s: read Service %s/%s: %w", cell, svc.namespace, svc.name, err)
 		}
 		if strings.TrimSpace(out) == "" {
+			if required {
+				return nil, fmt.Errorf("%s delivers by operator but has no Service %s/%s", cell, svc.namespace, svc.name)
+			}
 			continue
 		}
 		parsed, err := hostPorts(out)
