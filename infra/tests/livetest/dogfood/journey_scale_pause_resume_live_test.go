@@ -57,7 +57,7 @@ const (
 	scalePauseProject = "scale-pause"
 	// scalePauseBudget bounds the whole journey: two builds and releases, a rollback, four scale
 	// steps, the pause and its hold, the resume, the idle period before zero and the cold start.
-	scalePauseBudget = 65 * time.Minute
+	scalePauseBudget = 55 * time.Minute
 	// proUpgradeTimeout bounds the wait for the engine to enforce Pro after the payment.
 	proUpgradeTimeout = 2 * time.Minute
 	// scaleStepTimeout bounds one change of the replica count, the new pods ready included.
