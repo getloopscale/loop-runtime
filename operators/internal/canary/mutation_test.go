@@ -13,7 +13,7 @@ import (
 // guard of formal/delivery/ApplyDesign.tla it implements, and names the tests that must fail.
 var mutants = []mutationtest.Mutant{
 	{Name: "GPublishBeforeAdvance: a step is published before the last one is certified", Edits: []mutationtest.Edit{
-		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\tif o.Step == last {",
+		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn s.judge(o)\n\t\t}\n\t\tif o.Step == last {",
 			To: "\t\tif o.Step == last {"}},
 		CaughtBy: []string{"TestEveryStepIsCertifiedBeforeTheNext", "TestCanaryRecoversFromMissingWeightedService", "TestNewLeaderGoesOnFromTheStoredStep"}},
 	// Operator upgrade and rollback (formal/delivery/OperatorUpgrade.tla).
@@ -26,7 +26,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestOlderOperatorRefusesAPromotionStateItCannotRead"},
 		Cause:    "was written back as"},
 	{Name: "GResumeExact: the recovery resumes on the frozen step before it is certified", Edits: []mutationtest.Edit{
-		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn Decision{Kind: Verify, Step: o.Step}\n\t\t}\n\t\treturn Decision{Kind: Resume}",
+		{File: "decide.go", From: "\t\tif !s.certified(o) {\n\t\t\treturn s.judge(o)\n\t\t}\n\t\treturn Decision{Kind: Resume}",
 			To: "\t\treturn Decision{Kind: Resume}"}},
 		CaughtBy: []string{"TestCanaryRecoversFromMissingWeightedService", "TestLossDuringTheStartBringsBackStepZero"}},
 	{Name: "VerifyEndpoints: the recovery verifies step 0 before it publishes the frozen step", Edits: []mutationtest.Edit{
@@ -96,6 +96,38 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the weights move without the routers serving the step they leave", Edits: []mutationtest.Edit{
 		{File: "canary.go", From: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); err != nil {\n", To: "\t\tif err := cl.serves(ctx, c.Promotion.Weights(o.Step, s.Generation)); false {\n\t\t\t_ = err\n"}},
 		CaughtBy: []string{"TestRecoveryProvesTheRecreatedObjectBeforeRepublishing", "TestStepThatStoppedBeingServedDoesNotAdvance"}},
+	// The analysis of each step (ApplyDesign.tla: StartAnalysis, AnalysisMatches,
+	// CommitVerified).
+	{Name: "a step the candidate takes traffic in is certified without an analysis", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tif c.Promotion.Analysis == nil || Steps[step] == 0 {\n", To: "\tif true {\n"}},
+		CaughtBy: []string{"TestStepIsCertifiedOnlyOnItsOwnAnalysis"}},
+	{Name: "GAnalysisCurrent: the analysis of another generation, object or version judges the step", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif a.Run == 0 || a.Evidence != (Evidence{Generation: s.Generation, UID: o.UID, Version: o.Version, Step: o.Step}) {\n", To: "\tif a.Run == 0 || a.Evidence.Step != o.Step {\n"}},
+		CaughtBy: []string{"TestAnalysisOfAnotherVersionCertifiesNothing"}},
+	{Name: "GResultBound: the result of a run the state does not bind judges the step", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tcase !r.Present || r.UID != a.RunUID:\n", To: "\tcase !r.Present:\n"}},
+		CaughtBy: []string{"TestReplacedAnalysisRunCertifiesNothing"}},
+	{Name: "a run created and never bound is adopted", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\t\treturn Decision{Kind: RemoveRun, Step: o.Step, UID: r.UID}\n", To: "\t\treturn Decision{Kind: Certify, Step: o.Step}\n"}},
+		CaughtBy: []string{"TestUnboundAnalysisRunIsRemovedNeverBound"}},
+	{Name: "a removal of a run is carried out without asking for another first", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t\tif err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Renewed(), nil }); err == nil {\n\t\t\terr = cl.removeRun(ctx, r)\n", To: "\t\tif err = cl.removeRun(ctx, r); err == nil {\n"}},
+		CaughtBy: []string{"TestRunRemovalNeverDeletesARunBoundAfterTheRead"}},
+	{Name: "a failed analysis is forgotten after a loss", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: "\tif s.Failed != \"\" {\n\t\treturn Decision{Kind: Stop}\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestFailedAnalysisStopsThePromotion"}},
+	{Name: "an inconclusive analysis lets the promotion wait", Edits: []mutationtest.Edit{
+		{File: "decide.go", From: " || r.Phase == RunInconclusive:", To: ":"}},
+		CaughtBy: []string{"TestFailedAnalysisStopsThePromotion"}},
+	{Name: "the certification on an analysis does not read the object again", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "return cur.Certified(s.Analysis.Evidence, c.observe(after, s.Generation))", To: "_ = after\n\t\treturn cur.Certified(s.Analysis.Evidence, Observation{Present: true, UID: s.Analysis.Evidence.UID, Version: s.Analysis.Evidence.Version, Step: s.Analysis.Evidence.Step})"}},
+		CaughtBy: []string{"TestCertificationOnAnAnalysisReadsTheObjectAgain"}},
+	{Name: "GAnalysisBarrier: an AnalysisRun is created outside the barrier", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\t_, err := l.c.Writer.Create(ctx, obj)\n\treturn err\n}\n\nfunc (l live) removeRun", To: "\treturn l.c.Writer.Client.Create(ctx, obj)\n}\n\nfunc (l live) removeRun"}},
+		CaughtBy: []string{"TestAnalysisRunIsCreatedThroughTheBarrier"}},
+	{Name: "an AnalysisRun is created without the promotion's labels", Edits: []mutationtest.Edit{
+		{File: "canary.go", From: "\tr.SetLabels(maps.Clone(c.Promotion.Labels))\n", To: ""}},
+		CaughtBy: []string{"TestAnalysisRunCarriesTheSpecAndLabels"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

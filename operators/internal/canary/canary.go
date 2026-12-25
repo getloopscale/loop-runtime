@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -18,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -28,6 +30,10 @@ import (
 
 // TraefikService is the kind of the weighted object.
 var TraefikService = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "TraefikService"}
+
+// AnalysisRun is the kind of a step's analysis. The operator creates it and sets its spec; the
+// Argo analysis controller runs it and writes the result in its status.
+var AnalysisRun = schema.GroupVersionKind{Group: "argoproj.io", Version: "v1alpha1", Kind: "AnalysisRun"}
 
 // Workload names the workload behind one of the promotion's Services: a Deployment in the
 // cell, any kind the tests run.
@@ -50,9 +56,14 @@ type Promotion struct {
 	Rule              string
 	// EntryPoint is the Traefik entry point the promoted traffic comes in by.
 	EntryPoint string
-	// Labels are set on the weighted object: the identity of the tenant, project and
-	// environment the cell's admission requires on every object the operator writes.
+	// Labels are set on the weighted object and on each AnalysisRun: the identity of the
+	// tenant, project and environment the cell's admission requires on every object the
+	// operator writes.
 	Labels map[string]string
+	// Analysis is the spec of the AnalysisRun that judges each step the candidate takes
+	// traffic in. Nil when the promotion has no analysis: a step is then certified on the
+	// routers' evidence alone.
+	Analysis map[string]any
 }
 
 // Weights are the weights of step on each Service, by Service name, in recovery generation
@@ -83,6 +94,9 @@ var (
 	// ErrNewerState: the promotion's state holds a field this operator does not know, so a
 	// newer operator wrote it. This one neither acts on it nor writes it back.
 	ErrNewerState = errors.New("canary: the promotion's state was written by a newer operator")
+	// ErrAnalysisFailed: the AnalysisRun of a step did not succeed. The promotion stops for
+	// good; what replaces it is the caller's decision.
+	ErrAnalysisFailed = errors.New("canary: the analysis of a step did not succeed")
 )
 
 // Routers tells whether every router serves the weights of a TraefikService.
@@ -136,6 +150,13 @@ type cluster interface {
 	serves(ctx context.Context, weights map[string]int64) error
 	// identity reads the promotion's objects as they are now.
 	identity(ctx context.Context) (Identity, error)
+	// run reads the AnalysisRun name; nil when it is absent.
+	run(ctx context.Context, name string) (*unstructured.Unstructured, error)
+	// createRun creates the AnalysisRun obj through the barrier and sets its UID and
+	// resourceVersion.
+	createRun(ctx context.Context, obj *unstructured.Unstructured) error
+	// removeRun deletes the AnalysisRun obj on condition of its UID and resourceVersion.
+	removeRun(ctx context.Context, obj *unstructured.Unstructured) error
 }
 
 func (c *Canary) on() cluster {
@@ -156,6 +177,28 @@ func (c *Canary) key() string {
 	}
 	sum := sha256.Sum256([]byte(c.Promotion.Namespace + "/" + c.Promotion.Name))
 	return "canary." + hex.EncodeToString(sum[:])
+}
+
+// runName is the name of the promotion's AnalysisRun number n. A name that would be too long
+// is built on the digest of the namespace and the name, as the key of the state is.
+func (c *Canary) runName(n int64) string {
+	suffix := "-analysis-" + strconv.FormatInt(n, 10)
+	if name := c.Promotion.Name + suffix; len(name) <= validation.DNS1123SubdomainMaxLength {
+		return name
+	}
+	sum := sha256.Sum256([]byte(c.Promotion.Namespace + "/" + c.Promotion.Name))
+	return "canary-" + hex.EncodeToString(sum[:]) + suffix
+}
+
+// newRun is the promotion's AnalysisRun number n: the promotion's analysis spec, with its
+// labels.
+func (c *Canary) newRun(n int64) *unstructured.Unstructured {
+	r := &unstructured.Unstructured{Object: map[string]any{"spec": runtime.DeepCopyJSON(c.Promotion.Analysis)}}
+	r.SetGroupVersionKind(AnalysisRun)
+	r.SetNamespace(c.Promotion.Namespace)
+	r.SetName(c.runName(n))
+	r.SetLabels(maps.Clone(c.Promotion.Labels))
+	return r
 }
 
 func (c *Canary) stateOf(extra map[string]string) (State, bool, error) {
@@ -265,27 +308,45 @@ func sameVersion(a, b *unstructured.Unstructured) bool {
 
 // snapshot reads the weighted object, the state, and the object again. When the two reads of
 // the object agree, the object did not change while the state was read, so the state and the
-// object are what they both were at the moment the state was read; otherwise ErrRaced.
-func (c *Canary) snapshot(ctx context.Context, cl cluster) (State, *unstructured.Unstructured, error) {
+// object are what they both were at the moment the state was read; otherwise ErrRaced. It
+// then reads the AnalysisRun the state's analysis names, nil when there is none: a decision
+// on the run lands only on the state it was read for, so a run read after the state is safe
+// to act on.
+func (c *Canary) snapshot(ctx context.Context, cl cluster) (State, *unstructured.Unstructured, *unstructured.Unstructured, error) {
 	first, err := cl.weighted(ctx)
 	if err != nil {
-		return State{}, nil, err
+		return State{}, nil, nil, err
 	}
 	s, ok, err := cl.state(ctx)
 	if err != nil {
-		return State{}, nil, err
+		return State{}, nil, nil, err
 	}
 	if !ok {
-		return State{}, nil, errors.New("canary: the promotion has not started")
+		return State{}, nil, nil, errors.New("canary: the promotion has not started")
 	}
 	obj, err := cl.weighted(ctx)
 	if err != nil {
-		return State{}, nil, err
+		return State{}, nil, nil, err
 	}
 	if !sameVersion(first, obj) {
-		return State{}, nil, ErrRaced
+		return State{}, nil, nil, ErrRaced
 	}
-	return s, obj, nil
+	var r *unstructured.Unstructured
+	if s.Analysis.Run != 0 {
+		if r, err = cl.run(ctx, c.runName(s.Analysis.Run)); err != nil {
+			return State{}, nil, nil, err
+		}
+	}
+	return s, obj, r, nil
+}
+
+// observeRun is what r tells of an AnalysisRun; r nil is an absent run.
+func observeRun(r *unstructured.Unstructured) RunObservation {
+	if r == nil {
+		return RunObservation{}
+	}
+	phase, _, _ := unstructured.NestedString(r.Object, "status", "phase")
+	return RunObservation{Present: true, UID: r.GetUID(), Version: r.GetResourceVersion(), Phase: phase}
 }
 
 // checkIdentity fails with ErrIdentityChanged when the promotion's objects are not the ones s
@@ -310,7 +371,7 @@ func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cl := c.on()
-	s, obj, err := c.snapshot(ctx, cl)
+	s, obj, r, err := c.snapshot(ctx, cl)
 	if err != nil {
 		return Decision{}, c.wrap(Decision{}, err)
 	}
@@ -318,10 +379,30 @@ func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
 		return Decision{}, c.wrap(Decision{}, err)
 	}
 	o := c.observe(obj, s.Generation)
+	o.Run = observeRun(r)
 	d := Next(s, o)
 	switch d.Kind {
-	case Wait:
+	case Wait, AwaitAnalysis:
 		return d, nil
+	case Stop:
+		err = fmt.Errorf("%w: the AnalysisRun ended %s", ErrAnalysisFailed, s.Failed)
+	case StartAnalysis:
+		err = c.startAnalysis(ctx, cl, s)
+	case RemoveRun:
+		// As for the weighted object: another run is asked for first, on condition of the
+		// state the decision was taken on, so a binding of this run that landed meanwhile
+		// refuses it, and a binding decided before it is refused once it lands.
+		if err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Renewed(), nil }); err == nil {
+			err = cl.removeRun(ctx, r)
+		}
+	case RenewRun:
+		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Renewed(), nil })
+	case Certify:
+		err = c.certify(ctx, cl, s)
+	case RecordFailure:
+		if err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.FailedWith(o.Run.Phase), nil }); err == nil {
+			err = fmt.Errorf("%w: AnalysisRun %s ended %s", ErrAnalysisFailed, c.runName(s.Analysis.Run), o.Run.Phase)
+		}
 	case RecordLoss:
 		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Lost(), nil })
 	case Create:
@@ -407,7 +488,38 @@ func (c *Canary) verify(ctx context.Context, cl cluster, s State, o Observation,
 	if err := checkIdentity(ctx, cl, s); err != nil {
 		return err
 	}
-	return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Certified(e, c.observe(after, s.Generation)) })
+	if c.Promotion.Analysis == nil || Steps[step] == 0 {
+		return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Certified(e, c.observe(after, s.Generation)) })
+	}
+	// The candidate takes traffic in this step: an AnalysisRun judges it before it is
+	// certified (ApplyDesign.tla: StartAnalysis after VerifyTraffic).
+	return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Analyzing(e, c.observe(after, s.Generation)) })
+}
+
+// startAnalysis creates the run the analysis of s names, through the barrier, and binds it by
+// the UID the API server gave it. A binding that does not land leaves a run no state binds,
+// which the next reconcile removes.
+func (c *Canary) startAnalysis(ctx context.Context, cl cluster, s State) error {
+	r := c.newRun(s.Analysis.Run)
+	if err := cl.createRun(ctx, r); err != nil {
+		return err
+	}
+	return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.RunBound(r.GetUID()), nil })
+}
+
+// certify certifies the step of the analysis of s, whose bound run succeeded, on the object
+// read again: a write to the object since the evidence was taken certifies nothing.
+func (c *Canary) certify(ctx context.Context, cl cluster, s State) error {
+	after, err := cl.weighted(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkIdentity(ctx, cl, s); err != nil {
+		return err
+	}
+	return c.commit(ctx, cl, s, func(cur State) (State, error) {
+		return cur.Certified(s.Analysis.Evidence, c.observe(after, s.Generation))
+	})
 }
 
 // live is the cluster of a Canary: the API server, through the barrier writer.
@@ -479,6 +591,28 @@ func (l live) remove(ctx context.Context, obj *unstructured.Unstructured) error 
 
 func (l live) serves(ctx context.Context, weights map[string]int64) error {
 	return l.c.Routers.ServesWeights(ctx, l.c.Promotion.Namespace, l.c.Promotion.Name, l.c.Promotion.Rule, l.c.Promotion.EntryPoint, weights)
+}
+
+func (l live) run(ctx context.Context, name string) (*unstructured.Unstructured, error) {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(AnalysisRun)
+	err := l.c.Reader.Get(ctx, client.ObjectKey{Namespace: l.c.Promotion.Namespace, Name: name}, obj)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("canary: read AnalysisRun %s/%s: %w", l.c.Promotion.Namespace, name, err)
+	}
+	return obj, nil
+}
+
+func (l live) createRun(ctx context.Context, obj *unstructured.Unstructured) error {
+	_, err := l.c.Writer.Create(ctx, obj)
+	return err
+}
+
+func (l live) removeRun(ctx context.Context, obj *unstructured.Unstructured) error {
+	return l.remove(ctx, obj)
 }
 
 // identity reads the two Services and the two workloads from the API server.

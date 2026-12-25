@@ -19,7 +19,7 @@ import (
 // rollback, would go on without it (formal/delivery/OperatorUpgrade.tla, CheckLossless).
 const stateOfANewerOperator = `{"phase":"Progress","identity":{"confirmedService":"svc-1","candidateService":"svc-2"},` +
 	`"generation":1,"weightedUID":"uid-1","verified":1,"verifiedGeneration":1,"verifiedUID":"uid-1",` +
-	`"verifiedVersion":"4","frozen":-1,"analysis":{"step":1,"name":"web-1"}}`
+	`"verifiedVersion":"4","frozen":-1,"fieldOfANewerOperator":{"step":1}}`
 
 func TestOlderOperatorRefusesAPromotionStateItCannotRead(t *testing.T) {
 	ctx := context.Background()
