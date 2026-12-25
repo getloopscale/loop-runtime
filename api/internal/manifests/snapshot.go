@@ -261,11 +261,12 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	return raw, nil
 }
 
-// checkTraefikBackends refuses two backends of the routes that Traefik takes for one. Traefik's
-// Kubernetes CRD provider names a backend by its namespace and name joined and normalized: every
-// run of characters that are not letters or digits becomes one '-' (provider.Normalize of
-// Traefik v3.8.2, without safeNaming, which the cell's chart leaves off). shop-cart-v2-canary
-// and shop-cart--v2-canary would be one weighted service.
+// checkTraefikBackends refuses two TraefikService backends of the routes that Traefik takes for
+// one. Traefik's Kubernetes CRD provider names a TraefikService by its namespace and name joined
+// and normalized: every run of characters that are not letters or digits becomes one '-'
+// (provider.Normalize of Traefik v3.8.2, without safeNaming, which the cell's chart leaves off).
+// shop-cart-v2-canary and shop-cart--v2-canary would be one weighted service. A Service backend
+// is named with its port and a digest of its configuration, which keeps two apart.
 func checkTraefikBackends(objects []snapshotObject) error {
 	byKey := map[string]string{}
 	for _, o := range objects {
@@ -279,8 +280,8 @@ func checkTraefikBackends(objects []snapshotObject) error {
 			for _, svc := range services {
 				m, _ := svc.(map[string]any)
 				kind, name := objectString(m, "kind"), objectString(m, "name")
-				if kind == "" {
-					kind = "Service"
+				if kind != "TraefikService" {
+					continue
 				}
 				ns := objectString(m, "namespace")
 				if ns == "" {
@@ -593,6 +594,10 @@ func workloadFloor(objects []map[string]any) (int64, error) {
 			n, _, err := count(m, "minReplicaCount")
 			if err == nil && n > math.MaxInt32 {
 				err = fmt.Errorf("%w: ScaledObject %s: spec.minReplicaCount %d is not a replica count", ErrSnapshotInvalid, objectName(m), n)
+			}
+			// KEDA's CRD refuses a minimum above the maximum.
+			if maximum, set, _ := count(m, "maxReplicaCount"); err == nil && set && n > maximum {
+				err = fmt.Errorf("%w: ScaledObject %s: minReplicaCount %d is above maxReplicaCount %d", ErrSnapshotInvalid, objectName(m), n, maximum)
 			}
 			return n, err
 		}

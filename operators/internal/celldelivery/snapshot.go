@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -245,7 +246,71 @@ func (s Snapshot) validate() error {
 			return invalid("objects are not sorted by root, apiVersion, kind and name, or %s %s repeats", u.GetKind(), u.GetName())
 		}
 	}
-	return s.validateFloors()
+	if err := s.validateFloors(); err != nil {
+		return err
+	}
+	return s.validateCanaryRoutes(known)
+}
+
+// validateCanaryRoutes checks the objects of each canary: an IngressRoute for each stable
+// IngressRoute of the routes and domains it weighs, matching the same requests, every one to
+// one TraefikService, and the AnalysisTemplate, if any. Nothing else.
+func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
+	matches := func(m map[string]any) (string, []map[string]any) {
+		routes, _, _ := unstructured.NestedSlice(m, "spec", "routes")
+		var rules []string
+		var out []map[string]any
+		for _, r := range routes {
+			route, _ := r.(map[string]any)
+			match, _ := route["match"].(string)
+			rules = append(rules, match)
+			out = append(out, route)
+		}
+		slices.Sort(rules)
+		return strings.Join(rules, "\n"), out
+	}
+	for _, c := range s.Roots {
+		if c.Unit != loopruntimev1.OwnershipUnitCanary {
+			continue
+		}
+		var stable, weighted []string
+		backend := ""
+		for _, o := range s.Objects {
+			kind, _ := o.Manifest["kind"].(string)
+			switch {
+			case o.Root == c.Name && kind == "IngressRoute":
+				rules, routes := matches(o.Manifest)
+				for _, route := range routes {
+					services, _ := route["services"].([]any)
+					svc, _ := func() (map[string]any, bool) {
+						if len(services) != 1 {
+							return nil, false
+						}
+						m, ok := services[0].(map[string]any)
+						return m, ok
+					}()
+					name, _ := svc["name"].(string)
+					if len(svc) != 2 || svc["kind"] != "TraefikService" || name == "" || (backend != "" && name != backend) {
+						return invalid("canary %s: a weighted route goes to %v, not to the canary's one TraefikService", c.Name, services)
+					}
+					backend = name
+				}
+				weighted = append(weighted, rules)
+			case o.Root == c.Name && kind == "AnalysisTemplate":
+			case o.Root == c.Name:
+				return invalid("canary %s holds a %s: a canary holds weighted IngressRoutes and an AnalysisTemplate", c.Name, kind)
+			case kind == "IngressRoute" && slices.Contains(c.RefersTo, o.Root):
+				rules, _ := matches(o.Manifest)
+				stable = append(stable, rules)
+			}
+		}
+		slices.Sort(stable)
+		slices.Sort(weighted)
+		if len(stable) == 0 || !slices.Equal(stable, weighted) {
+			return invalid("canary %s weighs the requests %q, its routes and domains route %q", c.Name, weighted, stable)
+		}
+	}
+	return nil
 }
 
 // validateUnits checks the fields that belong to one unit, and the canary of each
@@ -261,6 +326,14 @@ func (s Snapshot) validateUnits(known map[string]SnapshotRoot) error {
 			return invalid("%s root %s carries the steps of a canary", r.Unit, r.Name)
 		}
 		switch r.Unit {
+		case loopruntimev1.OwnershipUnitRoutes:
+			if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitWorkload {
+				return invalid("routes %s refer to %v, not to one workload", r.Name, r.RefersTo)
+			}
+		case loopruntimev1.OwnershipUnitDomain:
+			if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitRoutes {
+				return invalid("domain %s refers to %v, not to one routes", r.Name, r.RefersTo)
+			}
 		case loopruntimev1.OwnershipUnitWorkload:
 			if err := validateWorkload(r); err != nil {
 				return err
@@ -373,10 +446,8 @@ func validateCanary(r SnapshotRoot, known map[string]SnapshotRoot) (string, erro
 	if !slices.Equal(r.RefersTo, want) {
 		return "", invalid("canary %s refers to %v, the routes %s and their domains are %v", r.Name, r.RefersTo, routes, want)
 	}
+	// The routes refer to one workload (validateUnits).
 	workloads := known[routes].RefersTo
-	if len(workloads) != 1 || known[workloads[0]].Unit != loopruntimev1.OwnershipUnitWorkload {
-		return "", invalid("canary %s weighs the routes %s, which refer to %v and not to one workload", r.Name, routes, workloads)
-	}
 	if w := known[workloads[0]]; w.Delivery != DeliveryProgressive {
 		return "", invalid("canary %s weighs the routes %s of workload %s, which is not progressive", r.Name, routes, w.Name)
 	}
@@ -416,8 +487,12 @@ func (s Snapshot) validateFloors() error {
 			so := scaled[0]
 			target, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "name")
 			kind, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "kind")
-			if target != deployment.GetName() || (kind != "" && kind != "Deployment") {
-				return invalid("workload %s: ScaledObject %s scales %s %q, not Deployment %s", r.Name, so.GetName(), kind, target, deployment.GetName())
+			apiVersion, _, _ := unstructured.NestedString(so.Object, "spec", "scaleTargetRef", "apiVersion")
+			if target != deployment.GetName() || (kind != "" && kind != "Deployment") || (apiVersion != "" && apiVersion != "apps/v1") {
+				return invalid("workload %s: ScaledObject %s scales %s %s %q, not Deployment %s", r.Name, so.GetName(), apiVersion, kind, target, deployment.GetName())
+			}
+			if want := scalebounds.ScaledObjectName(deployment.GetName()); so.GetName() != want {
+				return invalid("workload %s: ScaledObject %s is not %s, the name the scale admission takes for Deployment %s", r.Name, so.GetName(), want, deployment.GetName())
 			}
 			b, ok, err := scalebounds.BoundsOf(so)
 			if err != nil || !ok {
