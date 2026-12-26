@@ -271,6 +271,8 @@ type target struct {
 	identity  loopruntimev1.EnvironmentIdentity
 	// namespaces are every namespace the registration authorizes.
 	namespaces []loopruntimev1.AuthorizedNamespace
+	// restoreGeneration is the registration's restore generation.
+	restoreGeneration int64
 }
 
 func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outcome) {
@@ -299,7 +301,9 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 	}
 	reg := found[0]
 	switch {
-	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch:
+	// A retire of a deleted epoch is the deletion claimed again: the retirer says whether it
+	// ended (retire.go).
+	case reg.Spec.Tombstone != nil && reg.Spec.Tombstone.DeletedUpToEpoch >= cmd.PlacementEpoch && cmd.Kind != cellapi.CommandRetire:
 		o := failWith("environment %s is deleted in the cell up to epoch %d", cmd.EnvironmentUID, reg.Spec.Tombstone.DeletedUpToEpoch)
 		return target{}, &o
 	case cmd.PlacementEpoch < reg.Spec.Epoch:
@@ -319,7 +323,8 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		o := giveBack(RetryNotRegistered, "the registration of environment %s has %d App namespaces", cmd.EnvironmentUID, len(app))
 		return target{}, &o
 	}
-	return target{namespace: app[0], identity: reg.Spec.Identity, namespaces: reg.Spec.Namespaces}, nil
+	return target{namespace: app[0], identity: reg.Spec.Identity, namespaces: reg.Spec.Namespaces,
+		restoreGeneration: loopruntimev1.RestoreGenerationOf(reg.Spec.RestoreGeneration)}, nil
 }
 
 // read returns the release in ns, or nil when there is none.
