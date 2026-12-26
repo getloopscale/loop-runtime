@@ -27,6 +27,9 @@ type Outbox interface {
 	Acknowledge(ctx context.Context, ack ports.DeliveryAck) error
 	Defer(ctx context.Context, claim ports.DeliveryClaim, retryAfter time.Duration, reason string) error
 	Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error
+	// ConfirmRetirement takes the cell's confirmation that it retired the environment of a
+	// claimed retire command.
+	ConfirmRetirement(ctx context.Context, claim ports.DeliveryClaim) error
 	ReportStatus(ctx context.Context, status ports.DeliveryStatus) (changed bool, err error)
 	StatusVersions(ctx context.Context, cellID string, environmentUIDs []string) ([]int64, error)
 	ObserveCell(ctx context.Context, report ports.CellReport) (ports.CellReportOutcome, error)
@@ -107,6 +110,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	mux.HandleFunc(cellapi.RouteAcknowledge, cfg.acknowledge)
 	mux.HandleFunc(cellapi.RouteDefer, cfg.deferCommand)
 	mux.HandleFunc(cellapi.RouteFail, cfg.fail)
+	mux.HandleFunc(cellapi.RouteRetired, cfg.retired)
 	mux.HandleFunc(cellapi.RouteReportStatus, cfg.reportStatus)
 	mux.HandleFunc(cellapi.RouteStatusVersions, cfg.statusVersions)
 	mux.HandleFunc(cellapi.RouteObserve, cfg.observe)
