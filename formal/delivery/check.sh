@@ -215,7 +215,8 @@ check status-version-without-reactivation-once StatusVersion pass 15
 
 # Configuration requested while an operation runs: folded into a pending deploy, never
 # dropping it (#1628).
-check pending-configuration PendingConfiguration pass 15
+check pending-configuration PendingConfiguration pass 5
+check pending-configuration-wide PendingConfiguration pass 30 extended
 check pending-configuration-liveness PendingConfiguration pass 5
 check pending-configuration-deep PendingConfiguration pass 30 extended
 check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoDeployLost 5
@@ -223,6 +224,7 @@ check pending-configuration-renders-at-request PendingConfiguration invariant:Se
 check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
 check pending-configuration-supersedes-configuration PendingConfiguration invariant:ServesTheNewest 5
 check pending-configuration-render-skips-configuration PendingConfiguration property:StartingEnds 5
+check pending-configuration-render-carries-waiting PendingConfiguration invariant:RenderedOnlyItsSet 5
 check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
 check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
 

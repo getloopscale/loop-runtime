@@ -14,12 +14,16 @@
      a set of folded changes. This module only sees changes that were accepted;
    - an operation holds its intent only (kind, release, configuration) until it
      starts. The operation that becomes the next one to run is starting, with no
-     revision: the API's decision worker renders it under the environment's lock,
-     from the operation's release (the active one for a configuration set) and
-     the desired configuration, and records its revision. The render is
-     idempotent and resumed by the worker's next pass, so a starting operation
-     always ends rendered or failed. A render that fails fails the set as a
-     deploy's release or a configuration's apply would;
+     revision: the API's decision worker renders it under the environment's lock
+     and records its revision. A deploy renders its release with the desired
+     configuration; a configuration set renders the active release with the
+     active values and its own changes. A change asked for while a deploy is
+     starting folds into that deploy, whose render will carry it, even when
+     another deploy waits. The render is idempotent and resumed by the worker's
+     next pass, so a starting operation always ends rendered or failed. A
+     render that fails ends the set as a failure of a deploy's release (its
+     folded changes are handed on) or of a configuration's apply (every member
+     fails) would;
    - an operation and the changes folded into it (folded_into_operation_id) are
      one set, applied as one revision. Inside a set, a change supersedes only a
      change of its own kind: scale supersedes scale, domain supersedes domain.
@@ -62,7 +66,9 @@
      runs before the configuration version check, so a repeated deploy answers
      replayed after a later change;
    - the cancellation of an operation in flight (section 4.7, compensation): its
-     folded changes are handed on as on a failure of its release;
+     folded changes are handed on as on a failure of its release. A starting
+     operation has no revision, so its cancellation, a deadline or the generic
+     fail end it as a failed render would, with no command and no compensation;
    - an environment with no ACTIVE release: a change with nothing to start on
      stays desired and its operation waits for the next deploy, which folds it.
 
@@ -75,6 +81,8 @@
      with it;
    - RenderEveryKind = FALSE: the worker renders only deploys, and a starting
      configuration set waits forever;
+   - FoldIntoStartingDeploy = FALSE: a change asked for while a deploy is
+     starting waits outside it, and the deploy's render carries it anyway;
    - SameKindOnly = FALSE: a configuration change supersedes the changes of every
      kind in its set;
    - DeadlineStartsPending = FALSE: a deploy that fails on its deadline supersedes
@@ -91,6 +99,7 @@ CONSTANTS
     RenderAtStart,
     Reconcile,
     RenderEveryKind,
+    FoldIntoStartingDeploy,
     SameKindOnly,
     DeadlineStartsPending
 
@@ -180,6 +189,15 @@ RequestConfig(k) ==
           /\ CASE inflight = None ->
                     /\ ops' = Start(f, id)
                     /\ inflight' = id /\ pending' = None
+               [] FoldIntoStartingDeploy /\ f[inflight].state = "starting" /\ f[inflight].kind = "deploy" ->
+                    \* The deploy has no revision yet: the change folds into it, and
+                    \* an older change of its kind folded there is superseded by it.
+                    /\ ops' = [i \in DOMAIN f |->
+                                 IF i = id THEN [f[i] EXCEPT !.folded = inflight]
+                                 ELSE IF i \in FoldedF(f, inflight) /\ Displaced(f, i, k)
+                                 THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
+                                 ELSE f[i]]
+                    /\ UNCHANGED <<inflight, pending>>
                [] P = None ->
                     /\ ops' = f
                     /\ pending' = id /\ inflight' = inflight
@@ -367,6 +385,13 @@ NeverBack == [][active'.rel >= active.rel /\ \A k \in Kinds : active'.cfg[k] >= 
 \* 3. An operation ends once: a terminal state never changes.
 OneTerminal ==
     [][\A i \in Ids : ops[i].state \in Terminal => ops'[i].state = ops[i].state]_vars
+
+\* The revision in flight carries no change that waits outside its set: every
+\* change outside it is newer than the value the revision renders.
+RenderedOnlyItsSet ==
+    (inflight # None /\ ops[inflight].state = "in_flight") =>
+        \A m \in Ids : (IsConfig(ops, m) /\ Live(m) /\ m \notin MembersF(ops, inflight)) =>
+            ops[m].val > ops[inflight].cfg[ops[m].kind]
 
 \* A starting operation is rendered or fails.
 StartingEnds ==
