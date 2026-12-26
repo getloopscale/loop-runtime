@@ -9,8 +9,8 @@
 #               cannot tell a clean tree from an unscanned one
 #
 # A stock runner has neither, so every job that runs that suite installs both from here —
-# one place for the versions, so the jobs cannot drift apart. The versions match what the
-# suite was last measured green against (task 3.48.0, trufflehog 3.97.4).
+# one place for the versions, so the jobs cannot drift apart: infra/tools/test-tools.lock, which
+# the heavy-run job image (infra/images/heavy-job) installs too.
 #
 # Both binaries go to /usr/local/bin, which is already on the runner's PATH, rather than
 # through $GITHUB_PATH: a step that edits the environment file of the steps after it is the
@@ -21,41 +21,14 @@ description: Install the pinned go-task and trufflehog the cmd/loop-runtime-ops 
 runs:
   using: composite
   steps:
-    # A release archive with the SHA-256 recorded here, like trufflehog below. It was
-    # `go install task@version`, which compiled go-task on every job: 43 to 60 s per job
-    # measured on 2026-12-11, more than the tests some of those jobs run.
-    - name: go-task (pinned, SHA-256 verified)
+    - name: go-task and trufflehog (from infra/tools/test-tools.lock, SHA-256 verified)
       shell: bash
-      env:
-        TASK_VERSION: 3.48.0
-        TASK_SHA256: f4bfc4eef1b2557b262f3cc0a79976a421885cb7b9e71cfe75568a2ebe4d7ae5
       run: |
         set -euo pipefail
-        dir="${RUNNER_TEMP}/go-task"
-        archive="task_linux_amd64.tar.gz"
-        mkdir -p "${dir}"
-        curl -fsSL --retry 3 -o "${dir}/${archive}" \
-          "https://github.com/go-task/task/releases/download/v${TASK_VERSION}/${archive}"
-        echo "${TASK_SHA256}  ${dir}/${archive}" | sha256sum -c -
-        tar -xzf "${dir}/${archive}" -C "${dir}" task
-        sudo install -m 0755 "${dir}/task" /usr/local/bin/task
+        dir="${RUNNER_TEMP}/test-tools"
+        lock="${RUNNER_TEMP}/test-prerequisites.lock"
+        grep -P '^(task|trufflehog)\t' "${GITHUB_ACTION_PATH}/../../../infra/tools/test-tools.lock" >"${lock}"
+        bash "${GITHUB_ACTION_PATH}/../../../infra/tools/install-tools.sh" "${lock}" "${dir}"
+        sudo install -m 0755 "${dir}/task" "${dir}/trufflehog" /usr/local/bin/
         task --version
-
-    # A release archive, verified against the SHA-256 recorded here rather than against a
-    # checksum file fetched from the same place as the archive.
-    - name: trufflehog (pinned, SHA-256 verified)
-      shell: bash
-      env:
-        TRUFFLEHOG_VERSION: 3.97.4
-        TRUFFLEHOG_SHA256: dc24007c2f233bd61c05beabeb44aa27ea9b43288166279209abe0458c5ce76b
-      run: |
-        set -euo pipefail
-        dir="${RUNNER_TEMP}/trufflehog"
-        archive="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
-        mkdir -p "${dir}"
-        curl -fsSL --retry 3 -o "${dir}/${archive}" \
-          "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/${archive}"
-        echo "${TRUFFLEHOG_SHA256}  ${dir}/${archive}" | sha256sum -c -
-        tar -xzf "${dir}/${archive}" -C "${dir}" trufflehog
-        sudo install -m 0755 "${dir}/trufflehog" /usr/local/bin/trufflehog
         trufflehog --version
