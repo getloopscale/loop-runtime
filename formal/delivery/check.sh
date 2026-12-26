@@ -445,6 +445,8 @@ check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
 check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-retire-key DeliveryProtocol invariant:RetireCoversHeld 20
+check without-retired-first DeliveryProtocol property:NoLiveChildDeleted 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30
