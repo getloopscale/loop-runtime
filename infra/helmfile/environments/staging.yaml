@@ -165,8 +165,13 @@ platformImages:
     # Backend build 65b6de6 (sha256:0030d856ee961cc4047ee7c4ef5cc338b2191b502bc85a534b37fade8a5856ac)
     # keeps the Correlation-ID the CLI sends on the /engine proxy, so the API logs the same ID
     # (getloopscale/loop-console#924). The dashboard did not change and stays on 5e2359e.
-    loopconsole: "develop-65b6de6"
-    loopconsole-dashboard: "develop-5e2359e"
+    # Backend build b2dbc6f sends X-LoopScale-Event-Id on every delivery of a platform event.
+    # Dashboard build 04be522 accepts the code of a password recovery
+    # (getloopscale/loop-console#933) and opens the links between pages of the Knowledge Base
+    # (getloopscale/loop-console#934). It also reads GET /api/v1/billing/standing
+    # and shows nothing when the API does not have it.
+    loopconsole: "develop-b2dbc6f"
+    loopconsole-dashboard: "develop-04be522"
     # getloopscale/loop-sandbox publishes this one. It is not a chart's image:
     # infra/staging/sandbox.sh runs it on the host's Docker. It has no fake driver and no
     # default driver: sandbox/compose.yaml must set LOOPSANDBOX_DRIVER, and it sets container
@@ -193,7 +198,9 @@ platformImages:
     # (getloopscale/loop-rag#203). It keeps the bounded email checks, connector parsers and
     # request bodies (getloopscale/loop-rag#321) and the escaped office table cells
     # (getloopscale/loop-rag#322).
-    looprag: "develop-5a9c405"
+    # Build 28c110f is after rc.102: the map of links is computed from the current pages
+    # (getloopscale/loop-rag#415). It has no migration.
+    looprag: "develop-28c110f"
     # loop-guardrails develop 543608a matches the PII email pattern in linear time
     # (getloopscale/loop-guardrails#106), runs tenant patterns on RE2
     # (getloopscale/loop-guardrails#107), names the content cap when it refuses
