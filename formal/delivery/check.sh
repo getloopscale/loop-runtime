@@ -84,7 +84,7 @@ list_checks=${FORMAL_LIST_CHECKS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|RouteHysteresis|PendingConfiguration) echo delivery ;;
+    ChildWrites|AckAttempt|RouteHysteresis|PendingConfiguration|CandidateOutcome) echo delivery ;;
     # The slowest checks of the delivery models each lead a group of their own, so no job
     # carries two of them (measured times in formal.yml).
     DeliveryProtocol)
@@ -218,6 +218,12 @@ check child-without-stamp ChildWrites invariant:LiveChildIntact 10
 check child-without-precondition ChildWrites invariant:LiveChildIntact 10
 check child-without-tomb ChildWrites invariant:NoResurrection 10
 check child-without-owner-check ChildWrites invariant:NoForeignTouched 10
+
+# The candidate's outcome: the one slot of the release between the agent and the operator.
+check candidate-outcome CandidateOutcome pass 10
+check candidate-outcome-without-record-first CandidateOutcome property:Resolves 10
+check candidate-outcome-without-admitted-only CandidateOutcome property:Resolves 10
+check candidate-outcome-without-settle-first CandidateOutcome property:Resolves 10
 
 # One outbox delivery attempt: lease, resource UID and manifest digest.
 check ack-attempt AckAttempt pass 10

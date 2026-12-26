@@ -66,16 +66,38 @@ func lifecycleCalls(t *testing.T, root, skip string) []string {
 	return found
 }
 
-// The stand-in goes with the change that brings these steps to production: from then on the
-// release sequence tests must run them, and the stand-in would let the tests pass on code
-// production never runs.
+// The stand-in gives way step by step: a step production takes is the release sequence tests'
+// to run through that code, and the stand-in taking it too would let the tests pass on code
+// production never runs. The stand-in goes once it takes no step.
 func TestLifecycleStandInLeavesWithTheRealLifecycle(t *testing.T) {
 	calls := lifecycleCalls(t, "../..", rootsPackage)
-	if _, err := os.Stat(standIn); err == nil && len(calls) > 0 {
-		t.Fatalf("production code takes the lifecycle steps at %v, and the stand-in %s is still there: "+
-			"run the release sequence tests through that code, and remove lifecycleStandIn", calls, standIn)
-	} else if err != nil && !os.IsNotExist(err) {
+	src, err := os.ReadFile(standIn)
+	if os.IsNotExist(err) {
+		return
+	} else if err != nil {
 		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), standIn, src, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var taken []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && slices.Contains(lifecycleSteps, sel.Sel.Name) && !slices.Contains(taken, sel.Sel.Name) {
+				taken = append(taken, sel.Sel.Name)
+			}
+		}
+		return true
+	})
+	if len(taken) == 0 {
+		t.Fatalf("the stand-in %s takes no lifecycle step: remove it", standIn)
+	}
+	for _, c := range calls {
+		if step := c[strings.LastIndex(c, " ")+1:]; slices.Contains(taken, step) {
+			t.Fatalf("production code takes the lifecycle step %s at %s, and the stand-in %s takes it too: "+
+				"run the release sequence tests through that code, and remove the step from lifecycleStandIn", step, c, standIn)
+		}
 	}
 }
 

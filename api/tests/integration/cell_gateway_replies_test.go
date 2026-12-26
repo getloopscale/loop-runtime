@@ -108,11 +108,12 @@ func TestCellGatewayRepliesActOnlyOnTheCellsOwnCommands(t *testing.T) {
 	gw.stop(t)
 }
 
-// wantVersions reads the status versions as cellID and wants them.
+// wantVersions reads the status versions as cellID, naming no candidate, and wants them.
 func (gw *cellGatewayOn) wantVersions(t *testing.T, cellID string, uids []string, want []int64) {
 	t.Helper()
 	var got cellapi.StatusVersionsResponse
-	if status := gw.post(t, cellID, "/v1/cell/statuses/versions", map[string]any{"environment_uids": uids}, &got); status != http.StatusOK || !reflect.DeepEqual(got.Versions, want) {
+	body := map[string]any{"environment_uids": uids, "candidates": make([]cellapi.CandidateRef, len(uids))}
+	if status := gw.post(t, cellID, "/v1/cell/statuses/versions", body, &got); status != http.StatusOK || !reflect.DeepEqual(got.Versions, want) {
 		t.Fatalf("%s versions of %v: %d %v, want %v", cellID, uids, status, got.Versions, want)
 	}
 }
