@@ -196,6 +196,13 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 22
             job-minutes: 25
+          # The progress checks and the mutants of ApplyDesign, apart from its safety
+          # checks: together they ran past the group's 22 minutes once the core ended
+          # operations on its own (run 51964291192: 21m39s for 99 of 101 checks).
+          - group: apply-design-mutants-progress
+            script: formal/delivery/check.sh
+            minutes: 12
+            job-minutes: 15
           - group: apply-design-scale
             script: formal/delivery/check.sh
             minutes: 11

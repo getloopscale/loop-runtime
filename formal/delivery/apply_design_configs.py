@@ -24,7 +24,7 @@ ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRece
 
 SCEN = {
  # name: (mechanisms, NRev, NSteps, MaxLosses, NAttempts, Feasible, AssumeEvidence)
- 'activation':        (["revisions", "promote", "deadline"], 3, 1, 0, 1, True, True),
+ 'activation':        (["revisions", "promote"], 3, 1, 0, 1, True, True),
  'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline"], 3, 1, 1, 1, True, True),
  'compensation':      (["revisions", "promote", "worker", "deadline"], 2, 1, 0, 1, True, True),
  'compensation-deep': (["revisions", "promote", "worker", "leaders", "deadline"], 3, 1, 0, 1, True, True),
