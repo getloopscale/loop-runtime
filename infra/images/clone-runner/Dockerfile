@@ -21,7 +21,7 @@
 #
 # SEC-004 still holds: nothing is downloaded at runtime.
 # Security: runs as non-root user 1000 (loop-runtime).
-FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS mc-build
+FROM mirror.gcr.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS mc-build
 
 # Tag RELEASE.2025-08-13T08-35-41Z of github.com/minio/mc. A tag can be moved; the
 # commit cannot, so the build refuses any checkout that is not this commit.
@@ -53,7 +53,7 @@ RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly go build -trimpath \
 
 # source-unpack uses the standard library and two packages of api/ only: the go.mod
 # files are copied for module resolution, and nothing is downloaded.
-FROM mirror.gcr.io/library/golang:1.26.12-alpine3.24@sha256:331a6c8bb44067c328e5bf9b1dece056b1583432ece8f14fd160166c12fc98ef AS source-unpack-build
+FROM mirror.gcr.io/library/golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS source-unpack-build
 WORKDIR /src
 COPY api/go.mod api/go.sum ./api/
 COPY pkg/go.mod ./pkg/
@@ -65,7 +65,7 @@ WORKDIR /src/api
 RUN CGO_ENABLED=0 GOWORK=off GOPROXY=off GOFLAGS=-mod=readonly go build -trimpath \
       -ldflags "-s -w" -o /out/source-unpack ./cmd/source-unpack
 
-FROM mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ARG MC_TAG=RELEASE.2025-08-13T08-35-41Z
 ARG MC_COMMIT=7394ce0dd2a80935aded936b09fa12cbb3cb8096

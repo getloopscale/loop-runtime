@@ -20,7 +20,7 @@
 #
 # It runs as root: heavy-run mounts the job's caches under /root/.cache. Nothing in it is
 # downloaded when a job runs.
-FROM mirror.gcr.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
+FROM mirror.gcr.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 
 ARG ENVTEST_K8S_VERSION=1.34.1
 # The SHA-512 of envtest-v1.34.1-linux-amd64.tar.gz in the envtest index at the controller-tools

@@ -36,7 +36,7 @@ RUN XCADDY_SETCAP=0 xcaddy build "${CADDY_VERSION}" \
     && /out/caddy version \
     && /out/caddy list-modules | grep -q '^caddy.storage.redis$'
 
-FROM mirror.gcr.io/library/alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
+FROM mirror.gcr.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 ARG CADDY_VERSION=v2.11.9
 ARG STORAGE_REDIS_VERSION=v1.9.0
