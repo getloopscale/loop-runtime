@@ -520,3 +520,49 @@ affinity: {}
 
 tolerations: []
 nodeSelector: {}
+
+# The cell gateway (#1094): the delivery agents of the cells claim their work here, over mutual
+# TLS on a port of its own (api/internal/cellgateway). Off by default. When on, cert-manager
+# gets the gateway's server certificate from OpenBao's pki-delivery CA, logging in on the core's
+# JWT auth mount (jwt-core) with a token of the issuer's own service account, and the gateway
+# trusts that CA alone for the cells' client certificates: the Secret's ca.crt is the CA that
+# issued both. The key is generated here and never leaves the cluster; the Secret is mounted
+# without subPath, so a renewal reaches the gateway, which reads its files again on change.
+cellGateway:
+  enabled: false
+  port: 8443
+  # spiffe://<trustDomain>/cell/<cell ID> is the identity a cell's certificate must carry. It
+  # must equal the trust domain the cells' certificates are issued for (openbao-init,
+  # cellIdentity.trustDomain).
+  trustDomain: ""
+  service:
+    name: loop-runtime-cell-gateway
+    # NodePort where the cells reach core through its nodes, with nodePort.
+    type: ClusterIP
+    nodePort: ""
+  # Who may open a connection to the gateway's port, as NetworkPolicy peers, where
+  # networkPolicy.enabled isolates the API's pods. The certificate is what authenticates a
+  # cell; this keeps everything else off the port.
+  from: []
+  tls:
+    secretName: loop-runtime-cell-gateway-tls
+    duration: 24h
+    renewBefore: 8h
+  issuer:
+    name: loop-runtime-cell-gateway
+    serviceAccount: loop-runtime-cell-gateway-issuer
+    # OpenBao, as core names it, and the Secret (key ca.crt) with the CA of its server
+    # certificate.
+    server: https://openbao.secrets-system.svc.cluster.local:8200
+    caSecret: openbao-ca
+    path: pki-delivery/sign/cell-gateway
+    authMountPath: /v1/auth/jwt-core
+    role: cell-gateway
+    # The service account cert-manager runs as, which asks for the issuer's token.
+    certManager:
+      serviceAccount: cert-manager
+      namespace: cert-manager
+  # Optional; the API's defaults apply when empty (api/internal/config).
+  lease: ""
+  maxBatch: ""
+  maxConnectionAge: ""

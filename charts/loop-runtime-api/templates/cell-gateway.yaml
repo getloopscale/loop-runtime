@@ -1,0 +1,139 @@
+{{- /*
+The cell gateway (#1094): its Service, the NetworkPolicy that opens its port, and the
+cert-manager objects that give it a server certificate from OpenBao's pki-delivery CA.
+
+cert-manager logs in on OpenBao's JWT auth mount of this cluster (jwt-core) with a token of
+loop-runtime-cell-gateway-issuer, audience vault://<namespace>/<issuer>, which the mount's
+role binds (infra/helm/openbao-init, cellIdentity). It may ask for that one account's token
+and no other. The CA of OpenBao's own server certificate is in the Secret cellGateway.issuer.caSecret.
+*/ -}}
+{{- with .Values.cellGateway }}
+{{- if .enabled }}
+{{- $ns := $.Release.Namespace }}
+{{- $svc := .service.name }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+spec:
+  type: {{ .service.type }}
+  selector:
+    {{- include "loop-runtime-common.selectorLabels" $ | nindent 4 }}
+  ports:
+    - name: cell-gateway
+      port: {{ .port }}
+      targetPort: cell-gateway
+      protocol: TCP
+      {{- if and (eq .service.type "NodePort") .service.nodePort }}
+      nodePort: {{ .service.nodePort }}
+      {{- end }}
+{{- /* Only where the API's own NetworkPolicy isolates its pods: a policy of its own here
+       would otherwise isolate them and shut every other port. */}}
+{{- if $.Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "loop-runtime-common.selectorLabels" $ | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .port }}
+      {{- with .from }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- else }}
+      {{- fail "cellGateway.from must name who may reach the gateway's port when cellGateway.enabled and networkPolicy.enabled" }}
+      {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .issuer.serviceAccount }}
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .issuer.serviceAccount }}-token
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: [{{ .issuer.serviceAccount | quote }}]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .issuer.serviceAccount }}-token
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .issuer.serviceAccount }}-token
+subjects:
+  - kind: ServiceAccount
+    name: {{ .issuer.certManager.serviceAccount }}
+    namespace: {{ .issuer.certManager.namespace }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .issuer.name }}
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+spec:
+  vault:
+    server: {{ .issuer.server }}
+    path: {{ .issuer.path }}
+    caBundleSecretRef:
+      name: {{ .issuer.caSecret }}
+      key: ca.crt
+    auth:
+      kubernetes:
+        mountPath: {{ .issuer.authMountPath }}
+        role: {{ .issuer.role }}
+        serviceAccountRef:
+          name: {{ .issuer.serviceAccount }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $svc }}
+  labels:
+    {{- include "loop-runtime-common.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ .tls.secretName }}
+  issuerRef:
+    name: {{ .issuer.name }}
+    kind: Issuer
+  dnsNames:
+    - {{ printf "%s.%s.svc" $svc $ns }}
+    - {{ printf "%s.%s.svc.cluster.local" $svc $ns }}
+  usages:
+    - server auth
+    - digital signature
+  duration: {{ .tls.duration }}
+  renewBefore: {{ .tls.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+{{- end }}
+{{- end }}
