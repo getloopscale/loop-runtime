@@ -13,7 +13,7 @@
 //   - TestSetupSecretStore_BadAESKeyReturnsError (existing contract preserved)
 //
 // The got-internal dispatcher (encryptForStore/decryptFromStore prefix
-// detection) is exercised by api/internal/db/secret_wrapper_test.go;
+// detection) is exercised by api/internal/db/store/secret_wrapper_transit_test.go;
 // this file focuses on the boot-time wire decision: which constructor
 // did we reach?
 

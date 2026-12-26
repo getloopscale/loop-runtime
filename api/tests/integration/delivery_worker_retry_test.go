@@ -292,3 +292,25 @@ func TestADeliveryWorkerCallThatFailsAfterAWriteCommitsNothing(t *testing.T) {
 		t.Fatalf("attempts tried %d, committed %v; want one, its write rolled back", tried, committed)
 	}
 }
+
+// A worker transaction left open by a client that went silent between the call and the
+// commit holds the environment's and the cell's rows: the server ends it after the idle
+// timeout the transaction sets, so the cell's reports and the next leader do not wait on
+// it for longer.
+func TestADeliveryWorkerTransactionBoundsItsIdleTime(t *testing.T) {
+	f := newWorkerRetryFixture(t)
+	ctx := context.Background()
+	got, err := store.InDeliveryWorkerTransaction(ctx, f.worker, func(tx pgx.Tx) (string, error) {
+		var v string
+		err := tx.QueryRow(ctx, `SELECT current_setting('idle_in_transaction_session_timeout')`).Scan(&v)
+		return v, err
+	})
+	if err != nil || got != store.DeliveryWorkerIdleTimeout.String() {
+		t.Fatalf("idle timeout in the transaction = %q, %v; want %s", got, err, store.DeliveryWorkerIdleTimeout)
+	}
+	// The session's own setting is back once the transaction ended.
+	var after string
+	if err := f.worker.QueryRow(ctx, `SELECT current_setting('idle_in_transaction_session_timeout')`).Scan(&after); err != nil || after == got {
+		t.Fatalf("idle timeout after the transaction = %q, %v; want the session's own", after, err)
+	}
+}

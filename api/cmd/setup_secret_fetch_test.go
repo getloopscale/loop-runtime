@@ -75,6 +75,13 @@ func (f *fakeSecretValues) ReadValue(_ context.Context, tenantID, projectID, env
 	return f.value, f.err
 }
 
+func (f *fakeSecretValues) ReadVersionValue(_ context.Context, tenantID, versionID, name string) ([]byte, error) {
+	f.mu.Lock()
+	f.lastArgs = []string{tenantID, versionID, name}
+	f.mu.Unlock()
+	return f.value, f.err
+}
+
 // fakeCellQuerier is a fake tenantCellQuerier. Returns the pinned cell
 // (or the pinned error if non-nil).
 type fakeCellQuerier struct {
@@ -332,4 +339,29 @@ func Test_brokerBearerMiddleware_RefusesATokenNoCellOwns(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler(rec, req)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// A pinned version's read reaches the store by its ID and maps the store's refusals onto
+// the handler's: absent is 404, revoked is 410.
+func Test_brokerSecretReader_ReadsThePinnedVersionThroughTheStore(t *testing.T) {
+	values := &fakeSecretValues{value: []byte("pinned")}
+	r := &brokerSecretReader{store: values}
+	got, err := r.ReadSecretVersion(context.Background(), "tn-1", "3f2b8c1e-6a4d-4e0f-9b7a-1c2d3e4f5a6b", "DB_URL")
+	require.NoError(t, err)
+	require.Equal(t, "pinned", string(got))
+	require.Equal(t, []string{"tn-1", "3f2b8c1e-6a4d-4e0f-9b7a-1c2d3e4f5a6b", "DB_URL"}, values.lastArgs)
+
+	_, err = (&brokerSecretReader{store: &fakeSecretValues{err: fmt.Errorf("wrapped: %w", store.ErrSecretVersionRevoked)}}).
+		ReadSecretVersion(context.Background(), "tn-1", "3f2b8c1e-6a4d-4e0f-9b7a-1c2d3e4f5a6b", "DB_URL")
+	require.ErrorIs(t, err, secretshttp.ErrSecretVersionRevoked)
+	_, err = (&brokerSecretReader{store: &fakeSecretValues{err: store.ErrSecretNotFound}}).
+		ReadSecretVersion(context.Background(), "tn-1", "3f2b8c1e-6a4d-4e0f-9b7a-1c2d3e4f5a6b", "DB_URL")
+	require.ErrorIs(t, err, secretshttp.ErrSecretNotFound)
+}
+
+// The deps the broker serves with read pinned versions too.
+func Test_setupSecretFetchDeps_ServesPinnedVersions(t *testing.T) {
+	deps := setupSecretFetchDeps(&fakeSecretValues{}, &fakeCellQuerier{}, &store.AuditLogger{})
+	require.NotNil(t, deps)
+	require.NotNil(t, deps.VersionReader, "a delivery revision's ExternalSecret reads its pinned version through VersionReader")
 }

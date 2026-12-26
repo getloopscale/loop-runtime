@@ -19,8 +19,9 @@ package raw
 // to these table names.
 //
 // Rationale per table:
-//   - secrets: AES-256-GCM encryption boundary lives in the
-//     wrapper (SEC-001); any raw access bypasses encryption.
+//   - secrets, secret_version_entries: the encryption boundary lives
+//     in the wrapper (SEC-001); any raw access bypasses encryption.
+//     A version holds a copy of the ciphertext (migration 000115).
 //   - audit_log: M-3 audit-callsite-diff invariant — uniform shape
 //     across all 6 prod call sites; raw drift breaks audit trail.
 //   - users/tenants/tenant_members/subscriptions: bootstrap chain
@@ -37,6 +38,7 @@ package raw
 // security-engineer + tenant-guardian signoff territory.
 var SensitiveTables = []string{
 	"secrets",
+	"secret_version_entries",
 	"audit_log",
 	"users",
 	"tenants",

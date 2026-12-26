@@ -26,6 +26,7 @@ package secretshttp
 //   Response 400: {"error":"invalid_request","code":"INVALID_SECRET_NAME"} (EC-08)
 //   Response 403: {"error":"cell_tenant_binding_missing","code":"FORBIDDEN"} (EC-07)
 //   Response 404: {"error":"secret_not_found","code":"NOT_FOUND"}
+//   Response 410: {"error":"secret_version_revoked","code":"GONE"} (pinned version revoked)
 //   Response 500: {"error":"internal","code":"INTERNAL"}
 
 import (
@@ -35,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -57,6 +59,10 @@ type SecretFetchHandlerDeps struct {
 
 	// SecretReader loads encrypted secret bytes by (tenant_id, secret_name).
 	SecretReader InternalSecretReader
+
+	// VersionReader loads one secret of one immutable version of a scope, the
+	// version a delivery revision pins (migration 000115).
+	VersionReader InternalSecretVersionReader
 
 	// AuditWriter records both successful secret reads (audit trail) and
 	// EC-07 violation attempts (cross_tenant_attempt event).
@@ -95,6 +101,13 @@ type InternalSecretReader interface {
 	ReadSecret(ctx context.Context, tenantID, project, env, secretName string) ([]byte, error)
 }
 
+// InternalSecretVersionReader returns the plaintext of one secret of one
+// version. A version of another tenant, or one without the name, is
+// ErrSecretNotFound; a revoked version is ErrSecretVersionRevoked.
+type InternalSecretVersionReader interface {
+	ReadSecretVersion(ctx context.Context, tenantID, versionID, secretName string) ([]byte, error)
+}
+
 // SecretReadAuditWriter writes audit_log entries. Two event types:
 //   - "secret.read.broker"        (success)
 //   - "cross_tenant_attempt"       (EC-07 violation)
@@ -116,6 +129,7 @@ type SecretReadAuditEvent struct {
 	Project     string // T2.1: URL segment {project}
 	Environment string // T2.1: URL segment {environment}
 	SecretName  string
+	Version     string // the pinned version read, empty for the scope's current value
 	CellID      string // X-Cell-ID from request
 	Actor       string // username from TokenReview (e.g. "system:serviceaccount:external-secrets:eso")
 	Reason      string // optional human-readable detail for violations
@@ -127,6 +141,8 @@ var (
 	ErrTenantNotFound    = errors.New("tenant not found")
 	ErrCellTenantBinding = errors.New("cell does not own this tenant")
 	ErrInvalidSecretName = errors.New("invalid secret name (EC-08: must match ^[A-Z][A-Z0-9_]*$)")
+	// ErrSecretVersionRevoked is a pinned version whose values were revoked.
+	ErrSecretVersionRevoked = errors.New("secret version revoked")
 )
 
 // NewSecretFetchHandler returns an http.HandlerFunc for T4.1.
@@ -156,14 +172,22 @@ func NewSecretFetchHandler(deps SecretFetchHandlerDeps) http.HandlerFunc {
 			return
 		}
 
-		parts := strings.SplitN(compositeProperty, ".", 3)
-		if len(parts) != 3 {
+		// Two forms. `secretName.projectID.environment` reads the scope's
+		// current value, for the cells of the old delivery path. A delivery
+		// revision pins an immutable version instead: `secretName.versionID`,
+		// whose canonical UUID holds no dot.
+		var secretName, project, environment, version string
+		switch parts := strings.SplitN(compositeProperty, ".", 3); {
+		case len(parts) == 3:
+			secretName, project, environment = parts[0], parts[1], parts[2]
+		case len(parts) == 2 && canonicalVersionID.MatchString(parts[1]):
+			secretName, version = parts[0], parts[1]
+		default:
 			writeSecretFetchError(w, http.StatusBadRequest,
 				"invalid_property_format", "BAD_REQUEST",
-				"property must be `secretName.projectID.environment` (3 dot-separated parts)")
+				"property must be `secretName.projectID.environment` or `secretName.versionID`")
 			return
 		}
-		secretName, project, environment := parts[0], parts[1], parts[2]
 
 		// EC-08 MUST FIX P1: validate secret_name regex BEFORE any DB lookup.
 		// Rejects path traversal attempts (../platform/master etc).
@@ -203,6 +227,7 @@ func NewSecretFetchHandler(deps SecretFetchHandlerDeps) http.HandlerFunc {
 				Project:     project,
 				Environment: environment,
 				SecretName:  secretName,
+				Version:     version,
 				CellID:      identity.CellID,
 				Actor:       identity.Username,
 				Reason:      fmt.Sprintf("X-Cell-ID=%s but tenant placed at %s", identity.CellID, ownerCellID),
@@ -213,12 +238,23 @@ func NewSecretFetchHandler(deps SecretFetchHandlerDeps) http.HandlerFunc {
 			return
 		}
 
-		// Authorized — load + decrypt (T2.1 composite-key scope).
-		plaintext, err := deps.SecretReader.ReadSecret(ctx, tenantID, project, environment, secretName)
+		// Authorized — load + decrypt (T2.1 composite-key scope, or the
+		// pinned version, which the store binds to tenantID).
+		var plaintext []byte
+		if version != "" {
+			plaintext, err = deps.VersionReader.ReadSecretVersion(ctx, tenantID, version, secretName)
+		} else {
+			plaintext, err = deps.SecretReader.ReadSecret(ctx, tenantID, project, environment, secretName)
+		}
 		if err != nil {
 			if errors.Is(err, ErrSecretNotFound) {
 				writeSecretFetchError(w, http.StatusNotFound,
 					"secret_not_found", "NOT_FOUND", "")
+				return
+			}
+			if errors.Is(err, ErrSecretVersionRevoked) {
+				writeSecretFetchError(w, http.StatusGone,
+					"secret_version_revoked", "GONE", "")
 				return
 			}
 			writeSecretFetchError(w, http.StatusInternalServerError,
@@ -233,6 +269,7 @@ func NewSecretFetchHandler(deps SecretFetchHandlerDeps) http.HandlerFunc {
 			Project:     project,
 			Environment: environment,
 			SecretName:  secretName,
+			Version:     version,
 			CellID:      identity.CellID,
 			Actor:       identity.Username,
 		})
@@ -240,6 +277,9 @@ func NewSecretFetchHandler(deps SecretFetchHandlerDeps) http.HandlerFunc {
 		writeSecretFetchSuccess(w, tenantID, secretName, plaintext)
 	}
 }
+
+// canonicalVersionID is a version's ID as PostgreSQL prints a UUID.
+var canonicalVersionID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type secretFetchResponse struct {
 	TenantID     string `json:"tenant_id"`

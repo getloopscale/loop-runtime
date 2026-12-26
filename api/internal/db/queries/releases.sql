@@ -140,14 +140,19 @@ SET side_effects = COALESCE(side_effects, '{}'::jsonb) || $1::jsonb
 WHERE id = $2 AND tenant_id = $3
 RETURNING *;
 
--- name: ListReleaseStatusesByEnv :many
--- The distinct statuses present for a (tenant, project, env) tuple. The
--- project-delete cascade reads them so the release state machine, not SQL,
--- decides which of them move to CANCELLED.
-SELECT DISTINCT status FROM releases
+-- name: LockReleaseStatusesByEnv :many
+-- The statuses of the releases of a (tenant, project, env) tuple, each row
+-- locked. The project-delete cascade reads them so the release state machine,
+-- not SQL, decides which of them move to CANCELLED. The rows are locked in id
+-- order, as the end of a delivery operation locks them: the delivery path does
+-- not take the environment lock, and a status read unlocked could change
+-- before the cancel, leaving a release of a deleted project ACTIVE.
+SELECT status FROM releases
 WHERE tenant_id = $1
   AND project_id = $2
-  AND environment = $3;
+  AND environment = $3
+ORDER BY id
+FOR UPDATE;
 
 -- name: CancelReleasesByEnv :many
 -- Cancels the releases of a (tenant, project, env) tuple whose status is in
