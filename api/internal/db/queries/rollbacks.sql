@@ -4,16 +4,19 @@
 -- Every query carries the tenant, in addition to row level security.
 
 -- name: InsertRollback :exec
--- Runs on the transaction that moves the active release to ROLLING_BACK, so a
+-- Runs on the transaction that starts the rollback (ROLLING_BACK, or its delivery operation), so a
 -- rollback that started always has its record. project_ref is the project of
--- the release rolled back from (#909, migration 000086).
+-- the release rolled back from (#909, migration 000086). operation_id names the delivery
+-- operation of a rollback through the outbox, whose end closes the record (000123), and is
+-- NULL for a rollback through GitOps.
 INSERT INTO rollbacks (
   id, tenant_id, project_id, environment,
   from_release_id, from_build_id, to_release_id, to_build_id,
-  created_by, correlation_id, project_ref
+  created_by, correlation_id, project_ref, operation_id
 ) VALUES (
   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-  (SELECT r.project_ref FROM releases r WHERE r.id = $5 AND r.tenant_id = $2)
+  (SELECT r.project_ref FROM releases r WHERE r.id = $5 AND r.tenant_id = $2),
+  $11
 );
 
 -- name: FinishRollback :execrows

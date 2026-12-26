@@ -183,7 +183,8 @@ func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUI
 	}
 }
 
-// withRelease is in, after its release is recorded when it is a deploy.
+// withRelease is in, after its release is recorded, unless one is: every deploy, promote and
+// rollback names a release of its environment that exists (migrations 000114 and 000122).
 func (f deliveryOutboxFixture) withRelease(t *testing.T, in ports.DeliveryOperationRequest) ports.DeliveryOperationRequest {
 	t.Helper()
 	if !ports.DeliveryConfigurationKinds[in.OperationKind] && in.ReleaseID != "" {
