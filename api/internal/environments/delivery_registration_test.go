@@ -6,18 +6,22 @@ package environments
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 	apiv1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 type fakeEntries struct {
 	existing  bool
 	plain     []string
 	delivered map[string]apiv1.EnvironmentDelivery
+	hosts     []string
+	hostsErr  error
 }
 
 func (f *fakeEntries) AddEnvironment(_ context.Context, _, project, envName string) error {
@@ -35,6 +39,11 @@ func (f *fakeEntries) AddDeliveredEnvironment(_ context.Context, _, project, env
 
 func (f *fakeEntries) HasProjectEnvironment(context.Context, string, string, string) (bool, error) {
 	return f.existing, nil
+}
+
+func (f *fakeEntries) AuthorizeDeliveryHosts(_ context.Context, _, project, envName string, hosts []string) (bool, error) {
+	f.hosts = append(f.hosts, hosts...)
+	return true, f.hostsErr
 }
 
 type fakePlacement struct{ cell, plan string }
@@ -159,5 +168,50 @@ func TestAnOperatorCellEnvironmentIsRefusedWithoutWhatItNeeds(t *testing.T) {
 		if len(entries.delivered) != 0 || len(entries.plain) != 0 {
 			t.Errorf("%s: wrote entries %v and %v, want none", tt.name, entries.delivered, entries.plain)
 		}
+	}
+}
+
+// A worker has no route, so it adds no host.
+func TestTheAppsHostsAreTheOnesTheRendererGivesThem(t *testing.T) {
+	entries := &fakeEntries{}
+	d := &DeliveryRegistration{Entries: entries, BaseDomain: "apps.example"}
+	apps := []ports.DeployedApp{{Name: "web"}, {Name: "api", Type: manifests.ServiceTypeServer}, {Name: "jobs", Type: manifests.ServiceTypeWorker}}
+	if err := d.AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", apps); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		naming.AppHostname("tn-a", "shop", "web", "production", "apps.example"),
+		naming.AppHostname("tn-a", "shop", "api", "production", "apps.example"),
+	}
+	if !slices.Equal(entries.hosts, want) {
+		t.Errorf("authorized hosts = %v, want %v", entries.hosts, want)
+	}
+}
+
+func TestTheAppsHostsAreRefusedWithoutABaseDomainOrAWrite(t *testing.T) {
+	if err := (&DeliveryRegistration{Entries: &fakeEntries{}}).AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+		t.Error("hosts were authorized with no base domain")
+	}
+	failing := &fakeEntries{hostsErr: errors.New("conflict budget spent")}
+	if err := (&DeliveryRegistration{Entries: failing, BaseDomain: "apps.example"}).AuthorizeAppHosts(context.Background(), "tn-a", "shop", "production", []ports.DeployedApp{{Name: "web"}}); err == nil {
+		t.Error("a failed write of the hosts was reported as success")
+	}
+}
+
+func TestCreateEnvironmentReportsWhereTheEnvironmentWasPlaced(t *testing.T) {
+	ctx := context.Background()
+	operator := newRegistration("cell-1", fakeCells{"cell-1": placement.DeliveryOperator}, &fakeEntries{}, &fakeRegistrar{}, proPlan)
+	got, err := operator.CreateEnvironment(ctx, "tn-a", "shop", "production")
+	if err != nil || got != (ports.CreatedEnvironment{UID: "0c000000-0000-4000-8000-0000000000e1", CellID: "cell-1"}) {
+		t.Errorf("operator cell: CreateEnvironment = (%+v, %v), want the registered UUID and cell-1", got, err)
+	}
+	gitops := newRegistration("cell-0", fakeCells{"cell-0": placement.DeliveryGitOps}, &fakeEntries{}, &fakeRegistrar{}, proPlan)
+	got, err = gitops.CreateEnvironment(ctx, "tn-a", "shop", "production")
+	if err != nil || got != (ports.CreatedEnvironment{CellID: "cell-0"}) {
+		t.Errorf("GitOps cell: CreateEnvironment = (%+v, %v), want cell-0 and no UUID", got, err)
+	}
+	none := newRegistration("", fakeCells{}, &fakeEntries{}, &fakeRegistrar{}, proPlan)
+	if got, err = none.CreateEnvironment(ctx, "tn-a", "shop", "production"); err != nil || got != (ports.CreatedEnvironment{}) {
+		t.Errorf("no cell: CreateEnvironment = (%+v, %v), want nothing", got, err)
 	}
 }

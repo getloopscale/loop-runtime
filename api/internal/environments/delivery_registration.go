@@ -5,10 +5,7 @@ package environments
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
@@ -44,6 +41,7 @@ type EnvironmentEntryWriter interface {
 	AddEnvironment(ctx context.Context, tenantID, project, envName string) error
 	AddDeliveredEnvironment(ctx context.Context, tenantID, project, envName string, delivery apiv1.EnvironmentDelivery) error
 	HasProjectEnvironment(ctx context.Context, tenantID, project, envName string) (bool, error)
+	AuthorizeDeliveryHosts(ctx context.Context, tenantID, project, envName string, hosts []string) (bool, error)
 }
 
 // DeliveryRegistration creates environments. In a cell that delivers through GitOps it adds
@@ -60,49 +58,63 @@ type DeliveryRegistration struct {
 	// delivers by operator is then refused.
 	Registrar DeliveryEnvironmentRegistrar
 	Plans     PlanLimitReader
+	// BaseDomain is the domain the renderer gives app hostnames under (config.Config.BaseDomain).
+	BaseDomain string
+	// LeanResources is the renderer's (config.Config.LeanResources): the container limits
+	// it writes must fit inside the environment's bounds.
+	LeanResources bool
 }
 
 // AddEnvironment creates the environment on the path its tenant's cell delivers by. It
 // returns ports.ErrEnvironmentExists, and registers nothing, when the environment exists.
 func (d *DeliveryRegistration) AddEnvironment(ctx context.Context, tenantID, project, envName string) error {
+	_, err := d.CreateEnvironment(ctx, tenantID, project, envName)
+	return err
+}
+
+// CreateEnvironment is AddEnvironment reporting where the environment was placed.
+func (d *DeliveryRegistration) CreateEnvironment(ctx context.Context, tenantID, project, envName string) (ports.CreatedEnvironment, error) {
 	cellID, plan, err := d.Tenants.TenantPlacement(ctx, tenantID)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
 	// A tenant without a cell is on the legacy single cluster, which delivers through GitOps.
 	if cellID == "" {
-		return d.Entries.AddEnvironment(ctx, tenantID, project, envName)
+		return ports.CreatedEnvironment{}, d.Entries.AddEnvironment(ctx, tenantID, project, envName)
 	}
 	mode, err := d.Cells.CellDelivery(ctx, cellID)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
 	if mode != placement.DeliveryOperator {
-		return d.Entries.AddEnvironment(ctx, tenantID, project, envName)
+		if err := d.Entries.AddEnvironment(ctx, tenantID, project, envName); err != nil {
+			return ports.CreatedEnvironment{}, err
+		}
+		return ports.CreatedEnvironment{CellID: cellID}, nil
 	}
 
 	exists, err := d.Entries.HasProjectEnvironment(ctx, tenantID, project, envName)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
 	if exists {
-		return ports.ErrEnvironmentExists
+		return ports.CreatedEnvironment{}, ports.ErrEnvironmentExists
 	}
 	if d.Registrar == nil || d.Plans == nil {
-		return fmt.Errorf("environment %s/%s: cell %s delivers by operator and the API has no database to register it in", project, envName, cellID)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: cell %s delivers by operator and the API has no database to register it in", project, envName, cellID)
 	}
 	limits, err := d.limits(ctx, plan)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
 	registered, err := d.Registrar.RegisterEnvironment(ctx, tenantID, project, envName, cellID)
 	if err != nil {
-		return fmt.Errorf("environment %s/%s: %w", project, envName, err)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: %w", project, envName, err)
 	}
 	if registered.CellID != cellID {
-		return fmt.Errorf("environment %s/%s: it is registered in cell %s and its tenant is placed in %s", project, envName, registered.CellID, cellID)
+		return ports.CreatedEnvironment{}, fmt.Errorf("environment %s/%s: it is registered in cell %s and its tenant is placed in %s", project, envName, registered.CellID, cellID)
 	}
-	return d.Entries.AddDeliveredEnvironment(ctx, tenantID, project, envName, apiv1.EnvironmentDelivery{
+	err = d.Entries.AddDeliveredEnvironment(ctx, tenantID, project, envName, apiv1.EnvironmentDelivery{
 		Identity:       apiv1.EnvironmentIdentity{TenantID: tenantID, ProjectID: project, EnvironmentUID: registered.UID},
 		CellID:         registered.CellID,
 		PlacementEpoch: registered.PlacementEpoch,
@@ -112,46 +124,57 @@ func (d *DeliveryRegistration) AddEnvironment(ctx context.Context, tenantID, pro
 		},
 		Limits: limits,
 	})
+	if err != nil {
+		return ports.CreatedEnvironment{}, err
+	}
+	return ports.CreatedEnvironment{UID: registered.UID, CellID: registered.CellID}, nil
 }
 
-// errNoFiniteLimit is a plan without a finite cap for a metric the cell bounds every
-// environment by.
-var errNoFiniteLimit = errors.New("the plan has no finite limit")
+// AuthorizeAppHosts adds the hostname the renderer routes each app at to the delivery record
+// of the environment, before a release of those apps is built: a cell that delivers by
+// operator admits routes and certificates only for the hosts of the environment's
+// registration. A worker has no route and adds none. An environment without a delivery
+// record is left as it is.
+func (d *DeliveryRegistration) AuthorizeAppHosts(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error {
+	if d.BaseDomain == "" {
+		return fmt.Errorf("environment %s/%s: no base domain to name the apps' hosts under", project, envName)
+	}
+	hosts := make([]string, 0, len(apps))
+	for _, app := range apps {
+		if host, routed := manifests.AppHost(tenantID, project, app.Name, app.Type, envName, d.BaseDomain); routed {
+			hosts = append(hosts, host)
+		}
+	}
+	if len(hosts) == 0 {
+		return nil
+	}
+	if _, err := d.Entries.AuthorizeDeliveryHosts(ctx, tenantID, project, envName, hosts); err != nil {
+		return fmt.Errorf("environment %s/%s: authorize the apps' hosts: %w", project, envName, err)
+	}
+	return nil
+}
 
-// limits are the plan's caps the cell holds the environment's workloads to: the replicas of a
-// service, and a container's CPU and memory, none above what the plan allows the tenant. The
-// ephemeral storage of a container is the one every app container is rendered with.
+// limits are the bounds the cell holds the environment's workloads to, from the plan's caps
+// (manifests.DeliveryLimits).
 func (d *DeliveryRegistration) limits(ctx context.Context, plan string) (apiv1.EnvironmentLimits, error) {
-	hardCap := func(metric string) (int, error) {
-		hard, _, err := d.Plans.GetLimits(ctx, plan, metric)
+	var caps manifests.PlanCaps
+	for _, c := range []struct {
+		metric string
+		into   *int
+	}{
+		{"max_replicas_per_service", &caps.MaxReplicasPerService},
+		{"vcpu_millicores", &caps.VCPUMillicores},
+		{"ram_mb", &caps.RAMMB},
+	} {
+		hard, _, err := d.Plans.GetLimits(ctx, plan, c.metric)
 		if err != nil {
-			return 0, err
+			return apiv1.EnvironmentLimits{}, err
 		}
-		if hard <= 0 {
-			return 0, fmt.Errorf("%w: plan %q, %s", errNoFiniteLimit, plan, metric)
-		}
-		return hard, nil
+		*c.into = hard
 	}
-	replicas, err := hardCap("max_replicas_per_service")
+	limits, err := manifests.DeliveryLimits(caps, d.LeanResources)
 	if err != nil {
-		return apiv1.EnvironmentLimits{}, err
+		return apiv1.EnvironmentLimits{}, fmt.Errorf("plan %q: %w", plan, err)
 	}
-	cpu, err := hardCap("vcpu_millicores")
-	if err != nil {
-		return apiv1.EnvironmentLimits{}, err
-	}
-	memory, err := hardCap("ram_mb")
-	if err != nil {
-		return apiv1.EnvironmentLimits{}, err
-	}
-	storage, err := resource.ParseQuantity(manifests.AppEphemeralStorageLimit)
-	if err != nil {
-		return apiv1.EnvironmentLimits{}, fmt.Errorf("the app ephemeral storage limit %q: %w", manifests.AppEphemeralStorageLimit, err)
-	}
-	return apiv1.EnvironmentLimits{
-		MaxReplicas:               int32(min(replicas, 1<<31-1)), //nolint:gosec // bounded above
-		ContainerCPU:              *resource.NewMilliQuantity(int64(cpu), resource.DecimalSI),
-		ContainerMemory:           *resource.NewQuantity(int64(memory)<<20, resource.BinarySI),
-		ContainerEphemeralStorage: storage,
-	}, nil
+	return limits, nil
 }

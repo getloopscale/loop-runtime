@@ -6,6 +6,7 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -83,5 +84,55 @@ func TestTenantCRManager_TenantPlacementReadsTheCellAndThePlan(t *testing.T) {
 	}
 	if _, _, err := mgr.TenantPlacement(ctx, "tn-absent"); err == nil {
 		t.Error("TenantPlacement of a tenant without a CR returned no error")
+	}
+}
+
+func TestTenantCRManager_AuthorizeDeliveryHostsAddsToTheRecordOnly(t *testing.T) {
+	ctx := context.Background()
+	mgr := newTenantMgr(t)
+	const tenantID = "tn-hosts"
+	if err := mgr.EnsureTenant(ctx, tenantID, ports.TenantCRSpec{Plan: "pro"}); err != nil {
+		t.Fatalf("EnsureTenant: %v", err)
+	}
+	record := apiv1.EnvironmentDelivery{
+		Identity:       apiv1.EnvironmentIdentity{TenantID: tenantID, ProjectID: "shop", EnvironmentUID: "0c000000-0000-4000-8000-0000000000d2"},
+		CellID:         "cell-1",
+		PlacementEpoch: 1,
+		Hosts:          []string{"b.apps.example"},
+	}
+	if err := mgr.AddDeliveredEnvironment(ctx, tenantID, "shop", "production", record); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AddEnvironment(ctx, tenantID, "shop", "staging"); err != nil {
+		t.Fatal(err)
+	}
+
+	delivered, err := mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "production", []string{"a.apps.example", "b.apps.example"})
+	if err != nil || !delivered {
+		t.Fatalf("AuthorizeDeliveryHosts = (%v, %v), want (true, nil)", delivered, err)
+	}
+	delivered, err = mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "staging", []string{"a.apps.example"})
+	if err != nil || delivered {
+		t.Fatalf("AuthorizeDeliveryHosts of a GitOps entry = (%v, %v), want (false, nil)", delivered, err)
+	}
+	if _, err := mgr.AuthorizeDeliveryHosts(ctx, tenantID, "shop", "qa", []string{"a.apps.example"}); !errors.Is(err, ports.ErrEnvironmentNotFound) {
+		t.Errorf("AuthorizeDeliveryHosts of a missing entry = %v, want ports.ErrEnvironmentNotFound", err)
+	}
+
+	var tenant apiv1.Tenant
+	if err := mgr.Client.Get(ctx, tenantKey(tenantID), &tenant); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range tenant.Spec.Environments {
+		switch e.Name {
+		case "production":
+			if !slices.Equal(e.Delivery.Hosts, []string{"a.apps.example", "b.apps.example"}) {
+				t.Errorf("production hosts = %v, want both, sorted", e.Delivery.Hosts)
+			}
+		case "staging":
+			if e.Delivery != nil {
+				t.Errorf("the GitOps entry gained a delivery record: %+v", e.Delivery)
+			}
+		}
 	}
 }
