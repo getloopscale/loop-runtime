@@ -65,12 +65,14 @@ if [[ "$signature" == signed && "$verified" != true ]]; then
 fi
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# Go keeps its module cache read-only.
+trap 'chmod -R u+w "$work" && rm -rf "$work"' EXIT
 curl -fsSL --retry 3 -o "$work/go.tgz" "https://go.dev/dl/go$go_version.linux-amd64.tar.gz"
 echo "$go_sha256  $work/go.tgz" | sha256sum -c --quiet - || die "the Go $go_version archive does not have the pinned sha256"
 tar -xzf "$work/go.tgz" -C "$work"
 export PATH="$work/go/bin:$PATH" GOTOOLCHAIN=local GOPATH="$work/gopath" GOCACHE="$work/gocache" GOMODCACHE="$work/gomod"
-export GOFLAGS=-mod=mod
+# GOWORK=off: the upstream module alone (Prometheus has a go.work), as its release builds it.
+export GOFLAGS=-mod=mod GOWORK=off
 [[ "$(go env GOVERSION)" == "go$go_version" ]] || die "go is $(go env GOVERSION), not go$go_version"
 
 src="$work/src"
