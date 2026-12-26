@@ -78,6 +78,30 @@ func TestContentKeyFollowsTheSources(t *testing.T) {
 // A chart of this repository may link a directory from elsewhere in the tree, as
 // loop-runtime-monitoring links its dashboards and rules, and helm reads through the link. The
 // copy holds the linked files themselves, and the key follows them.
+// helm dependency build, run on the chart by another process, removes its tmpcharts directory
+// at any time. A link to nowhere under that name stands for one gone between the listing of the
+// chart and the look at it: the sources are read without it.
+func TestContentKeyIgnoresADependencyBuildGoneMidListing(t *testing.T) {
+	chart := filepath.Join(t.TempDir(), "app")
+	writeChart(t, chart, "apiVersion: v2\nname: app\n")
+	want, err := contentKey([]string{chart})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"tmpcharts-2", "charts"} {
+		if err := os.Symlink(filepath.Join(chart, "removed-"+gone), filepath.Join(chart, gone)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := contentKey([]string{chart})
+	if err != nil {
+		t.Fatalf("contentKey with a dependency build gone mid listing: %v", err)
+	}
+	if got != want {
+		t.Error("the key changed with what helm dependency build writes")
+	}
+}
+
 func TestResolveFollowsALinkedDirectory(t *testing.T) {
 	t.Setenv(CacheEnv, t.TempDir())
 	root := t.TempDir()
