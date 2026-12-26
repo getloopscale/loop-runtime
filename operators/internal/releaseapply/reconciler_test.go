@@ -460,11 +460,11 @@ func TestStatusBoundsAreEnforcedByTheAPIServer(t *testing.T) {
 		{"a condition message of 513 characters and 1026 bytes", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			s.Conditions = []metav1.Condition{cond(0, strings.Repeat("é", 513))}
 		}, "at most 1024 bytes"},
-		{"18 conditions of other writers", func(s *loopruntimev1.EnvironmentReleaseStatus) {
+		{"one condition of other writers past their bound", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			for i := range loopruntimev1.MaxForeignConditions + 1 {
 				s.Conditions = append(s.Conditions, cond(i, "m"))
 			}
-		}, "at most 17 conditions"},
+		}, "at most 16 conditions"},
 		{"65 components", func(s *loopruntimev1.EnvironmentReleaseStatus) {
 			for i := range loopruntimev1.MaxReleaseComponents + 1 {
 				s.Components = append(s.Components, component(i))
@@ -555,7 +555,7 @@ func TestLargestReleaseWithinTheBoundsIsStored(t *testing.T) {
 		Phase: loopruntimev1.ReleaseCompensating, SchemaVersion: math.MaxInt64}
 	for i := range loopruntimev1.MaxReleaseConditions {
 		typ := fmt.Sprintf("example.com/%s%02d", strings.Repeat("T", 300), i)
-		if i < 3 {
+		if i < len(releaseapply.OperatorConditions) {
 			typ = releaseapply.OperatorConditions[i]
 		}
 		held.Status.Conditions = append(held.Status.Conditions, metav1.Condition{Type: typ, Status: metav1.ConditionUnknown,

@@ -324,9 +324,9 @@ const (
 const (
 	// MaxReleaseConditions bounds status.conditions.
 	MaxReleaseConditions = 20
-	// MaxForeignConditions bounds the conditions of other writers, so the three the
-	// operator owns (Ready, Reconciling, Stalled) always fit.
-	MaxForeignConditions = MaxReleaseConditions - 3
+	// MaxForeignConditions bounds the conditions of other writers, so the four the
+	// operator owns (Ready, Reconciling, Stalled, RouteConverged) always fit.
+	MaxForeignConditions = MaxReleaseConditions - 4
 	// MaxStatusMessageLength bounds, in UTF-8 bytes, the message of a condition.
 	MaxStatusMessageLength = 1024
 	// MaxComponentMessageLength bounds, in UTF-8 bytes, the messages of a component and
