@@ -519,6 +519,83 @@
           "description": "Container resources of the agent."
         }
       }
+    },
+    "pausedResponder": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The paused responder (cell-operator --controller=paused-responder), which answers the requests for paused apps.",
+      "required": [
+        "enabled",
+        "replicas",
+        "minAvailable",
+        "routerNamespace",
+        "routerPodLabels",
+        "image",
+        "resources"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "At least two, so a paused app keeps its answer through a node's loss."
+        },
+        "minAvailable": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "priorityClassName": {
+          "type": "string"
+        },
+        "routerNamespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "routerPodLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "image": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "registry": {
+              "type": "string"
+            },
+            "repository": {
+              "type": "string",
+              "minLength": 1
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^$|^sha256:[a-f0-9]{64}$"
+            },
+            "pullPolicy": {
+              "type": "string",
+              "enum": [
+                "Always",
+                "IfNotPresent",
+                "Never"
+              ]
+            }
+          },
+          "required": [
+            "repository"
+          ]
+        },
+        "resources": {
+          "type": "object",
+          "description": "Container resources of the responder."
+        }
+      }
     }
   },
   "required": [

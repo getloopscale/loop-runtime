@@ -980,7 +980,7 @@ jobs:
             run: ^TestMutationsAreCaught$
             mutants: 3/4
           - shard: workloads
-            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./internal/pausedpage/ ./cmd/cell-operator/
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
           - shard: releaseapply-0
@@ -1234,6 +1234,22 @@ jobs:
             exit 1
           fi
           grep -F "kubeconfig" <<<"$out"
+      # The paused responder runs as the chart runs it: read-only, as the image's user, with no
+      # credentials, and answers the paused page.
+      - name: Start the paused responder in the cell operator image
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --rm --read-only -p 127.0.0.1:18080:8080 loop-runtime-cell-operator:ci \
+            --controller=paused-responder --paused-bind-address=:8080 --health-probe-bind-address=:8081)
+          trap 'docker stop "$cid" >/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -s -o /dev/null http://127.0.0.1:18080/ && break
+            sleep 0.2
+          done
+          headers=$(curl -s -o /dev/null -D - http://127.0.0.1:18080/any/path)
+          grep -E '^HTTP/1.1 503' <<<"$headers"
+          grep -iE '^X-Loopscale-State: paused' <<<"$headers"
+          grep -iE '^Retry-After: 60' <<<"$headers"
       # Each image carries the license texts THIRD_PARTY_NOTICES describes. The operator images
       # are distroless, with no shell to look inside, so the directory is copied out.
       - name: The images carry their license texts
