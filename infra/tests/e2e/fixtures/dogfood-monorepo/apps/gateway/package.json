@@ -11,7 +11,7 @@
   "dependencies": {
     "express": "^4.22.2",
     "cors": "^2.8.5",
-    "helmet": "^7.1.0",
+    "helmet": "^9.0.0",
     "http-proxy-middleware": "^2.0.6",
     "@dogfood/shared-utils": "*",
     "@dogfood/shared-config": "*"
