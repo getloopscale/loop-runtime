@@ -102,9 +102,13 @@ apply() {
   if [[ -f $CONF ]] && [[ "$(cat "$CONF")" == "$content" ]] && systemctl is-active --quiet "wg-quick@$IFACE"; then
     return
   fi
+  # Stopped with the configuration it started with, so its own PostDown lines remove its rules.
+  if systemctl is-active --quiet "wg-quick@$IFACE"; then
+    systemctl stop "wg-quick@$IFACE"
+  fi
   (umask 077; printf '%s\n' "$content" >"$CONF")
   systemctl enable --quiet "wg-quick@$IFACE"
-  systemctl restart "wg-quick@$IFACE"
+  systemctl start "wg-quick@$IFACE"
 }
 
 link() {
@@ -134,6 +138,10 @@ AllowedIPs = $peer/32
 PersistentKeepalive = 25"
   ufw allow proto udp from "$peer_ip" to any port "$PORT" comment 'zone host wireguard' >/dev/null
   ufw allow in on "$IFACE" proto udp from "$peer" to "$self" port "$VXLAN_PORT" comment 'zone host vxlan' >/dev/null
+  if [[ $role == zone ]]; then
+    # The provisioner's ssh to the engine, ahead of any limit or source rule on port 22.
+    ufw prepend allow in on "$IFACE" proto tcp from "$peer" to "$self" port 22 comment 'zone host engine over the tunnel' >/dev/null
+  fi
   install -d -m 755 "$(dirname "$STATE")"
   printf 'LINK_SELF=%s\nLINK_PEER=%s\nVPC_CIDR=%s\nVPC_NETWORK_MTU=%s\n' "$self" "$peer" "$cidr" "$mtu" >"$STATE"
 }
