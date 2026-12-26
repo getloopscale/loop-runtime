@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -53,6 +54,11 @@ var ErrNoSnapshotCopy = errors.New("no slot holds the revision's snapshot")
 // Stalled with its reason. A new read does not change it: only a change in the namespace
 // does. Any other error of Confirm is transient.
 var ErrConfirmRefused = errors.New("the cell refuses the confirmation")
+
+// ReasonConfirmRefused is the reason of the Stalled condition a refused confirmation records.
+// It is not one of the effects' reasons: a pass of the spec still runs, and the next Confirm
+// that goes through removes it.
+const ReasonConfirmRefused = "ConfirmRefused"
 
 // snapshotSlots reads the environment's two slots. A slot not created yet is nil. A slot of
 // another environment is ErrNotOwned.
@@ -157,17 +163,19 @@ func (a *Applier) keepSnapshot(ctx context.Context, w *barrier.Writer, release *
 // objects of every root it shares with the confirmed revision are written from that copy,
 // the ones its passes deferred included, and only then does the record name it confirmed.
 // A Confirm that ends between the two leaves the candidate on record with its objects
-// written: a new Confirm writes them again, which changes nothing, and confirms. An object
-// that cannot be written refuses the confirmation (ErrConfirmRefused) and stalls the
-// release. The caller queues the release once Confirm returns.
+// written: a new Confirm writes them again, which changes nothing, and confirms. A Confirm
+// of the revision the record confirms already, whatever revision is the candidate since,
+// changes nothing. An object that cannot be written refuses the confirmation
+// (ErrConfirmRefused) and records Stalled with ReasonConfirmRefused; the Confirm that goes
+// through removes it. The caller queues the release once Confirm returns.
 func (a *Applier) Confirm(ctx context.Context, release *loopruntimev1.EnvironmentRelease, revision int64) error {
 	env := Environment(release)
 	rec, err := a.Roots.Get(ctx, env)
 	if err != nil {
 		return err
 	}
-	if rec.Confirmed == revision && rec.Candidate == 0 {
-		return nil
+	if rec.Confirmed == revision {
+		return a.endConfirmRefusal(ctx, release)
 	}
 	if rec.Candidate != revision {
 		return fmt.Errorf("confirm revision %d: the candidate is %d", revision, rec.Candidate)
@@ -181,13 +189,28 @@ func (a *Applier) Confirm(ctx context.Context, release *loopruntimev1.Environmen
 			return fmt.Errorf("confirm revision %d: %w", revision, err)
 		}
 		if end.stall != "" {
-			if _, err := a.stall(ctx, release, end.stall, end.cause); err != nil {
+			refused := fmt.Errorf("revision %d is not confirmed: %s: %w", revision, end.stall, end.cause)
+			if _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {
 				return fmt.Errorf("confirm revision %d: record the stall: %w", revision, err)
 			}
-			return fmt.Errorf("%w: revision %d: %s: %w", ErrConfirmRefused, revision, end.stall, end.cause)
+			return fmt.Errorf("%w: %w", ErrConfirmRefused, refused)
 		}
 	}
-	return a.Roots.Confirm(ctx, env, a.Generation, revision)
+	if err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {
+		return err
+	}
+	return a.endConfirmRefusal(ctx, release)
+}
+
+// endConfirmRefusal removes the Stalled condition a refused confirmation recorded.
+func (a *Applier) endConfirmRefusal(ctx context.Context, release *loopruntimev1.EnvironmentRelease) error {
+	c := meta.FindStatusCondition(release.Status.Conditions, loopruntimev1.TypeStalled)
+	if c == nil || c.Reason != ReasonConfirmRefused {
+		return nil
+	}
+	st := *release.Status.DeepCopy()
+	meta.RemoveStatusCondition(&st.Conditions, loopruntimev1.TypeStalled)
+	return a.RecordStatus(ctx, release, st)
 }
 
 // Abandon gives up the candidate revision: the confirmed revision's objects of every root

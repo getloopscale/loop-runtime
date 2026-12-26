@@ -220,7 +220,19 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "after the refused confirmation the record confirms 2"},
 	{Name: "a refused confirmation leaves no stall", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, end.stall, end.cause); err != nil {", To: "\t\t\tif err := error(nil); err != nil {"}},
+		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the refused confirmation"},
+	{Name: "a repeated confirmation is refused once a newer revision is the candidate", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed == revision {\n\t\treturn a.endConfirmRefusal(ctx, release)", To: "\tif rec.Confirmed == revision && rec.Candidate == 0 {\n\t\treturn a.endConfirmRefusal(ctx, release)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "confirm revision 2 again with revision 3 the candidate"},
+	{Name: "the confirmation that goes through keeps the refusal", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\treturn a.endConfirmRefusal(ctx, release)\n}\n\n// endConfirmRefusal", To: "\treturn nil\n}\n\n// endConfirmRefusal"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the confirmation that went through"},
+	{Name: "a refused confirmation stalls the generation's passes", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif _, err := a.stall(ctx, release, end.stall, refused); err != nil {"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "Stalled after the refused confirmation"},
 	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{

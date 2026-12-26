@@ -294,8 +294,8 @@ func TestARevisionWithoutACopyIsNotConfirmed(t *testing.T) {
 // Until the barrier deletes a root's dependent (#1710), a candidate that has, under a root it
 // shares with the confirmed revision, an object the confirmed revision does not have there
 // writes nothing under that root: the restore could not remove the object, and the rest may
-// depend on it (a Deployment at zero replicas on the ScaledObject that wakes it). The first
-// pass after the confirmation writes them all.
+// depend on it (a Deployment at zero replicas on the ScaledObject that wakes it). The
+// confirmation writes them all, before the record names the revision confirmed.
 func TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
@@ -311,19 +311,18 @@ func TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn(t *testing.T) {
 	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
 		t.Fatalf("confirm revision 2: %v", err)
 	}
-	f.pass(t, "the first pass after the confirmation")
 	if !f.pdb(t) {
-		t.Fatal("the first pass after the confirmation did not create the PodDisruptionBudget")
+		t.Fatal("the confirmation did not create the PodDisruptionBudget")
 	}
 	if got := f.replicas(t); got != 3 {
 		t.Fatalf("after the confirmation the workload runs %d replicas, want revision 2's 3", got)
 	}
 }
 
-// An object deferred to the confirmation that cannot be written then stalls the release with
-// the reason on its status, never in silence.
 // A deferred object the cell cannot write refuses the confirmation: the record keeps the
-// candidate, and the release is Stalled with the reason, as a pass would stall it.
+// candidate, and the release is Stalled with the refusal, which names the object and does not
+// keep a pass of the spec from running. Once the object is free, the next Confirm goes through
+// and removes the refusal.
 func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
@@ -350,8 +349,26 @@ func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) 
 		t.Fatalf("after the refused confirmation the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
 	}
 	c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled)
-	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonObjectNotOwned || !strings.Contains(c.Message, "PodDisruptionBudget") {
-		t.Fatalf("Stalled after the refused confirmation = %+v, want True, %s, naming the PodDisruptionBudget", c, releaseapply.ReasonObjectNotOwned)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonConfirmRefused ||
+		!strings.Contains(c.Message, releaseapply.ReasonObjectNotOwned) || !strings.Contains(c.Message, "PodDisruptionBudget") {
+		t.Fatalf("Stalled after the refused confirmation = %+v, want True, %s, naming %s and the PodDisruptionBudget", c, releaseapply.ReasonConfirmRefused, releaseapply.ReasonObjectNotOwned)
+	}
+	f.pass(t, "a pass of revision 2 after the refused confirmation")
+
+	if err := admin.Delete(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2 once the PodDisruptionBudget is free: %v", err)
+	}
+	if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 0 {
+		t.Fatalf("after the second Confirm the record confirms %d with candidate %d, want 2 and none", rec.Confirmed, rec.Candidate)
+	}
+	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c != nil && c.Status == metav1.ConditionTrue {
+		t.Fatalf("Stalled after the confirmation that went through = %+v, want none", c)
+	}
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("after its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
 	}
 }
 
@@ -440,6 +457,14 @@ func TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn(t *testing.T) {
 	f.pass(t, "the first pass after the confirmation, of revision 3")
 	if got := f.replicas(t); got != 3 || !f.pdb(t) {
 		t.Fatalf("after its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
+	}
+	// The caller may not know its Confirm went through: a new one, with revision 3 the
+	// candidate now, changes nothing.
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2 again with revision 3 the candidate: %v", err)
+	}
+	if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 3 {
+		t.Fatalf("after the repeated Confirm the record confirms %d with candidate %d, want 2 and 3", rec.Confirmed, rec.Candidate)
 	}
 	if err := f.applier.Abandon(ctx, read(t, f.key()), 3); err != nil {
 		t.Fatalf("abandon revision 3: %v", err)
