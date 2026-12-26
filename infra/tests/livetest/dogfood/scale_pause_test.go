@@ -831,8 +831,12 @@ func TestReadDeliveryRootsReadsTheConfirmedAndTheCandidateRevision(t *testing.T)
 			if raw != "" {
 				answers[barrierRecordCommand] = raw
 			}
-			if _, err := ReadDeliveryRoots(context.Background(), answeringKubectl(answers), scaleCell, "env-uid-1"); err == nil {
+			_, err := ReadDeliveryRoots(context.Background(), answeringKubectl(answers), scaleCell, "env-uid-1")
+			if err == nil {
 				t.Fatal("got no error")
+			}
+			if name == "no roots key" && !strings.Contains(err.Error(), "holds no roots") {
+				t.Fatalf("the error does not say the record holds no roots: %v", err)
 			}
 		})
 	}

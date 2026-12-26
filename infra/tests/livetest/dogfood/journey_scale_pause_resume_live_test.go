@@ -24,8 +24,9 @@
 //  6. it resumes. The annotation is gone from the same ScaledObject, the app serves at 2 again,
 //     and a second resume answers 409;
 //  7. it puts the app on HTTP at zero (min 0). The cell certifies the revision of that switch only
-//     with the whole switch in place: the canonical ScaledObject, the same one, at a minimum of 0
-//     with its HTTP trigger, and the InterceptorRoute that trigger counts. Once it is idle at
+//     with the whole switch in place, before the Confirm: the canonical ScaledObject, the same
+//     one, at a minimum of 0 with its HTTP trigger, and the InterceptorRoute that trigger counts.
+//     A read the barrier record shows was made after the Confirm fails the step. Once it is idle at
 //     zero, one request to the public URL gets v1's own answer within coldStartDeadline, with no
 //     retry, and the pod that woke logged that request's marker.
 //
@@ -431,12 +432,18 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 	It("step 7: wakes the app at zero on its first request", func() {
 		before, err := ReadCellRelease(ctx, kubectl, workload.Cell, workload.Namespace)
 		must("step 7: read the EnvironmentRelease before the switch", err)
+		environmentUID, err := ReleaseEnvironmentUID(ctx, kubectl, workload.Cell, workload.Namespace)
+		must("step 7: read the environment UID of the EnvironmentRelease", err)
 		must("step 7: scale to zero", engine.ScaleToZero(ctx, scalePauseProject, ProbeEnvironment, ProbeApp, persistedScale))
 
 		// The switch is a candidate revision under the workload root it shares with the confirmed
 		// one, and it adds an object the confirmed revision lacks there (the InterceptorRoute). The
-		// candidate is applied in full before it is certified, so the first read that finds its
-		// revision certified must already find the whole switch on the cell, before any Confirm.
+		// candidate is applied in full before it is certified, so once its revision is certified
+		// the whole switch must be on the cell before any Confirm. The reads of the cell come
+		// first and the barrier record last: confirmed revisions only grow, so a record that does
+		// not yet name the revision confirmed proves the reads before it saw the candidate alone.
+		// A record that already does fails the step, since what the cell held may have come from
+		// the pass after the Confirm.
 		var certified CellRelease
 		must("step 7", WaitFor(ctx, fmt.Sprintf("the cell certifies a revision above %d", before.Revision), scaleStepTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			r, err := ReadCellRelease(ctx, kubectl, workload.Cell, workload.Namespace)
@@ -453,6 +460,9 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 		must("step 7: read the ScaledObject of the certified revision", err)
 		routes, err := InterceptorRoutes(ctx, kubectl, workload)
 		must("step 7: read the InterceptorRoutes of the certified revision", err)
+		roots, err := ReadDeliveryRoots(ctx, kubectl, workload.Cell, environmentUID)
+		must("step 7: read the barrier record after the reads of the cell", err)
+		must(fmt.Sprintf("step 7: revision %d", certified.Revision), BeforeConfirm(certified.Revision, roots))
 		switched, state := SwitchedToHTTPAtZero(chain, found, routes)
 		Expect(switched).To(BeTrue(), "step 7: revision %d is certified without the whole switch to HTTP at zero: %s", certified.Revision, state)
 		Expect(chain.UID).To(Equal(chainUID), "step 7: HTTP at zero replaced the ScaledObject instead of keeping the one scale chain")

@@ -307,7 +307,24 @@ var errReadAfterConfirm = errors.New("read after Confirm, cannot prove pre-Confi
 // ReleaseEnvironmentUID reads the environment UID the EnvironmentRelease of namespace names
 // (spec.identity.environmentUID): the key of the environment's barrier record.
 func ReleaseEnvironmentUID(ctx context.Context, kubectl Kubectl, cell, namespace string) (string, error) {
-	return "", nil
+	out, err := kubectl(ctx, "--context", cell, "-n", namespace, "get", "environmentreleases.runtime.getloopscale.com", cellReleaseName, "-o", "json")
+	if err != nil {
+		return "", fmt.Errorf("read the EnvironmentRelease of %s on %s: %w", namespace, cell, err)
+	}
+	var release struct {
+		Spec struct {
+			Identity struct {
+				EnvironmentUID string `json:"environmentUID"`
+			} `json:"identity"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(out), &release); err != nil {
+		return "", fmt.Errorf("the EnvironmentRelease of %s on %s is not JSON: %w", namespace, cell, err)
+	}
+	if release.Spec.Identity.EnvironmentUID == "" {
+		return "", fmt.Errorf("the EnvironmentRelease of %s on %s names no environment UID", namespace, cell)
+	}
+	return release.Spec.Identity.EnvironmentUID, nil
 }
 
 // DeliveryRoots is what the barrier record of an environment says of its revisions
@@ -320,7 +337,29 @@ type DeliveryRoots struct {
 // ReadDeliveryRoots reads the roots of the barrier record of environmentUID on cell: the
 // ConfigMap barrier-<uid> of barrierNamespace, key roots (operators/internal/barrier.Name).
 func ReadDeliveryRoots(ctx context.Context, kubectl Kubectl, cell, environmentUID string) (DeliveryRoots, error) {
-	return DeliveryRoots{}, nil
+	name := "barrier-" + environmentUID
+	out, err := kubectl(ctx, "--context", cell, "-n", barrierNamespace, "get", "configmap", name, "-o", "json")
+	if err != nil {
+		return DeliveryRoots{}, fmt.Errorf("read the barrier record %s on %s: %w", name, cell, err)
+	}
+	var record struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &record); err != nil {
+		return DeliveryRoots{}, fmt.Errorf("the barrier record %s on %s is not JSON: %w", name, cell, err)
+	}
+	raw, ok := record.Data["roots"]
+	if !ok {
+		return DeliveryRoots{}, fmt.Errorf("the barrier record %s on %s holds no roots", name, cell)
+	}
+	var roots DeliveryRoots
+	if err := json.Unmarshal([]byte(raw), &struct {
+		Confirmed *int64 `json:"confirmed"`
+		Candidate *int64 `json:"candidate"`
+	}{&roots.Confirmed, &roots.Candidate}); err != nil {
+		return DeliveryRoots{}, fmt.Errorf("the roots of the barrier record %s on %s are not JSON: %w", name, cell, err)
+	}
+	return roots, nil
 }
 
 // BeforeConfirm judges whether reads made before a read of the roots record were made before
@@ -329,6 +368,12 @@ func ReadDeliveryRoots(ctx context.Context, kubectl Kubectl, cell, environmentUI
 // revision confirmed proves every read before it came first. A record that already names it
 // confirmed is errReadAfterConfirm.
 func BeforeConfirm(revision int64, roots DeliveryRoots) error {
+	if roots.Confirmed >= revision {
+		return fmt.Errorf("%w: the barrier record names revision %d confirmed, at or past revision %d", errReadAfterConfirm, roots.Confirmed, revision)
+	}
+	if roots.Candidate != revision {
+		return fmt.Errorf("the barrier record names candidate %d and confirmed %d, not revision %d as its candidate", roots.Candidate, roots.Confirmed, revision)
+	}
 	return nil
 }
 
