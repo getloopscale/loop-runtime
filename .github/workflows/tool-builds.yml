@@ -1,0 +1,255 @@
+# tool-builds: builds the tools of infra/tools/source-builds.lock from their upstream source, and
+# publishes each to GHCR as an OCI artifact that infra/tools/install-tools.sh installs by digest.
+#
+# Every upstream release of these tools carries a HIGH vulnerability that Go 1.27.5 and x/net
+# v0.64.0 fix (CVE-2026-97044, -97048, -97049, -97050, -97053), and the heavy-job image's CVE gate
+# refuses them (#1738). So the pipeline builds them itself, from the tag's commit, with only x/net
+# changed in the upstream module (go-mod.diff in the run's artifacts).
+#
+# `build` builds each tool and platform twice, in fresh directories, and fails unless both builds
+# have the same sha256. It also fails on a CRITICAL or HIGH vulnerability with a fix, and writes
+# the binary's SBOM. On develop, `publish` pushes ghcr.io/getloopscale/loopruntime-tools-<name> with
+# the binary and the upstream's LICENSE and NOTICE, and the repository, tag and commit in the
+# manifest's annotations. It signs the artifact keyless with this workflow's identity and attaches
+# the SBOM as a referrer. The summary gives the lock lines to pin. Weekly, `upstream` checks
+# whether an upstream release is clean again, and says so in #1744: the line then goes and the
+# upstream binary comes back.
+name: tool-builds
+on:
+  pull_request:
+    paths:
+      - infra/tools/source-builds.lock
+      - infra/tools/build-from-source.sh
+      - infra/tools/upstream-clean.sh
+      - .github/workflows/tool-builds.yml
+  push:
+    branches: [develop]
+    paths:
+      - infra/tools/source-builds.lock
+      - infra/tools/build-from-source.sh
+      - .github/workflows/tool-builds.yml
+  # GitHub runs a schedule from the default branch (main), so it starts once this file is released.
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-builds-${{ github.ref }}
+  # A publish is never cancelled halfway (an artifact without its signature).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: ${{ github.event_name != 'schedule' }}
+    name: "build ${{ matrix.tool }} ${{ matrix.platform }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [promtool, task, helmfile]
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+
+      - name: Build twice and compare
+        env:
+          TOOL: ${{ matrix.tool }}
+          PLATFORM: ${{ matrix.platform }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for n in 1 2; do
+            bash infra/tools/build-from-source.sh infra/tools/source-builds.lock "${TOOL}" "${PLATFORM}" "${RUNNER_TEMP}/build-${n}"
+          done
+          one=$(sha256sum "${RUNNER_TEMP}/build-1/${TOOL}" | cut -d' ' -f1)
+          two=$(sha256sum "${RUNNER_TEMP}/build-2/${TOOL}" | cut -d' ' -f1)
+          if [ "${one}" != "${two}" ]; then
+            echo "::error::${TOOL} ${PLATFORM} is not reproducible: ${one} and ${two}"
+            exit 1
+          fi
+          cmp "${RUNNER_TEMP}/build-1/go-mod.diff" "${RUNNER_TEMP}/build-2/go-mod.diff"
+          {
+            echo "### ${TOOL} ${PLATFORM}"
+            echo "Two builds, one sha256: \`${one}\`"
+            echo '```diff'
+            cat "${RUNNER_TEMP}/build-1/go-mod.diff"
+            echo '```'
+          } >>"${GITHUB_STEP_SUMMARY}"
+
+      - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/trivy.lock"
+          grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: CVE gate and SBOM
+        env:
+          TOOL: ${{ matrix.tool }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/build-1"
+          mkdir "${RUNNER_TEMP}/scan"
+          cp "${out}/${TOOL}" "${RUNNER_TEMP}/scan/"
+          trivy rootfs --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 "${RUNNER_TEMP}/scan"
+          trivy rootfs --format spdx-json --output "${out}/sbom.spdx.json" "${RUNNER_TEMP}/scan"
+
+      - name: Keep the build for publish
+        id: name
+        env:
+          TOOL: ${{ matrix.tool }}
+          PLATFORM: ${{ matrix.platform }}
+        run: echo "artifact=tool-${TOOL}-${PLATFORM#linux/}" >>"${GITHUB_OUTPUT}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/build-1
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/develop' }}
+    name: "publish ${{ matrix.tool }} ${{ matrix.platform }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [promtool, task, helmfile]
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+
+      - name: Where the build is
+        id: name
+        env:
+          TOOL: ${{ matrix.tool }}
+          PLATFORM: ${{ matrix.platform }}
+        run: echo "artifact=tool-${TOOL}-${PLATFORM#linux/}" >>"${GITHUB_OUTPUT}"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        with:
+          name: ${{ steps.name.outputs.artifact }}
+          path: ${{ runner.temp }}/build
+
+      - name: oras and cosign (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/publish.lock"
+          grep -P '^(oras|cosign)\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+
+      - name: Push, sign and attach the SBOM
+        env:
+          TOOL: ${{ matrix.tool }}
+          PLATFORM: ${{ matrix.platform }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          build="${RUNNER_TEMP}/build"
+          # shellcheck disable=SC1091 # written by build-from-source.sh
+          . "${build}/source.env"
+          printf '%s' "${GITHUB_TOKEN}" | oras login ghcr.io --username "${ACTOR}" --password-stdin
+          printf '%s' "${GITHUB_TOKEN}" | cosign login ghcr.io --username "${ACTOR}" --password-stdin
+          oci_repository="ghcr.io/getloopscale/loopruntime-tools-${TOOL}"
+          oci_tag="${version}-${go}-${PLATFORM#linux/}"
+          files=("${TOOL}:application/octet-stream")
+          for l in "${build}"/licenses/*; do
+            cp "${l}" "${build}/$(basename "${l}")"
+            files+=("$(basename "${l}"):text/plain")
+          done
+          licenses=$(find "${build}/licenses" -type f -printf "%f\n" | LC_ALL=C sort | paste -sd, -)
+          cd "${build}"
+          digest=$(oras push "${oci_repository}:${oci_tag}" "${files[@]}" \
+            --artifact-type application/vnd.getloopscale.tool.v1 \
+            --annotation "org.opencontainers.image.title=${TOOL}" \
+            --annotation "org.opencontainers.image.version=${version}" \
+            --annotation "org.opencontainers.image.source=https://github.com/getloopscale/loop-runtime" \
+            --annotation "org.opencontainers.image.revision=${SHA}" \
+            --annotation "org.opencontainers.image.url=${RUN_URL}" \
+            --annotation "dev.getloopscale.tool.upstream.repository=${repository}" \
+            --annotation "dev.getloopscale.tool.upstream.tag=${tag}" \
+            --annotation "dev.getloopscale.tool.upstream.commit=${commit}" \
+            --annotation "dev.getloopscale.tool.upstream.licenses=${licenses}" \
+            --annotation "dev.getloopscale.tool.go=${go}" \
+            --annotation "dev.getloopscale.tool.xnet=${xnet}" \
+            --annotation "dev.getloopscale.tool.platform=${PLATFORM}" \
+            --format go-template='{{.digest}}')
+          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::oras push gave no digest (got '${digest}')"; exit 1; }
+          ref="${oci_repository}@${digest}"
+          cosign sign --yes "${ref}"
+          oras attach --artifact-type application/spdx+json "${ref}" "sbom.spdx.json:application/spdx+json"
+          echo "ref=${ref}" >>"${GITHUB_ENV}"
+          echo "binary=$(sha256sum "${TOOL}" | cut -d' ' -f1)" >>"${GITHUB_ENV}"
+
+      - name: The signature verifies for this workflow, and only for it
+        env:
+          TOOL: ${{ matrix.tool }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          issuer=https://token.actions.githubusercontent.com
+          identity=https://github.com/getloopscale/loop-runtime/.github/workflows/tool-builds.yml@refs/heads/develop
+          cosign verify --certificate-identity "${identity}" --certificate-oidc-issuer "${issuer}" "${ref}" >/dev/null
+          if cosign verify --certificate-identity "${identity%develop}main" --certificate-oidc-issuer "${issuer}" "${ref}" >/dev/null 2>&1; then
+            echo "::error::the signature of ${ref} verified for another identity"
+            exit 1
+          fi
+          version=$(grep -P "^${TOOL}\t" infra/tools/source-builds.lock | cut -f2)
+          printf '%s\t%s\t%s\t%s\toci://%s\toci:%s\n' "${TOOL}" "${version}" "${PLATFORM}" "${binary}" "${ref}" "${TOOL}" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+  upstream:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    name: "upstream releases clean again?"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'schedule' && 'develop' || '' }}
+      - name: trivy (from infra/tools/tools.lock, SHA-256 verified)
+        run: |
+          set -euo pipefail
+          lock="${RUNNER_TEMP}/trivy.lock"
+          grep -P '^trivy\t' infra/tools/tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/tools"
+          echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
+      - name: Scan each upstream's latest release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash infra/tools/upstream-clean.sh infra/tools/source-builds.lock >"${RUNNER_TEMP}/clean.txt"
+      - name: Say so in the tracking issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          cat "${RUNNER_TEMP}/clean.txt" >>"${GITHUB_STEP_SUMMARY}"
+          if [ -s "${RUNNER_TEMP}/clean.txt" ]; then
+            { echo "These upstream releases have no CRITICAL or HIGH vulnerability with a fix any more, so their line in infra/tools/source-builds.lock can go and tools.lock or test-tools.lock can take the upstream binary again (${RUN_URL}):"; echo; sed 's/^/- /' "${RUNNER_TEMP}/clean.txt"; } >"${RUNNER_TEMP}/comment.md"
+            jq -Rs '{body: .}' "${RUNNER_TEMP}/comment.md" |
+              curl -fsSL --retry 3 -X POST -H "Authorization: Bearer ${GITHUB_TOKEN}" -H 'Accept: application/vnd.github+json' \
+                --data-binary @- "${API_URL}/repos/${REPO}/issues/1744/comments" >/dev/null
+          fi
