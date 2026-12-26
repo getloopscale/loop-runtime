@@ -409,9 +409,13 @@ EnvSymmetry == Permutations(Envs)
 
 \* A bound of restore-cell-fence-two-environments-crash, and what it leaves out: after the
 \* judgment, no agent session starts (Crash). Acknowledge already needs ~judged, so the
-\* constraint removes only a crash after the judgment. The judgment is final and takes no report after it (Report and Accept need
-\* ~judged); what still runs after it, the writes held from before the loss, the operator,
-\* the restored API's commands and the fence of a session already acknowledged, is kept.
+\* constraint removes only a crash after the judgment. The judgment is final and takes no
+\* report after it (Report and Accept need ~judged); what still runs after it, the writes
+\* held from before the loss, the operator, the restored API's commands and the fence of a
+\* session already acknowledged, is kept. That configuration has one report: with two, and
+\* both reductions, TLC passed 180,121,481 distinct states in 60 minutes on 5 CPUs with
+\* 44,777,482 still on the queue at depth 14 (2026-12-26). A crash with two reports in two
+\* environments is checked only by restore-cell-fence-two-environments-held.
 NoNewSessionAfterJudgment == judged => /\ sessions' = sessions /\ ackSession' = ackSession
 
 -----------------------------------------------------------------------------
