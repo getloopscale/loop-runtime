@@ -67,5 +67,3 @@ quick runs-commands commands-without-stale-ignored RunCommands property:OldRepor
 quick runs-commands runs-commands RunCommands pass 10 auto -
 deep - runs-retry-outputs WorkflowRun pass 120 auto -
 deep - runs-live WorkflowRun pass 600 auto -
-deep - runs-deep WorkflowRun pass 600 auto -
-deep - runs-late-deep WorkflowRun pass 1440 auto -

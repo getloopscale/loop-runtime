@@ -55,61 +55,108 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
+    \* @type: Set(Str);
     Pods,                \* pods one Job may create; symmetric, no pod is special
+    \* @type: Int;
     Attempts,            \* 1 or 2: whether the owner may start a second attempt of the stage
+    \* @type: Int;
     MaxCreates,          \* how many creates of the Job may be in flight at once
+    \* @type: Bool;
     Outputs,             \* whether producers upload (FALSE only where outputs are not the subject)
+    \* @type: Bool;
     Dark,                \* whether a node may lose contact (a pod removed by force behaves the same)
+    \* @type: Bool;
     Outside,             \* whether someone outside may delete the Job or the WorkflowRun
     \* Guards.
+    \* @type: Bool;
     AdoptOnce,           \* the WorkflowRun keeps the first Job UID it persisted
+    \* @type: Bool;
     StopBlocksRelease,   \* the operator unsuspends a Job only while the run is not stopped
+    \* @type: Bool;
     StartGate,           \* a pod runs the program only after the API admitted it
+    \* @type: Bool;
     GateChecksJob,       \* the gate admits a pod of a Running run only for the bound Job
+    \* @type: Bool;
     SuccessNeedsComplete,\* success needs the bound Job's Complete condition
+    \* @type: Bool;
     SuccessNeedsBound,   \* success needs a producer of the bound Job
+    \* @type: Bool;
     SuccessNeedsPod,     \* success needs a producer the API knows succeeded
+    \* @type: Bool;
     SuccessNeedsIntact,  \* success needs content with the declared digest
+    \* @type: Bool;
     SuccessFirstRecorded,\* the winner is the first output recorded among those that can win
+    \* @type: Bool;
     CancelBlocksSuccess, \* Cancelling blocks success
+    \* @type: Bool;
     CancelBlocksJobFail, \* Cancelling blocks the failure the Job's condition decides
+    \* @type: Bool;
     CancelBlocksDeadline,\* Cancelling blocks the failure the output deadline decides
+    \* @type: Bool;
     CancelBlocksGrant,   \* Cancelling blocks upload intents
+    \* @type: Bool;
     GrantNeedsAdmitted,  \* an upload intent goes only to a pod the API admitted
+    \* @type: Bool;
     CancelNeedsStop,     \* Cancelled needs the agent's stop of the run
+    \* @type: Bool;
     CancelNeedsNoJob,    \* ... no Job at the run's name, released or not
+    \* @type: Bool;
     CancelNeedsOutcomes, \* ... and the outcome of every admitted pod
+    \* @type: Bool;
     ReleaseNeedsStop,    \* the reservation goes only after the agent's stop of the run
+    \* @type: Bool;
     ReleaseNeedsNoJob,   \* ... with no Job at the run's name
+    \* @type: Bool;
     ReleaseNeedsOutcomes,\* ... and with the outcome of every admitted pod
+    \* @type: Bool;
     DeadlineNoEligible,  \* the deadline fails a run only with no eligible output recorded
+    \* @type: Bool;
     DeadlineIntents,     \* ... with every upload intent resolved
+    \* @type: Bool;
     DeadlinePods,        \* ... and with the outcome of every pod that held an intent known
+    \* @type: Bool;
     ResolveOutcomes,     \* a resolution needs the outcome of every admitted pod
+    \* @type: Bool;
     ResolveIntents,      \* ... every upload intent resolved
+    \* @type: Bool;
     ResolveCond,         \* ... and no way left to prove the Job Complete with an eligible output
+    \* @type: Bool;
     SealWaitsDeadline,   \* the key of a producer that succeeded is sealed only once its run can no
                          \* longer use it (deadline out, cancelled, ended, or Complete lost)
+    \* @type: Bool;
     CollectNeedsResolved,\* the collection never touches a key whose intent is still open
+    \* @type: Bool;
     KeyStaysOccupied,    \* a taken key never empties (no delete marker, no lifecycle expiry)
+    \* @type: Bool;
     RetryAfterTerminal,  \* a new attempt starts only after the previous one failed or was cancelled
+    \* @type: Bool;
     RetryAfterRelease,   \* ... and released its reservation
+    \* @type: Bool;
     KeepWinner,          \* the collection keeps the winner a successor reads
+    \* @type: Bool;
     StopKeepsCond,       \* the agent's stop keeps a bound Job whose terminal condition the API
                          \* has not read yet
+    \* @type: Bool;
     LateReports,         \* whether a report of the cell may arrive late, after newer ones
+    \* @type: Bool;
     SplitReads,          \* whether the agent reads the WorkflowRun and the name at two moments;
                          \* FALSE reads both at the moment of the report, a subset of the
                          \* behaviors (a ReadRun right before each report) that only mutants use
+    \* @type: Bool;
     GoneNeedsAdopted,    \* a report shows the bound Job gone only if it was made after a Job was
                          \* adopted (the WorkflowRun persisted a Job UID, or was deleted)
+    \* @type: Bool;
     EmptyNeedsStop,      \* a report shows the run's name empty only if it was made after the stop
+    \* @type: Bool;
     LostIsFinal,         \* a terminal condition that arrives once the API recorded its loss is
                          \* ignored
+    \* @type: Bool;
     LossRereadsStatus,   \* a report shows the bound Job's condition lost only from a status read
                          \* after the agent saw the Job gone
+    \* @type: Bool;
     JobOwnedByRun,       \* the Job names the WorkflowRun as its owner, so the garbage collector
                          \* deletes it once the WorkflowRun is gone
+    \* @type: Bool;
     CollectKeepsCond     \* the operator's finalizer on the Job holds the collector's deletion
                          \* while the Job is bound and the API has not read its terminal condition
 
@@ -126,49 +173,90 @@ PodSymmetry == Permutations(Pods)
 
 VARIABLES
     \* The API and its results service.
+    \* @type: Str -> Str;
     st,             \* st[r]: the run's state in workflow_runs; "Absent" before it is recorded
+    \* @type: Str -> Str;
     reason,         \* reason[r]: why a Failed run failed
+    \* @type: Str -> Int;
     events,         \* events[r]: terminal events recorded for the run
+    \* @type: Str -> Bool;
     cancelSeen,     \* cancelSeen[r]: the run passed through Cancelling
+    \* @type: Str -> Int;
     apiJob,         \* apiJob[r]: the Job UID the API bound to the run, or 0
+    \* @type: Str -> Str;
     apiCond,        \* apiCond[r]: the bound Job's terminal condition as the API read it
+    \* @type: Str -> Bool;
     apiLost,        \* apiLost[r]: the API recorded that no terminal condition of the bound Job
                     \* can be read any more
+    \* @type: Str -> (Str -> Str);
     apiPod,         \* apiPod[r][p]: None, "admitted", "succeeded", "failed" or "lost"
+    \* @type: Str -> Bool;
     expired,        \* expired[r]: the output deadline ran out (RunDeadline.tla decides when)
+    \* @type: Str -> (Str -> Str);
     intent,         \* intent[r][p]: None, "open", "recorded" or "sealed"
+    \* @type: Bool;
     intentLate,     \* an intent was recorded after Cancelling
+    \* @type: Str -> (Str -> Str);
     recorded,       \* recorded[r][p]: None, "ok" or "bad"; what the results service recorded
+    \* @type: Str -> (Str -> Int);
     recOrder,       \* recOrder[r][p]: the position in which the output was recorded, or 0
+    \* @type: Str -> Str;
     winner,         \* winner[r]: the pod whose output won, or None
+    \* @type: Str -> Bool;
     reserved,       \* reserved[r]: the run's capacity reservation is held
+    \* @type: Seq(Str);
     successor,      \* the next stage's run record: <<>> or the winning <<run, pod>>
+    \* @type: Int;
     successors,     \* how many next-stage records were written
+    \* @type: Str -> Bool;
     validAtTimeout, \* validAtTimeout[r]: a valid output was stored when the deadline failed r
+    \* @type: Str -> Bool;
     provAtResolve,  \* provAtResolve[r]: a provable success existed when r was resolved
     \* The cell, Kubernetes, the nodes and the store.
+    \* @type: Str -> Bool;
     wrGone,         \* wrGone[r]: someone outside deleted the WorkflowRun
+    \* @type: Str -> Bool;
     crStop,         \* crStop[r]: the agent stopped the run (in the WorkflowRun, or by its label)
+    \* @type: Str -> Int;
     crJob,          \* crJob[r]: the Job UID the WorkflowRun persisted, or 0
+    \* @type: Str -> Str;
     crCond,         \* crCond[r]: the terminal condition of crJob the operator copied to the status
+    \* @type: Str -> Int;
     jobAt,          \* jobAt[r]: the UID of the Job at the run's deterministic name, or 0
+    \* @type: Str -> { held: Bool, name: Int, adopted: Bool, stopped: Bool, of: Int, cond: Str };
     late,           \* late[r]: a report of the cell still in flight, made earlier (NoPhoto: none)
+    \* @type: Str -> { of: Int, adopted: Bool, stopped: Bool, status: Str };
     rd,             \* rd[r]: the agent's read of the WorkflowRun for its next report (NoRead: none)
+    \* @type: Str -> Set(Int);
     created,        \* created[r]: Job UIDs ever created for the run
+    \* @type: Str -> Int;
     createFlight,   \* createFlight[r]: create requests sent and not landed
+    \* @type: Str -> Set(Int);
     unsuspended,    \* unsuspended[r]: Job UIDs a release patch landed on
+    \* @type: Str -> Int;
     relFlight,      \* relFlight[r]: the Job UID a release patch is in flight for, or 0
+    \* @type: <<Int, Str>> -> Str;
     jobCond,        \* jobCond[<<u, r>>]: "none", "complete" or "failed"; what really happened
+    \* @type: Str -> (Str -> Str);
     pod,            \* pod[r][p]: the process: "none", "created", "running", "succeeded", "failed"
                     \* or "refused" (the gate said no; the program never ran)
+    \* @type: Str -> (Str -> Int);
     podJob,         \* podJob[r][p]: the Job UID that created the pod, or 0
+    \* @type: Str -> (Str -> Str);
     admitResp,      \* admitResp[r][p]: None, "grant" or "refuse"; the gate's answer in flight
+    \* @type: Str -> (Str -> Bool);
     dark,           \* dark[r][p]: the pod's node lost contact (or the pod was removed by force)
+    \* @type: Int;
     darks,          \* how many pods went dark (bounded)
+    \* @type: Str -> (Str -> Str);
     seen,           \* seen[r][p]: the phase the cluster shows; frozen while dark, "lost" once fenced
+    \* @type: Str -> (Str -> Set(Str));
     upFlight,       \* upFlight[r][p]: contents of PUTs in flight, a subset of {"ok", "bad"}
+    \* @type: Str -> (Str -> Str);
     object,         \* object[r][p]: None, "ok", "bad", "sealed" or "tomb"; what the key holds
+    \* @type: Str -> (Str -> Bool);
     sealFlight,     \* sealFlight[r][p]: the results service's conditional create is in flight
+    \* @type: Str -> (Str -> Bool);
     sealWon         \* sealWon[r][p]: the service's own create holds the key (read back from it)
 
 apiVars == <<st, reason, events, cancelSeen, apiJob, apiCond, apiLost, apiPod, expired, intent, intentLate,
@@ -195,6 +283,7 @@ SetPod(r, p, x) ==
 
 \* Graceful termination of the pods of run r that sel picks: it reaches only pods the cluster
 \* can still talk to.
+\* @type: (Str, (Str) => Bool) => Bool;
 Kill(r, sel(_)) ==
     LET k(p) == sel(p) /\ ~dark[r][p] /\ pod[r][p] \in Active
     IN /\ pod' = [pod EXCEPT ![r] = [p \in Pods |-> IF k(p) THEN "failed" ELSE @[p]]]
@@ -245,6 +334,7 @@ NoRead == [of |-> 0, adopted |-> FALSE, stopped |-> FALSE, status |-> "unread"]
 ReadOf(r) == [of |-> IF ~wrGone[r] THEN crJob[r] ELSE IF crStop[r] THEN apiJob[r] ELSE 0, adopted |-> crJob[r] # 0 \/ wrGone[r],
               stopped |-> crStop[r], status |-> IF wrGone[r] THEN "none" ELSE crCond[r]]
 \* The condition a report shows, from the read d of the WorkflowRun and the name read now.
+\* @type: (Str, { of: Int, adopted: Bool, stopped: Bool, status: Str }) => Str;
 ReportCond(r, d) ==
     IF d.of = 0 THEN "none"
     ELSE IF jobAt[r] = d.of THEN jobCond[<<d.of, r>>]
@@ -264,8 +354,10 @@ Fresh(r) == IF SplitReads THEN Made(r) ELSE Now(r)
 Reports(r) == (IF CanReport(r) THEN {Fresh(r)} ELSE {}) \cup (IF late[r] = NoPhoto THEN {} ELSE {late[r]})
 
 \* A report shows the bound Job gone.
+\* @type: (Str, { held: Bool, name: Int, adopted: Bool, stopped: Bool, of: Int, cond: Str }) => Bool;
 ShowsGone(r, o) == o.name # apiJob[r] /\ (GoneNeedsAdopted => o.adopted)
 \* A report shows the run's name empty.
+\* @type: ({ held: Bool, name: Int, adopted: Bool, stopped: Bool, of: Int, cond: Str }) => Bool;
 ShowsEmpty(o) == o.name = 0 /\ (EmptyNeedsStop => o.stopped)
 
 \* Where the bound Job's terminal condition can still be read: the Job itself, or the
@@ -657,9 +749,9 @@ AdmitCommit(r, p) ==
                  /\ IF st[r] = "Pending"
                       THEN /\ apiJob' = [apiJob EXCEPT ![r] = podJob[r][p]]
                            /\ st' = [st EXCEPT ![r] = "Running"]
-                      ELSE UNCHANGED <<apiJob, st, apiLost>>
+                      ELSE UNCHANGED <<apiJob, st>>
             ELSE /\ admitResp' = [admitResp EXCEPT ![r][p] = "refuse"]
-                 /\ UNCHANGED <<apiPod, apiJob, st, apiLost>>
+                 /\ UNCHANGED <<apiPod, apiJob, st>>
     /\ UNCHANGED <<reason, events, cancelSeen, apiCond, expired, intent, intentLate, recorded,
                    recOrder, winner, reserved, successor, successors, validAtTimeout, provAtResolve, apiLost>>
     /\ UNCHANGED <<cellVars, pod, podJob, dark, darks, seen, storeVars>>

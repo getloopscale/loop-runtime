@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Checks with Apalache that IndInv of WorkflowRunInduction.tla is an inductive
+# invariant of WorkflowRun.tla, for the constants of the deep profile (two pods,
+# two attempts, two creates in flight, outputs, a node cut off, outside
+# deletions and late reports, all at once), so the safety properties of the
+# model hold in every reachable state at any depth for those constants. TLC
+# cannot finish that configuration: it has too many states (#1532).
+#
+# Each check is one Apalache run over every state IndInv allows, reachable or
+# not:
+#   init:   Init => IndInv
+#   step:   IndInv /\ Next => IndInv'
+#   action: IndInv /\ Next => ActionSafety, the action properties of the two
+#           configurations as predicates over one step
+# IndInv contains the safety properties, so IndInv => Safety needs no check.
+#
+# The protocol must pass all three. Each safety mutant of configs.py, its
+# guards off, must break the induction: step or action finds a state. Each
+# lemma has a mutant of its own that breaks it (configs.py, LEMMA_BREAKERS):
+#   lemma:  IndInv /\ Next => Lemma', which must find a state under that mutant.
+# And each lemma is needed: with the protocol's constants, IndInv without it is
+# not inductive (needed: the step check of IndInvWithout<Lemma> finds a state).
+# A run counts only when Apalache's exit code and its outcome line agree; a type
+# error, a crash or a timeout is a failure.
+#
+# Usage: formal/runs/induction.sh quick
+#   FORMAL_GROUP names the group of induction-checks.txt to run: runs-induction
+#   (the protocol and the checks of each lemma) or one third of the mutants;
+#   empty runs every group. FORMAL_LIST_GROUPS=true prints the groups and runs
+#   nothing. FORMAL_LOG_DIR keeps every log (default: a temporary directory).
+#
+# Apalache is the release below, downloaded into formal/tools/.apalache (not
+# committed) and checked against its SHA-256. APALACHE_ARCHIVE names a copy of
+# the same archive to use instead of the download.
+set -euo pipefail
+
+[ "${1:-}" = quick ] || { echo "usage: $0 quick" >&2; exit 2; }
+
+APALACHE_VERSION=0.63.0
+APALACHE_SHA256=a756e96af249bf33cd7629667a49472cb26ac8227c48583da139b414834d59df
+APALACHE_URL=https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache-${APALACHE_VERSION}.tgz
+
+# Apalache exit codes (apalache-mc --help, "exit codes"): 0 no error, 12 a
+# counterexample.
+EXIT_PASS=0
+EXIT_VIOLATION=12
+
+here=$(cd "$(dirname "$0")" && pwd)
+groups=$(awk '!/^#/ && NF { print $1 }' "$here/induction-checks.txt" | sort -u)
+if [ "${FORMAL_LIST_GROUPS:-false}" = true ]; then
+  printf '%s\n' "$groups"
+  exit 0
+fi
+# The group must be one of the list, whole: a part of it, or two names, would select no line
+# of induction-checks.txt and pass with nothing checked. grep reads each line of a pattern as a
+# pattern of its own, so a value with a newline is refused first.
+group=${FORMAL_GROUP:-}
+if [ -n "$group" ] && { [[ "$group" == *$'\n'* ]] || ! grep -qxF -- "$group" <<<"$groups"; }; then
+  echo "FORMAL_GROUP='$group' is none of: $(tr '\n' ' ' <<<"$groups")" >&2
+  exit 2
+fi
+
+work=$(mktemp -d)
+logs=${FORMAL_LOG_DIR:-$work/logs}
+mkdir -p "$logs"
+trap 'rm -rf "$work"' EXIT
+
+python3 "$here/configs.py" --check
+
+tools="$here/../tools/.apalache"
+archive=${APALACHE_ARCHIVE:-$tools/apalache-${APALACHE_VERSION}.tgz}
+if [ ! -f "$archive" ]; then
+  mkdir -p "$tools"
+  curl --fail --silent --show-error --location --retry 3 --output "$archive.part" "$APALACHE_URL"
+  mv "$archive.part" "$archive"
+fi
+echo "${APALACHE_SHA256}  ${archive}" | sha256sum --check --quiet
+tar -xzf "$archive" -C "$work"
+apalache="$work/apalache-${APALACHE_VERSION}/bin/apalache-mc"
+java -version 2>&1 | head -1
+echo "Apalache ${APALACHE_VERSION}"
+
+failures=0
+
+# run <constants> <check>; sets status and log. A check named lemma:<Name> is the step check
+# with the lemma alone as the invariant: IndInv /\ Next => Name'. A check named needed:<Name> is
+# the step check of IndInv without that lemma (IndInvWithout<Name>).
+run() {
+  local constants=$1 kind=$2 init=IndInv inv=IndInv length=1
+  case "$kind" in
+    init) init=Init; length=0 ;;
+    action) inv=ActionSafety ;;
+    lemma:*) inv=${kind#lemma:} ;;
+    needed:*) init=IndInvWithout${kind#needed:}; inv=$init ;;
+  esac
+  log="$logs/${constants}-${kind/:/-}.log"
+  status=0
+  (cd "$here" && sha256sum WorkflowRun.tla WorkflowRunInduction.tla MCWorkflowRunInduction.tla) > "$log"
+  # The launcher runs $APALACHE_JAR when it is set: unset, it runs the JAR of the checked archive.
+  (cd "$here" && timeout --kill-after=30 "${APALACHE_MINUTES:-30}m" env -u APALACHE_JAR "$apalache" \
+    --out-dir="$work/out/${constants}-${kind}" --run-dir="$work/run/${constants}-${kind}" \
+    check --cinit="$constants" --init="$init" --next=Next --inv="$inv" --length="$length" \
+    MCWorkflowRunInduction.tla) >> "$log" 2>&1 || status=$?
+}
+
+passed() { [ "$status" -eq "$EXIT_PASS" ] && grep -q 'The outcome is: NoError' "$log"; }
+broken() { [ "$status" -eq "$EXIT_VIOLATION" ] && grep -q 'The outcome is: Error' "$log"; }
+
+fail() {
+  echo "FAIL  $1; full log: ${log}"
+  tail -n 60 "$log"
+  failures=$((failures + 1))
+}
+
+ran=0
+while read -r check_group constants name expected; do
+  case "$check_group" in '#'* | '') continue ;; esac
+  [ -z "$group" ] || [ "$group" = "$check_group" ] || continue
+  ran=$((ran + 1))
+  if [[ "$expected" == lemma:* ]]; then
+    started=$SECONDS
+    run "$constants" "$expected"
+    if broken; then
+      echo "ok    ${name} breaks ${expected#lemma:} ($((SECONDS - started))s): the step check of the lemma finds a state, as expected"
+    elif passed; then
+      fail "${name}: ${expected#lemma:} still holds after a step with its guards off"
+    else
+      fail "${name} ${expected}: Apalache exited ${status}"
+    fi
+  elif [[ "$expected" == needed:* ]]; then
+    started=$SECONDS
+    run "$constants" "$expected"
+    if broken; then
+      echo "ok    ${expected#needed:} is needed ($((SECONDS - started))s): IndInv without it is not inductive, as expected"
+    elif passed; then
+      fail "${expected#needed:} is not needed: IndInv without it is still inductive; remove it"
+    else
+      fail "${name} ${expected}: Apalache exited ${status}"
+    fi
+  elif [ "$expected" = pass ]; then
+    for kind in init step action; do
+      started=$SECONDS
+      run "$constants" "$kind"
+      if passed; then
+        echo "ok    induction ${kind} ($((SECONDS - started))s): no state found"
+      else
+        fail "induction ${kind}: expected no state, Apalache exited ${status}"
+      fi
+    done
+  else
+    started=$SECONDS
+    found=""
+    for kind in step action; do
+      run "$constants" "$kind"
+      if broken; then found=$kind; break; fi
+      passed || { fail "${name} ${kind}: Apalache exited ${status}"; continue 2; }
+    done
+    if [ -n "$found" ]; then
+      echo "ok    ${name} ($((SECONDS - started))s): the ${found} check finds a state, as expected" \
+        "($(grep -oE '(state|action) invariant [0-9]+ violated' "$log" | head -1))"
+    else
+      fail "${name}: the induction still holds with its guards off"
+    fi
+  fi
+done < "$here/induction-checks.txt"
+
+if [ "$ran" -eq 0 ]; then
+  echo "FAIL  no induction check in group '${group}'"
+  exit 1
+fi
+if [ "$failures" -gt 0 ]; then
+  echo "${failures} induction check(s) failed"
+  exit 1
+fi
+echo "every induction check gave the expected result"
