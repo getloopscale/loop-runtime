@@ -213,6 +213,25 @@ BEGIN
 END
 $_$;
 
+-- Name: delivery_activation_effects_of_a_succeeded_deploy(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_activation_effects_of_a_succeeded_deploy() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    PERFORM 1 FROM public.delivery_operations o
+    WHERE o.environment_uid = NEW.environment_uid AND o.operation_id = NEW.operation_id
+      AND o.tenant_id = NEW.tenant_id AND o.release_id = NEW.release_id
+      AND o.operation_kind = 'deploy' AND o.state = 'succeeded';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % of environment % is no deploy of release % that succeeded, so it has no activation effects',
+            NEW.operation_id, NEW.environment_uid, NEW.release_id USING ERRCODE = 'LD038';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: delivery_revisions; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_revisions (
@@ -3502,6 +3521,24 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_activation_effects; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_activation_effects (
+    environment_uid uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    project_id text NOT NULL,
+    environment text NOT NULL,
+    release_id text NOT NULL,
+    build_id text NOT NULL,
+    duration_seconds integer NOT NULL,
+    release_created_at timestamp with time zone NOT NULL,
+    activated_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT delivery_activation_effects_duration_seconds_check CHECK ((duration_seconds >= 0))
+);
+
+ALTER TABLE ONLY public.delivery_activation_effects FORCE ROW LEVEL SECURITY;
+
 -- Name: delivery_cell_observation_sessions; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_cell_observation_sessions (
@@ -4840,6 +4877,11 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_activation_effects delivery_activation_effects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_activation_effects
+    ADD CONSTRAINT delivery_activation_effects_pkey PRIMARY KEY (environment_uid, operation_id);
+
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_cell_observation_sessions
@@ -5333,6 +5375,10 @@ CREATE UNIQUE INDEX account_members_one_owned_account_per_user ON public.account
 
 CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_members USING btree (account_id) WHERE (role = 'owner'::text);
 
+-- Name: delivery_activation_effects_order; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX delivery_activation_effects_order ON public.delivery_activation_effects USING btree (activated_at, environment_uid, operation_id);
+
 -- Name: delivery_certification_requests_environment_version; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX delivery_certification_requests_environment_version ON public.delivery_certification_requests USING btree (environment_uid, status_version);
@@ -5813,6 +5859,10 @@ CREATE TRIGGER accounts_add_owner_member AFTER INSERT ON public.accounts FOR EAC
 
 CREATE TRIGGER custom_domains_notify_work AFTER INSERT OR UPDATE OF status ON public.custom_domains FOR EACH ROW EXECUTE FUNCTION public.custom_domains_notify_work();
 
+-- Name: delivery_activation_effects delivery_activation_effects_of_a_succeeded_deploy; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_activation_effects_of_a_succeeded_deploy BEFORE INSERT ON public.delivery_activation_effects FOR EACH ROW EXECUTE FUNCTION public.delivery_activation_effects_of_a_succeeded_deploy();
+
 -- Name: delivery_commands delivery_commands_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_guard();
@@ -5974,6 +6024,11 @@ ALTER TABLE ONLY public.cost_counters
 
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
+
+-- Name: delivery_activation_effects delivery_activation_effects_environment_uid_operation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_activation_effects
+    ADD CONSTRAINT delivery_activation_effects_environment_uid_operation_id_fkey FOREIGN KEY (environment_uid, operation_id) REFERENCES public.delivery_operations(environment_uid, operation_id) ON DELETE CASCADE;
 
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -6478,6 +6533,18 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 -- Name: custom_domains custom_domains_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_activation_effects; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_activation_effects ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_activation_effects delivery_activation_effects_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_activation_effects_tenant_isolation ON public.delivery_activation_effects USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_activation_effects delivery_activation_effects_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_activation_effects_worker_cross_tenant ON public.delivery_activation_effects TO loop_runtime_worker USING (true) WITH CHECK (true);
 
 -- Name: delivery_cell_states; Type: ROW SECURITY; Schema: public; Owner: -
 

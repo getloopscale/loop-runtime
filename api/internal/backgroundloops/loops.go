@@ -136,9 +136,18 @@ func Build(cfg config.Config, d Deps, logger *slog.Logger) []Loop {
 			domainwork.NewWorkListener(d.WorkerPool.Pool, provisioner.Wake, logger).Start})
 		// The decision that ends each delivery operation (#1094): the outbox decides only on
 		// the worker pool itself, in transactions of its own.
+		// An activation points the environment target at its release and writes deploy.live
+		// and deploy.completed in the decision's transaction, and queues its metrics and
+		// callback for the effects consumer (#1664).
+		effects := &store.PostgresDeliveryActivationEffects{DB: d.WorkerPool}
 		loops = append(loops, Loop{"delivery-decision", (&deliverydecision.Worker{
-			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool}, Logger: logger,
+			Store: &store.PostgresDeliveryOutbox{DB: d.WorkerPool, Announcer: release.DeliveryActivation{
+				EnvTargets: d.EnvTargetStore, Effects: effects,
+				BaseDomain: cfg.BaseDomain, PublicDomain: cfg.PublicDomain,
+			}}, Logger: logger,
 		}).Start})
+		loops = append(loops, Loop{"delivery-activation-effects",
+			(&release.DeliveryActivationEffects{Queue: effects, Logger: logger}).Start})
 	}
 	if d.SourceObjects != nil {
 		collector := &sourcearchive.Collector{

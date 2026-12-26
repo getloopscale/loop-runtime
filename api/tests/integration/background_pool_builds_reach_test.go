@@ -19,7 +19,7 @@ import (
 func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 	const role, password = "loop_runtime_builds_blind_worker", "builds-blind-fixture"
 	const group = "loop_runtime_builds_blind_group"
-	swept := "audit_log, builds, source_archives, source_publications, source_archive_deletions, tenants, subscriptions, delivery_environments, delivery_operations"
+	swept := "audit_log, builds, source_archives, source_publications, source_archive_deletions, tenants, subscriptions, delivery_environments, delivery_operations, delivery_activation_effects"
 	for name, tc := range map[string]struct {
 		setup []string
 		want  string
@@ -128,6 +128,22 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			},
 			want: "SELECT on delivery_operations",
 		},
+		// The activation effects consumer takes and deletes the activations of every tenant:
+		// one it cannot see would never be counted nor reported, with no error.
+		"no policy on delivery_activation_effects": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`DROP POLICY delivery_activation_effects_blind_worker ON delivery_activation_effects`,
+			},
+			want: "delivery_activation_effects",
+		},
+		"no right to delete delivery_activation_effects": {
+			setup: []string{
+				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
+				`REVOKE DELETE ON delivery_activation_effects FROM ` + role,
+			},
+			want: "DELETE on delivery_activation_effects",
+		},
 		"no right to delete the archives it collects": {
 			setup: []string{
 				`CREATE POLICY builds_blind_worker ON builds TO ` + role + ` USING (true) WITH CHECK (true)`,
@@ -156,6 +172,7 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 					`DROP POLICY IF EXISTS subscriptions_blind_worker ON subscriptions`,
 					`DROP POLICY IF EXISTS delivery_environments_blind_worker ON delivery_environments`,
 					`DROP POLICY IF EXISTS delivery_operations_blind_worker ON delivery_operations`,
+					`DROP POLICY IF EXISTS delivery_activation_effects_blind_worker ON delivery_activation_effects`,
 					`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '` + role + `') THEN
 					   REVOKE ALL ON ` + swept + ` FROM ` + role + `;
 					   DROP ROLE ` + role + `; END IF;
@@ -170,7 +187,7 @@ func TestBackgroundPoolReach_RoleThatCannotSeeEveryBuildRefused(t *testing.T) {
 			t.Cleanup(drop)
 			exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + password + `'`)
 			exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ` + swept + ` TO ` + role)
-			for _, table := range []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions", "tenants", "subscriptions", "delivery_environments", "delivery_operations"} {
+			for _, table := range []string{"audit_log", "source_archives", "source_publications", "source_archive_deletions", "tenants", "subscriptions", "delivery_environments", "delivery_operations", "delivery_activation_effects"} {
 				exec(`CREATE POLICY ` + table + `_blind_worker ON ` + table + ` TO ` + role + ` USING (true) WITH CHECK (true)`)
 			}
 			for _, sql := range tc.setup {

@@ -761,7 +761,8 @@ func TestACertificationIsValidForAtMostFiveMinutes(t *testing.T) {
 	f.observe(t, "cell-0", uuid.NewString(), 1)
 	with := func(d time.Duration) *store.PostgresDeliveryOutbox {
 		return &store.PostgresDeliveryOutbox{DB: f.activator.DB, Deadlines: store.DeliveryDeadlineSettings{
-			ObservationTimeout: observationTimeout, Progress: progressBudget, CertificationValidity: d}}
+			ObservationTimeout: observationTimeout, Progress: progressBudget, CertificationValidity: d},
+			Announcer: f.activator.Announcer}
 	}
 	if _, err := with(301*time.Second).RequestCertification(context.Background(), env.UID); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
 		t.Fatalf("a validity of 301s: %v, want ErrDeliveryInvalidRequest", err)

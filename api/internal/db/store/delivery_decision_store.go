@@ -109,10 +109,19 @@ func (o *PostgresDeliveryOutbox) Activate(ctx context.Context, environmentUID, r
 	if err != nil {
 		return ports.DeliveryDecision{}, err
 	}
+	if o.Announcer == nil {
+		return ports.DeliveryDecision{}, fmt.Errorf("delivery outbox: %s: no announcer for an activation", what)
+	}
+	// An activation is announced in the decision's own transaction: the decision and what
+	// it tells commit together, or neither does.
 	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.DecideDeliveryRow, error) {
-		return generated.New().DecideDelivery(ctx, tx, generated.DecideDeliveryParams{
+		row, err := generated.New().DecideDelivery(ctx, tx, generated.DecideDeliveryParams{
 			EnvironmentUid: envUID, RequestID: reqID,
 		})
+		if err != nil || row.Outcome != string(ports.DeliveryDecisionActivated) {
+			return row, err
+		}
+		return row, o.announceActivation(ctx, tx, envUID, row.OperationID)
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)
