@@ -65,6 +65,11 @@ type Placement struct {
 	// Revisions maps each root of the record a workload runs under to the revision it was
 	// created for: the value of its revision Middleware's RevisionHeader.
 	Revisions map[string]int64
+	// Unrevisioned holds each serving root whose instance has no revision Middleware when the
+	// routes are written: one an API that put none in the workload rendered, or one of a
+	// workload that scales to zero. A route leads to such an instance without the
+	// Middleware, since Traefik disables a router that names a Middleware it does not find.
+	Unrevisioned map[string]bool
 }
 
 // Kinds, by group and kind.
@@ -276,18 +281,25 @@ func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
 			route["services"] = services
 		}
 		middlewares, _, _ := unstructured.NestedSlice(route, "middlewares")
-		for j, mw := range middlewares {
+		kept := make([]any, 0, len(middlewares))
+		for _, mw := range middlewares {
 			ref, _ := mw.(map[string]any)
 			target, _, _ := unstructured.NestedString(ref, "name")
 			renamed, err := rw.middleware(target)
 			if err != nil {
 				return invalid("IngressRoute %s: route %d: %v", name, i, err)
 			}
+			if renamed == "" {
+				continue
+			}
 			ref["name"] = renamed
-			middlewares[j] = ref
+			kept = append(kept, ref)
 		}
-		if len(middlewares) > 0 {
-			route["middlewares"] = middlewares
+		switch {
+		case len(kept) > 0:
+			route["middlewares"] = kept
+		case len(middlewares) > 0:
+			delete(route, "middlewares")
 		}
 		routes[i] = route
 	}
@@ -304,8 +316,16 @@ func (rw *rewriter) service(base string) (string, error) { return rw.routed(kind
 // middleware is the name a route reaches the Middleware of base name by: a workload's revision
 // Middleware through the serving instance of the workload, as its Service, so the header a
 // response carries names the instance the same route led it to; any other through its own
-// root's name.
-func (rw *rewriter) middleware(base string) (string, error) { return rw.routed(kindMiddleware, base) }
+// root's name. It is empty when the serving instance has no revision Middleware
+// (Placement.Unrevisioned): the route goes without it.
+func (rw *rewriter) middleware(base string) (string, error) {
+	root, held := rw.owner[objectKey{kindMiddleware, base}]
+	if held && rw.units[root].Unit == loopruntimev1.OwnershipUnitWorkload &&
+		rw.place.Unrevisioned[rw.place.Serving[root]] {
+		return "", nil
+	}
+	return rw.routed(kindMiddleware, base)
+}
 
 // routed is the name a route reaches the object of kind and base name by: one of a workload
 // through the workload's serving instance, any other through its own root's name.

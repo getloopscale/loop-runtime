@@ -81,6 +81,14 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\t} else if rec.Candidate == release.Spec.Revision {\n\t\tif err := a.keepSnapshot(", To: "\t} else if false {\n\t\tif err := a.keepSnapshot("}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
 		Cause:    "confirm revision 1"},
+	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "a.applyObjects(ctx, w, release, workloadsFirst(snap, objects), owners)", To: "a.applyObjects(ctx, w, release, objects, owners)"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = true", To: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = false"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
 	{Name: "the replaced instance is retired before the routers serve the new one", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
 		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},

@@ -293,7 +293,7 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 		}
 		owners[r.Name] = root
 	}
-	placement, err := a.placement(ctx, env, snap, names)
+	placement, err := a.placement(ctx, env, ns, snap, names)
 	if err != nil {
 		return passEnd{}, err
 	}
@@ -315,7 +315,7 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 	if end, err := a.dryRunObjects(ctx, release, written, owners); err != nil || end.stall != "" {
 		return end, err
 	}
-	end, err := a.applyObjects(ctx, w, release, written, owners)
+	end, err := a.applyObjects(ctx, w, release, workloadsFirst(snap, written), owners)
 	if err != nil {
 		return passEnd{}, err
 	}
@@ -440,7 +440,7 @@ func (a *Applier) deferredOnSharedRoots(ctx context.Context, release *loopruntim
 		return nil, err
 	}
 	confirmedNames := rec.Snapshots[rec.Confirmed]
-	placement, err := a.placement(ctx, env, snap, confirmedNames)
+	placement, err := a.placement(ctx, env, release.Namespace, snap, confirmedNames)
 	if err != nil {
 		return nil, err
 	}

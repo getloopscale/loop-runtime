@@ -252,8 +252,11 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "instances.go", From: "return unstructured.SetNestedField(m, strconv.FormatInt(revision, 10), \"spec\", \"headers\", \"customResponseHeaders\", RevisionHeader)", To: "return unstructured.SetNestedField(m, strconv.FormatInt(revision, 10)[:0], \"spec\", \"headers\", \"customResponseHeaders\", RevisionHeader)"}},
 			CaughtBy: []string{"TestTheRevisionHeaderNamesTheServingInstance"}, Cause: `want "3"`},
 		{Name: "a route uses the revision Middleware of its own revision's instance", Edits: []mutationtest.Edit{
-			{File: "instances.go", From: "func (rw *rewriter) middleware(base string) (string, error) { return rw.routed(kindMiddleware, base) }", To: "func (rw *rewriter) middleware(base string) (string, error) { return rw.renamed[objectKey{kindMiddleware, base}], nil }"}},
+			{File: "instances.go", From: "\treturn rw.routed(kindMiddleware, base)\n}", To: "\treturn rw.renamed[objectKey{kindMiddleware, base}], nil\n}"}},
 			CaughtBy: []string{"TestTheRevisionHeaderNamesTheServingInstance"}, Cause: "through"},
+		{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\t\trw.place.Unrevisioned[rw.place.Serving[root]] {", To: "\t\trw.place.Unrevisioned[rw.place.Serving[root]] && false {"}},
+			CaughtBy: []string{"TestARouteToAnInstanceWithoutRevisionMiddlewareGoesWithoutIt"}, Cause: "which the pass does not write"},
 		{Name: "a workload holds any Middleware", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "if len(spec) != 1 || len(headers) != 1 || len(values) != 1 || !isString || value != \"\" {", To: "if false && (len(spec) != 1 || len(headers) != 1 || len(values) != 1 || !isString || value != \"\") {"}},
 			CaughtBy: []string{"TestAWorkloadMiddlewareIsOnlyTheRevisionOne"}, Cause: "want ErrSnapshotInvalid"},
