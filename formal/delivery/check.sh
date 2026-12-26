@@ -456,6 +456,7 @@ else
   check restore-cell-fence-wide RestoreCellFence pass 30
   check restore-cell-fence-epochs RestoreCellFence pass 30
   check restore-cell-fence-two-environments RestoreCellFence pass 240
+  # One report: with two, TLC did not finish in 60 minutes (see NoNewSessionAfterJudgment).
   check restore-cell-fence-two-environments-crash RestoreCellFence pass 240
   check restore-cell-fence-two-environments-held RestoreCellFence pass 30
 fi
