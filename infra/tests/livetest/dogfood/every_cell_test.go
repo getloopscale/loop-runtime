@@ -199,6 +199,44 @@ func TestTenantCellReadsTheTenantResource(t *testing.T) {
 	}
 }
 
+// jwtWith is an unsigned token carrying claims, as the journey reads one: it never verifies.
+func jwtWith(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "e30." + base64.RawURLEncoding.EncodeToString(raw) + ".c2ln"
+}
+
+// The journey pins the new team before it creates a project, so it reads the team from the
+// token the session was exchanged for, either at the top level or under ext.
+func TestTokenTenantReadsTheTeamOfTheToken(t *testing.T) {
+	for name, claims := range map[string]map[string]any{
+		"top level": {"tenant_id": "tn-ana", "sub": "u-1"},
+		"under ext": {"sub": "u-1", "ext": map[string]any{"tenant_id": "tn-ana"}},
+	} {
+		got, err := TokenTenant(jwtWith(t, claims))
+		if err != nil || got != "tn-ana" {
+			t.Errorf("%s: TokenTenant = %q, %v; want tn-ana", name, got, err)
+		}
+	}
+}
+
+// A token that names no team, or is not a JWT, is an error: pinning an empty tenant id would
+// fail later with a reason that hides this one.
+func TestTokenTenantFailsWithoutATeam(t *testing.T) {
+	for name, token := range map[string]string{
+		"no team":        jwtWith(t, map[string]any{"sub": "u-1"}),
+		"not a JWT":      "opaque-token",
+		"claims not b64": "e30.!!!.c2ln",
+	} {
+		if got, err := TokenTenant(token); err == nil {
+			t.Errorf("%s: TokenTenant = %q, want an error", name, got)
+		}
+	}
+}
+
 func TestCellsRunningRolloutListsOnlyTheCellsThatHaveIt(t *testing.T) {
 	kubectl := answeringKubectl(map[string]string{
 		"--context cell-1 -n ns get rollouts.argoproj.io app -o name --ignore-not-found": "rollout.argoproj.io/app",

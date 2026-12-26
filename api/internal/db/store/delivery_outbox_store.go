@@ -93,7 +93,7 @@ func deliveryError(what string, err error) error {
 		if domain, ok := deliveryFunctionErrors[pgErr.Code]; ok {
 			return fmt.Errorf("delivery outbox: %s: %s: %w", what, pgErr.Message, domain)
 		}
-		if refusesTheArgumentsForGood(pgErr.Code) {
+		if refusesTheArgumentsForGood(pgErr.Code) && !repeatableDeliveryRefusal(err) {
 			return fmt.Errorf("delivery outbox: %s: %w: %w", what, ports.ErrDeliveryInvalidRequest, err)
 		}
 	}
@@ -102,7 +102,8 @@ func deliveryError(what string, err error) error {
 
 // refusesTheArgumentsForGood is true for a SQLSTATE that the same arguments get on every
 // attempt: a data exception (class 22, such as a NUL character in text), a check violation
-// (23514), or LD006, the functions' own refusal of a malformed argument. A serialization
+// (23514) other than the pending check a worker transaction repeats on, or LD006, the
+// functions' own refusal of a malformed argument. A serialization
 // failure, a deadlock, a lost connection or a unique violation from a race is not one of
 // them, and neither is a program limit (class 54): 54000 is also what the database answers
 // while it refuses new transactions to avoid wraparound, which maintenance clears. The key

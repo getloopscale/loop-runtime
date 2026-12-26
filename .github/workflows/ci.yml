@@ -306,6 +306,17 @@ jobs:
           go vet -tags envtest ./api/internal/builds/argo/
           go test -tags envtest -count=1 -run '^TestWorkflowSubmitter_' ./api/internal/builds/argo/
 
+      # The Tenant CR's cell through signup, an admin pin and a project create, on the
+      # platform's CRDs: the pin of a team with no project yet, and a project create that
+      # read the cell before the pin and must not put the old one back.
+      - name: Tenant CR cell on the platform CRDs (envtest)
+        if: matrix.shard == 'api'
+        working-directory: loop-runtime
+        run: |
+          set -euo pipefail
+          go vet -tags envtest ./api/internal/k8s/tenancy/
+          go test -tags envtest -count=1 -run '^TestTenantCellOnAnAPIServer$' -v ./api/internal/k8s/tenancy/
+
       - name: Test cmd/loop-runtime-ops except the secret scan
         if: matrix.shard == 'ops'
         working-directory: loop-runtime/cmd/loop-runtime-ops
@@ -1074,6 +1085,31 @@ jobs:
   # so a script that calls a function the library no longer exports, or reads a field
   # that is not there, fails here instead of in a run against staging (#527). No load
   # runs in CI. The Node on the runner image is enough: nothing here depends on a version.
+  # The changelog entry of a pull request into develop is a fragment, changelog.d/<slug>.<type>.md,
+  # and CHANGELOG.md's [Unreleased] is left alone: every pull request that added its line there
+  # conflicted with every other in the merge queue, which merges without merge drivers.
+  # .github/scripts/changelog_fragments.py says what a fragment is and what a release may change.
+  # The change checked is the merge commit against its first parent, the base it was merged on.
+  changelog-fragments:
+    name: Changelog fragments
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 3
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the fragments and the [Unreleased] section
+        run: python3 -I .github/scripts/changelog_fragments.py check HEAD^1
+
   k6-scripts:
     name: k6 scripts (type check and lint)
     runs-on: ubuntu-latest
@@ -1304,7 +1340,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
+    needs: [changes, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1315,6 +1351,8 @@ jobs:
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
           CHANGES: ${{ needs.changes.result }}
+          CHANGELOG_FRAGMENTS: ${{ needs.changelog-fragments.result }}
+          CHANGELOG_FRAGMENTS_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
           INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
           GO: ${{ needs.go.result }}
           MATRIX_ISSUES: ${{ needs.matrix-issues.result }}
@@ -1421,6 +1459,13 @@ jobs:
 
           if [ "$IS_PR" = true ]; then
             [ "$CHANGES" = success ] || bad "changes is $CHANGES"
+          fi
+
+          # The changelog check: required on a pull request into develop, skipped elsewhere.
+          if [ "$CHANGELOG_FRAGMENTS_REQUIRED" = true ]; then
+            [ "$CHANGELOG_FRAGMENTS" = success ] || bad "changelog-fragments is $CHANGELOG_FRAGMENTS on a pull request into develop"
+          else
+            [ "$CHANGELOG_FRAGMENTS" = skipped ] || bad "changelog-fragments is $CHANGELOG_FRAGMENTS where it must not run"
           fi
 
           # Required only where the pull request changes preprod's pins, and skipped elsewhere.

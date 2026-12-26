@@ -130,8 +130,11 @@ systemActorExemptions:
 cellDelivery:
   agentServiceAccount: loop-runtime-delivery-agent
   operatorServiceAccount: loop-runtime-delivery-operator
-  # The tenant controller: the only writer of EnvironmentRegistrations and CellEnvironments.
-  registryWriterServiceAccount: loop-runtime-tenant-operator
+  # The registry writer: the only writer of EnvironmentRegistrations and CellEnvironments.
+  # The chart creates it on each cell (rbac-cell-delivery.yaml), and the tenant controller
+  # on the core cluster acts as it on the cell, through a credential of its own. The tenant
+  # operator's own ServiceAccount lives on the core cluster, not on a cell (#1622).
+  registryWriterServiceAccount: loop-runtime-cell-registry-writer
   # The label the tenant controller sets to "true" on every namespace it creates for
   # delivery. The cell operator writes nowhere else.
   namespaceLabel: runtime.getloopscale.com/delivery-namespace

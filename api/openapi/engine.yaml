@@ -817,6 +817,7 @@ paths:
       summary: Scale a project
       requestBody:
         required: true
+        description: "Either replicas, a fixed count above 0, or autoscaling with min, max, cpu and memory. An autoscaling request that leaves min out keeps 1 replica; scale to zero is asked for only with min 0."
         content:
           application/json:
             schema: {type: object, additionalProperties: true}
