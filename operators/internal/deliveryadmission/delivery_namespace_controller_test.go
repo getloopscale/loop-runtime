@@ -211,7 +211,6 @@ func TestTenantControllerNeverAdoptsATakenNamespace(t *testing.T) {
 	c.waitForPolicies(t)
 	c.awaitRegistryPolicies(t)
 	rt := c.ctrlRuntime(t)
-	ctx := context.Background()
 
 	t.Run("a namespace another writer created without the delivery label", func(t *testing.T) {
 		mustCreate(t, rt, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: deliveredNamespace,
@@ -259,12 +258,9 @@ func TestTenantControllerNeverAdoptsATakenNamespace(t *testing.T) {
 			},
 		}
 		mustCreate(t, c.registry, reg)
-		t.Cleanup(func() {
-			c.removeNamespace(t, deliveredNamespace)
-			if err := c.registry.Delete(ctx, reg); err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("delete the registration: %v", err)
-			}
-		})
+		// The registration stays: the cell's admission lets only the namespace controller
+		// delete one, and the platform namespace goes away with the test's API server.
+		t.Cleanup(func() { c.removeNamespace(t, deliveredNamespace) })
 		tc := newTenantController(t, c, rt, deliveryRecord(deliveredCell, 1), loopruntimev1.CellDeliveryOperator)
 		cond, err := tc.reconcile(t)
 		expectReason(t, "the namespace is another incarnation", cond, err, environment.ReasonNamespaceTaken)

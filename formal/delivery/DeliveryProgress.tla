@@ -35,7 +35,7 @@ Fairness ==
          /\ WF_vars(RemoveCR(c)) /\ WF_vars(ReportDeleted(c))
          /\ \A o \in Objs : WF_vars(ApplyChild(c, o)) /\ WF_vars(Prune(c, o))
                             /\ WF_vars(DeleteChild(c, o))
-         /\ WF_vars(CloseRegistry(c)) /\ WF_vars(DeleteNamespace(c)) /\ WF_vars(RemoveRegistry(c))
+         /\ WF_vars(CloseRegistry(c)) /\ WF_vars(DeleteNamespace(c))
 
 LiveSpec == Spec /\ Fairness
 
@@ -61,10 +61,6 @@ Converges == <>[](desired.deleting \/ Converged)
 
 \* A deletion always completes.
 DeletionCompletes == desired.deleting ~> desired.gone
-
-\* A cell whose deletion took the namespace removes the registration once the deletion
-\* ended, unless it is down.
-NamespaceRemoved == \A c \in Cells : (nsState[c] = "Gone") ~> (nsState[c] = "Removed" \/ ~Up(c))
 
 \* Every cell ends up confirming the newest command it was sent.
 OutboxConverges ==

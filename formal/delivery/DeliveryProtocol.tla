@@ -90,7 +90,7 @@ VARIABLES
     routeAck,     \* API: route the edge confirmed, from a read-back
     cr,           \* cell: the EnvironmentRelease
     tomb,         \* cell: newest deletion key (CellEnvironment status)
-    nsState,      \* cell: the environment's namespace and registry: Live, Closed, Gone, Removed
+    nsState,      \* cell: the environment's namespace and registry: Live, Closed, Gone
     objs,         \* cell: child object -> revision that last wrote it, 0 if absent
     flaps,        \* cell: health losses so far
     down,         \* cell: unreachable for good
@@ -413,7 +413,7 @@ ReportHeld(c) ==
 \* reported only once the cell's deletion took the namespace.
 ReportDeleted(c) ==
     /\ Up(c) /\ ~cr[c].exists /\ tomb[c] # NoKey /\ \A o \in Objs : objs[c][o] = 0
-    /\ desired.deleting => nsState[c] \in {"Gone", "Removed"}
+    /\ desired.deleting => nsState[c] = "Gone"
     /\ delMsg[c] # tomb[c]
     /\ delMsg' = [delMsg EXCEPT ![c] = tomb[c]]
     /\ UNCHANGED apiVars /\ UNCHANGED cellVars /\ UNCHANGED <<ackMsg, statusMsgs>>
@@ -541,10 +541,10 @@ RemoveCR(c) ==
 \* The cell's deletion of an environment (operators/internal/envdeletion), which the
 \* agent runs for the deletion's retire and confirms only once it ended: the registry
 \* closes, its writes drain, the namespace goes with whatever it still holds, and the
-\* deletion's key is recorded (the Deleted phase and the registration's tombstone). Only
-\* after the API ended the deletion is the registration removed. With CheckRetireFirst the
-\* close waits until the cell took the deletion's retire: its release is marked at the
-\* deletion's key, or it holds none and its tomb is that key.
+\* deletion's key is recorded (the Deleted phase and the registration's tombstone). The
+\* registration stays, with its tombstone. With CheckRetireFirst the close waits until the
+\* cell took the deletion's retire: its release is marked at the deletion's key, or it
+\* holds none and its tomb is that key.
 TookDeletion(c) ==
     /\ \E p \in pending : p.cell = c /\ ~Newer(p, CellKey(c))
     /\ (cr[c].exists => cr[c].deleting)
@@ -565,18 +565,13 @@ DeleteNamespace(c) ==
     /\ UNCHANGED apiVars /\ UNCHANGED <<flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
-RemoveRegistry(c) ==
-    /\ Up(c) /\ nsState[c] = "Gone" /\ desired.gone
-    /\ nsState' = [nsState EXCEPT ![c] = "Removed"]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, down>> /\ UNCHANGED msgVars
-    /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 -----------------------------------------------------------------------------
 CellStep(c) ==
     \/ WriteLatest(c) \/ ReportHeld(c) \/ StartApply(c) \/ BecomeReady(c)
     \/ LearnSettled(c) \/ WriteTomb(c) \/ RemoveCR(c) \/ ReportDeleted(c)
     \/ \E o \in Objs : ApplyChild(c, o) \/ Prune(c, o) \/ DeleteChild(c, o)
-    \/ CloseRegistry(c) \/ DeleteNamespace(c) \/ RemoveRegistry(c)
+    \/ CloseRegistry(c) \/ DeleteNamespace(c)
 
 Next ==
     \/ Deploy \/ Cancel \/ Move \/ Retire \/ Delete
@@ -722,7 +717,7 @@ TypeOK ==
          /\ flaps[c] \in 0..MaxFlaps
          /\ cr[c].keep \in 0..RevLimit /\ cr[c].seq \in Nat
          /\ \A o \in Objs : objs[c][o] \in 0..RevLimit
-         /\ nsState[c] \in {"Live", "Closed", "Gone", "Removed"}
+         /\ nsState[c] \in {"Live", "Closed", "Gone"}
     /\ \A p \in pending : p.cell \in Cells
     /\ \A m \in statusMsgs : m.cell \in Cells /\ m.ready \in BOOLEAN
 =============================================================================
