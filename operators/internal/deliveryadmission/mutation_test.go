@@ -239,6 +239,10 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.Tombstone = nil"}},
 			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
 			Cause:    "want the one recorded, up to epoch 1"},
+		{Name: "the update drops the restore generation the registry holds", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.RestoreGeneration = 0"}},
+			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
+			AnyCause: []string{"this write takes it from 4 to 1 (absent)", "want the one recorded, 4"}},
 		{Name: "the delivery namespace is not opted into image signature checks", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "constants.LabelImageSignatureInclude: \"true\",", To: ""}},
 			CaughtBy: []string{"TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},

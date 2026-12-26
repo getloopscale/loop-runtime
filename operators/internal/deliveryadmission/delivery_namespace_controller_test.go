@@ -311,14 +311,16 @@ func TestTenantControllerUpdatesTheRegistrationItReads(t *testing.T) {
 		t.Fatalf("reconcile: %v, namespace condition %+v, want True", err, cond)
 	}
 
-	// A tombstone below the epoch is the registry's, not the delivery record's: it stays.
+	// A tombstone below the epoch and the restore generation are the registry's, not the
+	// delivery record's: they stay.
 	reg, err := registrationOf(t, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+	reg.Spec.RestoreGeneration = 4
 	if err := c.registry.Update(ctx, reg); err != nil {
-		t.Fatalf("record a tombstone: %v", err)
+		t.Fatalf("record a tombstone and a restore generation: %v", err)
 	}
 
 	setRecord := func(block *loopruntimev1.EnvironmentDelivery) {
@@ -348,6 +350,9 @@ func TestTenantControllerUpdatesTheRegistrationItReads(t *testing.T) {
 	}
 	if reg.Spec.Tombstone == nil || reg.Spec.Tombstone.DeletedUpToEpoch != 1 {
 		t.Errorf("the registration's tombstone is %+v, want the one recorded, up to epoch 1", reg.Spec.Tombstone)
+	}
+	if reg.Spec.RestoreGeneration != 4 {
+		t.Errorf("the registration's restore generation is %d, want the one recorded, 4", reg.Spec.RestoreGeneration)
 	}
 	c.awaitParameter(t, deliveredNamespace, deliveredIdentity, 3)
 
