@@ -42,6 +42,7 @@ type DeliveryEnvironments interface {
 	LiveEnvironment(ctx context.Context, q db.DBTX, tenantID, projectID, environment string) (ports.DeliveryEnvironment, bool, error)
 	RequestOperation(ctx context.Context, tx *db.PgxTxAdapter, in ports.DeliveryOperationRequest) (ports.DeliveryRequestAnswer, error)
 	ReleaseHasDeliveryOperation(ctx context.Context, tenantID, releaseID string) (bool, error)
+	LastActiveRelease(ctx context.Context, q db.DBTX, tenantID, environmentUID string) (string, bool, error)
 }
 
 // OperatorDeployDeps holds the dependencies of OperatorDeploy.
@@ -228,9 +229,11 @@ type DeliveryRouter struct {
 	GitOps   deploycontracts.DeliveryActivator
 }
 
-// errOperatorRollbackNotYet refuses a rollback of an environment registered for delivery:
-// the outbox carries it as a new revision, which arrives with its caller in slice 1.
-var errOperatorRollbackNotYet = fmt.Errorf("a rollback of an environment registered for delivery: %w", ports.ErrDeliveryOperationNotSupported)
+// errGitOpsRollbackOfARegisteredEnvironment refuses a GitOps rollback of an environment registered for
+// delivery. Its rollback is a revision of the outbox (OperatorRollback), which the rollback
+// orchestrator asks for before it reaches the router: a call that gets here is never
+// delivered through GitOps.
+var errGitOpsRollbackOfARegisteredEnvironment = fmt.Errorf("a GitOps rollback of an environment registered for delivery: %w", ports.ErrDeliveryOperationNotSupported)
 
 // ReleaseHasDeliveryOperation reports whether a delivery operation names the release: the
 // release of a deploy the outbox path committed. The build orchestrator reads it to tell a
@@ -260,7 +263,7 @@ func (r *DeliveryRouter) rollbackPath(ctx context.Context, req deploycontracts.R
 		return err
 	}
 	if registered {
-		return fmt.Errorf("roll back %s/%s: %w", req.ProjectID, req.Environment, errOperatorRollbackNotYet)
+		return fmt.Errorf("roll back %s/%s: %w", req.ProjectID, req.Environment, errGitOpsRollbackOfARegisteredEnvironment)
 	}
 	return nil
 }

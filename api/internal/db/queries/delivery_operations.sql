@@ -36,3 +36,15 @@ ORDER BY revision;
 SELECT EXISTS (
     SELECT 1 FROM delivery_operations WHERE tenant_id = @tenant_id AND release_id = @release_id
 )::boolean AS named;
+
+-- name: LastActiveDeliveryRelease :one
+-- The release a rollback "to the previous release" of an environment registered for delivery
+-- brings back: the release of the environment's succeeded operation of the highest revision
+-- whose release is SUPERSEDED, which is the release that was ACTIVE last before the one that
+-- is now. A failed or cancelled operation's release never ran, and is never the answer.
+SELECT o.release_id FROM delivery_operations o
+JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id
+WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+  AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
+ORDER BY o.revision DESC
+LIMIT 1;
