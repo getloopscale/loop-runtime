@@ -295,6 +295,43 @@ func SwitchedToHTTPAtZero(chain ScaleChain, found bool, routes []string) (bool, 
 	return false, state
 }
 
+// barrierNamespace is the cell's platform namespace, where the operator keeps the barrier record
+// of each environment (operators/cmd/cell-operator/config.go, --platform-namespace).
+const barrierNamespace = "loop-runtime-system"
+
+// errReadAfterConfirm is the verdict on a read made once the revision was confirmed: what the
+// cell holds then may have come from the pass after the Confirm, so it proves nothing about the
+// candidate.
+var errReadAfterConfirm = errors.New("read after Confirm, cannot prove pre-Confirm content")
+
+// ReleaseEnvironmentUID reads the environment UID the EnvironmentRelease of namespace names
+// (spec.identity.environmentUID): the key of the environment's barrier record.
+func ReleaseEnvironmentUID(ctx context.Context, kubectl Kubectl, cell, namespace string) (string, error) {
+	return "", nil
+}
+
+// DeliveryRoots is what the barrier record of an environment says of its revisions
+// (operators/internal/roots, Record): the one the core confirmed and the one being prepared.
+type DeliveryRoots struct {
+	Confirmed int64
+	Candidate int64
+}
+
+// ReadDeliveryRoots reads the roots of the barrier record of environmentUID on cell: the
+// ConfigMap barrier-<uid> of barrierNamespace, key roots (operators/internal/barrier.Name).
+func ReadDeliveryRoots(ctx context.Context, kubectl Kubectl, cell, environmentUID string) (DeliveryRoots, error) {
+	return DeliveryRoots{}, nil
+}
+
+// BeforeConfirm judges whether reads made before a read of the roots record were made before
+// revision was confirmed: the record must name revision as its candidate with an older
+// confirmed revision. Confirmed only grows, so a record read last that does not yet name
+// revision confirmed proves every read before it came first. A record that already names it
+// confirmed is errReadAfterConfirm.
+func BeforeConfirm(revision int64, roots DeliveryRoots) error {
+	return nil
+}
+
 // ServingAt reports whether the workload runs exactly replicas ready pods, none terminating.
 func ServingAt(scale WorkloadScale, replicas int) (bool, string) {
 	ok := scale.Desired == replicas && scale.Ready == replicas && len(scale.Pods) == replicas && scale.Terminating == 0

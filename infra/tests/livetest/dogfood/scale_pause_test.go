@@ -784,3 +784,87 @@ func TestSwitchedToHTTPAtZeroNeedsTheMinimumTheTriggerAndItsRoute(t *testing.T) 
 		})
 	}
 }
+
+func TestReleaseEnvironmentUIDIsTheKeyOfTheBarrierRecord(t *testing.T) {
+	kubectl := answeringKubectl(map[string]string{
+		"--context cell-1 -n env-7f3a get environmentreleases.runtime.getloopscale.com release -o json": scaleJSON(t, map[string]any{
+			"kind": "EnvironmentRelease", "spec": map[string]any{"revision": 4, "identity": map[string]any{"environmentUID": "env-uid-1"}},
+		}),
+	})
+	got, err := ReleaseEnvironmentUID(context.Background(), kubectl, scaleCell, scaleNamespace)
+	if err != nil || got != "env-uid-1" {
+		t.Fatalf("got %q, %v, want env-uid-1", got, err)
+	}
+
+	empty := answeringKubectl(map[string]string{
+		"--context cell-1 -n env-7f3a get environmentreleases.runtime.getloopscale.com release -o json": `{"kind":"EnvironmentRelease","spec":{"revision":4}}`,
+	})
+	if _, err := ReleaseEnvironmentUID(context.Background(), empty, scaleCell, scaleNamespace); err == nil {
+		t.Fatal("a release that names no environment UID passed")
+	}
+}
+
+const barrierRecordCommand = "--context cell-1 -n loop-runtime-system get configmap barrier-env-uid-1 -o json"
+
+func TestReadDeliveryRootsReadsTheConfirmedAndTheCandidateRevision(t *testing.T) {
+	kubectl := answeringKubectl(map[string]string{
+		barrierRecordCommand: scaleJSON(t, map[string]any{"data": map[string]string{
+			"generation": "1", "phase": "Open",
+			"roots": `{"namespace":"env-7f3a","confirmed":3,"candidate":4,"snapshots":{},"roots":{}}`,
+		}}),
+	})
+	got, err := ReadDeliveryRoots(context.Background(), kubectl, scaleCell, "env-uid-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (DeliveryRoots{Confirmed: 3, Candidate: 4}); got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+
+	for name, raw := range map[string]string{
+		"no roots key":     scaleJSON(t, map[string]any{"data": map[string]string{"generation": "1"}}),
+		"roots not JSON":   scaleJSON(t, map[string]any{"data": map[string]string{"roots": "{"}}),
+		"record not found": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := map[string]string{}
+			if raw != "" {
+				answers[barrierRecordCommand] = raw
+			}
+			if _, err := ReadDeliveryRoots(context.Background(), answeringKubectl(answers), scaleCell, "env-uid-1"); err == nil {
+				t.Fatal("got no error")
+			}
+		})
+	}
+}
+
+// Reads made before the roots record prove the candidate's content only while the record does
+// not yet name the revision confirmed. A record that does is a read after the Confirm, and the
+// verdict is a failure, never a pass: what the cell held then may have come after activation.
+func TestBeforeConfirmFailsAReadAfterTheConfirm(t *testing.T) {
+	if err := BeforeConfirm(4, DeliveryRoots{Confirmed: 3, Candidate: 4}); err != nil {
+		t.Fatalf("a certified candidate not yet confirmed: %v", err)
+	}
+	for name, roots := range map[string]DeliveryRoots{
+		"already confirmed":        {Confirmed: 4},
+		"confirmed and superseded": {Confirmed: 5, Candidate: 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := BeforeConfirm(4, roots)
+			if !errors.Is(err, errReadAfterConfirm) || !strings.Contains(err.Error(), "read after Confirm, cannot prove pre-Confirm content") {
+				t.Fatalf("got %v, want the read after Confirm", err)
+			}
+		})
+	}
+	for name, roots := range map[string]DeliveryRoots{
+		"another candidate": {Confirmed: 3, Candidate: 5},
+		"no candidate":      {Confirmed: 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := BeforeConfirm(4, roots)
+			if err == nil || errors.Is(err, errReadAfterConfirm) {
+				t.Fatalf("got %v, want an error that the record does not name revision 4 as its candidate", err)
+			}
+		})
+	}
+}
