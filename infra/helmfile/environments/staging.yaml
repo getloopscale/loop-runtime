@@ -477,9 +477,15 @@ giteaVolume:
 
 cell0Id: cell-0
 cell1Id: cell-1
+# delivery is how a cell's releases reach it: GitOps (Argo CD, the default) or Operator (the
+# cell operator applies the revisions its agent pulls). cell-1 is the operator's delivery
+# cell; cell-0 stays on GitOps until the cutover. The API places new tenants only on GitOps
+# cells (bootstrap-aws-clusters.sh OPERATOR_CELLS writes it into each ClusterCredential).
 cells:
   - id: cell-0
+    delivery: GitOps
   - id: cell-1
+    delivery: Operator
 dynamicRouter: true
 # One web server per cell, which the metrics store's host probes through the public edge
 # (infra/helm/edge-canary, infra/staging/metrics-store/prometheus.yml).

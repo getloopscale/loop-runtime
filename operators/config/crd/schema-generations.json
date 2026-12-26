@@ -4,7 +4,8 @@
     "sha256:7dfbd7d132767295b08c399948948b6ce95e3b32aea6f995477f36c202fdd963"
   ],
   "clustercredentials.runtime.getloopscale.com": [
-    "sha256:36cb58a7007e1147a74df22e758e2e160423f410c23aa57bdd97ab0892915b4d"
+    "sha256:36cb58a7007e1147a74df22e758e2e160423f410c23aa57bdd97ab0892915b4d",
+    "sha256:bbb5336359ef68d3e22d6133016a36d974c85f68825b31c9945cf2323f82c050"
   ],
   "databaserestores.runtime.getloopscale.com": [
     "sha256:6b2835642705ed78a37a4a740de13b4cbf150a9b4b211f42ad084c64a1e72c41"
