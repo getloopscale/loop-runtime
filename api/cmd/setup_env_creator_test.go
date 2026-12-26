@@ -18,12 +18,12 @@ func TestTheEnvironmentCreatorRegistersOnlyWithADatabase(t *testing.T) {
 	plans := &store.PlanLimitsStore{}
 
 	with := newEnvironmentCreator(config.Config{}, deps, nil, &db.PgxAdapter{}, plans)
-	if with == nil || with.Registrar == nil || with.Plans == nil {
-		t.Fatalf("with a database the creator is %+v, want a registrar and the plan caps", with)
+	if with == nil || with.Registrar == nil || with.Plans == nil || with.Domains == nil {
+		t.Fatalf("with a database the creator is %+v, want a registrar, the plan caps and the custom domains", with)
 	}
 	without := newEnvironmentCreator(config.Config{}, deps, nil, nil, nil)
-	if without == nil || without.Registrar != nil || without.Plans != nil {
-		t.Fatalf("without a database the creator is %+v, want neither", without)
+	if without == nil || without.Registrar != nil || without.Plans != nil || without.Domains != nil {
+		t.Fatalf("without a database the creator is %+v, want none of them", without)
 	}
 	cfg := config.Config{BaseDomain: "apps.example", LeanResources: true}
 	if c := newEnvironmentCreator(cfg, deps, nil, nil, nil); c.BaseDomain != "apps.example" || !c.LeanResources {
