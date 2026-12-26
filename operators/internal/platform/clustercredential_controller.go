@@ -5,7 +5,9 @@ package platform
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -373,26 +375,9 @@ func (r *ClusterCredentialReconciler) reconcileArgoCDClusterSecret(ctx context.C
 	log.FromContext(ctx).V(1).Info("argocd cluster secret CA resolved",
 		"cluster", cr.Spec.ClusterName, "ca_source", caSource)
 
-	argoConfig := argoCDClusterConfig{
-		BearerToken: token,
-		TLSClientConfig: argoCDTLSConfig{
-			Insecure: cr.Spec.TLS.Insecure,
-			CAData:   caData,
-		},
-	}
-	// G117 expected: ArgoCD's cluster-credential Secret REQUIRES the
-	// bearer token to be serialized into its `data.config` field
-	// (per ArgoCD docs: <https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#clusters>).
-	// The marshaled JSON is then written into a K8s Secret (encrypted
-	// at rest via etcd encryption + sealed-secret if configured); it
-	// is NEVER logged or returned over an HTTP response. The G117
-	// heuristic "field named BearerToken is marshaled" is correct in
-	// the abstract but this is exactly the legitimate flow it would
-	// fire on. Suppress with audit context.
-	configJSON, err := json.Marshal(argoConfig) //nolint:gosec // G117 expected: ArgoCD cluster-credential Secret serialization (audit SEC-005)
-	if err != nil {
-		return fmt.Errorf("failed to marshal ArgoCD config: %w", err)
-	}
+	// The digest of the kubeconfig's CA names the snapshot a live CA was fetched for.
+	snapshot := sha256.Sum256(restConfig.CAData)
+	snapshotDigest := hex.EncodeToString(snapshot[:])
 
 	argoSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -412,6 +397,44 @@ func (r *ClusterCredentialReconciler) reconcileArgoCDClusterSecret(ctx context.C
 			argoSecret.Labels[constants.ArgoCDSecretTypeLabel] = constants.ArgoCDSecretTypeCluster
 			argoSecret.Labels[constants.LabelManagedBy] = constants.ManagedByClusterCredentialController
 			argoSecret.Labels[constants.LabelClusterCredential] = cr.Name
+
+			// A failed fetch keeps the live CA fetched for this same kubeconfig: the
+			// kubeconfig's CA is the one that goes stale when the cell rotates its CA, and
+			// writing it back on a transient failure cuts Argo CD off the cell. A new
+			// kubeconfig is newer than a CA fetched for the one before, so its CA wins.
+			ca, live := caData, caSource == caSourceLive
+			if caSource == caSourceFallback {
+				if kept, ok := liveCAFor(argoSecret, snapshotDigest); ok {
+					ca, live = kept, true
+					log.FromContext(ctx).Info("Op B live CA fetch failed; keeping the live CA fetched for this kubeconfig",
+						"cluster", cr.Spec.ClusterName, "credential", cr.Name, "audit", "ca_fetch_kept_live")
+				}
+			}
+			if live {
+				if argoSecret.Annotations == nil {
+					argoSecret.Annotations = make(map[string]string)
+				}
+				argoSecret.Annotations[constants.AnnotationLiveCASnapshot] = snapshotDigest
+			} else {
+				delete(argoSecret.Annotations, constants.AnnotationLiveCASnapshot)
+			}
+			argoConfig := argoCDClusterConfig{
+				BearerToken: token,
+				TLSClientConfig: argoCDTLSConfig{
+					Insecure: cr.Spec.TLS.Insecure,
+					CAData:   ca,
+				},
+			}
+			// G117 expected: ArgoCD's cluster-credential Secret REQUIRES the
+			// bearer token to be serialized into its `data.config` field
+			// (per ArgoCD docs: <https://argo-cd.readthedocs.io/en/stable/operator-manual/declarative-setup/#clusters>).
+			// The marshaled JSON is written into a K8s Secret (encrypted at rest
+			// via etcd encryption + sealed-secret if configured); it is NEVER
+			// logged or returned over an HTTP response. Suppress with audit context.
+			configJSON, err := json.Marshal(argoConfig) //nolint:gosec // G117 expected: ArgoCD cluster-credential Secret serialization (audit SEC-005)
+			if err != nil {
+				return fmt.Errorf("failed to marshal ArgoCD config: %w", err)
+			}
 
 			// Data, not StringData: CreateOrUpdate compares the object before and after this
 			// function and skips the write when they are equal. StringData is never read
@@ -436,6 +459,25 @@ func (r *ClusterCredentialReconciler) reconcileArgoCDClusterSecret(ctx context.C
 	}
 
 	return nil
+}
+
+// Sources of the CA data resolveCAData returns.
+const (
+	caSourceLive     = "live"
+	caSourceFallback = "fallback"
+)
+
+// liveCAFor returns the CA data of the Argo CD cluster Secret s when it was fetched live for
+// the kubeconfig whose CA has digest snapshotDigest.
+func liveCAFor(s *corev1.Secret, snapshotDigest string) (string, bool) {
+	if s.Annotations[constants.AnnotationLiveCASnapshot] != snapshotDigest {
+		return "", false
+	}
+	var cfg argoCDClusterConfig
+	if err := json.Unmarshal(s.Data["config"], &cfg); err != nil || cfg.TLSClientConfig.CAData == "" {
+		return "", false
+	}
+	return cfg.TLSClientConfig.CAData, true
 }
 
 // resolveCAData implements Op B (plan 2026-05-25-live-ca-fetch-clustercredential, T2.1):
@@ -483,7 +525,7 @@ func (r *ClusterCredentialReconciler) resolveCAData(
 		if fetchErr == nil {
 			metrics.ClusterCredentialCAFetchTotal.
 				WithLabelValues(cr.Spec.ClusterName, "success").Inc()
-			return base64.StdEncoding.EncodeToString(livePEM), "live"
+			return base64.StdEncoding.EncodeToString(livePEM), caSourceLive
 		}
 		// D2: graceful fallback. Log structured + metric for SRE visibility.
 		log.FromContext(ctx).Info("Op B live CA fetch failed; falling back to kubeconfig snapshot",
@@ -499,9 +541,9 @@ func (r *ClusterCredentialReconciler) resolveCAData(
 
 	// Encode snapshot per CHG-002b 2026-04-27 contract (base64 PEM).
 	if len(restConfig.CAData) > 0 {
-		return base64.StdEncoding.EncodeToString(restConfig.CAData), "fallback"
+		return base64.StdEncoding.EncodeToString(restConfig.CAData), caSourceFallback
 	}
-	return "", "fallback"
+	return "", caSourceFallback
 }
 
 // reconcileDelete handles cleanup when a ClusterCredential is being deleted.
