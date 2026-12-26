@@ -9,7 +9,10 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
-const barrierChart = "../../../charts/loop-runtime-admission-policies/templates/cell-barrier.yaml"
+const (
+	barrierChart  = "../../../charts/loop-runtime-admission-policies/templates/cell-barrier.yaml"
+	barrierSchema = "../../../charts/loop-runtime-admission-policies/values.schema.json"
+)
 
 // Each part of the barrier server's serving, and each link of the chart from a registration
 // to the server, broken, makes its own test fail (#1296).
@@ -55,5 +58,34 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
 		{Name: "the policy lets in UDP only", Edits: []mutationtest.Edit{{File: barrierChart, From: "        - port: webhook\n          protocol: TCP", To: "        - port: webhook\n          protocol: UDP"}},
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
+		{Name: "the barrier runs one pod", Edits: []mutationtest.Edit{{File: barrierChart, From: "  replicas: {{ $b.replicas }}", To: "  replicas: 1"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the budget keeps one pod", Edits: []mutationtest.Edit{{File: barrierChart, From: "  minAvailable: {{ $b.minAvailable }}", To: "  minAvailable: 1"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the budget selects no barrier pod", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "  minAvailable: {{ $b.minAvailable }}\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: loop-runtime-barrier\n",
+			To:   "  minAvailable: {{ $b.minAvailable }}\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: loop-runtime-barrier-budget\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "a rollout takes a pod away first", Edits: []mutationtest.Edit{{File: barrierChart, From: "      maxUnavailable: 0\n", To: "      maxUnavailable: 1\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "two pods may share a node", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: DoNotSchedule", To: "          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: ScheduleAnyway"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the per node spread counts other pods", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "          nodeTaintsPolicy: Honor\n          labelSelector:\n            matchLabels:\n              app.kubernetes.io/name: loop-runtime-barrier\n",
+			To:   "          nodeTaintsPolicy: Honor\n          labelSelector:\n            matchLabels:\n              app.kubernetes.io/name: loop-runtime-other\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the pods take the platform's priority", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "      priorityClassName: {{ $b.priorityClassName | quote }}", To: "      priorityClassName: {{ $.Values.priorityClassName | quote }}"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the schema takes any priority class", Edits: []mutationtest.Edit{{File: barrierSchema,
+			From: "          \"enum\": [\n            \"system-cluster-critical\",\n            \"system-node-critical\"\n          ],\n", To: ""}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
+		{Name: "the chart takes a budget above the replicas", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "{{- if gt (int $b.minAvailable) (int $b.replicas) }}", To: "{{- if false }}"}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
+		{Name: "the schema takes two replicas", Edits: []mutationtest.Edit{{File: barrierSchema,
+			From: "          \"minimum\": 3,\n          \"description\": \"At least three", To: "          \"minimum\": 1,\n          \"description\": \"At least three"}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
 	})
 }

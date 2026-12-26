@@ -455,6 +455,7 @@
         "enabled",
         "replicas",
         "minAvailable",
+        "priorityClassName",
         "exclusionSystem",
         "image",
         "resources"
@@ -473,7 +474,12 @@
           "minimum": 2
         },
         "priorityClassName": {
-          "type": "string"
+          "type": "string",
+          "enum": [
+            "system-cluster-critical",
+            "system-node-critical"
+          ],
+          "description": "A system priority class: the scheduler does not preempt the pods for a tenant's, and the platform's own class (the chart's priorityClassName) does not replace it."
         },
         "exclusionSystem": {
           "type": "array",
