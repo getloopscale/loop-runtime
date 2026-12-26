@@ -176,6 +176,7 @@ type DeliveryActivationEffect struct {
 	DurationSeconds  int32              `json:"duration_seconds"`
 	ReleaseCreatedAt pgtype.Timestamptz `json:"release_created_at"`
 	ActivatedAt      pgtype.Timestamptz `json:"activated_at"`
+	ClaimedUntil     pgtype.Timestamptz `json:"claimed_until"`
 }
 
 type DeliveryCellObservation struct {

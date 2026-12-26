@@ -40,18 +40,29 @@ INSERT INTO delivery_activation_effects (
 );
 
 -- tenantpredicate:exempt
--- name: TakeDeliveryActivationEffects :many
--- Worker pool, across tenants: the oldest activations whose effects have not run, locked
--- until the consumer's transaction ends. A row another consumer holds is skipped.
-SELECT environment_uid, operation_id, tenant_id, project_id, environment, release_id, build_id,
-  duration_seconds, release_created_at, activated_at
-FROM delivery_activation_effects
-ORDER BY activated_at, environment_uid, operation_id
-LIMIT @batch
-FOR UPDATE SKIP LOCKED;
+-- name: ClaimDeliveryActivationEffects :many
+-- Worker pool, across tenants: claims the oldest activations whose effects have not run and
+-- that no consumer holds, for @lease_seconds. A row another consumer holds, by its lease or by
+-- a claim that has not committed yet, is skipped.
+UPDATE delivery_activation_effects e
+SET claimed_until = clock_timestamp() + make_interval(secs => @lease_seconds::float8)
+FROM (
+  SELECT f.environment_uid, f.operation_id
+  FROM delivery_activation_effects f
+  WHERE f.claimed_until IS NULL OR f.claimed_until <= clock_timestamp()
+  ORDER BY f.activated_at, f.environment_uid, f.operation_id
+  LIMIT @batch
+  FOR UPDATE SKIP LOCKED
+) c
+WHERE e.environment_uid = c.environment_uid AND e.operation_id = c.operation_id
+RETURNING e.environment_uid, e.operation_id, e.tenant_id, e.project_id, e.environment,
+  e.release_id, e.build_id, e.duration_seconds, e.release_created_at, e.activated_at,
+  e.claimed_until;
 
 -- tenantpredicate:exempt
 -- name: DeleteDeliveryActivationEffects :execrows
--- The activation's effects ran.
+-- The activation's effects ran under the claim that ends at @claimed_until. No row when the
+-- lease ended and another consumer claimed it since: that one runs the effects again.
 DELETE FROM delivery_activation_effects
-WHERE environment_uid = @environment_uid::uuid AND operation_id = @operation_id::uuid;
+WHERE environment_uid = @environment_uid::uuid AND operation_id = @operation_id::uuid
+  AND claimed_until = @claimed_until::timestamptz;

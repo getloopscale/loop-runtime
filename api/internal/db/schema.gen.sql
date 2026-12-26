@@ -3534,6 +3534,7 @@ CREATE TABLE public.delivery_activation_effects (
     duration_seconds integer NOT NULL,
     release_created_at timestamp with time zone NOT NULL,
     activated_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    claimed_until timestamp with time zone,
     CONSTRAINT delivery_activation_effects_duration_seconds_check CHECK ((duration_seconds >= 0))
 );
 

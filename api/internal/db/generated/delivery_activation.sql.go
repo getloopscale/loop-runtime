@@ -11,20 +11,81 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deleteDeliveryActivationEffects = `-- name: DeleteDeliveryActivationEffects :execrows
-DELETE FROM delivery_activation_effects
-WHERE environment_uid = $1::uuid AND operation_id = $2::uuid
+const claimDeliveryActivationEffects = `-- name: ClaimDeliveryActivationEffects :many
+UPDATE delivery_activation_effects e
+SET claimed_until = clock_timestamp() + make_interval(secs => $1::float8)
+FROM (
+  SELECT f.environment_uid, f.operation_id
+  FROM delivery_activation_effects f
+  WHERE f.claimed_until IS NULL OR f.claimed_until <= clock_timestamp()
+  ORDER BY f.activated_at, f.environment_uid, f.operation_id
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+) c
+WHERE e.environment_uid = c.environment_uid AND e.operation_id = c.operation_id
+RETURNING e.environment_uid, e.operation_id, e.tenant_id, e.project_id, e.environment,
+  e.release_id, e.build_id, e.duration_seconds, e.release_created_at, e.activated_at,
+  e.claimed_until
 `
 
-type DeleteDeliveryActivationEffectsParams struct {
-	EnvironmentUid pgtype.UUID `json:"environment_uid"`
-	OperationID    pgtype.UUID `json:"operation_id"`
+type ClaimDeliveryActivationEffectsParams struct {
+	LeaseSeconds float64 `json:"lease_seconds"`
+	Batch        int32   `json:"batch"`
 }
 
 // tenantpredicate:exempt
-// The activation's effects ran.
+// Worker pool, across tenants: claims the oldest activations whose effects have not run and
+// that no consumer holds, for @lease_seconds. A row another consumer holds, by its lease or by
+// a claim that has not committed yet, is skipped.
+func (q *Queries) ClaimDeliveryActivationEffects(ctx context.Context, db DBTX, arg ClaimDeliveryActivationEffectsParams) ([]DeliveryActivationEffect, error) {
+	rows, err := db.Query(ctx, claimDeliveryActivationEffects, arg.LeaseSeconds, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryActivationEffect
+	for rows.Next() {
+		var i DeliveryActivationEffect
+		if err := rows.Scan(
+			&i.EnvironmentUid,
+			&i.OperationID,
+			&i.TenantID,
+			&i.ProjectID,
+			&i.Environment,
+			&i.ReleaseID,
+			&i.BuildID,
+			&i.DurationSeconds,
+			&i.ReleaseCreatedAt,
+			&i.ActivatedAt,
+			&i.ClaimedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const deleteDeliveryActivationEffects = `-- name: DeleteDeliveryActivationEffects :execrows
+DELETE FROM delivery_activation_effects
+WHERE environment_uid = $1::uuid AND operation_id = $2::uuid
+  AND claimed_until = $3::timestamptz
+`
+
+type DeleteDeliveryActivationEffectsParams struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	ClaimedUntil   pgtype.Timestamptz `json:"claimed_until"`
+}
+
+// tenantpredicate:exempt
+// The activation's effects ran under the claim that ends at @claimed_until. No row when the
+// lease ended and another consumer claimed it since: that one runs the effects again.
 func (q *Queries) DeleteDeliveryActivationEffects(ctx context.Context, db DBTX, arg DeleteDeliveryActivationEffectsParams) (int64, error) {
-	result, err := db.Exec(ctx, deleteDeliveryActivationEffects, arg.EnvironmentUid, arg.OperationID)
+	result, err := db.Exec(ctx, deleteDeliveryActivationEffects, arg.EnvironmentUid, arg.OperationID, arg.ClaimedUntil)
 	if err != nil {
 		return 0, err
 	}
@@ -158,47 +219,4 @@ func (q *Queries) SetDeliveredEnvironmentTarget(ctx context.Context, db DBTX, ar
 		arg.CorrelationID,
 	)
 	return err
-}
-
-const takeDeliveryActivationEffects = `-- name: TakeDeliveryActivationEffects :many
-SELECT environment_uid, operation_id, tenant_id, project_id, environment, release_id, build_id,
-  duration_seconds, release_created_at, activated_at
-FROM delivery_activation_effects
-ORDER BY activated_at, environment_uid, operation_id
-LIMIT $1
-FOR UPDATE SKIP LOCKED
-`
-
-// tenantpredicate:exempt
-// Worker pool, across tenants: the oldest activations whose effects have not run, locked
-// until the consumer's transaction ends. A row another consumer holds is skipped.
-func (q *Queries) TakeDeliveryActivationEffects(ctx context.Context, db DBTX, batch int32) ([]DeliveryActivationEffect, error) {
-	rows, err := db.Query(ctx, takeDeliveryActivationEffects, batch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DeliveryActivationEffect
-	for rows.Next() {
-		var i DeliveryActivationEffect
-		if err := rows.Scan(
-			&i.EnvironmentUid,
-			&i.OperationID,
-			&i.TenantID,
-			&i.ProjectID,
-			&i.Environment,
-			&i.ReleaseID,
-			&i.BuildID,
-			&i.DurationSeconds,
-			&i.ReleaseCreatedAt,
-			&i.ActivatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

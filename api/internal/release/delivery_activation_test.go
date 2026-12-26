@@ -19,11 +19,13 @@ import (
 type queuedEffects struct {
 	left    int
 	batches []int
+	leases  []time.Duration
 	err     error
 }
 
-func (q *queuedEffects) Consume(_ context.Context, batch int, run func(store.DeliveryActivationEffect)) (int, error) {
+func (q *queuedEffects) Consume(_ context.Context, batch int, lease time.Duration, run func(store.DeliveryActivationEffect)) (int, error) {
 	q.batches = append(q.batches, batch)
+	q.leases = append(q.leases, lease)
 	if q.err != nil {
 		return 0, q.err
 	}
@@ -61,5 +63,25 @@ func TestADeliveryEffectsPassReturnsTheQueuesError(t *testing.T) {
 	boom := errors.New("queue down")
 	if _, err := (&DeliveryActivationEffects{Queue: &queuedEffects{err: boom}}).Pass(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("pass = %v, want %v", err, boom)
+	}
+}
+
+// A claim's lease outlasts its batch of callbacks run to their timeout, or another consumer
+// would claim the activations again while they still run: a pass refuses a shorter lease
+// before it claims anything, and claims with the default one.
+func TestADeliveryEffectsPassRefusesALeaseShorterThanItsCallbacks(t *testing.T) {
+	q := &queuedEffects{left: 1}
+	_, err := (&DeliveryActivationEffects{Queue: q, Batch: 4, CallbackTimeout: time.Second, Lease: 4 * time.Second}).Pass(context.Background())
+	if err == nil || len(q.batches) != 0 {
+		t.Fatalf("pass with a lease of 4 callbacks of 1s = %v after %d claims, want a refusal before any", err, len(q.batches))
+	}
+	if _, err := (&DeliveryActivationEffects{Queue: q}).Pass(context.Background()); err != nil {
+		t.Fatalf("pass with the defaults: %v", err)
+	}
+	if want := []time.Duration{DefaultDeliveryEffectsLease}; len(q.leases) != 1 || q.leases[0] != want[0] {
+		t.Fatalf("leases claimed = %v, want %v", q.leases, want)
+	}
+	if DefaultDeliveryEffectsLease <= time.Duration(DefaultDeliveryEffectsBatch)*DefaultDeliveryEffectsCallbackTimeout {
+		t.Fatalf("the default lease %s does not outlast %d callbacks of %s", DefaultDeliveryEffectsLease, DefaultDeliveryEffectsBatch, DefaultDeliveryEffectsCallbackTimeout)
 	}
 }

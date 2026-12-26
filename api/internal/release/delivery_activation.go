@@ -73,25 +73,33 @@ func (a DeliveryActivation) AnnounceDeliveryActivation(ctx context.Context, tx d
 
 // DeliveryEffectsQueue is the queue DeliveryActivationEffects consumes.
 type DeliveryEffectsQueue interface {
-	Consume(ctx context.Context, batch int, run func(store.DeliveryActivationEffect)) (int, error)
+	Consume(ctx context.Context, batch int, lease time.Duration, run func(store.DeliveryActivationEffect)) (int, error)
 }
 
 const (
 	// DefaultDeliveryEffectsInterval is the pause between two passes of the consumer.
 	DefaultDeliveryEffectsInterval = 2 * time.Second
-	// DefaultDeliveryEffectsBatch is how many activations one transaction of a pass takes.
-	// The transaction waits for each callback, up to 30 seconds, so it stays small.
-	DefaultDeliveryEffectsBatch = 10
+	// DefaultDeliveryEffectsBatch is how many activations one claim of a pass takes.
+	DefaultDeliveryEffectsBatch = 5
+	// DefaultDeliveryEffectsCallbackTimeout bounds one release activated callback, as the
+	// GitOps activation bounds it.
+	DefaultDeliveryEffectsCallbackTimeout = releaseActivatedTimeout
+	// DefaultDeliveryEffectsLease is how long a claim holds its activations: the batch's
+	// callbacks, one after the other, end well before it.
+	DefaultDeliveryEffectsLease = 5 * time.Minute
 )
 
 // DeliveryActivationEffects runs the effects of delivery activations outside their
 // transaction: the deploy metrics and the release activated callback, at least once each.
-// Interval and Batch take their defaults when zero.
+// Interval, Batch, CallbackTimeout and Lease take their defaults when zero. The lease must
+// outlast a batch of callbacks that each run to their timeout.
 type DeliveryActivationEffects struct {
-	Queue    DeliveryEffectsQueue
-	Interval time.Duration
-	Batch    int
-	Logger   *slog.Logger
+	Queue           DeliveryEffectsQueue
+	Interval        time.Duration
+	Batch           int
+	CallbackTimeout time.Duration
+	Lease           time.Duration
+	Logger          *slog.Logger
 }
 
 // Start runs a pass every Interval until ctx is done.
@@ -114,16 +122,25 @@ func (c *DeliveryActivationEffects) Start(ctx context.Context) {
 	}
 }
 
-// Pass runs the effects of every activation queued, a batch per transaction, and returns
-// how many it ran.
+// Pass runs the effects of every activation queued and not claimed, a batch per claim, and
+// returns how many it ran.
 func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
-	batch := c.Batch
+	batch, timeout, lease := c.Batch, c.CallbackTimeout, c.Lease
 	if batch <= 0 {
 		batch = DefaultDeliveryEffectsBatch
 	}
+	if timeout <= 0 {
+		timeout = DefaultDeliveryEffectsCallbackTimeout
+	}
+	if lease <= 0 {
+		lease = DefaultDeliveryEffectsLease
+	}
+	if lease <= time.Duration(batch)*timeout {
+		return 0, fmt.Errorf("delivery activation effects: a lease of %s does not outlast %d callbacks of %s: another consumer would run them again", lease, batch, timeout)
+	}
 	total := 0
 	for {
-		n, err := c.Queue.Consume(ctx, batch, func(e store.DeliveryActivationEffect) { runDeliveryEffects(ctx, e) })
+		n, err := c.Queue.Consume(ctx, batch, lease, func(e store.DeliveryActivationEffect) { runDeliveryEffects(ctx, e, timeout) })
 		total += n
 		if err != nil {
 			return total, fmt.Errorf("delivery activation effects: %w", err)
@@ -135,10 +152,10 @@ func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
 }
 
 // runDeliveryEffects is what ActivationKernel.Activate does after the activation commits:
-// the metrics of one succeeded deploy, then the callback. The callback runs to its end before
-// the activation leaves the queue, so a consumer that stops while it runs leaves the row for
-// the next one.
-func runDeliveryEffects(ctx context.Context, e store.DeliveryActivationEffect) {
+// the metrics of one succeeded deploy, then the callback, for at most timeout. The callback
+// runs to its end before the activation leaves the queue, so a consumer that stops while it
+// runs leaves the activation to the next claim.
+func runDeliveryEffects(ctx context.Context, e store.DeliveryActivationEffect, timeout time.Duration) {
 	observeActivation(e.TenantID, e.Environment, e.ActivatedAt.Sub(e.ReleaseCreatedAt), e.DurationSeconds)
-	callReleaseActivated(ctx, e.TenantID, e.ProjectID, e.BuildID, e.Environment)
+	callReleaseActivated(ctx, timeout, e.TenantID, e.ProjectID, e.BuildID, e.Environment)
 }
