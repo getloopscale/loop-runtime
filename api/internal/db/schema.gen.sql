@@ -1598,6 +1598,18 @@ CREATE FUNCTION public.metering_split_tail(expected timestamp with time zone, ma
     LANGUAGE sql STABLE PARALLEL SAFE
     AS $$ SELECT GREATEST(LEAST(metering_period_end(expected), LEAST(now(), expected + max_delta)) - expected, interval '0') $$;
 
+-- Name: platform_events_stamp_event_id(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.platform_events_stamp_event_id() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    NEW.payload := NEW.payload || jsonb_build_object('event_id', NEW.id::text);
+    RETURN NEW;
+END;
+$$;
+
 -- Name: populate_cell_id_from_tenant(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.populate_cell_id_from_tenant() RETURNS trigger
@@ -5475,6 +5487,10 @@ CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_envi
 -- Name: delivery_operations delivery_operations_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operations FOR EACH ROW EXECUTE FUNCTION public.delivery_operations_guard();
+
+-- Name: platform_events platform_events_event_id; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER platform_events_event_id BEFORE INSERT OR UPDATE OF id, payload ON public.platform_events FOR EACH ROW EXECUTE FUNCTION public.platform_events_stamp_event_id();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 

@@ -134,7 +134,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // invalid names what is wrong with the event, or "" when nothing is. The payload is what the
 // console delivers as the webhook body, so it is an object that names its own event, as the
-// deploy events do.
+// deploy events do. Its event_id is the platform's to write (migration 000113): a service
+// that sends one is told so rather than have it replaced.
 func invalid(req request) string {
 	switch {
 	case req.IdempotencyKey == "" || len(req.IdempotencyKey) > maxKeyLength || !idempotencyKey.MatchString(req.IdempotencyKey):
@@ -151,6 +152,9 @@ func invalid(req request) string {
 	var named string
 	if err := json.Unmarshal(payload["event"], &named); err != nil || named != req.EventType {
 		return `payload.event names the event_type, as every webhook body does`
+	}
+	if _, ok := payload[store.EventIDField]; ok {
+		return `payload.event_id is the event's id, which the platform assigns when it records the event`
 	}
 	return ""
 }
