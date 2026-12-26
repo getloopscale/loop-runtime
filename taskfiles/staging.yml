@@ -345,6 +345,9 @@ tasks:
         cd "{{.IAC_ROOT}}/infra-live/staging"
         AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
           terragrunt run --all --non-interactive -- apply -input=false -auto-approve
+      # The provisioner made the VPC's network with the clusters; a zone host's nodes need it at
+      # the MTU the tunnel carries.
+      - bash infra/staging/zone-host/zone-host.sh vpc-network-check {{.VPC_CIDR}} {{.VPC_NETWORK_MTU}}
 
   platform:
     desc: Install the platform on the staging clusters
@@ -919,6 +922,8 @@ tasks:
         if [ -n "$containers" ]; then docker rm -f $containers >/dev/null; fi
         for network in $(docker network ls -q --filter label=aws-emulator.vpc-id); do docker network rm "$network" >/dev/null; done
         rm -rf /var/lib/aws-emulator /var/lib/aws-emulator-eks
+      # kind sees only this host: the nodes on the zone hosts go too.
+      - bash infra/staging/zone-host/zone-host.sh down
 
   status:
     desc: What the staging environment is running

@@ -13,8 +13,11 @@ Environment=AWS_SHARED_CREDENTIALS_FILE=/var/lib/aws-emulator/.aws/emulator/9597
 Environment=AWS_CONFIG_FILE=/var/lib/aws-emulator/.aws/emulator/9597/config
 Environment=AWS_REGION=us-east-1
 Environment=AWS_EC2_METADATA_DISABLED=true
+# ZONE_DOCKER_HOSTS names the zone hosts' file (infra/staging/zone-host/zone-host.sh
+# engine-client); without it the provisioner runs every node on this host.
+EnvironmentFile=-/etc/loop-runtime-staging/zone-docker-hosts.env
 ExecStartPre=/bin/sh -c 'for i in $(seq 60); do curl -sf --cacert "$AWS_CA_BUNDLE" "$AWS_ENDPOINT_URL/__admin/health" >/dev/null && exit 0; sleep 1; done; echo "the emulator did not answer at $AWS_ENDPOINT_URL" >&2; exit 1'
-ExecStart=/opt/aws-emulator/current/eks-provisioner-linux-x64 --regions us-east-1 --state-dir /var/lib/aws-emulator-eks --listen :9598 --sts-aliases localhost:9597
+ExecStart=/opt/aws-emulator/current/eks-provisioner-linux-x64 --regions us-east-1 --state-dir /var/lib/aws-emulator-eks --listen :9598 --sts-aliases localhost:9597 --vpc-network-mtu 1370 --zone-docker-hosts ${ZONE_DOCKER_HOSTS}
 Restart=on-failure
 RestartSec=5
 

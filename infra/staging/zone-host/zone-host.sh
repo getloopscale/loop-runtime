@@ -43,8 +43,16 @@
 #       host's tunnel address only and runs nothing but `docker system dial-stdio`.
 #   zone-host.sh engine-client <zone> <zone-host-key-line> <gateway> <ip-range>
 #       On the staging host: the ssh client configuration for the zone host's engine (its host
-#       key pinned) and /etc/loop-runtime-staging/zone-docker-hosts.json, the provisioner's
-#       --zone-docker-hosts.
+#       key pinned), /etc/loop-runtime-staging/zone-docker-hosts.json, the provisioner's
+#       --zone-docker-hosts, and zone-docker-hosts.env, which names it to the provisioner's unit.
+#   zone-host.sh vpc-network-check <vpc-cidr> <vpc-network-mtu>
+#       On the staging host, after the rebuild's Terraform: fails unless the VPC's Docker
+#       network exists with the MTU, which the provisioner gives a network it creates.
+#   zone-host.sh down
+#       On the staging host, in `task staging:down`: removes the node containers and the VPC
+#       networks the provisioner made on every zone host of zone-docker-hosts.json. The rebuild
+#       hands out the same kind names and instance ids again, so a node left there would pass
+#       for a node of the new cluster. A zone host that does not answer fails the rebuild.
 #
 # Every command is idempotent. HOST_ROOT prefixes every path, for the tests.
 set -euo pipefail
@@ -63,6 +71,7 @@ CONF="$ROOT/etc/wireguard/$IFACE.conf"
 STATE="$ROOT/etc/loop-runtime-staging/zone-link.env"
 CLIENT_KEY="$ROOT/etc/loop-runtime-staging/zone-host-docker-key"
 ZONE_FILE="$ROOT/etc/loop-runtime-staging/zone-docker-hosts.json"
+ZONE_ENV="$ROOT/etc/loop-runtime-staging/zone-docker-hosts.env"
 KNOWN_HOSTS="$ROOT/etc/loop-runtime-staging/zone-hosts.known_hosts"
 SSH_CONFIG="$ROOT/etc/ssh/ssh_config.d/60-loop-runtime-zone-hosts.conf"
 ZONE_USER=loopscale-zone
@@ -289,6 +298,47 @@ json.dump({"zones": {zone: {"docker_host": host, "gateway": gateway, "ip_range":
 print()
 PY
   mv -f "$ZONE_FILE.new" "$ZONE_FILE"
+  # Read by aws-emulator-eks.service: without the file the provisioner runs every node here.
+  printf 'ZONE_DOCKER_HOSTS=/etc/loop-runtime-staging/zone-docker-hosts.json\n' >"$ZONE_ENV"
+}
+
+vpc_network_check() {
+  [[ $# -eq 2 ]] || fail "usage: zone-host.sh vpc-network-check <vpc-cidr> <vpc-network-mtu>"
+  VPC_CIDR="$1"
+  local found name bridge mtu
+  found="$(vpc_bridge)"
+  [[ -n $found ]] || fail "no Docker network has the VPC's CIDR $VPC_CIDR after the infrastructure was applied"
+  read -r name bridge mtu <<<"$found"
+  [[ $mtu == "$2" ]] ||
+    fail "network $name has MTU '$mtu', not VPC_NETWORK_MTU $2: the provisioner did not create it with --vpc-network-mtu, and a zone host's nodes would lose every full-size packet"
+  echo "zone-host.sh: network $name has MTU $mtu"
+}
+
+# zone_engines prints the docker_host of every zone in zone-docker-hosts.json.
+zone_engines() {
+  [[ -s $ZONE_FILE ]] || return 0
+  python3 -I - "$ZONE_FILE" <<'PY'
+import json, sys
+for zone in json.load(open(sys.argv[1]))["zones"].values():
+    print(zone["docker_host"])
+PY
+}
+
+down() {
+  local engine containers networks
+  for engine in $(zone_engines); do
+    containers="$(docker --host "$engine" ps -aq --filter label=aws-emulator.instance-id)" ||
+      fail "the zone host's engine $engine did not answer; its nodes would pass for the next cluster's"
+    if [[ -n $containers ]]; then
+      # shellcheck disable=SC2086 # one id per word
+      docker --host "$engine" rm -f $containers >/dev/null
+    fi
+    networks="$(docker --host "$engine" network ls -q --filter label=aws-emulator.vpc-id)"
+    for network in $networks; do
+      docker --host "$engine" network rm "$network" >/dev/null
+    done
+    echo "zone-host.sh: $engine has no node and no VPC network left"
+  done
 }
 
 cmd="${1:-}"
@@ -302,5 +352,7 @@ case "$cmd" in
   client-key) client_key ;;
   docker-access) docker_access "$@" ;;
   engine-client) engine_client "$@" ;;
-  *) fail "usage: zone-host.sh <pubkey|link|attach|watch|engine|client-key|docker-access|engine-client> ..." ;;
+  vpc-network-check) vpc_network_check "$@" ;;
+  down) down ;;
+  *) fail "usage: zone-host.sh <pubkey|link|attach|watch|engine|client-key|docker-access|engine-client|vpc-network-check|down> ..." ;;
 esac
