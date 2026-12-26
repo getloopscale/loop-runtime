@@ -203,6 +203,10 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE", "DELETE"]
         resources: ["ownershiproots"]
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["releasesnapshots"]
   matchConditions:
     - name: cell-operator-only
       expression: "request.userInfo.username == '{{ $operator }}'"
@@ -513,6 +517,37 @@ metadata:
   name: loop-runtime-ownership-roots
 spec:
   policyName: loop-runtime-ownership-roots
+  validationActions: [Deny]
+---
+# A ReleaseSnapshot is the cell operator's copy of a revision's snapshot, which it restores
+# the confirmed revision's objects from: anyone else writing one could make a restore apply
+# content the core never confirmed. A deletion only takes the copy away, which the operator
+# reads as no copy (releaseapply.ErrNoSnapshotCopy): it confirms no revision without one and
+# restores none from nothing, so deletion stays with RBAC. No parameter, so it holds in every
+# namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-release-snapshots
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["releasesnapshots"]
+  validations:
+    - expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes a release snapshot."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-release-snapshots
+spec:
+  policyName: loop-runtime-release-snapshots
   validationActions: [Deny]
 ---
 # No parameter, so it holds in every namespace, the ones without a CellEnvironment

@@ -58,6 +58,8 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&EnvironmentReleaseList{},
 		&OwnershipRoot{},
 		&OwnershipRootList{},
+		&ReleaseSnapshot{},
+		&ReleaseSnapshotList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

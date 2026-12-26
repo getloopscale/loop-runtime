@@ -32,3 +32,5 @@ crds:
     enabled: true
   ownershiproots:
     enabled: true
+  releasesnapshots:
+    enabled: true

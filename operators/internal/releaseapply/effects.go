@@ -144,6 +144,17 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return reconcile.Result{}, err
 	}
+	// The candidate's copy goes to its slot before any root or object of it is written: a
+	// restore after its abandonment, or after its confirmation and a later candidate, reads it.
+	if rec, err := a.Roots.Get(ctx, env); err != nil {
+		return reconcile.Result{}, err
+	} else if rec.Candidate == release.Spec.Revision {
+		if err := a.keepSnapshot(ctx, w, release, rec); errors.Is(err, ErrNotOwned) || errors.Is(err, celldelivery.ErrSnapshotInvalid) {
+			return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+		} else if err != nil {
+			return reconcile.Result{}, err
+		}
+	}
 	owners := map[string]*loopruntimev1.OwnershipRoot{}
 	for _, r := range snap.Roots {
 		root, err := a.root(ctx, w, release, r, names[r.Name])
@@ -163,42 +174,69 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
+	if objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {
+		return reconcile.Result{}, err
+	}
+	end, err := a.applyObjects(ctx, w, release, objects, owners)
+	switch {
+	case err != nil:
+		return reconcile.Result{}, err
+	case end.stall != "":
+		return a.stall(ctx, release, end.stall, end.cause)
+	case end.requeue > 0:
+		return reconcile.Result{RequeueAfter: end.requeue}, nil
+	}
+	return reconcile.Result{}, nil
+}
+
+// passEnd is how a write of objects ended short of writing them all: on a stall, with its
+// reason and cause, or on a wait for the next read.
+type passEnd struct {
+	stall   string
+	cause   error
+	requeue time.Duration
+}
+
+// applyObjects writes objects in order, each hanging from the owner of its snapshot root,
+// through the barrier, and stops at the first that does not go.
+func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *loopruntimev1.EnvironmentRelease, objects []celldelivery.SnapshotObject, owners map[string]*loopruntimev1.OwnershipRoot) (passEnd, error) {
+	env, ns := Environment(release), release.Namespace
 	for _, o := range objects {
 		doc, err := json.Marshal(o.Manifest)
 		if err != nil {
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
 		}
 		obj, err := celldelivery.Prepare(doc, celldelivery.Target{Namespace: ns, Identity: release.Spec.Identity})
 		if err == nil {
 			err = celldelivery.OwnedBy(obj, owners[o.Root])
 		}
 		if err != nil {
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
 		}
 		root := owners[o.Root]
 		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRoot(live, root) })
 		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
 		if err := a.resolve(ctx, env, err); err != nil {
-			return reconcile.Result{}, err
+			return passEnd{}, err
 		}
 		switch {
 		case errors.Is(err, ErrNotOwned):
-			return a.stall(ctx, release, ReasonObjectNotOwned, err)
+			return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil
 		case errors.Is(err, barrier.ErrFieldOwned):
-			return a.stall(ctx, release, ReasonFieldOwned, err)
+			return passEnd{stall: ReasonFieldOwned, cause: err}, nil
 		case apierrors.IsInvalid(err):
 			// The API server refuses the object as written: a new read does not change that.
-			return a.stall(ctx, release, ReasonObjectInvalid, err)
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
 		case errors.Is(err, barrier.ErrAttemptPending), errors.Is(err, barrier.ErrHandBackIncomplete):
-			return reconcile.Result{RequeueAfter: pendingRetry}, nil
+			return passEnd{requeue: pendingRetry}, nil
 		case errors.Is(err, barrier.ErrApplyConflict):
 			// The object moved since the read: read and decide again, at once.
-			return reconcile.Result{RequeueAfter: nextStep}, nil
+			return passEnd{requeue: nextStep}, nil
 		case err != nil:
-			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
+			return passEnd{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}
 	}
-	return reconcile.Result{}, nil
+	return passEnd{}, nil
 }
 
 // root returns the OwnershipRoot of one root of the snapshot, created if need be, once the

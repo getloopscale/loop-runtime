@@ -1,0 +1,1 @@
+Giving up a candidate revision that shares a workload root with the confirmed one, such as a change of replicas only, applies the confirmed objects again before the candidate is dropped, from a copy of the confirmed snapshot the cell keeps in a ReleaseSnapshot (#1609, #1498)

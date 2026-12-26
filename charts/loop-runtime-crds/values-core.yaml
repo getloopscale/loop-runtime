@@ -9,3 +9,5 @@ crds:
     enabled: false
   ownershiproots:
     enabled: false
+  releasesnapshots:
+    enabled: false
