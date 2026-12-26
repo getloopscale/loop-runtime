@@ -103,6 +103,10 @@ var (
 	ErrRouteNotLive = errors.New("the write routes to a root that is not live")
 	// ErrPreparing: another revision is being prepared.
 	ErrPreparing = errors.New("another revision is being prepared")
+	// ErrPreparedBefore: the revision was prepared before, or one at or after it is
+	// confirmed. A pass decided on a read of the release that the record moved past gets it,
+	// and writes no root or object of the revision.
+	ErrPreparedBefore = errors.New("the revision was prepared before")
 	// ErrChanged: the root object changed since it was read; nothing was deleted.
 	ErrChanged = errors.New("the root object changed since it was read")
 	// ErrUnknown: the root object can be neither found nor proven absent.

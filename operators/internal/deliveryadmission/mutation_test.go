@@ -22,6 +22,40 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: releasePolicyTemplate, From: `"!variables.metadataChanged || variables.metadataBytes <= 32768"`, To: `"true"`}},
 			CaughtBy: []string{"TestAdmissionBindsNamespaceOwnerAndEpoch"},
 			Cause:    "agent writes labels and annotations one byte over the budget"},
+		{Name: "anyone with the right writes the leader generation", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username == '{{ $operator }}'"
+      message: "Only the cell operator writes the leader generation."`, To: `- expression: "true"
+      message: "Only the cell operator writes the leader generation."`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne", "TestTwoAcquisitionsOnOneReadRaiseTheLeaderGenerationOnce"},
+			Cause:    "the leader generation policy did not refuse its probe"},
+		{Name: "the leader generation is deleted", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `- expression: "request.operation != 'DELETE'"`, To: `- expression: "true"`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne"},
+			Cause:    "an administrator's delete: admission by loop-runtime-leader-generation: Only the cell operator writes the leader generation."},
+		{Name: "the leader generation moves by more than one", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `int(object.data.generation) == int(oldObject.data.generation) + 1)`, To: `int(object.data.generation) > 0)`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne"},
+			Cause:    "the operator's update past the next generation: allowed"},
+		{Name: "the leader generation starts above 1", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `request.operation == 'CREATE' ? object.data.generation == '1' :`, To: `request.operation == 'CREATE' ? true :`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne"},
+			Cause:    "the operator's create at 2: allowed"},
+		{Name: "the leader generation holds more than the generation", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `has(object.data) && object.data.size() == 1 && 'generation' in object.data &&`, To: `has(object.data) && 'generation' in object.data &&`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne"},
+			Cause:    "the operator's create with another key: allowed"},
+		{Name: "the operator may not write the leader generation", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `(object.metadata.name.startsWith('barrier-') || object.metadata.name == 'loop-runtime-leader-generation'))`, To: `object.metadata.name.startsWith('barrier-'))`}},
+			CaughtBy: []string{"TestOnlyTheOperatorRaisesTheLeaderGenerationByOne"},
+			Cause:    "the operator's acquisition 1: generation 0"},
+		{Name: "an acquisition raises the leader generation whatever it read", Edits: []mutationtest.Edit{
+			{File: "../barrier/generation.go", From: "\tif err := g.Client.Update(ctx, cm); err != nil {\n", To: "\tcm.ResourceVersion = \"\"\n\tif err := g.Client.Update(ctx, cm); err != nil {\n"}},
+			CaughtBy: []string{"TestTwoAcquisitionsOnOneReadRaiseTheLeaderGenerationOnce"},
+			Cause:    "the counter is raised: the acquisition whose read the other one raised past got generation 0"},
+		{Name: "a lost create race keeps a generation", Edits: []mutationtest.Edit{
+			{File: "../barrier/generation.go", From: "\t\t\tif apierrors.IsAlreadyExists(err) {\n\t\t\t\treturn 0, fmt.Errorf(\"barrier: %w: %v\", ErrGenerationTaken, err)\n\t\t\t}\n", To: "\t\t\tif apierrors.IsAlreadyExists(err) {\n\t\t\t\treturn 1, nil\n\t\t\t}\n"}},
+			CaughtBy: []string{"TestTwoAcquisitionsOnOneReadRaiseTheLeaderGenerationOnce"},
+			Cause:    "the counter is created: the acquisition whose read the other one raised past got generation 1, <nil>"},
 		{Name: "anyone with the right writes an ownership root", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username == '{{ $operator }}'"
       message: "Only the cell operator writes an ownership root."`, To: `- expression: "true"
