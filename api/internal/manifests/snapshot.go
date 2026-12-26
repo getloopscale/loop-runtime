@@ -209,19 +209,17 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	host := -1
-	if len(shared) > 0 {
-		if host = sharedRoutesHost(input); host < 0 {
-			return nil, fmt.Errorf("%w: the environment's shared routing has no app behind the interceptor", ErrSnapshotInvalid)
+	hosted := make([][]K8sDoc, len(perApp))
+	for _, doc := range shared {
+		host := sharedRoutesHost(input, doc.Name)
+		if host < 0 {
+			return nil, fmt.Errorf("%w: no app's routes can hold the environment's Service %s", ErrSnapshotInvalid, doc.Name)
 		}
+		hosted[host] = append(hosted[host], doc)
 	}
 	s := snapshot{SchemaVersion: SnapshotSchemaVersion, Roots: []snapshotRoot{}, Objects: []snapshotObject{}}
 	for i, docs := range perApp {
-		var hosted []K8sDoc
-		if i == host {
-			hosted = shared
-		}
-		roots, objects, err := appSnapshot(scope, progressive, input.Apps[i], docs, hosted)
+		roots, objects, err := appSnapshot(scope, progressive, input.Apps[i], docs, hosted[i])
 		if err != nil {
 			return nil, fmt.Errorf("manifests: app %q: %w", input.Apps[i].Name, err)
 		}
@@ -325,14 +323,18 @@ func SnapshotOperatorLevel(raw []byte) (int, error) {
 	return 1, nil
 }
 
-// sharedRoutesHost is the index of the app whose routes unit holds the documents the
-// environment's apps share: the interceptor's Service, which every app behind the interceptor
-// routes through. Of those apps it is the one with the smallest name, so the order of the
-// apps does not move the Service. -1 when no app is behind the interceptor.
-func sharedRoutesHost(input RenderInput) int {
+// sharedRoutesHost is the index of the app whose routes unit holds the Service named service
+// that the environment's apps share. The interceptor's Service hangs from an app behind the
+// interceptor, the paused Service from a server; of those apps, the one with the smallest
+// name, so the order of the apps does not move the Service. -1 when no app qualifies.
+func sharedRoutesHost(input RenderInput, service string) int {
 	host := -1
 	for i, app := range input.Apps {
-		if receivesInterceptorRoute(app) && (host < 0 || app.Name < input.Apps[host].Name) {
+		qualifies := app.Type != ServiceTypeWorker
+		if service == InterceptorService {
+			qualifies = receivesInterceptorRoute(app)
+		}
+		if qualifies && (host < 0 || app.Name < input.Apps[host].Name) {
 			host = i
 		}
 	}

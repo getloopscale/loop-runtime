@@ -68,6 +68,17 @@ const (
 	InterceptorPort         = 8080
 )
 
+// The route of a paused app leads to PausedService, an ExternalName Service of the environment's
+// namespace whose external name is the paused responder of the cell
+// (charts/loop-runtime-admission-policies, templates/cell-paused-responder.yaml), which answers
+// every request with the paused page. The admission policies admit it with this name and this
+// external name only. Like InterceptorService, the name has no hyphen.
+const (
+	PausedService      = "paused"
+	PausedExternalName = "loop-runtime-paused.loop-runtime-system.svc.cluster.local"
+	PausedPort         = 8080
+)
+
 // environmentLabels are the labels of an object the renderer writes once for the whole
 // environment, not for one app.
 func environmentLabels(ri renderScope) map[string]string {
@@ -79,8 +90,9 @@ func environmentLabels(ri renderScope) map[string]string {
 	}
 }
 
-// buildEnvironmentRouting is what the routes of the environment share: the interceptor's
-// Service when an app scales to zero, written once however many do.
+// buildEnvironmentRouting is what the routes of the environment share, each written once
+// however many apps use it: the interceptor's Service when an app scales to zero, and the
+// paused Service when the environment has a server.
 func buildEnvironmentRouting(ri renderScope) ([]string, error) {
 	var docs docSet
 	for _, app := range ri.Apps {
@@ -95,6 +107,22 @@ func buildEnvironmentRouting(ri renderScope) ([]string, error) {
 				Type:         "ExternalName",
 				ExternalName: InterceptorExternalName,
 				Ports:        []k8sServicePort{{Port: InterceptorPort, TargetPort: InterceptorPort, Protocol: "TCP"}},
+			},
+		})
+		break
+	}
+	for _, app := range ri.Apps {
+		if app.Type == ServiceTypeWorker {
+			continue
+		}
+		docs.add(k8sExternalNameService{
+			APIVersion: "v1",
+			Kind:       "Service",
+			Metadata:   k8sMetadata{Name: PausedService, Namespace: ri.ns, Labels: environmentLabels(ri)},
+			Spec: k8sExternalNameServiceSpec{
+				Type:         "ExternalName",
+				ExternalName: PausedExternalName,
+				Ports:        []k8sServicePort{{Port: PausedPort, TargetPort: PausedPort, Protocol: "TCP"}},
 			},
 		})
 		break

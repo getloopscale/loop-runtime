@@ -371,3 +371,21 @@ spec:
       name: shop-api
   tls:
     secretName: tls-cd-api-example-org
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/environment: canary-manual
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: paused
+  namespace: loop-runtime-tenant-a-shop-canary-manual
+spec:
+  externalName: loop-runtime-paused.loop-runtime-system.svc.cluster.local
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
+  type: ExternalName

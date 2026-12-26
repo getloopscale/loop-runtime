@@ -33,9 +33,10 @@ func TestRender_ServerApp_ProducesFiveDocuments(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Deployment + PDB + Service + Certificate + body-limit Middleware + IngressRoute = 6
-	if len(docs) != 6 {
-		t.Fatalf("expected 6 YAML documents (Deployment, PDB, Service, Certificate, Middleware, IngressRoute), got %d", len(docs))
+	// Deployment + PDB + Service + Certificate + body-limit Middleware + IngressRoute + the
+	// environment's paused Service = 7
+	if len(docs) != 7 {
+		t.Fatalf("expected 7 YAML documents (Deployment, PDB, Service, Certificate, Middleware, IngressRoute, paused Service), got %d", len(docs))
 	}
 }
 
@@ -267,9 +268,9 @@ func TestRender_MultipleApps(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// server=6 + worker=2 + server=6 = 14
-	if len(docs) != 14 {
-		t.Fatalf("expected 14 YAML documents, got %d", len(docs))
+	// server=6 + worker=2 + server=6 + the environment's paused Service = 15
+	if len(docs) != 15 {
+		t.Fatalf("expected 15 YAML documents, got %d", len(docs))
 	}
 
 	// All documents must be valid YAML
@@ -685,9 +686,10 @@ func TestRender_BackwardCompat_DefaultsApplied(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Must produce exactly 6 documents (Deployment + PDB + Service + Certificate + Middleware + IngressRoute)
-	if len(docs) != 6 {
-		t.Fatalf("backward compat: expected 6 docs, got %d", len(docs))
+	// Must produce exactly 7 documents (Deployment + PDB + Service + Certificate + Middleware +
+	// IngressRoute + the environment's paused Service)
+	if len(docs) != 7 {
+		t.Fatalf("backward compat: expected 7 docs, got %d", len(docs))
 	}
 
 	// All documents must be valid YAML
@@ -727,11 +729,12 @@ func TestRender_CustomDomain_AddsExtraIngressAndCert(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// Base: Deployment + PDB + Service + Certificate + Middleware + IngressRoute = 6
+	// Base: Deployment + PDB + Service + Certificate + Middleware + IngressRoute + the
+	// environment's paused Service = 7
 	// Custom domain: +1 Certificate + 1 IngressRoute = 2 (it shares the app's Middleware)
-	// Total: 8
-	if len(docs) != 8 {
-		t.Fatalf("expected 8 YAML documents (6 base + 2 custom domain), got %d", len(docs))
+	// Total: 9
+	if len(docs) != 9 {
+		t.Fatalf("expected 9 YAML documents (7 base + 2 custom domain), got %d", len(docs))
 	}
 
 	// Verify custom domain Certificate
@@ -870,9 +873,9 @@ func TestRender_CustomDomain_NoCustomDomains_NoExtraDocs(t *testing.T) {
 	result, _ := Render(input)
 	docs := strings.Split(result, "\n---\n")
 
-	// No custom domains → 6 docs
-	if len(docs) != 6 {
-		t.Fatalf("expected 6 YAML documents without custom domains, got %d", len(docs))
+	// No custom domains → 7 docs, the environment's paused Service among them
+	if len(docs) != 7 {
+		t.Fatalf("expected 7 YAML documents without custom domains, got %d", len(docs))
 	}
 }
 

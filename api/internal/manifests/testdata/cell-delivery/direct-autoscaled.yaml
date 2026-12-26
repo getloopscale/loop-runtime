@@ -310,3 +310,21 @@ spec:
       value: "80"
     metricType: Utilization
     type: memory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: loop-runtime
+    runtime.getloopscale.com/environment: direct-auto
+    runtime.getloopscale.com/project: shop
+    runtime.getloopscale.com/tenant: tenant-a
+  name: paused
+  namespace: loop-runtime-tenant-a-shop-direct-auto
+spec:
+  externalName: loop-runtime-paused.loop-runtime-system.svc.cluster.local
+  ports:
+  - port: 8080
+    protocol: TCP
+    targetPort: 8080
+  type: ExternalName

@@ -245,8 +245,8 @@ func TestTheInterceptorIsReachedThroughAServiceOfTheEnvironment(t *testing.T) {
 
 	input.Apps = []AppManifestInput{{Name: "api", Type: "server", Port: 8080, ImageRef: "reg:5000/acme/webapp:abc123"}}
 	for _, doc := range docsOfKind(t, mustRender(t, input), "Service") {
-		if strings.Contains(doc, "ExternalName") {
-			t.Errorf("rendered an ExternalName Service for an environment with no app at zero:\n%s", doc)
+		if strings.Contains(doc, "ExternalName") && strings.Contains(doc, "name: "+InterceptorService+"\n") {
+			t.Errorf("rendered the interceptor's Service for an environment with no app at zero:\n%s", doc)
 		}
 	}
 }

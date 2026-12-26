@@ -107,6 +107,7 @@ func TestCanarySnapshotHoldsTheCanaryUnit(t *testing.T) {
 		"Certificate/tls-shop-api":               "shop-api-routes",
 		"Middleware/shop-api-body-limit":         "shop-api-routes",
 		"IngressRoute/shop-api":                  "shop-api-routes",
+		"Service/paused":                         "shop-api-routes",
 		"Certificate/tls-cd-api-example-org":     "cd-api-example-org",
 		"IngressRoute/cd-api-example-org":        "cd-api-example-org",
 		"IngressRoute/shop-api-canary":           "shop-api-canary",
