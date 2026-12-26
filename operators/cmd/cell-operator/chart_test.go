@@ -25,6 +25,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -454,12 +455,13 @@ func TestChartLetsTheCellsWritersCreate(t *testing.T) {
 }
 
 // The chart refuses what the barrier cannot run with: a disruption budget above the replicas,
-// which no eviction could ever meet, and a release namespace whose Helm revisions the
-// registrations do not exempt.
+// which no eviction could ever meet, a release namespace whose Helm revisions the
+// registrations do not exempt, and fewer pods, a smaller budget or a priority below the
+// system's than TestChartKeepsTheBarrierAvailable asks for.
 func TestChartRefusesABarrierItCannotRun(t *testing.T) {
-	chart := filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies")
-	// HelmTemplate builds the chart's dependencies, which a fresh checkout lacks.
-	celltest.HelmTemplate(t, "admission-policies", chart, "--namespace", "cosign-system")
+	// The working copy has the chart's dependencies, which a fresh checkout lacks, and the
+	// templates and schema of a mutant (mutation_test.go).
+	chart := celltest.ChartWorkingCopy(t, filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"))
 	for name, c := range map[string]struct {
 		namespace string
 		set       []string
@@ -467,6 +469,12 @@ func TestChartRefusesABarrierItCannotRun(t *testing.T) {
 	}{
 		"a budget above the replicas": {"cosign-system", []string{"cellBarrier.replicas=3", "cellBarrier.minAvailable=4"}, "is more than cellBarrier.replicas"},
 		"another release namespace":   {"default", nil, "which the barrier's registrations do not exempt"},
+		// Every registration fails closed, so the cell needs a quorum of pods through a node's
+		// loss, and pods the scheduler does not evict for a tenant's.
+		"two replicas":                  {"cosign-system", []string{"cellBarrier.replicas=2", "cellBarrier.minAvailable=2"}, "/cellBarrier/replicas"},
+		"a budget of one":               {"cosign-system", []string{"cellBarrier.minAvailable=1"}, "/cellBarrier/minAvailable"},
+		"no priority class":             {"cosign-system", []string{"cellBarrier.priorityClassName="}, "/cellBarrier/priorityClassName"},
+		"the platform's priority class": {"cosign-system", []string{"cellBarrier.priorityClassName=loop-runtime-platform"}, "/cellBarrier/priorityClassName"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"template", "admission-policies", chart, "--namespace", c.namespace, "--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test"}
@@ -478,5 +486,76 @@ func TestChartRefusesABarrierItCannotRun(t *testing.T) {
 				t.Fatalf("helm template = %v, want it refused with %q: %s", err, c.want, out)
 			}
 		})
+	}
+}
+
+// The barrier stays available through a node's loss, a voluntary disruption and a rollout
+// (#1296): its admission fails closed, so while no pod answers, the cell refuses every CREATE
+// outside the exempt namespaces. The chart runs three pods, at most one per node, under a
+// budget that keeps two, a rollout that never takes one away before its replacement is
+// ready, and a system priority, which the scheduler does not preempt for a tenant's pod. The
+// platform's own priority class, which the cell helmfile gives the chart's other pods, does
+// not replace it.
+func TestChartKeepsTheBarrierAvailable(t *testing.T) {
+	objs := celltest.HelmTemplate(t, "admission-policies", filepath.Join(celltest.ChartsDir(), "loop-runtime-admission-policies"),
+		"--namespace", "cosign-system", "--set", "priorityClassName=loop-runtime-platform",
+		"--set", "cellBarrier.enabled=true", "--set", "cellBarrier.image.tag=test", "--show-only", "templates/cell-barrier.yaml")
+	var dep *appsv1.Deployment
+	var pdb *policyv1.PodDisruptionBudget
+	for _, u := range objs {
+		switch u.GetKind() {
+		case "Deployment":
+			dep = &appsv1.Deployment{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, dep); err != nil {
+				t.Fatal(err)
+			}
+		case "PodDisruptionBudget":
+			pdb = &policyv1.PodDisruptionBudget{}
+			if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(u.Object, pdb); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if dep == nil || pdb == nil {
+		t.Fatalf("the chart renders the barrier's Deployment %t and its PodDisruptionBudget %t, want both", dep != nil, pdb != nil)
+	}
+	pods := labels.Set(dep.Spec.Template.Labels)
+
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 3 {
+		t.Errorf("the barrier runs %v replicas, want 3", dep.Spec.Replicas)
+	}
+	if ru := dep.Spec.Strategy.RollingUpdate; dep.Spec.Strategy.Type != appsv1.RollingUpdateDeploymentStrategyType ||
+		ru == nil || ru.MaxUnavailable == nil || ru.MaxUnavailable.IntValue() != 0 || ru.MaxSurge == nil || ru.MaxSurge.IntValue() < 1 {
+		t.Errorf("the barrier's rollout is %+v, want a rolling update that surges and takes no pod away first", dep.Spec.Strategy)
+	}
+
+	if pdb.Namespace != dep.Namespace {
+		t.Errorf("the budget is in %q and the barrier in %q", pdb.Namespace, dep.Namespace)
+	}
+	if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.IntValue() != 2 || pdb.Spec.MaxUnavailable != nil {
+		t.Errorf("the budget keeps minAvailable %v (maxUnavailable %v), want 2 of the 3 pods", pdb.Spec.MinAvailable, pdb.Spec.MaxUnavailable)
+	}
+	if sel, err := metav1.LabelSelectorAsSelector(pdb.Spec.Selector); err != nil || sel.Empty() || !sel.Matches(pods) {
+		t.Errorf("the budget's selector %v does not select the barrier's pods %v (%v)", pdb.Spec.Selector, pods, err)
+	}
+
+	perNode := false
+	for _, c := range dep.Spec.Template.Spec.TopologySpreadConstraints {
+		sel, err := metav1.LabelSelectorAsSelector(c.LabelSelector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.TopologyKey == corev1.LabelHostname && c.WhenUnsatisfiable == corev1.DoNotSchedule && c.MaxSkew == 1 &&
+			!sel.Empty() && sel.Matches(pods) {
+			perNode = true
+		}
+	}
+	if !perNode {
+		t.Errorf("no spread constraint keeps the barrier's pods on separate nodes (hostname, DoNotSchedule, maxSkew 1, its own pods): %+v",
+			dep.Spec.Template.Spec.TopologySpreadConstraints)
+	}
+
+	if got := dep.Spec.Template.Spec.PriorityClassName; got != "system-cluster-critical" {
+		t.Errorf("the barrier's pods run at priority class %q, want system-cluster-critical", got)
 	}
 }
