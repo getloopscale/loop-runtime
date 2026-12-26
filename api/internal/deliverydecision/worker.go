@@ -9,11 +9,11 @@
 // the decision is one conditional step in the database and an operation ends once however
 // many workers decide on it.
 //
-// Only the success path is here: an activation records the operation's terminal,
-// deploy.succeeded, in the decision's own transaction. An operation the cell does not
-// certify (a component not Ready, a cell not observed, a revision not acknowledged) stays
-// in flight, and the next pass asks again. Ending it as failed needs a terminal step of
-// the worker that the database does not have yet.
+// An activation records the operation's terminal, deploy.succeeded, in the decision's own
+// transaction. A decision that does not certify the revision for a reason the cell
+// reported asks the operation's progress deadline, which ends it with deploy.failed once
+// the budget ran out (ActivationDecision.tla Fail). A cell not observed or a revision not
+// acknowledged leaves the operation in flight, and the next pass asks again.
 package deliverydecision
 
 import (
@@ -52,6 +52,9 @@ type Store interface {
 	EnvironmentsToDecide(ctx context.Context, after string, limit int) ([]string, error)
 	RequestCertification(ctx context.Context, environmentUID string) (ports.DeliveryCertificationRequest, error)
 	Activate(ctx context.Context, environmentUID, requestID string) (ports.DeliveryDecision, error)
+	// FailOnProgressDeadline ends the operation as failed when its progress deadline ran
+	// out, or says why not (ports.DeliveryDecisionWithinDeadline and the others).
+	FailOnProgressDeadline(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error)
 }
 
 // Worker is the decision worker. Interval, Batch, CallTimeout and Concurrency take their
@@ -71,6 +74,8 @@ type Result struct {
 	EnvironmentUID string
 	// Decision is the decision taken on the environment's request, when there was one.
 	Decision ports.DeliveryDecision
+	// Deadline is the progress deadline's answer, when the pass asked it.
+	Deadline ports.DeliveryDecision
 	// Wait says why no certification was asked for: the operation already ended, the cell
 	// has not acknowledged its revision, the cell is not observed, or the environment is
 	// recovering from a restore.
@@ -185,7 +190,36 @@ func (w *Worker) decide(ctx context.Context, env string) Result {
 		return r
 	}
 	r.Decision = d
+	if !asksTheDeadline(d.Outcome) {
+		return r
+	}
+	// The decision did not certify the revision for a reason the cell reported: the
+	// operation it named fails when its progress deadline ran out. The database counts the
+	// time again under the environment's locks, so a status sent after this decision is
+	// part of the judgement, and activation and failure stay two outcomes of one step.
+	dl, err := w.Store.FailOnProgressDeadline(ctx, env, d.OperationID)
+	if err != nil {
+		if errors.Is(err, ports.ErrDeliveryEnvironmentRecovering) {
+			r.Wait = err
+		} else {
+			r.Err = err
+		}
+		return r
+	}
+	r.Deadline = dl
+	if dl.Outcome == ports.DeliveryDecisionFailed {
+		r.Decision = dl
+	}
 	return r
+}
+
+// asksTheDeadline reports whether a decision leaves the operation in flight for a reason
+// the cell reported, so its progress deadline is judged: a component not Ready or judged
+// negative, or a request that expired before a status certified it. A terminal decision,
+// one on an operation that ended or was replaced, and a cell not observed ask nothing: the
+// deadline of a silent cell is not counted (CellDeadlines.tla).
+func asksTheDeadline(o ports.DeliveryDecisionOutcome) bool {
+	return o == ports.DeliveryDecisionNotReady || o == ports.DeliveryDecisionNegative || o == ports.DeliveryDecisionExpired
 }
 
 // waits reports whether a refused request is a state a later pass may find changed.
@@ -212,6 +246,9 @@ func (w *Worker) log(ctx context.Context, results []Result, err error) {
 		case r.Decision.Outcome == ports.DeliveryDecisionActivated:
 			w.Logger.Info("delivery operation activated", "environment_uid", r.EnvironmentUID,
 				"operation_id", r.Decision.OperationID, "revision", r.Decision.Revision)
+		case r.Decision.Outcome == ports.DeliveryDecisionFailed:
+			w.Logger.Warn("delivery operation failed on its progress deadline", "environment_uid", r.EnvironmentUID,
+				"operation_id", r.Decision.OperationID, "revision", r.Decision.Revision, "reason", r.Decision.Reason)
 		case r.Decision.Outcome != "":
 			w.Logger.Debug("delivery decision not taken", "environment_uid", r.EnvironmentUID,
 				"operation_id", r.Decision.OperationID, "outcome", r.Decision.Outcome, "reason", r.Decision.Reason)
