@@ -388,6 +388,15 @@ func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, h
 		routeObjects = append(routeObjects, m)
 		objects = append(objects, snapshotObject{Root: routes, Manifest: m})
 	}
+	if appType == ServiceTypeServer && !isScaleToZero(app.Autoscaling) {
+		revision, err := revisionMiddleware(ri, app, component, objects)
+		if err != nil {
+			return nil, nil, err
+		}
+		if revision != nil {
+			objects = append(objects, snapshotObject{Root: workload, Manifest: revision})
+		}
+	}
 
 	componentContent, err := digestJSON(componentIdentity{App: app.Name, Type: appType})
 	if err != nil {
@@ -497,6 +506,49 @@ func canaryUnit(ri renderScope, app AppManifestInput, routes string, objects []s
 	return snapshotRoot{Name: name, Unit: snapshotUnitCanary, Content: content, RefersTo: refersTo, Steps: steps}, out, nil
 }
 
+// RevisionHeader is the response header that names the workload instance a route served a
+// request from. The cell's RevisionHeader (operators/internal/celldelivery) is the same name.
+const RevisionHeader = "X-LoopScale-Revision"
+
+// revisionMiddlewareName names a server's revision Middleware.
+func revisionMiddlewareName(resName string) string { return resName + "-revision" }
+
+// revisionMiddleware is the revision Middleware of a server whose stable routes lead to its
+// Service, in the server's workload unit, and the last Middleware of each of those routes.
+// It writes RevisionHeader on every response, over any value the app sent, with no value
+// here: the cell gives it the revision the workload's instance was created for, and the
+// reference goes to the instance the route leads to, so a response tells which instance
+// served it, and the cell retires a replaced instance only once every router answers from
+// the new one. The workload's content digests only its Deployment, so the Middleware changes
+// no instance. A header Middleware sets the headers it names and no other, so the CSP nonce an
+// app sends stays (#59). Nil when the server has no stable route.
+//
+// A server that scales to zero has none: its routes lead to the KEDA interceptor, and the
+// header of the route would not tell where the interceptor sent the request (#1711).
+func revisionMiddleware(ri renderScope, app AppManifestInput, component string, objects []snapshotObject) (map[string]any, error) {
+	name := revisionMiddlewareName(component)
+	routed := false
+	for _, o := range objects {
+		if o.Manifest["kind"] != "IngressRoute" {
+			continue
+		}
+		for _, r := range ingressRoutes(o.Manifest) {
+			list, _ := r["middlewares"].([]any)
+			r["middlewares"] = append(list, map[string]any{"name": name, "namespace": ri.ns})
+			routed = true
+		}
+	}
+	if !routed {
+		return nil, nil
+	}
+	return snapshotManifestOf(traefikMiddleware{
+		APIVersion: "traefik.io/v1alpha1",
+		Kind:       "Middleware",
+		Metadata:   k8sMetadata{Name: name, Namespace: ri.ns, Labels: commonLabels(ri, app)},
+		Spec:       traefikMiddlewareSpec{Headers: &traefikHeaders{CustomResponseHeaders: map[string]string{RevisionHeader: ""}}},
+	})
+}
+
 // weightedRoute is the weighted route of the stable route stable: the same hosts, entry
 // points, middlewares and TLS, named after it with -canary, at the weighted priority, to the
 // TraefikService weighted.
@@ -514,8 +566,29 @@ func weightedRoute(stable map[string]any, weighted string) map[string]any {
 	setRoutePriority(m, weightedRoutePriority)
 	for _, r := range ingressRoutes(m) {
 		r["services"] = []any{map[string]any{"kind": "TraefikService", "name": weighted}}
+		// The weighted route splits the requests between two instances: a header that names
+		// one of them would be false for the others, so the revision Middleware stays off it.
+		r["middlewares"] = withoutRevision(r["middlewares"])
+		if list, _ := r["middlewares"].([]any); len(list) == 0 {
+			delete(r, "middlewares")
+		}
 	}
 	return m
+}
+
+// withoutRevision is a route's Middlewares without a revision Middleware.
+func withoutRevision(v any) []any {
+	list, _ := v.([]any)
+	out := make([]any, 0, len(list))
+	for _, mw := range list {
+		if ref, ok := mw.(map[string]any); ok {
+			if name, _ := ref["name"].(string); strings.HasSuffix(name, "-revision") {
+				continue
+			}
+		}
+		out = append(out, mw)
+	}
+	return out
 }
 
 func ingressRoutes(m map[string]any) []map[string]any {

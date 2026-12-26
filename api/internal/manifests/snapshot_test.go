@@ -212,6 +212,7 @@ func TestSnapshotGroupsEachObjectUnderItsUnit(t *testing.T) {
 		"PodDisruptionBudget/shop-api-pdb":   "shop-api-workload",
 		"ScaledObject/shop-api-scaledobject": "shop-api-workload",
 		"Service/shop-api":                   "shop-api-workload",
+		"Middleware/shop-api-revision":       "shop-api-workload",
 		"Certificate/tls-shop-api":           "shop-api-routes",
 		"Middleware/shop-api-body-limit":     "shop-api-routes",
 		"IngressRoute/shop-api":              "shop-api-routes",
