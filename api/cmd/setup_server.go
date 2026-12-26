@@ -183,6 +183,9 @@ func baseServerConfig(w serverWiring) server.Config {
 // database — the same condition that makes the routes it guards unreachable.
 func newEnvironmentHandler(w serverWiring) *environmentshttp.EnvironmentHandler {
 	h := environmentshttp.NewEnvironmentHandler(deliveryAwareEnvironments{TenantCRManager: w.k8sDeps.TenantCRMgr, creator: w.envCreator})
+	if w.envCreator != nil {
+		h = h.WithEnvironmentCreator(w.envCreator)
+	}
 	if w.dbAdapter != nil {
 		h = h.WithKPILookup(&environmentsadapter.EnvKPILookup{DB: w.dbAdapter})
 		h = h.WithReadiness(&environmentsadapter.EnvReadinessLookup{DB: w.dbAdapter})
