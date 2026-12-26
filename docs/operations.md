@@ -333,7 +333,7 @@ marker and set its row to `RESOLVED` in the same commit.
 [ ] Mutating API routes handle Idempotency-Key
 [ ] Exit codes are 0/1/2/3/4/5 only
 [ ] State machine changes go through Transition()
-[ ] CHANGELOG entry under [Unreleased]
+[ ] Changelog entry as a fragment, changelog.d/<slug>.<type>.md, one line ending with (#N); CHANGELOG.md is left alone
 ```
 
 ## Related
