@@ -45,13 +45,20 @@ const (
 // workload's content: a new one is a new instance.
 func promotionSnapshot(t *testing.T, ns, host, content string) []byte {
 	t.Helper()
+	return routedSnapshot(t, ns, host, content, strings.Repeat("d", 64))
+}
+
+// routedSnapshot is promotionSnapshot whose routes root has content routesContent: a new one
+// is a new routes root, whose IngressRoute the cell writes beside the old root's.
+func routedSnapshot(t *testing.T, ns, host, content, routesContent string) []byte {
+	t.Helper()
 	labels := map[string]any{"app": "web"}
 	one := int64(1)
 	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
 		SchemaVersion: celldelivery.SnapshotSchemaVersion,
 		Roots: []celldelivery.SnapshotRoot{
 			{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent, Content: strings.Repeat("c", 64), RefersTo: []string{}},
-			{Name: "web-routes", Unit: loopruntimev1.OwnershipUnitRoutes, Content: strings.Repeat("d", 64), RefersTo: []string{"web-workload"}},
+			{Name: "web-routes", Unit: loopruntimev1.OwnershipUnitRoutes, Content: routesContent, RefersTo: []string{"web-workload"}},
 			{Name: "web-workload", Unit: loopruntimev1.OwnershipUnitWorkload, Content: content, RefersTo: []string{"web"},
 				Role: celldelivery.RoleServer, MinReplicas: &one, Delivery: celldelivery.DeliveryDirect, DirectReason: celldelivery.DirectEnvironment},
 		},
