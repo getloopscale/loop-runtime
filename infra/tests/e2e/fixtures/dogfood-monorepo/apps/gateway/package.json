@@ -17,7 +17,7 @@
     "@dogfood/shared-config": "*"
   },
   "devDependencies": {
-    "typescript": "^5.4.0",
+    "typescript": "^7.1.2",
     "@types/node": "^20.11.0",
     "@types/express": "^4.17.23",
     "@types/cors": "^2.8.17"

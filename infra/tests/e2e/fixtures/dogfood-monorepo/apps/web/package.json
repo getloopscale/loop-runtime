@@ -15,7 +15,7 @@
     "@dogfood/shared-utils": "*"
   },
   "devDependencies": {
-    "typescript": "^5.4.0",
+    "typescript": "^7.1.2",
     "@types/node": "^20.11.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0"
