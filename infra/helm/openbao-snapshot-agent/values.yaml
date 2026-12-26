@@ -48,3 +48,13 @@ serviceAccount:
   name: bao-snapshot
   # eks.amazonaws.com/role-arn of the role that may write to the bucket.
   annotations: {}
+
+# The ServiceAccount of the restore drill's scratch server (loop-runtime-ops drill
+# openbao-restore), which downloads the snapshot under test from the bucket. The name is the
+# one the drill's manifest runs as.
+restoreDrill:
+  serviceAccount:
+    create: true
+    name: openbao-restore-drill
+    # eks.amazonaws.com/role-arn of the role that only reads the snapshots.
+    annotations: {}

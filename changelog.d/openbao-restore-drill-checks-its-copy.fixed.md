@@ -1,0 +1,1 @@
+The OpenBao restore drill checks its copy of the snapshot in the scratch server, by size and by the archive's own SHA256SUMS, before it restores it. A copy that does not match fails with `ErrIncompleteCopy`, naming both sizes, and no longer shows up as a backup OpenBao could not recover from. (#1691)

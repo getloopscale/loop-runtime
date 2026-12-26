@@ -50,9 +50,12 @@ SUBCOMMANDS:
                                     uploads: write a marker secret, run the CronJob once,
                                     restore the snapshot it uploaded into a scratch server
                                     that unseals with the same seal, read the marker back,
-                                    and delete the scratch server. Reads the bucket with the
-                                    shell's AWS configuration. Prints a JSON report; exits 1
-                                    when the marker does not come back.
+                                    and delete the scratch server. Lists the bucket with the
+                                    shell's AWS configuration; the scratch server downloads
+                                    the snapshot itself as the ServiceAccount
+                                    openbao-restore-drill and checks it against its
+                                    SHA256SUMS. Prints a JSON report; exits 1 when the
+                                    marker does not come back.
   gitea-restore [--context <ctx>] [--snapshot-files <dir>] [--timeout <d>]
                                     Prove Gitea's repositories restore from its Velero
                                     backup: make a marker repository, take the backup of
