@@ -29,33 +29,41 @@
 set -euo pipefail
 
 : "${STAGING_SSH:?STAGING_SSH is not set: ssh destination of the staging host, as root}"
-: "${STAGING_PUBLIC_IP:?STAGING_PUBLIC_IP is not set: the staging host's public IPv4}"
+: "${STAGING_PUBLIC_IP:?STAGING_PUBLIC_IP is not set: the public IPv4 of the staging host}"
 : "${ZONE_HOST_SSH:?ZONE_HOST_SSH is not set: ssh destination of the zone host, as root}"
-: "${ZONE_HOST_PUBLIC_IP:?ZONE_HOST_PUBLIC_IP is not set: the zone host's public IPv4}"
+: "${ZONE_HOST_PUBLIC_IP:?ZONE_HOST_PUBLIC_IP is not set: the public IPv4 of the zone host}"
 : "${ZONE:?ZONE is not set: the Availability Zone whose nodes the zone host runs}"
-: "${ZONE_GATEWAY:?ZONE_GATEWAY is not set: the zone host's address on the VPC's network}"
-: "${ZONE_IP_RANGE:?ZONE_IP_RANGE is not set: the block the zone host's engine hands out}"
+: "${ZONE_GATEWAY:?ZONE_GATEWAY is not set: the address of the zone host on the VPC network}"
+: "${ZONE_IP_RANGE:?ZONE_IP_RANGE is not set: the block the engine of the zone host hands out}"
 : "${VPC_CIDR:?VPC_CIDR is not set}"
 : "${VPC_NETWORK_MTU:?VPC_NETWORK_MTU is not set}"
 : "${DOCKER_CE_VERSION:?DOCKER_CE_VERSION is not set: the apt version of docker-ce the staging host runs}"
 : "${CONTAINERD_VERSION:?CONTAINERD_VERSION is not set: the apt version of containerd.io the staging host runs}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-LIB=/usr/local/lib/loop-runtime-staging
+# HOST_ROOT prefixes the hosts' paths, for the tests, which run the remote commands here.
+R="${HOST_ROOT:-}"
+LIB="$R/usr/local/lib/loop-runtime-staging"
+UNITS="$R/etc/systemd/system"
 UNIT=loop-runtime-zone-link.service
 ZONE_ADDRESS=10.78.0.2
 
-on() { local host="$1"; shift; ssh -o BatchMode=yes "$host" "$@"; }
+# on <host> <command> <args...>: runs one command there. ssh joins its arguments into one
+# string that the remote shell parses again, so each is quoted for it.
+on() { local host="$1"; shift; ssh -o BatchMode=yes "$host" "$(printf '%q ' "$@")"; }
+# on_script <host> <script>: runs a shell script of this file there, as written.
+on_script() { ssh -o BatchMode=yes "$1" "$2"; }
 zone_host() { local host="$1"; shift; on "$host" bash -s -- "$@" <"$HERE/zone-host.sh"; }
 
 # The versions must be the staging host's: one engine on both ends of a node group.
+# shellcheck disable=SC2016 # ${Version} is dpkg-query's field, for the remote dpkg-query.
 running="$(on "$STAGING_SSH" dpkg-query -W -f '${Version}' docker-ce)"
 [[ $running == "$DOCKER_CE_VERSION" ]] ||
   { echo "install.sh: the staging host runs docker-ce $running, not DOCKER_CE_VERSION $DOCKER_CE_VERSION" >&2; exit 1; }
 
 echo "install.sh: Docker Engine and kernel limits on the zone host"
 zone_host "$ZONE_HOST_SSH" engine "$DOCKER_CE_VERSION" "$CONTAINERD_VERSION"
-on "$ZONE_HOST_SSH" "cat >/etc/sysctl.d/90-loop-runtime-staging.conf && sysctl --quiet --system" \
+on_script "$ZONE_HOST_SSH" "cat >$R/etc/sysctl.d/90-loop-runtime-staging.conf && sysctl --quiet --system" \
   <"$HERE/../sysctl/90-loop-runtime-staging.conf"
 
 echo "install.sh: WireGuard keys"
@@ -69,16 +77,16 @@ on "$STAGING_SSH" ping -c 3 -W 2 -q "$ZONE_ADDRESS" >/dev/null ||
 
 echo "install.sh: the VXLAN keeper on both hosts"
 for host in "$STAGING_SSH" "$ZONE_HOST_SSH"; do
-  on "$host" "install -d -m 755 $LIB && cat >$LIB/zone-host.sh.new && chmod 755 $LIB/zone-host.sh.new && mv -f $LIB/zone-host.sh.new $LIB/zone-host.sh" \
+  on_script "$host" "install -d -m 755 $LIB && cat >$LIB/zone-host.sh.new && chmod 755 $LIB/zone-host.sh.new && mv -f $LIB/zone-host.sh.new $LIB/zone-host.sh" \
     <"$HERE/zone-host.sh"
-  on "$host" "cat >/etc/systemd/system/$UNIT && systemctl daemon-reload && systemctl enable --quiet $UNIT && systemctl restart $UNIT" \
+  on_script "$host" "cat >$UNITS/$UNIT && systemctl daemon-reload && systemctl enable --quiet $UNIT && systemctl restart $UNIT" \
     <"$HERE/../systemd/$UNIT"
 done
 
 echo "install.sh: the provisioner's access to the zone host's engine"
 client_key="$(zone_host "$STAGING_SSH" client-key)"
 zone_host "$ZONE_HOST_SSH" docker-access "$client_key"
-host_key="$(on "$ZONE_HOST_SSH" cut -d' ' -f1-2 /etc/ssh/ssh_host_ed25519_key.pub)"
+host_key="$(on "$ZONE_HOST_SSH" cut -d ' ' -f1-2 "$R/etc/ssh/ssh_host_ed25519_key.pub")"
 zone_host "$STAGING_SSH" engine-client "$ZONE" "$host_key" "$ZONE_GATEWAY" "$ZONE_IP_RANGE"
 remote="$(on "$STAGING_SSH" docker --host "ssh://loopscale-zone@$ZONE_ADDRESS" version --format '{{.Server.Version}}')"
 [[ $remote == "$(sed -E 's/^[0-9]+://; s/-.*//' <<<"$DOCKER_CE_VERSION")" ]] ||

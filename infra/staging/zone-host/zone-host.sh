@@ -21,7 +21,11 @@
 #       This host's end of the tunnel (staging 10.78.0.1, zone 10.78.0.2). Accepts WireGuard
 #       from the peer's public address only and VXLAN from the peer's tunnel address only.
 #       Local processes not running as root may not send into the tunnel: the sandboxes'
-#       rootless Docker on the staging host has no business on the other host.
+#       rootless Docker on the staging host has no business on the other host. The match
+#       names the other users, since `! --uid-owner 0` also matches the kernel's own
+#       packets (ICMP replies, the VXLAN's outer packets), which have no owner. The VXLAN
+#       socket listens on every address, so its port is dropped on every interface but the
+#       tunnel: a frame from anywhere else would land on the VPC's bridge.
 #   zone-host.sh attach
 #       Attaches vx-vpc to the bridge of the Docker network whose subnet is the VPC's CIDR,
 #       when that network exists and has the VPC's MTU. The rebuild makes the network again,
@@ -118,8 +122,10 @@ Address = $self/30
 ListenPort = $PORT
 MTU = $WG_MTU
 PostUp = wg set %i private-key $KEY
-PostUp = iptables -I OUTPUT -o %i -m owner ! --uid-owner 0 -j REJECT
-PostDown = iptables -D OUTPUT -o %i -m owner ! --uid-owner 0 -j REJECT
+PostUp = iptables -I OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostUp = iptables -I INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
+PostDown = iptables -D OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT
+PostDown = iptables -D INPUT -p udp --dport $VXLAN_PORT ! -i %i -j DROP
 
 [Peer]
 PublicKey = $peer_key
@@ -161,27 +167,33 @@ attach() {
   [[ $mtu == "$VPC_NETWORK_MTU" ]] ||
     fail "network $name (bridge $bridge) has MTU '$mtu', not $VPC_NETWORK_MTU: its full-size packets would not cross the tunnel, so $VXLAN stays off it until the network is created again with the MTU"
   if ! ip link show "$VXLAN" >/dev/null 2>&1; then
-    ip link add "$VXLAN" type vxlan id "$VNI" local "$LINK_SELF" remote "$LINK_PEER" dstport "$VXLAN_PORT" dev "$IFACE"
+    ip link add "$VXLAN" type vxlan id "$VNI" local "$LINK_SELF" remote "$LINK_PEER" dstport "$VXLAN_PORT" dev "$IFACE" ||
+      fail "creating $VXLAN"
   fi
-  ip link set "$VXLAN" mtu "$VPC_NETWORK_MTU"
-  ip link set "$VXLAN" master "$bridge"
-  ip link set "$VXLAN" up
+  ip link set "$VXLAN" mtu "$VPC_NETWORK_MTU" || fail "setting the MTU of $VXLAN"
+  ip link set "$VXLAN" master "$bridge" || fail "putting $VXLAN on $bridge"
+  ip link set "$VXLAN" up || fail "bringing $VXLAN up"
   echo "zone-host.sh: $VXLAN is on $bridge (network $name, MTU $mtu)"
 }
 
-# attach_reported: attach in a subshell, whose refusal goes to the journal and leaves the
-# watch running for the next network.
+# attach_reported: attach as its own process, so a refusal or a failed step stops that
+# attach (errexit holds there, as it would not in a subshell under `if !`), goes to the
+# journal, and leaves the watch running for the next network.
 attach_reported() {
-  if ! (attach); then
+  # watch runs from the installed file (loop-runtime-zone-link.service), never from stdin.
+  if ! bash "${BASH_SOURCE[0]}" attach; then
     echo "zone-host.sh: $VXLAN was not attached; waiting for the next network" >&2
   fi
 }
 
 watch() {
+  # The stream starts from before the first attach, so a network created in between is
+  # still seen. A network the rebuild makes again gets a new bridge; vx-vpc joins it as soon
+  # as it is created. The unit restarts this when the Docker daemon restarts.
+  local since
+  since="$(date +%s)"
   attach_reported
-  # A network the rebuild makes again gets a new bridge; vx-vpc joins it as soon as it is
-  # created. The unit restarts this when the Docker daemon restarts and the stream ends.
-  docker events --filter type=network --filter event=create --format '{{.Actor.ID}}' |
+  docker events --since "$since" --filter type=network --filter event=create --format '{{.Actor.ID}}' |
     while read -r _; do attach_reported; done
 }
 
@@ -198,7 +210,8 @@ engine() {
   mv -f "$DOCKER_KEYRING.new" "$DOCKER_KEYRING"
   chmod a+r "$DOCKER_KEYRING"
   # shellcheck disable=SC1091
-  codename="$(. /etc/os-release && echo "$VERSION_CODENAME")"
+  codename="$(. "$ROOT/etc/os-release" && echo "$VERSION_CODENAME")"
+  install -d -m 755 "$ROOT/etc/apt/sources.list.d"
   printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu %s stable\n' "$codename" \
     >"$ROOT/etc/apt/sources.list.d/docker.list"
   apt-get update -qq >/dev/null

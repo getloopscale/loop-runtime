@@ -24,9 +24,9 @@ const (
 // zoneHostCommands: the host's tools, recorded in $STUB/calls. Docker has the VPC's network
 // with the MTU option in $STUB/mtu (absent: no option), and one other network.
 var zoneHostCommands = map[string]string{
-	"systemctl": `echo "systemctl $*" >>"$STUB/calls"; [[ $1 != is-active ]]`,
+	"systemctl": `echo "systemctl $*" >>"$STUB/calls"; [[ $1 != is-active || -f $STUB/active ]]`,
 	"ufw":       `echo "ufw $*" >>"$STUB/calls"`,
-	"wg":        `case "$1" in genkey) echo private-key ;; pubkey) echo public-key ;; *) exit 2 ;; esac`,
+	"wg":        `case "$1" in genkey) echo PRIVATE-KEY-OF-THE-TEST ;; pubkey) echo xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= ;; *) exit 2 ;; esac`,
 	"ip": `echo "ip $*" >>"$STUB/calls"
 [[ "$*" == "link show vx-vpc" ]] && exit 1
 exit 0`,
@@ -38,6 +38,7 @@ case "$*" in
   *"{{.Id}}"*) echo ` + vpcNetworkID + ` ;;
   *bridge.name*) echo "<no value>" ;;
   *driver.mtu*) if [[ -f $STUB/mtu ]]; then cat "$STUB/mtu"; else echo "<no value>"; fi ;;
+  "events "*) echo created-network-id ;;
   *) echo "unexpected docker $*" >&2; exit 99 ;;
 esac`,
 	"install":  `[[ $1 == -d ]] && { shift; while [[ $1 == -* ]]; do shift 2; done; mkdir -p "$@"; exit 0; }; exit 2`,
@@ -91,15 +92,18 @@ func TestTheStagingEndOfTheZoneLinkTakesTheTunnelFromTheZoneHostOnly(t *testing.
 	for _, want := range []string{
 		"Address = 10.78.0.1/30", "ListenPort = 51821", "MTU = 1420",
 		"PublicKey = " + zonePeerKey, "Endpoint = " + stagingVar(t, "ZONE_HOST_PUBLIC_IP") + ":51821", "AllowedIPs = 10.78.0.2/32",
-		// The sandboxes' rootless Docker runs as another user and stays out of the tunnel.
-		"iptables -I OUTPUT -o %i -m owner ! --uid-owner 0 -j REJECT",
+		// The sandboxes' rootless Docker runs as another user and stays out of the tunnel; the
+		// kernel's own packets, which have no owner, still go.
+		"iptables -I OUTPUT -o %i -m owner --uid-owner 1-4294967294 -j REJECT",
+		// The VXLAN listens on every address: only the tunnel may reach it.
+		"iptables -I INPUT -p udp --dport 4789 ! -i %i -j DROP",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("wg-hosts.conf lacks %q:\n%s", want, conf)
 		}
 	}
-	if strings.Contains(conf, "private-key") && !strings.Contains(conf, "wg set %i private-key") {
-		t.Errorf("the private key is in the configuration:\n%s", conf)
+	if strings.Contains(conf, "PRIVATE-KEY-OF-THE-TEST") || strings.Contains(out, "PRIVATE-KEY-OF-THE-TEST") {
+		t.Errorf("the private key is in the configuration or the output:\n%s\n%s", conf, out)
 	}
 	calls := s.calls()
 	for _, want := range []string{
@@ -231,11 +235,147 @@ func TestTheProvisionerGetsTheZoneHostsEngineFromTheTaskfile(t *testing.T) {
 
 func TestTheZoneLinkUnitRunsTheScriptInstallShipsAndWatches(t *testing.T) {
 	unit := readFile(t, filepath.Join(repoRoot(), "infra/staging/systemd/loop-runtime-zone-link.service"))
-	install := readFile(t, filepath.Join(repoRoot(), "infra/staging/zone-host/install.sh"))
-	if !strings.Contains(unit, "ExecStart=/usr/local/lib/loop-runtime-staging/zone-host.sh watch") || !strings.Contains(install, "LIB=/usr/local/lib/loop-runtime-staging") {
+	// install.sh puts the script there: TestTheZoneHostInstallGivesTheProvisionerTheZoneHostsEngine.
+	if !strings.Contains(unit, "ExecStart=/usr/local/lib/loop-runtime-staging/zone-host.sh watch") {
 		t.Errorf("the unit does not run the zone-host.sh that install.sh installs:\n%s", unit)
 	}
 	if !strings.Contains(unit, "Restart=always") {
 		t.Errorf("the watch is not started again when Docker's event stream ends:\n%s", unit)
+	}
+}
+
+func TestTheZoneLinkLeavesAnUnchangedRunningTunnelAlone(t *testing.T) {
+	s := newClusterStub(t, zoneHostCommands, map[string]string{})
+	root := "HOST_ROOT=" + t.TempDir()
+	link := []string{"link", "zone", zonePeerKey, "189.24.5.17", "10.40.0.0/16", "1370"}
+	if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "active"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "calls"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if strings.Contains(s.calls(), "systemctl restart") {
+		t.Errorf("an unchanged running tunnel was restarted:\n%s", s.calls())
+	}
+}
+
+// zoneInstallCommands: both hosts as the tools of this machine. ssh runs its command here,
+// as the remote shell would parse it, so the quoting install.sh sends is what is tested.
+var zoneInstallCommands = map[string]string{
+	"ssh": `while [[ $1 == -o ]]; do shift 2; done
+echo "ssh $1" >>"$STUB/calls"
+shift
+exec bash -c "$*"`,
+	"dpkg-query": `echo "$STUB_DOCKER_VERSION"`,
+	"apt-mark":   `[[ $1 == showhold ]] || echo "apt-mark $*" >>"$STUB/calls"`,
+	"curl":       `while [[ $# -gt 0 ]]; do [[ $1 == -o ]] && { echo key >"$2"; exit 0; }; shift; done; exit 2`,
+	"gpg":        `echo "pub:-:4096:1:8D81803C0EBFCD88:"; echo "fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:"`,
+	"docker":     `echo "docker $*" >>"$STUB/calls"; [[ "$*" == *version* ]] && echo 29.10.0; exit 0`,
+	"sysctl":     `exit 0`,
+	"ping":       `echo "ping $*" >>"$STUB/calls"`,
+	"ssh-keygen": `while [[ $1 != -f ]]; do shift; done; echo private >"$2"; echo "` + zoneClientKey + `" >"$2.pub"`,
+}
+
+func runZoneInstall(t *testing.T, dockerVersion string) (clusterStub, string, string, error) {
+	t.Helper()
+	commands := map[string]string{}
+	for name, body := range zoneHostCommands {
+		commands[name] = body
+	}
+	for name, body := range zoneInstallCommands {
+		commands[name] = body
+	}
+	s := newClusterStub(t, commands, map[string]string{})
+	root := t.TempDir()
+	for path, content := range map[string]string{
+		"etc/os-release":                   "VERSION_CODENAME=noble\n",
+		"etc/ssh/ssh_host_ed25519_key.pub": zoneHostKey + " root@zone-host\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"etc/sysctl.d", "etc/systemd/system"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := []string{"HOST_ROOT=" + root, "STUB_DOCKER_VERSION=" + stagingVar(t, "DOCKER_CE_VERSION"),
+		"STAGING_SSH=staging", "STAGING_PUBLIC_IP=" + stagingVar(t, "STAGING_PUBLIC_IP"),
+		"ZONE_HOST_SSH=zone", "ZONE_HOST_PUBLIC_IP=" + stagingVar(t, "ZONE_HOST_PUBLIC_IP"),
+		"ZONE=" + stagingVar(t, "ZONE_HOST_ZONE"), "ZONE_GATEWAY=" + stagingVar(t, "ZONE_GATEWAY"),
+		"ZONE_IP_RANGE=" + stagingVar(t, "ZONE_IP_RANGE"), "VPC_CIDR=" + stagingVar(t, "VPC_CIDR"),
+		"VPC_NETWORK_MTU=" + stagingVar(t, "VPC_NETWORK_MTU"),
+		"DOCKER_CE_VERSION=" + dockerVersion, "CONTAINERD_VERSION=" + stagingVar(t, "CONTAINERD_VERSION")}
+	out, err := s.runArgs("zone-host/install.sh", nil, env...)
+	return s, root, out, err
+}
+
+func TestTheZoneHostInstallGivesTheProvisionerTheZoneHostsEngine(t *testing.T) {
+	s, root, out, err := runZoneInstall(t, stagingVar(t, "DOCKER_CE_VERSION"))
+	if err != nil {
+		t.Fatalf("%v\n%s\n%s", err, out, s.calls())
+	}
+	// The key and the host key went through ssh whole: each is one argument there.
+	keys := readFile(t, filepath.Join(root, "var/lib/loopscale-zone/.ssh/authorized_keys"))
+	if !strings.HasSuffix(keys, " "+zoneClientKey+"\n") {
+		t.Errorf("authorized_keys is %q", keys)
+	}
+	if known := readFile(t, filepath.Join(root, "etc/loop-runtime-staging/zone-hosts.known_hosts")); known != "10.78.0.2 "+zoneHostKey+"\n" {
+		t.Errorf("known_hosts is %q", known)
+	}
+	if !strings.Contains(readFile(t, filepath.Join(root, "etc/loop-runtime-staging/zone-docker-hosts.json")), stagingVar(t, "ZONE_GATEWAY")) {
+		t.Error("the provisioner's zone file was not written")
+	}
+	for _, path := range []string{"usr/local/lib/loop-runtime-staging/zone-host.sh", "etc/systemd/system/loop-runtime-zone-link.service", "etc/sysctl.d/90-loop-runtime-staging.conf"} {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Errorf("%s was not installed: %v", path, err)
+		}
+	}
+	calls := s.calls()
+	for _, want := range []string{"ssh staging", "ssh zone", "ping -c 3 -W 2 -q 10.78.0.2", "docker --host ssh://loopscale-zone@10.78.0.2 version"} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("install.sh did not run %q:\n%s", want, calls)
+		}
+	}
+}
+
+func TestTheZoneHostInstallStopsWhenTheStagingHostRunsAnotherDocker(t *testing.T) {
+	s, _, out, err := runZoneInstall(t, "5:28.0.0-1~ubuntu.24.04~noble")
+	if err == nil || !strings.Contains(out, "runs docker-ce") {
+		t.Fatalf("got %v:\n%s", err, out)
+	}
+	if strings.Contains(s.calls(), "ssh zone") {
+		t.Errorf("the zone host was touched:\n%s", s.calls())
+	}
+}
+
+func TestTheWatchAttachesAgainOnANewNetworkAndOutlivesARefusal(t *testing.T) {
+	s := newClusterStub(t, zoneHostCommands, map[string]string{})
+	root := "HOST_ROOT=" + t.TempDir()
+	link := []string{"link", "zone", zonePeerKey, "189.24.5.17", "10.40.0.0/16", "1370"}
+	if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// The network has Docker's default MTU: both attaches are refused, and the watch goes on
+	// to the end of the event stream.
+	out, err := s.runArgs("zone-host/zone-host.sh", []string{"watch"}, root)
+	if err != nil {
+		t.Fatalf("the watch stopped on a refusal: %v\n%s", err, out)
+	}
+	if got := strings.Count(out, "was not attached"); got != 2 {
+		t.Errorf("%d attaches were reported refused, not the first one and the new network's:\n%s", got, out)
+	}
+	if !strings.Contains(s.calls(), "docker events --since ") {
+		t.Errorf("the event stream does not start before the first attach:\n%s", s.calls())
 	}
 }
