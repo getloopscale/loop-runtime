@@ -290,6 +290,52 @@ func TestDeployOfARegisteredEnvironmentRecordsTheReleaseAndRevisionOne(t *testin
 	})
 }
 
+// A build rendered as every process renders it, with progressive delivery on (a process
+// without it refuses to start, ErrDirectDeliveryRefused), reaches the outbox as the cell's
+// canary: revision 1 holds the snapshot of that render, whose canary root asks the cell
+// for operator level 2. A caller that rendered the direct snapshot instead would deliver
+// no canary at all.
+func TestADeployRenderedWithProgressiveDeliveryReachesTheOutboxAsTheCanary(t *testing.T) {
+	eachDeployPool(t, func(t *testing.T, f deployFixture) {
+		build, result := f.completedBuild(t, "shop", "canary")
+		result.Render.ProgressiveDelivery = true
+		result.Render.PrometheusAddress = "http://prometheus.monitoring:9090"
+		text, err := manifests.Render(*result.Render)
+		if err != nil {
+			t.Fatalf("render the progressive build: %v", err)
+		}
+		result.Manifests = text
+		env := f.registered(t, build)
+
+		if err := f.router.Activate(asTenant(doutTenant), build, result); err != nil {
+			t.Fatalf("activate: %v", err)
+		}
+		if got := f.gitOps.builds(); len(got) != 0 {
+			t.Fatalf("builds sent to the GitOps path = %v, want none", got)
+		}
+		state, _, revision := f.operationOf(t, env, release.DeployOperationID(build.ID))
+		if state != "in_flight" || revision == nil || *revision != 1 {
+			t.Fatalf("operation = %s, revision %v; want in_flight, 1", state, revision)
+		}
+		var stored []byte
+		if err := f.admin.QueryRow(context.Background(), `SELECT snapshot FROM delivery_revisions
+			WHERE environment_uid = $1 AND revision = 1`, env.UID).Scan(&stored); err != nil {
+			t.Fatalf("revision 1: %v", err)
+		}
+		want, err := manifests.RenderSnapshot(*result.Render)
+		if err != nil {
+			t.Fatalf("render the progressive snapshot: %v", err)
+		}
+		if got := store.SnapshotDigest(stored); got != store.SnapshotDigest(want) {
+			t.Fatalf("snapshot of revision 1 has digest %s, want the progressive render's %s", got, store.SnapshotDigest(want))
+		}
+		level, err := manifests.SnapshotOperatorLevel(stored)
+		if err != nil || level != 2 {
+			t.Fatalf("operator level of revision 1 = %d, %v; want 2, the canary's", level, err)
+		}
+	})
+}
+
 // The same deploy asked again for the release it recorded gets the same revision back, and
 // the outbox gains no command.
 func TestDeployAskedAgainForItsReleaseGetsTheSameRevision(t *testing.T) {
