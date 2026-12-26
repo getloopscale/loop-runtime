@@ -136,3 +136,34 @@ func TestCommitStatusesCarryTheProductContext(t *testing.T) {
 		t.Errorf("DeployStatusContext = %q, want loopscale/deploy", DeployStatusContext)
 	}
 }
+
+// A delivery activation's callback runs at least once (#1664): a second delivery of the same
+// activation posts the same status to the same commit and context. GitHub keeps the latest
+// status per context, so the commit shows one success either way.
+func TestOnBuildSucceededDeliveredTwicePostsTheSameStatus(t *testing.T) {
+	var posts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/statuses/") {
+			body, _ := io.ReadAll(r.Body)
+			posts = append(posts, r.URL.Path+" "+string(body))
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_x", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
+	}))
+	t.Cleanup(srv.Close)
+	client := newTestAppClient(t, srv)
+	client.httpClient = redirectingClient(srv.URL)
+	n := NewStatusNotifier(client, fakeProjectRepoLookup{}, fakeServedAppsLookup{apps: []string{"checkout"}}, "getloopscale.app", slog.Default())
+
+	n.OnBuildSucceeded(context.Background(), "tn-1", "shop", "build-1", "production")
+	n.OnBuildSucceeded(context.Background(), "tn-1", "shop", "build-1", "production")
+
+	if len(posts) != 2 || posts[0] != posts[1] {
+		t.Fatalf("statuses posted = %q, want the same one twice", posts)
+	}
+	if !strings.Contains(posts[0], "/statuses/abc123 ") || !strings.Contains(posts[0], `"context":"`+DeployStatusContext+`"`) {
+		t.Fatalf("status = %s, want the build's commit and the deploy context", posts[0])
+	}
+}
