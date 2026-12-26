@@ -118,6 +118,52 @@ func (o *PostgresDeliveryOutbox) StatusVersions(ctx context.Context, cellID stri
 	return versions, nil
 }
 
+// CandidateOutcomes returns, for each candidate the cell names and in its order, how the
+// operation of that revision stands (delivery_candidate_outcomes; ApplyDesign.tla Requery),
+// on the worker pool: none for a revision the API did not deliver to the cell or no
+// operation recorded, superseded for one delivered under another epoch.
+func (o *PostgresDeliveryOutbox) CandidateOutcomes(ctx context.Context, cellID string, candidates []ports.DeliveryCandidate) ([]ports.DeliveryCandidateOutcome, error) {
+	if cellID == "" || len(candidates) > MaxStatusVersionsBatch {
+		return nil, fmt.Errorf("delivery outbox: candidate outcomes: an empty cell, or %d candidates above %d: %w",
+			len(candidates), MaxStatusVersionsBatch, ports.ErrDeliveryInvalidRequest)
+	}
+	if err := textTheDatabaseHolds("cell", cellID); err != nil {
+		return nil, err
+	}
+	uids := make([]pgtype.UUID, len(candidates))
+	epochs := make([]int64, len(candidates))
+	revisions := make([]int64, len(candidates))
+	for i, c := range candidates {
+		u, err := parseDeliveryUUID("environment", c.EnvironmentUID)
+		if err != nil {
+			return nil, err
+		}
+		if c.PlacementEpoch < 0 || c.Revision < 0 {
+			return nil, fmt.Errorf("delivery outbox: candidate outcomes: environment %s names epoch %d and revision %d: %w",
+				c.EnvironmentUID, c.PlacementEpoch, c.Revision, ports.ErrDeliveryInvalidRequest)
+		}
+		uids[i], epochs[i], revisions[i] = u, c.PlacementEpoch, c.Revision
+	}
+	pool, err := o.ownPool("candidate outcomes")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := generated.New().DeliveryCandidateOutcomes(ctx, pool, generated.DeliveryCandidateOutcomesParams{
+		CellID: cellID, EnvironmentUids: uids, PlacementEpochs: epochs, Revisions: revisions,
+	})
+	if err != nil {
+		return nil, deliveryError(fmt.Sprintf("candidate outcomes of %d environments in cell %s", len(uids), cellID), err)
+	}
+	if len(rows) != len(candidates) {
+		return nil, fmt.Errorf("delivery outbox: candidate outcomes: %d outcomes for %d candidates", len(rows), len(candidates))
+	}
+	out := make([]ports.DeliveryCandidateOutcome, len(rows))
+	for i, r := range rows {
+		out[i] = ports.DeliveryCandidateOutcome{Outcome: r.Outcome, ActiveRevision: r.ActiveRevision}
+	}
+	return out, nil
+}
+
 // ReportStatus judges one status of an environment's EnvironmentRelease in the agent's cell
 // (migration 000103, delivery_report_status; StatusVersion.tla Receive), only on the worker
 // pool, as one statement the database commits. The status is taken only at the version the

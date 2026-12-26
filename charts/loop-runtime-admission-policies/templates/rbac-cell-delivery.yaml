@@ -27,6 +27,11 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentreleases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The outcome of a release's revision (status.candidateOutcome), its one status field;
+  # the loop-runtime-environment-release policy holds it to that field.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentreleases/status"]
+    verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

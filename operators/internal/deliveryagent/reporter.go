@@ -24,7 +24,7 @@ import (
 // one.
 type StatusGateway interface {
 	Observe(ctx context.Context, o cellapi.Observation) (string, error)
-	StatusVersions(ctx context.Context, environmentUIDs []string) ([]int64, error)
+	StatusVersions(ctx context.Context, environmentUIDs []string, candidates []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error)
 	ReportStatus(ctx context.Context, s cellapi.Status) (changed bool, err error)
 }
 
@@ -42,6 +42,9 @@ type ReporterConfig struct {
 	// costs one environment one report, not every report after it while the lease is
 	// still renewed; the cell operator builds it so (statusReader).
 	Reader client.Reader
+	// StatusWriter records on a release the outcome of its revision
+	// (status.candidateOutcome), the one status field the agent writes.
+	StatusWriter client.SubResourceWriter
 	// Interval is the pause between two reports of every environment.
 	Interval time.Duration
 	// MaxBackoff bounds the pause after a report that could not run.
@@ -55,8 +58,8 @@ func (c ReporterConfig) validate() error {
 	switch {
 	case c.CellID == "" || c.PlatformNamespace == "":
 		return errors.New("status reporter: no cell ID or platform namespace")
-	case c.Gateway == nil || c.Reader == nil:
-		return errors.New("status reporter: no gateway or reader")
+	case c.Gateway == nil || c.Reader == nil || c.StatusWriter == nil:
+		return errors.New("status reporter: no gateway, reader or status writer")
 	case c.Interval <= 0 || c.MaxBackoff < c.Interval:
 		return fmt.Errorf("status reporter: interval %s and max backoff %s", c.Interval, c.MaxBackoff)
 	}
@@ -68,6 +71,12 @@ func (c ReporterConfig) validate() error {
 // the version, reads the release after that, and sends the observation with the version.
 // The outbox takes it only while that version is still current, so an observation read
 // before any later change is refused, and the next report reads again.
+//
+// Before it gets the versions, the reporter reads each release once more to name the
+// revision it holds, and the gateway answers with each version how that revision's
+// operation stands: a terminal outcome goes on the release (outcome.go), where the operator
+// confirms or gives up its candidate. That read only names what to ask about; the
+// observation sent is the read after the version.
 //
 // The reporter keeps nothing between reports but its observation session: each report
 // gets the versions again and sends every observation again, changed or not
@@ -176,13 +185,23 @@ func (r *Reporter) Report(ctx context.Context) (int, error) {
 	for start := 0; start < len(observable); start += cellapi.MaxVersionsBatch {
 		chunk := observable[start:min(start+cellapi.MaxVersionsBatch, len(observable))]
 		uids := make([]string, len(chunk))
+		candidates := make([]cellapi.CandidateRef, len(chunk))
+		held := make([]*loopruntimev1.EnvironmentRelease, len(chunk))
 		for i, e := range chunk {
 			uids[i] = e.uid
+			// The revision whose outcome the report asks for is the one the release names
+			// now; a release that cannot be read, or is another environment's, names none.
+			if rel, err := r.read(ctx, e.namespace); err == nil && rel != nil && rel.Spec.Identity.EnvironmentUID == e.uid {
+				held[i], candidates[i] = rel, candidateOf(rel)
+			}
 		}
 		// GetVersion: every observation below is read after this answer.
-		versions, err := r.cfg.Gateway.StatusVersions(ctx, uids)
+		versions, outcomes, err := r.cfg.Gateway.StatusVersions(ctx, uids, candidates)
 		if err != nil {
 			return changed, notServed(fmt.Errorf("status versions: %w", err))
+		}
+		for i := range chunk {
+			r.record(ctx, held[i], outcomes[i])
 		}
 		for i, e := range chunk {
 			took, err := r.reportOne(ctx, e, versions[i])
@@ -195,6 +214,19 @@ func (r *Reporter) Report(ctx context.Context) (int, error) {
 		}
 	}
 	return changed, nil
+}
+
+// record puts on the release the terminal outcome of its revision (Requery), once the
+// operator admitted that revision and the release does not hold it yet. A failure is logged and left to the next
+// report, which asks again.
+func (r *Reporter) record(ctx context.Context, rel *loopruntimev1.EnvironmentRelease, got cellapi.CandidateOutcome) {
+	value, terminal := terminalOutcome(got.Outcome)
+	if rel == nil || !terminal || recorded(rel) || !admitted(rel) {
+		return
+	}
+	if err := recordOutcome(ctx, r.cfg.StatusWriter, rel, value); err != nil {
+		r.cfg.Log.Error(err, "record the outcome of the release's revision", "environment", rel.Spec.Identity.EnvironmentUID)
+	}
 }
 
 // registered lists the environments registered for the cell, sorted by UID. One with

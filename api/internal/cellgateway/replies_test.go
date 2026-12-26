@@ -135,35 +135,52 @@ func TestGatewayAnswersUnchangedForAStatusTheOutboxHeld(t *testing.T) {
 	}
 }
 
-// The status versions are read for the cell of the certificate, in the order asked, and
-// at most MaxVersionsBatch at a time.
+// The status versions, and the outcomes of the candidates named, are read for the cell of
+// the certificate, in the order asked, and at most MaxVersionsBatch at a time. A request
+// without one candidate per environment reaches nothing.
 func TestGatewayReadsStatusVersionsOfTheCellOfTheCertificate(t *testing.T) {
 	g := startGateway(t, registry{"cell-0": "active", "cell-1": "active"})
 	cell1, _, _ := g.cellCA.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-1"))
-	status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", `{"environment_uids":["a","b"]}`)
+	status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions",
+		`{"environment_uids":["a","b","c"],"candidates":[{"placement_epoch":1,"revision":1},{"placement_epoch":2,"revision":7},{"placement_epoch":0,"revision":0}]}`)
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("versions: %d %s, %v", status, raw, err)
 	}
 	var got cellapi.StatusVersionsResponse
-	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got.Versions, []int64{1, 2}) {
-		t.Fatalf("versions answer %s (%v), want [1 2]", raw, err)
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got.Versions, []int64{1, 2, 3}) {
+		t.Fatalf("versions answer %s (%v), want [1 2 3]", raw, err)
 	}
-	if calls := g.outbox.recorded(); len(calls) != 1 || !reflect.DeepEqual(calls[0], versionsCall{"cell-1", []string{"a", "b"}}) {
-		t.Fatalf("the outbox was asked %+v, want the versions of a and b in cell-1", calls)
+	wantOutcomes := []cellapi.CandidateOutcome{{Outcome: cellapi.CandidateInFlight}, {Outcome: cellapi.CandidateSucceeded, ActiveRevision: 7}, {Outcome: cellapi.CandidateNone}}
+	if !reflect.DeepEqual(got.Outcomes, wantOutcomes) {
+		t.Fatalf("outcomes answer %s, want %+v", raw, wantOutcomes)
+	}
+	wantCalls := []any{
+		versionsCall{"cell-1", []string{"a", "b", "c"}},
+		outcomesCall{"cell-1", []ports.DeliveryCandidate{{EnvironmentUID: "a", PlacementEpoch: 1, Revision: 1}, {EnvironmentUID: "b", PlacementEpoch: 2, Revision: 7}, {EnvironmentUID: "c"}}},
+	}
+	if calls := g.outbox.recorded(); !reflect.DeepEqual(calls, wantCalls) {
+		t.Fatalf("the outbox was asked %+v, want %+v", calls, wantCalls)
 	}
 	uids := make([]string, cellapi.MaxVersionsBatch+1)
 	for i := range uids {
 		uids[i] = fmt.Sprintf("%d", i)
 	}
-	body, _ := json.Marshal(cellapi.StatusVersionsRequest{EnvironmentUIDs: uids})
-	if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", string(body)); err != nil || status != http.StatusBadRequest {
-		t.Fatalf("%d environments: %d %s, %v, want 400", len(uids), status, raw, err)
+	body, _ := json.Marshal(cellapi.StatusVersionsRequest{EnvironmentUIDs: uids, Candidates: make([]cellapi.CandidateRef, len(uids))})
+	for _, tc := range []struct{ name, body string }{
+		{fmt.Sprintf("%d environments", len(uids)), string(body)},
+		{"no candidates", `{"environment_uids":["a"]}`},
+		{"null candidates", `{"environment_uids":["a"],"candidates":null}`},
+		{"one candidate for two environments", `{"environment_uids":["a","b"],"candidates":[{"placement_epoch":1,"revision":2}]}`},
+	} {
+		if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", tc.body); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+			t.Fatalf("%s: %d %s, %v, want 400 invalid_request", tc.name, status, raw, err)
+		}
 	}
-	if calls := g.outbox.recorded(); len(calls) != 1 {
-		t.Fatalf("a refused request reached the outbox: %+v", calls[1:])
+	if calls := g.outbox.recorded(); len(calls) != len(wantCalls) {
+		t.Fatalf("a refused request reached the outbox: %+v", calls[len(wantCalls):])
 	}
 	g.outbox.refuseWith(ports.ErrDeliveryInvalidRequest)
-	if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", `{"environment_uids":["x"]}`); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
+	if status, raw, err := g.post(t, g.client(&cell1), "/v1/cell/statuses/versions", `{"environment_uids":["x"],"candidates":[{"placement_epoch":1,"revision":1}]}`); err != nil || status != http.StatusBadRequest || decodeAnswer(t, raw)["code"] != "invalid_request" {
 		t.Fatalf("a refusal of the outbox: %d %s, %v, want 400 invalid_request", status, raw, err)
 	}
 }

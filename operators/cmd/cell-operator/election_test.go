@@ -50,7 +50,7 @@ func (g *electionGateway) ReportStatus(context.Context, cellapi.Status) (bool, e
 	return false, nil
 }
 
-func (g *electionGateway) StatusVersions(_ context.Context, uids []string) ([]int64, error) {
+func (g *electionGateway) StatusVersions(_ context.Context, uids []string, _ []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.versions++
@@ -59,7 +59,16 @@ func (g *electionGateway) StatusVersions(_ context.Context, uids []string) ([]in
 	}
 	close(g.notify)
 	g.notify = make(chan struct{})
-	return make([]int64, len(uids)), nil
+	return make([]int64, len(uids)), noOutcomes(len(uids)), nil
+}
+
+// noOutcomes is the gateway's answer for candidates it knows nothing of.
+func noOutcomes(n int) []cellapi.CandidateOutcome {
+	out := make([]cellapi.CandidateOutcome, n)
+	for i := range out {
+		out[i].Outcome = cellapi.CandidateNone
+	}
+	return out
 }
 
 // leaseReads counts the requests a manager makes for the cell's lease.

@@ -43,6 +43,12 @@ type Effects interface {
 	// the write and its hand back, or the hand back did not finish. The next status write
 	// would do it too, and a release may never take another.
 	RecoverStatus(ctx context.Context, release *loopruntimev1.EnvironmentRelease) error
+	// Settle confirms or gives up the environment's candidate on the outcome the delivery
+	// agent recorded for it (status.candidateOutcome), before a new intent is admitted. It
+	// says whether this step ends there: after it changed the record, or while the spec
+	// names another revision than a candidate whose outcome is not recorded yet, since that
+	// candidate holds the record until it is (ApplyDesign.tla Requery).
+	Settle(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error)
 }
 
 // Field managers of the operator's writes to a release. Each one owns one set of fields, and
@@ -123,6 +129,8 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 	}
 	status = *status.DeepCopy()
 	status.SchemaVersion = 0
+	// The delivery agent's field: the operator reads it and never shares its ownership.
+	status.CandidateOutcome = nil
 	status.Conditions = slices.DeleteFunc(status.Conditions, func(c metav1.Condition) bool {
 		return !slices.Contains(OperatorConditions, c.Type)
 	})
@@ -208,8 +216,9 @@ func (r *Reconciler) setupWithManager(mgr ctrl.Manager, opts controller.Options)
 // when the release was marked for deletion or replaced by another object of its name (another
 // UID, which an informer may deliver as one update). Finalizers move no generation, and the
 // mark of deletion is checked on its own rather than through the generation the API server
-// raises with it. A step that needs the next one after its own status write requeues instead
-// (nextStep).
+// raises with it. So does an update that changes status.candidateOutcome, which the delivery
+// agent writes and the operator acts on. A step that needs the next one after its own status
+// write requeues instead (nextStep).
 func ReleaseChanged() predicate.Predicate {
 	return predicate.Or(
 		predicate.GenerationChangedPredicate{},
@@ -229,10 +238,26 @@ func ReleaseChanged() predicate.Predicate {
 				if e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {
 					return true
 				}
-				return !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())
+				if !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers()) {
+					return true
+				}
+				return candidateOutcomeChanged(e.ObjectOld, e.ObjectNew)
 			},
 		},
 	)
+}
+
+// candidateOutcomeChanged reports whether the delivery agent recorded another outcome of a
+// candidate between the two reads: the one status update the operator acts on, since it
+// confirms or gives up the candidate.
+func candidateOutcomeChanged(older, newer client.Object) bool {
+	o, ok1 := older.(*loopruntimev1.EnvironmentRelease)
+	n, ok2 := newer.(*loopruntimev1.EnvironmentRelease)
+	if !ok1 || !ok2 {
+		return true
+	}
+	a, b := o.Status.CandidateOutcome, n.Status.CandidateOutcome
+	return (a == nil) != (b == nil) || (a != nil && *a != *b)
 }
 
 // nextStep is the requeue of a step whose own status write the watch no longer delivers: the
@@ -274,6 +299,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 		}
 		// The hand back moved the release and the watch drops that update.
 		return reconcile.Result{RequeueAfter: nextStep}, nil
+	}
+	if release.DeletionTimestamp == nil {
+		if res, done, err := r.Effects.Settle(ctx, release); err != nil || done {
+			return res, err
+		}
 	}
 	d := Admit(release)
 	if d.Persist && !equality.Semantic.DeepEqual(d.Status, release.Status) {

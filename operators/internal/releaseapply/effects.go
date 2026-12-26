@@ -41,10 +41,13 @@ const (
 	ReasonRootNotOwned = "RootNotOwned"
 	// ReasonFieldOwned: another manager owns a field an object of the snapshot sets.
 	ReasonFieldOwned = "FieldOwned"
+	// ReasonRevisionEnded: the API ended the revision's operation without activating it,
+	// and the cell gave the revision up: nothing of it is written again.
+	ReasonRevisionEnded = "RevisionEnded"
 )
 
 // effectReasons are the reasons of the Stalled condition the effects record.
-var effectReasons = []string{ReasonSnapshotInvalid, ReasonObjectInvalid, ReasonObjectNotOwned, ReasonRootNotOwned, ReasonFieldOwned}
+var effectReasons = []string{ReasonSnapshotInvalid, ReasonObjectInvalid, ReasonObjectNotOwned, ReasonRootNotOwned, ReasonFieldOwned, ReasonRevisionEnded}
 
 // ErrNotOwned is an object, or a root, that exists and does not belong to the environment's
 // roots: the effects never write over it.
@@ -127,6 +130,11 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		// now could store a second object under its name, and the first attempt's would then
 		// never end. Nothing goes until the evidence arrives.
 		return reconcile.Result{RequeueAfter: pendingRetry}, nil
+	}
+	if why, err := a.ended(ctx, env, release); err != nil {
+		return reconcile.Result{}, err
+	} else if why != "" {
+		return a.stall(ctx, release, ReasonRevisionEnded, errors.New(why))
 	}
 	components := make([]roots.Component, 0, len(snap.Roots))
 	for _, r := range snap.Roots {
@@ -260,6 +268,60 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 		return nil, err
 	}
 	return want, nil
+}
+
+// Settle is the cell's side of Requery in ApplyDesign.tla: the record's candidate is
+// confirmed when the outcome the delivery agent recorded for it is Succeeded, and given up
+// when it is any other, which the agent records only once the API ended the operation. Only
+// a terminal outcome of that very revision moves the record; the epoch was matched by the
+// API, and a revision names one operation of the environment.
+//
+// The step ends after the record changed, and while the spec names another revision than
+// the candidate and the candidate's outcome is not recorded: the candidate holds the record
+// until it is, and the agent writes the next revision only after it recorded that outcome.
+func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error) {
+	env := Environment(release)
+	rec, ok, err := a.Roots.Lookup(ctx, env)
+	if err != nil {
+		return reconcile.Result{}, true, err
+	}
+	candidate := rec.Candidate
+	if !ok || candidate == 0 {
+		return reconcile.Result{}, false, nil
+	}
+	if out := release.Status.CandidateOutcome; out != nil && out.Revision == candidate {
+		if out.Outcome == loopruntimev1.CandidateSucceeded {
+			err = a.Roots.Confirm(ctx, env, a.Generation, candidate)
+		} else {
+			err = a.Roots.Abandon(ctx, env, a.Generation, candidate)
+		}
+		if err != nil {
+			return reconcile.Result{}, true, fmt.Errorf("settle candidate revision %d on its outcome %s: %w", candidate, out.Outcome, err)
+		}
+		return reconcile.Result{RequeueAfter: nextStep}, true, nil
+	}
+	// The agent records the outcome of the revision it replaces before it writes the next
+	// one, and the update that records it queues the release again (ReleaseChanged).
+	return reconcile.Result{}, candidate != release.Spec.Revision, nil
+}
+
+// ended is why the spec's revision has no further effect, or "": its operation ended
+// without activating it, as the agent recorded. Settle gives up a candidate before Apply
+// runs, so a revision ended here is no candidate. A revision the cell prepared and gave up
+// is refused further on, where the roots are prepared (the revision was prepared before).
+func (a *Applier) ended(ctx context.Context, env string, release *loopruntimev1.EnvironmentRelease) (string, error) {
+	revision := release.Spec.Revision
+	rec, err := a.Roots.Get(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	if rec.Candidate == revision || rec.Confirmed == revision {
+		return "", nil
+	}
+	if out := release.Status.CandidateOutcome; out != nil && out.Revision == revision && out.Outcome != loopruntimev1.CandidateSucceeded {
+		return fmt.Sprintf("the API ended the operation of revision %d as %s", revision, out.Outcome), nil
+	}
+	return "", nil
 }
 
 // rootsOf returns the root of each component of revision: those the record holds for a

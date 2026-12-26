@@ -7,6 +7,7 @@ package kindtest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,9 +30,11 @@ import (
 
 // sequenceOperator is one process of the cell operator as the release sequence tests run it:
 // the production releaseapply.Reconciler, with the production releaseapply.Applier as its
-// Effects, takes every step up to the revision's objects applied or its stall. What comes after
-// (confirm the revision, abandon a stalled one, retire the roots no revision uses) no
-// production code does yet; lifecycleStandIn does it.
+// Effects, takes every step up to the revision's objects applied or its stall, and confirms or
+// gives up the revision on the outcome the release records (Settle). The outcome is the API's:
+// the test records it as the delivery agent does, succeeded for a revision applied and failed
+// for one that stalled. The retirement of the roots no revision uses no production code takes
+// yet; lifecycleStandIn takes it.
 type sequenceOperator struct {
 	env, ns string
 	rec     *releaseapply.Reconciler
@@ -103,7 +106,9 @@ func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
 	}
 	if c := stalled(release); c != nil {
 		if r.Candidate == rev {
-			return false, o.life.abandon(ctx, rev, c)
+			// The API fails the operation of a revision the cell reports stalled; the reconciler
+			// gives it up on that outcome.
+			return false, o.decide(ctx, release, loopruntimev1.CandidateFailed)
 		}
 		// Stalled before its roots were prepared (a snapshot the operator cannot read): nothing
 		// of it is in the cell, and nothing will be.
@@ -126,8 +131,37 @@ func (o *sequenceOperator) step(ctx context.Context, rev int64) (bool, error) {
 		return false, err
 	}
 	if stalled(release) != nil {
-		// The next step abandons it.
+		// The next step records its failure.
 		return false, nil
 	}
-	return false, o.life.confirm(ctx, rev)
+	return false, o.decide(ctx, release, loopruntimev1.CandidateSucceeded)
+}
+
+// decide records on the release the outcome the API gave the operation of its revision, as
+// the delivery agent does, and runs the reconciler, which settles the candidate on it.
+func (o *sequenceOperator) decide(ctx context.Context, release *loopruntimev1.EnvironmentRelease, outcome loopruntimev1.CandidateOutcomeValue) error {
+	patch, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"resourceVersion": release.ResourceVersion},
+		"status": map[string]any{"candidateOutcome": map[string]any{
+			"epoch": release.Spec.Epoch, "revision": release.Spec.Revision, "outcome": string(outcome),
+		}},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := adminDyn.Resource(environmentReleases).Namespace(o.ns).Patch(ctx, releaseName, types.MergePatchType, patch, metav1.PatchOptions{}, "status"); err != nil {
+		return fmt.Errorf("record the outcome %s of revision %d: %w", outcome, release.Spec.Revision, err)
+	}
+	res, err := o.rec.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: o.ns, Name: releaseName}})
+	if err != nil {
+		return err
+	}
+	r, err := o.rs.Get(ctx, o.env)
+	if err != nil {
+		return err
+	}
+	if r.Candidate == release.Spec.Revision {
+		return fmt.Errorf("%w: revision %d is still the candidate after its outcome %s (after %s)", errRequeued, release.Spec.Revision, outcome, res.RequeueAfter)
+	}
+	return nil
 }

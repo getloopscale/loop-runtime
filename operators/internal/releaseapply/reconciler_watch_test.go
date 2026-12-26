@@ -6,6 +6,7 @@ package releaseapply_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -169,6 +170,57 @@ func TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus(t *testing.T) {
 		h.Spec.Revision, h.Spec.Snapshot = 2, []byte("snapshot-2")
 	}))
 	update("the deletion", true, func(h *loopruntimev1.EnvironmentRelease) error { return admin.Delete(ctx, h) })
+}
+
+// The one status update ReleaseChanged lets through is the outcome the delivery agent
+// records: the operator confirms or gives up its candidate on it, and nothing else would
+// queue the release.
+func TestAnOutcomeTheAgentRecordsQueuesTheRelease(t *testing.T) {
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
+	ctx := context.Background()
+	before := read(t, key)
+	held := before.DeepCopy()
+	patch := client.MergeFrom(held.DeepCopy())
+	held.Status.CandidateOutcome = &loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 1, Outcome: loopruntimev1.CandidateSucceeded}
+	if err := admin.Status().Patch(ctx, held, patch, client.FieldOwner("loop-runtime-delivery-agent")); err != nil {
+		t.Fatal(err)
+	}
+	after := read(t, key)
+	if !releaseapply.ReleaseChanged().Update(event.UpdateEvent{ObjectOld: before, ObjectNew: after}) {
+		t.Fatal("ReleaseChanged dropped the update that recorded the candidate's outcome")
+	}
+	if releaseapply.ReleaseChanged().Update(event.UpdateEvent{ObjectOld: after, ObjectNew: after.DeepCopy()}) {
+		t.Fatal("ReleaseChanged let through an update with the same outcome")
+	}
+}
+
+// The operator's status write leaves the outcome the agent recorded to the agent: it sends
+// no candidateOutcome, so it never shares the field's ownership and keeps it when it writes.
+func TestTheOperatorNeverWritesTheAgentsOutcome(t *testing.T) {
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
+	ctx := context.Background()
+	held := read(t, key)
+	patch := client.MergeFrom(held.DeepCopy())
+	want := loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 1, Outcome: loopruntimev1.CandidateFailed}
+	held.Status.CandidateOutcome = &want
+	if err := admin.Status().Patch(ctx, held, patch, client.FieldOwner("loop-runtime-delivery-agent")); err != nil {
+		t.Fatal(err)
+	}
+	h := read(t, key)
+	if err := releaseapply.RecordStatus(ctx, admin, h, releaseapply.Admit(h).Status); err != nil {
+		t.Fatalf("the operator's status write: %v", err)
+	}
+	got := read(t, key)
+	if got.Status.CandidateOutcome == nil || *got.Status.CandidateOutcome != want {
+		t.Fatalf("outcome %+v after the operator's write, want %+v", got.Status.CandidateOutcome, want)
+	}
+	for _, m := range got.ManagedFields {
+		if m.Manager == releaseapply.FieldManagerStatus && m.FieldsV1 != nil && strings.Contains(string(m.FieldsV1.Raw), "candidateOutcome") {
+			t.Fatalf("the operator's field manager manages candidateOutcome: %s", m.FieldsV1.Raw)
+		}
+	}
 }
 
 // ReleaseChanged lets through what the API server's updates above may not show alone: another

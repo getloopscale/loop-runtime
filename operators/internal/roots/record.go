@@ -28,6 +28,7 @@ import (
 	"slices"
 	"sort"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -149,6 +150,23 @@ func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
 		return Record{}, err
 	}
 	return get(b)
+}
+
+// Lookup reads the roots of an environment, and says false with no error when the
+// environment has no record yet or its record holds no roots: nothing was prepared.
+func (s *Store) Lookup(ctx context.Context, environment string) (Record, bool, error) {
+	b, err := s.Writes.Get(ctx, environment)
+	if apierrors.IsNotFound(err) {
+		return Record{}, false, nil
+	}
+	if err != nil {
+		return Record{}, false, err
+	}
+	if _, ok := b.Extra[keyRoots]; !ok {
+		return Record{}, false, nil
+	}
+	r, err := get(b)
+	return r, err == nil, err
 }
 
 func get(b barrier.Record) (Record, error) {
