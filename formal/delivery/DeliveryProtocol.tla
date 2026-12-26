@@ -57,7 +57,7 @@ CONSTANTS
     CheckDeleteEveryCell, \* a deletion is commanded to every cell that may hold the environment
     CheckConfirmAllCells, \* the environment is gone only once every cell confirmed its deletion
     CheckRetireKey,       \* a retire marks a release only at a key newer than the one it holds
-    CheckRetiredFirst     \* the namespace goes only after every cell confirmed its retirement
+    CheckRetireFirst      \* the cell closes the environment only once it took the deletion's retire
 
 \* A revision is a delivery of a content. Deploys create a new content named after
 \* their revision; moves and compensations reuse one; content 0 is empty (the
@@ -409,9 +409,11 @@ ReportHeld(c) ==
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 \* Read back a completed deletion from durable state and report it. A crash
-\* between the finalizer and this step loses nothing.
+\* between the finalizer and this step loses nothing. The environment's deletion is
+\* reported only once the cell's deletion took the namespace.
 ReportDeleted(c) ==
     /\ Up(c) /\ ~cr[c].exists /\ tomb[c] # NoKey /\ \A o \in Objs : objs[c][o] = 0
+    /\ desired.deleting => nsState[c] \in {"Gone", "Removed"}
     /\ delMsg[c] # tomb[c]
     /\ delMsg' = [delMsg EXCEPT ![c] = tomb[c]]
     /\ UNCHANGED apiVars /\ UNCHANGED cellVars /\ UNCHANGED <<ackMsg, statusMsgs>>
@@ -536,29 +538,35 @@ RemoveCR(c) ==
     /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
-\* The cell's deletion of an environment (operators/internal/envdeletion): the registry
-\* closes, its writes drain, and the namespace goes with whatever it still holds. Only then
-\* is the registration removed. With CheckRetiredFirst the close waits until the API ended
-\* the deletion, which needs every cell's confirmation, and the namespace waits until the
-\* release and its children are gone.
+\* The cell's deletion of an environment (operators/internal/envdeletion), which the
+\* agent runs for the deletion's retire and confirms only once it ended: the registry
+\* closes, its writes drain, the namespace goes with whatever it still holds, and the
+\* deletion's key is recorded (the Deleted phase and the registration's tombstone). Only
+\* after the API ended the deletion is the registration removed. With CheckRetireFirst the
+\* close waits until the cell took the deletion's retire: its release is marked at the
+\* deletion's key, or it holds none and its tomb is that key.
+TookDeletion(c) ==
+    /\ \E p \in pending : p.cell = c /\ ~Newer(p, CellKey(c))
+    /\ (cr[c].exists => cr[c].deleting)
+
 CloseRegistry(c) ==
-    /\ Up(c) /\ nsState[c] = "Live"
-    /\ CheckRetiredFirst => desired.gone
+    /\ Up(c) /\ nsState[c] = "Live" /\ desired.deleting
+    /\ CheckRetireFirst => TookDeletion(c)
     /\ nsState' = [nsState EXCEPT ![c] = "Closed"]
     /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 DeleteNamespace(c) ==
     /\ Up(c) /\ nsState[c] = "Closed"
-    /\ CheckRetiredFirst => (~cr[c].exists /\ NoChildren(c))
     /\ nsState' = [nsState EXCEPT ![c] = "Gone"]
+    /\ tomb' = [tomb EXCEPT ![c] = CellKey(c)]
     /\ cr' = [cr EXCEPT ![c] = NoCR]
     /\ objs' = [objs EXCEPT ![c] = [o \in Objs |-> 0]]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, flaps, down>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 RemoveRegistry(c) ==
-    /\ Up(c) /\ nsState[c] = "Gone"
+    /\ Up(c) /\ nsState[c] = "Gone" /\ desired.gone
     /\ nsState' = [nsState EXCEPT ![c] = "Removed"]
     /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
@@ -692,7 +700,7 @@ RetirementAfterTransfer ==
 ChildRemovalAllowed(c, o) ==
     \/ cr[c].exists /\ ~cr[c].deleting /\ o \notin NeedRev(AppliedRev(c))
     \/ cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c]))
-    \/ nsState[c] = "Closed" /\ desired.gone
+    \/ nsState[c] = "Closed" /\ (cr[c].exists => cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c])))
 
 NoLiveChildDeleted ==
     [][\A c \in Cells : \A o \in Objs :
