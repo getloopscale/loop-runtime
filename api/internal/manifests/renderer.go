@@ -230,7 +230,7 @@ func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
 		// removed — the fixed stack is server|worker only (D5). Unknown/empty
 		// types default to server.
 		render := renderServerApp
-		if app.Type == ServiceTypeWorker {
+		if !appIsRouted(app.Type) {
 			render = renderWorkerApp
 		}
 		raw, err := render(scope, app)

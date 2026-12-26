@@ -66,11 +66,14 @@ func environmentDetail(envs []ports.EnvironmentEntry, project, envName string) a
 // outbox runs on the request pool, under the tenant's scope; the plan caps on the
 // cross-tenant pool, as every plan gate. Without a database, registrar and plans are nil and
 // an environment of such a cell is refused. Nil when there is no Tenant CR manager.
-func newEnvironmentCreator(k8sDeps *K8sDeps, cells environments.CellDeliveryReader, request *db.PgxAdapter, plans environments.PlanLimitReader) *environments.DeliveryRegistration {
+func newEnvironmentCreator(cfg config.Config, k8sDeps *K8sDeps, cells environments.CellDeliveryReader, request *db.PgxAdapter, plans environments.PlanLimitReader) *environments.DeliveryRegistration {
 	if k8sDeps == nil || k8sDeps.TenantCRMgr == nil {
 		return nil
 	}
-	creator := &environments.DeliveryRegistration{Entries: k8sDeps.TenantCRMgr, Tenants: k8sDeps.TenantCRMgr, Cells: cells}
+	creator := &environments.DeliveryRegistration{
+		Entries: k8sDeps.TenantCRMgr, Tenants: k8sDeps.TenantCRMgr, Cells: cells,
+		BaseDomain: cfg.BaseDomain, LeanResources: cfg.LeanResources,
+	}
 	if request != nil && plans != nil {
 		creator.Registrar = &store.PostgresDeliveryOutbox{DB: request}
 		creator.Plans = plans

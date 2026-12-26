@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/environments"
@@ -33,6 +34,10 @@ func (e *registrationEntries) AddDeliveredEnvironment(_ context.Context, _, proj
 
 func (e *registrationEntries) HasProjectEnvironment(context.Context, string, string, string) (bool, error) {
 	return false, nil
+}
+
+func (e *registrationEntries) AuthorizeDeliveryHosts(context.Context, string, string, string, []string) (bool, error) {
+	return false, errors.New("this test authorizes no hosts")
 }
 
 type registrationPlacement struct{ cell string }

@@ -189,7 +189,7 @@ func main() {
 		// through loop_runtime_worker. See internal/db/store/project_wrapper.go.
 		wireCrossTenantLookups(dbDeps, bgAdapter)
 		wirePlanEnforcement(dbDeps, bgAdapter, cfg.BillingStanding, logger)
-		envCreator = newEnvironmentCreator(k8sDeps, cellDeliveries, dbAdapter, dbDeps.PlanLimits)
+		envCreator = newEnvironmentCreator(cfg, k8sDeps, cellDeliveries, dbAdapter, dbDeps.PlanLimits)
 		envEnsurer = newEnvironmentEnsurer(cfg, k8sDeps, envCreator, logger)
 		projectCap := newProjectCapEnforcement(dbDeps.PlanLimiter, bgAdapter)
 		wireProjectCap(dbDeps.PostgresProjects, projectCap)
@@ -211,7 +211,7 @@ func main() {
 		ghDeps = setupGitHub(dbAdapter, bgAdapter, stores, orchDeps.Orchestrator, k8sDeps, cfg, buildQuota, shutdownCtx, logger)
 	}
 	if envCreator == nil {
-		envCreator = newEnvironmentCreator(k8sDeps, cellDeliveries, nil, nil)
+		envCreator = newEnvironmentCreator(cfg, k8sDeps, cellDeliveries, nil, nil)
 		envEnsurer = newEnvironmentEnsurer(cfg, k8sDeps, envCreator, logger)
 	}
 
@@ -260,6 +260,9 @@ func main() {
 	// wired in setupOrchestrator). The build handler exists only with the
 	// orchestrator, i.e. with a database.
 	var projectEnvEnsurer promotehttp.EnvironmentEnsurer
+	if buildHandler != nil && envCreator != nil {
+		buildHandler = buildHandler.WithDeliveryHosts(envCreator)
+	}
 	if buildHandler != nil && envEnsurer != nil {
 		buildHandler = buildHandler.WithEnvironmentEnsurer(envEnsurer)
 		projectEnvEnsurer = envEnsurer

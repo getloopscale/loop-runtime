@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
 	"github.com/getloopscale/loop-runtime/api/internal/k8s/tenancy"
@@ -16,15 +17,19 @@ func TestTheEnvironmentCreatorRegistersOnlyWithADatabase(t *testing.T) {
 	deps := &K8sDeps{TenantCRMgr: &tenancy.TenantCRManager{}}
 	plans := &store.PlanLimitsStore{}
 
-	with := newEnvironmentCreator(deps, nil, &db.PgxAdapter{}, plans)
+	with := newEnvironmentCreator(config.Config{}, deps, nil, &db.PgxAdapter{}, plans)
 	if with == nil || with.Registrar == nil || with.Plans == nil {
 		t.Fatalf("with a database the creator is %+v, want a registrar and the plan caps", with)
 	}
-	without := newEnvironmentCreator(deps, nil, nil, nil)
+	without := newEnvironmentCreator(config.Config{}, deps, nil, nil, nil)
 	if without == nil || without.Registrar != nil || without.Plans != nil {
 		t.Fatalf("without a database the creator is %+v, want neither", without)
 	}
-	if newEnvironmentCreator(nil, nil, nil, nil) != nil {
+	cfg := config.Config{BaseDomain: "apps.example", LeanResources: true}
+	if c := newEnvironmentCreator(cfg, deps, nil, nil, nil); c.BaseDomain != "apps.example" || !c.LeanResources {
+		t.Errorf("the creator has base domain %q and lean resources %v, want the renderer's", c.BaseDomain, c.LeanResources)
+	}
+	if newEnvironmentCreator(config.Config{}, nil, nil, nil, nil) != nil {
 		t.Error("a creator was built without a Tenant CR manager")
 	}
 }
