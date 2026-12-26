@@ -432,6 +432,9 @@ func TestNoOneWritesAnHTTPScaledObject(t *testing.T) {
 func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	c := startCell(t)
 	c.waitForPolicies(t)
+	// The delivery-namespaces policy refuses the label's removal below; waitForPolicies
+	// probes only the release and operator policies.
+	c.awaitRegistryPolicies(t)
 	ctx := context.Background()
 
 	nsA := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
