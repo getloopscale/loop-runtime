@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -208,6 +209,55 @@ func (k Kubectl) CopySnapshot(ctx context.Context, key, pod, path string) error 
 	}
 	_, err = k.kubectl(ctx, data.Bytes(), "exec", "-i", pod, "--", "sh", "-c", "cat > "+path)
 	return err
+}
+
+// copyCheckScript runs in the scratch server on its copy of a snapshot, the file $1. It
+// prints the file's size, then opens the archive into a directory beside it and checks
+// its SHA256SUMS, as OpenBao does on restore. Its answer is the bytes= and sums= lines;
+// the other lines say why the sums failed. busybox in the OpenBao image has every tool.
+const copyCheckScript = `f="$1"; d="$1.check"
+printf 'bytes=%s\n' "$(wc -c < "$f")"
+rm -rf "$d" && mkdir "$d" || exit 1
+if tar -xzf "$f" -C "$d" 2>&1 && (cd "$d" && sha256sum -c SHA256SUMS 2>&1); then echo sums=ok; else echo sums=failed; fi
+rm -rf "$d"`
+
+// CheckCopy runs copyCheckScript in the pod on the file at path.
+func (k Kubectl) CheckCopy(ctx context.Context, pod, path string) (CopyCheck, error) {
+	out, err := k.kubectl(ctx, nil, "exec", pod, "--", "sh", "-c", copyCheckScript, "sh", path)
+	if err != nil {
+		return CopyCheck{}, err
+	}
+	return parseCopyCheck(out)
+}
+
+// parseCopyCheck reads the answer of copyCheckScript. An output without both answer lines
+// is an error, never a passing copy.
+func parseCopyCheck(out string) (CopyCheck, error) {
+	var check CopyCheck
+	var haveBytes, haveSums bool
+	var detail []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "bytes="):
+			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, "bytes=")), 10, 64)
+			if err != nil {
+				return CopyCheck{}, fmt.Errorf("the copy check printed %q: %w", line, err)
+			}
+			check.Bytes, haveBytes = n, true
+		case line == "sums=ok":
+			check.SumsMatch, haveSums = true, true
+		case line == "sums=failed":
+			haveSums = true
+		case line != "":
+			detail = append(detail, line)
+		}
+	}
+	if !haveBytes || !haveSums {
+		return CopyCheck{}, fmt.Errorf("the copy check gave no size or no sums: %q", out)
+	}
+	check.Detail = strings.Join(detail, "; ")
+	return check, nil
 }
 
 // Apply applies the manifest in the namespace.

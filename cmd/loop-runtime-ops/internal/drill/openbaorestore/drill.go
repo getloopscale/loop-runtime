@@ -34,6 +34,9 @@ var (
 	ErrNoSeal = errors.New("no seal stanza in the running server's config")
 	// ErrMarkerMismatch: the restored vault does not hold the marker written before the snapshot.
 	ErrMarkerMismatch = errors.New("restored marker differs")
+	// ErrIncompleteCopy: the copy of the snapshot in the scratch server is not the object
+	// in the bucket.
+	ErrIncompleteCopy = errors.New("the copy of the snapshot in the scratch server is not the one in the bucket")
 )
 
 // Snapshot is one object the CronJob uploaded.
@@ -57,6 +60,9 @@ type Platform interface {
 	Snapshots(ctx context.Context) ([]Snapshot, error)
 	// CopySnapshot copies an object of the bucket into a file of a pod.
 	CopySnapshot(ctx context.Context, key, pod, path string) error
+	// CheckCopy reports, from inside the pod, the size of the file at path and whether the
+	// archive opens and its SHA256SUMS match the files it holds.
+	CheckCopy(ctx context.Context, pod, path string) (CopyCheck, error)
 	Apply(ctx context.Context, manifest []byte) error
 	WaitReady(ctx context.Context, pod string, timeout time.Duration) error
 	// DeleteScratch removes the scratch Pod and ConfigMap and waits until they are gone.
@@ -79,11 +85,21 @@ type Options struct {
 	Now   func() time.Time
 }
 
+// CopyCheck is what the scratch server found in its copy of a snapshot.
+type CopyCheck struct {
+	Bytes int64
+	// SumsMatch: the archive opened and its SHA256SUMS matched meta.json and state.bin.
+	SumsMatch bool
+	// Detail is what the check printed besides its answer, such as the error of tar.
+	Detail string
+}
+
 // Report is what one drill observed.
 type Report struct {
 	RunID           string        `json:"run_id"`
 	Snapshot        string        `json:"snapshot"`
 	SnapshotBytes   int64         `json:"snapshot_bytes"`
+	CopiedBytes     int64         `json:"copied_bytes"`
 	SnapshotWait    time.Duration `json:"snapshot_wait_ns"`
 	RestoreTime     time.Duration `json:"restore_time_ns"`
 	MarkerRecovered bool          `json:"marker_recovered"`
@@ -170,6 +186,22 @@ func Run(ctx context.Context, p Platform, opts Options) (report Report, err erro
 	const path = "/work/drill.snap"
 	if err := p.CopySnapshot(ctx, snap.Key, ScratchName, path); err != nil {
 		return report, fmt.Errorf("copy %s into the scratch server: %w", snap.Key, err)
+	}
+	// The copy crosses a kubectl exec stream, which has handed the server a cut file
+	// (#1691). The restore starts only from a copy of the bucket's size whose archive
+	// opens and matches its own SHA256SUMS: a copy that does not is not the backup.
+	check, err := p.CheckCopy(ctx, ScratchName, path)
+	if err != nil {
+		return report, fmt.Errorf("check the copy of %s in the scratch server: %w", snap.Key, err)
+	}
+	report.CopiedBytes = check.Bytes
+	if check.Bytes != snap.Size || !check.SumsMatch {
+		sums := "match"
+		if !check.SumsMatch {
+			sums = "do not match: " + check.Detail
+		}
+		return report, fmt.Errorf("%w: %s has %d bytes in the scratch server and %d bytes in the bucket, and its SHA256SUMS %s",
+			ErrIncompleteCopy, snap.Key, check.Bytes, snap.Size, sums)
 	}
 	if _, err := p.Bao(ctx, ScratchName, scratchToken, "operator", "raft", "snapshot", "restore", "-force", path); err != nil {
 		return report, fmt.Errorf("restore %s: %w", snap.Key, err)
