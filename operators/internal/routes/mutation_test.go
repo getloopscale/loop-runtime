@@ -22,9 +22,9 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the probe counts answers that are not in a row", Edits: []mutationtest.Edit{
 		{File: "probe.go", From: "\t\t\trun, last = 0, fmt.Sprintf(\"%s %q\", RevisionHeader, got.revision)", To: "\t\t\tlast = fmt.Sprintf(\"%s %q\", RevisionHeader, got.revision)"}},
 		CaughtBy: []string{"TestAnswersMustComeInARow"}, Cause: "a router that alternates"},
-	{Name: "the probe takes a 5xx of the router for the instance", Edits: []mutationtest.Edit{
-		{File: "probe.go", From: "case got.status >= 500:", To: "case got.status >= 600:"}},
-		CaughtBy: []string{"TestOnlyTheInstancesOwnAnswerCounts"}, Cause: "a_50"},
+	{Name: "the probe refuses a 5xx on the instance's route", Edits: []mutationtest.Edit{
+		{File: "probe.go", From: "\t\tcase !slices.Equal(got.revision, []string{want}):", To: "\t\tcase got.status >= 500:\n\t\t\trun, last = 0, fmt.Sprintf(\"status %d\", got.status)\n\t\tcase !slices.Equal(got.revision, []string{want}):"}},
+		CaughtBy: []string{"TestOnlyTheInstancesOwnAnswerCounts"}, Cause: "status 502"},
 	{Name: "the probe takes any revision", Edits: []mutationtest.Edit{
 		{File: "probe.go", From: "case !slices.Equal(got.revision, []string{want}):", To: "case len(got.revision) == 0 && !slices.Equal(got.revision, []string{want}):"}},
 		CaughtBy: []string{"TestOnlyTheInstancesOwnAnswerCounts", "TestOneRouterOnTheOldInstanceHoldsTheRoute"}, Cause: "ErrNotConverged"},

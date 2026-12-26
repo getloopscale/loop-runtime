@@ -74,12 +74,14 @@ type Prober struct {
 const DefaultProbeTimeout = 5 * time.Second
 
 // Serves returns nil once, on every router pod with an address and for every host of the
-// route, Consecutive requests in a row are answered from the instance of route.Revision; an
-// error that wraps ErrNotConverged otherwise. An answer counts when it carries RevisionHeader
-// with the instance's revision and a status below 500: Traefik writes the header of the
-// router's Middleware on its own 502 or 503 too, which says the router installed the route,
-// not that the instance answered. Any other answer, a header of another revision or none,
-// and any error start the count again.
+// route, Consecutive requests in a row are answered through the route that leads to the
+// instance of route.Revision; an error that wraps ErrNotConverged otherwise. An answer counts
+// when it carries RevisionHeader with the instance's revision, whatever its status: only the
+// instance's own revision Middleware writes that value, so the router installed the route that
+// leads there, and that is what the probe proves. A 502 or 503 Traefik wrote on that route
+// counts too: whether the instance is healthy is the certification's question, not the
+// route's. Any other answer, a header of another revision or none, and any error start the
+// count again.
 //
 // The request carries the host as Host and as SNI, as a client's does. The certificate is not
 // verified: the router may not have the route's certificate yet (a domain whose issuance is
@@ -177,8 +179,6 @@ func (p Prober) servesOn(ctx context.Context, pod corev1.Pod, address, host stri
 		switch {
 		case err != nil:
 			run, last = 0, err.Error()
-		case got.status >= 500:
-			run, last = 0, fmt.Sprintf("status %d", got.status)
 		case !slices.Equal(got.revision, []string{want}):
 			run, last = 0, fmt.Sprintf("%s %q", RevisionHeader, got.revision)
 		default:
