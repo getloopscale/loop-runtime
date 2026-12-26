@@ -65,6 +65,12 @@ WHERE e.tenant_id = @tenant_id AND e.environment_uid = @environment_uid;
 -- name: DeliveryStatusVersions :one
 SELECT delivery_status_versions(@cell_id::text, @environment_uids::uuid[])::bigint[] AS versions;
 
+-- tenantpredicate:exempt
+-- name: DeliveryCandidateOutcomes :many
+SELECT o.outcome::text AS outcome, o.active_revision::bigint AS active_revision
+FROM delivery_candidate_outcomes(@cell_id::text, @environment_uids::uuid[], @placement_epochs::bigint[],
+    @revisions::bigint[]) AS o;
+
 -- name: DeliveryCellStatesOfEnvironment :many
 -- Request pool: what each cell acknowledged and last reported for the environment.
 SELECT * FROM delivery_cell_states

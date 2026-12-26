@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
-    runtime.getloopscale.com/schema-generation: "2"
+    runtime.getloopscale.com/schema-generation: "3"
 spec:
   group: runtime.getloopscale.com
   names:
@@ -103,6 +103,37 @@ spec:
           status:
             description: EnvironmentReleaseStatus is the operator's report on a release.
             properties:
+              candidateOutcome:
+                description: |-
+                  CandidateOutcome is how the API ended the operation of a revision the cell holds as
+                  its candidate, as the delivery agent learned it from the API's cell gateway
+                  (formal/delivery/ApplyDesign.tla Requery). Only the delivery agent writes it, under
+                  its own field manager; the operator confirms or gives up its candidate on it and never
+                  writes it.
+                properties:
+                  epoch:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                  outcome:
+                    description: |-
+                      CandidateOutcomeValue is how an operation ended: activated (Succeeded), or ended without
+                      activating its revision.
+                    enum:
+                    - Succeeded
+                    - Failed
+                    - Cancelled
+                    - Superseded
+                    type: string
+                  revision:
+                    format: int64
+                    minimum: 1
+                    type: integer
+                required:
+                - epoch
+                - outcome
+                - revision
+                type: object
               components:
                 description: Components is the health of each component for the revision
                   of the intent.

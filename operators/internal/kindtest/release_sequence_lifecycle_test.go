@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"sort"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
@@ -19,13 +18,12 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
-// lifecycleStandIn stands in for the steps of §6.2 after the effects, which no production
-// code takes yet: confirm a revision whose objects are all applied, abandon one the effects
-// stalled, retire the roots no revision uses. It composes the roots' lifecycle and Deleter,
-// one decision per step, each read again from the API server. The release sequence tests pass
-// with it only as far as the effects are concerned; the change that brings these steps to
+// lifecycleStandIn stands in for the step of §6.2 after the effects that no production code
+// takes yet: retire the roots no revision uses. It composes the roots' lifecycle and Deleter,
+// one decision per step, each read again from the API server. Confirming and giving up a
+// revision are production's (releaseapply Settle). The change that brings the retirement to
 // production removes this file (releaseprop.TestLifecycleStandInLeavesWithTheRealLifecycle
-// fails until it does).
+// fails until it does, and fails as soon as the stand-in takes a step production takes).
 type lifecycleStandIn struct {
 	env, ns string
 	rs      *roots.Store
@@ -38,19 +36,6 @@ var ownershipRoots = schema.GroupVersionResource{Group: loopruntimev1.GroupVersi
 // errWaiting is a step that changed nothing because the cell has not caught up yet: a root
 // whose dependents the garbage collector is still deleting.
 var errWaiting = fmt.Errorf("waiting for the garbage collector")
-
-// confirm makes revision rev the one that serves.
-func (l *lifecycleStandIn) confirm(ctx context.Context, rev int64) error {
-	return l.rs.Confirm(ctx, l.env, 1, rev)
-}
-
-// abandon gives up revision rev, which the effects stalled for the reason of c.
-func (l *lifecycleStandIn) abandon(ctx context.Context, rev int64, c *metav1.Condition) error {
-	if err := l.rs.Abandon(ctx, l.env, 1, rev); err != nil {
-		return fmt.Errorf("abandon revision %d, which stalled with %s: %w", rev, c.Reason, err)
-	}
-	return nil
-}
 
 // retire takes the next step of the retirement of the roots no revision uses: decide one, or
 // move one decided towards Gone. It reports settled when none is left.

@@ -40,10 +40,18 @@ const MaxRequestBytes = 4 << 10
 // every field at the most the release's status holds (MaxStatusBytesHoldTheLargestStatus).
 const MaxStatusRequestBytes = 32 << 10
 
+// MaxVersionsRequestBytes bounds a StatusVersionsRequest's body: MaxVersionsBatch
+// environment UIDs, each with its candidate at the largest epoch and revision
+// (TestMaxVersionsRequestHoldsTheLargestBatch).
+const MaxVersionsRequestBytes = 12 << 10
+
 // MaxRequestBytesOf is the bound of the body of a request to path.
 func MaxRequestBytesOf(path string) int {
-	if path == statusPath {
+	switch path {
+	case statusPath:
 		return MaxStatusRequestBytes
+	case versionsPath:
+		return MaxVersionsRequestBytes
 	}
 	return MaxRequestBytes
 }
@@ -52,7 +60,7 @@ func MaxRequestBytesOf(path string) int {
 const MaxRetryAfter = time.Hour
 
 // MaxVersionsBatch bounds the environments one StatusVersionsRequest names, so the request
-// fits in MaxRequestBytes.
+// fits in MaxVersionsRequestBytes.
 const MaxVersionsBatch = 64
 
 // MaxReasonBytes bounds the reason a cell gives for deferring or failing a command.
@@ -157,15 +165,65 @@ type Failure struct {
 	Reason  string `json:"reason"`
 }
 
-// StatusVersionsRequest names up to MaxVersionsBatch of the cell's environments.
+// StatusVersionsRequest names up to MaxVersionsBatch of the cell's environments and, for
+// each, in the same order, the candidate whose operation's outcome the cell asks for.
+// Candidates is required: the gateway refuses a request without one per environment.
 type StatusVersionsRequest struct {
-	EnvironmentUIDs []string `json:"environment_uids"`
+	EnvironmentUIDs []string       `json:"environment_uids"`
+	Candidates      []CandidateRef `json:"candidates"`
 }
 
-// StatusVersionsResponse holds the status version of each environment of the request, in
-// its order: 0 for one the cell never acknowledged.
+// CandidateRef is the epoch and revision of the release a cell holds for an environment:
+// the revision it prepares, promotes or keeps. Revision 0 names none.
+type CandidateRef struct {
+	PlacementEpoch int64 `json:"placement_epoch"`
+	Revision       int64 `json:"revision"`
+}
+
+// The outcomes of a candidate's operation (formal/delivery/ApplyDesign.tla Requery). Only
+// a terminal one decides anything in the cell: the ACTIVE revision is not the outcome of
+// an operation still in flight.
+const (
+	// CandidateNone: the API delivered no such revision to the cell, or no operation
+	// recorded it.
+	CandidateNone = "none"
+	// CandidateInFlight: the operation has not ended; the cell keeps its candidate.
+	CandidateInFlight = "in_flight"
+	// CandidateSucceeded: the operation activated the revision; the cell confirms it.
+	CandidateSucceeded = "succeeded"
+	// CandidateFailed, CandidateCancelled and CandidateSuperseded: the operation ended
+	// without activating the revision; the cell gives it up. A revision the API delivered
+	// under another epoch than the one named is superseded.
+	CandidateFailed     = "failed"
+	CandidateCancelled  = "cancelled"
+	CandidateSuperseded = "superseded"
+)
+
+// CandidateOutcomes are the outcomes a CandidateOutcome may hold.
+var CandidateOutcomes = []string{CandidateNone, CandidateInFlight, CandidateSucceeded, CandidateFailed, CandidateCancelled, CandidateSuperseded}
+
+// TerminalCandidate reports whether an outcome ends the candidate's operation.
+func TerminalCandidate(outcome string) bool {
+	switch outcome {
+	case CandidateSucceeded, CandidateFailed, CandidateCancelled, CandidateSuperseded:
+		return true
+	}
+	return false
+}
+
+// CandidateOutcome is how the operation of a candidate stands, with the environment's
+// ACTIVE revision beside it (0 while it has none), which decides nothing.
+type CandidateOutcome struct {
+	Outcome        string `json:"outcome"`
+	ActiveRevision int64  `json:"active_revision"`
+}
+
+// StatusVersionsResponse holds, for each environment of the request and in its order, the
+// status version (0 for one the cell never acknowledged) and the outcome of its candidate.
+// Both are required.
 type StatusVersionsResponse struct {
-	Versions []int64 `json:"versions"`
+	Versions []int64            `json:"versions"`
+	Outcomes []CandidateOutcome `json:"outcomes"`
 }
 
 // Observation opens one report of the cell's observation session (formal/delivery/

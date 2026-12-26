@@ -18,6 +18,25 @@ const (
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "anyone records the outcome of a release's revision", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username == '{{ $agent }}' || !variables.outcomeChanged"`, To: `- expression: "true"`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "operator records an outcome"},
+		{Name: "a release records the outcome of any revision", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `        (object.status.candidateOutcome.epoch == object.spec.epoch &&
+         object.status.candidateOutcome.revision == object.spec.revision)`, To: `        true`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "agent records the outcome of another revision"},
+		{Name: "the agent writes any status field", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `- expression: "request.userInfo.username != '{{ $agent }}' || !variables.otherStatusChanged"`, To: `- expression: "true"`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "agent writes another status field with the outcome"},
+		{Name: "the agent may not record an outcome", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: `    resources: ["environmentreleases/status"]
+    verbs: ["patch"]`, To: `    resources: ["environmentreleases/finalizers"]
+    verbs: ["patch"]`}},
+			CaughtBy: []string{"TestDeliveryIdentitiesHoldOnlyTheirAuthority"},
+			Cause:    "agent records the outcome of the spec's revision"},
 		{Name: "the labels and annotations of a release have no byte budget", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `"!variables.metadataChanged || variables.metadataBytes <= 32768"`, To: `"true"`}},
 			CaughtBy: []string{"TestAdmissionBindsNamespaceOwnerAndEpoch"},

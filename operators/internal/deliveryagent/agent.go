@@ -58,6 +58,9 @@ type Gateway interface {
 	Acknowledge(ctx context.Context, commandID string, ack cellapi.Acknowledgement) error
 	Defer(ctx context.Context, commandID string, d cellapi.Deferral) error
 	Fail(ctx context.Context, commandID string, f cellapi.Failure) error
+	// StatusVersions also answers the outcome of each candidate named: the agent asks it
+	// for the revision a newer command replaces.
+	StatusVersions(ctx context.Context, environmentUIDs []string, candidates []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error)
 }
 
 // Config is what the agent needs.
@@ -72,6 +75,9 @@ type Config struct {
 	Reader client.Reader
 	// Writer applies the release's spec.
 	Writer client.Writer
+	// StatusWriter records on the release's status the outcome of its revision
+	// (status.candidateOutcome), the one status field the agent writes.
+	StatusWriter client.SubResourceWriter
 	// Batch is how many commands one claim asks for.
 	Batch int32
 	// PollInterval is the pause after a claim that brought fewer than Batch commands.
@@ -89,8 +95,8 @@ func (c Config) validate() error {
 	switch {
 	case c.CellID == "" || c.PlatformNamespace == "":
 		return errors.New("delivery agent: no cell ID or platform namespace")
-	case c.Gateway == nil || c.Reader == nil || c.Writer == nil:
-		return errors.New("delivery agent: no gateway, reader or writer")
+	case c.Gateway == nil || c.Reader == nil || c.Writer == nil || c.StatusWriter == nil:
+		return errors.New("delivery agent: no gateway, reader, writer or status writer")
 	case c.Batch < 1:
 		return fmt.Errorf("delivery agent: batch %d is below 1", c.Batch)
 	case c.PollInterval <= 0 || c.MaxBackoff < c.PollInterval:
@@ -238,12 +244,53 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 	// Admit in DeliveryProtocol: only a newer key is written. An equal key is the write
 	// landed before, or the command again after a lost reply; a newer key in the cell
 	// fails the command. Either way the read-back decides.
+	if current != nil && want.newerThan(keyOf(current)) && current.Spec.Identity == target.identity && admitted(current) && !recorded(current) {
+		// The operator's candidate may be the admitted revision this command replaces: its
+		// outcome goes on the release first, or that candidate would hold the record for good.
+		if current, why = a.recordReplaced(ctx, cmd, target, current); why != nil {
+			return *why
+		}
+	}
 	if current == nil || want.newerThan(keyOf(current)) {
 		if why := a.write(ctx, cmd, target, current); why != nil {
 			return *why
 		}
 	}
 	return a.readBack(ctx, target, want)
+}
+
+// recordReplaced records on the release the outcome of the revision its spec names, which
+// the operator admitted and the command replaces, and returns the release read again. The
+// API starts an operation of an environment only once the one before ended, so that
+// outcome is terminal by the time a newer command comes; until the gateway says so, the
+// command is given back.
+func (a *Agent) recordReplaced(ctx context.Context, cmd cellapi.Command, t target, current *loopruntimev1.EnvironmentRelease) (*loopruntimev1.EnvironmentRelease, *outcome) {
+	replaced := keyOf(current)
+	_, outcomes, err := a.cfg.Gateway.StatusVersions(ctx, []string{cmd.EnvironmentUID}, []cellapi.CandidateRef{candidateOf(current)})
+	if err != nil {
+		o := giveBack(RetryWrite, "ask the outcome of the replaced %s: %v", replaced, err)
+		return nil, &o
+	}
+	value, terminal := terminalOutcome(outcomes[0].Outcome)
+	if !terminal {
+		o := giveBack(RetryWrite, "the replaced %s is %s, not ended", replaced, outcomes[0].Outcome)
+		return nil, &o
+	}
+	if err := recordOutcome(ctx, a.cfg.StatusWriter, current, value); err != nil {
+		o := giveBack(RetryWrite, "%v", err)
+		return nil, &o
+	}
+	again, err := a.read(ctx, t.namespace)
+	switch {
+	case err != nil || again == nil:
+		o := giveBack(RetryWrite, "read the release after recording the outcome of %s: %v", replaced, err)
+		return nil, &o
+	case keyOf(again) != replaced || !recorded(again):
+		// Another write moved the release in between: the next claim decides on it.
+		o := giveBack(RetryWrite, "the release holds %s after recording the outcome of %s", keyOf(again), replaced)
+		return nil, &o
+	}
+	return again, nil
 }
 
 // target is where the command's release goes: the environment's App namespace and its

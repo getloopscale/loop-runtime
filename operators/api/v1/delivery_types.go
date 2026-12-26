@@ -237,7 +237,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -431,6 +431,8 @@ type ComponentStatus struct {
 //
 // Other status writers own their conditions alone: they apply only their own conditions,
 // under their own field manager, and never send schemaVersion or a field of the operator.
+// The delivery agent also owns candidateOutcome, which the operator reads and never
+// writes, so no rollback of the operator drops it.
 // A writer that sent schemaVersion would share its ownership and keep it alive while an
 // older operator drops the fields it does not know.
 //
@@ -438,7 +440,7 @@ type ComponentStatus struct {
 // declare, schemaVersion included. The loop-runtime-crds release has a lifecycle of its
 // own and keeps its CRDs on uninstall, but a rollback of that release would install the
 // older schema; it is not supported.
-const EnvironmentReleaseStatusSchemaVersion int64 = 1
+const EnvironmentReleaseStatusSchemaVersion int64 = 2
 
 // EnvironmentReleaseStatusWritableSchemaVersion is the newest status schema whose fields
 // this build of the operator writes: the newest one a published release of the operator
@@ -484,7 +486,36 @@ type EnvironmentReleaseStatus struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(c, size(bytes(c.message)) <= 1024)",message="a condition message holds at most 1024 bytes"
 	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size() <= 17",message="other writers hold at most 17 conditions, so the operator's three always fit"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// CandidateOutcome is how the API ended the operation of a revision the cell holds as
+	// its candidate, as the delivery agent learned it from the API's cell gateway
+	// (formal/delivery/ApplyDesign.tla Requery). Only the delivery agent writes it, under
+	// its own field manager; the operator confirms or gives up its candidate on it and never
+	// writes it.
+	// +optional
+	CandidateOutcome *CandidateOutcome `json:"candidateOutcome,omitempty"`
 }
+
+// CandidateOutcome is the terminal outcome of the operation of one revision of the
+// release's environment, under the epoch the release named it with.
+type CandidateOutcome struct {
+	// +kubebuilder:validation:Minimum=1
+	Epoch int64 `json:"epoch"`
+	// +kubebuilder:validation:Minimum=1
+	Revision int64 `json:"revision"`
+	Outcome CandidateOutcomeValue `json:"outcome"`
+}
+
+// CandidateOutcomeValue is how an operation ended: activated (Succeeded), or ended without
+// activating its revision.
+// +kubebuilder:validation:Enum=Succeeded;Failed;Cancelled;Superseded
+type CandidateOutcomeValue string
+
+const (
+	CandidateSucceeded  CandidateOutcomeValue = "Succeeded"
+	CandidateFailed     CandidateOutcomeValue = "Failed"
+	CandidateCancelled  CandidateOutcomeValue = "Cancelled"
+	CandidateSuperseded CandidateOutcomeValue = "Superseded"
+)
 
 // EnvironmentReleaseList contains a list of EnvironmentRelease.
 // +kubebuilder:object:root=true

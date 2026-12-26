@@ -207,6 +207,10 @@ type directStatus struct {
 	c client.Client
 }
 
+func (d directStatus) Settle(context.Context, *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error) {
+	return reconcile.Result{}, false, nil
+}
+
 func (d directStatus) RecoverStatus(context.Context, *loopruntimev1.EnvironmentRelease) error {
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,7 +139,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g.answer("/v1/cell/commands/"+commandID+"/defer", http.StatusOK, `{"outcome":"deferred"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/fail", http.StatusOK, `{"outcome":"failed"}`)
 	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"accepted"}`)
-	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[4,0]}`)
+	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[4,0],"outcomes":[{"outcome":"succeeded","active_revision":3},{"outcome":"none","active_revision":0}]}`)
 	g.answer("/v1/cell/observation", http.StatusOK, `{"outcome":"opened"}`)
 
 	cmds, err := c.Claim(ctx, 4)
@@ -180,12 +181,23 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 			return err
 		}, "/v1/cell/observation", `{"session_id":"s","report_seq":5}`},
 		{"versions", func() error {
-			versions, err := c.StatusVersions(ctx, []string{"e", "f"})
+			versions, outcomes, err := c.StatusVersions(ctx, []string{"e", "f"}, []cellapi.CandidateRef{{PlacementEpoch: 1, Revision: 3}, {}})
 			if err == nil && (len(versions) != 2 || versions[0] != 4 || versions[1] != 0) {
 				return fmt.Errorf("versions %v, want [4 0]", versions)
 			}
+			want := []cellapi.CandidateOutcome{{Outcome: cellapi.CandidateSucceeded, ActiveRevision: 3}, {Outcome: cellapi.CandidateNone}}
+			if err == nil && !slices.Equal(outcomes, want) {
+				return fmt.Errorf("outcomes %+v, want %+v", outcomes, want)
+			}
 			return err
-		}, "/v1/cell/statuses/versions", `{"environment_uids":["e","f"]}`},
+		}, "/v1/cell/statuses/versions", `{"environment_uids":["e","f"],"candidates":[{"placement_epoch":1,"revision":3},{"placement_epoch":0,"revision":0}]}`},
+		// A request with no environment names its candidates as an empty list, not null:
+		// the gateway refuses a request without them.
+		{"no versions", func() error {
+			g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[],"outcomes":[]}`)
+			_, _, err := c.StatusVersions(ctx, nil, nil)
+			return err
+		}, "/v1/cell/statuses/versions", `{"environment_uids":[],"candidates":[]}`},
 	}
 	for _, s := range steps {
 		if err := s.call(); err != nil {
@@ -263,16 +275,45 @@ func TestClientReadsStatusOutcomesAndVersions(t *testing.T) {
 	if changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e"}); err != nil || changed {
 		t.Fatalf("unchanged: %v, %v, want false and no error", changed, err)
 	}
-	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[1]}`)
-	if _, err := c.StatusVersions(ctx, []string{"e", "f"}); !errors.Is(err, cellapi.ErrUnavailable) {
-		t.Fatalf("one version for two environments: %v, want ErrUnavailable", err)
+	two := []cellapi.CandidateRef{{PlacementEpoch: 1, Revision: 2}, {PlacementEpoch: 1, Revision: 5}}
+	for _, tc := range []struct{ name, answer string }{
+		{"one version for two environments", `{"versions":[1],"outcomes":[{"outcome":"none"},{"outcome":"none"}]}`},
+		{"no outcome", `{"versions":[1,2]}`},
+		{"one outcome for two environments", `{"versions":[1,2],"outcomes":[{"outcome":"in_flight"}]}`},
+		{"an outcome the contract does not name", `{"versions":[1,2],"outcomes":[{"outcome":"in_flight"},{"outcome":"activated"}]}`},
+	} {
+		g.answer("/v1/cell/statuses/versions", http.StatusOK, tc.answer)
+		if _, _, err := c.StatusVersions(ctx, []string{"e", "f"}, two); !errors.Is(err, cellapi.ErrUnavailable) {
+			t.Fatalf("%s: %v, want ErrUnavailable", tc.name, err)
+		}
 	}
 	before := len(g.requests())
-	if _, err := c.StatusVersions(ctx, make([]string, cellapi.MaxVersionsBatch+1)); err == nil || errors.Is(err, cellapi.ErrUnavailable) {
+	if _, _, err := c.StatusVersions(ctx, make([]string, cellapi.MaxVersionsBatch+1), make([]cellapi.CandidateRef, cellapi.MaxVersionsBatch+1)); err == nil || errors.Is(err, cellapi.ErrUnavailable) {
 		t.Fatalf("%d environments: %v, want a refusal before any request", cellapi.MaxVersionsBatch+1, err)
 	}
+	if _, _, err := c.StatusVersions(ctx, []string{"e", "f"}, two[:1]); err == nil || errors.Is(err, cellapi.ErrUnavailable) {
+		t.Fatalf("one candidate for two environments: %v, want a refusal before any request", err)
+	}
 	if len(g.requests()) != before {
-		t.Fatal("an oversized versions request was sent")
+		t.Fatal("a versions request the client must refuse was sent")
+	}
+}
+
+// The largest versions request the reporter sends fits the bound the gateway reads it
+// with: MaxVersionsBatch environment UIDs, each with a candidate at the largest epoch and
+// revision.
+func TestMaxVersionsRequestHoldsTheLargestBatch(t *testing.T) {
+	req := cellapi.StatusVersionsRequest{}
+	for range cellapi.MaxVersionsBatch {
+		req.EnvironmentUIDs = append(req.EnvironmentUIDs, "ffffffff-ffff-ffff-ffff-ffffffffffff")
+		req.Candidates = append(req.Candidates, cellapi.CandidateRef{PlacementEpoch: math.MaxInt64, Revision: math.MaxInt64})
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cellapi.MaxRequestBytesOf("/v1/cell/statuses/versions"); len(body) > got {
+		t.Fatalf("the largest versions request has %d bytes, the gateway reads at most %d", len(body), got)
 	}
 }
 

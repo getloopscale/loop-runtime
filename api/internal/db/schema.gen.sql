@@ -369,6 +369,61 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_candidate_outcomes(text, uuid[], bigint[], bigint[]); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_candidate_outcomes(p_cell_id text, p_environment_uids uuid[], p_placement_epochs bigint[], p_revisions bigint[]) RETURNS TABLE(outcome text, active_revision bigint)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_candidate_outcomes');
+    IF num_nulls(p_cell_id, p_environment_uids, p_placement_epochs, p_revisions) > 0
+       OR array_position(p_environment_uids, NULL) IS NOT NULL
+       OR array_position(p_placement_epochs, NULL) IS NOT NULL
+       OR array_position(p_revisions, NULL) IS NOT NULL THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF cardinality(p_placement_epochs) <> cardinality(p_environment_uids)
+       OR cardinality(p_revisions) <> cardinality(p_environment_uids) THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: % environments, % epochs and % revisions',
+            cardinality(p_environment_uids), cardinality(p_placement_epochs), cardinality(p_revisions)
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF cardinality(p_environment_uids) > 1000 THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: % environments, above 1000', cardinality(p_environment_uids)
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF EXISTS (SELECT 1 FROM unnest(p_placement_epochs, p_revisions) AS c(epoch, revision)
+               WHERE c.epoch < 0 OR c.revision < 0) THEN
+        RAISE EXCEPTION 'delivery_candidate_outcomes: an epoch or a revision below 0' USING ERRCODE = 'LD006';
+    END IF;
+    RETURN QUERY
+    SELECT CASE
+               WHEN r.environment_uid IS NULL THEN 'none'
+               WHEN r.placement_epoch <> u.epoch THEN 'superseded'
+               -- A revision recorded without an operation (000092) ends by its settlement,
+               -- which activates nothing: in flight until then, superseded once a later
+               -- revision of the environment is recorded, and none in between.
+               WHEN o.environment_uid IS NULL AND e.inflight_operation_id = r.operation_id THEN 'in_flight'
+               WHEN o.environment_uid IS NULL AND EXISTS (
+                   SELECT 1 FROM public.delivery_revisions later
+                   WHERE later.environment_uid = r.environment_uid AND later.revision > r.revision) THEN 'superseded'
+               WHEN o.environment_uid IS NULL THEN 'none'
+               ELSE o.state
+           END::text,
+           CASE WHEN r.environment_uid IS NULL THEN 0 ELSE COALESCE(e.active_revision, 0) END::bigint
+    FROM unnest(p_environment_uids, p_placement_epochs, p_revisions) WITH ORDINALITY AS u(environment_uid, epoch, revision, n)
+    LEFT JOIN public.delivery_revisions r
+      ON r.environment_uid = u.environment_uid AND r.revision = u.revision AND r.cell_id = p_cell_id
+    LEFT JOIN public.delivery_operations o
+      ON o.environment_uid = r.environment_uid AND o.operation_id = r.operation_id
+    LEFT JOIN public.delivery_environments e
+      ON e.environment_uid = r.environment_uid
+    ORDER BY u.n;
+END
+$$;
+
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)

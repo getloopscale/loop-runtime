@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,6 +108,94 @@ func TestAgentNeverWritesAnOlderKey(t *testing.T) {
 	wantReply(t, roundOn(t, a, g, older), "fail", older, "the cell holds epoch 1 revision 5, above the command's epoch 1 revision 4")
 	if r := e.release(t); r.ResourceVersion != before.ResourceVersion {
 		t.Fatalf("the release changed for an older command")
+	}
+}
+
+// A newer command replaces a revision the operator admitted only once that revision's
+// operation ended, and the outcome is on the release first: the operator's candidate may be
+// that revision, and nothing else would ever tell the cell how it ended.
+func TestAgentRecordsTheOutcomeOfTheRevisionItReplaces(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{outcomes: map[string]string{e.id.EnvironmentUID: cellapi.CandidateInFlight}}
+	a := newAgent(t, g, nil)
+	first := e.command(1, 1, "one")
+	wantAck(t, e, first, roundOn(t, a, g, first))
+	e.admit(t)
+	second := e.command(1, 2, "two")
+	wantReply(t, roundOn(t, a, g, second), "defer", second, "the replaced epoch 1 revision 1 is in_flight, not ended")
+	if r := e.release(t); r.Spec.Revision != 1 || r.Status.CandidateOutcome != nil {
+		t.Fatalf("release at revision %d with outcome %+v, want revision 1 and no outcome", r.Spec.Revision, r.Status.CandidateOutcome)
+	}
+	if want := (cellapi.CandidateRef{PlacementEpoch: 1, Revision: 1}); len(g.candidates) != 1 || g.candidates[0] != want {
+		t.Fatalf("asked about %+v, want %+v", g.candidates, want)
+	}
+	g.mu.Lock()
+	g.outcomes[e.id.EnvironmentUID] = cellapi.CandidateFailed
+	g.mu.Unlock()
+	wantAck(t, e, second, roundOn(t, a, g, second))
+	r := e.release(t)
+	if want := (loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 1, Outcome: loopruntimev1.CandidateFailed}); r.Spec.Revision != 2 || r.Status.CandidateOutcome == nil || *r.Status.CandidateOutcome != want {
+		t.Fatalf("release at revision %d with outcome %+v, want revision 2 and %+v", r.Spec.Revision, r.Status.CandidateOutcome, want)
+	}
+	// The outcome of revision 1 is not revision 2's: once the operator admitted revision 2,
+	// the next command records revision 2's in its place.
+	e.admit(t)
+	g.mu.Lock()
+	g.outcomes[e.id.EnvironmentUID] = cellapi.CandidateCancelled
+	g.mu.Unlock()
+	third := e.command(1, 3, "three")
+	wantAck(t, e, third, roundOn(t, a, g, third))
+	r = e.release(t)
+	if want := (loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 2, Outcome: loopruntimev1.CandidateCancelled}); r.Spec.Revision != 3 || r.Status.CandidateOutcome == nil || *r.Status.CandidateOutcome != want {
+		t.Fatalf("release at revision %d with outcome %+v, want revision 3 and %+v", r.Spec.Revision, r.Status.CandidateOutcome, want)
+	}
+}
+
+// A revision the operator never admitted was never prepared: a newer command replaces it
+// without asking how its operation ended, as before any operator ran.
+func TestAgentReplacesARevisionTheOperatorNeverAdmitted(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{outcomes: map[string]string{e.id.EnvironmentUID: cellapi.CandidateInFlight}}
+	a := newAgent(t, g, nil)
+	for _, rev := range []int64{1, 2, 3} {
+		cmd := e.command(1, rev, fmt.Sprintf("revision %d", rev))
+		wantAck(t, e, cmd, roundOn(t, a, g, cmd))
+	}
+	if r := e.release(t); r.Status.CandidateOutcome != nil || len(g.candidates) != 0 {
+		t.Fatalf("outcome %+v recorded and %+v asked for revisions the operator never admitted", r.Status.CandidateOutcome, g.candidates)
+	}
+}
+
+// movedReader reads as the agent does, and from its second read of the release on hands it
+// back at a later revision: another write moved the release between the agent's reads.
+type movedReader struct {
+	client.Reader
+	reads *atomic.Int32
+}
+
+func (r movedReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := r.Reader.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if rel, ok := obj.(*loopruntimev1.EnvironmentRelease); ok && r.reads.Add(1) > 1 {
+		rel.Spec.Revision += 10
+	}
+	return nil
+}
+
+// The outcome is recorded on the release read; a release another write moved before the
+// agent read it again is left to the next claim, not replaced on that read.
+func TestAgentReplacesOnlyTheReleaseWhoseOutcomeItRecorded(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{outcomes: map[string]string{e.id.EnvironmentUID: cellapi.CandidateCancelled}}
+	first := e.command(1, 1, "one")
+	wantAck(t, e, first, roundOn(t, newAgent(t, g, nil), g, first))
+	e.admit(t)
+	moved := newAgent(t, g, func(c *deliveryagent.Config) { c.Reader = movedReader{Reader: agent, reads: &atomic.Int32{}} })
+	second := e.command(1, 2, "two")
+	wantReply(t, roundOn(t, moved, g, second), "defer", second, "the release holds epoch 1 revision 11 after recording the outcome of epoch 1 revision 1")
+	if r := e.release(t); r.Spec.Revision != 1 {
+		t.Fatalf("release at revision %d, want revision 1 left as it was", r.Spec.Revision)
 	}
 }
 
@@ -398,7 +487,7 @@ func TestAgentPacesItsClaims(t *testing.T) {
 
 func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 	ok := deliveryagent.Config{
-		CellID: cellID, PlatformNamespace: "p", Gateway: &gateway{}, Reader: agent, Writer: agent,
+		CellID: cellID, PlatformNamespace: "p", Gateway: &gateway{}, Reader: agent, Writer: agent, StatusWriter: agent.Status(),
 		Batch: 1, PollInterval: time.Second, MaxBackoff: time.Second, ReplyAttempts: 1,
 	}
 	if _, err := deliveryagent.New(ok); err != nil {
@@ -410,6 +499,7 @@ func TestNewRefusesAConfigurationItCannotRun(t *testing.T) {
 		"no gateway":       func(c *deliveryagent.Config) { c.Gateway = nil },
 		"no reader":        func(c *deliveryagent.Config) { c.Reader = nil },
 		"no writer":        func(c *deliveryagent.Config) { c.Writer = nil },
+		"no status writer": func(c *deliveryagent.Config) { c.StatusWriter = nil },
 		"no batch":         func(c *deliveryagent.Config) { c.Batch = 0 },
 		"no poll interval": func(c *deliveryagent.Config) { c.PollInterval = 0 },
 		"short backoff":    func(c *deliveryagent.Config) { c.MaxBackoff = time.Millisecond },

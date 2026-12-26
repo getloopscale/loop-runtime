@@ -241,6 +241,19 @@ func (e *env) release(t *testing.T) *loopruntimev1.EnvironmentRelease {
 	return r
 }
 
+// admit records the spec's revision as the intent, as the cell operator does once it holds
+// no other candidate.
+func (e *env) admit(t *testing.T) {
+	t.Helper()
+	operator := cell.As(t, celltest.ServiceAccount(celltest.OperatorSA))
+	r := e.release(t)
+	r.Status.Intent = &loopruntimev1.ReleaseIntent{Epoch: r.Spec.Epoch, Revision: r.Spec.Revision, Generation: r.Generation, SnapshotDigest: digest(r.Spec.Snapshot)}
+	r.Status.ObservedRevision = r.Spec.Revision
+	if err := operator.Status().Update(context.Background(), r); err != nil {
+		t.Fatalf("admit the release's revision: %v", err)
+	}
+}
+
 // call is one reply the gateway double received.
 type call struct {
 	route string
@@ -258,6 +271,25 @@ type gateway struct {
 	claimErr error
 	answers  []error
 	calls    []call
+	// outcomes is the outcome answered for each environment's candidate, and superseded for
+	// any other: the API ended every revision a newer command replaces. candidates records
+	// every candidate asked about.
+	outcomes   map[string]string
+	candidates []cellapi.CandidateRef
+}
+
+func (g *gateway) StatusVersions(_ context.Context, uids []string, candidates []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.candidates = append(g.candidates, candidates...)
+	outcomes := make([]cellapi.CandidateOutcome, len(uids))
+	for i, uid := range uids {
+		outcomes[i] = cellapi.CandidateOutcome{Outcome: cellapi.CandidateSuperseded}
+		if o, ok := g.outcomes[uid]; ok {
+			outcomes[i].Outcome = o
+		}
+	}
+	return make([]int64, len(uids)), outcomes, nil
 }
 
 func (g *gateway) Claim(context.Context, int32) ([]cellapi.Command, error) {
@@ -336,7 +368,7 @@ func (w *writer) Apply(ctx context.Context, obj runtime.ApplyConfiguration, opts
 func newAgent(t *testing.T, g *gateway, mutate func(*deliveryagent.Config)) *deliveryagent.Agent {
 	t.Helper()
 	cfg := deliveryagent.Config{
-		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent, Writer: agent,
+		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent, Writer: agent, StatusWriter: agent.Status(),
 		Batch: 4, PollInterval: time.Second, MaxBackoff: time.Minute, ReplyAttempts: 3,
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Log:   logr.Discard(),

@@ -13,21 +13,21 @@ GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
 GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
-GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore
+GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
 GRouteAfterTable GMinAfterRoute GDropAfterRoute GNoHttpScaledObject GWakeFirst GFenceFresh GStatusFenced""".split()
 SAFETY = """TypeOK NoForeignMutation NoResurrection NoStaleMutation NoFalseDeletion RetirementIsMonotonic
 NoLiveChildDeleted SingleScaleChain InterceptorRoutesItsHosts ScaleCapacity ScaleTransitionSafe StablePathAvailable NoTrafficCut
-WeightsFollowCertification CompensationRestoresContent ActiveContentKept""".split()
+WeightsFollowCertification CompensationRestoresContent ActiveContentKept KnownIsTheTerminal NoAbandonedActivation""".split()
 ACTION = "NoLateEffect NoLateDependent ExactSafeStepRecovery NoAdvanceBeforeRecert CertifiedIsCurrent PauseKept PauseRequestKept PauseAfterPromotion ActivationSound".split()
 
 SCEN = {
  # name: (mechanisms, NRev, NSteps, MaxLosses, NAttempts, Feasible, AssumeEvidence)
- 'activation':        (["revisions", "promote"], 3, 1, 0, 1, True, True),
- 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss"], 3, 1, 1, 1, True, True),
- 'compensation':      (["revisions", "promote", "worker"], 2, 1, 0, 1, True, True),
- 'compensation-deep': (["revisions", "promote", "worker", "leaders"], 3, 1, 0, 1, True, True),
+ 'activation':        (["revisions", "promote", "deadline"], 3, 1, 0, 1, True, True),
+ 'activation-deep':   (["revisions", "promote", "worker", "canary", "loss", "deadline"], 3, 1, 1, 1, True, True),
+ 'compensation':      (["revisions", "promote", "worker", "deadline"], 2, 1, 0, 1, True, True),
+ 'compensation-deep': (["revisions", "promote", "worker", "leaders", "deadline"], 3, 1, 0, 1, True, True),
  'traffic':           (["revisions", "promote", "traffic", "routers"], 2, 1, 0, 1, True, True),
  'traffic-deep':      (["revisions", "promote", "traffic", "routers"], 3, 1, 0, 1, True, True),
  'barrier':           (["b9", "deletion"], 2, 1, 0, 2, True, True),
@@ -55,7 +55,10 @@ SCEN = {
  'status':            (["revisions", "promote", "leaders", "status"], 2, 1, 0, 1, True, True),
  'pause':             (["promote", "canary", "pause", "loss"], 2, 1, 1, 1, True, True),
  'recovery':          (["revisions", "promote", "canary", "loss"], 3, 1, 1, 1, True, True),
- 'progress':          (["promote", "worker"], 2, 1, 0, 1, True, True),
+ 'progress':          (["promote", "worker", "deadline"], 2, 1, 0, 1, True, True),
+ # The same without the core's failure decision: a certification whose answer was lost
+ # leaves a compensated cell waiting on an operation nothing ends.
+ 'progress-nodeadline': (["promote", "worker"], 2, 1, 0, 1, True, True),
  'progress-clean':    (["revisions", "promote"], 3, 1, 0, 1, True, True),
  'scale-two':         (["scale"], 2, 1, 0, 1, True, True),
  'progress-deletion': (["b9", "deletion"], 2, 1, 0, 1, True, True),
@@ -172,6 +175,7 @@ MUTANTS = [
  ('GDecisionVersion', 'activation', 'inv', 'RetirementIsMonotonic', 'retirement written on a stale read'),
  ('GPreserveBoth', 'compensation', 'inv', 'NoLiveChildDeleted', 'candidate dropped before the answer'),
  ('GRequery', 'compensation', 'inv', 'NoLiveChildDeleted', 'lost answer taken as a rejection'),
+ ('GRequeryOutcome', 'compensation', 'inv', 'NoAbandonedActivation', 'the ACTIVE pointer read as the end of an operation still in flight'),
  ('GRestoreWorker', 'compensation', 'inv', 'CompensationRestoresContent', 'compensation leaves the candidate worker'),
  ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
@@ -200,6 +204,9 @@ def emit_all():
         comment='Executable intent without failures: converges for good and unprotected roots are retired.')
     cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
         comment='A transient failure: the intent ends active or compensated, serving its content.')
+    cfg('progress-resolve-without-deadline', 'progress-nodeadline', spec='FairSpec', props=['Resolves'],
+        expect='property:Resolves',
+        comment='Negative control: without the core ending an operation in flight, a lost answer and a compensation wait forever.')
     cfg('progress-compensate', 'progress', spec='FairSpec', feasible=False, props=['CompensationCompletes'],
         comment='Inexecutable intent: compensation completes with the confirmed content.')
     cfg('progress-compensate-without-restore', 'progress', spec='FairSpec', feasible=False, off=('GRestore',),
