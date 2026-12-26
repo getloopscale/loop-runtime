@@ -42,3 +42,15 @@ SELECT EXISTS (
 -- The environment's configuration version (migration delivery_configuration_operations), under the tenant's scope: what
 -- a request with a snapshot rendered now carries. Raises LD001 or LD006.
 SELECT delivery_configuration_version(@tenant_id::text, @environment_uid::uuid)::bigint AS configuration_version;
+
+-- name: LastActiveDeliveryRelease :one
+-- The release a rollback "to the previous release" of an environment registered for delivery
+-- brings back: the release of the environment's succeeded operation of the highest revision
+-- whose release is SUPERSEDED, which is the release that was ACTIVE last before the one that
+-- is now. A failed or cancelled operation's release never ran, and is never the answer.
+SELECT r.id AS release_id FROM delivery_operations o
+JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id
+WHERE o.tenant_id = @tenant_id AND o.environment_uid = @environment_uid
+  AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
+ORDER BY o.revision DESC
+LIMIT 1;

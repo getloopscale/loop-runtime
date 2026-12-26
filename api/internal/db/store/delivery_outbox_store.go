@@ -174,6 +174,32 @@ func (o *PostgresDeliveryOutbox) ReleaseHasDeliveryOperation(ctx context.Context
 	return named, nil
 }
 
+// LastActiveRelease is the release a rollback "to the previous release" of the environment
+// brings back: the release of its succeeded operation of the highest revision that is
+// SUPERSEDED (query LastActiveDeliveryRelease). False when no such release exists.
+func (o *PostgresDeliveryOutbox) LastActiveRelease(ctx context.Context, q db.DBTX, tenantID, environmentUID string) (string, bool, error) {
+	if q == nil {
+		return "", false, errors.New("delivery outbox: read the last active release: a connection is required")
+	}
+	env, err := parseDeliveryUUID("environment", environmentUID)
+	if err != nil {
+		return "", false, err
+	}
+	if tenantID == "" {
+		return "", false, fmt.Errorf("delivery outbox: the last active release of %s: no tenant: %w", environmentUID, ports.ErrDeliveryInvalidRequest)
+	}
+	id, err := generated.New().LastActiveDeliveryRelease(ctx, db.Generated(q), generated.LastActiveDeliveryReleaseParams{
+		TenantID: tenantID, EnvironmentUid: env,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, db.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, deliveryError("read the last active release of "+environmentUID, err)
+	}
+	return id, true, nil
+}
+
 // RecordRevision records the next revision of the environment and the command that
 // delivers it to the environment's cell, in tx: the revision, its snapshot and its command
 // commit together, or none of them does. The environment's row is locked until tx ends.

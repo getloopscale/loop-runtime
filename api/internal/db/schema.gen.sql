@@ -4978,6 +4978,8 @@ CREATE TABLE public.rollbacks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
     project_ref text,
+    operation_id uuid,
+    counted_at timestamp with time zone,
     CONSTRAINT rollbacks_status_check CHECK ((status = ANY (ARRAY['IN_PROGRESS'::text, 'SUCCEEDED'::text, 'FAILED'::text])))
 );
 

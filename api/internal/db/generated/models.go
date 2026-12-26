@@ -734,6 +734,7 @@ type Rollback struct {
 	FinishedAt    pgtype.Timestamptz `json:"finished_at"`
 	ProjectRef    *string            `json:"project_ref"`
 	OperationID   pgtype.UUID        `json:"operation_id"`
+	CountedAt     pgtype.Timestamptz `json:"counted_at"`
 }
 
 type ScaleSyncQueue struct {

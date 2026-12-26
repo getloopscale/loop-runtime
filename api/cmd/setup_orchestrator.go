@@ -402,6 +402,20 @@ func setupOrchestrator(
 		rollbackDeps.Renderer = releaseScaler
 		rollbackDeps.SavedScale = releaseScaler
 	}
+	// An environment registered for delivery rolls back through the outbox: a new revision
+	// with the target's render for the environment as it is now, which needs the scaler's
+	// render. Without one, such a rollback is refused as not wired.
+	operatorRollback := release.OperatorRollbackDeps{
+		Reader:   dbAdapter,
+		Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+		Pool:     dbAdapter.Pool,
+		Releases: stores.ReleaseStore,
+		Log:      rollbackLog,
+	}
+	if releaseScaler != nil {
+		operatorRollback.Render = releaseScaler
+	}
+	rollbackDeps.Operator = release.NewOperatorRollback(operatorRollback)
 	rollbackOrch := release.NewRollbackOrchestrator(rollbackDeps)
 	rollbackService := &releaseadapter.RollbackServiceAdapter{Orchestrator: rollbackOrch}
 	projectStore := &store.PostgresProjectStore{DB: dbAdapter}

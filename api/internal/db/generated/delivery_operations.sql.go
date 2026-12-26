@@ -153,6 +153,31 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 	return items, nil
 }
 
+const lastActiveDeliveryRelease = `-- name: LastActiveDeliveryRelease :one
+SELECT r.id AS release_id FROM delivery_operations o
+JOIN releases r ON r.tenant_id = o.tenant_id AND r.id = o.release_id
+WHERE o.tenant_id = $1 AND o.environment_uid = $2
+  AND o.state = 'succeeded' AND r.status = 'SUPERSEDED'
+ORDER BY o.revision DESC
+LIMIT 1
+`
+
+type LastActiveDeliveryReleaseParams struct {
+	TenantID       string      `json:"tenant_id"`
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+}
+
+// The release a rollback "to the previous release" of an environment registered for delivery
+// brings back: the release of the environment's succeeded operation of the highest revision
+// whose release is SUPERSEDED, which is the release that was ACTIVE last before the one that
+// is now. A failed or cancelled operation's release never ran, and is never the answer.
+func (q *Queries) LastActiveDeliveryRelease(ctx context.Context, db DBTX, arg LastActiveDeliveryReleaseParams) (string, error) {
+	row := db.QueryRow(ctx, lastActiveDeliveryRelease, arg.TenantID, arg.EnvironmentUid)
+	var release_id string
+	err := row.Scan(&release_id)
+	return release_id, err
+}
+
 const releaseHasDeliveryOperation = `-- name: ReleaseHasDeliveryOperation :one
 SELECT EXISTS (
     SELECT 1 FROM delivery_operations WHERE tenant_id = $1 AND release_id = $2
