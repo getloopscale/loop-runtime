@@ -1198,6 +1198,7 @@ CREATE FUNCTION public.delivery_reason_code_fits(p_transition text, p_reason_cod
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
     SELECT CASE p_transition
+        WHEN 'pending' THEN p_reason_code = ''
         WHEN 'in_flight' THEN p_reason_code = ''
         WHEN 'succeeded' THEN p_reason_code = ''
         WHEN 'failed' THEN p_reason_code IN ('SYNC_TIMEOUT',
