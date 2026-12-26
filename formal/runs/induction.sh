@@ -29,16 +29,23 @@
 #   empty runs every group. FORMAL_LIST_GROUPS=true prints the groups and runs
 #   nothing. FORMAL_LOG_DIR keeps every log (default: a temporary directory).
 #
-# Apalache is the release below, downloaded into formal/tools/.apalache (not
-# committed) and checked against its SHA-256. APALACHE_ARCHIVE names a copy of
-# the same archive to use instead of the download.
+# Apalache 0.63.0 is copied out of its official image, named by digest: the
+# digest names the bytes, so they cannot change under it, as the release asset
+# of tlaplus v1.8.0 did on 2026-12-24. The release archive is not used: its
+# GitHub release is mutable, and at 192 MB it is too large for formal/tools.
+# APALACHE_HOME names a directory with the same files, for a host without
+# docker (copy /opt/apalache out of the image once). Either way the launcher and
+# the jar are checked against the SHA-256 below before a check runs. The jar of
+# the image differs from the jar of the release archive in one class,
+# apalache/BuildInfo$.class (the build time); the other 31135 entries match.
 set -euo pipefail
 
 [ "${1:-}" = quick ] || { echo "usage: $0 quick" >&2; exit 2; }
 
 APALACHE_VERSION=0.63.0
-APALACHE_SHA256=a756e96af249bf33cd7629667a49472cb26ac8227c48583da139b414834d59df
-APALACHE_URL=https://github.com/apalache-mc/apalache/releases/download/v${APALACHE_VERSION}/apalache-${APALACHE_VERSION}.tgz
+APALACHE_IMAGE=ghcr.io/apalache-mc/apalache@sha256:9ae9b33e01a36c610f2caabc48c10794ad295b0feedebf60dc9f366e1c573199
+APALACHE_FILES_SHA256='f8d4643705369d0642d9345a479e7cc8b7929710dc966e7f9a374bf03e526fe4  bin/apalache-mc
+5474868102ae03475ecd1ecba8f85924a8ce752d2477d2443bb01136641dbd1f  lib/apalache.jar'
 
 # Apalache exit codes (apalache-mc --help, "exit codes"): 0 no error, 12 a
 # counterexample.
@@ -67,16 +74,15 @@ trap 'rm -rf "$work"' EXIT
 
 python3 "$here/configs.py" --check
 
-tools="$here/../tools/.apalache"
-archive=${APALACHE_ARCHIVE:-$tools/apalache-${APALACHE_VERSION}.tgz}
-if [ ! -f "$archive" ]; then
-  mkdir -p "$tools"
-  curl --fail --silent --show-error --location --retry 3 --output "$archive.part" "$APALACHE_URL"
-  mv "$archive.part" "$archive"
+apalache_home=${APALACHE_HOME:-}
+if [ -z "$apalache_home" ]; then
+  apalache_home="$work/apalache"
+  container=$(docker create --platform linux/amd64 "$APALACHE_IMAGE")
+  docker cp --quiet "$container:/opt/apalache" "$apalache_home"
+  docker rm "$container" >/dev/null
 fi
-echo "${APALACHE_SHA256}  ${archive}" | sha256sum --check --quiet
-tar -xzf "$archive" -C "$work"
-apalache="$work/apalache-${APALACHE_VERSION}/bin/apalache-mc"
+(cd "$apalache_home" && sha256sum --check --strict --quiet <<<"$APALACHE_FILES_SHA256")
+apalache="$apalache_home/bin/apalache-mc"
 java -version 2>&1 | head -1
 echo "Apalache ${APALACHE_VERSION}"
 
@@ -96,7 +102,7 @@ run() {
   log="$logs/${constants}-${kind/:/-}.log"
   status=0
   (cd "$here" && sha256sum WorkflowRun.tla WorkflowRunInduction.tla MCWorkflowRunInduction.tla) > "$log"
-  # The launcher runs $APALACHE_JAR when it is set: unset, it runs the JAR of the checked archive.
+  # The launcher runs $APALACHE_JAR when it is set: unset, it runs the checked jar.
   (cd "$here" && timeout --kill-after=30 "${APALACHE_MINUTES:-30}m" env -u APALACHE_JAR "$apalache" \
     --out-dir="$work/out/${constants}-${kind}" --run-dir="$work/run/${constants}-${kind}" \
     check --cinit="$constants" --init="$init" --next=Next --inv="$inv" --length="$length" \
