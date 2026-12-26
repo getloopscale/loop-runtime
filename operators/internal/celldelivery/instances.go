@@ -123,9 +123,10 @@ func Rewrite(s Snapshot, p Placement) ([]SnapshotObject, error) {
 		}
 		rw.owner[key] = o.Root
 	}
-	// A ScaledObject's name is the canonical one of its Deployment's instance.
+	// A ScaledObject the cell names per root takes the canonical name of its Deployment's
+	// instance. One of a component root keeps its name, as its Deployment does.
 	for key, root := range rw.owner {
-		if key.kind != kindScaledObject {
+		if _, perRoot := rw.renamed[key]; key.kind != kindScaledObject || !perRoot {
 			continue
 		}
 		target, err := rw.scaleTarget(s, key, root)
