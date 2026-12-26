@@ -6,9 +6,12 @@ package openbaorestore
 import (
 	"context"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 const runningConfig = `
@@ -50,6 +53,7 @@ type vault struct {
 	copyShort, copyExtra int64
 	copyCorrupt          bool
 	checkErr             error
+	sourceErr            error
 }
 
 func newVault() *vault {
@@ -107,9 +111,11 @@ func (v *vault) RunSnapshotJob(context.Context, string, time.Duration) error {
 
 func (v *vault) Snapshots(context.Context) ([]Snapshot, error) { return v.listing, nil }
 
-func (v *vault) CopySnapshot(_ context.Context, key, _, _ string) error {
-	v.copied = key
-	return nil
+func (v *vault) Source(context.Context) (Source, error) {
+	if v.sourceErr != nil {
+		return Source{}, v.sourceErr
+	}
+	return Source{Bucket: "loop-runtime-test-openbao-backups-000000000000", DownloadImage: "public.ecr.aws/aws-cli/aws-cli:2.32.0@sha256:4255"}, nil
 }
 
 // CheckCopy reports the copied snapshot: the bucket's size, less what the copy lost and
@@ -132,7 +138,18 @@ func (v *vault) CheckCopy(context.Context, string, string) (CopyCheck, error) {
 	return check, nil
 }
 
-func (v *vault) Apply(_ context.Context, m []byte) error { v.applied = string(m); v.scratchUp = true; return nil }
+// Apply starts the scratch server, whose init container downloads the object its manifest
+// names: that object is the one the restore sees.
+func (v *vault) Apply(_ context.Context, m []byte) error {
+	v.applied = string(m)
+	v.scratchUp = true
+	if k := downloadedKey.FindStringSubmatch(v.applied); k != nil {
+		v.copied = k[1]
+	}
+	return nil
+}
+
+var downloadedKey = regexp.MustCompile(`"s3://loop-runtime-test-openbao-backups-000000000000/([^"]+)"`)
 
 func (v *vault) WaitReady(context.Context, string, time.Duration) error { return nil }
 
@@ -282,6 +299,93 @@ func TestRunStopsWhenTheCopyCannotBeChecked(t *testing.T) {
 	}
 }
 
+// The scratch server downloads the snapshot itself, as a ServiceAccount whose role only reads
+// the snapshots, so no kubectl exec stream carries it (#1691).
+func TestScratchServerDownloadsTheSnapshotAsItsOwnServiceAccount(t *testing.T) {
+	v := newVault()
+	report, err := Run(context.Background(), v, opts(v))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var pod struct {
+		Kind string
+		Spec struct {
+			ServiceAccountName string `yaml:"serviceAccountName"`
+			InitContainers     []struct {
+				Name         string
+				Image        string
+				Command      []string
+				VolumeMounts []struct {
+					Name      string
+					MountPath string `yaml:"mountPath"`
+				} `yaml:"volumeMounts"`
+				SecurityContext struct {
+					ReadOnlyRootFilesystem bool `yaml:"readOnlyRootFilesystem"`
+				} `yaml:"securityContext"`
+			} `yaml:"initContainers"`
+		}
+	}
+	for _, doc := range strings.Split(v.applied, "\n---\n") {
+		if err := yaml.Unmarshal([]byte(doc), &pod); err != nil {
+			t.Fatalf("the scratch manifest does not parse: %v\n%s", err, doc)
+		}
+		if pod.Kind == "Pod" {
+			break
+		}
+	}
+	if pod.Kind != "Pod" {
+		t.Fatalf("the scratch manifest has no Pod:\n%s", v.applied)
+	}
+	if pod.Spec.ServiceAccountName != DrillServiceAccount || DrillServiceAccount != "openbao-restore-drill" {
+		t.Errorf("the scratch server runs as %q, want openbao-restore-drill, whose role only reads the snapshots", pod.Spec.ServiceAccountName)
+	}
+	if len(pod.Spec.InitContainers) != 1 {
+		t.Fatalf("init containers = %+v, want the one download", pod.Spec.InitContainers)
+	}
+	dl := pod.Spec.InitContainers[0]
+	want := []string{"aws", "s3", "cp", "--only-show-errors", "s3://loop-runtime-test-openbao-backups-000000000000/" + report.Snapshot, snapshotPath}
+	if dl.Image != "public.ecr.aws/aws-cli/aws-cli:2.32.0@sha256:4255" || strings.Join(dl.Command, " ") != strings.Join(want, " ") {
+		t.Errorf("download = %s %q, want the CronJob's AWS CLI running %q", dl.Image, dl.Command, want)
+	}
+	mounts := map[string]string{}
+	for _, m := range dl.VolumeMounts {
+		mounts[m.MountPath] = m.Name
+	}
+	if mounts["/work"] != "work" || mounts["/tmp"] != "tmp" || !dl.SecurityContext.ReadOnlyRootFilesystem {
+		t.Errorf("download mounts %v, read-only root %v: want /work shared with the server and /tmp for the CLI", mounts, dl.SecurityContext.ReadOnlyRootFilesystem)
+	}
+	if v.copied != report.Snapshot {
+		t.Errorf("the scratch server downloaded %q, want the snapshot taken after the marker, %q", v.copied, report.Snapshot)
+	}
+}
+
+func TestRunStopsWhenTheSourceCannotBeRead(t *testing.T) {
+	v := newVault()
+	v.sourceErr = errors.New("the CronJob has no container with S3_URI")
+	_, err := Run(context.Background(), v, opts(v))
+	if err == nil || !strings.Contains(err.Error(), "the CronJob has no container with S3_URI") {
+		t.Fatalf("Run = %v, want the source's error", err)
+	}
+	if v.applied != "" {
+		t.Error("the scratch server was created with no bucket to download from")
+	}
+}
+
+func TestRunRefusesASnapshotKeyThatIsNotAPlainObjectName(t *testing.T) {
+	for _, key := range []string{`openbao-1.snap" ; touch /x "`, "openbao-1.snap\n  - name: other", "../openbao-1.snap", ""} {
+		v := newVault()
+		v.skipUpload = true
+		v.listing = []Snapshot{{Key: key, LastModified: v.clock.Add(time.Hour), Size: 92888}}
+		_, err := Run(context.Background(), v, opts(v))
+		if !errors.Is(err, ErrSnapshotKey) {
+			t.Errorf("Run with key %q = %v, want ErrSnapshotKey", key, err)
+		}
+		if v.scratchUp || v.applied != "" {
+			t.Errorf("key %q reached the scratch manifest", key)
+		}
+	}
+}
+
 func TestSealStanzaKeepsNestedBlocksAndRefusesAConfigWithoutOne(t *testing.T) {
 	got, err := SealStanza(runningConfig)
 	if err != nil {
@@ -295,11 +399,15 @@ func TestSealStanzaKeepsNestedBlocksAndRefusesAConfigWithoutOne(t *testing.T) {
 	}
 }
 
-func TestBucketOfCronJobReadsTheUploadDestination(t *testing.T) {
-	raw := []byte(`{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"upload","env":[{"name":"S3_URI","value":"s3://loop-runtime-staging-openbao-backups-000000000000/"}]}]}}}}}}`)
-	bucket, prefix, err := BucketOfCronJob(raw)
-	if err != nil || bucket != "loop-runtime-staging-openbao-backups-000000000000" || prefix != "" {
-		t.Errorf("BucketOfCronJob = %q, %q, %v", bucket, prefix, err)
+func TestSourceOfCronJobReadsTheUploadDestinationAndItsImage(t *testing.T) {
+	raw := []byte(`{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"upload","image":"public.ecr.aws/aws-cli/aws-cli:2.32.0@sha256:4255","env":[{"name":"S3_URI","value":"s3://loop-runtime-staging-openbao-backups-000000000000/"}]}]}}}}}}`)
+	src, prefix, err := SourceOfCronJob(raw)
+	if err != nil || src.Bucket != "loop-runtime-staging-openbao-backups-000000000000" || prefix != "" || src.DownloadImage != "public.ecr.aws/aws-cli/aws-cli:2.32.0@sha256:4255" {
+		t.Errorf("SourceOfCronJob = %+v, %q, %v", src, prefix, err)
+	}
+	noImage := []byte(`{"spec":{"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"upload","env":[{"name":"S3_URI","value":"s3://b/"}]}]}}}}}}`)
+	if _, _, err := SourceOfCronJob(noImage); err == nil {
+		t.Error("SourceOfCronJob took an upload container without an image: the scratch server would have no CLI to download with")
 	}
 }
 
