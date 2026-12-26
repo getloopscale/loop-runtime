@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,13 +46,14 @@ var rootGVR = schema.GroupVersionResource{Group: loopruntimev1.GroupVersion.Grou
 var nextRevisionContent = strings.Repeat("b", 64)
 
 // nextSnapshot is the fixture's next revision: root web with nextRevisionContent and the
-// ConfigMap web-config-2 hanging from it, an object of its own name.
+// PodDisruptionBudget web-config-2 hanging from it, an object of its own name.
 func nextSnapshot(t *testing.T, namespace string) []byte {
 	t.Helper()
 	return snapshotWith(t, namespace, nextRevisionContent, "web-config-2")
 }
 
-// snapshotWith is a snapshot of root web with content, and the ConfigMap object hanging from it.
+// snapshotWith is a snapshot of root web with content, and the PodDisruptionBudget object hanging
+// from it. A kind the renderer emits: the cell refuses a snapshot of any other.
 func snapshotWith(t *testing.T, namespace, content, object string) []byte {
 	t.Helper()
 	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
@@ -60,7 +61,8 @@ func snapshotWith(t *testing.T, namespace, content, object string) []byte {
 		Roots: []celldelivery.SnapshotRoot{{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent,
 			Content: content, RefersTo: []string{}}},
 		Objects: []celldelivery.SnapshotObject{{Root: "web", Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": object, "namespace": namespace}, "data": map[string]any{"a": "2"}}}},
+			"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": map[string]any{"name": object, "namespace": namespace},
+			"spec": map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"a": "2"}}}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -192,8 +194,8 @@ func TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated(t *testin
 			if rec.Protected()["web-r1"] {
 				t.Fatal("web-r1 of the abandoned revision is still protected")
 			}
-			cm := &corev1.ConfigMap{}
-			if err := admin.Get(ctx, client.ObjectKey{Namespace: f.release.Namespace, Name: "web-config-2"}, cm); err != nil {
+			pdb := &policyv1.PodDisruptionBudget{}
+			if err := admin.Get(ctx, client.ObjectKey{Namespace: f.release.Namespace, Name: "web-config-2"}, pdb); err != nil {
 				t.Fatalf("revision 2's object: %v", err)
 			}
 			if c := f.controllerOf(t); c == nil || c.UID != f.rootRecord(t, "web-r1").UID {

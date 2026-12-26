@@ -673,7 +673,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
-		Cause:    "ConfigMap \"web-config\" is invalid"},
+		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
 	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tfor _, o := range objects {", To: "\tobjects = snap.Objects\n\tfor _, o := range objects {"}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
