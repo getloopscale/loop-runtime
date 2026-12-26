@@ -4,10 +4,12 @@
 package cellgateway_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -46,6 +48,65 @@ func TestGatewayTrustsTheClientCABundleOnDisk(t *testing.T) {
 		if got := status(g.client(&newCert)); got != 0 {
 			t.Fatalf("with a broken bundle, handshake %d: status %d, want it refused", attempt, got)
 		}
+	}
+}
+
+// A rotation can leave the bundle with the same size and the same modification time, when
+// it lands in the same tick of the file clock: the gateway tells the bundles apart by what
+// they hold, so the CA that left is no longer trusted.
+func TestGatewayReloadsABundleThatKeptItsSizeAndTime(t *testing.T) {
+	dir := t.TempDir()
+	server := cellapitest.NewCA(t, "server")
+	_, certPEM, keyPEM := server.Issue(t, cellapitest.ServerLeaf())
+	old, next := cellapitest.NewCA(t, "cells"), cellapitest.NewCA(t, "cells-next")
+	// Trailing newlines after the PEM block load the same; they make the two bundles one size.
+	size := max(len(old.PEM), len(next.PEM))
+	padded := func(pemBytes []byte) []byte {
+		return append(bytes.Clone(pemBytes), bytes.Repeat([]byte("\n"), size-len(pemBytes))...)
+	}
+	bundle := cellapitest.WriteFile(t, dir, "ca.crt", padded(old.PEM))
+	creds := &cellgateway.FileCredentials{
+		CertFile:     cellapitest.WriteFile(t, dir, "tls.crt", certPEM),
+		KeyFile:      cellapitest.WriteFile(t, dir, "tls.key", keyPEM),
+		ClientCAFile: bundle,
+	}
+	if err := creds.Load(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cellapitest.WriteFile(t, dir, "ca.crt", padded(next.PEM))
+	if err := os.Chtimes(bundle, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("the rotated bundle is %d bytes at %v, want the %d bytes at %v of the first", after.Size(), after.ModTime(), before.Size(), before.ModTime())
+	}
+	pool, err := creds.ClientCAs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted := func(ca *cellapitest.CA) bool {
+		t.Helper()
+		cert, _, _ := ca.Issue(t, cellapitest.CellLeaf(trustDomain, "cell-0"))
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+		return err == nil
+	}
+	if trusted(old) {
+		t.Error("a certificate of the CA that left the bundle is still trusted")
+	}
+	if !trusted(next) {
+		t.Error("a certificate of the CA now in the bundle is not trusted")
 	}
 }
 

@@ -1,0 +1,1 @@
+The cell gateway reloads its key pair and client CA bundle when their content changes, not only their size or modification time, so a rotation that keeps the bundle's size and lands in the same tick of the file clock no longer leaves a removed CA trusted. (#1680)
