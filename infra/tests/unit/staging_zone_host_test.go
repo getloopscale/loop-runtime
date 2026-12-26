@@ -109,7 +109,7 @@ func TestTheStagingEndOfTheZoneLinkTakesTheTunnelFromTheZoneHostOnly(t *testing.
 	for _, want := range []string{
 		"ufw allow proto udp from " + stagingVar(t, "ZONE_HOST_PUBLIC_IP") + " to any port 51821",
 		"ufw allow in on wg-hosts proto udp from 10.78.0.2 to 10.78.0.1 port 4789",
-		"systemctl restart wg-quick@wg-hosts",
+		"systemctl start wg-quick@wg-hosts",
 	} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("link did not run %q:\n%s", want, calls)
@@ -251,6 +251,9 @@ func TestTheZoneLinkLeavesAnUnchangedRunningTunnelAlone(t *testing.T) {
 	if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
+	if !strings.Contains(s.calls(), "ufw prepend allow in on wg-hosts proto tcp from 10.78.0.1 to 10.78.0.2 port 22") {
+		t.Errorf("the zone end does not take the provisioner's ssh over the tunnel first:\n%s", s.calls())
+	}
 	if err := os.WriteFile(filepath.Join(s.dir, "active"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +263,7 @@ func TestTheZoneLinkLeavesAnUnchangedRunningTunnelAlone(t *testing.T) {
 	if out, err := s.runArgs("zone-host/zone-host.sh", link, root); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if strings.Contains(s.calls(), "systemctl restart") {
+	if strings.Contains(s.calls(), "systemctl start") || strings.Contains(s.calls(), "systemctl stop") {
 		t.Errorf("an unchanged running tunnel was restarted:\n%s", s.calls())
 	}
 }
