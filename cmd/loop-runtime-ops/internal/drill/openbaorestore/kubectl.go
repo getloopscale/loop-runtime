@@ -103,19 +103,25 @@ func (k Kubectl) RunSnapshotJob(ctx context.Context, job string, timeout time.Du
 	return nil
 }
 
-// bucket is the CronJob's upload destination, read from its own env so the drill and
-// the CronJob cannot name different buckets.
-func (k Kubectl) bucket(ctx context.Context) (bucket, prefix string, err error) {
+// source is the CronJob's upload destination and the image of its upload container, read
+// from the CronJob itself so the drill and the CronJob cannot name different buckets.
+func (k Kubectl) source(ctx context.Context) (src Source, prefix string, err error) {
 	out, err := k.kubectl(ctx, nil, "get", "cronjob", k.CronJob, "-o", "json")
 	if err != nil {
-		return "", "", err
+		return Source{}, "", err
 	}
-	return BucketOfCronJob([]byte(out))
+	return SourceOfCronJob([]byte(out))
 }
 
-// BucketOfCronJob returns the bucket and key prefix of the S3_URI of a CronJob's upload
-// container.
-func BucketOfCronJob(raw []byte) (bucket, prefix string, err error) {
+// Source is where the scratch server downloads a snapshot from.
+func (k Kubectl) Source(ctx context.Context) (Source, error) {
+	src, _, err := k.source(ctx)
+	return src, err
+}
+
+// SourceOfCronJob returns the bucket and key prefix of the S3_URI of a CronJob's upload
+// container, with that container's image: the AWS CLI the scratch server downloads with.
+func SourceOfCronJob(raw []byte) (src Source, prefix string, err error) {
 	var cj struct {
 		Spec struct {
 			JobTemplate struct {
@@ -123,8 +129,9 @@ func BucketOfCronJob(raw []byte) (bucket, prefix string, err error) {
 					Template struct {
 						Spec struct {
 							Containers []struct {
-								Name string `json:"name"`
-								Env  []struct {
+								Name  string `json:"name"`
+								Image string `json:"image"`
+								Env   []struct {
 									Name  string `json:"name"`
 									Value string `json:"value"`
 								} `json:"env"`
@@ -136,7 +143,7 @@ func BucketOfCronJob(raw []byte) (bucket, prefix string, err error) {
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(raw, &cj); err != nil {
-		return "", "", fmt.Errorf("decode the CronJob: %w", err)
+		return Source{}, "", fmt.Errorf("decode the CronJob: %w", err)
 	}
 	for _, c := range cj.Spec.JobTemplate.Spec.Template.Spec.Containers {
 		for _, e := range c.Env {
@@ -145,22 +152,25 @@ func BucketOfCronJob(raw []byte) (bucket, prefix string, err error) {
 			}
 			rest, ok := strings.CutPrefix(e.Value, "s3://")
 			if !ok || rest == "" {
-				return "", "", fmt.Errorf("S3_URI %q is not an s3:// URI", e.Value)
+				return Source{}, "", fmt.Errorf("S3_URI %q is not an s3:// URI", e.Value)
 			}
-			bucket, prefix, _ = strings.Cut(rest, "/")
-			return bucket, prefix, nil
+			if c.Image == "" {
+				return Source{}, "", fmt.Errorf("the CronJob's container %s has no image to download with", c.Name)
+			}
+			bucket, prefix, _ := strings.Cut(rest, "/")
+			return Source{Bucket: bucket, DownloadImage: c.Image}, prefix, nil
 		}
 	}
-	return "", "", errors.New("the CronJob has no container with S3_URI")
+	return Source{}, "", errors.New("the CronJob has no container with S3_URI")
 }
 
 // Snapshots lists the bucket under the CronJob's prefix.
 func (k Kubectl) Snapshots(ctx context.Context) ([]Snapshot, error) {
-	bucket, prefix, err := k.bucket(ctx)
+	src, prefix, err := k.source(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := run(ctx, nil, "aws", "s3api", "list-objects-v2", "--bucket", bucket, "--prefix", prefix, "--output", "json")
+	out, err := run(ctx, nil, "aws", "s3api", "list-objects-v2", "--bucket", src.Bucket, "--prefix", prefix, "--output", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -190,25 +200,6 @@ func parseListing(raw []byte) ([]Snapshot, error) {
 		out = append(out, Snapshot{Key: c.Key, LastModified: t, Size: c.Size})
 	}
 	return out, nil
-}
-
-// CopySnapshot downloads the object and streams it into the pod.
-func (k Kubectl) CopySnapshot(ctx context.Context, key, pod, path string) error {
-	bucket, _, err := k.bucket(ctx)
-	if err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, "aws", "s3", "cp", "--only-show-errors", "s3://"+bucket+"/"+key, "-")
-	var data, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &data, &stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("download s3://%s/%s: %w: %s", bucket, key, err, strings.TrimSpace(stderr.String()))
-	}
-	if data.Len() == 0 {
-		return fmt.Errorf("s3://%s/%s is empty", bucket, key)
-	}
-	_, err = k.kubectl(ctx, data.Bytes(), "exec", "-i", pod, "--", "sh", "-c", "cat > "+path)
-	return err
 }
 
 // copyCheckScript runs in the scratch server on its copy of a snapshot, the file $1. It

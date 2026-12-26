@@ -5,15 +5,17 @@
 // CronJob uploads (infra/helm/openbao-snapshot-agent). It writes a marker secret to the
 // running vault, runs the CronJob once, takes the snapshot that run uploaded from the
 // bucket, restores it into a scratch OpenBao server that unseals with the same seal,
-// and reads the marker back from the scratch server. The running vault is only written
-// to (one kv secret); the scratch server keeps its data in an emptyDir and is deleted at
-// the end.
+// and reads the marker back from the scratch server. The scratch server downloads the
+// snapshot itself, as a ServiceAccount whose role only reads the snapshots. The running
+// vault is only written to (one kv secret); the scratch server keeps its data in an
+// emptyDir and is deleted at the end.
 package openbaorestore
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -25,6 +27,12 @@ const (
 	MarkerPath  = "restore-drill/marker"
 	// ScratchName names the scratch server's Pod and ConfigMap.
 	ScratchName = "openbao-restore-drill"
+	// DrillServiceAccount is the scratch server's ServiceAccount (the openbao-snapshot-agent
+	// chart). Its IRSA role, infra-live's identity/secrets-openbao-restore-drill, reads the
+	// snapshots and nothing else of the bucket.
+	DrillServiceAccount = "openbao-restore-drill"
+	// snapshotPath is where the scratch server's init container downloads the snapshot.
+	snapshotPath = "/work/drill.snap"
 )
 
 var (
@@ -37,7 +45,14 @@ var (
 	// ErrIncompleteCopy: the copy of the snapshot in the scratch server is not the object
 	// in the bucket.
 	ErrIncompleteCopy = errors.New("the copy of the snapshot in the scratch server is not the one in the bucket")
+	// ErrSnapshotKey: the newest object's key is not a plain object name, and it would be
+	// written into the scratch server's manifest.
+	ErrSnapshotKey = errors.New("the snapshot's key is not a plain object name")
 )
+
+// plainKey is an object key the scratch manifest can carry as it is: no quote, space or line
+// break, and every path segment starts with a letter or digit, so none is a parent directory.
+var plainKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 
 // Snapshot is one object the CronJob uploaded.
 type Snapshot struct {
@@ -58,8 +73,9 @@ type Platform interface {
 	RunSnapshotJob(ctx context.Context, job string, timeout time.Duration) error
 	// Snapshots lists the objects in the CronJob's bucket.
 	Snapshots(ctx context.Context) ([]Snapshot, error)
-	// CopySnapshot copies an object of the bucket into a file of a pod.
-	CopySnapshot(ctx context.Context, key, pod, path string) error
+	// Source is where the scratch server downloads a snapshot from: the CronJob's bucket,
+	// with the AWS CLI image its upload container runs.
+	Source(ctx context.Context) (Source, error)
 	// CheckCopy reports, from inside the pod, the size of the file at path and whether the
 	// archive opens and its SHA256SUMS match the files it holds.
 	CheckCopy(ctx context.Context, pod, path string) (CopyCheck, error)
@@ -83,6 +99,12 @@ type Options struct {
 	// RunID identifies the marker; the caller derives it from the clock.
 	RunID string
 	Now   func() time.Time
+}
+
+// Source is the bucket the snapshots are in and the image that downloads one.
+type Source struct {
+	Bucket        string
+	DownloadImage string
 }
 
 // CopyCheck is what the scratch server found in its copy of a snapshot.
@@ -142,6 +164,13 @@ func Run(ctx context.Context, p Platform, opts Options) (report Report, err erro
 		return report, fmt.Errorf("%w (%d objects, marker at %s)", ErrNoSnapshot, len(objects), markedAt.Format(time.RFC3339))
 	}
 	report.Snapshot, report.SnapshotBytes = snap.Key, snap.Size
+	if !plainKey.MatchString(snap.Key) {
+		return report, fmt.Errorf("%w: %q", ErrSnapshotKey, snap.Key)
+	}
+	src, err := p.Source(ctx)
+	if err != nil {
+		return report, fmt.Errorf("find where the scratch server downloads %s from: %w", snap.Key, err)
+	}
 
 	if err := p.DeleteScratch(ctx); err != nil {
 		return report, fmt.Errorf("remove a scratch server left by an earlier run: %w", err)
@@ -155,7 +184,7 @@ func Run(ctx context.Context, p Platform, opts Options) (report Report, err erro
 		}
 	}()
 	start = now()
-	if err := p.Apply(ctx, ScratchManifest(opts.Image, seal)); err != nil {
+	if err := p.Apply(ctx, ScratchManifest(opts.Image, seal, src, snap.Key)); err != nil {
 		return report, fmt.Errorf("create the scratch server: %w", err)
 	}
 	if err := p.WaitReady(ctx, ScratchName, opts.Timeout); err != nil {
@@ -183,14 +212,11 @@ func Run(ctx context.Context, p Platform, opts Options) (report Report, err erro
 	}); err != nil {
 		return report, fmt.Errorf("the scratch server elected no leader: %w", err)
 	}
-	const path = "/work/drill.snap"
-	if err := p.CopySnapshot(ctx, snap.Key, ScratchName, path); err != nil {
-		return report, fmt.Errorf("copy %s into the scratch server: %w", snap.Key, err)
-	}
-	// The copy crosses a kubectl exec stream, which has handed the server a cut file
-	// (#1691). The restore starts only from a copy of the bucket's size whose archive
-	// opens and matches its own SHA256SUMS: a copy that does not is not the backup.
-	check, err := p.CheckCopy(ctx, ScratchName, path)
+	// The scratch server's init container downloaded the snapshot from the bucket before the
+	// server started; no kubectl exec stream carries it (#1691). The restore starts only from
+	// a copy of the bucket's size whose archive opens and matches its own SHA256SUMS: a copy
+	// that does not is not the backup.
+	check, err := p.CheckCopy(ctx, ScratchName, snapshotPath)
 	if err != nil {
 		return report, fmt.Errorf("check the copy of %s in the scratch server: %w", snap.Key, err)
 	}
@@ -203,7 +229,7 @@ func Run(ctx context.Context, p Platform, opts Options) (report Report, err erro
 		return report, fmt.Errorf("%w: %s has %d bytes in the scratch server and %d bytes in the bucket, and its SHA256SUMS %s",
 			ErrIncompleteCopy, snap.Key, check.Bytes, snap.Size, sums)
 	}
-	if _, err := p.Bao(ctx, ScratchName, scratchToken, "operator", "raft", "snapshot", "restore", "-force", path); err != nil {
+	if _, err := p.Bao(ctx, ScratchName, scratchToken, "operator", "raft", "snapshot", "restore", "-force", snapshotPath); err != nil {
 		return report, fmt.Errorf("restore %s: %w", snap.Key, err)
 	}
 	if err := waitStatus(ctx, p, opts, unsealed); err != nil {
@@ -322,9 +348,12 @@ func rootTokenOf(initJSON string) (string, error) {
 }
 
 // ScratchManifest is the scratch server: one Raft node on an emptyDir, a plain listener
-// on loopback only (the drill reaches it by exec), and the running server's seal. It
-// runs as the running server's ServiceAccount and reads the same seal credentials.
-func ScratchManifest(image, seal string) []byte {
+// on loopback only (the drill reaches it by exec), and the running server's seal. Its init
+// container downloads the snapshot key from the source's bucket into /work with the
+// CronJob's AWS CLI. It runs as DrillServiceAccount, whose IRSA role reads the snapshots
+// and, where the seal authenticates with IRSA, unwraps with the unseal key. Where the
+// seal authenticates with an access key (staging), it reads the running server's.
+func ScratchManifest(image, seal string, src Source, key string) []byte {
 	indented := "    " + strings.ReplaceAll(strings.TrimSpace(seal), "\n", "\n    ")
 	return []byte(`apiVersion: v1
 kind: ConfigMap
@@ -354,7 +383,7 @@ metadata:
   labels:
     app.kubernetes.io/name: ` + ScratchName + `
 spec:
-  serviceAccountName: openbao
+  serviceAccountName: ` + DrillServiceAccount + `
   restartPolicy: Never
   securityContext:
     runAsNonRoot: true
@@ -363,6 +392,23 @@ spec:
     fsGroup: 1000
     seccompProfile:
       type: RuntimeDefault
+  initContainers:
+    - name: download
+      image: ` + src.DownloadImage + `
+      command: ["aws", "s3", "cp", "--only-show-errors", "s3://` + src.Bucket + `/` + key + `", "` + snapshotPath + `"]
+      env:
+        - name: AWS_REGION
+          value: us-east-1
+        - name: HOME
+          value: /tmp
+      volumeMounts:
+        - {name: work, mountPath: /work}
+        - {name: tmp, mountPath: /tmp}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
   containers:
     - name: openbao
       image: ` + image + `
@@ -392,6 +438,8 @@ spec:
     - name: data
       emptyDir: {}
     - name: work
+      emptyDir: {}
+    - name: tmp
       emptyDir: {}
 `)
 }

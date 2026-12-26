@@ -5,7 +5,10 @@
 # in through the `kubernetes` auth mount as role bao-snapshot (openbao-init authRoles)
 # and saves a Raft snapshot to a shared emptyDir. `upload`, the AWS CLI, copies it to the
 # bucket as the IRSA role on the ServiceAccount. The bucket's lifecycle rule expires old
-# snapshots (infra-live _envcommon/storage-s3.hcl, openbao-backups).
+# snapshots (infra-live _envcommon/storage-s3.hcl, openbao-backups). The chart also creates
+# openbao-restore-drill, the ServiceAccount the restore drill's scratch server downloads a
+# snapshot as, under a role that only reads them (infra-live
+# identity/secrets-openbao-restore-drill).
 #
 # Pre-reqs: auth/kubernetes/config written (infra/staging/openbao.sh does it on staging),
 # the bucket and the IRSA role (infra-live identity/secrets-openbao-snapshot).
@@ -13,5 +16,5 @@ apiVersion: v2
 name: openbao-snapshot-agent
 description: Hourly OpenBao Raft snapshots uploaded to S3 under an IRSA role.
 type: application
-version: 0.2.0
+version: 0.3.0
 appVersion: "2.5.4"
