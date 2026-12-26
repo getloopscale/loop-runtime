@@ -36,6 +36,13 @@ type dogfoodPreflightReport struct {
 // the seed script is never run. It returns the parsed report and the exit code.
 func runDogfoodPreflight(t *testing.T, kubectlBody string) (dogfoodPreflightReport, int) {
 	t.Helper()
+	return runDogfoodPreflightWith(t, kubectlBody, "--json")
+}
+
+// runDogfoodPreflightWith is runDogfoodPreflight with the script's arguments. Without
+// --json the script also writes its log to stderr, and prints the report indented.
+func runDogfoodPreflightWith(t *testing.T, kubectlBody string, args ...string) (dogfoodPreflightReport, int) {
+	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("preflight.sh needs python3")
 	}
@@ -63,7 +70,7 @@ func runDogfoodPreflight(t *testing.T, kubectlBody string) (dogfoodPreflightRepo
 		t.Fatal(err)
 	}
 
-	run := exec.Command("bash", filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/preflight.sh"), "--json")
+	run := exec.Command("bash", append([]string{filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/preflight.sh")}, args...)...)
 	run.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "HOME="+home)
 	var stderr strings.Builder
 	run.Stderr = &stderr
@@ -165,6 +172,65 @@ esac
 	for _, r := range results {
 		if r.Status != "FAIL" || !strings.Contains(r.Evidence, "could not list pods") {
 			t.Errorf("T0.1 = %+v, want FAIL saying the pods could not be listed", r)
+		}
+	}
+}
+
+func dogfoodPreflightStatus(t *testing.T, report dogfoodPreflightReport, id string) string {
+	t.Helper()
+	for _, r := range report.Results {
+		if r.ID == id {
+			return r.Status
+		}
+	}
+	return ""
+}
+
+// Under pipefail, `kubectl ... | grep -q .` fails when grep exits at the first character while
+// kubectl still writes: kubectl gets SIGPIPE and the pipeline returns 141, so a key that is
+// there read as missing. The stand-in writes 200,000 lines after the value, more than a pipe
+// holds, so it always has something left to write.
+func TestDogfoodPreflightFindsTheMinIOKeysWhateverKubectlWritesAfterThem(t *testing.T) {
+	for name, tc := range map[string]struct{ kubectl, want string }{
+		"a value with more after it": {
+			`[[ "$*" != *loop-runtime-minio-credentials* ]] && exit 1
+printf 'dmFsdWU=\n'
+exec seq 200000
+`, "PASS"},
+		"a read that fails after a value": {
+			`[[ "$*" != *loop-runtime-minio-credentials* ]] && exit 1
+printf 'dmFsdWU='
+exit 1
+`, "FAIL"},
+		"an empty value": {
+			`[[ "$*" != *loop-runtime-minio-credentials* ]] && exit 1
+exit 0
+`, "FAIL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, code := runDogfoodPreflight(t, tc.kubectl)
+			dogfoodPreflightExpectFailedReport(t, report, code)
+			if got := dogfoodPreflightStatus(t, report, "T0.3.minio-credentials"); got != tc.want {
+				t.Errorf("T0.3.minio-credentials = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The first five problem pods go to the log through head, which exits once it has them. When
+// there were more than a pipe holds, printf got SIGPIPE and set -e ended the whole preflight
+// there, with no report. The log is written only without --json.
+func TestDogfoodPreflightReportsAClusterWithManyProblemPods(t *testing.T) {
+	report, code := runDogfoodPreflightWith(t, `case "$*" in
+  *"get nodes"*) exit 0 ;;
+  *"get pods -A -o jsonpath"*) for i in $(seq 5000); do echo "team-$i/app-$i|Pending|ImagePullBackOff"; done ;;
+  *) exit 1 ;;
+esac
+`)
+	dogfoodPreflightExpectFailedReport(t, report, code)
+	for _, id := range []string{"T0.1.core", "T0.1.build", "T0.1.cell-0"} {
+		if got := dogfoodPreflightStatus(t, report, id); got != "FAIL" {
+			t.Errorf("%s = %q, want FAIL: %+v", id, got, report.Results)
 		}
 	}
 }
