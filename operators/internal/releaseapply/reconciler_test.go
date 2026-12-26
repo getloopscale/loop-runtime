@@ -115,6 +115,11 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	// The confirmed copy each revision keeps before its first object.
+	snapshots, err := filepath.Abs(filepath.Join("..", "..", "config", "crd", "bases", "runtime.getloopscale.com_releasesnapshots.yaml"))
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "releaseapply-audit-")
 	if err != nil {
 		return err
@@ -125,7 +130,7 @@ func start() error {
 		return err
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots, ingressRoutes, middlewares, registrations},
+		CRDDirectoryPaths:     []string{crd, roots, snapshots, ingressRoutes, middlewares, registrations},
 		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{scaledObjectCRD()},
 		ErrorIfCRDPathMissing: true,
 	}

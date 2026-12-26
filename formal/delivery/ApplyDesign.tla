@@ -40,6 +40,7 @@ CONSTANTS
   GProtectClosure, GProtectedCheck, GDecisionVersion,
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
+  GAbandonAfterRestore, \* the candidate is dropped only once the confirmed content is back
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -1296,9 +1297,14 @@ RestoreDone ==
   /\ Mon
 
 \* Both snapshots stay until the outcome is known; a rejection, or no
-\* certification sent, abandons the candidate by a persisted decision.
+\* certification sent, abandons the candidate by a persisted decision. It
+\* waits for the restore: once the candidate is dropped, no step knows that
+\* what it wrote on a root it shares with the confirmed revision is its own
+\* (releaseapply.Applier.Abandon).
 Abandon ==
-  /\ dec.phase = "compensated" /\ dec.known # "confirmed"
+  /\ \/ dec.phase = "compensated"
+     \/ ~GAbandonAfterRestore /\ dec.phase = "compensating"
+  /\ dec.known # "confirmed"
   /\ GPreserveBoth => (dec.known \in {"rejected", "ended"} \/ core.cert.rev # dec.candidate)
   /\ dec' = [dec EXCEPT !.candidate = 0, !.phase = "abandoned", !.known = "none", !.ab = dec.candidate]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]

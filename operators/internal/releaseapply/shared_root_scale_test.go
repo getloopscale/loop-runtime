@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package releaseapply_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+)
+
+// The restore of a candidate that shares the confirmed revision's workload root (#1609,
+// #1498; formal/delivery/ApplyDesign.tla Restore, RestoreDone and Abandon). The renderer
+// leaves the replicas and the PodDisruptionBudget out of the workload digest, so a revision
+// that changes only them keeps the digest and reuses the confirmed root.
+
+// scaleContent is the content of the workload root web-workload in every revision here.
+var scaleContent = strings.Repeat("e", 64)
+
+// workloadRoot is the root the first revision's workload runs under, which the later ones
+// reuse.
+const workloadRoot = "web-workload-r1"
+
+// scaledSnapshot is a snapshot of component web and its workload web-workload with
+// scaleContent: the Deployment web with replicas and, when pdb, a PodDisruptionBudget web.
+func scaledSnapshot(t *testing.T, namespace string, replicas int64, pdb bool) []byte {
+	t.Helper()
+	labels := map[string]any{"app": "web"}
+	one := int64(1)
+	objects := []celldelivery.SnapshotObject{{Root: "web-workload", Manifest: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "web", "namespace": namespace},
+		"spec": map[string]any{
+			"replicas": replicas,
+			"selector": map[string]any{"matchLabels": labels},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": labels},
+				"spec": map[string]any{"containers": []any{map[string]any{
+					"name": "web", "image": "registry.example/web@sha256:" + scaleContent}}},
+			},
+		},
+	}}}
+	if pdb {
+		objects = append(objects, celldelivery.SnapshotObject{Root: "web-workload", Manifest: map[string]any{
+			"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+			"metadata": map[string]any{"name": "web", "namespace": namespace},
+			"spec":     map[string]any{"minAvailable": int64(1), "selector": map[string]any{"matchLabels": labels}},
+		}})
+	}
+	b, err := celldelivery.EncodeSnapshot(celldelivery.Snapshot{
+		SchemaVersion: celldelivery.SnapshotSchemaVersion,
+		Roots: []celldelivery.SnapshotRoot{
+			{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent, Content: strings.Repeat("c", 64), RefersTo: []string{}},
+			{Name: "web-workload", Unit: loopruntimev1.OwnershipUnitWorkload, Content: scaleContent, RefersTo: []string{"web"},
+				Role: celldelivery.RoleServer, MinReplicas: &one, Delivery: celldelivery.DeliveryDirect,
+				DirectReason: celldelivery.DirectEnvironment},
+		},
+		Objects: objects,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := celldelivery.ParseSnapshot(b); err != nil {
+		t.Fatalf("the snapshot with %d replicas: %v", replicas, err)
+	}
+	return b
+}
+
+// sharedFixture is an effects fixture whose first revision runs Deployment web with replicas.
+func sharedFixture(t *testing.T, replicas int64, fault faults) *effectsFixture {
+	t.Helper()
+	fault.snapshot = func(ns string) []byte { return scaledSnapshot(t, ns, replicas, false) }
+	return effectsFor(t, fault)
+}
+
+// pass runs one pass of the effects on a fresh read of the release.
+func (f *effectsFixture) pass(t *testing.T, what string) {
+	t.Helper()
+	if _, err := f.applier.Apply(context.Background(), read(t, f.key())); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
+// confirmFirst applies revision 1 and confirms it.
+func (f *effectsFixture) confirmFirst(t *testing.T) {
+	t.Helper()
+	f.pass(t, "the pass of revision 1")
+	if err := f.applier.Confirm(context.Background(), read(t, f.key()), 1); err != nil {
+		t.Fatalf("confirm revision 1: %v", err)
+	}
+}
+
+// deployment reads the workload's Deployment, under the instance name of the shared root.
+func (f *effectsFixture) deployment(t *testing.T) *appsv1.Deployment {
+	t.Helper()
+	d := &appsv1.Deployment{}
+	name := celldelivery.InstanceName("web", workloadRoot)
+	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: f.release.Namespace, Name: name}, d); err != nil {
+		t.Fatalf("read Deployment %s: %v", name, err)
+	}
+	return d
+}
+
+func (f *effectsFixture) replicas(t *testing.T) int32 {
+	t.Helper()
+	d := f.deployment(t)
+	if d.Spec.Replicas == nil {
+		t.Fatal("the Deployment has no replicas")
+	}
+	return *d.Spec.Replicas
+}
+
+// pdb reads the workload's PodDisruptionBudget, and says whether it exists.
+func (f *effectsFixture) pdb(t *testing.T) bool {
+	t.Helper()
+	err := admin.Get(context.Background(), client.ObjectKey{Namespace: f.release.Namespace,
+		Name: celldelivery.InstanceName("web", workloadRoot)}, &policyv1.PodDisruptionBudget{})
+	if apierrors.IsNotFound(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return true
+}
+
+// slots reads the environment's snapshot slots, by the revision each holds.
+func (f *effectsFixture) slots(t *testing.T) map[int64][]byte {
+	t.Helper()
+	out := map[int64][]byte{}
+	for _, name := range loopruntimev1.ReleaseSnapshotSlots {
+		s := &loopruntimev1.ReleaseSnapshot{}
+		err := admin.Get(context.Background(), client.ObjectKey{Namespace: f.release.Namespace, Name: name}, s)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[s.Spec.Revision] = s.Spec.Snapshot
+	}
+	return out
+}
+
+// A revision that changes only the scale of a component reuses the confirmed revision's
+// workload root, so its pass applies its replicas to the Deployment the confirmed revision
+// runs. When that candidate is given up, the Deployment runs the confirmed revision's
+// replicas again: Restore brings back the confirmed content on every root the abandoned
+// candidate shared with the confirmed revision, before Abandon drops it.
+func TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	f.confirmFirst(t)
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("revision 1 runs %d replicas, want 2", got)
+	}
+
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 5, false))
+	f.pass(t, "the pass of revision 2")
+	rec := f.record(t)
+	if rec.Candidate != 2 || rec.Snapshots[2]["web-workload"] != workloadRoot {
+		t.Fatalf("record candidate %d with snapshot %v, want revision 2 reusing %s", rec.Candidate, rec.Snapshots[2], workloadRoot)
+	}
+	if got := f.replicas(t); got != 5 {
+		t.Fatalf("revision 2 runs %d replicas on the shared root, want 5", got)
+	}
+
+	if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil {
+		t.Fatalf("abandon revision 2: %v", err)
+	}
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("after revision 2 is abandoned the confirmed workload runs %d replicas, want revision 1's 2", got)
+	}
+	if rec := f.record(t); rec.Candidate != 0 || rec.Confirmed != 1 {
+		t.Fatalf("record after the abandonment: candidate %d, confirmed %d; want none and 1", rec.Candidate, rec.Confirmed)
+	}
+}
+
+// ApplyDesign.tla, mutant without GAbandonAfterRestore: an Abandon taken while the restore
+// has not written the confirmed content leaves the candidate's values for good, since no
+// later step knows they are the candidate's. Here the restore's write of the Deployment is
+// refused: the call fails, the candidate stays on record with the candidate's replicas, and
+// the next call restores, then abandons.
+func TestARestoreThatFailsLeavesTheCandidateOnRecord(t *testing.T) {
+	var refuse atomic.Bool
+	f := sharedFixture(t, 2, faults{refuse: func(req *http.Request) error {
+		if refuse.Load() && req.Method == http.MethodPatch && strings.Contains(req.URL.Path, "/deployments/") {
+			return errors.New("the restore's write of the Deployment was refused")
+		}
+		return nil
+	}})
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 5, false))
+	f.pass(t, "the pass of revision 2")
+
+	refuse.Store(true)
+	if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err == nil {
+		t.Fatal("abandon with the restore refused succeeded, want an error")
+	}
+	if rec := f.record(t); rec.Candidate != 2 {
+		t.Fatalf("after a failed restore the record's candidate is %d, want revision 2 still", rec.Candidate)
+	}
+	refuse.Store(false)
+	if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil {
+		t.Fatalf("abandon again: %v", err)
+	}
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("after the second abandonment the workload runs %d replicas, want 2", got)
+	}
+	if rec := f.record(t); rec.Candidate != 0 {
+		t.Fatalf("after the restore the record's candidate is %d, want none", rec.Candidate)
+	}
+}
+
+// The copy a slot keeps is written when the revision is prepared, from the release whose spec
+// names it. The delivery agent writes the next revision right after it records the outcome
+// of the one it replaces, so the confirmation of revision 2 can come with revision 3 in the
+// spec already: the copy is still revision 2's, and a restore after revision 3 is abandoned
+// brings back revision 2's replicas.
+func TestTheConfirmedCopyIsTheRevisionsOwnAfterTheSpecMovedOn(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	second := scaledSnapshot(t, f.release.Namespace, 3, false)
+	f.deliver(t, 2, second)
+	f.pass(t, "the pass of revision 2")
+	f.deliver(t, 3, scaledSnapshot(t, f.release.Namespace, 7, false))
+
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2 with revision 3 in the spec: %v", err)
+	}
+	if got := f.slots(t); string(got[2]) != string(second) {
+		t.Fatalf("slots after the confirmation hold revisions %v; want revision 2's own snapshot", keys(got))
+	}
+	f.pass(t, "the pass of revision 3")
+	if got := f.slots(t); len(got) != 2 || got[2] == nil || got[3] == nil {
+		t.Fatalf("slots after revision 3 is prepared hold revisions %v, want 2 and 3", keys(got))
+	}
+	if got := f.replicas(t); got != 7 {
+		t.Fatalf("revision 3 runs %d replicas, want 7", got)
+	}
+	if err := f.applier.Abandon(ctx, read(t, f.key()), 3); err != nil {
+		t.Fatalf("abandon revision 3: %v", err)
+	}
+	if got := f.replicas(t); got != 3 {
+		t.Fatalf("after revision 3 is abandoned the workload runs %d replicas, want revision 2's 3", got)
+	}
+}
+
+// A revision is confirmed only once a slot holds its copy: one the cell could not restore is
+// never recorded as confirmed.
+func TestARevisionWithoutACopyIsNotConfirmed(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.pass(t, "the pass of revision 1")
+	for _, name := range loopruntimev1.ReleaseSnapshotSlots {
+		s := &loopruntimev1.ReleaseSnapshot{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: name}}
+		if err := admin.Delete(ctx, s); err != nil && !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 1); !errors.Is(err, releaseapply.ErrNoSnapshotCopy) {
+		t.Fatalf("confirm without a copy = %v, want ErrNoSnapshotCopy", err)
+	}
+	if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 1 {
+		t.Fatalf("record: confirmed %d, candidate %d; want none and 1", rec.Confirmed, rec.Candidate)
+	}
+}
+
+// Until the barrier deletes a root's dependent (#1710), a candidate that has, under a root it
+// shares with the confirmed revision, an object the confirmed revision does not have there
+// writes nothing under that root: the restore could not remove the object, and the rest may
+// depend on it (a Deployment at zero replicas on the ScaledObject that wakes it). The first
+// pass after the confirmation writes them all.
+func TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if f.pdb(t) {
+		t.Fatal("the candidate created a PodDisruptionBudget under the shared root before its confirmation")
+	}
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("before its confirmation the candidate set %d replicas on the shared root, want the confirmed 2", got)
+	}
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2: %v", err)
+	}
+	f.pass(t, "the first pass after the confirmation")
+	if !f.pdb(t) {
+		t.Fatal("the first pass after the confirmation did not create the PodDisruptionBudget")
+	}
+	if got := f.replicas(t); got != 3 {
+		t.Fatalf("after the confirmation the workload runs %d replicas, want revision 2's 3", got)
+	}
+}
+
+// An object deferred to the confirmation that cannot be written then stalls the release with
+// the reason on its status, never in silence.
+func TestADeferredObjectThatFailsAfterTheConfirmationStallsTheRelease(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	// Another owner's PodDisruptionBudget under the instance name the deferred one takes.
+	foreign := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: celldelivery.InstanceName("web", workloadRoot)},
+		Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: ptrTo(intstr.FromInt32(1)),
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "other"}}},
+	}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c != nil && c.Status == metav1.ConditionTrue {
+		t.Fatalf("revision 2 stalled before its confirmation: %+v", c)
+	}
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2: %v", err)
+	}
+	f.pass(t, "the first pass after the confirmation")
+	c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonObjectNotOwned || !strings.Contains(c.Message, "PodDisruptionBudget") {
+		t.Fatalf("Stalled after the confirmation = %+v, want True, %s, naming the PodDisruptionBudget", c, releaseapply.ReasonObjectNotOwned)
+	}
+}
+
+// #1498: a candidate that stalls holds the record, so the next revision cannot be prepared.
+// Once the candidate is given up, the next revision is prepared and its objects applied.
+func TestAnAbandonedCandidateLetsTheNextRevisionPrepare(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	// Revision 2 adds a ConfigMap another owner holds: its pass stalls.
+	foreign := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config-2"}}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, 2, snapshotWith(t, f.release.Namespace, strings.Repeat("f", 64), "web-config-2"))
+	f.pass(t, "the pass of revision 2")
+	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c == nil || c.Reason != releaseapply.ReasonObjectNotOwned {
+		t.Fatalf("Stalled of revision 2 = %+v, want %s", c, releaseapply.ReasonObjectNotOwned)
+	}
+
+	f.deliver(t, 3, scaledSnapshot(t, f.release.Namespace, 4, false))
+	if _, err := f.applier.Apply(ctx, read(t, f.key())); !errors.Is(err, roots.ErrPreparing) {
+		t.Fatalf("the pass of revision 3 with revision 2 the candidate = %v, want ErrPreparing", err)
+	}
+	if err := f.applier.Abandon(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("abandon revision 2: %v", err)
+	}
+	f.pass(t, "the pass of revision 3")
+	if rec := f.record(t); rec.Candidate != 3 {
+		t.Fatalf("record candidate %d after revision 2 is abandoned, want 3", rec.Candidate)
+	}
+	if got := f.replicas(t); got != 4 {
+		t.Fatalf("revision 3 runs %d replicas, want 4", got)
+	}
+	// Revision 3 took the slot of revision 2, not the confirmed one: giving it up restores
+	// revision 1's replicas.
+	if err := f.applier.Abandon(ctx, read(t, f.key()), 3); err != nil {
+		t.Fatalf("abandon revision 3: %v", err)
+	}
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("after revision 3 is abandoned the workload runs %d replicas, want revision 1's 2", got)
+	}
+}
+
+// The API server keeps a slot to 512 KiB of snapshot, as the cell reads one
+// (cellapi.MaxSnapshotBytes): one byte more is refused, though its base64 is as long. The slot is written as the
+// operator writes it, through the barrier; only the cell operator writes one.
+func TestASnapshotSlotHoldsAtMostTheLargestSnapshot(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx, env := context.Background(), releaseapply.Environment(f.release)
+	f.pass(t, "the pass of revision 1")
+	w := &barrier.Writer{Client: f.applier.Client, Dynamic: f.applier.Dynamic, Record: f.writes, Environment: env, Generation: f.applier.Generation}
+	id := f.release.Spec.Identity
+	for _, c := range []struct {
+		name string
+		size int
+		ok   bool
+	}{{"size-at-limit", cellapi.MaxSnapshotBytes, true}, {"size-above-limit", cellapi.MaxSnapshotBytes + 1, false}} {
+		s := &loopruntimev1.ReleaseSnapshot{
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: c.name, Labels: map[string]string{
+				celldelivery.TenantIDLabel: id.TenantID, celldelivery.ProjectIDLabel: id.ProjectID, celldelivery.EnvironmentUIDLabel: env}},
+			Spec: loopruntimev1.ReleaseSnapshotSpec{EnvironmentUID: env, Revision: 9, Snapshot: []byte(strings.Repeat("x", c.size))},
+		}
+		_, err := w.Create(ctx, s)
+		if c.ok && err != nil {
+			t.Fatalf("a slot of %d bytes: %v", c.size, err)
+		}
+		if !c.ok && !apierrors.IsInvalid(err) {
+			t.Fatalf("a slot of %d bytes = %v, want Invalid", c.size, err)
+		}
+	}
+	// Anyone else writing a slot could make a restore apply content the core never confirmed.
+	foreign := &loopruntimev1.ReleaseSnapshot{
+		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "foreign"},
+		Spec:       loopruntimev1.ReleaseSnapshotSpec{EnvironmentUID: env, Revision: 9, Snapshot: []byte("x")},
+	}
+	if err := admin.Create(ctx, foreign); !apierrors.IsForbidden(err) {
+		t.Fatalf("a slot written by another user = %v, want Forbidden", err)
+	}
+}
+
+func keys(m map[int64][]byte) []int64 {
+	var out []int64
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func ptrTo[T any](v T) *T { return &v }

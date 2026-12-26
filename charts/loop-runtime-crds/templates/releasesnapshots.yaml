@@ -1,0 +1,89 @@
+{{- if .Values.crds.releasesnapshots.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: releasesnapshots.runtime.getloopscale.com
+  labels:
+    {{- include "loop-runtime-common.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/resource-policy": keep
+    controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
+    runtime.getloopscale.com/schema-generation: "1"
+spec:
+  group: runtime.getloopscale.com
+  names:
+    kind: ReleaseSnapshot
+    listKind: ReleaseSnapshotList
+    plural: releasesnapshots
+    singular: releasesnapshot
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.revision
+      name: Revision
+      type: integer
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ReleaseSnapshot is the cell operator's own copy of one revision's snapshot. The cell
+          operator writes it, through the barrier, when it prepares the revision and before any
+          object of the revision is written, from the release whose spec names that revision. The
+          release's spec moves on to the next revision; the copy is what the operator restores the
+          confirmed revision's objects from when a candidate is given up. Only the cell operator
+          writes one, and it never writes the slot that holds the confirmed revision.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ReleaseSnapshotSpec is one revision's snapshot, of one environment.
+            properties:
+              environmentUID:
+                description: EnvironmentUID is the environment the snapshot is of.
+                maxLength: 36
+                minLength: 1
+                type: string
+              revision:
+                description: Revision is the revision the snapshot is of.
+                format: int64
+                minimum: 1
+                type: integer
+              snapshot:
+                description: |-
+                  Snapshot is the revision's snapshot, byte for byte as the release carried it, at most
+                  512 KiB (celldelivery.MaxSnapshotBytes). The base64 bound is the one the API server
+                  counts the rule's cost by; it lets two more bytes through, which the rule refuses.
+                format: byte
+                maxLength: 699052
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: a snapshot holds at most 512 KiB
+                  rule: size(self) <= 524288
+            required:
+            - environmentUID
+            - revision
+            - snapshot
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}
+{{- end }}

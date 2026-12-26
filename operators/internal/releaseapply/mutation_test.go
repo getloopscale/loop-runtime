@@ -191,6 +191,30 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/hold.go", From: "if existing.DeletionTimestamp != nil {", To: "if false && existing.DeletionTimestamp != nil {"}},
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
+	{Name: "the candidate is abandoned before the restore", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(ctx, release, rec); err != nil {", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(ctx, release, rec); err != nil {"}},
+		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
+		Cause:    "after a failed restore the record's candidate is 0"},
+	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(", To: "\tif false {\n\t\tif err := a.restore("}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "want revision 1's 2"},
+	{Name: "the copy is taken from the spec at the confirmation", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif _, err := a.snapshotCopy(ctx, release.Namespace, env, revision); err != nil {\n\t\treturn fmt.Errorf(\"confirm revision %d: %w\", revision, err)\n\t}", To: "\tif err := a.keepSnapshot(ctx, a.writer(env), release, roots.Record{}); err != nil {\n\t\treturn fmt.Errorf(\"confirm revision %d: %w\", revision, err)\n\t}"}},
+		CaughtBy: []string{"TestARevisionWithoutACopyIsNotConfirmed"},
+		Cause:    "want ErrNoSnapshotCopy"},
+	{Name: "a slot overwrites the confirmed copy", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tcase s != nil && rec.Confirmed != 0 && s.Spec.Revision == rec.Confirmed:", To: "\t\tcase false:"}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLetsTheNextRevisionPrepare"},
+		Cause:    "the pass of revision 3: "},
+	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {", To: "\tif false {"}},
+		CaughtBy: []string{"TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn"},
+		Cause:    "before its confirmation"},
+	{Name: "the copy is not kept at preparation", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t} else if rec.Candidate == release.Spec.Revision {\n\t\tif err := a.keepSnapshot(", To: "\t} else if false {\n\t\tif err := a.keepSnapshot("}},
+		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
+		Cause:    "confirm revision 1"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := a.openAttempts(ctx, release, env, w)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = a.openAttempts\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
