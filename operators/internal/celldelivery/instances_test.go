@@ -376,3 +376,43 @@ func TestInstanceNamesFollowTheRoot(t *testing.T) {
 		t.Fatalf("instance name %s: want the base name and 9 characters", got)
 	}
 }
+
+// A component root's objects keep their names, its ScaledObject included: the cell names
+// per root only what a unit of the renderer holds, and a component root scales a Deployment
+// that keeps its name.
+func TestAComponentRootKeepsItsScaledObjectsName(t *testing.T) {
+	deployment := map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"namespace": "ns", "name": "api-0123abcd"},
+		"spec": map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "api-0123abcd"}},
+			"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "api-0123abcd"}}},
+		},
+	}
+	scaler := map[string]any{
+		"apiVersion": "keda.sh/v1alpha1", "kind": "ScaledObject",
+		"metadata": map[string]any{"namespace": "ns", "name": scalebounds.ScaledObjectName("api-0123abcd")},
+		"spec":     map[string]any{"scaleTargetRef": map[string]any{"name": "api-0123abcd"}},
+	}
+	s := celldelivery.Snapshot{
+		SchemaVersion: celldelivery.SnapshotSchemaVersion,
+		Roots:         []celldelivery.SnapshotRoot{{Name: "api", Unit: loopruntimev1.OwnershipUnitComponent, Content: "0123abcd", RefersTo: []string{}}},
+		Objects:       []celldelivery.SnapshotObject{{Root: "api", Manifest: deployment}, {Root: "api", Manifest: scaler}},
+	}
+	objs, err := celldelivery.Rewrite(s, placementOf(s, "1", "1"))
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	got := applied(objs)
+	if _, ok := got[gkDeployment]["api-0123abcd"]; !ok {
+		t.Errorf("the Deployment was renamed: %v", got[gkDeployment])
+	}
+	name := scalebounds.ScaledObjectName("api-0123abcd")
+	so, ok := got[gkScaledObject][name]
+	if !ok {
+		t.Fatalf("the ScaledObject is not named %s: %v", name, got[gkScaledObject])
+	}
+	if target, _, _ := unstructured.NestedString(so, "spec", "scaleTargetRef", "name"); target != "api-0123abcd" {
+		t.Errorf("the ScaledObject scales %q, want api-0123abcd", target)
+	}
+}

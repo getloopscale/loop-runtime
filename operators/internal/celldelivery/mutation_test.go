@@ -200,6 +200,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "an instance name above a DNS label is applied", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "if len(name) > validation.DNS1123LabelMaxLength {", To: "if false {"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_ScaledObject_whose_instance_name_is_not_a_DNS_label"},
+		{Name: "a component root's ScaledObject is named after an instance", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "key.kind != kindScaledObject || !perRoot {", To: "key.kind != kindScaledObject || !perRoot && false {"}},
+			CaughtBy: []string{"TestAComponentRootKeepsItsScaledObjectsName"}, Cause: "the ScaledObject is not named api-0123abcd-scaledobject"},
 		{Name: "a ScaledObject of another workload's Deployment is applied", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "if rw.owner[target] != root {", To: "if false {"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_ScaledObject_of_a_Deployment_of_another_workload"},
