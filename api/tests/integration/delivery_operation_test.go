@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -279,6 +280,10 @@ func TestDeliveryOperationSucceedsMovingThePointerWithOneEvent(t *testing.T) {
 		}
 		if e.CorrelationID == nil || *e.CorrelationID != "corr-"+string(c.kind) {
 			t.Fatalf("%s: correlation %v", c.kind, e.CorrelationID)
+		}
+		// The function writes the event as any writer does: its payload names its own id.
+		if e.Payload["event_id"] != strconv.FormatInt(e.ID, 10) {
+			t.Errorf("%s: payload event_id = %v, want the event's id %d as a string", c.kind, e.Payload["event_id"], e.ID)
 		}
 		want := map[string]any{
 			"event": c.eventType, "deploy_id": op, "operation_id": op, "operation": string(c.kind),
