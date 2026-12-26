@@ -68,7 +68,12 @@ func fixedServer(t *testing.T, s *scaled, app, host string, replicas int64) (sca
 	for _, r := range ingress.Object["spec"].(map[string]any)["routes"].([]any) {
 		r.(map[string]any)["services"] = []any{map[string]any{"name": app, "port": int64(8080)}}
 	}
-	for _, obj := range []*unstructured.Unstructured{header, interceptor, ingress} {
+	// The interceptor's Service is one per namespace, as the renderer emits it once per
+	// environment: the namespace's second server finds it there.
+	if err := admin.Create(ctx, interceptor); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatalf("create the interceptor's Service: %v", err)
+	}
+	for _, obj := range []*unstructured.Unstructured{header, ingress} {
 		if err := admin.Create(ctx, obj); err != nil {
 			t.Fatalf("create %s %s: %v", obj.GetKind(), obj.GetName(), err)
 		}
