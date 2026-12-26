@@ -171,6 +171,11 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The ExternalSecret of a pinned secret version; the policy loop-runtime-cell-operator-writes
+  # holds each to its tenant's path in the broker.
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # The AnalysisRuns of a promotion: the operator creates each one and sets its spec; the
   # Argo analysis controller runs it and writes its status.
   - apiGroups: ["argoproj.io"]

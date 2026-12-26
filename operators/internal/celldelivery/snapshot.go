@@ -22,6 +22,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/operators/internal/typematrix"
 )
 
 // SnapshotSchemaVersion is the version of the snapshot format this cell reads. The API's
@@ -172,6 +173,25 @@ func EncodeSnapshot(s Snapshot) ([]byte, error) {
 	return b, nil
 }
 
+// renderedKinds are the kinds a snapshot may hold: those of a renderer contract of the type
+// matrix, at the version it pins. Anything else, a Secret first of all, is refused before
+// the operator applies any object of the revision, so a release never carries a value.
+var renderedKinds = func() map[schema.GroupVersionKind]bool {
+	m, err := typematrix.Read()
+	if err != nil {
+		panic(err)
+	}
+	out := map[schema.GroupVersionKind]bool{}
+	for _, c := range m.ContractsOf(typematrix.OriginRenderer) {
+		k, ok := m.Kind(c.Group, c.Kind)
+		if !ok {
+			panic(fmt.Sprintf("celldelivery: the renderer contract of %s/%s has no kind", c.Group, c.Kind))
+		}
+		out[schema.GroupVersionKind{Group: k.Group, Version: k.Version, Kind: k.Kind}] = true
+	}
+	return out
+}()
+
 func invalid(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrSnapshotInvalid, fmt.Sprintf(format, args...))
 }
@@ -225,6 +245,9 @@ func (s Snapshot) validate() error {
 		u := unstructured.Unstructured{Object: o.Manifest}
 		if u.GetAPIVersion() == "" || u.GetKind() == "" || u.GetName() == "" {
 			return invalid("object %d of root %s has no apiVersion, kind or name", i, o.Root)
+		}
+		if gvk := u.GroupVersionKind(); !renderedKinds[gvk] {
+			return invalid("%s %s: the renderer does not emit %s at %s", u.GetKind(), u.GetName(), gvk.GroupKind(), u.GetAPIVersion())
 		}
 		// Read from the map: GetOwnerReferences drops a list it cannot convert.
 		if _, ok, _ := unstructured.NestedFieldNoCopy(o.Manifest, "metadata", "ownerReferences"); ok {

@@ -233,6 +233,7 @@ var wantContracts = map[contractKey]expectedContract{
 	{gk("argoproj.io", "AnalysisTemplate"), ProducerRenderer}:        {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
 	{gk("policy", "PodDisruptionBudget"), ProducerRenderer}:          {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
 	{gk("batch", "Job"), ProducerRenderer}:                           {OriginRenderer, ApplyCreateOnly, HealthJobTerminal, DeleteForegroundNoPods, false},
+	{gk("external-secrets.io", "ExternalSecret"), ProducerRenderer}:  {OriginRenderer, ApplyServerSide, HealthExists, DeleteBackground, false},
 
 	{gk("networking.k8s.io", "NetworkPolicy"), ProducerEnvironmentController}: {OriginPlatformController, ApplyNone, HealthNotChecked, DeleteNever, false},
 	{gk("", "ConfigMap"), ProducerEnvironmentController}:                      {OriginPlatformController, ApplyNone, HealthNotChecked, DeleteNever, false},

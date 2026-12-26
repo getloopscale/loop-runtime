@@ -468,7 +468,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "an object the API server refuses is retried", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\t\tcase apierrors.IsInvalid(err):\n", To: "\t\tcase apierrors.IsInvalid(err) && false:\n"}},
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
-		Cause:    "ConfigMap \"web-config\" is invalid"},
+		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
