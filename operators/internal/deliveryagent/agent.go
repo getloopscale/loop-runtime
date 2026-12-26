@@ -58,6 +58,7 @@ type Gateway interface {
 	Acknowledge(ctx context.Context, commandID string, ack cellapi.Acknowledgement) error
 	Defer(ctx context.Context, commandID string, d cellapi.Deferral) error
 	Fail(ctx context.Context, commandID string, f cellapi.Failure) error
+	Retired(ctx context.Context, commandID string, r cellapi.Retirement) error
 }
 
 // Config is what the agent needs.
@@ -72,6 +73,10 @@ type Config struct {
 	Reader client.Reader
 	// Writer applies the release's spec.
 	Writer client.Writer
+	// Retirer ends an environment in the cell for a retire command. Nil until the cell's write
+	// barrier serves the deletion: a retire is then given back as a command the agent does not
+	// carry.
+	Retirer Retirer
 	// Batch is how many commands one claim asks for.
 	Batch int32
 	// PollInterval is the pause after a claim that brought fewer than Batch commands.
@@ -186,7 +191,9 @@ func notServed(err error) error {
 
 // outcome is the reply to one command: an acknowledgement, a deferral or a failure.
 type outcome struct {
-	ack        *cellapi.Acknowledgement
+	ack *cellapi.Acknowledgement
+	// retired confirms a retire command.
+	retired    bool
 	fail       bool
 	retryAfter time.Duration
 	reason     string
@@ -220,6 +227,9 @@ func (k key) String() string { return fmt.Sprintf("epoch %d revision %d", k.epoc
 // ReadBack): the read-back is taken after the claim, so what the reply acknowledges was
 // live after the claim began.
 func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
+	if cmd.Kind == cellapi.CommandRetire && a.cfg.Retirer != nil {
+		return a.retire(ctx, cmd)
+	}
 	if cmd.Kind != cellapi.CommandApply {
 		return giveBack(RetryUnsupported, "this agent carries apply commands only, not %q", cmd.Kind)
 	}
@@ -259,6 +269,8 @@ func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
 type target struct {
 	namespace string
 	identity  loopruntimev1.EnvironmentIdentity
+	// namespaces are every namespace the registration authorizes.
+	namespaces []loopruntimev1.AuthorizedNamespace
 }
 
 func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outcome) {
@@ -307,7 +319,7 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		o := giveBack(RetryNotRegistered, "the registration of environment %s has %d App namespaces", cmd.EnvironmentUID, len(app))
 		return target{}, &o
 	}
-	return target{namespace: app[0], identity: reg.Spec.Identity}, nil
+	return target{namespace: app[0], identity: reg.Spec.Identity, namespaces: reg.Spec.Namespaces}, nil
 }
 
 // read returns the release in ns, or nil when there is none.
@@ -455,6 +467,8 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 			ack := *o.ack
 			ack.ClaimID = cmd.ClaimID
 			return a.cfg.Gateway.Acknowledge(ctx, cmd.ID, ack)
+		case o.retired:
+			return a.cfg.Gateway.Retired(ctx, cmd.ID, cellapi.Retirement{ClaimID: cmd.ClaimID})
 		case o.fail:
 			return a.cfg.Gateway.Fail(ctx, cmd.ID, cellapi.Failure{ClaimID: cmd.ClaimID, Reason: o.reason})
 		}
@@ -475,7 +489,7 @@ func (a *Agent) reply(ctx context.Context, cmd cellapi.Command, o outcome) error
 	}
 	switch code := cellapi.CodeOf(err); {
 	case err == nil:
-		log.Info("replied", "acknowledged", o.ack != nil, "failed", o.fail, "reason", o.reason)
+		log.Info("replied", "acknowledged", o.ack != nil, "retired", o.retired, "failed", o.fail, "reason", o.reason)
 		return nil
 	case code == cellapi.CodeUnauthenticated || code == cellapi.CodeForbidden:
 		return notServed(err)

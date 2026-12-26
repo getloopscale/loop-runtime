@@ -322,6 +322,8 @@ type call struct {
 	ack   cellapi.Acknowledgement
 	def   cellapi.Deferral
 	fail  cellapi.Failure
+	// retired is the body of a confirmed retirement.
+	retired cellapi.Retirement
 }
 
 // gateway is a double of the API's cell gateway: each claim hands out the next batch, and
