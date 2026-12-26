@@ -118,7 +118,7 @@ check_cluster_health() {
     local count
     count=$(printf '%s\n' "$bad" | wc -l)
     record "$id" "FAIL" "$count problematic pods in $ctx"
-    [[ "$JSON_ONLY" -eq 1 ]] || printf '%s\n' "$bad" | head -5 >&2
+    [[ "$JSON_ONLY" -eq 1 ]] || head -5 <<<"$bad" >&2
     return
   fi
 
@@ -238,10 +238,10 @@ check_buildkit_secret() {
 check_minio_credentials() {
   local id="T0.3.minio-credentials"
   local missing=()
-  local key
+  local key value
   for key in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY MINIO_ENDPOINT AWS_DEFAULT_REGION AWS_ENDPOINT_URL; do
-    if ! kubectl --context "$BUILD_CTX" -n argo get secret loop-runtime-minio-credentials \
-      -o jsonpath="{.data.${key}}" 2>/dev/null | grep -q .; then
+    if ! value=$(kubectl --context "$BUILD_CTX" -n argo get secret loop-runtime-minio-credentials \
+      -o jsonpath="{.data.${key}}" 2>/dev/null) || [[ -z "$value" ]]; then
       missing+=("$key")
     fi
   done
