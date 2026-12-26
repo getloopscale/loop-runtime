@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The negative controls of the copy check (#1691). Each mutant breaks one guard through a
+// The negative controls of the scratch server's download and of the copy check (#1691). Each mutant breaks one guard through a
 // go test -overlay, so no file changes, and runs the tests that name the guard: each of
 // them must fail. A mutant they all survive means the guard is not exercised. This is the
 // method of operators/internal/mutationtest, which this module cannot import.
@@ -40,6 +40,24 @@ var copyCheckMutants = []struct {
 	{"the error leaves out why the sums failed",
 		mutantEdit{"drill.go", `sums = "do not match: " + check.Detail`, `sums = "do not match"`},
 		[]string{"TestRunRefusesACopyShorterThanTheSnapshot"}},
+	{"the scratch server runs as the vault's own ServiceAccount",
+		mutantEdit{"drill.go", "serviceAccountName: ` + DrillServiceAccount + `", "serviceAccountName: openbao"},
+		[]string{"TestScratchServerDownloadsTheSnapshotAsItsOwnServiceAccount"}},
+	{"the scratch server downloads another key",
+		mutantEdit{"drill.go", "\"s3://` + src.Bucket + `/` + key + `\"", "\"s3://` + src.Bucket + `/latest.snap\""},
+		[]string{"TestScratchServerDownloadsTheSnapshotAsItsOwnServiceAccount"}},
+	{"a key that is not a plain object name reaches the manifest",
+		mutantEdit{"drill.go", "if !plainKey.MatchString(snap.Key) {", "if false {"},
+		[]string{"TestRunRefusesASnapshotKeyThatIsNotAPlainObjectName"}},
+	{"a key with a line break passes the pattern",
+		mutantEdit{"drill.go", "[A-Za-z0-9._-]*)*$`)", "[A-Za-z0-9._-]*)*`)"},
+		[]string{"TestRunRefusesASnapshotKeyThatIsNotAPlainObjectName"}},
+	{"a source that could not be read is used",
+		mutantEdit{"drill.go", "\tif err != nil {\n\t\treturn report, fmt.Errorf(\"find where the scratch server downloads", "\tif false {\n\t\treturn report, fmt.Errorf(\"find where the scratch server downloads"},
+		[]string{"TestRunStopsWhenTheSourceCannotBeRead"}},
+	{"an upload container without an image is a source",
+		mutantEdit{"kubectl.go", "if c.Image == \"\" {", "if false {"},
+		[]string{"TestSourceOfCronJobReadsTheUploadDestinationAndItsImage"}},
 	{"the script does not check the sums",
 		mutantEdit{"kubectl.go", `(cd "$d" && sha256sum -c SHA256SUMS 2>&1)`, `true`},
 		[]string{"TestCopyCheckScriptJudgesTheCopy"}},
