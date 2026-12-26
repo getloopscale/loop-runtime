@@ -75,6 +75,9 @@
      kind in its set;
    - DeadlineStartsPending = FALSE: a deploy that fails on its deadline supersedes
      the pending set, as the first draft of the progress deadline did.
+   - RegistryFirst = FALSE: the hosts of a domain reach the cell's registration
+     after its operation was recorded, so a revision carries a domain the cell's
+     admission refuses (RegistryAdmitsEveryRevision).
 *)
 EXTENDS Naturals, FiniteSets
 
@@ -88,7 +91,8 @@ CONSTANTS
     Reconcile,
     CheckVersion,
     SameKindOnly,
-    DeadlineStartsPending
+    DeadlineStartsPending,
+    RegistryFirst
 
 Kinds == {"domain", "scale"}
 None == 0
@@ -108,9 +112,10 @@ VARIABLES
     render,          \* a deploy snapshot rendered and not asked for yet, or NoRender
     failedRels,      \* releases whose deploy failed because of the release
     failedVals,      \* <<kind, value>> pairs whose apply failed
-    cancels
+    cancels,
+    registry         \* the domain values whose hosts the cell's registration admits
 
-vars == <<ops, inflight, pending, active, nextRel, wantCfg, render, failedRels, failedVals, cancels>>
+vars == <<ops, inflight, pending, active, nextRel, wantCfg, render, failedRels, failedVals, cancels, registry>>
 
 Ids == DOMAIN ops
 NextId == Cardinality(Ids) + 1
@@ -150,13 +155,14 @@ Init ==
     /\ render = NoRender
     /\ failedRels = {} /\ failedVals = {}
     /\ cancels = 0
+    /\ registry = {Base["domain"]}
 
 \* The API renders a deploy of a new release with the desired configuration it reads.
 RenderDeploy ==
     /\ render = NoRender /\ nextRel < MaxReleases
     /\ nextRel' = nextRel + 1
     /\ render' = [rel |-> nextRel + 1, cfg |-> wantCfg]
-    /\ UNCHANGED <<ops, inflight, pending, active, wantCfg, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<ops, inflight, pending, active, wantCfg, failedRels, failedVals, cancels, registry>>
 
 \* The request, refused when the desired configuration moved since the render.
 RequestDeploy ==
@@ -180,7 +186,7 @@ RequestDeploy ==
                                  ELSE IF i \in MembersF(f, P)
                                  THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
                                  ELSE f[i]]
-    /\ UNCHANGED <<active, nextRel, wantCfg, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<active, nextRel, wantCfg, failedRels, failedVals, cancels, registry>>
 
 RequestConfig(k) ==
     /\ wantCfg[k] < MaxConfigs
@@ -190,6 +196,9 @@ RequestConfig(k) ==
            f == [i \in Ids \cup {id} |-> IF i = id THEN Op(k, rel, Base, c) ELSE ops[i]]
            P == pending
        IN /\ wantCfg' = [wantCfg EXCEPT ![k] = c]
+          \* A domain's hosts go into the registration before its operation exists,
+          \* in the request: every revision that can carry the domain is admitted.
+          /\ registry' = IF k = "domain" /\ RegistryFirst THEN registry \cup {c} ELSE registry
           /\ CASE inflight = None ->
                     /\ ops' = Start(f, id, active)
                     /\ inflight' = id /\ pending' = None
@@ -239,7 +248,16 @@ CancelPending ==
                        ELSE ops[i]]
           /\ pending' = h
     /\ cancels' = cancels + 1
-    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, render, failedRels, failedVals>>
+    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, render, failedRels, failedVals, registry>>
+
+\* Mutant RegistryFirst = FALSE: the hosts of a domain are written on their own,
+\* after its operation was recorded.
+AuthorizeLate ==
+    /\ ~RegistryFirst
+    /\ \E v \in 1..wantCfg["domain"] :
+        /\ v \notin registry
+        /\ registry' = registry \cup {v}
+    /\ UNCHANGED <<ops, inflight, pending, active, nextRel, wantCfg, render, failedRels, failedVals, cancels>>
 
 Outcomes == {"ok", "release", "deadline"} \cup Kinds
 
@@ -289,12 +307,13 @@ Finish(b) ==
                 /\ failedVals' = IF byApply THEN failedVals \cup {<<j, o.cfg[j]>> : j \in changed} ELSE failedVals
                 /\ ops' = IF next = None THEN e ELSE Start(e, next, now)
                 /\ inflight' = next /\ pending' = None
-    /\ UNCHANGED <<nextRel, wantCfg, render, cancels>>
+    /\ UNCHANGED <<nextRel, wantCfg, render, cancels, registry>>
 
 Next ==
     \/ RenderDeploy \/ RequestDeploy \/ CancelPending
     \/ \E k \in Kinds : RequestConfig(k)
     \/ \E b \in Outcomes : Finish(b)
+    \/ AuthorizeLate
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(\E b \in Outcomes : Finish(b))
 SafetySpec == Init /\ [][Next]_vars
@@ -353,6 +372,13 @@ ServesOnlyDeployedReleases ==
     LET proven(r) == r = 1 \/ \E i \in Ids : ops[i].kind = "deploy" /\ ops[i].rel = r /\ ops[i].state = "succeeded"
     IN /\ proven(active.rel)
        /\ ((inflight # None /\ IsConfig(ops, inflight)) => proven(ops[inflight].rel))
+
+\* 4. The cell's registration admits the domain of every revision it may apply:
+\* the active one, the one in flight, and a deploy that waits with its render.
+RegistryAdmitsEveryRevision ==
+    /\ active.cfg["domain"] \in registry
+    /\ \A c \in {inflight, pending} \ {None} :
+        (ops[c].kind = "deploy" \/ c = inflight) => ops[c].cfg["domain"] \in registry
 
 \* The served release and values never go back.
 NeverBack == [][active'.rel >= active.rel /\ \A k \in Kinds : active'.cfg[k] >= active.cfg[k]]_vars

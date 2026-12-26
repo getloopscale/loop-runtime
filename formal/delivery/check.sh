@@ -225,6 +225,7 @@ check pending-configuration-supersedes-configuration PendingConfiguration invari
 check pending-configuration-without-version PendingConfiguration invariant:SucceededIsServed 5
 check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
 check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
+check pending-configuration-registry-after-operation PendingConfiguration invariant:RegistryAdmitsEveryRevision 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
