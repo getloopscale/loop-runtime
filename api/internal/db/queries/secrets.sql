@@ -14,7 +14,7 @@
 
 -- name: WriteSecret :one
 -- Sets one secret, or deletes it when encrypted_value is NULL, and records
--- the scope's new immutable version in the same statement (migration 000114,
+-- the scope's new immutable version in the same statement (migration 000115,
 -- secret_write). SEC-001: encrypted_value is Transit ciphertext; the wrapper
 -- refuses to write anything else. created distinguishes INSERT from UPDATE;
 -- changed is false only for a delete of a secret that did not exist.
@@ -26,7 +26,7 @@ FROM secret_write(sqlc.arg(id)::text, sqlc.arg(tenant_id)::text, sqlc.arg(projec
 
 -- name: RevokePreviousSecretValues :one
 -- Revokes every version of the scope holding a value of the secret other
--- than the current one (secret_revoke_previous_values, migration 000114).
+-- than the current one (secret_revoke_previous_values, migration 000115).
 SELECT secret_revoke_previous_values(sqlc.arg(tenant_id)::text, sqlc.arg(project_id)::text,
     sqlc.arg(environment)::text, sqlc.arg(app)::text, sqlc.arg(name)::text)::bigint AS revoked;
 

@@ -3,7 +3,7 @@
 
 package integration
 
-// Immutable versions of a scope's secrets (migration 000114). The store runs on the request
+// Immutable versions of a scope's secrets (migration 000115). The store runs on the request
 // pool, as loop_runtime_api under the tenant's scope, the way the API serves `loopscale
 // secret set`; the worker pool is the role that renders delivery revisions.
 

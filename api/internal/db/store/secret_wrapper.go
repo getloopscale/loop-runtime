@@ -307,7 +307,7 @@ func (s *PostgresSecretStore) decryptFromStore(ctx context.Context, tenantID str
 	return plain, nil
 }
 
-// SecretVersion is one immutable version of a scope's secrets (migration 000114): its ID,
+// SecretVersion is one immutable version of a scope's secrets (migration 000115): its ID,
 // which a delivery revision pins, and its number, one higher than the scope's version before.
 type SecretVersion struct {
 	ID     string

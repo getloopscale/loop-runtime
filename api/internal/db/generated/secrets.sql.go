@@ -209,7 +209,7 @@ type RevokePreviousSecretValuesParams struct {
 }
 
 // Revokes every version of the scope holding a value of the secret other
-// than the current one (secret_revoke_previous_values, migration 000114).
+// than the current one (secret_revoke_previous_values, migration 000115).
 func (q *Queries) RevokePreviousSecretValues(ctx context.Context, db DBTX, arg RevokePreviousSecretValuesParams) (int64, error) {
 	row := db.QueryRow(ctx, revokePreviousSecretValues,
 		arg.TenantID,
@@ -263,7 +263,7 @@ type WriteSecretRow struct {
 // carries (tenant_id, project_id, environment, app, name) composite
 // scope.
 // Sets one secret, or deletes it when encrypted_value is NULL, and records
-// the scope's new immutable version in the same statement (migration 000114,
+// the scope's new immutable version in the same statement (migration 000115,
 // secret_write). SEC-001: encrypted_value is Transit ciphertext; the wrapper
 // refuses to write anything else. created distinguishes INSERT from UPDATE;
 // changed is false only for a delete of a secret that did not exist.
