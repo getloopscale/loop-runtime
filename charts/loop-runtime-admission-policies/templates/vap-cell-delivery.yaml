@@ -245,17 +245,20 @@ spec:
       reason: Forbidden
     # The route of an app at zero reaches the KEDA HTTP interceptor through an ExternalName
     # Service of its own namespace named interceptor (InterceptorService in
-    # api/internal/manifests/renderer_ingress.go), the one ExternalName Service the Traefik of a
-    # cell follows. Any other external name would make Traefik a proxy to a host of the tenant's
-    # choosing, and the name is what the rules on routes, TraefikServices and Middlewares read
-    # as the interceptor: so a Service is ExternalName exactly when it is named interceptor, and
-    # then its external name is the interceptor's (#1324).
+    # api/internal/manifests/renderer_ingress.go), and the route of a paused app reaches the
+    # paused responder through one named paused (the chart's templates/cell-paused-responder.yaml).
+    # Those are the ExternalName Services the Traefik of a cell follows. Any other external name
+    # would make Traefik a proxy to a host of the tenant's choosing, and the names are what the
+    # rules on routes, TraefikServices and Middlewares read as the interceptor: so a Service is
+    # ExternalName exactly when it is named interceptor or paused, and then its external name is
+    # the interceptor's or the responder's (#1324).
     - expression: >-
         request.resource.resource != 'services' || request.operation == 'DELETE' || (
-          (object.metadata.name == 'interceptor') == (has(object.spec.type) && object.spec.type == 'ExternalName') &&
+          (object.metadata.name in ['interceptor', 'paused']) == (has(object.spec.type) && object.spec.type == 'ExternalName') &&
           (!has(object.spec.type) || object.spec.type != 'ExternalName' ||
-            (has(object.spec.externalName) && object.spec.externalName == 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local')))
-      message: "A Service is ExternalName exactly when it is named interceptor, and then its external name is keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local."
+            (has(object.spec.externalName) && object.spec.externalName ==
+              (object.metadata.name == 'interceptor' ? 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local' : 'loop-runtime-paused.loop-runtime-system.svc.cluster.local'))))
+      message: "A Service is ExternalName exactly when it is named interceptor or paused, and then its external name is keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local or loop-runtime-paused.loop-runtime-system.svc.cluster.local."
       reason: Forbidden
     - expression: >-
         request.resource.resource != 'certificates' || request.operation == 'DELETE' ||
