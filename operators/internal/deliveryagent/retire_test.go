@@ -232,3 +232,22 @@ func TestAgentRetiresOnlyTheEnvironmentsOwnRelease(t *testing.T) {
 		t.Fatalf("the cell was asked %+v over another environment's release", asked)
 	}
 }
+
+// The restore fence holds for a retirement: a retire sent before a restore of the API
+// database, at a lower restore generation than the release, never ends the release the
+// restored API delivered, though its key is newer.
+func TestAgentNeverRetiresAcrossTheRestoreFence(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	apply := e.command(1, 1, "restored")
+	apply.RestoreGeneration = 2
+	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	retire := e.retirement(1, 2)
+	retire.RestoreGeneration = 1
+	wantDeferral(t, roundOn(t, a, g, retire), retire, deliveryagent.RetryWrite, "above the retirement's 1")
+	if asked := r.asked(); len(asked) != 0 {
+		t.Fatalf("the cell was asked %+v across the restore fence", asked)
+	}
+}
