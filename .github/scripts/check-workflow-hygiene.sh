@@ -43,7 +43,7 @@ while IFS= read -r hit; do
     ./*) continue ;;                                    # local reusable — same commit, no third party
   esac
   sha="${ref##*@}"
-  if ! printf '%s' "${sha}" | grep -qE '^[0-9a-f]{40}$'; then
+  if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
     [ "${fail}" -eq 0 ] && echo "workflow-hygiene: third-party action NOT pinned by SHA (G1, #233):" >&2
     note "${hit}"
   fi

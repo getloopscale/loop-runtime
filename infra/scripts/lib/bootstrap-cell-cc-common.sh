@@ -56,7 +56,7 @@ bootstrap_cell_cc() {
   #    sometimes returns "invalid IP" or stale metadata when container is
   #    stopped — guard against that explicitly).
   local CONTAINER="k3d-loop-runtime-${K3D_CLUSTER}-server-0"
-  if ! docker inspect "$CONTAINER" --format '{{.State.Status}}' 2>/dev/null | grep -q "^running$"; then
+  if [[ "$(docker inspect "$CONTAINER" --format '{{.State.Status}}' 2>/dev/null)" != running ]]; then
     log_cell "$CONTAINER not running (or absent); cannot bootstrap. Run 'task clusters:create' or 'k3d cluster start loop-runtime-${K3D_CLUSTER}'."
     return 1
   fi

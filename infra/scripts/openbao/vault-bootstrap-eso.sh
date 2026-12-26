@@ -165,7 +165,7 @@ else
     exit 2
   fi
   # Sanity check: should start with -----BEGIN CERTIFICATE-----
-  if ! echo "$VAULT_CA" | head -1 | grep -q "BEGIN CERTIFICATE"; then
+  if [[ "${VAULT_CA%%$'\n'*}" != *"BEGIN CERTIFICATE"* ]]; then
     echo "  [FAIL] extracted CA does not start with PEM header" >&2
     exit 2
   fi
