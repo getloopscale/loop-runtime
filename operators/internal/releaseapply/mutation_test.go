@@ -70,8 +70,8 @@ var mutants = []mutationtest.Mutant{
 		Cause:    "on the status in"},
 	{Name: "a stale leader's attempt is admitted", Edits: []mutationtest.Edit{
 		{File: "../barrier/record.go", From: "if !a.Controller && a.Generation != r.Generation {", To: "if false && !a.Controller && a.Generation != r.Generation {"}},
-		CaughtBy: []string{"TestAStaleLeaderWritesNoStatus"},
-		Cause:    "RecordStatus of a leader the record moved past: nil"},
+		CaughtBy: []string{"TestALeaderWhoseRecordMovesOnBeforeItsWriteArrivesWritesNoStatus"},
+		Cause:    "RecordStatus of a leader the record moved past before its write arrived: <nil>"},
 	{Name: "a new intent starts effects before it is recorded", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "return Decision{Status: st, Persist: true}", To: "return Decision{Status: st, Persist: true, Effects: true}"}},
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded"},
@@ -457,6 +457,38 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
 		Cause:    "was prepared before"},
+	{Name: "a pass takes the record from another revision's candidate", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "\t\tif r.Candidate != 0 {\n", To: "\t\tif r.Candidate != 0 && false {\n"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 1: <nil>, want another revision is being prepared"},
+	{Name: "a newer revision takes the record from a superseded candidate", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "\t\tif r.Candidate != 0 {\n", To: "\t\tif r.Candidate != 0 && false {\n"}},
+		CaughtBy: []string{"TestALateEffectHangsFromTheSupersededRevisionUntilItIsCompensated"},
+		Cause:    "the pass of revision 2 while revision 1 is the candidate: <nil>, want another revision is being prepared"},
+	{Name: "a later leader writes without advancing the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn a.Writes.Advance(ctx, env, a.Generation)\n", To: "\treturn nil\n"}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestALaterLeadersStatusWriteAdvancesTheRecord", "TestALaterLeaderWritesNothingWhileAnEarlierAttemptIsOpen"},
+		Cause:    "the record is at generation 1"},
+	{Name: "a deposed leader goes on", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tcase rec.Generation > a.Generation:\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestADeposedLeaderWritesOnlyWhereTheNewLeaderHasNotWritten"},
+		Cause:    "generation 1 is not after 2, want"},
+	{Name: "a pass writes before it fences the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.fence(ctx, env); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing"},
+		Cause:    "the pass of leader generation 2:"},
+	{Name: "a status write goes before it fences the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.fence(ctx, Environment(release)); err != nil {\n\t\treturn nil, err\n\t}\n", To: ""}},
+		CaughtBy: []string{"TestALaterLeadersStatusWriteAdvancesTheRecord"},
+		Cause:    "the status write of leader generation 2:"},
+	{Name: "a pass prepares a revision at or before the confirmed one", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "ok {"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 1: <nil>, want the revision was prepared before"},
+	{Name: "a pass prepares again a revision it abandoned", Edits: []mutationtest.Edit{
+		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "revision <= r.Confirmed {\n\t\t\t_ = ok"}},
+		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},
+		Cause:    "the pass on the read of revision 2: <nil>, want the revision was prepared before"},
 	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif len(open) > 0 {\n\t\t// An attempt with no evidence", To: "\tif len(open) > 0 && false {\n\t\t// An attempt with no evidence"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
