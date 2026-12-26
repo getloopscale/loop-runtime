@@ -21,15 +21,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/ingressroute"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
 )
 
 // Routers tells what every router of the cell serves.
-type Routers interface {
-	// ServesService returns nil when every router routes rule on entryPoint to Service
-	// namespace/service through an enabled route that wins over the others of that rule.
-	ServesService(ctx context.Context, namespace, rule, entryPoint, service string) error
-}
+type Routers = ingressroute.Routers
 
 // App names the objects of one server in Namespace.
 type App struct {
@@ -72,8 +69,6 @@ type Mode struct {
 // InterceptorRouteGVK is the kind keda-add-ons-http 0.16.1 routes and counts requests by.
 var InterceptorRouteGVK = schema.GroupVersionKind{Group: "http.keda.sh", Version: "v1beta1", Kind: "InterceptorRoute"}
 
-var ingressRouteGVK = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRoute"}
-
 // ErrNotYet: a condition of the next step does not hold yet; the caller steps again later.
 var ErrNotYet = errors.New("scaletozero: the next step waits")
 
@@ -92,10 +87,8 @@ func (m Mode) read(ctx context.Context, app App) (state, error) {
 		return st, fmt.Errorf("scaletozero: deployment %s/%s has no ScaledObject %s", app.Namespace, app.Name, scalebounds.ScaledObjectName(app.Name))
 	}
 	st.so = so
-	st.ingress = &unstructured.Unstructured{}
-	st.ingress.SetGroupVersionKind(ingressRouteGVK)
-	if err := m.Reader.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: app.IngressRoute}, st.ingress); err != nil {
-		return st, fmt.Errorf("scaletozero: read IngressRoute %s/%s: %w", app.Namespace, app.IngressRoute, err)
+	if st.ingress, err = ingressroute.Read(ctx, m.Reader, app.Namespace, app.IngressRoute); err != nil {
+		return st, fmt.Errorf("scaletozero: %w", err)
 	}
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(InterceptorRouteGVK)
@@ -110,67 +103,20 @@ func (m Mode) read(ctx context.Context, app App) (state, error) {
 	return st, nil
 }
 
-// rules are the match rules of the IngressRoute's routes, and leadsTo tells whether every one
-// of them sends to Service service alone.
-func rules(ingress *unstructured.Unstructured) ([]string, error) {
-	routes, _, err := unstructured.NestedSlice(ingress.Object, "spec", "routes")
-	if err != nil || len(routes) == 0 {
-		return nil, fmt.Errorf("scaletozero: IngressRoute %s/%s has no routes: %v", ingress.GetNamespace(), ingress.GetName(), err)
-	}
-	out := make([]string, 0, len(routes))
-	for _, r := range routes {
-		match, _ := r.(map[string]any)["match"].(string)
-		out = append(out, match)
-	}
-	return out, nil
-}
-
 func leadsTo(ingress *unstructured.Unstructured, service string) bool {
-	routes, _, _ := unstructured.NestedSlice(ingress.Object, "spec", "routes")
-	for _, r := range routes {
-		services, _ := r.(map[string]any)["services"].([]any)
-		if len(services) != 1 {
-			return false
-		}
-		if name, _ := services[0].(map[string]any)["name"].(string); name != service {
-			return false
-		}
-	}
-	return len(routes) > 0
+	return ingressroute.LeadsTo(ingress, service)
 }
 
 // routeTo writes the IngressRoute with every route sent to service, conditional on the
-// resourceVersion read: a write decided on an older read conflicts.
+// resourceVersion read.
 func (m Mode) routeTo(ctx context.Context, ingress *unstructured.Unstructured, service string) error {
-	next := ingress.DeepCopy()
-	routes, _, _ := unstructured.NestedSlice(next.Object, "spec", "routes")
-	for _, r := range routes {
-		route := r.(map[string]any)
-		port := int64(8080)
-		if services, _ := route["services"].([]any); len(services) > 0 {
-			if p, ok := services[0].(map[string]any)["port"].(int64); ok {
-				port = p
-			}
-		}
-		route["services"] = []any{map[string]any{"name": service, "port": port}}
-	}
-	if err := unstructured.SetNestedSlice(next.Object, routes, "spec", "routes"); err != nil {
-		return err
-	}
-	_, err := m.Writer.Update(ctx, next)
-	return err
+	return ingressroute.RouteTo(ctx, m.Writer, ingress, service)
 }
 
 // served checks that every router routes every rule of the IngressRoute to service.
 func (m Mode) served(ctx context.Context, app App, ingress *unstructured.Unstructured, service string) error {
-	rs, err := rules(ingress)
-	if err != nil {
-		return err
-	}
-	for _, rule := range rs {
-		if err := m.Routers.ServesService(ctx, app.Namespace, rule, app.EntryPoint, service); err != nil {
-			return fmt.Errorf("%w: %v", ErrNotYet, err)
-		}
+	if err := ingressroute.Served(ctx, m.Routers, ingress, app.EntryPoint, service); err != nil {
+		return fmt.Errorf("%w: %v", ErrNotYet, err)
 	}
 	return nil
 }
