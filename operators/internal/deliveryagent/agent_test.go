@@ -187,7 +187,7 @@ func (e *env) recreateNamespace(t *testing.T, epoch int64) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true"}}}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID}}}
 	mustCreate(t, again)
 	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
 	e.setParameter(t, string(again.UID), epoch)
