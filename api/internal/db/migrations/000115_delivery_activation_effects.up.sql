@@ -70,5 +70,17 @@ CREATE POLICY delivery_activation_effects_worker_cross_tenant ON delivery_activa
 
 REVOKE ALL ON delivery_activation_effects FROM PUBLIC;
 GRANT SELECT, INSERT, DELETE ON delivery_activation_effects TO loop_runtime_worker;
+-- The request role and the console never touch the queue: a default privilege of the schema
+-- would otherwise let a tenant's request delete its effects or write new ones.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_runtime_api') THEN
+        EXECUTE 'REVOKE ALL ON delivery_activation_effects FROM loop_runtime_api';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loop_console') THEN
+        EXECUTE 'REVOKE ALL ON delivery_activation_effects FROM loop_console';
+    END IF;
+END
+$$;
 
 COMMIT;

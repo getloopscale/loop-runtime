@@ -1059,6 +1059,11 @@ func TestDeliveryOperationsRollbackKeepsTheRestoreFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	for _, down := range migrationsDownAbove(t, 106) {
+		if _, err := tx.Exec(ctx, migrationStatements(t, down)); err != nil {
+			t.Fatalf("roll back %s: %v", down, err)
+		}
+	}
 	if _, err := tx.Exec(ctx, migrationStatements(t, "000106_delivery_operations.down.sql")); err != nil {
 		t.Fatalf("the rollback with no operation recorded: %v", err)
 	}

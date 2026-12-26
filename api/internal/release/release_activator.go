@@ -240,12 +240,18 @@ func notifyReleaseActivated(ctx context.Context, tenantID, projectName, buildID,
 	if onReleaseActivated == nil {
 		return
 	}
-	parentCtx := callbackContext(ctx, tenantID)
-	go func() {
-		cbCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
-		defer cancel()
-		onReleaseActivated(cbCtx, tenantID, projectName, buildID, environment)
-	}()
+	go callReleaseActivated(ctx, tenantID, projectName, buildID, environment)
+}
+
+// callReleaseActivated runs the release-activated callback, if one is set, and returns when
+// it does, at most 30 seconds later.
+func callReleaseActivated(ctx context.Context, tenantID, projectName, buildID, environment string) {
+	if onReleaseActivated == nil {
+		return
+	}
+	cbCtx, cancel := context.WithTimeout(callbackContext(ctx, tenantID), 30*time.Second)
+	defer cancel()
+	onReleaseActivated(cbCtx, tenantID, projectName, buildID, environment)
 }
 
 // liveEventData is the payload of the deploy.live SSE event.

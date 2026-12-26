@@ -14,6 +14,7 @@ import (
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/generated"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
 )
 
 // What a delivery deploy's activation does besides ending its operation (#1664). The
@@ -63,13 +64,19 @@ func (o *PostgresDeliveryOutbox) announceActivation(ctx context.Context, tx pgx.
 // SetDelivered points the environment target at the release a delivery deploy activated,
 // in tx, the decision's transaction: the release is both the one asked for and the one that
 // runs. A newer deploy that waits behind it is a pending operation of the environment, which
-// the target does not show.
+// the target does not show. A target it creates for a preview environment is of kind
+// preview, as the GitOps path's SetPreviewDesired makes it, so the plan's environment count
+// leaves it out.
 func (s *PostgresEnvironmentTargetStore) SetDelivered(ctx context.Context, tx db.DBTX, tenantID, projectID, env, releaseID, updatedBy, correlationID string) error {
 	if tx == nil {
 		return errors.New("environment target store: set delivered: the decision's transaction is required")
 	}
+	kind := "permanent"
+	if naming.IsPreviewEnv(env) {
+		kind = "preview"
+	}
 	if err := generated.New().SetDeliveredEnvironmentTarget(ctx, db.Generated(tx), generated.SetDeliveredEnvironmentTargetParams{
-		TenantID: tenantID, ProjectID: projectID, Environment: env, ReleaseID: releaseID,
+		TenantID: tenantID, ProjectID: projectID, Environment: env, Kind: kind, ReleaseID: releaseID,
 		UpdatedBy: updatedBy, CorrelationID: correlationID,
 	}); err != nil {
 		return fmt.Errorf("environment target store: set delivered: %w", err)
