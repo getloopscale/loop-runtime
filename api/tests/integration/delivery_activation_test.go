@@ -324,6 +324,10 @@ func TestADecisionThatRollsBackWritesNeitherTheTargetNorTheEvents(t *testing.T) 
 				if r.Err == nil || tried() != 1 {
 					t.Fatalf("pass = %+v after %d attempts, want the refusal once", r, tried())
 				}
+				// The pass reports the refusal itself, not the aborted transaction it leaves.
+				if !isCode(r.Err, tc.code) {
+					t.Fatalf("pass error = %v, want the refusal's %s", r.Err, tc.code)
+				}
 				f.ended(t, env, op, "in_flight", 0)
 				if got := f.releaseStatus(t, releaseID); got != "READY" {
 					t.Fatalf("release = %s after the refusal, want READY", got)
