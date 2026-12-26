@@ -503,6 +503,30 @@ func TestWaitFor_ReportsTheStepAndTheLastStateWhenTheDeadlinePasses(t *testing.T
 	}
 }
 
+// A read still in flight when the deadline passes is cut by it, and what it reports is the cut,
+// not the state it went to read. The error names what the check reads once the cut is behind it.
+func TestWaitFor_NamesTheStateTheCheckReadsWhenTheDeadlineCutsTheRead(t *testing.T) {
+	attempts := 0
+	err := WaitFor(context.Background(), "step 9: the widget turns blue", 50*time.Millisecond, time.Millisecond, func(ctx context.Context) (bool, string) {
+		attempts++
+		if attempts == 1 {
+			<-ctx.Done()
+			return false, ctx.Err().Error()
+		}
+		if ctx.Err() != nil {
+			return false, ctx.Err().Error()
+		}
+		return false, "still red"
+	})
+
+	if err == nil || !strings.Contains(err.Error(), "still red") {
+		t.Fatalf("err = %v after %d attempts, want the state the check read after the cut", err, attempts)
+	}
+	if !strings.Contains(err.Error(), "50ms") {
+		t.Errorf("the error %q does not name the wait it gave up on", err)
+	}
+}
+
 func TestWaitFor_StopsAsSoonAsTheConditionHolds(t *testing.T) {
 	attempts := 0
 	err := WaitFor(context.Background(), "step", time.Minute, time.Millisecond, func(context.Context) (bool, string) {
