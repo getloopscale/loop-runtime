@@ -166,7 +166,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		owners[r.Name] = root
 	}
-	placement, err := a.placement(ctx, env, snap, names)
+	placement, err := a.placement(ctx, env, ns, snap, names)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -174,7 +174,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
-	for _, o := range objects {
+	for _, o := range workloadsFirst(snap, objects) {
 		doc, err := json.Marshal(o.Manifest)
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
@@ -361,13 +361,27 @@ func (a *Applier) rootsOf(ctx context.Context, env string, revision int64, compo
 // and each workload's routes leading to the confirmed revision's instance of it, or, while no
 // revision of the environment holds the workload confirmed, to the revision's own. A revision
 // being prepared never moves the traffic of what a confirmed one serves (#1505).
-func (a *Applier) placement(ctx context.Context, env string, snap celldelivery.Snapshot, names map[string]string) (celldelivery.Placement, error) {
+//
+// A route names the serving instance's revision Middleware only if the namespace holds it
+// when the route is written: a workload's own instance gets it in the same pass, before the
+// routes (workloadsFirst); another one has it only if the revision it was created for put it
+// there, which a revision the API rendered before the Middleware, or one of a workload that
+// scaled to zero, did not.
+func (a *Applier) placement(ctx context.Context, env, ns string, snap celldelivery.Snapshot, names map[string]string) (celldelivery.Placement, error) {
 	rec, err := a.Roots.Get(ctx, env)
 	if err != nil {
 		return celldelivery.Placement{}, err
 	}
-	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}, Revisions: map[string]int64{}}
+	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}, Revisions: map[string]int64{},
+		Unrevisioned: map[string]bool{}}
 	confirmed := rec.Snapshots[rec.Confirmed]
+	revisionMiddleware := map[string]string{}
+	for _, o := range snap.Objects {
+		if o.Manifest["kind"] == "Middleware" {
+			name, _, _ := unstructured.NestedString(o.Manifest, "metadata", "name")
+			revisionMiddleware[o.Root] = name
+		}
+	}
 	for _, r := range snap.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
 			continue
@@ -380,8 +394,44 @@ func (a *Applier) placement(ctx context.Context, env string, snap celldelivery.S
 		for _, root := range []string{names[r.Name], p.Serving[r.Name]} {
 			p.Revisions[root] = rec.Roots[root].Revision
 		}
+		base, held := revisionMiddleware[r.Name]
+		if !held || p.Serving[r.Name] == names[r.Name] {
+			continue
+		}
+		mw := &unstructured.Unstructured{}
+		mw.SetGroupVersionKind(revisionMiddlewareKind)
+		err := a.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: celldelivery.InstanceName(base, p.Serving[r.Name])}, mw)
+		switch {
+		case apierrors.IsNotFound(err):
+			p.Unrevisioned[p.Serving[r.Name]] = true
+		case err != nil:
+			return celldelivery.Placement{}, fmt.Errorf("read the revision Middleware of the serving instance of %s: %w", r.Name, err)
+		}
 	}
 	return p, nil
+}
+
+// revisionMiddlewareKind is the kind of a workload's revision Middleware.
+var revisionMiddlewareKind = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}
+
+// workloadsFirst orders the objects of a pass so the workload roots' objects come before the
+// others, each group in the order Rewrite gave: a route is written after the revision
+// Middleware of the instance it leads to, which Traefik needs to find, or it disables the
+// router.
+func workloadsFirst(snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject) []celldelivery.SnapshotObject {
+	unit := map[string]loopruntimev1.OwnershipUnit{}
+	for _, r := range snap.Roots {
+		unit[r.Name] = r.Unit
+	}
+	ordered := make([]celldelivery.SnapshotObject, 0, len(objects))
+	for _, workloads := range []bool{true, false} {
+		for _, o := range objects {
+			if (unit[o.Root] == loopruntimev1.OwnershipUnitWorkload) == workloads {
+				ordered = append(ordered, o)
+			}
+		}
+	}
+	return ordered
 }
 
 // ownedByRoot accepts an object whose controller is root, the root the snapshot hangs it

@@ -54,6 +54,42 @@ func TestTheRevisionHeaderNamesTheServingInstance(t *testing.T) {
 	}
 }
 
+// A serving instance with no revision Middleware (Placement.Unrevisioned) is reached without
+// one: every stable route drops the reference, keeps the others it has, and still leads to the
+// serving instance's Service. Traefik disables a router that names a Middleware it cannot find.
+func TestARouteToAnInstanceWithoutRevisionMiddlewareGoesWithoutIt(t *testing.T) {
+	s := readShared(t, "direct-manual")
+	p := placementOf(s, "3", "2")
+	p.Unrevisioned = map[string]bool{"shop-api-workload-r2": true}
+	objs, err := celldelivery.Rewrite(s, p)
+	if err != nil {
+		t.Fatalf("Rewrite: %v", err)
+	}
+	got := applied(objs)
+	service := celldelivery.InstanceName("shop-api", "shop-api-workload-r2")
+	routes := 0
+	for name, route := range got[gkIngressRoute] {
+		list, _, _ := unstructured.NestedSlice(route, "spec", "routes")
+		for i, r := range list {
+			rule := r.(map[string]any)
+			mws, _ := rule["middlewares"].([]any)
+			for _, m := range mws {
+				ref := m.(map[string]any)
+				if _, held := got[gkMiddleware][ref["name"].(string)]; !held {
+					t.Fatalf("IngressRoute %s route %d names Middleware %v, which the pass does not write", name, i, ref["name"])
+				}
+			}
+			if svc := rule["services"].([]any)[0].(map[string]any); svc["name"] != service {
+				t.Fatalf("IngressRoute %s route %d leads to %v, want %s", name, i, svc["name"], service)
+			}
+			routes++
+		}
+	}
+	if routes == 0 {
+		t.Fatal("no route in the snapshot")
+	}
+}
+
 // A workload's Middleware is only a revision Middleware, and its instance's revision must be
 // known: anything else is refused whole.
 func TestAWorkloadMiddlewareIsOnlyTheRevisionOne(t *testing.T) {

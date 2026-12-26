@@ -12,6 +12,14 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the routes are written before the revision Middleware they name", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tfor _, o := range workloadsFirst(snap, objects) {", To: "\tfor _, o := range objects {"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
+	{Name: "a route names the revision Middleware of a serving instance that has none", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = true", To: "\t\t\tp.Unrevisioned[p.Serving[r.Name]] = false"}},
+		CaughtBy: []string{"TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold"},
+		Cause:    "which the namespace did not hold"},
 	{Name: "the replaced instance is retired before the routers serve the new one", Edits: []mutationtest.Edit{
 		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
 		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
