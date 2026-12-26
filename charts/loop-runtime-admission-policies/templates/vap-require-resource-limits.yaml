@@ -10,6 +10,12 @@
 # (getloopscale/loop-runtime#674). Every field below is read behind has() or `in`, so no
 # valid pod can make the evaluation fail. Ephemeral storage is required beside CPU and
 # memory: without it the kubelet never bounds a container's disk (#671).
+#
+# The match condition leaves alone an update by the control plane (the garbage collector and the
+# namespace controller, which update pods while a namespace is deleted): refusing one on a pod
+# admitted before this policy existed would keep the namespace terminating. A pod's limits cannot
+# change on an update, so that exemption admits nothing the validations would refuse. Every
+# creation is held, the pods kube-system's controllers create for a Deployment or a Job included.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -25,6 +31,12 @@ spec:
     namespaceSelector:
       matchLabels:
         runtime.getloopscale.com/managed-by: environment-controller
+  matchConditions:
+    - name: not-a-control-plane-update
+      expression: >-
+        request.operation != 'UPDATE' ||
+        !(request.userInfo.username == 'system:kube-controller-manager' ||
+          request.userInfo.username.startsWith('system:serviceaccount:kube-system:'))
   validations:
     - expression: >-
         object.spec.containers.all(c,

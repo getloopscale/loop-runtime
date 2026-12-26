@@ -6,6 +6,7 @@ package secrets
 import (
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,9 +48,26 @@ func init() {
 			if len(args) > 0 && args[0] == "get" {
 				return 1 // nothing exists yet: a cold bootstrap
 			}
+			if len(args) >= 3 && args[0] == "apply" && args[1] == "-f" && args[2] == "-" {
+				drainStdin()
+			}
 			return 0 // apply, create namespace, label, annotate: accepted
 		},
 	})
+}
+
+// kubectl apply -f - reads the whole manifest before it exits, and the script pipes into it
+// under pipefail. A fake that exits without reading lets the writer die of SIGPIPE when it
+// writes late, and the script fail with 141, which CI saw on four of these tests.
+func TestTheFakeKubectlApplyReadsTheManifestLikeTheRealOne(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "late-writer.sh")
+	body := "set -euo pipefail\n{ sleep 0.3; printf 'kind: Secret\\n'; } | kubectl apply -f - >/dev/null\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if run := runScript(t, script, dbRolesProfile, nil); run.code != 0 {
+		t.Fatalf("a manifest written after the fake kubectl started was not read:\n%s", run)
+	}
 }
 
 // dbCredentials runs the script and returns the literals it put into
