@@ -135,6 +135,8 @@ func defaultStatusByCode() map[string]int {
 		"SOURCE_UPLOAD_FAILED": http.StatusInternalServerError, // 500
 		"BUILD_SUBMIT_FAILED":  http.StatusInternalServerError, // 500 — the build could not be handed to the build plane
 		"INTERNAL_ERROR":       http.StatusInternalServerError, // 500
+		// A broken invariant of placement, not of the request: the client cannot fix it.
+		"PROMOTE_ACROSS_DELIVERY_PATHS": http.StatusInternalServerError, // 500
 	}
 }
 

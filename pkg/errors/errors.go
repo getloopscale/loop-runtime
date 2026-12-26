@@ -459,6 +459,15 @@ var (
 		Message: "your team has too many builds in progress — wait for one to finish",
 	}
 
+	// ErrPromoteAcrossDeliveryPaths is returned for a promote whose source is delivered by
+	// the cell operator and whose target through GitOps, or the reverse. A tenant is placed in
+	// one cell, so its environments share one delivery path: two paths mean the placement or
+	// the registration is broken, and nothing is promoted.
+	ErrPromoteAcrossDeliveryPaths = &LoopRuntimeError{
+		Code:    "PROMOTE_ACROSS_DELIVERY_PATHS",
+		Message: "the source and target environments are delivered on different paths, so nothing was promoted",
+	}
+
 	// ErrSameEnvironment is returned when a promote request specifies the same
 	// source and target environment.
 	ErrSameEnvironment = &LoopRuntimeError{

@@ -211,6 +211,7 @@ func setupOrchestrator(
 	deploySecrets deploycontracts.EnvironmentSecrets,
 	promotedApps release.PromotionAppExposer,
 	promotedSecrets release.PromotionSecretResyncer,
+	promotedHosts release.PromotionHostAuthorizer,
 	projectEnvironments projects.ProjectDeleteEnvironments,
 	projectRepositories projects.ProjectDeleteRepositories,
 	tenantRepositories registrycleanup.Repositories,
@@ -360,32 +361,43 @@ func setupOrchestrator(
 	// A stored scaling config reaches the running Rollout through the GitOps
 	// repository and an ArgoCD sync, the path a deploy uses (#113). Nil when
 	// this boot has no GitOps pusher or sync client.
+	// What a release renders with in an environment: its build's apps, that environment's
+	// saved scaling and custom domains, and the tenant's plan, read the way the deploy and the
+	// domain provisioner read it, so a scale renders the deployed PriorityClass (#682). On the
+	// cross-tenant pool: an Account's plan may sit on a sibling tenant. A promote to an
+	// environment the cell operator delivers renders the target's snapshot with it, with or
+	// without GitOps.
+	releaseRenders := &scaling.ReleaseScaler{
+		Releases: stores.ReleaseStore,
+		Builds:   stores.BuildStore,
+		Configs:  scalingStore,
+		Domains:  stores.DomainStore,
+		Plans:    store.NewPlanLimitsStore(projectCap.crossTenant, cfg.BillingStanding),
+		Render: scaling.RenderSettings{
+			RegistryURL:           cfg.RegistryURL,
+			BaseDomain:            cfg.BaseDomain,
+			ClusterIssuer:         cfg.ClusterIssuer,
+			CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
+			PrometheusAddress:     cfg.PrometheusAddress,
+			ProgressiveDelivery:   cfg.ProgressiveDelivery,
+			LeanResources:         cfg.LeanResources,
+		},
+	}
 	var releaseScaler *scaling.ReleaseScaler
 	if workflows.GitOpsPusher != nil && workflows.SyncClient != nil {
 		releaseScaler = &scaling.ReleaseScaler{
-			Releases: stores.ReleaseStore,
-			Builds:   stores.BuildStore,
-			Configs:  scalingStore,
-			Domains:  stores.DomainStore,
+			Releases: releaseRenders.Releases,
+			Builds:   releaseRenders.Builds,
+			Configs:  releaseRenders.Configs,
+			Domains:  releaseRenders.Domains,
 			Locker:   stores.Locker,
 			GitOps:   workflows.GitOpsPusher,
 			Sync:     workflows.SyncClient,
 			// A sync another ArgoCD operation holds back waits here for the
 			// scale-sync loop (#686). Inserted under the caller's tenant.
-			Queue: &store.PostgresScaleSyncQueue{DB: dbAdapter},
-			// The tenant's plan, read the way the deploy and the domain provisioner
-			// read it, so a scale renders the deployed PriorityClass (#682). On the
-			// cross-tenant pool: an Account's plan may sit on a sibling tenant.
-			Plans: store.NewPlanLimitsStore(projectCap.crossTenant, cfg.BillingStanding),
-			Render: scaling.RenderSettings{
-				RegistryURL:           cfg.RegistryURL,
-				BaseDomain:            cfg.BaseDomain,
-				ClusterIssuer:         cfg.ClusterIssuer,
-				CustomDomainTLSAtEdge: cfg.CustomDomainTLSAtEdge(),
-				PrometheusAddress:     cfg.PrometheusAddress,
-				ProgressiveDelivery:   cfg.ProgressiveDelivery,
-				LeanResources:         cfg.LeanResources,
-			},
+			Queue:  &store.PostgresScaleSyncQueue{DB: dbAdapter},
+			Plans:  releaseRenders.Plans,
+			Render: releaseRenders.Render,
 		}
 		// A rollback renders the older release for the environment as it is
 		// now (#625). The saved config is delivered once more at the end, for a
@@ -402,6 +414,16 @@ func setupOrchestrator(
 
 	// Promotion orchestrator — coordinates release promotion across environments
 	promotionOrch := release.NewPromotionOrchestrator(release.PromotionOrchestratorDeps{
+		// A promote between environments registered for delivery goes through the outbox, with
+		// the target's own render; one between GitOps environments keeps the path below.
+		Operator: release.NewOperatorPromote(release.OperatorPromoteDeps{
+			Reader:   dbAdapter,
+			Outbox:   &store.PostgresDeliveryOutbox{DB: dbAdapter},
+			Pool:     dbAdapter.Pool,
+			Releases: stores.ReleaseStore,
+			Renders:  releaseRenders,
+			Hosts:    promotedHosts,
+		}),
 		Releases:   stores.ReleaseStore,
 		EnvTargets: stores.EnvTargetStore,
 		Renderer:   releaseScaler,

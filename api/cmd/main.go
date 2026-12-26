@@ -202,7 +202,7 @@ func main() {
 		// deploy and scale (#1027).
 		cellCapacity = newCellCapacity(shutdownCtx, cfg, bgAdapter, logger)
 		orchDeps = setupOrchestrator(dbAdapter, stores, workflows, cfg, httpTransport, logger, projectCap, envEnsurer,
-			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), projectDeleteEnvironments(k8sDeps),
+			deployEnvironmentSecrets(k8sDeps, logger), promotionAppExposer(k8sDeps), promotionSecretResyncer(stores, k8sDeps, logger), envCreator, projectDeleteEnvironments(k8sDeps),
 			newRepositoryStore(bgAdapter), setupTenantRepositories(shutdownCtx, cfg, logger))
 		buildQuota := newPushBuildQuota(planStanding(dbDeps), dbDeps.PlanLimiter, store.NewPostgresPlanUsageStore(dbAdapter.Pool).BuildsThisMonth, cfg.BillingUpgradeURL)
 		if orchDeps != nil && orchDeps.ReleaseScaler != nil && cellCapacity != nil {

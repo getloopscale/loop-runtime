@@ -81,8 +81,19 @@ type PromotionSecretResyncer interface {
 	ResyncEnv(ctx context.Context, tenantID, projectID, env string) error
 }
 
+// PromotionByOperator is the promote of the environments registered for delivery
+// (OperatorPromote).
+type PromotionByOperator interface {
+	ByOperator(ctx context.Context, tenantID, projectID, fromEnv, toEnv string) (bool, error)
+	Promote(ctx context.Context, req PromotionRequest, source *db.Release) (OperatorPromotion, error)
+}
+
 // PromotionOrchestratorDeps contains all dependencies for the promotion orchestrator.
 type PromotionOrchestratorDeps struct {
+	// Operator promotes between environments registered for delivery, through the outbox.
+	// Nil leaves every promote on the GitOps path, for installs without a database.
+	Operator PromotionByOperator
+
 	// Apps exposes the promoted apps in the target environment. Nil skips it,
 	// for installs without a management cluster client.
 	Apps PromotionAppExposer
@@ -164,6 +175,17 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 		return nil, loopruntimeerrors.ErrSameEnvironment
 	}
 
+	// The path of both environments, before anything is read for either of them: a promote
+	// between two environments the cell operator delivers goes through the outbox, and one
+	// between an operator environment and a GitOps one is refused.
+	byOperator := false
+	if o.deps.Operator != nil {
+		var err error
+		if byOperator, err = o.deps.Operator.ByOperator(ctx, req.TenantID, req.ProjectID, req.FromEnv, req.ToEnv); err != nil {
+			return nil, err
+		}
+	}
+
 	// Validate source environment has an ACTIVE release (outside lock — read-only)
 	sourceRelease, err := o.deps.Releases.GetActiveByEnv(ctx, req.TenantID, req.ProjectID, req.FromEnv)
 	if err != nil {
@@ -171,6 +193,10 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 	}
 	if sourceRelease == nil {
 		return nil, loopruntimeerrors.ErrNoActiveRelease
+	}
+
+	if byOperator {
+		return o.promoteByOperator(ctx, logger, req, sourceRelease)
 	}
 
 	if err := o.deliverTargetSecrets(ctx, logger, req); err != nil {
@@ -463,4 +489,33 @@ func (o *PromotionOrchestrator) exposeApps(ctx context.Context, logger *slog.Log
 		}
 		logger.Info("promote: app exposed in the target environment", "app", app.Name, "to_env", req.ToEnv)
 	}
+}
+
+// promoteByOperator promotes between two environments the cell operator delivers: the
+// target's release and a revision rendered from the target's own configuration are recorded
+// through the outbox, and the target's cell takes the revision from there. Nothing is pushed
+// to GitOps, synced or exposed through the management cluster: the cell routes its own apps,
+// and the target's secrets reach it by reference, as a deploy's do.
+func (o *PromotionOrchestrator) promoteByOperator(ctx context.Context, logger *slog.Logger, req PromotionRequest, sourceRelease *db.Release) (*PromotionResult, error) {
+	promoted, err := o.deps.Operator.Promote(ctx, req, sourceRelease)
+	if err != nil {
+		return nil, err
+	}
+	logger.Info("promotion asked of the delivery outbox",
+		"source_release", sourceRelease.ID,
+		"new_release", promoted.Release.ID,
+		"environment_uid", promoted.Answer.EnvironmentUID,
+		"operation_id", promoted.Answer.OperationID,
+		"revision", promoted.Answer.Revision,
+		"state", promoted.Answer.State,
+	)
+	return &PromotionResult{
+		PromotionID:   "promo-" + promoted.Answer.OperationID,
+		SourceRelease: sourceRelease,
+		NewRelease:    promoted.Release,
+		FromEnv:       req.FromEnv,
+		ToEnv:         req.ToEnv,
+		URL: entryAppURL(req.TenantID, req.ProjectName, req.ToEnv, promoted.Release.Apps,
+			UserFacingDomain(o.deps.PublicDomain, o.deps.BaseDomain)),
+	}, nil
 }

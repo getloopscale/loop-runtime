@@ -303,6 +303,14 @@ func (s *ReleaseScaler) RenderRelease(ctx context.Context, release *db.Release) 
 	return rendered, nil
 }
 
+// ReleaseRenderInput is what release renders with in its own environment, the input
+// RenderRelease renders: a promote to an environment the cell operator delivers makes the
+// target's snapshot from it.
+func (s *ReleaseScaler) ReleaseRenderInput(ctx context.Context, release *db.Release) (manifests.RenderInput, error) {
+	input, _, err := s.releaseRenderInput(ctx, release)
+	return input, err
+}
+
 // releaseRenderInput is what release renders with, and whether any app of the
 // release has a saved scaling config.
 func (s *ReleaseScaler) releaseRenderInput(ctx context.Context, release *db.Release) (manifests.RenderInput, bool, error) {

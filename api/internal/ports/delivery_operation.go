@@ -41,7 +41,8 @@ var DeliveryTransitions = []DeliveryTransition{
 type DeliveryOperationRequest struct {
 	DeliveryRevisionRequest
 	// ReleaseID is the release whose images the revision carries: the new release of a
-	// deploy, the earlier release of a rollback, the source's release of a promote.
+	// deploy, the earlier release of a rollback, and for a promote the new release it records
+	// in its target, with the images of the source's release.
 	ReleaseID string
 	// SourceEnvironmentUID is the environment a promote takes its release from; empty for
 	// every other kind.
