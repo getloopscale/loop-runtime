@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -38,7 +39,7 @@ const (
 
 // guarded is an API server with the crd-forward-only policy of the admission-policies chart.
 type guarded struct {
-	admin      client.Client
+	admin      client.WithWatch
 	kubeconfig string
 }
 
@@ -68,7 +69,7 @@ func startGuarded(t *testing.T, before func(*guarded)) *guarded {
 			t.Fatal(err)
 		}
 	}
-	admin, err := client.New(cfg, client.Options{Scheme: scheme})
+	admin, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -471,6 +472,10 @@ func TestCRDWrittenBeforeThePolicyIsAdoptedThenHeld(t *testing.T) {
 // TestGuardedCRDsCanBeDeleted: the apiextensions finalizer removes itself from a CRD being
 // deleted with a status write, which the policy matches. It must pass for a CRD from before
 // the policy and for one at a generation, or every such CRD would stay terminating.
+//
+// Each CRD is deleted only once the API server serves its custom resources (servedForDeletion):
+// a CRD deleted while their storage is still initializing can stay terminating for minutes
+// whatever the policy says, and that is not what this test is about.
 func TestGuardedCRDsCanBeDeleted(t *testing.T) {
 	g := startGuarded(t, func(g *guarded) {
 		// From before the policy: one without a generation, one with a value it cannot read.
@@ -485,6 +490,7 @@ func TestGuardedCRDsCanBeDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, crd := range []*apiextensionsv1.CustomResourceDefinition{testCRD("legacies", nil), testCRD("malformeds", nil), testCRD("adopteds", nil)} {
+		g.servedForDeletion(t, crd)
 		if err := g.admin.Delete(ctx, crd); err != nil {
 			t.Fatalf("delete %s: %v", crd.Name, err)
 		}
@@ -498,9 +504,62 @@ func TestGuardedCRDsCanBeDeleted(t *testing.T) {
 				t.Fatalf("get %s: %v", crd.Name, err)
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s is still there 60s after its delete: the policy holds its finalizer", crd.Name)
+				t.Fatalf("%s is still there 60s after its delete: the policy holds its finalizer (%s)", crd.Name, g.describeDeletion(t, crd.Name))
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
+	}
+}
+
+// describeDeletion says where the deletion of a CRD stands: its finalizers and conditions, which
+// tell a finalizer that never ran from one whose status write was refused.
+func (g *guarded) describeDeletion(t *testing.T, name string) string {
+	t.Helper()
+	crd := &apiextensionsv1.CustomResourceDefinition{}
+	if err := g.admin.Get(context.Background(), client.ObjectKey{Name: name}, crd); err != nil {
+		return fmt.Sprintf("get: %v", err)
+	}
+	var conditions []string
+	for _, c := range crd.Status.Conditions {
+		conditions = append(conditions, fmt.Sprintf("%s=%s %s %q at %s", c.Type, c.Status, c.Reason, c.Message, c.LastTransitionTime.UTC().Format(time.RFC3339)))
+	}
+	return fmt.Sprintf("resourceVersion %s, deletionTimestamp %v, finalizers %v, conditions [%s]",
+		crd.ResourceVersion, crd.DeletionTimestamp, crd.Finalizers, strings.Join(conditions, "; "))
+}
+
+// servedForDeletion waits until the API server serves the custom resources of a CRD from a
+// ready watch cache, which a watch of them proves: one opened on a storage still initializing
+// is refused with 429.
+//
+// The apiextensions finalizer of Kubernetes 1.34 lists those custom resources first. The API
+// server builds their storage on the first request for them, so on a CRD whose custom resources
+// nothing has read, that list is the first request and fails with "storage is (re)initializing"
+// (it did for nearly every CRD of this test under load on the ops VPS). The finalizer then
+// writes InstanceDeletionFailed and queues itself again. Most of the time the retry deletes the
+// CRD. Now and then (5 runs in 360 there) the retry reads the CRD from an informer that has not
+// seen that write yet, its own status write conflicts, and it gives up waiting for the next
+// event. The events that follow change only the Terminating condition, which the finalizer
+// ignores, so the CRD stays terminating until the informer resyncs, five minutes later: past the
+// 60s deadline below, with Terminating=True InstanceDeletionFailed "could not list instances:
+// storage is (re)initializing" and no further finalizer error in the API server's log.
+//
+// The storage a watch was served from is the one the finalizer lists from: the API server
+// serves a CRD from the version that accepted its names, and the storage is rebuilt only when
+// the spec or the accepted names change, which a deletion does not.
+func (g *guarded) servedForDeletion(t *testing.T, crd *apiextensionsv1.CustomResourceDefinition) {
+	t.Helper()
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: crd.Spec.Group, Version: crd.Spec.Versions[0].Name, Kind: crd.Spec.Names.ListKind})
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		w, err := g.admin.Watch(context.Background(), list)
+		if err == nil {
+			w.Stop()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the API server does not serve the custom resources of %s 60s after its creation: the last watch returned %v (%s)", crd.Name, err, g.describeDeletion(t, crd.Name))
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
