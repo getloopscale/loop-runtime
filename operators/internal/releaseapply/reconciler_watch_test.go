@@ -13,6 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -51,22 +53,58 @@ func (q *addedQueue) next(t *testing.T, what string) reconcile.Request {
 	}
 }
 
-// The manager's watch of releases, as SetupWithManager registers it, adds a release to the
-// queue for a change of its labels and not for another writer's status write before it. The
-// watch delivers the updates of one object in order and adds each it lets through as it
-// delivers it, so when the label's add arrives, an add of the status write would have
-// arrived first.
+// handlerCache is the manager's cache, and it hands the test each handler the controller
+// registers on the releases' informer, so the test can deliver updates to that handler itself.
+type handlerCache struct {
+	cache.Cache
+	handlers chan toolscache.ResourceEventHandler
+}
+
+func (c *handlerCache) GetInformer(ctx context.Context, obj client.Object, opts ...cache.InformerGetOption) (cache.Informer, error) {
+	i, err := c.Cache.GetInformer(ctx, obj, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if _, release := obj.(*loopruntimev1.EnvironmentRelease); !release {
+		return i, nil
+	}
+	return &handlerInformer{Informer: i, handlers: c.handlers}, nil
+}
+
+type handlerInformer struct {
+	cache.Informer
+	handlers chan toolscache.ResourceEventHandler
+}
+
+func (i *handlerInformer) AddEventHandlerWithOptions(h toolscache.ResourceEventHandler, opts toolscache.HandlerOptions) (toolscache.ResourceEventHandlerRegistration, error) {
+	i.handlers <- h
+	return i.Informer.AddEventHandlerWithOptions(h, opts)
+}
+
+// The handler SetupWithManager registers on the releases' informer, with its predicates, adds
+// no release to the queue for a status-only update and adds it for a change of its labels.
+// The test delivers each update to that handler itself and counts the adds after it returns:
+// the handler filters and adds on the caller's goroutine, so the count depends on nothing the
+// informer does in its own time. The updates are of a release in a namespace the manager does
+// not watch, so the informer never delivers them too.
 func TestTheWatchAddsNoReleaseForAStatusOnlyUpdate(t *testing.T) {
-	r := newRelease(t, 1, 1, "snapshot-1")
-	key := client.ObjectKeyFromObject(r)
+	watched := newRelease(t, 1, 1, "snapshot-1")
 	q := &addedQueue{added: make(chan reconcile.Request, 64)}
+	handlers := make(chan toolscache.ResourceEventHandler, 4)
 	var once sync.Once
 	mgr, err := manager.New(adminConfig, manager.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
-		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{r.Namespace: {}}},
+		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{watched.Namespace: {}}},
+		NewCache: func(cfg *rest.Config, opts cache.Options) (cache.Cache, error) {
+			c, err := cache.New(cfg, opts)
+			if err != nil {
+				return nil, err
+			}
+			return &handlerCache{Cache: c, handlers: handlers}, nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -89,12 +127,27 @@ func TestTheWatchAddsNoReleaseForAStatusOnlyUpdate(t *testing.T) {
 			t.Errorf("the manager: %v", err)
 		}
 	})
-	if got := q.next(t, "the release listed at start"); got.NamespacedName != key {
-		t.Fatalf("the watch added %v at start, want %v", got, key)
+	// The release listed at start reaches the queue through the handler, so the handler was
+	// registered before it.
+	if got := q.next(t, "the release listed at start"); got.NamespacedName != client.ObjectKeyFromObject(watched) {
+		t.Fatalf("the watch added %v at start, want %v", got, client.ObjectKeyFromObject(watched))
+	}
+	var handler toolscache.ResourceEventHandler
+	select {
+	case handler = <-handlers:
+	default:
+		t.Fatal("the controller added the release listed at start through no handler of the releases' informer")
+	}
+	if len(handlers) != 0 {
+		t.Fatalf("the controller registered %d more handlers on the releases' informer, want one", len(handlers))
 	}
 
+	// Two updates the API server made, of a release the manager does not watch.
 	ctx := context.Background()
-	held := read(t, key)
+	r := newRelease(t, 1, 1, "snapshot-1")
+	key := client.ObjectKeyFromObject(r)
+	before := read(t, key)
+	held := before.DeepCopy()
 	patch := client.MergeFrom(held.DeepCopy())
 	meta.SetStatusCondition(&held.Status.Conditions, metav1.Condition{
 		Type: "example.test/Other", Status: metav1.ConditionTrue, Reason: "Other", ObservedGeneration: held.Generation,
@@ -102,22 +155,28 @@ func TestTheWatchAddsNoReleaseForAStatusOnlyUpdate(t *testing.T) {
 	if err := admin.Status().Patch(ctx, held, patch, client.FieldOwner("example-other-writer")); err != nil {
 		t.Fatalf("another writer's condition: %v", err)
 	}
-	labelled := read(t, key)
+	statusWritten := read(t, key)
+	labelled := statusWritten.DeepCopy()
 	patch = client.MergeFrom(labelled.DeepCopy())
 	labelled.Labels = map[string]string{"example.test/changed": "true"}
 	if err := admin.Patch(ctx, labelled, patch); err != nil {
 		t.Fatalf("label the release: %v", err)
 	}
-	q.next(t, "the label change")
-	// The label's add is the last: the cache now holds the label.
-	cached := &loopruntimev1.EnvironmentRelease{}
-	if err := mgr.GetCache().Get(ctx, key, cached); err != nil || cached.Labels["example.test/changed"] != "true" {
-		t.Fatalf("the add after the status write is not the label's (cache %v, err %v): a status-only update was added", cached.Labels, err)
+	labelled = read(t, key)
+	if before.ResourceVersion == statusWritten.ResourceVersion || statusWritten.ResourceVersion == labelled.ResourceVersion {
+		t.Fatalf("resource versions %s, %s, %s: an update stored nothing", before.ResourceVersion, statusWritten.ResourceVersion, labelled.ResourceVersion)
 	}
-	select {
-	case extra := <-q.added:
-		t.Fatalf("the watch added %v once more: a status-only update was added", extra)
-	default:
+
+	handler.OnUpdate(before, statusWritten)
+	if n := len(q.added); n != 0 {
+		t.Fatalf("the handler added %d requests for another writer's condition: a status-only update was added", n)
+	}
+	handler.OnUpdate(statusWritten, labelled)
+	if n := len(q.added); n != 1 {
+		t.Fatalf("the handler added %d requests for a change of the labels, want 1", n)
+	}
+	if got := <-q.added; got.NamespacedName != key {
+		t.Fatalf("the handler added %v for the change of the labels, want %v", got, key)
 	}
 }
 
