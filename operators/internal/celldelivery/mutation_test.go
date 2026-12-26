@@ -207,10 +207,10 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: "instances.go", From: "\t\tif !held {\n\t\t\treturn invalid(\"ScaledObject %s: trigger", To: "\t\tif !held && false {\n\t\t\treturn invalid(\"ScaledObject %s: trigger"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_scaler_that_waits_on_an_InterceptorRoute"},
 		{Name: "a route through an unknown Middleware is applied", Edits: []mutationtest.Edit{
-			{File: "instances.go", From: "\t\t\tif !held {\n\t\t\t\treturn invalid(\"IngressRoute %s: route %d uses Middleware", To: "\t\t\tif !held && false {\n\t\t\t\treturn invalid(\"IngressRoute %s: route %d uses Middleware"}},
+			{File: "instances.go", From: "\tif !held {\n\t\treturn \"\", invalid(\"%s %q is not in the snapshot\", kind.Kind, base)", To: "\tif !held && kind == kindService {\n\t\treturn \"\", invalid(\"%s %q is not in the snapshot\", kind.Kind, base)"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_route_through_a_Middleware"},
 		{Name: "a route to an unknown Service is applied", Edits: []mutationtest.Edit{
-			{File: "instances.go", From: "\tif !held {\n\t\treturn \"\", invalid(\"Service %q is not in the snapshot\", base)", To: "\tif !held && false {\n\t\treturn \"\", invalid(\"Service %q is not in the snapshot\", base)"}},
+			{File: "instances.go", From: "\tif !held {\n\t\treturn \"\", invalid(\"%s %q is not in the snapshot\", kind.Kind, base)", To: "\tif !held && kind == kindMiddleware {\n\t\treturn \"\", invalid(\"%s %q is not in the snapshot\", kind.Kind, base)"}},
 			CaughtBy: []string{"TestRewriteRefusesWhatItCannotName"}, Cause: "a_route_to_a_Service_the_snapshot_does_not_hold"},
 		{Name: "a workload with no serving instance is routed", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "\tif !ok {\n\t\treturn \"\", invalid(\"workload %s has no serving instance\", root)", To: "\tif !ok && false {\n\t\treturn \"\", invalid(\"workload %s has no serving instance\", root)"}},
@@ -245,5 +245,20 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "an InterceptorRoute keeps the base Service", Edits: []mutationtest.Edit{
 			{File: "instances.go", From: "err = rw.reference(m, func(name string) (string, error) { return rw.service(name) }, \"spec\", \"target\", \"service\")", To: "err = nil"}},
 			CaughtBy: []string{"TestRewriteLeavesNoReferenceToABaseName"}, Cause: "InterceptorRoute"},
+		{Name: "the revision Middleware says no revision", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "return unstructured.SetNestedField(m, strconv.FormatInt(revision, 10), \"spec\", \"headers\", \"customResponseHeaders\", RevisionHeader)", To: "return unstructured.SetNestedField(m, strconv.FormatInt(revision, 10)[:0], \"spec\", \"headers\", \"customResponseHeaders\", RevisionHeader)"}},
+			CaughtBy: []string{"TestTheRevisionHeaderNamesTheServingInstance"}, Cause: `want "3"`},
+		{Name: "a route uses the revision Middleware of its own revision's instance", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "func (rw *rewriter) middleware(base string) (string, error) { return rw.routed(kindMiddleware, base) }", To: "func (rw *rewriter) middleware(base string) (string, error) { return rw.renamed[objectKey{kindMiddleware, base}], nil }"}},
+			CaughtBy: []string{"TestTheRevisionHeaderNamesTheServingInstance"}, Cause: "through"},
+		{Name: "a workload holds any Middleware", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "if len(spec) != 1 || len(headers) != 1 || len(values) != 1 || !isString || value != \"\" {", To: "if false && (len(spec) != 1 || len(headers) != 1 || len(values) != 1 || !isString || value != \"\") {"}},
+			CaughtBy: []string{"TestAWorkloadMiddlewareIsOnlyTheRevisionOne"}, Cause: "want ErrSnapshotInvalid"},
+		{Name: "an instance of no known revision says revision 0", Edits: []mutationtest.Edit{
+			{File: "instances.go", From: "\tif revision <= 0 {\n", To: "\tif revision < 0 {\n"}},
+			CaughtBy: []string{"TestAWorkloadMiddlewareIsOnlyTheRevisionOne"}, Cause: "an_instance_of_no_known_revision"},
+		{Name: "a weighted route carries the revision header", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "spec, routes, err := shape(o.Manifest, false)", To: "spec, routes, err := shape(o.Manifest, true)"}},
+			CaughtBy: []string{"TestAWeightedRouteCarriesNoRevisionHeader"}, Cause: "want ErrSnapshotInvalid"},
 	})
 }
