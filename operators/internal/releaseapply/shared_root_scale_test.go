@@ -348,6 +348,11 @@ func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) 
 	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
 		t.Fatalf("after the refused confirmation the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
 	}
+	// The dry run refused the root before any write: the Deployment ahead of the
+	// PodDisruptionBudget still runs the confirmed revision's 2 replicas.
+	if got := f.replicas(t); got != 2 {
+		t.Fatalf("after the refused confirmation the shared root runs %d replicas, want revision 1's 2: nothing written", got)
+	}
 	c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonConfirmRefused ||
 		!strings.Contains(c.Message, releaseapply.ReasonObjectNotOwned) || !strings.Contains(c.Message, "PodDisruptionBudget") {
@@ -372,6 +377,42 @@ func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) 
 	}
 }
 
+// A conflict that shows up between the dry run and the write ends the write halfway: the
+// Deployment is written and the PodDisruptionBudget is not. The Confirm fails, the record
+// keeps the candidate, and the next Confirm writes the root whole and confirms.
+func TestAConfirmationWrittenHalfwayIsWrittenWholeByTheNext(t *testing.T) {
+	var refused atomic.Bool
+	f := sharedFixture(t, 2, faults{refuse: func(req *http.Request) error {
+		if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") &&
+			req.URL.Query().Get("dryRun") == "" && refused.CompareAndSwap(false, true) {
+			return errors.New("the PodDisruptionBudget's write was refused after its dry run went")
+		}
+		return nil
+	}})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err == nil || !refused.Load() {
+		t.Fatalf("the Confirm whose write of the PodDisruptionBudget is refused: %v, refused %v; want its error", err, refused.Load())
+	}
+	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
+		t.Fatalf("after the write halfway the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
+	}
+	if got := f.replicas(t); got != 3 || f.pdb(t) {
+		t.Fatalf("after the write halfway the shared root runs %d replicas with a PodDisruptionBudget %v, want revision 2's 3 and none yet", got, f.pdb(t))
+	}
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2 again: %v", err)
+	}
+	if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 0 {
+		t.Fatalf("after the second Confirm the record confirms %d with candidate %d, want 2 and none", rec.Confirmed, rec.Candidate)
+	}
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("after the second Confirm the shared root runs %d replicas with a PodDisruptionBudget %v, want revision 2's whole root", got, f.pdb(t))
+	}
+}
+
 // A Confirm that ends after it wrote the deferred objects and before the record names the
 // revision confirmed leaves the candidate on record with its objects. The next Confirm
 // writes them again, which changes nothing, and confirms; an Abandon instead brings back
@@ -384,7 +425,7 @@ func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
 			f = effectsFor(t, faults{
 				snapshot: func(ns string) []byte { return scaledSnapshot(t, ns, 2, false) },
 				refuse: func(req *http.Request) error {
-					if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") {
+					if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") && req.URL.Query().Get("dryRun") == "" {
 						written.Store(true)
 					}
 					if written.Load() && f.isRecordWrite(req) && crashed.CompareAndSwap(false, true) {

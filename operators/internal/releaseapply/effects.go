@@ -270,6 +270,24 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	return a.certify(ctx, release, long)
 }
 
+// leaveReplicas drops the replicas of a Deployment a ScaledObject scales (scaled, by root)
+// when the live one already runs, so a write of the root leaves them to the autoscaler.
+// The write and its dry run prepare the object the same way.
+func (a *Applier) leaveReplicas(ctx context.Context, obj *unstructured.Unstructured, root string, scaled map[string]string) error {
+	if scaled[root] != obj.GetName() || obj.GetKind() != "Deployment" {
+		return nil
+	}
+	live := &appsv1.Deployment{}
+	switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}, live); {
+	case apierrors.IsNotFound(err):
+		live = nil
+	case err != nil:
+		return fmt.Errorf("read deployment %s/%s: %w", obj.GetNamespace(), obj.GetName(), err)
+	}
+	celldelivery.LeaveReplicasToTheAutoscaler(obj, root, scaled, live)
+	return nil
+}
+
 // passEnd is how a write of objects ended short of writing them all: on a stall, with its
 // reason and cause, or on a wait for the next read.
 type passEnd struct {
@@ -297,15 +315,8 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 		if err != nil {
 			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil, nil
 		}
-		if scaled[o.Root] == obj.GetName() && obj.GetKind() == "Deployment" {
-			live := &appsv1.Deployment{}
-			switch err := a.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: obj.GetName()}, live); {
-			case apierrors.IsNotFound(err):
-				live = nil
-			case err != nil:
-				return passEnd{}, nil, fmt.Errorf("read deployment %s/%s: %w", ns, obj.GetName(), err)
-			}
-			celldelivery.LeaveReplicasToTheAutoscaler(obj, o.Root, scaled, live)
+		if err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {
+			return passEnd{}, nil, err
 		}
 		applied[o.Root] = append(applied[o.Root], obj.DeepCopy())
 		root := owners[o.Root]

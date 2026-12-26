@@ -235,6 +235,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, ReasonConfirmRefused, refused); err != nil {", To: "\t\t\tif _, err := a.stall(ctx, release, end.stall, refused); err != nil {"}},
 		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
 		Cause:    "Stalled after the refused confirmation"},
+	{Name: "the shared roots are written before their dry run", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != \"\" {", To: "\tif end, err := (passEnd{}), error(nil); err != nil || end.stall != \"\" {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "nothing written"},
 	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {", To: "\tif false {"}},
 		CaughtBy: []string{"TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn"},

@@ -6,12 +6,14 @@ package releaseapply
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -290,7 +292,15 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 			written = append(written, o)
 		}
 	}
+	// The instance these roots run serves now: an object refused halfway would leave the root
+	// part written, such as a Deployment at zero replicas without the ScaledObject that wakes
+	// it. So nothing is written unless a dry run of every object goes. A conflict that shows
+	// up between the dry run and the write still ends it halfway, and the next call writes
+	// the root whole.
 	scaled := celldelivery.Snapshot{Roots: snap.Roots, Objects: objects}.ScaledDeployments()
+	if end, err := a.dryRunObjects(ctx, release, scaled, written, owners); err != nil || end.stall != "" {
+		return end, err
+	}
 	end, _, err := a.applyObjects(ctx, w, release, scaled, workloadsFirst(snap, written), owners)
 	if err != nil {
 		return passEnd{}, err
@@ -299,6 +309,68 @@ func (a *Applier) writeShared(ctx context.Context, release *loopruntimev1.Enviro
 		return passEnd{}, fmt.Errorf("%w: a write of revision %d's shared roots waits for an attempt to end", barrier.ErrAttemptPending, revision)
 	}
 	return end, nil
+}
+
+// dryRunObjects is what applyObjects would end with, short of a wait, by a server-side dry
+// run of each object under the stable manager: an object another owner holds, a field another
+// manager owns, or an object the API server refuses as written is the stall the write would
+// take. It stores nothing.
+func (a *Applier) dryRunObjects(ctx context.Context, release *loopruntimev1.EnvironmentRelease, scaled map[string]string, objects []celldelivery.SnapshotObject, owners map[string]*loopruntimev1.OwnershipRoot) (passEnd, error) {
+	ns := release.Namespace
+	for _, o := range objects {
+		doc, err := json.Marshal(o.Manifest)
+		if err != nil {
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
+		}
+		obj, err := celldelivery.Prepare(doc, celldelivery.Target{Namespace: ns, Identity: release.Spec.Identity})
+		if err == nil {
+			err = celldelivery.OwnedBy(obj, owners[o.Root])
+		}
+		if err != nil {
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
+		}
+		if err := a.leaveReplicas(ctx, obj, o.Root, scaled); err != nil {
+			return passEnd{}, err
+		}
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(obj.GroupVersionKind())
+		err = a.Reader.Get(ctx, client.ObjectKeyFromObject(obj), live)
+		switch {
+		case err == nil:
+			if err := ownedByRoot(live, owners[o.Root]); err != nil {
+				return passEnd{stall: ReasonObjectNotOwned, cause: err}, nil
+			}
+		case !apierrors.IsNotFound(err):
+			return passEnd{}, fmt.Errorf("read %s %s/%s for its dry run: %w", obj.GetKind(), ns, obj.GetName(), err)
+		}
+		dry := obj.DeepCopy()
+		dry.SetManagedFields(nil)
+		err = a.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(FieldManagerObjects), client.DryRunAll)
+		switch {
+		case err == nil:
+		case fieldManagerConflict(err):
+			return passEnd{stall: ReasonFieldOwned, cause: fmt.Errorf("%w: dry run of %s %s/%s: %v", barrier.ErrFieldOwned, obj.GetKind(), ns, obj.GetName(), err)}, nil
+		case apierrors.IsInvalid(err):
+			return passEnd{stall: ReasonObjectInvalid, cause: err}, nil
+		default:
+			return passEnd{}, fmt.Errorf("dry run of %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
+		}
+	}
+	return passEnd{}, nil
+}
+
+// fieldManagerConflict reports whether err is a 409 that names a field another manager owns.
+func fieldManagerConflict(err error) bool {
+	var status apierrors.APIStatus
+	if !apierrors.IsConflict(err) || !errors.As(err, &status) || status.Status().Details == nil {
+		return false
+	}
+	for _, c := range status.Status().Details.Causes {
+		if c.Type == metav1.CauseTypeFieldManagerConflict {
+			return true
+		}
+	}
+	return false
 }
 
 // sharedRoots are the roots the record's candidate and confirmed revisions both run under.
