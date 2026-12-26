@@ -696,3 +696,88 @@ func TestAllPausedNeedsTheEnvironmentAndEveryComponentPaused(t *testing.T) {
 		})
 	}
 }
+
+const interceptorRoutesCommand = "--context cell-1 -n env-7f3a get interceptorroutes.http.keda.sh -o json"
+
+// The journey reads the minimum and the HTTP trigger of the canonical ScaledObject: together with
+// the InterceptorRoute the trigger names, they are what a switch to HTTP at zero adds.
+func TestCanonicalScaledObjectReadsTheMinimumAndTheRouteOfItsHTTPTrigger(t *testing.T) {
+	item := scaledObjectItem("shop-app-so", "u-so", scaleName, nil)
+	item["spec"].(map[string]any)["minReplicaCount"] = 0
+	item["spec"].(map[string]any)["triggers"] = []any{
+		map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "80"}},
+		map[string]any{"type": "external-push", "metadata": map[string]any{
+			"scalerAddress": "keda-add-ons-http-external-scaler.keda:9090", "interceptorRoute": "shop-app",
+		}},
+	}
+	fixed := scaledObjectItem("shop-app-so", "u-so", scaleName, nil)
+	fixed["spec"].(map[string]any)["minReplicaCount"] = 2
+	fixed["spec"].(map[string]any)["triggers"] = []any{
+		map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "80"}},
+	}
+	for name, c := range map[string]struct {
+		item map[string]any
+		want ScaleChain
+	}{
+		"HTTP at zero": {item, ScaleChain{Name: "shop-app-so", UID: "u-so", MinReplicas: 0, InterceptorRoute: "shop-app"}},
+		"fixed at two": {fixed, ScaleChain{Name: "shop-app-so", UID: "u-so", MinReplicas: 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kubectl := answeringKubectl(map[string]string{scaledObjectsCommand: scaleJSON(t, map[string]any{"items": []any{c.item}})})
+			chain, found, err := CanonicalScaledObject(context.Background(), kubectl, scaleWorkload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !found || chain != c.want {
+				t.Fatalf("got %+v found=%v, want %+v", chain, found, c.want)
+			}
+		})
+	}
+}
+
+func TestInterceptorRoutesListsTheRoutesOfTheNamespace(t *testing.T) {
+	route := func(name string) map[string]any { return map[string]any{"metadata": map[string]any{"name": name}} }
+	kubectl := answeringKubectl(map[string]string{
+		interceptorRoutesCommand: scaleJSON(t, map[string]any{"items": []any{route("shop-app"), route("other-app")}}),
+	})
+	got, err := InterceptorRoutes(context.Background(), kubectl, scaleWorkload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"other-app", "shop-app"}) {
+		t.Fatalf("got %v, want [other-app shop-app]", got)
+	}
+
+	if _, err := InterceptorRoutes(context.Background(), answeringKubectl(nil), scaleWorkload); err == nil {
+		t.Fatal("a list that could not be read passed as a namespace with no route")
+	}
+}
+
+// A revision that switches to HTTP at zero is certified only with the whole switch on the cell:
+// the canonical ScaledObject at a minimum of 0 with its HTTP trigger, and the InterceptorRoute
+// that trigger counts. Any one of them missing is a switch that is not there yet.
+func TestSwitchedToHTTPAtZeroNeedsTheMinimumTheTriggerAndItsRoute(t *testing.T) {
+	switched := ScaleChain{Name: "so", UID: "u", MinReplicas: 0, InterceptorRoute: "shop-app"}
+	cases := map[string]struct {
+		chain  ScaleChain
+		found  bool
+		routes []string
+		want   bool
+	}{
+		"switched":               {switched, true, []string{"shop-app"}, true},
+		"no ScaledObject":        {ScaleChain{}, false, []string{"shop-app"}, false},
+		"still at the old floor": {ScaleChain{Name: "so", MinReplicas: 2, InterceptorRoute: "shop-app"}, true, []string{"shop-app"}, false},
+		"no HTTP trigger":        {ScaleChain{Name: "so"}, true, []string{"shop-app"}, false},
+		"no InterceptorRoute":    {switched, true, nil, false},
+		"another app's route":    {switched, true, []string{"other-app"}, false},
+		"paused":                 {ScaleChain{Name: "so", InterceptorRoute: "shop-app", PausedReplicas: "0", Paused: true}, true, []string{"shop-app"}, false},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, state := SwitchedToHTTPAtZero(c.chain, c.found, c.routes)
+			if got != c.want || state == "" {
+				t.Fatalf("SwitchedToHTTPAtZero = %v (%q), want %v", got, state, c.want)
+			}
+		})
+	}
+}

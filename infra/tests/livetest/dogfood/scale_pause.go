@@ -171,6 +171,11 @@ type ScaleChain struct {
 	// PausedReplicas is the value of PausedReplicasAnnotation; Paused says it is set at all.
 	PausedReplicas string
 	Paused         bool
+	// MinReplicas is spec.minReplicaCount; KEDA reads a missing one as 0.
+	MinReplicas int
+	// InterceptorRoute is the InterceptorRoute its HTTP trigger (external-push, with an
+	// interceptorRoute in its metadata) counts the requests of, or empty when it has none.
+	InterceptorRoute string
 }
 
 func (c ScaleChain) String() string {
@@ -224,6 +229,18 @@ func CanonicalScaledObject(ctx context.Context, kubectl Kubectl, w Workload) (ch
 	}
 	sort.Strings(names)
 	return ScaleChain{}, false, fmt.Errorf("%d ScaledObjects target the Deployment %s, want one scale chain: %s", len(names), w, strings.Join(names, ", "))
+}
+
+// InterceptorRoutes lists the names of the InterceptorRoutes of the workload's namespace.
+func InterceptorRoutes(ctx context.Context, kubectl Kubectl, w Workload) ([]string, error) {
+	return nil, nil
+}
+
+// SwitchedToHTTPAtZero reports whether the whole switch of a workload to HTTP at zero is on the
+// cell: its canonical ScaledObject, not paused, with a minimum of 0 and an HTTP trigger, and the
+// InterceptorRoute that trigger names among routes.
+func SwitchedToHTTPAtZero(chain ScaleChain, found bool, routes []string) (bool, string) {
+	return false, ""
 }
 
 // ServingAt reports whether the workload runs exactly replicas ready pods, none terminating.
