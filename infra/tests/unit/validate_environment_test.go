@@ -260,7 +260,10 @@ func TestStagingLeavesNoJourneyOut(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("%v\n%s", run.err, run.out)
 	}
-	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26"}
+	// promote-preview-domain needs promote, preview and custom domain delivered through the cell
+	// operator, which staging does not do yet: the change that does puts the journey in JOURNEYS,
+	// in a group of its own, with its own custom domain (LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN).
+	nowhere := []string{"dp-lens", "dp-memory", "dp-rag", "j26", "promote-preview-domain"}
 	var want []string
 	specs, err := filepath.Glob(filepath.Join(repoRoot(), "infra/tests/livetest/dogfood/*_live_test.go"))
 	if err != nil {

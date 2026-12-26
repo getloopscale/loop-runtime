@@ -230,6 +230,15 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     that the Tenant names the cell and the app's Rollout is on that cell alone (#1002).
 #     Then it deletes the project, asks for the team's deletion and deletes the identity.
 #     A cell that cannot deploy fails the run. About as long as one first build and release.
+#   cell-operator-rollback: signs up a new account, pins its team to cell-1, which the cell
+#     operator delivers, before the team has a project, and deploys v1 of env-probe, then v2
+#     while a watch asks the public URL for its version four times a second, then a build
+#     whose healthcheck the app does not serve, and rolls back. No request may fail or answer
+#     another status than 200, and once a release is seen ACTIVE only its version may answer.
+#     The bad deploy fails with a typed code without taking v2's place, and the rollback
+#     brings v1's own release back on the same URL with the descriptor's replica count. It
+#     reads the cell's EnvironmentRelease and the app's Ready pods, and deletes its identity;
+#     the team stays until the rebuild.
 #   probe-failure: deploys the env-probe app to its own project with a healthcheck path
 #     the app answers 404 on, waits for the deploy to fail at the sync timeout and checks
 #     that GET /builds/{id} names the probe, its GET path and port, and the 404 in
@@ -282,7 +291,7 @@ export LOOP_RUNTIME_DOGFOOD_CONSOLE_ADMIN_EMAIL LOOP_RUNTIME_DOGFOOD_CONSOLE_ADM
 #     no deployed environment has (memory-edge and lens-judge reach memory and lens with a key
 #     minted on the console)
 # A scenario that is still a sketch calls Skip; Ginkgo reports it as skipped, not passed.
-JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves}"
+JOURNEYS="${VALIDATE_JOURNEYS:-j01 || j02 || j04 || j05 || j07 || j10 || j11 || j14 || j15 || j18 || j22 || console-admin || app-lifecycle || sandbox || artifacts || team-roles || s3-edge || s3-upload || lens-judge || memory-edge || promptly-edge || promptly-discussion || trust-edge || db-entry || db-restore || mcp-platform || skills-edge || cli || connected-apps || webhooks || rag-edge || workspace || j13 || j06 || j08 || j09 || j17 || j19 || j20 || j21 || j23 || j25 || gitops-pair || probe-failure || image-size-cap || every-cell || alert-signals || admission-limits || policy-probes || networkpolicy-guard || api-rbac || argocd-sync || openbao-provisioning || plan-limits || early-access-waves || cell-operator-rollback}"
 # JOURNEYS split into groups that run side by side (infra/staging/journey-groups.sh), one
 # per line as "<identity>: <label filter>"; the journeys of a group run one after another,
 # as the whole suite used to. One after another the journeys took 23 minutes, most of it
@@ -319,6 +328,7 @@ JOURNEY_GROUPS=(
 "mcp: mcp-platform"
 "probe: probe-failure || image-size-cap"
 "cells: every-cell"
+"rollback: cell-operator-rollback"
 )
 # The journeys this environment cannot run leave their groups. They are declared in LEFT_OUT,
 # each with its reason, so a journey is never left out by a Skip or by its absence here.
@@ -390,7 +400,8 @@ fi
 # The custom domain of the app lifecycle journey: a name in a zone outside the platform, as
 # a customer's is. The journey writes the TXT value of each run at VERIFY_RECORD in
 # VERIFY_ZONE through the Cloudflare API; environments/<environment>.sh says which records
-# are fixed.
+# are fixed. ROLLBACK_DOMAIN and ROLLBACK_VERIFY_RECORD are the same for the promote, preview
+# and domain journey, which keeps a domain of its own.
 # j13 reads the Stripe test mode keys the console runs on from STRIPE_FILE.
 # The fixture repository the environment's GitHub App is installed on, and the App's keys
 # (GITHUB_APP_FILE). The journeys that
@@ -406,7 +417,8 @@ fi
 export LOOP_RUNTIME_DOGFOOD_FIXTURE_REPO LOOP_RUNTIME_DOGFOOD_FIXTURE_REMOTE LOOP_RUNTIME_DOGFOOD_FIXTURE_KEY_FILE \
   LOOP_RUNTIME_DOGFOOD_FIXTURE_PREVIEW_PR LOOP_RUNTIME_DOGFOOD_STRIPE_FILE LOOP_RUNTIME_DOGFOOD_CUSTOM_DOMAIN \
   LOOP_RUNTIME_DOGFOOD_VERIFY_ZONE LOOP_RUNTIME_DOGFOOD_VERIFY_RECORD LOOP_RUNTIME_DOGFOOD_DNS_TOKEN_FILE \
-  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET
+  LOOP_RUNTIME_DOGFOOD_EDGE_FLEET_CONTEXT LOOP_RUNTIME_DOGFOOD_DATABASE_ENTRY LOOP_RUNTIME_DOGFOOD_POOLER_TARGET \
+  LOOP_RUNTIME_DOGFOOD_ROLLBACK_DOMAIN LOOP_RUNTIME_DOGFOOD_ROLLBACK_VERIFY_RECORD
 
 sha="${2:-}"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "usage: $0 <staging|preprod> <sha of the deployed commit>" >&2; exit 2; }

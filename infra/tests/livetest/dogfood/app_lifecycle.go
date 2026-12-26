@@ -95,6 +95,13 @@ func ProbeAppManifest(project string) ([]byte, error) {
 // the source id from the content and reuses the image of a source it has
 // already built.
 func ProbeAppBundle(project string) ([]byte, error) {
+	return probeBundle(project, nil)
+}
+
+// probeBundle is ProbeAppBundle with extra files added at the root of the bundle, in the
+// order of their names after the fixture's own files. A name the fixture already has is
+// refused: the bundle would hold it twice.
+func probeBundle(project string, extra map[string][]byte) ([]byte, error) {
 	var paths []string
 	err := fs.WalkDir(probeFixture, probeFixtureRoot, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -135,6 +142,24 @@ func ProbeAppBundle(project string) ([]byte, error) {
 		}
 		if _, err := tw.Write(data); err != nil {
 			return nil, fmt.Errorf("bundle %s: %w", path, err)
+		}
+	}
+	names := make([]string, 0, len(extra))
+	for name := range extra {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if _, err := fs.Stat(probeFixture, probeFixtureRoot+"/"+name); err == nil {
+			return nil, fmt.Errorf("the probe app fixture already has %s", name)
+		}
+		data := extra[name]
+		header := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg, Format: tar.FormatPAX}
+		if err := tw.WriteHeader(header); err != nil {
+			return nil, fmt.Errorf("bundle %s: %w", name, err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			return nil, fmt.Errorf("bundle %s: %w", name, err)
 		}
 	}
 	if err := tw.Close(); err != nil {
