@@ -265,8 +265,18 @@ func manifestName(m map[string]any) string {
 // Every weighted route goes to the canary's own TraefikService, which bears the canary root's
 // name. Beside them a canary holds at most one AnalysisTemplate and nothing else.
 func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
-	// shape is an IngressRoute's spec without each route's backend and priority, as JSON.
-	shape := func(m map[string]any) (string, []map[string]any, error) {
+	// The revision Middlewares: those a workload holds (Rewrite). A stable route ends with its
+	// workload's; the weighted route, which splits the requests between two instances, has
+	// none, so a response never names an instance that did not serve it.
+	revision := map[string]bool{}
+	for _, o := range s.Objects {
+		if kind, _ := o.Manifest["kind"].(string); kind == "Middleware" && known[o.Root].Unit == loopruntimev1.OwnershipUnitWorkload {
+			revision[manifestName(o.Manifest)] = true
+		}
+	}
+	// shape is an IngressRoute's spec without each route's backend and priority, and, for a
+	// stable route, without its revision Middleware, as JSON.
+	shape := func(m map[string]any, stable bool) (string, []map[string]any, error) {
 		spec, _, _ := unstructured.NestedMap(m, "spec")
 		var routes []map[string]any
 		list, _ := spec["routes"].([]any)
@@ -282,6 +292,15 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			bare := maps.Clone(route)
 			delete(bare, "services")
 			delete(bare, "priority")
+			if mws, _ := bare["middlewares"].([]any); stable && len(mws) > 0 {
+				if last, _ := mws[len(mws)-1].(map[string]any); revision[fmt.Sprint(last["name"])] {
+					if mws = mws[:len(mws)-1]; len(mws) == 0 {
+						delete(bare, "middlewares")
+					} else {
+						bare["middlewares"] = mws
+					}
+				}
+			}
 			bares = append(bares, bare)
 		}
 		spec["routes"] = bares
@@ -305,7 +324,7 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			ingress := kind == "IngressRoute"
 			switch {
 			case o.Root == c.Name && ingress:
-				spec, routes, err := shape(o.Manifest)
+				spec, routes, err := shape(o.Manifest, false)
 				if err != nil {
 					return err
 				}
@@ -331,7 +350,7 @@ func (s Snapshot) validateCanaryRoutes(known map[string]SnapshotRoot) error {
 			case o.Root == c.Name:
 				return invalid("canary %s holds a %s: a canary holds weighted IngressRoutes and an AnalysisTemplate", c.Name, kind)
 			case ingress && slices.Contains(c.RefersTo, o.Root):
-				spec, routes, err := shape(o.Manifest)
+				spec, routes, err := shape(o.Manifest, true)
 				if err != nil {
 					return err
 				}

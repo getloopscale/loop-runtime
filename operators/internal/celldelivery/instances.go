@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -20,6 +21,14 @@ import (
 // two instances of a workload run side by side, and a Service or a PodDisruptionBudget of
 // one never selects the pods of the other.
 const InstanceLabel = "runtime.getloopscale.com/instance"
+
+// RevisionHeader is the response header that names the workload instance a route served a
+// request from: the revision the instance was created for. The instance's revision Middleware,
+// which the renderer puts in the workload's root with the header and no value, writes it on
+// every response of a route that leads to the instance, over any value the app sent; Rewrite
+// gives it the value. The cell retires an instance a confirmed revision replaced only once every
+// router answers with the new instance's value (releaseapply).
+const RevisionHeader = "X-LoopScale-Revision"
 
 // instanceSuffixLength is the length of the suffix an instance name adds to the base name:
 // a hyphen and 8 hex digits.
@@ -53,6 +62,9 @@ type Placement struct {
 	// Service the routes lead to: the confirmed instance until the promotion, the candidate's
 	// on the first deploy.
 	Serving map[string]string
+	// Revisions maps each root of the record a workload runs under to the revision it was
+	// created for: the value of its revision Middleware's RevisionHeader.
+	Revisions map[string]int64
 }
 
 // Kinds, by group and kind.
@@ -72,7 +84,8 @@ var (
 // A Certificate keeps its name: a new one would issue the certificate again, and the issuer
 // limits duplicates. A component root's objects keep theirs: the renderer puts none there.
 var instanceKinds = map[loopruntimev1.OwnershipUnit]map[schema.GroupKind]bool{
-	loopruntimev1.OwnershipUnitWorkload: {kindDeployment: true, kindService: true, kindPDB: true, kindScaledObject: true},
+	loopruntimev1.OwnershipUnitWorkload: {kindDeployment: true, kindService: true, kindPDB: true, kindScaledObject: true,
+		kindMiddleware: true},
 	loopruntimev1.OwnershipUnitRoutes: {kindIngressRoute: true, kindMiddleware: true, kindInterceptorRoute: true,
 		kindService: true, kindCertificate: false},
 	loopruntimev1.OwnershipUnitDomain: {kindIngressRoute: true, kindCertificate: false},
@@ -196,6 +209,10 @@ func (rw *rewriter) object(o SnapshotObject) (map[string]any, error) {
 		err = rw.reference(m, func(name string) (string, error) { return rw.service(name) }, "spec", "target", "service")
 	case kindIngressRoute:
 		err = rw.ingressRoute(m, key.name)
+	case kindMiddleware:
+		if rw.units[o.Root].Unit == loopruntimev1.OwnershipUnitWorkload {
+			err = rw.revisionMiddleware(m, key.name, o.Root)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -262,9 +279,9 @@ func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
 		for j, mw := range middlewares {
 			ref, _ := mw.(map[string]any)
 			target, _, _ := unstructured.NestedString(ref, "name")
-			renamed, held := rw.renamed[objectKey{kindMiddleware, target}]
-			if !held {
-				return invalid("IngressRoute %s: route %d uses Middleware %q, which the snapshot does not hold", name, i, target)
+			renamed, err := rw.middleware(target)
+			if err != nil {
+				return invalid("IngressRoute %s: route %d: %v", name, i, err)
 			}
 			ref["name"] = renamed
 			middlewares[j] = ref
@@ -282,11 +299,21 @@ func (rw *rewriter) ingressRoute(m map[string]any, name string) error {
 
 // service is the name a route reaches the Service of base name by: a workload's Service
 // through the serving instance of the workload, any other through its own root's name.
-func (rw *rewriter) service(base string) (string, error) {
-	key := objectKey{kindService, base}
+func (rw *rewriter) service(base string) (string, error) { return rw.routed(kindService, base) }
+
+// middleware is the name a route reaches the Middleware of base name by: a workload's revision
+// Middleware through the serving instance of the workload, as its Service, so the header a
+// response carries names the instance the same route led it to; any other through its own
+// root's name.
+func (rw *rewriter) middleware(base string) (string, error) { return rw.routed(kindMiddleware, base) }
+
+// routed is the name a route reaches the object of kind and base name by: one of a workload
+// through the workload's serving instance, any other through its own root's name.
+func (rw *rewriter) routed(kind schema.GroupKind, base string) (string, error) {
+	key := objectKey{kind, base}
 	root, held := rw.owner[key]
 	if !held {
-		return "", invalid("Service %q is not in the snapshot", base)
+		return "", invalid("%s %q is not in the snapshot", kind.Kind, base)
 	}
 	if rw.units[root].Unit != loopruntimev1.OwnershipUnitWorkload {
 		return rw.renamed[key], nil
@@ -296,6 +323,24 @@ func (rw *rewriter) service(base string) (string, error) {
 		return "", invalid("workload %s has no serving instance", root)
 	}
 	return InstanceName(base, serving), nil
+}
+
+// revisionMiddleware gives a workload's revision Middleware the revision its instance was
+// created for. A workload holds no other Middleware: its spec is RevisionHeader as the one
+// custom response header, with no value, and nothing else.
+func (rw *rewriter) revisionMiddleware(m map[string]any, name, root string) error {
+	spec, _, _ := unstructured.NestedMap(m, "spec")
+	headers, _, _ := unstructured.NestedMap(spec, "headers")
+	values, _, _ := unstructured.NestedMap(headers, "customResponseHeaders")
+	value, isString := values[RevisionHeader].(string)
+	if len(spec) != 1 || len(headers) != 1 || len(values) != 1 || !isString || value != "" {
+		return invalid("Middleware %s of workload %s is not a revision Middleware: its spec must set only %s, with no value", name, root, RevisionHeader)
+	}
+	revision := rw.place.Revisions[rw.place.Roots[root]]
+	if revision <= 0 {
+		return invalid("workload %s runs under root %s, whose revision is not known", root, rw.place.Roots[root])
+	}
+	return unstructured.SetNestedField(m, strconv.FormatInt(revision, 10), "spec", "headers", "customResponseHeaders", RevisionHeader)
 }
 
 // traefikService is the name of a canary's weighted TraefikService, which bears its canary
