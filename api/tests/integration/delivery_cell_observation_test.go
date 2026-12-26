@@ -62,8 +62,9 @@ func newObservationFixture(t *testing.T) observationFixture {
 	return observationFixture{
 		deliveryOutboxFixture: f,
 		reader:                &store.PostgresDeliveryOutbox{DB: f.request, Deadlines: settings},
-		agent:                 &store.PostgresDeliveryOutbox{DB: &db.PgxAdapter{Pool: f.worker}, Deadlines: settings},
-		started:               time.Now(),
+		agent: &store.PostgresDeliveryOutbox{DB: &db.PgxAdapter{Pool: f.worker}, Deadlines: settings,
+			Announcer: deliveryAnnouncer(f.worker)},
+		started: time.Now(),
 	}
 }
 
@@ -507,7 +508,8 @@ func TestAStatusWhoseComponentsChangedIsAccepted(t *testing.T) {
 // outboxWithTimeout is the worker pool's outbox with another observation timeout.
 func (f observationFixture) outboxWithTimeout(timeout time.Duration) *store.PostgresDeliveryOutbox {
 	return &store.PostgresDeliveryOutbox{DB: &db.PgxAdapter{Pool: f.worker},
-		Deadlines: store.DeliveryDeadlineSettings{ObservationTimeout: timeout, Progress: progressBudget}}
+		Deadlines: store.DeliveryDeadlineSettings{ObservationTimeout: timeout, Progress: progressBudget},
+		Announcer: deliveryAnnouncer(f.worker)}
 }
 
 // CellDeadlines -without-op and -without-op-decidable: once the next operation is in

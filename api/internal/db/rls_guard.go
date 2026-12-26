@@ -236,6 +236,9 @@ var backgroundSweptTables = []struct {
 	// one it cannot see would never be decided, with no error.
 	{"delivery_environments", []string{"SELECT"}},
 	{"delivery_operations", []string{"SELECT"}},
+	// The activation effects consumer takes and deletes the activations of every tenant: one
+	// it cannot see would never be counted nor reported, with no error.
+	{"delivery_activation_effects", []string{"SELECT", "DELETE"}},
 }
 
 // assertCommandReach refuses a pool that cannot run command on every row of

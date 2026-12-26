@@ -42,6 +42,10 @@ type PostgresDeliveryOutbox struct {
 	// Deadlines are the observation timeout and the progress budget; zero values take
 	// the defaults (DefaultObservationTimeout, DefaultProgressBudget).
 	Deadlines DeliveryDeadlineSettings
+	// Announcer writes, in the transaction of a decision that activates a deploy, the
+	// environment target, the deploy's events and its effects (#1664). Activate refuses to
+	// decide without one: an activation it did not announce would leave the CLI waiting.
+	Announcer DeliveryActivationAnnouncer
 }
 
 var (

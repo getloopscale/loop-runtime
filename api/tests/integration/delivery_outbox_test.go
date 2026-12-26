@@ -94,6 +94,9 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 		}
 		for _, q := range []string{
 			`DELETE FROM platform_events WHERE tenant_id IN ($1, $2) AND idempotency_key LIKE 'delivery/%'`,
+			`DELETE FROM delivery_activation_effects WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM sse_events WHERE build_id IN (SELECT id FROM builds WHERE tenant_id IN ($1, $2) AND id LIKE 'bld-dout-%')`,
+			`DELETE FROM environment_targets WHERE tenant_id IN ($1, $2) AND correlation_id LIKE 'corr-bld-dout-%'`,
 			`DELETE FROM delivery_certification_requests WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_operations WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_retired_uids WHERE tenant_id IN ($1, $2)`,

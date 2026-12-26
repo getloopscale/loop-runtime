@@ -1,0 +1,655 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package integration
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/getloopscale/loop-runtime/api/internal/db"
+	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/metrics"
+	auth "github.com/getloopscale/loop-runtime/api/internal/middleware/auth"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
+	"github.com/getloopscale/loop-runtime/api/internal/release"
+	"github.com/getloopscale/loop-runtime/api/internal/sse"
+	"github.com/getloopscale/loop-runtime/pkg/naming"
+)
+
+// The activation of a deploy delivered through the operator (#1664). The decision that
+// activates the deploy points the environment target at its release and writes deploy.live
+// and deploy.completed to the build's event stream in its own transaction, as the GitOps
+// activation (ActivationKernel.Activate) does. Its deploy metrics and its release activated
+// callback run outside that transaction, from the queue the same transaction fills.
+
+// activationDomain is the public domain the tests' announcer composes app URLs with.
+const activationDomain = "apps.activation.test"
+
+// deliveryAnnouncer is the announcer the background loops give the worker pool's outbox.
+func deliveryAnnouncer(worker *pgxpool.Pool) release.DeliveryActivation {
+	return release.DeliveryActivation{
+		EnvTargets:   &store.PostgresEnvironmentTargetStore{},
+		Effects:      &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: worker}},
+		BaseDomain:   "base.activation.test",
+		PublicDomain: activationDomain,
+	}
+}
+
+// effectsConsumer is the consumer the background loops run, on the worker pool.
+func (f decisionFixture) effectsConsumer() *release.DeliveryActivationEffects {
+	return &release.DeliveryActivationEffects{Queue: &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: f.worker}}}
+}
+
+// releaseOfOperation is the release the operation names and the build it was made from.
+func (f decisionFixture) releaseOfOperation(t *testing.T, op string) (releaseID, buildID string) {
+	t.Helper()
+	if err := f.admin.QueryRow(context.Background(), `SELECT r.id, r.build_id FROM delivery_operations o
+		JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id WHERE o.operation_id = $1`, op).
+		Scan(&releaseID, &buildID); err != nil {
+		t.Fatalf("release of operation %s: %v", op, err)
+	}
+	return releaseID, buildID
+}
+
+type streamedEvent struct {
+	Type string
+	Data map[string]any
+}
+
+// buildEvents is the build's event stream, as the table holds it.
+func (f decisionFixture) buildEvents(t *testing.T, buildID string) []streamedEvent {
+	t.Helper()
+	rows, err := f.admin.Query(context.Background(), `SELECT event_type, data FROM sse_events WHERE build_id = $1 ORDER BY id`, buildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []streamedEvent
+	for rows.Next() {
+		var e streamedEvent
+		var data []byte
+		if err := rows.Scan(&e.Type, &data); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &e.Data); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func eventTypes(events []streamedEvent) []string {
+	out := make([]string, 0, len(events))
+	for _, e := range events {
+		out = append(out, e.Type)
+	}
+	return out
+}
+
+// target is the environment target's desired and active release, "" for none, and whether
+// the target exists.
+func (f decisionFixture) target(t *testing.T, env ports.DeliveryEnvironment) (desired, active string, found bool) {
+	t.Helper()
+	var a *string
+	err := f.admin.QueryRow(context.Background(), `SELECT t.desired_release_id, t.active_release_id
+		FROM environment_targets t JOIN delivery_environments e
+		  ON e.tenant_id = t.tenant_id AND e.project_id = t.project_id AND e.environment = t.environment
+		WHERE e.environment_uid = $1`, env.UID).Scan(&desired, &a)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", false
+		}
+		t.Fatal(err)
+	}
+	if a != nil {
+		active = *a
+	}
+	return desired, active, true
+}
+
+func (f decisionFixture) queuedEffects(t *testing.T, env ports.DeliveryEnvironment) int {
+	t.Helper()
+	var n int
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM delivery_activation_effects WHERE environment_uid = $1`,
+		env.UID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// buildsByAdmin is the stream's build lookup, over the superuser's pool.
+type buildsByAdmin struct{ pool *pgxpool.Pool }
+
+func (b buildsByAdmin) GetByID(ctx context.Context, id string) (*sse.BuildInfo, error) {
+	info := &sse.BuildInfo{}
+	if err := b.pool.QueryRow(ctx, `SELECT id, tenant_id, status FROM builds WHERE id = $1`, id).
+		Scan(&info.ID, &info.TenantID, &info.Status); err != nil {
+		return nil, err
+	}
+	return info, nil
+}
+
+// streamClient opens GET /api/v1/builds/{id}/stream as a member of tenant, served by the
+// stream handler over the event table, and returns the events it reads until the stream
+// closes or ctx is done.
+func (f decisionFixture) streamClient(ctx context.Context, t *testing.T, tenant, buildID string) <-chan []streamedEvent {
+	t.Helper()
+	handler := sse.NewStreamHandler(store.NewPostgresEventStore(&db.PgxAdapter{Pool: f.admin}, &db.PgxAdapter{Pool: f.admin}),
+		buildsByAdmin{pool: f.admin}, sse.WithPollInterval(100*time.Millisecond), sse.WithHeartbeatInterval(time.Second))
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			uc := &auth.UserContext{UserID: "activation-test", Email: "activation@example.test", TenantID: tenant, Role: "owner"}
+			next.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), auth.UserContextKeyPublic(), uc)))
+		})
+	})
+	r.Get("/api/v1/builds/{id}/stream", handler.ServeHTTP)
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/builds/"+buildID+"/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // the test's own server
+	if err != nil {
+		t.Fatalf("open the stream: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("open the stream: %s", resp.Status)
+	}
+	out := make(chan []streamedEvent, 1)
+	go func() {
+		defer func() { _ = resp.Body.Close() }()
+		var got []streamedEvent
+		var e streamedEvent
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			switch {
+			case strings.HasPrefix(line, "event:"):
+				e.Type = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				_ = json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &e.Data)
+			case line == "" && e.Type != "":
+				got = append(got, e)
+				e = streamedEvent{}
+			}
+		}
+		out <- got
+	}()
+	return out
+}
+
+// A test client of the build's SSE stream receives deploy.completed for a deploy the
+// operator delivered, after the decision worker activates it, with deploy.live before it;
+// the stream then closes, as it does for a GitOps deploy. The environment target points at
+// the release.
+func TestADeployDeliveredThroughTheOperatorReachesTheSSEStream(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.newDeployed(t, "act-sse", "web")
+	releaseID, buildID := f.releaseOfOperation(t, op)
+	if _, err := f.admin.Exec(context.Background(), `UPDATE releases SET apps = $2 WHERE id = $1`, releaseID,
+		`[{"name":"web","type":"server"},{"name":"jobs","type":"worker"}]`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	stream := f.streamClient(ctx, t, doutTenant, buildID)
+
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+	if got := f.buildEvents(t, buildID); len(got) != 0 {
+		t.Fatalf("events before the activation = %v, want none", eventTypes(got))
+	}
+	f.ready(t, env, rev, s, 1, "web")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.succeededOnce(t, env, op, rev)
+
+	var got []streamedEvent
+	select {
+	case got = <-stream:
+	case <-ctx.Done():
+		t.Fatalf("the stream did not close after the activation; events in the table: %v", eventTypes(f.buildEvents(t, buildID)))
+	}
+	if types := eventTypes(got); len(types) != 2 || types[0] != "deploy.live" || types[1] != "deploy.completed" {
+		t.Fatalf("streamed events = %v, want deploy.live then deploy.completed", types)
+	}
+	deployID := "d-" + strings.TrimPrefix(releaseID, "rel-")[:8]
+	if got[0].Data["deploy_id"] != deployID || got[0].Data["status"] != "live" {
+		t.Fatalf("deploy.live = %v, want deploy %s live", got[0].Data, deployID)
+	}
+	completed := got[1].Data
+	if completed["deploy_id"] != deployID || completed["status"] != "success" {
+		t.Fatalf("deploy.completed = %v, want deploy %s success", completed, deployID)
+	}
+	apps, _ := completed["apps"].([]any)
+	wantURL := naming.AppURL(doutTenant, "proj-act-sse", "web", "act-sse", activationDomain)
+	if len(apps) != 2 {
+		t.Fatalf("deploy.completed apps = %v, want web and jobs", completed["apps"])
+	}
+	web, _ := apps[0].(map[string]any)
+	jobs, _ := apps[1].(map[string]any)
+	if web["name"] != "web" || web["status"] != "deployed" || web["url"] != wantURL {
+		t.Fatalf("deploy.completed app web = %v, want deployed at %s", web, wantURL)
+	}
+	if _, hasURL := jobs["url"]; jobs["name"] != "jobs" || hasURL {
+		t.Fatalf("deploy.completed app jobs = %v, want a worker with no URL", jobs)
+	}
+	if desired, active, found := f.target(t, env); !found || desired != releaseID || active != releaseID {
+		t.Fatalf("environment target = desired %q active %q (found %v), want both %s", desired, active, found, releaseID)
+	}
+}
+
+// The target follows the newest activation, and an earlier target of the environment (a
+// GitOps deploy before it was delivered by the operator) is replaced, desired release too.
+func TestADeliveredActivationMovesAnExistingEnvironmentTarget(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, rev := f.newDeployed(t, "act-move", "web")
+	releaseID, _ := f.releaseOfOperation(t, op)
+	old := releaseOf(env, "gitops-old")
+	f.ensureRelease(t, doutTenant, env.UID, old)
+	if _, err := f.admin.Exec(context.Background(), `INSERT INTO environment_targets
+		(tenant_id, project_id, environment, desired_release_id, active_release_id, updated_by, correlation_id)
+		VALUES ($1, 'proj-act-move', 'act-move', $3, $3, $2, 'corr-bld-dout-gitops')`,
+		doutTenant, doutOwner, old); err != nil {
+		t.Fatal(err)
+	}
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+	f.ready(t, env, rev, s, 1, "web")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	if desired, active, _ := f.target(t, env); desired != releaseID || active != releaseID {
+		t.Fatalf("environment target = desired %q active %q, want both %s", desired, active, releaseID)
+	}
+}
+
+// A decision whose transaction rolls back writes neither the target nor the events, and
+// moves nothing: the operation stays in flight and its release READY. The next pass, with
+// the refusal gone, activates the deploy once, with one deploy.live and one deploy.completed.
+// A refusal the worker repeats (40001) repeats the announcement with the decision, and still
+// leaves one of each.
+func TestADecisionThatRollsBackWritesNeitherTheTargetNorTheEvents(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		env      string
+		table    string
+		code     string
+		repeated bool
+	}{
+		{"effects refused", "act-rb-fx", "delivery_activation_effects", "XX000", false},
+		{"deploy.completed refused", "act-rb-sse", "sse_events", "XX000", false},
+		{"serialization failure", "act-rb-ser", "delivery_activation_effects", "40001", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDecisionFixture(t)
+			w := decisionWorker(f)
+			env, op, rev := f.certified(t, w, tc.env)
+			releaseID, buildID := f.releaseOfOperation(t, op)
+			when := "NEW.environment_uid = '" + env.UID + "'::uuid"
+			if tc.table == "sse_events" {
+				when = "NEW.build_id = '" + buildID + "' AND NEW.event_type = 'deploy.completed'"
+			}
+			tried := f.failInserts(t, tc.table, when, tc.code, "", 1)
+			r := passOn(t, context.Background(), w, env)
+			if tc.repeated {
+				if r.Err != nil || r.Decision.Outcome != ports.DeliveryDecisionActivated || tried() != 2 {
+					t.Fatalf("pass = %+v after %d attempts, want activated on the second", r, tried())
+				}
+			} else {
+				if r.Err == nil || tried() != 1 {
+					t.Fatalf("pass = %+v after %d attempts, want the refusal once", r, tried())
+				}
+				f.ended(t, env, op, "in_flight", 0)
+				if got := f.releaseStatus(t, releaseID); got != "READY" {
+					t.Fatalf("release = %s after the refusal, want READY", got)
+				}
+				if got := f.buildEvents(t, buildID); len(got) != 0 {
+					t.Fatalf("events after the refusal = %v, want none", eventTypes(got))
+				}
+				if _, _, found := f.target(t, env); found {
+					t.Fatal("the environment target was written by a decision that rolled back")
+				}
+				if n := f.queuedEffects(t, env); n != 0 {
+					t.Fatalf("effects queued by a decision that rolled back = %d, want 0", n)
+				}
+				// The refusal is spent: the next pass decides again on the request still
+				// current, and activates.
+				wantPass(t, w, env, ports.DeliveryDecisionActivated)
+			}
+			f.succeededOnce(t, env, op, rev)
+			if got := eventTypes(f.buildEvents(t, buildID)); len(got) != 2 || got[0] != "deploy.live" || got[1] != "deploy.completed" {
+				t.Fatalf("events = %v, want one deploy.live and one deploy.completed", got)
+			}
+			if n := f.queuedEffects(t, env); n != 1 {
+				t.Fatalf("effects queued = %d, want the activation's one", n)
+			}
+		})
+	}
+}
+
+// An activation queues its effects and runs none of them in the decision: the consumer
+// counts the deploy and calls the release activated callback once, with the deploy's build,
+// and a second pass runs nothing again.
+func TestTheEffectsOfADeliveredActivationRunOnceFromTheQueue(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, _ := f.certified(t, w, "act-fx")
+	_, buildID := f.releaseOfOperation(t, op)
+	calls := captureReleaseActivated(t)
+	deploys := func() float64 {
+		return testutil.ToFloat64(metrics.DeploysTotal.WithLabelValues(doutTenant, "act-fx", metrics.DeploySucceeded))
+	}
+	before := deploys()
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	if got := deploys(); got != before {
+		t.Fatalf("deploys counted by the decision = %v, want none before the consumer", got-before)
+	}
+	if n := f.queuedEffects(t, env); n != 1 {
+		t.Fatalf("effects queued = %d, want 1", n)
+	}
+	c := f.effectsConsumer()
+	if _, err := c.Pass(context.Background()); err != nil {
+		t.Fatalf("effects pass: %v", err)
+	}
+	if got := deploys(); got != before+1 {
+		t.Fatalf("deploys counted = %v, want 1", got-before)
+	}
+	want := activatedCall{tenant: doutTenant, project: "proj-act-fx", build: buildID, environment: "act-fx"}
+	if got := calls.wait(t, 1); got[0] != want {
+		t.Fatalf("callback = %+v, want %+v", got[0], want)
+	}
+	if n := f.queuedEffects(t, env); n != 0 {
+		t.Fatalf("effects left after the pass = %d, want 0", n)
+	}
+	if _, err := c.Pass(context.Background()); err != nil {
+		t.Fatalf("second effects pass: %v", err)
+	}
+	if got := deploys(); got != before+1 {
+		t.Fatalf("deploys counted after a second pass = %v, want still 1", got-before)
+	}
+	calls.none(t, 1)
+}
+
+// Effects whose transaction fails stay queued and run again on the next pass: at least once.
+func TestTheEffectsOfAnActivationStayQueuedWhenTheirTransactionFails(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "act-fxf")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	captureReleaseActivated(t)
+	deploys := func() float64 {
+		return testutil.ToFloat64(metrics.DeploysTotal.WithLabelValues(doutTenant, "act-fxf", metrics.DeploySucceeded))
+	}
+	before := deploys()
+	drop := f.failDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+env.UID+"'::uuid")
+	c := f.effectsConsumer()
+	if _, err := c.Pass(context.Background()); err == nil {
+		t.Fatal("an effects pass whose delete failed reported no error")
+	}
+	if n := f.queuedEffects(t, env); n != 1 {
+		t.Fatalf("effects queued after a failed pass = %d, want the one still there", n)
+	}
+	drop()
+	if _, err := c.Pass(context.Background()); err != nil {
+		t.Fatalf("effects pass: %v", err)
+	}
+	if n := f.queuedEffects(t, env); n != 0 {
+		t.Fatalf("effects left = %d, want 0", n)
+	}
+	if got := deploys(); got != before+2 {
+		t.Fatalf("deploys counted = %v, want 2: once in the pass that failed, once in the one that committed", got-before)
+	}
+}
+
+// An activation another consumer holds is skipped, not waited for, and runs once.
+func TestAnEffectsConsumerSkipsTheActivationsAnotherHolds(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	held, _, _ := f.certified(t, w, "act-held")
+	wantPass(t, w, held, ports.DeliveryDecisionActivated)
+	free, _, _ := f.certified(t, w, "act-free")
+	wantPass(t, w, free, ports.DeliveryDecisionActivated)
+	captureReleaseActivated(t)
+	ctx := context.Background()
+	tx, err := f.admin.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM delivery_activation_effects WHERE environment_uid = $1 FOR UPDATE`, held.UID); err != nil {
+		t.Fatal(err)
+	}
+	passCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := f.effectsConsumer().Pass(passCtx); err != nil {
+		t.Fatalf("effects pass with one activation held: %v", err)
+	}
+	if n := f.queuedEffects(t, free); n != 0 {
+		t.Fatalf("effects of the free activation left = %d, want 0", n)
+	}
+	if n := f.queuedEffects(t, held); n != 1 {
+		t.Fatalf("effects of the held activation left = %d, want 1", n)
+	}
+}
+
+// Only a deploy that succeeded has effects: the queue refuses any other operation (LD038).
+func TestTheEffectsQueueRefusesAnOperationThatDidNotSucceed(t *testing.T) {
+	f := newDecisionFixture(t)
+	env, op, _ := f.newDeployed(t, "act-ld038", "web")
+	releaseID, buildID := f.releaseOfOperation(t, op)
+	err := f.recordEffects(t, store.DeliveryActivationEffect{
+		EnvironmentUID: env.UID, OperationID: op, TenantID: doutTenant, ProjectID: "proj-act-ld038",
+		Environment: "act-ld038", ReleaseID: releaseID, BuildID: buildID, ReleaseCreatedAt: time.Now(),
+	})
+	if !isCode(err, "LD038") {
+		t.Fatalf("effects of an operation in flight = %v, want LD038", err)
+	}
+}
+
+// The effects of a deploy that succeeded name its own tenant and release: any other row is
+// refused, as is one for an operation that is no deploy (LD038).
+func TestTheEffectsQueueRefusesARowThatDoesNotMatchItsDeploy(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, _ := f.certified(t, w, "act-ld038m")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	releaseID, buildID := f.releaseOfOperation(t, op)
+	ctx := context.Background()
+	if _, err := f.admin.Exec(ctx, `DELETE FROM delivery_activation_effects WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	right := store.DeliveryActivationEffect{
+		EnvironmentUID: env.UID, OperationID: op, TenantID: doutTenant, ProjectID: "proj-act-ld038m",
+		Environment: "act-ld038m", ReleaseID: releaseID, BuildID: buildID, ReleaseCreatedAt: time.Now(),
+	}
+	otherRelease, otherTenant := right, right
+	otherRelease.ReleaseID = releaseID + "-other"
+	otherTenant.TenantID = doutOther
+	for name, e := range map[string]store.DeliveryActivationEffect{"another release": otherRelease, "another tenant": otherTenant} {
+		if err := f.recordEffects(t, e); !isCode(err, "LD038") {
+			t.Fatalf("effects naming %s = %v, want LD038", name, err)
+		}
+	}
+	if err := f.recordEffects(t, right); err != nil {
+		t.Fatalf("effects of the deploy itself: %v", err)
+	}
+}
+
+// recordEffects records e in a transaction of the worker pool of its own.
+func (f decisionFixture) recordEffects(t *testing.T, e store.DeliveryActivationEffect) error {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := f.worker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	effects := &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: f.worker}}
+	if err := effects.Record(ctx, &db.PgxTxAdapter{Tx: tx}, e); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func isCode(err error, code string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == code
+}
+
+// A rollback through the operator moves no release of its own (the end of an operation moves
+// the release of a deploy only), so its activation announces no deploy: no event on the stream of the build
+// of the release it names, no effects, and the target stays on the deploy. The queue refuses
+// effects for it (LD038).
+func TestADeliveredRollbackAnnouncesNoDeploy(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, deployOp, _ := f.certified(t, w, "act-rbk")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	deployRelease, _ := f.releaseOfOperation(t, deployOp)
+
+	rollbackOp := uuid.NewString()
+	in := operationRequest(env, ports.DeliveryOperationRollback, rollbackOp, "act-rbk-v0")
+	in.Snapshot = snapshotOf("act-rbk-v0", "web")
+	f.ensureRelease(t, doutTenant, env.UID, in.ReleaseID)
+	rev := f.beginOp(t, in)
+	f.acknowledged(t, env, "uid-1")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+	f.ready(t, env, rev.Revision, s, 1, "web")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.ended(t, env, rollbackOp, "succeeded", 1)
+
+	var rollbackBuild string
+	if err := f.admin.QueryRow(context.Background(), `SELECT build_id FROM releases WHERE id = $1`, in.ReleaseID).Scan(&rollbackBuild); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.buildEvents(t, rollbackBuild); len(got) != 0 {
+		t.Fatalf("events of the rollback's release = %v, want none", eventTypes(got))
+	}
+	var effects int
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM delivery_activation_effects WHERE operation_id = $1`,
+		rollbackOp).Scan(&effects); err != nil {
+		t.Fatal(err)
+	}
+	if effects != 0 {
+		t.Fatalf("effects of the rollback = %d, want 0", effects)
+	}
+	if desired, active, _ := f.target(t, env); desired != deployRelease || active != deployRelease {
+		t.Fatalf("environment target = desired %q active %q, want the deploy's %s", desired, active, deployRelease)
+	}
+	err := f.recordEffects(t, store.DeliveryActivationEffect{
+		EnvironmentUID: env.UID, OperationID: rollbackOp, TenantID: doutTenant, ProjectID: "proj-act-rbk",
+		Environment: "act-rbk", ReleaseID: in.ReleaseID, BuildID: rollbackBuild, ReleaseCreatedAt: time.Now(),
+	})
+	if !isCode(err, "LD038") {
+		t.Fatalf("effects of a rollback = %v, want LD038", err)
+	}
+}
+
+type activatedCall struct{ tenant, project, build, environment string }
+
+type activatedCalls struct {
+	mu  sync.Mutex
+	got []activatedCall
+	ch  chan struct{}
+}
+
+// captureReleaseActivated registers a release activated callback that records its calls,
+// for the test's life.
+func captureReleaseActivated(t *testing.T) *activatedCalls {
+	t.Helper()
+	c := &activatedCalls{ch: make(chan struct{}, 16)}
+	release.RegisterReleaseActivatedCallback(func(_ context.Context, tenantID, projectName, buildID, environment string) {
+		c.mu.Lock()
+		c.got = append(c.got, activatedCall{tenantID, projectName, buildID, environment})
+		c.mu.Unlock()
+		c.ch <- struct{}{}
+	})
+	t.Cleanup(func() { release.RegisterReleaseActivatedCallback(nil) })
+	return c
+}
+
+// wait returns the calls once n arrived; the callback runs in a goroutine of its own.
+func (c *activatedCalls) wait(t *testing.T, n int) []activatedCall {
+	t.Helper()
+	for {
+		c.mu.Lock()
+		if len(c.got) >= n {
+			out := append([]activatedCall(nil), c.got...)
+			c.mu.Unlock()
+			return out
+		}
+		c.mu.Unlock()
+		select {
+		case <-c.ch:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("release activated callback: %d calls, want %d", len(c.got), n)
+		}
+	}
+}
+
+// none wants no call past the first n within a second.
+func (c *activatedCalls) none(t *testing.T, n int) {
+	t.Helper()
+	time.Sleep(time.Second)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.got) != n {
+		t.Fatalf("release activated callback: %d calls, want %d", len(c.got), n)
+	}
+}
+
+// failDeletes makes every delete from table that matches when fail, until the function it
+// returns drops the trigger.
+func (f decisionFixture) failDeletes(t *testing.T, table, when string) func() {
+	t.Helper()
+	ctx := context.Background()
+	name := "act_fail_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	for _, q := range []string{
+		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'delete refused by the test' USING ERRCODE = 'XX000'; END $$`, name),
+		fmt.Sprintf(`CREATE TRIGGER %s BEFORE DELETE ON %s FOR EACH ROW WHEN (%s) EXECUTE FUNCTION %s()`, name, table, when, name),
+	} {
+		if _, err := f.admin.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var once sync.Once
+	drop := func() {
+		once.Do(func() {
+			for _, q := range []string{`DROP TRIGGER IF EXISTS ` + name + ` ON ` + table, `DROP FUNCTION IF EXISTS ` + name + `()`} {
+				if _, err := f.admin.Exec(context.Background(), q); err != nil {
+					t.Errorf("%s: %v", q, err)
+				}
+			}
+		})
+	}
+	t.Cleanup(drop)
+	return drop
+}

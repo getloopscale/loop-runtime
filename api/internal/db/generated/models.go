@@ -165,6 +165,19 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryActivationEffect struct {
+	EnvironmentUid   pgtype.UUID        `json:"environment_uid"`
+	OperationID      pgtype.UUID        `json:"operation_id"`
+	TenantID         string             `json:"tenant_id"`
+	ProjectID        string             `json:"project_id"`
+	Environment      string             `json:"environment"`
+	ReleaseID        string             `json:"release_id"`
+	BuildID          string             `json:"build_id"`
+	DurationSeconds  int32              `json:"duration_seconds"`
+	ReleaseCreatedAt pgtype.Timestamptz `json:"release_created_at"`
+	ActivatedAt      pgtype.Timestamptz `json:"activated_at"`
+}
+
 type DeliveryCellObservation struct {
 	CellID             string             `json:"cell_id"`
 	SessionID          pgtype.UUID        `json:"session_id"`
