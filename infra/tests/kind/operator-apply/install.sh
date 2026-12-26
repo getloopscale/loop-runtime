@@ -230,6 +230,23 @@ kind load docker-image "$backend_image" --name "$cluster"
 echo "KIND_BACKEND_IMAGE=$backend_image"
 if [ -n "${GITHUB_ENV:-}" ]; then echo "KIND_BACKEND_IMAGE=$backend_image" >>"$GITHUB_ENV"; fi
 
+# The paused responder, as the cell runs it: the cell operator built from this checkout and
+# loaded into the node, installed from the chart the cell helmfile installs
+# (templates/cell-paused-responder.yaml). The pause tests route paused apps to it.
+mkdir -p "$work/cell-operator-image"
+(cd "$repo/operators" && CGO_ENABLED=0 GOWORK=off go build -trimpath -o "$work/cell-operator-image/cell-operator" ./cmd/cell-operator)
+printf 'FROM scratch\nCOPY cell-operator /cell-operator\nUSER 65532\nENTRYPOINT ["/cell-operator"]\n' >"$work/cell-operator-image/Dockerfile"
+cell_operator_tag=$(sha256sum "$work/cell-operator-image/cell-operator" | cut -c1-16)
+docker build -q -t "localhost/loop-runtime-kind-cell-operator:$cell_operator_tag" "$work/cell-operator-image"
+kind load docker-image "localhost/loop-runtime-kind-cell-operator:$cell_operator_tag" --name "$cluster"
+helm template loop-runtime-admission-policies "$repo/charts/loop-runtime-admission-policies" \
+  --namespace loop-runtime-system --show-only templates/cell-paused-responder.yaml \
+  --set pausedResponder.enabled=true --set pausedResponder.image.registry=localhost \
+  --set pausedResponder.image.repository=loop-runtime-kind-cell-operator \
+  --set pausedResponder.image.tag="$cell_operator_tag" --set pausedResponder.image.pullPolicy=Never \
+  | kubectl apply -f -
+kubectl -n loop-runtime-system rollout status deployment/loop-runtime-paused --timeout=3m
+
 # Every controller container, init containers included, runs one of the pinned images, by the
 # digest the node pulled, and every pinned image runs. The containers come from each pod's
 # spec, so a declared container the status does not report yet is listed with no imageID and

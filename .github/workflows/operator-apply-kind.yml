@@ -63,12 +63,14 @@ jobs:
     # timeout is above 3 x 4m = 12m. Below that, one hung mutant times the whole package out.
     # `http0`: TestHTTPAtZeroMutationsAreCaught runs six mutants the same way, so its floor is
     # 6 x 4m = 24m, with the two tests of HTTP at zero on top.
+    # `pause`: TestPauseMutationsAreCaught runs six mutants under a MutantTimeout of 8m each,
+    # 6 x 8m = 48m, with the pause test on top.
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: cell
-            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught|TestHTTPAddonUsesOperatorScaledObject|TestHTTPAtZeroStepsWaitForTheirConditions|TestHTTPAtZeroMutationsAreCaught)$'
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught|TestHTTPAddonUsesOperatorScaledObject|TestHTTPAtZeroStepsWaitForTheirConditions|TestHTTPAtZeroMutationsAreCaught|TestPauseAnswersThePausedPageAndResumeRestoresTheScale|TestPauseMutationsAreCaught)$'
             timeout: 19m
             minutes: 30
           - shard: sequences
@@ -79,6 +81,10 @@ jobs:
             run: '^(TestHTTPAddonUsesOperatorScaledObject|TestHTTPAtZeroStepsWaitForTheirConditions|TestHTTPAtZeroMutationsAreCaught)$'
             timeout: 36m
             minutes: 50
+          - shard: pause
+            run: '^(TestPauseAnswersThePausedPageAndResumeRestoresTheScale|TestPauseMutationsAreCaught)$'
+            timeout: 60m
+            minutes: 80
     env:
       GOWORK: "off"
       CLUSTER: operator-apply
