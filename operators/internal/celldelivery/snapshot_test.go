@@ -191,12 +191,9 @@ func TestSnapshotThatBreaksTheFormatIsRefused(t *testing.T) {
 		for k, v := range dup.Manifest {
 			copied[k] = v
 		}
-		// The same object again, under the root that sorts last and with another version of
-		// its group: the objects stay sorted, and only the identity repeats.
-		u := unstructured.Unstructured{Object: copied}
-		gv := u.GroupVersionKind()
-		gv.Version = "v9"
-		u.SetAPIVersion(gv.GroupVersion().String())
+		// The same object again, under the root that sorts last: the objects stay sorted, and
+		// only the identity repeats. A kind is held at the one version the type matrix pins,
+		// so the same object under another version is refused for that version.
 		s.Objects = append(s.Objects, celldelivery.SnapshotObject{Root: "zz-last", Manifest: copied})
 		// A component root: it has no fields or references of its own to check.
 		s.Roots = append(s.Roots, celldelivery.SnapshotRoot{Name: "zz-last", Unit: loopruntimev1.OwnershipUnitComponent, Content: s.Roots[0].Content, RefersTo: []string{}})

@@ -21,6 +21,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,14 +45,15 @@ import (
 // effectsPlatform is the namespace of the barrier's records in these tests.
 const effectsPlatform = "loop-runtime-system"
 
-// webSnapshot is a snapshot of one component root, web, and one ConfigMap of namespace hanging
-// from it, in the canonical encoding the cell reads.
+// webSnapshot is a snapshot of one component root, web, and one PodDisruptionBudget of
+// namespace hanging from it, in the canonical encoding the cell reads.
 func webSnapshot(t *testing.T, namespace string) []byte {
 	return snapshotOf(t, []string{"web"}, map[string]any{"a": "1"}, namespace)
 }
 
-// snapshotOf is a snapshot of the component roots named, and the ConfigMap web-config of
-// namespace with data, hanging from root web.
+// snapshotOf is a snapshot of the component roots named, and the PodDisruptionBudget
+// web-config of namespace selecting the labels data, hanging from root web. A kind the
+// renderer emits: the cell refuses a snapshot of any other.
 func snapshotOf(t *testing.T, rootNames []string, data map[string]any, namespace string) []byte {
 	t.Helper()
 	var rs []celldelivery.SnapshotRoot
@@ -63,7 +65,8 @@ func snapshotOf(t *testing.T, rootNames []string, data map[string]any, namespace
 		SchemaVersion: celldelivery.SnapshotSchemaVersion,
 		Roots:         rs,
 		Objects: []celldelivery.SnapshotObject{{Root: "web", Manifest: map[string]any{
-			"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "web-config", "namespace": namespace}, "data": data}}},
+			"apiVersion": "policy/v1", "kind": "PodDisruptionBudget", "metadata": map[string]any{"name": "web-config", "namespace": namespace},
+			"spec": map[string]any{"selector": map[string]any{"matchLabels": data}}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -338,10 +341,10 @@ func (f *effectsFixture) isRecordWrite(req *http.Request) bool {
 	return req.Method != http.MethodGet && strings.HasSuffix(req.URL.Path, "/configmaps/"+barrier.Name(releaseapply.Environment(f.release)))
 }
 
-// isObjectWrite reports whether req writes the ConfigMap web-config.
+// isObjectWrite reports whether req writes the PodDisruptionBudget web-config.
 func isObjectWrite(req *http.Request) bool {
-	return req.Method != http.MethodGet && (strings.HasSuffix(req.URL.Path, "/configmaps/web-config") ||
-		(req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/configmaps") && !strings.Contains(req.URL.Path, "/"+effectsPlatform+"/")))
+	return req.Method != http.MethodGet && (strings.HasSuffix(req.URL.Path, "/poddisruptionbudgets/web-config") ||
+		(req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/poddisruptionbudgets")))
 }
 
 func (f *effectsFixture) apply(t *testing.T) error {
@@ -368,10 +371,10 @@ func (f *effectsFixture) liveRoot(t *testing.T, name string) *loopruntimev1.Owne
 	return root
 }
 
-// controllerOf returns the controller reference of the ConfigMap web-config.
+// controllerOf returns the controller reference of the PodDisruptionBudget web-config.
 func (f *effectsFixture) controllerOf(t *testing.T) *metav1.OwnerReference {
 	t.Helper()
-	cm := &corev1.ConfigMap{}
+	cm := &policyv1.PodDisruptionBudget{}
 	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: f.release.Namespace, Name: "web-config"}, cm); err != nil {
 		t.Fatal(err)
 	}
@@ -502,21 +505,21 @@ func TestRootOfAnotherReleaseIsNotAdopted(t *testing.T) {
 		t.Fatalf("the record adopted a root of another release, UID %q", got)
 	}
 	stalledWith(t, f, releaseapply.ReasonRootNotOwned)
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: f.release.Namespace, Name: "web-config"}, &corev1.ConfigMap{}); !apierrors.IsNotFound(err) {
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: f.release.Namespace, Name: "web-config"}, &policyv1.PodDisruptionBudget{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("web-config read %v, want it never created", err)
 	}
 }
 
-// foreignConfigMap creates web-config with the environment's labels and owner, or none.
-func foreignConfigMap(t *testing.T, f *effectsFixture, owner *metav1.OwnerReference) *corev1.ConfigMap {
+// foreignObject creates web-config with the environment's labels and owner, or none.
+func foreignObject(t *testing.T, f *effectsFixture, owner *metav1.OwnerReference) *policyv1.PodDisruptionBudget {
 	t.Helper()
-	cm := &corev1.ConfigMap{
+	cm := &policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "web-config", Labels: map[string]string{
 			celldelivery.TenantIDLabel:       f.release.Spec.Identity.TenantID,
 			celldelivery.ProjectIDLabel:      f.release.Spec.Identity.ProjectID,
 			celldelivery.EnvironmentUIDLabel: f.release.Spec.Identity.EnvironmentUID,
 		}},
-		Data: map[string]string{"a": "foreign"},
+		Spec: policyv1.PodDisruptionBudgetSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "foreign"}}},
 	}
 	if owner != nil {
 		yes := true
@@ -533,7 +536,7 @@ func foreignConfigMap(t *testing.T, f *effectsFixture, owner *metav1.OwnerRefere
 func (f *effectsFixture) objectWrites() int {
 	n := 0
 	for _, e := range f.sink.all() {
-		if e.Resource.Resource == "configmaps" && e.Name == "web-config" {
+		if e.Resource.Resource == "poddisruptionbudgets" && e.Name == "web-config" {
 			n++
 		}
 	}
@@ -551,7 +554,7 @@ func TestObjectOfAnotherOwnerIsNotWritten(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := effectsFor(t, faults{})
-			cm := foreignConfigMap(t, f, owner)
+			cm := foreignObject(t, f, owner)
 			if err := f.apply(t); err != nil {
 				t.Fatal(err)
 			}
@@ -559,12 +562,12 @@ func TestObjectOfAnotherOwnerIsNotWritten(t *testing.T) {
 			if n := f.objectWrites(); n != 0 {
 				t.Fatalf("the operator wrote an object it does not own %d times: %+v", n, f.sink.all())
 			}
-			live := &corev1.ConfigMap{}
+			live := &policyv1.PodDisruptionBudget{}
 			if err := admin.Get(context.Background(), client.ObjectKeyFromObject(cm), live); err != nil {
 				t.Fatal(err)
 			}
-			if live.Data["a"] != "foreign" || live.ResourceVersion != cm.ResourceVersion {
-				t.Fatalf("web-config %v at %s, want it untouched at %s", live.Data, live.ResourceVersion, cm.ResourceVersion)
+			if live.Spec.Selector.MatchLabels["a"] != "foreign" || live.ResourceVersion != cm.ResourceVersion {
+				t.Fatalf("web-config %v at %s, want it untouched at %s", live.Spec.Selector, live.ResourceVersion, cm.ResourceVersion)
 			}
 		})
 	}
@@ -574,7 +577,7 @@ func TestObjectOfAnotherOwnerIsNotWritten(t *testing.T) {
 // it waits for a new spec.
 func TestAStalledGenerationHasNoFurtherEffect(t *testing.T) {
 	f := effectsFor(t, faults{})
-	cm := foreignConfigMap(t, f, nil)
+	cm := foreignObject(t, f, nil)
 	if err := f.apply(t); err != nil {
 		t.Fatal(err)
 	}
@@ -599,8 +602,9 @@ func TestAFieldAnotherManagerOwnsStallsTheRevision(t *testing.T) {
 	if err := f.apply(t); err != nil {
 		t.Fatal(err)
 	}
-	theirs := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
-		"metadata": map[string]any{"namespace": f.release.Namespace, "name": "web-config"}, "data": map[string]any{"a": "theirs"}}}
+	theirs := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+		"metadata": map[string]any{"namespace": f.release.Namespace, "name": "web-config"},
+		"spec":     map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"a": "theirs"}}}}}
 	if err := admin.Apply(context.Background(), client.ApplyConfigurationFromUnstructured(theirs), client.FieldOwner("another-manager"), client.ForceOwnership); err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +622,7 @@ func TestARefusedCreateWhoseResolutionFailedIsResolved(t *testing.T) {
 	var raced, failOnce atomic.Bool
 	f = effectsFor(t, faults{refuse: func(req *http.Request) error {
 		if req.Method == http.MethodPost && isObjectWrite(req) && raced.CompareAndSwap(false, true) {
-			foreignConfigMap(t, f, nil)
+			foreignObject(t, f, nil)
 			failOnce.Store(true)
 			return nil
 		}
@@ -681,7 +685,7 @@ func TestObjectOfAnotherRootOfTheEnvironmentIsNotWritten(t *testing.T) {
 		refuse: func(req *http.Request) error {
 			if req.Method == http.MethodPost && isObjectWrite(req) && raced.CompareAndSwap(false, true) {
 				api = f.rootRecord(t, "api-r1").UID
-				foreignConfigMap(t, f, &metav1.OwnerReference{APIVersion: loopruntimev1.GroupVersion.String(), Kind: "OwnershipRoot", Name: "api-r1", UID: api})
+				foreignObject(t, f, &metav1.OwnerReference{APIVersion: loopruntimev1.GroupVersion.String(), Kind: "OwnershipRoot", Name: "api-r1", UID: api})
 			}
 			return nil
 		},
