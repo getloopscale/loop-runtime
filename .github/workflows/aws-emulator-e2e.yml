@@ -67,7 +67,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false
 
@@ -107,7 +107,7 @@ jobs:
           helm version
           aws --version
 
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0 (SHA-pin; issue #233)
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v5.5.0 (SHA-pin; issue #233)
         with:
           go-version-file: infra/tests/go.mod
           # No cache: this runs on release tags, and a cache restored into a release run
@@ -186,7 +186,7 @@ jobs:
       # the job log instead.
       - name: Keep the emulator logs
         if: ${{ !cancelled() && vars.FORGE_HOST == '' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
         with:
           name: aws-emulator-logs
           path: |

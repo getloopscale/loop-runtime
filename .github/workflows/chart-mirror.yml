@@ -45,7 +45,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false
 
@@ -96,7 +96,7 @@ jobs:
       # loopsandbox's chart lives on GHCR, in this organization's private namespace.
       packages: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false
 
@@ -122,7 +122,7 @@ jobs:
             echo "region=${region}"
           } >>"${GITHUB_OUTPUT}"
 
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ steps.target.outputs.role }}
           aws-region: ${{ steps.target.outputs.region }}
@@ -155,7 +155,7 @@ jobs:
         run: bash infra/staging/chart-mirror.sh digests
 
       - name: Keep the digests for the pull request
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4 (SHA-pin)
         with:
           name: preprod-chart-digests
           path: infra/helmfile/environments/preprod.charts.digests.yaml
@@ -173,7 +173,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false
 
@@ -186,7 +186,7 @@ jobs:
 
       - name: The digests the preprod job recorded
         if: steps.pr-bot.outputs.ready == 'true'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4 (SHA-pin)
         with:
           name: preprod-chart-digests
           path: infra/helmfile/environments
@@ -194,7 +194,7 @@ jobs:
       - name: Mint the digests token (GitHub App)
         id: app-token
         if: steps.pr-bot.outputs.ready == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
