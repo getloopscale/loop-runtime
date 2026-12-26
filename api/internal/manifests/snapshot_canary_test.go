@@ -423,7 +423,12 @@ func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
 	if _, err := RenderSnapshot(long); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "KEDA reconciles at most 63") {
 		t.Fatalf("a ScaledObject name of 64 characters: %v, want ErrSnapshotInvalid", err)
 	}
-	long.Apps[0].Name = strings.Repeat("a", 45)
+	// The cell names the ScaledObject after its Deployment's instance, 9 characters longer.
+	long.Apps[0].Name = strings.Repeat("a", 37)
+	if _, err := RenderSnapshot(long); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "names it per root") {
+		t.Fatalf("a ScaledObject name of 55 characters: %v, want ErrSnapshotInvalid", err)
+	}
+	long.Apps[0].Name = strings.Repeat("a", 36)
 	mustSnapshot(t, long)
 	big := cellDeliveryModalities()["canary-autoscaled"]
 	big.Apps = slices.Clone(big.Apps)
