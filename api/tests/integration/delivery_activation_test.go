@@ -756,6 +756,45 @@ func TestADeliveredRollbackAnnouncesNoDeploy(t *testing.T) {
 	}
 }
 
+// A rollback that names the ACTIVE release itself, the one the deploy before it activated,
+// still announces nothing: only a deploy is announced, whatever the state of the release an
+// operation names.
+func TestADeliveredRollbackToTheActiveReleaseAnnouncesNothing(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, deployOp, _ := f.certified(t, w, "act-rbk-act")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	deployRelease, deployBuild := f.releaseOfOperation(t, deployOp)
+	if got := f.releaseStatus(t, deployRelease); got != "ACTIVE" {
+		t.Fatalf("deploy's release = %s, want ACTIVE", got)
+	}
+
+	rollbackOp := uuid.NewString()
+	in := operationRequest(env, ports.DeliveryOperationRollback, rollbackOp, "act-rbk-act-v0")
+	in.Snapshot = snapshotOf("act-rbk-act-v0", "web")
+	in.ReleaseID = deployRelease
+	rev := f.beginOp(t, in)
+	f.acknowledged(t, env, "uid-1")
+	sess := uuid.NewString()
+	f.observe(t, "cell-0", sess, 1)
+	wantPass(t, w, env, ports.DeliveryDecisionNotReady)
+	f.ready(t, env, rev.Revision, sess, 1, "web")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.ended(t, env, rollbackOp, "succeeded", 1)
+
+	if got := eventTypes(f.buildEvents(t, deployBuild)); len(got) != 2 {
+		t.Fatalf("events of the release after the rollback = %v, want the deploy's two only", got)
+	}
+	var effects int
+	if err := f.admin.QueryRow(context.Background(), `SELECT count(*) FROM delivery_activation_effects WHERE operation_id = $1`,
+		rollbackOp).Scan(&effects); err != nil {
+		t.Fatal(err)
+	}
+	if effects != 0 {
+		t.Fatalf("effects of the rollback = %d, want 0", effects)
+	}
+}
+
 // A deploy whose release left the lifecycle before its decision (its project's deletion
 // cancelled it) still ends, and announces nothing: no target, no event, no effects.
 func TestADeployWhoseReleaseWasCancelledIsNotAnnounced(t *testing.T) {
