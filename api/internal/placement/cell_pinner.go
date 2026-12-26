@@ -68,6 +68,9 @@ var (
 	ErrCellNotFound         = store.ErrCellPinnerCellNotFound
 	ErrCellNotPinnable      = store.ErrCellPinnerNotPinnable
 	ErrCellAtTenantCapacity = store.ErrCellPinnerAtCapacity
+	// ErrTenantHasEnvironments: the tenant has a project or a live delivery environment on
+	// its cell, and nothing moves an environment between cells yet.
+	ErrTenantHasEnvironments = store.ErrCellPinnerTenantHasEnvironments
 )
 
 // ErrCellPinNotApplied means the Tenant CR could not be patched and the database
