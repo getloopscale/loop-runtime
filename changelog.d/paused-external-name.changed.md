@@ -1,0 +1,1 @@
+The cell delivery policy admits a second ExternalName Service in a tenant namespace: one named `paused`, whose external name must be the paused responder's, `loop-runtime-paused.loop-runtime-system.svc.cluster.local`. A Service is still ExternalName exactly when it is named `interceptor` or `paused`. (#803)
