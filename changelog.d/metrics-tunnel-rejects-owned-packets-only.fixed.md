@@ -1,0 +1,1 @@
+The staging end of the metrics store tunnel rejects only packets of local users other than root, so the kernel's own packets, which have no owner (echo replies, the end of a connection the host closed), reach the store again, and the interface stops with its old configuration before a new one is written (#1721)
