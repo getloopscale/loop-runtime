@@ -20,6 +20,9 @@
 #   lemma:  IndInv /\ Next => Lemma', which must find a state under that mutant.
 # And each lemma is needed: with the protocol's constants, IndInv without it is
 # not inductive (needed: the step check of IndInvWithout<Lemma> finds a state).
+# A consequence of IndInv that another check rests on (configs.py,
+# INDUCTION_IMPLIED) must hold in every state IndInv allows (implied: IndInv
+# => Name, with no step).
 # A run counts only when Apalache's exit code and its outcome line agree; a type
 # error, a crash or a timeout is a failure.
 #
@@ -92,6 +95,7 @@ run() {
     action) inv=ActionSafety ;;
     lemma:*) inv=${kind#lemma:} ;;
     needed:*) init=IndInvWithout${kind#needed:}; inv=$init ;;
+    implied:*) inv=${kind#implied:}; length=0 ;;
   esac
   log="$logs/${constants}-${kind/:/-}.log"
   status=0
@@ -136,6 +140,14 @@ while read -r check_group constants name expected; do
       fail "${expected#needed:} is not needed: IndInv without it is still inductive; remove it"
     else
       fail "${name} ${expected}: Apalache exited ${status}"
+    fi
+  elif [[ "$expected" == implied:* ]]; then
+    started=$SECONDS
+    run "$constants" "$expected"
+    if passed; then
+      echo "ok    IndInv implies ${expected#implied:} ($((SECONDS - started))s): no state of IndInv breaks it"
+    else
+      fail "${name}: IndInv does not imply ${expected#implied:}, Apalache exited ${status}"
     fi
   elif [ "$expected" = pass ]; then
     for kind in init step action; do
