@@ -6,7 +6,8 @@
 // TLS, as the cell its certificate names, and writes each revision as the environment's
 // EnvironmentRelease under the agent's ServiceAccount. The cell operator that applies the
 // releases is a second controller of this binary, run under its own ServiceAccount. With
-// --controller=barrier-server it serves the cell's barrier webhooks (barrierserver).
+// --controller=barrier-server it serves the cell's barrier webhooks (barrierserver). With
+// --controller=paused-responder it answers the requests for paused apps (pausedpage).
 package main
 
 import (
@@ -50,6 +51,9 @@ func main() {
 func run(cfg config) error {
 	if cfg.controller == ControllerBarrierServer {
 		return runBarrierServer(ctrl.SetupSignalHandler(), cfg, ctrl.GetConfigOrDie())
+	}
+	if cfg.controller == ControllerPausedResponder {
+		return runPausedResponder(ctrl.SetupSignalHandler(), cfg)
 	}
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
