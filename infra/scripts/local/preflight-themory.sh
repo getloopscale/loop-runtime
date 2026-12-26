@@ -46,7 +46,7 @@ main() {
   # which something more fundamental is broken).
   local doctor_out
   doctor_out="$(task doctor 2>&1 || true)"
-  if ! echo "$doctor_out" | grep -qE "PASS:\s*[0-9]+"; then
+  if ! grep -qE "PASS:\s*[0-9]+" <<<"$doctor_out"; then
     fail "task doctor did not produce PASS line" "Run 'task setup' to bootstrap clusters + helm + CRDs"
   fi
   local pass_count
@@ -67,7 +67,9 @@ main() {
 
   # Check 3: pgvector extension AVAILABLE (read-only check via pg_available_extensions;
   # avoids createdb permission issues common in container-managed Postgres).
-  if ! psql "$PGURL" -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'vector' LIMIT 1;" 2>/dev/null | grep -q "^1$"; then
+  local vector
+  if ! vector="$(psql "$PGURL" -tAc "SELECT 1 FROM pg_available_extensions WHERE name = 'vector' LIMIT 1;" 2>/dev/null)" ||
+    ! grep -q "^1$" <<<"$vector"; then
     fail "pgvector extension not available" "Install pgvector OR connect to a PG with vector available (e.g., ankane/pgvector container)"
   fi
   pass "pgvector extension available"

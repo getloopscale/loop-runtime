@@ -176,5 +176,5 @@ jobs:
           repository=$(printf '%s/%s/loopruntime-heavy-job' "${REGISTRY}" "${OWNER}" | tr '[:upper:]' '[:lower:]')
           tag="develop-${SHA:0:7}"
           digest=$(docker buildx imagetools inspect "${repository}:${tag}" --format '{{json .Manifest}}' | jq -r '.digest')
-          printf '%s' "${digest}" | grep -Eq '^sha256:[0-9a-f]{64}$' || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${repository}:${tag} did not resolve to a digest (got '${digest}')"; exit 1; }
           echo "${repository}@${digest} (${tag})" | tee -a "${GITHUB_STEP_SUMMARY}"

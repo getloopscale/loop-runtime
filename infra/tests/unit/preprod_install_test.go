@@ -202,3 +202,27 @@ func TestPreprodInstallRefusesAnUnknownStage(t *testing.T) {
 		}
 	}
 }
+
+// Under pipefail, a pipe into grep -q fails when the producer still writes after the match:
+// grep exits, the producer's next write gets SIGPIPE and the pipeline returns 141. bash's
+// printf writes one line at a time, so on a loaded machine grep can match `core` and exit
+// before the stages after it are written. The printf here writes 200,000 lines after the
+// stages, more than a pipe holds, so it always has something left to write.
+func TestPreprodInstallTakesAStageWhateverIsWrittenAfterIt(t *testing.T) {
+	longer := `BASH_FUNC_printf%%=() { builtin printf "$@"; [[ $1 != '%s\n' ]] || builtin printf 'after-the-stages-%s\n' $(seq 200000); }`
+	calls, out, err := preprodInstall(t, "platform --stage core", longer)
+	if err != nil {
+		t.Fatalf("install.sh platform --stage core: %v\n%s", err, out)
+	}
+	if want := []string{"preflight.sh platform", "sync.sh core", "keys console-key mcp-key"}; !slices.Equal(calls, want) {
+		t.Errorf("steps = %q, want %q", calls, want)
+	}
+}
+
+// The stage is a name, not a pattern: `c.re` is no stage, even though it matches core.
+func TestPreprodInstallRefusesAStageThatOnlyMatchesOneAsAPattern(t *testing.T) {
+	calls, out, err := preprodInstall(t, "platform --stage c.re")
+	if err == nil || len(calls) > 0 && calls[0] != "" {
+		t.Errorf("install.sh platform --stage c.re: err = %v, steps = %q; want a refusal before any step\n%s", err, calls, out)
+	}
+}

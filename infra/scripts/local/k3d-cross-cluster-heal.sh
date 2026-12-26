@@ -121,14 +121,14 @@ done
 # ---------------------------------------------------------------------------
 log "H1: ensuring all k3d nodes are on shared network $SHARED_NET"
 attach_to_shared() {
-  local container="$1"
+  local container="$1" networks
   if ! docker inspect "$container" >/dev/null 2>&1; then
     warn "container $container not running — skipping"
     return
   fi
-  if docker inspect "$container" \
+  if networks="$(docker inspect "$container" \
     --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' \
-    2>/dev/null | grep -qw "$SHARED_NET"; then
+    2>/dev/null)" && grep -qw "$SHARED_NET" <<<"$networks"; then
     log "  $container: already on $SHARED_NET"
   else
     if docker network connect "$SHARED_NET" "$container" 2>/dev/null; then
@@ -655,7 +655,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [[ -x "$SCRIPT_DIR/run-migrations.sh" ]]; then
   log "H17: ensuring schema_migrations table is populated"
   # Probe loop-runtime-api pod readiness before attempting kubectl exec.
-  if kubectl --context "$MGMT_CTX" -n loop-runtime-system get pod -l app=loop-runtime-api --no-headers 2>/dev/null | grep -q Running; then
+  if api_pods="$(kubectl --context "$MGMT_CTX" -n loop-runtime-system get pod -l app=loop-runtime-api --no-headers 2>/dev/null)" &&
+    grep -q Running <<<"$api_pods"; then
     if CORE_CONTEXT="$MGMT_CTX" bash "$SCRIPT_DIR/run-migrations.sh" >/dev/null 2>&1; then
       log "  schema_migrations: backfilled / current"
     else

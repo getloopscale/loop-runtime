@@ -242,7 +242,7 @@ log "tenants table present: ${HAS_TENANTS:-no}"
 
 # Backfill condition: migrate-version reports no schema_migrations AND
 # tenants table already exists.
-if echo "$MIGRATE_VERSION_OUT" | grep -qiE "no migration|nilversion|first run|not exist" && [[ "$HAS_TENANTS" == "1" ]]; then
+if grep -qiE "no migration|nilversion|first run|not exist" <<<"$MIGRATE_VERSION_OUT" && [[ "$HAS_TENANTS" == "1" ]]; then
   log "Detected first run on existing DB (schema_migrations absent, tenants present)"
   log "Forcing version=$HIGHEST without re-applying SQL..."
   kctl -n "$NAMESPACE" exec "$LOOP_RUNTIME_API_POD" -- \
@@ -279,7 +279,7 @@ echo "$MIGRATE_UP_OUT" | sed 's/^/  [migrate-up] /'
 if [[ $MIGRATE_UP_EXIT -ne 0 ]]; then
   log "  migrate up exit=$MIGRATE_UP_EXIT — disambiguating no-change vs real failure"
   # Check (a): explicit "no change" message
-  if echo "$MIGRATE_UP_OUT" | grep -qiE "no change|nothing to apply"; then
+  if grep -qiE "no change|nothing to apply" <<<"$MIGRATE_UP_OUT"; then
     log "  ✓ Disambiguation: 'no change' — schema already current (idempotent re-run)"
   else
     # Check (b): migrate version returns a numeric version
