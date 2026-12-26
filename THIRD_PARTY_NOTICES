@@ -54,6 +54,13 @@ operators/internal/deliveryadmission/testdata/crds/cert-manager
   License:   Apache License, Version 2.0
   Use:       test data, one CRD under a two-line header; no image carries it
 
+operators/internal/deliveryadmission/testdata/crds/external-secrets
+  Project:   External Secrets Operator, https://github.com/external-secrets/external-secrets
+  Version:   v0.18.2 (commit bc215e807d75e1fabc55b389456cd1f02bc9a5fe)
+  Copyright: Copyright 2022 ESO Maintainer Team
+  License:   Apache License, Version 2.0
+  Use:       test data, one CRD under a two-line header; no image carries it
+
 operators/internal/deliveryadmission/testdata/crds/keda
   Project:   KEDA, https://github.com/kedacore/keda
   Version:   v2.16.1 (commit ce14b239e0300f388b0425aef68154d8070cd66f)
