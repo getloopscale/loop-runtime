@@ -41,8 +41,19 @@ SELECT cell_id FROM tenants WHERE id = $1;
 
 -- name: LookupTenantForCellPin :one
 -- Pre-flight #1 of PinTenantToCell: existence check by tenant id.
--- Wrapper maps pgx.ErrNoRows → ErrCellPinnerTenantNotFound.
-SELECT cell_id FROM tenants WHERE id = $1;
+-- Wrapper maps pgx.ErrNoRows → ErrCellPinnerTenantNotFound. FOR UPDATE holds the
+-- tenant's row until the pin commits: a project insert takes the same row through its
+-- foreign key, so a project created during the pin is seen by CountTenantEnvironmentsForPin
+-- or waits for the pin.
+SELECT cell_id FROM tenants WHERE id = $1 FOR UPDATE;
+
+-- name: CountTenantEnvironmentsForPin :one
+-- Pre-flight #1b of PinTenantToCell: a tenant with a project (POST /projects creates its
+-- production environment) or a live delivery environment is not moved.
+-- delivery_environments has no foreign key to tenants, so an environment created during the
+-- pin does not wait for it. It is created for a project, and a project insert does wait.
+SELECT ((SELECT COUNT(*) FROM projects p WHERE p.tenant_id = $1)
+      + (SELECT COUNT(*) FROM delivery_environments d WHERE d.tenant_id = $1 AND d.deleted_at IS NULL))::bigint AS environments;
 
 -- name: LookupCellForPin :one
 -- Pre-flight #2 of PinTenantToCell: existence + status + capacity
