@@ -1,0 +1,1 @@
+A claim names the agent's protocol (`protocol_version`, now 2). The cell gateway answers a claim without it, or of an older protocol, with 400 `invalid_request` and counts it in `loop_runtime_cell_agent_protocol_refusals_total{cell_id}`. Deploy the API first, then the cells' agents: until its agent is upgraded, a cell gets no command, and its count rises. (#1309)
