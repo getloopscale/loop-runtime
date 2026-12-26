@@ -137,6 +137,7 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 	g.answer(ackPath, http.StatusOK, `{"outcome":"acknowledged"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/defer", http.StatusOK, `{"outcome":"deferred"}`)
 	g.answer("/v1/cell/commands/"+commandID+"/fail", http.StatusOK, `{"outcome":"failed"}`)
+	g.answer("/v1/cell/commands/"+commandID+"/retired", http.StatusOK, `{"outcome":"acknowledged"}`)
 	g.answer("/v1/cell/statuses", http.StatusOK, `{"outcome":"accepted"}`)
 	g.answer("/v1/cell/statuses/versions", http.StatusOK, `{"versions":[4,0]}`)
 	g.answer("/v1/cell/observation", http.StatusOK, `{"outcome":"opened"}`)
@@ -160,6 +161,9 @@ func TestClientSendsEachRequestOfTheContract(t *testing.T) {
 		{"fail", func() error {
 			return c.Fail(ctx, commandID, cellapi.Failure{ClaimID: claimID, Reason: "bad"})
 		}, "/v1/cell/commands/" + commandID + "/fail", `{"claim_id":"` + claimID + `","reason":"bad"}`},
+		{"retired", func() error {
+			return c.Retired(ctx, commandID, cellapi.Retirement{ClaimID: claimID})
+		}, "/v1/cell/commands/" + commandID + "/retired", `{"claim_id":"` + claimID + `"}`},
 		{"status", func() error {
 			changed, err := c.ReportStatus(ctx, cellapi.Status{EnvironmentUID: "e", SessionID: "s", ReportSeq: 5, Version: 7, ResourceUID: "u", PlacementEpoch: 1, Revision: 3, Generation: 2, ObservedGeneration: 2, Ready: true, SnapshotDigest: "ab",
 				Components: []cellapi.Component{{Name: "web", Role: "server-direct", Epoch: 1, Revision: 3, Generation: 2, State: "Ready", Reason: "Available"}}})

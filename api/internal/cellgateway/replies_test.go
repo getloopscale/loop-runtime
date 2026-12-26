@@ -30,6 +30,7 @@ var replyBodies = map[string]string{
 	"/v1/cell/commands/" + replyCommand + "/acknowledge": `{"claim_id":"` + replyClaim + `","resource_uid":"uid-2","generation":3,"snapshot_digest":"` + replyDigest + `"}`,
 	"/v1/cell/commands/" + replyCommand + "/defer":       `{"claim_id":"` + replyClaim + `","retry_after_seconds":30,"reason":"cell busy"}`,
 	"/v1/cell/commands/" + replyCommand + "/fail":        `{"claim_id":"` + replyClaim + `","reason":"bad manifest"}`,
+	"/v1/cell/commands/" + replyCommand + "/retired":     `{"claim_id":"` + replyClaim + `"}`,
 	"/v1/cell/statuses":    `{"environment_uid":"` + replyCommand + `","session_id":"` + replySession + `","report_seq":2,"version":7,"resource_uid":"uid-2","placement_epoch":1,"revision":4,"generation":3,"observed_generation":3,"ready":true,"snapshot_digest":"` + replyDigest + `","components":[{"name":"web","role":"server-direct","epoch":1,"revision":4,"generation":3,"state":"Ready","reason":"Available"}]}`,
 	"/v1/cell/observation": `{"session_id":"` + replySession + `","report_seq":2}`,
 }
@@ -56,6 +57,7 @@ func TestGatewayRepliesActAsTheCellOfTheCertificate(t *testing.T) {
 		"/v1/cell/commands/" + replyCommand + "/acknowledge": {"acknowledged", ports.DeliveryAck{Claim: claim, ResourceUID: "uid-2", Generation: 3, SnapshotDigest: replyDigest}},
 		"/v1/cell/commands/" + replyCommand + "/defer":       {"deferred", deferCall{claim, 30 * time.Second, "cell busy"}},
 		"/v1/cell/commands/" + replyCommand + "/fail":        {"failed", failCall{claim, "bad manifest"}},
+		"/v1/cell/commands/" + replyCommand + "/retired":     {"acknowledged", retiredCall{claim}},
 		"/v1/cell/statuses": {"accepted", ports.DeliveryStatus{
 			CellID: "cell-1", EnvironmentUID: replyCommand, Version: 7, ResourceUID: "uid-2", PlacementEpoch: 1,
 			Revision: 4, Generation: 3, ObservedGeneration: 3, Ready: true, SnapshotDigest: replyDigest,
@@ -192,6 +194,9 @@ func TestGatewayRefusesAMalformedReply(t *testing.T) {
 		"status and another":        {"/v1/cell/statuses", replyBodies["/v1/cell/statuses"] + "{}"},
 		"version as a fraction":     {"/v1/cell/statuses", `{"version":1.5}`},
 		"retry delay as a fraction": {cmd + "/defer", `{"claim_id":"` + replyClaim + `","retry_after_seconds":0.5,"reason":"r"}`},
+		"empty retirement":          {cmd + "/retired", ``},
+		"retirement with a reason":  {cmd + "/retired", `{"claim_id":"` + replyClaim + `","reason":"r"}`},
+		"two retirements":           {cmd + "/retired", replyBodies[cmd+"/retired"] + replyBodies[cmd+"/retired"]},
 	}
 	for name, c := range cases {
 		status, raw, err := g.post(t, g.client(&cell0), c[0], c[1])

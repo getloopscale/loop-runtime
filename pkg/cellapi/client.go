@@ -118,6 +118,11 @@ func (c *Client) Fail(ctx context.Context, commandID string, f Failure) error {
 	return c.reply(ctx, commandPath(commandID, "fail"), f, OutcomeFailed)
 }
 
+// Retired confirms the retirement of a claimed retire command.
+func (c *Client) Retired(ctx context.Context, commandID string, r Retirement) error {
+	return c.reply(ctx, commandPath(commandID, "retired"), r, OutcomeAcknowledged)
+}
+
 // ReportStatus reports one observation of an environment. changed is false when the
 // outbox already held it.
 func (c *Client) ReportStatus(ctx context.Context, s Status) (changed bool, err error) {

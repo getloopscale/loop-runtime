@@ -23,6 +23,9 @@ const (
 	RouteObserve = "POST /v1/cell/observation"
 )
 
+// RouteRetired confirms that the cell retired the environment of a retire command.
+const RouteRetired = "POST /v1/cell/commands/{id}/retired"
+
 // The paths of the routes. A command ID is a UUID the gateway handed out.
 const (
 	claimPath    = "/v1/cell/commands/claim"
@@ -171,6 +174,14 @@ type Deferral struct {
 type Failure struct {
 	ClaimID string `json:"claim_id"`
 	Reason  string `json:"reason"`
+}
+
+// Retirement confirms a claimed retire command: the cell holds nothing of the environment
+// any more. The agent sends it only once the cell ended the environment, and again after a
+// lost answer; the outbox takes the same confirmation twice and changes nothing the second
+// time.
+type Retirement struct {
+	ClaimID string `json:"claim_id"`
 }
 
 // StatusVersionsRequest names up to MaxVersionsBatch of the cell's environments.
