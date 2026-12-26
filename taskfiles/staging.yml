@@ -76,6 +76,25 @@ vars:
   EMULATOR_SUBNET: 172.29.0.0/16
   VPC_SUPERNET: 10.0.0.0/8
   EMULATOR_ADDRESS: 172.29.0.1
+  # The staging VPC (infra-live networking/vpc) and the MTU its Docker network is created with
+  # on every host: 1500 on the hosts' links, 1420 inside the WireGuard tunnel to a zone host,
+  # and 50 less for the VXLAN over it (infra/staging/zone-host/zone-host.sh).
+  VPC_CIDR: 10.40.0.0/16
+  VPC_NETWORK_MTU: 1370
+  # A zone host runs the node containers of one Availability Zone on its own Docker engine,
+  # joined to this host's VPC network at layer 2 (`task staging:zone-host`). Its bridge holds
+  # ZONE_GATEWAY, the .3 of the zone's first public subnet, which EC2 reserves, and its engine
+  # hands out ZONE_IP_RANGE, the /27 under the local engine's top one, which no subnet covers.
+  # DOCKER_CE_VERSION and CONTAINERD_VERSION are the staging host's, which the zone host must
+  # run too; install.sh checks the first one against the staging host.
+  STAGING_PUBLIC_IP: 189.24.5.17
+  ZONE_HOST: loop-runtime-staging-2
+  ZONE_HOST_PUBLIC_IP: 189.12.126.75
+  ZONE_HOST_ZONE: us-east-1c
+  ZONE_GATEWAY: 10.40.0.3
+  ZONE_IP_RANGE: 10.40.255.192/27
+  DOCKER_CE_VERSION: 5:29.10.0-1~ubuntu.24.04~noble
+  CONTAINERD_VERSION: 2.4.2-4~ubuntu.24.04~noble
   # The public edge (`staging:edge`): the hostnames it serves, one Let's Encrypt
   # certificate each, and the cluster whose ALB it passes requests to. Only the hostnames
   # with a route are public: the API, login (auth., the public-routes release) and the
@@ -116,6 +135,23 @@ tasks:
       - task: host:firewall
       - task: host:emulator
       - task: host:units
+
+  zone-host:
+    desc: Make ZONE_HOST run the node containers of ZONE_HOST_ZONE (from a machine that reaches both hosts as root)
+    cmds:
+      - bash infra/staging/zone-host/install.sh
+    env:
+      STAGING_SSH: '{{.STAGING_SSH | default "loopzero-staging"}}'
+      STAGING_PUBLIC_IP: '{{.STAGING_PUBLIC_IP}}'
+      ZONE_HOST_SSH: '{{.ZONE_HOST}}'
+      ZONE_HOST_PUBLIC_IP: '{{.ZONE_HOST_PUBLIC_IP}}'
+      ZONE: '{{.ZONE_HOST_ZONE}}'
+      ZONE_GATEWAY: '{{.ZONE_GATEWAY}}'
+      ZONE_IP_RANGE: '{{.ZONE_IP_RANGE}}'
+      VPC_CIDR: '{{.VPC_CIDR}}'
+      VPC_NETWORK_MTU: '{{.VPC_NETWORK_MTU}}'
+      DOCKER_CE_VERSION: '{{.DOCKER_CE_VERSION}}'
+      CONTAINERD_VERSION: '{{.CONTAINERD_VERSION}}'
 
   host:packages:
     internal: true
@@ -185,13 +221,8 @@ tasks:
     internal: true
     desc: The inotify limits a multi-node kind cluster with the whole platform needs
     cmds:
-      - |
-        cat >/etc/sysctl.d/90-loop-runtime-staging.conf <<'EOF'
-        # kind runs every node's kubelet and every pod on this kernel; the defaults (128
-        # instances) make pods fail with "too many open files".
-        fs.inotify.max_user_instances = 8192
-        fs.inotify.max_user_watches = 1048576
-        EOF
+      # The same file a zone host gets (infra/staging/zone-host/install.sh).
+      - install -m 0644 infra/staging/sysctl/90-loop-runtime-staging.conf /etc/sysctl.d/
       - sysctl --quiet --system
 
   host:firewall:
