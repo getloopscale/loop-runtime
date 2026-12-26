@@ -1068,6 +1068,11 @@ GenReady ==
 \* Drained: no router installs the root and no request to it is in flight.
 \* A roll forward commits before the routers install the candidate, so the
 \* installed configurations must be drained too.
+\* On the cell operator's path the probe of the RouteConverged condition
+\* implements GDrainInstalled: before it retires the replaced instance, the
+\* operator asks every router pod, for every host of the stable routes, until
+\* each answers K times in a row from the instance the record serves
+\* (operators/internal/releaseapply/routeprobe.go).
 Drained(u) ==
   /\ u \notin Eff(CurCfg)
   /\ GDrainInstalled => u \notin Installed

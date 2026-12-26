@@ -132,7 +132,6 @@ const releaseName = "release"
 // at the first revision, and returns the snapshot as the cell parses it.
 func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Snapshot {
 	t.Helper()
-	ctx := context.Background()
 	raw, err := releaseprop.Snapshot(e.params, r)
 	if err != nil {
 		t.Fatal(err)
@@ -141,10 +140,19 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.writeSnapshot(t, r.Revision, raw)
+	return s
+}
+
+// writeSnapshot sets the EnvironmentRelease to revision rev with the snapshot raw, as the
+// delivery agent writes it, creating it at the first revision.
+func (e *sequenceEnv) writeSnapshot(t *testing.T, rev int64, raw []byte) {
+	t.Helper()
+	ctx := context.Background()
 	releases := adminDyn.Resource(environmentReleases).Namespace(e.ns)
 	spec := map[string]any{
 		"identity": map[string]any{"tenantID": e.identity.TenantID, "projectID": e.identity.ProjectID, "environmentUID": e.identity.EnvironmentUID},
-		"epoch":    int64(1), "revision": r.Revision, "snapshot": raw,
+		"epoch":    int64(1), "revision": rev, "snapshot": raw,
 	}
 	if e.release == "" {
 		obj := &unstructured.Unstructured{Object: map[string]any{
@@ -156,7 +164,7 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 			t.Fatalf("the EnvironmentRelease: %v", err)
 		}
 		e.release = created.GetUID()
-		return s
+		return
 	}
 	for {
 		live, err := releases.Get(ctx, releaseName, metav1.GetOptions{})
@@ -165,10 +173,10 @@ func (e *sequenceEnv) write(t *testing.T, r releaseprop.Release) celldelivery.Sn
 		}
 		live.Object["spec"] = spec
 		if _, err = releases.Update(ctx, live, metav1.UpdateOptions{}); err == nil {
-			return s
+			return
 		}
 		if !apierrors.IsConflict(err) {
-			t.Fatalf("revision %d of the EnvironmentRelease: %v", r.Revision, err)
+			t.Fatalf("revision %d of the EnvironmentRelease: %v", rev, err)
 		}
 	}
 }

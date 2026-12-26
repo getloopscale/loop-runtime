@@ -314,10 +314,10 @@ spec:
                 x-kubernetes-validations:
                 - message: a condition message holds at most 1024 bytes
                   rule: self.all(c, size(bytes(c.message)) <= 1024)
-                - message: other writers hold at most 17 conditions, so the operator's
-                    three always fit
-                  rule: self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size()
-                    <= 17
+                - message: other writers hold at most 16 conditions, so the operator's
+                    four always fit
+                  rule: self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled',
+                    'RouteConverged'])).size() <= 16
               intent:
                 description: Intent is the revision the operator committed to apply.
                 properties:

@@ -115,6 +115,17 @@ type Applier struct {
 	// Events reports on a release the attempts that hold it. Its status cannot say so: the
 	// status write is itself fenced until those attempts end.
 	Events events.EventRecorder
+	// RouteConvergence tells whether the routers serve a route from the instance it leads to: no root
+	// is retired before they serve the confirmed revision's routes. Nil proves nothing, so
+	// nothing is retired.
+	RouteConvergence RouteProbe
+	// Dependents lists the dependents of a root being deleted (barrier.Verifier).
+	Dependents roots.Dependents
+	// RouteDeadline is how long the routers may take before the release says
+	// RouteNotConverged; zero means DefaultRouteDeadline. Now is the clock it is counted on;
+	// nil is time.Now.
+	RouteDeadline time.Duration
+	Now           func() time.Time
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -279,7 +290,17 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	return a.certify(ctx, release, long)
+	certified, err := a.certify(ctx, release, long)
+	if err != nil {
+		return certified, err
+	}
+	// Once it is the confirmed one, its routes lead to its instances, and what no revision
+	// uses is retired.
+	retired, err := a.retire(ctx, release, snap, objects, placement)
+	if err != nil {
+		return retired, err
+	}
+	return sooner(certified, retired), nil
 }
 
 // leaveReplicas drops the replicas of a Deployment a ScaledObject scales (scaled, by root)

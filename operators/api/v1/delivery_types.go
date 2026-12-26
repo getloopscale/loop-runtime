@@ -500,7 +500,7 @@ type EnvironmentReleaseStatus struct {
 	// +listMapKey=type
 	// +kubebuilder:validation:MaxItems=20
 	// +kubebuilder:validation:XValidation:rule="self.all(c, size(bytes(c.message)) <= 1024)",message="a condition message holds at most 1024 bytes"
-	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled'])).size() <= 17",message="other writers hold at most 17 conditions, so the operator's three always fit"
+	// +kubebuilder:validation:XValidation:rule="self.filter(c, !(c.type in ['Ready', 'Reconciling', 'Stalled', 'RouteConverged'])).size() <= 16",message="other writers hold at most 16 conditions, so the operator's four always fit"
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// CandidateOutcome is how the API ended the operation of a revision the cell holds as
 	// its candidate, as the delivery agent learned it from the API's cell gateway
