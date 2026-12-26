@@ -559,3 +559,27 @@ spkiExtractor:
     limits:
       cpu: 100m
       memory: 64Mi
+
+# The delivery identity of the cells (getloopscale/loop-runtime#1094, templates/_cell_identity.tpl):
+# the pki-delivery CA, a role per cell and one for the cell gateway, and a JWT auth mount per
+# cluster whose role only the cluster's issuer service account can log in to. Off by default; an
+# environment turns it on with its trust domain and the cells that deliver by operator.
+cellIdentity:
+  enabled: false
+  # The SPIFFE trust domain of the cells' IDs, spiffe://<trustDomain>/cell/<cell ID>. It must
+  # equal the gateway's LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN.
+  trustDomain: ""
+  # The cells that get a delivery identity, by cell ID.
+  cells: []
+  # The namespace of the gateway (core) and of the agents (cells), where the issuers run.
+  namespace: loop-runtime-system
+  gatewayService: loop-runtime-cell-gateway
+  # cert-manager Issuers and their service accounts. The Issuer's name is in the audience
+  # cert-manager asks for (vault://<namespace>/<issuer>), which the JWT role binds.
+  gatewayIssuer: loop-runtime-cell-gateway
+  gatewayIssuerServiceAccount: loop-runtime-cell-gateway-issuer
+  cellIssuer: loop-runtime-cell-identity
+  cellIssuerServiceAccount: loop-runtime-cell-identity-issuer
+  # Lifetime of the CA and of each certificate. cert-manager renews a certificate before it ends.
+  caTTL: 87600h
+  certificateTTL: 24h

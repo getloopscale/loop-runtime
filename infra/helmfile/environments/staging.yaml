@@ -481,6 +481,14 @@ cells:
   - id: cell-0
   - id: cell-1
 dynamicRouter: true
+# The cells' delivery identity (#1094): OpenBao's pki-delivery CA and a JWT mount per
+# cluster (openbao-init, cellIdentity), whose keys infra/staging/cell-identity.sh writes on
+# every deploy. Only the cells that deliver by operator get one. trustDomain must equal the
+# cell gateway's LOOP_RUNTIME_CELL_GATEWAY_TRUST_DOMAIN.
+cellIdentity:
+  enabled: true
+  trustDomain: staging.getloopscale.com
+  cells: [cell-1]
 # One web server per cell, which the metrics store's host probes through the public edge
 # (infra/helm/edge-canary, infra/staging/metrics-store/prometheus.yml).
 edgeCanary: true
