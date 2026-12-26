@@ -74,3 +74,11 @@ func TestASnapshotWithASecretHasNoEffect(t *testing.T) {
 		}
 	}
 }
+
+// The ExternalSecret of a pinned secret version is a kind the renderer emits.
+func TestASnapshotHoldsTheExternalSecretOfAPinnedVersion(t *testing.T) {
+	raw := withObject(t, "external-secrets.io/v1", "ExternalSecret", "shop-api-secrets-0b7e4f7a-2d1c-4c3e-9a51-7f0e6d1c2b3a", nil)
+	if _, err := celldelivery.ParseSnapshot(raw); err != nil {
+		t.Fatalf("ParseSnapshot: %v", err)
+	}
+}

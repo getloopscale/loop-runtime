@@ -378,6 +378,11 @@ var objectContracts = []ObjectContract{
 		Health: HealthExists, Deletion: DeleteBackground},
 	{Group: "policy", Kind: "PodDisruptionBudget", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
 		Health: HealthExists, Deletion: DeleteBackground},
+	// The ExternalSecret of a pinned secret version (snapshot_secrets.go): it reads the
+	// version once into a Secret it owns, which leaves with it. A Secret that never syncs
+	// shows as the workload's Deployment not becoming available.
+	{Group: "external-secrets.io", Kind: "ExternalSecret", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyServerSide,
+		Health: HealthExists, Deletion: DeleteBackground},
 	{Group: "batch", Kind: "Job", Producer: ProducerRenderer, Origin: OriginRenderer, Apply: ApplyCreateOnly,
 		Fields: []FieldOwnership{{Path: "status", When: ModalityAlways, Manager: ownerJobController, Write: WriteNever}},
 		Health: HealthJobTerminal, Deletion: DeleteForegroundNoPods, UpdatesAfterCreate: true},
