@@ -460,6 +460,22 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_commands_retirement_not_failed(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_commands_retirement_not_failed() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.delivery_deletions d
+               WHERE d.environment_uid = NEW.environment_uid AND d.revision = NEW.revision) THEN
+        RAISE EXCEPTION 'retirement % of the deletion of environment % ends only by its confirmation',
+            NEW.id, NEW.environment_uid USING ERRCODE = 'LD043';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: delivery_component_is_whole(jsonb); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_component_is_whole(c jsonb) RETURNS boolean
@@ -478,6 +494,112 @@ CREATE FUNCTION public.delivery_component_is_whole(c jsonb) RETURNS boolean
                             AND (c->>k)::numeric <= 9223372036854775807)
             FROM unnest(ARRAY['epoch', 'revision', 'generation']) k)
 $_$;
+
+-- Name: delivery_confirm_retirement(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_confirm_retirement(p_cell_id text, p_id uuid, p_claim_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    cmd  public.delivery_commands;
+    env  public.delivery_environments;
+    del  public.delivery_deletions;
+    k    TEXT;
+    ev   BIGINT;
+    prev TEXT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_confirm_retirement');
+    -- Under READ COMMITTED only: each statement reads what the lock it waited for let commit,
+    -- so the last of two cells confirming at once sees the other's confirmation.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'delivery_confirm_retirement runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF num_nulls(p_cell_id, p_id, p_claim_id) > 0 THEN
+        RAISE EXCEPTION 'delivery_confirm_retirement takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    -- The environment's row first, as every writer of the environment takes it.
+    SELECT e.* INTO env FROM public.delivery_environments e
+    JOIN public.delivery_commands c ON c.environment_uid = e.environment_uid
+    WHERE c.id = p_id AND c.cell_id = p_cell_id
+    FOR NO KEY UPDATE OF e;
+    IF NOT FOUND THEN
+        RETURN 'not_current';
+    END IF;
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.id = p_id AND c.cell_id = p_cell_id
+    FOR UPDATE;
+    IF cmd.kind <> 'retire' THEN
+        RETURN 'not_retire';
+    END IF;
+    IF COALESCE(cmd.claim_id = p_claim_id AND cmd.state = 'acknowledged', false) THEN
+        RETURN 'replayed';
+    END IF;
+    cmd := public.delivery_current_claim(p_cell_id, p_id, p_claim_id);
+    IF cmd.id IS NULL THEN
+        RETURN 'not_current';
+    END IF;
+
+    SELECT * INTO del FROM public.delivery_deletions d WHERE d.environment_uid = cmd.environment_uid FOR UPDATE;
+    -- The deletion supersedes every pending command and creates no other after its
+    -- retirements, and no revision follows it (LD040). A pending retirement older than the
+    -- cell's pending deletion, or one of a deletion that already ended, cannot exist: if it
+    -- does, something else wrote the outbox, and nothing is confirmed.
+    IF FOUND AND del.completed_at IS NOT NULL THEN
+        RAISE EXCEPTION 'retirement % of cell % is pending after the deletion of environment % ended',
+            p_id, p_cell_id, cmd.environment_uid USING ERRCODE = 'LD042';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.delivery_deletion_cells p
+               WHERE p.environment_uid = cmd.environment_uid AND p.cell_id = cmd.cell_id AND p.confirmed_at IS NULL
+                 AND (p.placement_epoch, p.revision) > (cmd.placement_epoch, cmd.revision)) THEN
+        RAISE EXCEPTION 'retirement % of cell % is pending at a key older than the deletion of environment %',
+            p_id, p_cell_id, cmd.environment_uid USING ERRCODE = 'LD041';
+    END IF;
+
+    UPDATE public.delivery_commands c
+    SET state = 'acknowledged', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.id = p_id;
+    UPDATE public.delivery_deletion_cells p
+    SET confirmed_at = clock_timestamp()
+    WHERE p.environment_uid = cmd.environment_uid AND p.cell_id = cmd.cell_id AND p.confirmed_at IS NULL;
+    -- The cell holds nothing of the environment any more: its state goes, so a status it
+    -- sends later is stale and its version reads 0, as before its first acknowledgement.
+    IF FOUND THEN
+        DELETE FROM public.delivery_cell_states s
+        WHERE s.environment_uid = cmd.environment_uid AND s.cell_id = cmd.cell_id;
+    END IF;
+
+    IF del.environment_uid IS NULL
+       OR EXISTS (SELECT 1 FROM public.delivery_deletion_cells p
+                  WHERE p.environment_uid = del.environment_uid AND p.confirmed_at IS NULL) THEN
+        RETURN 'acknowledged';
+    END IF;
+
+    UPDATE public.delivery_environments e
+    SET deleted_at = clock_timestamp(), active_revision = NULL
+    WHERE e.environment_uid = env.environment_uid;
+    k := 'delivery/' || del.environment_uid::text || '/' || del.operation_id::text || '/deleted';
+    prev := current_setting('app.tenant_id', true);
+    PERFORM set_config('app.tenant_id', del.tenant_id, true);
+    INSERT INTO public.platform_events (idempotency_key, event_type, tenant_id, correlation_id, payload, source)
+    VALUES (k, 'environment.deleted', del.tenant_id, del.operation_id::text,
+        jsonb_build_object(
+            'event', 'environment.deleted',
+            'operation_id', del.operation_id,
+            'project', env.project_id,
+            'environment', env.environment,
+            'environment_uid', env.environment_uid,
+            'revision', del.revision,
+            'occurred_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
+        'loop-runtime-api')
+    RETURNING id INTO ev;
+    PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
+    UPDATE public.delivery_deletions d SET completed_at = clock_timestamp(), terminal_event_id = ev
+    WHERE d.environment_uid = del.environment_uid;
+    RETURN 'acknowledged';
+END
+$$;
 
 -- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
 
@@ -503,7 +625,11 @@ CREATE TABLE public.delivery_commands (
     acked_resource_uid text,
     acked_generation bigint,
     acked_snapshot_digest text,
-    CONSTRAINT delivery_commands_acked CHECK (((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL)))),
+    CONSTRAINT delivery_commands_acked CHECK (
+CASE kind
+    WHEN 'apply'::text THEN ((state = 'acknowledged'::text) = ((acked_resource_uid IS NOT NULL) AND (acked_generation IS NOT NULL) AND (acked_snapshot_digest IS NOT NULL)))
+    ELSE ((acked_resource_uid IS NULL) AND (acked_generation IS NULL) AND (acked_snapshot_digest IS NULL))
+END),
     CONSTRAINT delivery_commands_acked_by_claim CHECK (((state <> 'acknowledged'::text) OR (claim_id IS NOT NULL))),
     CONSTRAINT delivery_commands_acked_snapshot_digest_check CHECK ((acked_snapshot_digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT delivery_commands_apply_cell CHECK (((kind <> 'apply'::text) OR (cell_id = revision_cell_id))),
@@ -723,6 +849,22 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_deletion_blocks_workflow_runs(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_deletion_blocks_workflow_runs() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF NEW.operation_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM public.delivery_deletions d WHERE d.environment_uid = NEW.environment_uid) THEN
+        RAISE EXCEPTION 'delivery environment % is being deleted: no workflow run after its deletion', NEW.environment_uid
+            USING ERRCODE = 'LD040';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
 -- Name: delivery_environments_active_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_environments_active_guard() RETURNS trigger
@@ -730,7 +872,8 @@ CREATE FUNCTION public.delivery_environments_active_guard() RETURNS trigger
     AS $$
 BEGIN
     IF OLD.active_revision IS NOT NULL
-       AND (NEW.active_revision IS NULL OR NEW.active_revision < OLD.active_revision) THEN
+       AND (NEW.active_revision IS NULL OR NEW.active_revision < OLD.active_revision)
+       AND NOT (NEW.active_revision IS NULL AND NEW.deleted_at IS NOT NULL) THEN
         RAISE EXCEPTION 'delivery environment % active revision only grows (% to %)',
             OLD.environment_uid, OLD.active_revision, NEW.active_revision USING ERRCODE = 'check_violation';
     END IF;
@@ -1029,11 +1172,123 @@ CREATE FUNCTION public.delivery_reason_code_fits(p_transition text, p_reason_cod
             'CELL_CAPACITY_EXCEEDED',
             'MANIFEST_RENDER_FAILED',
             'PLATFORM_ERROR')
-        WHEN 'cancelled' THEN p_reason_code = 'CANCELLED_BY_USER'
+        WHEN 'cancelled' THEN p_reason_code IN ('CANCELLED_BY_USER', 'ENVIRONMENT_DELETED')
         WHEN 'superseded' THEN p_reason_code = 'SUPERSEDED'
         ELSE false
     END
 $$;
+
+-- Name: delivery_record_deletion(text, uuid, uuid, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_record_deletion(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_request_digest text) RETURNS TABLE(replayed boolean, environment_uid uuid, revision bigint, placement_epoch bigint, operation_id uuid, completed boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    del public.delivery_deletions;
+    rev public.delivery_revisions;
+    op  public.delivery_operations;
+    v_snapshot BYTEA := convert_to('{}', 'UTF8');
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_record_deletion');
+    -- Under READ COMMITTED only: each statement reads what the lock it waited for let commit,
+    -- so the last of two cells confirming at once sees the other's confirmation.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'delivery_record_deletion runs under READ COMMITTED, not %', current_setting('transaction_isolation')
+            USING ERRCODE = 'LD006';
+    END IF;
+    IF num_nulls(p_tenant_id, p_environment_uid, p_operation_id, p_request_digest) > 0 THEN
+        RAISE EXCEPTION 'delivery_record_deletion takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_request_digest !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'delivery_record_deletion: the request digest is not a hex SHA-256' USING ERRCODE = 'LD006';
+    END IF;
+    SELECT * INTO env FROM public.delivery_environments e
+    WHERE e.tenant_id = p_tenant_id AND e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is not in tenant %', p_environment_uid, p_tenant_id
+            USING ERRCODE = 'LD001';
+    END IF;
+
+    -- One deletion per environment. Asked for again, under any operation, it is the one
+    -- recorded; the same operation with another request is refused, as a revision is.
+    SELECT * INTO del FROM public.delivery_deletions d WHERE d.environment_uid = env.environment_uid;
+    IF FOUND THEN
+        IF del.operation_id = p_operation_id THEN
+            SELECT * INTO rev FROM public.delivery_revisions r
+            WHERE r.environment_uid = del.environment_uid AND r.revision = del.revision;
+            IF rev.request_digest <> p_request_digest THEN
+                RAISE EXCEPTION 'operation % of environment % recorded its deletion with another request',
+                    p_operation_id, p_environment_uid USING ERRCODE = 'LD002';
+            END IF;
+        END IF;
+        RETURN QUERY SELECT true, del.environment_uid, del.revision, del.placement_epoch, del.operation_id,
+            del.completed_at IS NOT NULL;
+        RETURN;
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.delivery_revisions r
+               WHERE r.environment_uid = env.environment_uid AND r.operation_id = p_operation_id) THEN
+        RAISE EXCEPTION 'operation % of environment % recorded another revision', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD002';
+    END IF;
+    IF env.deleted_at IS NOT NULL THEN
+        RAISE EXCEPTION 'delivery environment % was deleted without a deletion of the outbox', p_environment_uid
+            USING ERRCODE = 'LD001';
+    END IF;
+    -- A restored database decides nothing until recovery compared it with the cells: the
+    -- operation's end and the commands below are refused while the environment recovers
+    -- (LD020, 000104 and 000106), and the whole deletion with them.
+
+    -- The operation in flight ends as cancelled, with its terminal event. A kind the
+    -- operations table does not carry (000106) has no terminal to write.
+    IF env.inflight_operation_id IS NOT NULL THEN
+        SELECT * INTO op FROM public.delivery_operations o
+        WHERE o.environment_uid = env.environment_uid AND o.operation_id = env.inflight_operation_id;
+        IF FOUND THEN
+            PERFORM public.delivery_finish_operation(p_tenant_id, env.environment_uid, op.operation_id, op.revision,
+                'cancelled', 'ENVIRONMENT_DELETED', '');
+        ELSE
+            UPDATE public.delivery_environments e SET inflight_operation_id = NULL, inflight_operation_kind = NULL
+            WHERE e.environment_uid = env.environment_uid;
+        END IF;
+    END IF;
+
+    UPDATE public.delivery_environments e SET last_revision = e.last_revision + 1
+    WHERE e.environment_uid = env.environment_uid
+    RETURNING * INTO env;
+    INSERT INTO public.delivery_revisions (environment_uid, revision, tenant_id, placement_epoch, cell_id,
+        operation_id, operation_kind, request_digest, snapshot, snapshot_digest)
+    VALUES (env.environment_uid, env.last_revision, env.tenant_id, env.placement_epoch, env.cell_id,
+        p_operation_id, 'delete', p_request_digest, v_snapshot, encode(sha256(v_snapshot), 'hex'))
+    RETURNING * INTO rev;
+    INSERT INTO public.delivery_deletions (environment_uid, tenant_id, operation_id, revision, placement_epoch)
+    VALUES (env.environment_uid, env.tenant_id, p_operation_id, rev.revision, rev.placement_epoch)
+    RETURNING * INTO del;
+
+    -- The cells that may hold the environment, read before their pending commands go.
+    INSERT INTO public.delivery_deletion_cells (environment_uid, cell_id, tenant_id, placement_epoch, revision)
+    SELECT env.environment_uid, c.cell_id, env.tenant_id, rev.placement_epoch, rev.revision
+    FROM (SELECT env.cell_id AS cell_id
+          UNION
+          SELECT DISTINCT d.cell_id FROM public.delivery_commands d WHERE d.environment_uid = env.environment_uid) c;
+
+    UPDATE public.delivery_commands c
+    SET state = 'superseded', completed_at = clock_timestamp(), updated_at = clock_timestamp()
+    WHERE c.environment_uid = env.environment_uid AND c.state = 'pending';
+
+    INSERT INTO public.delivery_commands (tenant_id, environment_uid, cell_id, placement_epoch, revision,
+        revision_cell_id, kind, snapshot_digest, next_attempt_at)
+    SELECT env.tenant_id, env.environment_uid, p.cell_id, rev.placement_epoch, rev.revision,
+        rev.cell_id, 'retire', rev.snapshot_digest, clock_timestamp()
+    FROM public.delivery_deletion_cells p
+    WHERE p.environment_uid = env.environment_uid;
+
+    RETURN QUERY SELECT false, del.environment_uid, del.revision, del.placement_epoch, del.operation_id, false;
+END
+$_$;
 
 -- Name: delivery_record_revision(text, uuid, uuid, text, text, bytea); Type: FUNCTION; Schema: public; Owner: -
 
@@ -1468,6 +1723,22 @@ CREATE FUNCTION public.delivery_required_components(p_snapshot bytea) RETURNS te
     SELECT COALESCE(array_agg(r->>'name' ORDER BY r->>'name'), ARRAY[]::TEXT[])
     FROM jsonb_array_elements(convert_from(p_snapshot, 'UTF8')::jsonb -> 'roots') e(r)
     WHERE r->>'unit' = 'component'
+$$;
+
+-- Name: delivery_revisions_after_deletion(); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_revisions_after_deletion() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+    IF NEW.operation_kind <> 'delete'
+       AND EXISTS (SELECT 1 FROM public.delivery_deletions d WHERE d.environment_uid = NEW.environment_uid) THEN
+        RAISE EXCEPTION 'delivery environment % is being deleted: no revision after its deletion', NEW.environment_uid
+            USING ERRCODE = 'LD040';
+    END IF;
+    RETURN NEW;
+END
 $$;
 
 -- Name: delivery_settle_operation(text, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -3234,6 +3505,35 @@ CREATE TABLE public.delivery_certification_requests (
 
 ALTER TABLE ONLY public.delivery_certification_requests FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_deletion_cells; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_deletion_cells (
+    environment_uid uuid NOT NULL,
+    cell_id text NOT NULL,
+    tenant_id text NOT NULL,
+    placement_epoch bigint NOT NULL,
+    revision bigint NOT NULL,
+    confirmed_at timestamp with time zone
+);
+
+ALTER TABLE ONLY public.delivery_deletion_cells FORCE ROW LEVEL SECURITY;
+
+-- Name: delivery_deletions; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_deletions (
+    environment_uid uuid NOT NULL,
+    tenant_id text NOT NULL,
+    operation_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    placement_epoch bigint NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    completed_at timestamp with time zone,
+    terminal_event_id bigint,
+    CONSTRAINT delivery_deletions_completed CHECK (((completed_at IS NULL) = (terminal_event_id IS NULL)))
+);
+
+ALTER TABLE ONLY public.delivery_deletions FORCE ROW LEVEL SECURITY;
+
 -- Name: delivery_operations; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_operations (
@@ -4536,6 +4836,16 @@ ALTER TABLE ONLY public.delivery_commands
 ALTER TABLE ONLY public.delivery_commands
     ADD CONSTRAINT delivery_commands_pkey PRIMARY KEY (id);
 
+-- Name: delivery_deletion_cells delivery_deletion_cells_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletion_cells
+    ADD CONSTRAINT delivery_deletion_cells_pkey PRIMARY KEY (environment_uid, cell_id);
+
+-- Name: delivery_deletions delivery_deletions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletions
+    ADD CONSTRAINT delivery_deletions_pkey PRIMARY KEY (environment_uid);
+
 -- Name: delivery_environments delivery_environments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_environments
@@ -4987,6 +5297,10 @@ CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_memb
 -- Name: delivery_certification_requests_environment_version; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX delivery_certification_requests_environment_version ON public.delivery_certification_requests USING btree (environment_uid, status_version);
+
+-- Name: delivery_deletion_cells_pending; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX delivery_deletion_cells_pending ON public.delivery_deletion_cells USING btree (environment_uid) WHERE (confirmed_at IS NULL);
 
 -- Name: idx_account_members_user_id; Type: INDEX; Schema: public; Owner: -
 
@@ -5464,9 +5778,17 @@ CREATE TRIGGER delivery_commands_guard BEFORE UPDATE ON public.delivery_commands
 
 CREATE TRIGGER delivery_commands_restore_fence BEFORE INSERT ON public.delivery_commands FOR EACH ROW EXECUTE FUNCTION public.delivery_commands_restore_fence();
 
+-- Name: delivery_commands delivery_commands_retirement_not_failed; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_commands_retirement_not_failed BEFORE UPDATE OF state ON public.delivery_commands FOR EACH ROW WHEN (((new.kind = 'retire'::text) AND (new.state = 'failed'::text) AND (old.state <> 'failed'::text))) EXECUTE FUNCTION public.delivery_commands_retirement_not_failed();
+
+-- Name: workflow_runs delivery_deletion_blocks_workflow_runs; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_deletion_blocks_workflow_runs BEFORE INSERT ON public.workflow_runs FOR EACH ROW EXECUTE FUNCTION public.delivery_deletion_blocks_workflow_runs();
+
 -- Name: delivery_environments delivery_environments_active_guard; Type: TRIGGER; Schema: public; Owner: -
 
-CREATE TRIGGER delivery_environments_active_guard BEFORE UPDATE OF active_revision ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_active_guard();
+CREATE TRIGGER delivery_environments_active_guard BEFORE UPDATE OF active_revision, deleted_at ON public.delivery_environments FOR EACH ROW EXECUTE FUNCTION public.delivery_environments_active_guard();
 
 -- Name: delivery_environments delivery_environments_guard; Type: TRIGGER; Schema: public; Owner: -
 
@@ -5475,6 +5797,10 @@ CREATE TRIGGER delivery_environments_guard BEFORE UPDATE ON public.delivery_envi
 -- Name: delivery_operations delivery_operations_guard; Type: TRIGGER; Schema: public; Owner: -
 
 CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operations FOR EACH ROW EXECUTE FUNCTION public.delivery_operations_guard();
+
+-- Name: delivery_revisions delivery_revisions_after_deletion; Type: TRIGGER; Schema: public; Owner: -
+
+CREATE TRIGGER delivery_revisions_after_deletion BEFORE INSERT ON public.delivery_revisions FOR EACH ROW EXECUTE FUNCTION public.delivery_revisions_after_deletion();
 
 -- Name: releases releases_attestation_url_audit; Type: TRIGGER; Schema: public; Owner: -
 
@@ -5654,6 +5980,26 @@ ALTER TABLE ONLY public.delivery_commands
 
 ALTER TABLE ONLY public.delivery_commands
     ADD CONSTRAINT delivery_commands_revision FOREIGN KEY (environment_uid, revision, tenant_id, placement_epoch, revision_cell_id, snapshot_digest) REFERENCES public.delivery_revisions(environment_uid, revision, tenant_id, placement_epoch, cell_id, snapshot_digest) ON DELETE RESTRICT;
+
+-- Name: delivery_deletion_cells delivery_deletion_cells_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletion_cells
+    ADD CONSTRAINT delivery_deletion_cells_cell_id_fkey FOREIGN KEY (cell_id) REFERENCES public.cells(cell_id) ON DELETE RESTRICT;
+
+-- Name: delivery_deletion_cells delivery_deletion_cells_environment_uid_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletion_cells
+    ADD CONSTRAINT delivery_deletion_cells_environment_uid_fkey FOREIGN KEY (environment_uid) REFERENCES public.delivery_deletions(environment_uid) ON DELETE RESTRICT;
+
+-- Name: delivery_deletions delivery_deletions_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletions
+    ADD CONSTRAINT delivery_deletions_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_deletions delivery_deletions_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_deletions
+    ADD CONSTRAINT delivery_deletions_revision FOREIGN KEY (environment_uid, revision, operation_id) REFERENCES public.delivery_revisions(environment_uid, revision, operation_id) ON DELETE RESTRICT;
 
 -- Name: delivery_environments delivery_environments_active_revision; Type: FK CONSTRAINT; Schema: public; Owner: -
 
@@ -6157,6 +6503,38 @@ CREATE POLICY delivery_commands_worker_cross_tenant ON public.delivery_commands 
 -- Name: delivery_commands delivery_commands_worker_functions; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY delivery_commands_worker_functions ON public.delivery_commands TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_deletion_cells; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_deletion_cells ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_deletion_cells delivery_deletion_cells_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletion_cells_tenant_isolation ON public.delivery_deletion_cells USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_deletion_cells delivery_deletion_cells_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletion_cells_worker_cross_tenant ON public.delivery_deletion_cells FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_deletion_cells delivery_deletion_cells_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletion_cells_worker_functions ON public.delivery_deletion_cells TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
+
+-- Name: delivery_deletions; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_deletions ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_deletions delivery_deletions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletions_tenant_isolation ON public.delivery_deletions USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_deletions delivery_deletions_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletions_worker_cross_tenant ON public.delivery_deletions FOR SELECT TO loop_runtime_worker USING (true);
+
+-- Name: delivery_deletions delivery_deletions_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_deletions_worker_functions ON public.delivery_deletions TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: delivery_environments; Type: ROW SECURITY; Schema: public; Owner: -
 

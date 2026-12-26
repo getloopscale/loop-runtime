@@ -443,6 +443,8 @@ check without-compensation DeliveryProtocol invariant:ServedNeverCancelled 20
 check without-ack-read-back DeliveryProtocol invariant:AckTruthful 20
 check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
+check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
+check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30

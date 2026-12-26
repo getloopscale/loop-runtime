@@ -71,6 +71,9 @@ func TestDeliveryWorkerCallsAfterAClaimInItsTransactionAreRefused(t *testing.T) 
 		"request certification": `SELECT delivery_request_certification('` + env.UID + `', 30)`,
 		"decide":                `SELECT delivery_decide('` + env.UID + `', '` + id + `')`,
 		"cancel":                `SELECT delivery_cancel('` + doutTenant + `', '` + env.UID + `', '` + op + `')`,
+		"record deletion": `SELECT * FROM delivery_record_deletion('` + doutTenant + `', '` + env.UID + `', '` + op + `', '` +
+			digest + `')`,
+		"confirm retirement": `SELECT delivery_confirm_retirement('cell-0', '` + id + `', '` + op + `')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := tx.Exec(ctx, `SAVEPOINT second_call`); err != nil {
