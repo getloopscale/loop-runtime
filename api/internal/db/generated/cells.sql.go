@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countTenantEnvironmentsForPin = `-- name: CountTenantEnvironmentsForPin :one
+SELECT ((SELECT COUNT(*) FROM projects p WHERE p.tenant_id = $1)
+      + (SELECT COUNT(*) FROM delivery_environments d WHERE d.tenant_id = $1 AND d.deleted_at IS NULL))::bigint AS environments
+`
+
+// Pre-flight #1b of PinTenantToCell: a tenant with a project (POST /projects creates its
+// production environment) or a live delivery environment is not moved.
+// delivery_environments has no foreign key to tenants, so an environment created during the
+// pin does not wait for it. It is created for a project, and a project insert does wait.
+func (q *Queries) CountTenantEnvironmentsForPin(ctx context.Context, db DBTX, tenantID string) (int64, error) {
+	row := db.QueryRow(ctx, countTenantEnvironmentsForPin, tenantID)
+	var environments int64
+	err := row.Scan(&environments)
+	return environments, err
+}
+
 const countTenantsByCellID = `-- name: CountTenantsByCellID :many
 
 SELECT cell_id, COUNT(*)::bigint AS tenant_count
@@ -220,11 +236,14 @@ func (q *Queries) LookupCellForPin(ctx context.Context, db DBTX, cellID string) 
 }
 
 const lookupTenantForCellPin = `-- name: LookupTenantForCellPin :one
-SELECT cell_id FROM tenants WHERE id = $1
+SELECT cell_id FROM tenants WHERE id = $1 FOR UPDATE
 `
 
 // Pre-flight #1 of PinTenantToCell: existence check by tenant id.
-// Wrapper maps pgx.ErrNoRows → ErrCellPinnerTenantNotFound.
+// Wrapper maps pgx.ErrNoRows → ErrCellPinnerTenantNotFound. FOR UPDATE holds the
+// tenant's row until the pin commits: a project insert takes the same row through its
+// foreign key, so a project created during the pin is seen by CountTenantEnvironmentsForPin
+// or waits for the pin.
 func (q *Queries) LookupTenantForCellPin(ctx context.Context, db DBTX, id string) (string, error) {
 	row := db.QueryRow(ctx, lookupTenantForCellPin, id)
 	var cell_id string

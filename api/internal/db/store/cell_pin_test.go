@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -145,5 +146,145 @@ func TestPinTenantToCell_WaitsForThePlacementLock(t *testing.T) {
 	}
 	if _, err := pinStore(pool).PinTenantToCell(ctx, "tn-pin-lock", "cell-pin-lock"); err != nil {
 		t.Fatalf("pin after the lock was released: %v", err)
+	}
+}
+
+// A tenant with an environment is not moved to another cell: POST /projects creates the
+// production environment on the tenant's cell, and a move would leave it there while the next
+// deploy went to the new cell. Until the delivery protocol moves environments, the pin is
+// refused, and the tenant stays where it is.
+func TestPinTenantToCell_ATenantWithAProjectIsNotMoved(t *testing.T) {
+	ctx, pool := meteringPool(t)
+	seedGCTenant(t, ctx, pool, "tn-pin-project")
+	seedPinCell(t, ctx, pool, "cell-pin-project", "active", nil)
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM projects WHERE tenant_id=$1`, "tn-pin-project") })
+	if _, err := pool.Exec(ctx, `INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('p-pin-project', $1, 'web', 'u-' || $1)`,
+		"tn-pin-project"); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+
+	_, err := pinStore(pool).PinTenantToCell(ctx, "tn-pin-project", "cell-pin-project")
+
+	if !errors.Is(err, ErrCellPinnerTenantHasEnvironments) {
+		t.Fatalf("pin of a tenant with a project: %v, want ErrCellPinnerTenantHasEnvironments", err)
+	}
+	if got := tenantCell(t, ctx, pool, "tn-pin-project"); got != "cell-0" {
+		t.Fatalf("the tenant moved to %q", got)
+	}
+	// Pinning it where it already is moves nothing, so it stays allowed.
+	if _, err := pinStore(pool).PinTenantToCell(ctx, "tn-pin-project", "cell-0"); err != nil {
+		t.Fatalf("pin to the tenant's own cell: %v", err)
+	}
+}
+
+// backendOf returns the server process id of a transaction, which pg_blocking_pids names.
+func backendOf(t *testing.T, ctx context.Context, tx pgx.Tx) int32 {
+	t.Helper()
+	var pid int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("pg_backend_pid: %v", err)
+	}
+	return pid
+}
+
+// waitBlockedBehind returns once some backend waits on a lock the holder's transaction has, and
+// fails the test if done delivers first: the statement that should have waited finished instead.
+// Seeing the wait on the server, rather than a client deadline, keeps a statement the client gave
+// up on from completing on the server after the holder ends.
+func waitBlockedBehind(t *testing.T, ctx context.Context, pool *pgxpool.Pool, holder int32, done <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("the statement finished (%v) without waiting for backend %d", err, holder)
+		default:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))`,
+			holder).Scan(&blocked); err != nil {
+			t.Fatalf("pg_blocking_pids behind %d: %v", holder, err)
+		}
+		if blocked {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing waited behind backend %d within 30s", holder)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The check and the move hold the tenant's row, which creating a project also takes (its
+// foreign key): a pin that starts while a project of the tenant is being created waits for it,
+// then sees the project and refuses.
+func TestPinTenantToCell_HoldsTheTenantRowAgainstANewProject(t *testing.T) {
+	ctx, pool := meteringPool(t)
+	seedGCTenant(t, ctx, pool, "tn-pin-race")
+	seedPinCell(t, ctx, pool, "cell-pin-race", "active", nil)
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM projects WHERE tenant_id=$1`, "tn-pin-race") })
+
+	creator, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = creator.Rollback(ctx) }()
+	if _, err := creator.Exec(ctx, `INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('p-pin-race', $1, 'web', 'u-' || $1)`,
+		"tn-pin-race"); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+
+	pinned := make(chan error, 1)
+	go func() {
+		_, err := pinStore(pool).PinTenantToCell(ctx, "tn-pin-race", "cell-pin-race")
+		pinned <- err
+	}()
+	waitBlockedBehind(t, ctx, pool, backendOf(t, ctx, creator), pinned)
+	if err := creator.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-pinned; !errors.Is(err, ErrCellPinnerTenantHasEnvironments) {
+		t.Fatalf("pin that waited for the project: %v, want ErrCellPinnerTenantHasEnvironments", err)
+	}
+	if got := tenantCell(t, ctx, pool, "tn-pin-race"); got != "cell-0" {
+		t.Fatalf("the tenant moved to %q", got)
+	}
+}
+
+// The other order of the same race: a pin that has read the tenant holds its row, so a project
+// insert for the tenant waits until the pin commits. POST /projects reads the tenant's cell only
+// after its insert, so the project lands on the cell the pin chose, never on the old one.
+func TestPinTenantToCell_AProjectCreatedDuringThePinWaitsForIt(t *testing.T) {
+	ctx, pool := meteringPool(t)
+	seedGCTenant(t, ctx, pool, "tn-pin-first")
+	seedPinCell(t, ctx, pool, "cell-pin-first", "active", nil)
+	t.Cleanup(func() { _, _ = pool.Exec(ctx, `DELETE FROM projects WHERE tenant_id=$1`, "tn-pin-first") })
+
+	pin, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pin.Rollback(ctx) }()
+	if _, err := pinTenantToCellTx(ctx, pin, "tn-pin-first", "cell-pin-first"); err != nil {
+		t.Fatalf("pin step: %v", err)
+	}
+
+	inserted := make(chan error, 1)
+	go func() {
+		_, err := pool.Exec(ctx, `INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('p-pin-first', $1, 'web', 'u-' || $1)`,
+			"tn-pin-first")
+		inserted <- err
+	}()
+	waitBlockedBehind(t, ctx, pool, backendOf(t, ctx, pin), inserted)
+	if err := pin.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-inserted; err != nil {
+		t.Fatalf("project that waited for the pin: %v", err)
+	}
+	if got := tenantCell(t, ctx, pool, "tn-pin-first"); got != "cell-pin-first" {
+		t.Fatalf("the project's tenant is on %q, want the pinned cell-pin-first", got)
 	}
 }

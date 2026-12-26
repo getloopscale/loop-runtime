@@ -124,6 +124,45 @@ func TestAdminPinOnTheWorkerRoleMovesTheTenant(t *testing.T) {
 	}
 }
 
+// The refusal to move a tenant with environments reads its projects and its delivery
+// environments on the worker role, the one the pin runs on: a tenant with a project or a live
+// delivery environment stays on its cell, and a deleted environment no longer holds it there.
+func TestAdminPinOnTheWorkerRoleRefusesATenantWithEnvironments(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	ctx := context.Background()
+	clearCell := func() {
+		for _, q := range []string{`UPDATE tenants SET cell_id = 'cell-0' WHERE cell_id = $1`, `DELETE FROM cells WHERE cell_id = $1`} {
+			if _, err := f.admin.Exec(ctx, q, adminCell); err != nil {
+				t.Errorf("cleanup %q: %v", q, err)
+			}
+		}
+	}
+	clearCell()
+	t.Cleanup(clearCell)
+	if _, err := f.admin.Exec(ctx, `INSERT INTO cells (cell_id, display_name) VALUES ($1, 'rls pin')`, adminCell); err != nil {
+		t.Fatalf("seed cell: %v", err)
+	}
+	if _, err := f.admin.Exec(ctx, `INSERT INTO projects (id, tenant_id, name, created_by) VALUES ('p-dout-pin', $1, 'web', $2)`,
+		doutOther, doutOwner); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	env := f.environment(t, doutTenant, "pin", "cell-0")
+	cells := &store.PostgresCellStore{DB: &db.PgxAdapter{Pool: f.worker}}
+
+	for _, tenant := range []string{doutOther, doutTenant} {
+		if _, err := cells.PinTenantToCell(ctx, tenant, adminCell); !errors.Is(err, store.ErrCellPinnerTenantHasEnvironments) {
+			t.Errorf("pin of %s over the worker role = %v; want tenant has environments", tenant, err)
+		}
+	}
+
+	if _, err := f.admin.Exec(ctx, `UPDATE delivery_environments SET deleted_at = now() WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatalf("delete the environment: %v", err)
+	}
+	if previous, err := cells.PinTenantToCell(ctx, doutTenant, adminCell); err != nil || previous != "cell-0" {
+		t.Fatalf("pin of %s once its environment was deleted = %q, %v; want it moved off cell-0", doutTenant, previous, err)
+	}
+}
+
 func TestAdminPinOnTheRequestPoolCannotFindTheTenant(t *testing.T) {
 	seed := adminSeed(t)
 	mustExecSeed(t, seed, `INSERT INTO cells (cell_id, display_name) VALUES ($1, 'rls pin')`, adminCell)
