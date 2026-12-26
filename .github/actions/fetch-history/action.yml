@@ -1,0 +1,94 @@
+# The history a job reads, after a checkout with fetch-depth 1: all of HEAD's commits and the
+# branches the job names, and no other branch or tag (#1603).
+#
+# actions/checkout with fetch-depth 0 fetches +refs/heads/* and +refs/tags/*. With hundreds of
+# agent branches that fetch stalled past the checkout's 5 minute timeout and failed jobs whose
+# code was fine. No job of this repository reads another branch's commits: the secret scan and
+# the cmd/loop-runtime-ops suite read HEAD's history, and the diff-scoped gates read HEAD and
+# the base branch.
+#
+# infra/tests/unit/workflow_checkout_history_test.go runs the step below on real repositories.
+# A composite step cannot carry a timeout of its own, so the step that uses this action sets
+# timeout-minutes (infra/tests/unit/workflow_checkout_history_test.go holds every use to it).
+name: Fetch history
+description: Deepen a depth-1 checkout to HEAD's whole history plus the named branches, without the other branches or tags.
+
+inputs:
+  path:
+    description: Directory of the checkout, relative to the workspace.
+    default: loop-runtime
+  branches:
+    description: Branch names, separated by spaces, to fetch as origin/<name>.
+    default: ""
+  filter:
+    description: Partial clone filter, the same the checkout used (blob:none), or empty.
+    default: ""
+  token:
+    description: Token for the fetch. It is not persisted.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch HEAD's history and the named branches
+      shell: bash
+      env:
+        REPO_PATH: ${{ inputs.path }}
+        BRANCHES: ${{ inputs.branches }}
+        FILTER: ${{ inputs.filter }}
+        TOKEN: ${{ inputs.token }}
+        SERVER_URL: ${{ github.server_url }}
+        # A transfer that stops moving aborts, as at the checkout (#1603).
+        GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+        GIT_HTTP_LOW_SPEED_TIME: "60"
+      run: |
+        set -euo pipefail
+
+        : "${REPO_PATH:?REPO_PATH is required}"
+        cd "$REPO_PATH"
+
+        if [ "$(git rev-parse --is-shallow-repository)" != true ]; then
+          echo "::error::fetch-history expects the shallow clone actions/checkout makes with fetch-depth 1, and ${REPO_PATH} is not shallow"
+          exit 1
+        fi
+
+        head_sha="$(git rev-parse HEAD)"
+        refspecs=("${head_sha}")
+        read -r -a branches <<<"${BRANCHES:-}"
+        for branch in "${branches[@]}"; do
+          if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+            echo "::error::fetch-history: ${branch} is not a valid branch name"
+            exit 1
+          fi
+          refspecs+=("+refs/heads/${branch}:refs/remotes/origin/${branch}")
+        done
+
+        fetch=(fetch --no-tags --no-recurse-submodules --unshallow)
+        if [ -n "${FILTER:-}" ]; then
+          fetch+=("--filter=${FILTER}")
+        fi
+
+        # The credential goes through git's environment configuration, as actions/checkout passes it
+        # with persist-credentials false: not on the command line and not in .git/config.
+        if [ -n "${TOKEN:-}" ]; then
+          : "${SERVER_URL:?SERVER_URL is required with TOKEN}"
+          basic="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          echo "::add-mask::${basic}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${SERVER_URL}/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${basic}"
+        fi
+
+        git -c protocol.version=2 "${fetch[@]}" origin "${refspecs[@]}"
+
+        if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+          echo "::error::fetch-history: ${REPO_PATH} is still shallow after the fetch"
+          exit 1
+        fi
+        for branch in "${branches[@]}"; do
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/${branch}^{commit}" >/dev/null; then
+            echo "::error::fetch-history: origin/${branch} did not arrive"
+            exit 1
+          fi
+        done
+        echo "HEAD ${head_sha} with $(git rev-list --count HEAD) commits of history; branches: ${BRANCHES:-none}"

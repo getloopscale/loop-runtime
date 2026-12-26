@@ -24,7 +24,15 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0 # the search for newer builds walks develop's commits
+          filter: blob:none
+      # The search for newer builds walks HEAD's commits (git rev-list HEAD in images.sh),
+      # which hold develop's (#1603). On a pull request the base branch comes too, so the base
+      # commit the check below reads preprod.yaml from is in the clone; empty on a dispatch.
+      - uses: ./.github/actions/fetch-history
+        timeout-minutes: 5
+        with:
+          path: .
+          branches: ${{ github.base_ref }}
           filter: blob:none
       - name: oras (from infra/tools/tools.lock, SHA-256 verified)
         run: |

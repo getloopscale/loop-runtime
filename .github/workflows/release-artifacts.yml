@@ -40,8 +40,15 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; matches build-publish.yml; issue #233)
         with:
-          fetch-depth: 0                 # full history: the base can be several merges back
+          # The release tags, at depth 1, for genpublished -check on a tag push.
+          fetch-tags: true
           persist-credentials: false     # zizmor artipacked: no later step pushes
+      # HEAD's whole history: the base of the change detection can be several merges back.
+      # It is an ancestor of HEAD, so no other branch is fetched (#1603).
+      - uses: ./.github/actions/fetch-history
+        timeout-minutes: 5
+        with:
+          path: .
       # A release ships only once operators/internal/releaseapply/published_status_schemas.json
       # records what it publishes of the EnvironmentRelease status: the release PR writes its
       # entry (go run ./genpublished -release vX.Y.Z), and here the tag must match it. The
@@ -306,7 +313,6 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0 # images.sh walks develop's commits for the newest build
           filter: blob:none
       - name: The PR bot's credential
         id: pr-bot
@@ -314,6 +320,13 @@ jobs:
           PR_BOT_APP_CLIENT_ID: ${{ vars.PR_BOT_APP_CLIENT_ID }}
           PR_BOT_APP_KEY_SET: ${{ secrets.PR_BOT_APP_PRIVATE_KEY != '' }}
         run: bash infra/tools/pr-bot-ready.sh "the image pins pull request"
+      # images.sh walks HEAD's commits, develop's on this job, for the newest build (#1603).
+      - if: steps.pr-bot.outputs.ready == 'true'
+        uses: ./.github/actions/fetch-history
+        timeout-minutes: 5
+        with:
+          path: .
+          filter: blob:none
       - name: Mint the pins token (GitHub App)
         id: app-token
         if: steps.pr-bot.outputs.ready == 'true'
