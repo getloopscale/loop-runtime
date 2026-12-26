@@ -41,11 +41,17 @@ var scaleContent = strings.Repeat("e", 64)
 const workloadRoot = "web-workload-r1"
 
 // scaledSnapshot is a snapshot of component web and its workload web-workload with
-// scaleContent: the Deployment web with replicas and, when pdb, a PodDisruptionBudget web.
+// scaleContent: the Deployment web with replicas, the floor the workload declares, and, when
+// pdb, a PodDisruptionBudget web.
 func scaledSnapshot(t *testing.T, namespace string, replicas int64, pdb bool) []byte {
 	t.Helper()
+	return scaledSnapshotOf(t, namespace, scaleContent, replicas, pdb)
+}
+
+// scaledSnapshotOf is scaledSnapshot with the workload's content, and so its image, of its own.
+func scaledSnapshotOf(t *testing.T, namespace, scaleContent string, replicas int64, pdb bool) []byte {
+	t.Helper()
 	labels := map[string]any{"app": "web"}
-	one := int64(1)
 	objects := []celldelivery.SnapshotObject{{Root: "web-workload", Manifest: map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment",
 		"metadata": map[string]any{"name": "web", "namespace": namespace},
@@ -71,7 +77,7 @@ func scaledSnapshot(t *testing.T, namespace string, replicas int64, pdb bool) []
 		Roots: []celldelivery.SnapshotRoot{
 			{Name: "web", Unit: loopruntimev1.OwnershipUnitComponent, Content: strings.Repeat("c", 64), RefersTo: []string{}},
 			{Name: "web-workload", Unit: loopruntimev1.OwnershipUnitWorkload, Content: scaleContent, RefersTo: []string{"web"},
-				Role: celldelivery.RoleServer, MinReplicas: &one, Delivery: celldelivery.DeliveryDirect,
+				Role: celldelivery.RoleServer, MinReplicas: &replicas, Delivery: celldelivery.DeliveryDirect,
 				DirectReason: celldelivery.DirectEnvironment},
 		},
 		Objects: objects,
@@ -316,7 +322,9 @@ func TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn(t *testing.T) {
 
 // An object deferred to the confirmation that cannot be written then stalls the release with
 // the reason on its status, never in silence.
-func TestADeferredObjectThatFailsAfterTheConfirmationStallsTheRelease(t *testing.T) {
+// A deferred object the cell cannot write refuses the confirmation: the record keeps the
+// candidate, and the release is Stalled with the reason, as a pass would stall it.
+func TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused(t *testing.T) {
 	f := sharedFixture(t, 2, faults{})
 	ctx := context.Background()
 	f.confirmFirst(t)
@@ -334,13 +342,110 @@ func TestADeferredObjectThatFailsAfterTheConfirmationStallsTheRelease(t *testing
 	if c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled); c != nil && c.Status == metav1.ConditionTrue {
 		t.Fatalf("revision 2 stalled before its confirmation: %+v", c)
 	}
-	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
-		t.Fatalf("confirm revision 2: %v", err)
+	err := f.applier.Confirm(ctx, read(t, f.key()), 2)
+	if !errors.Is(err, releaseapply.ErrConfirmRefused) || !errors.Is(err, releaseapply.ErrNotOwned) {
+		t.Fatalf("confirm revision 2 over another owner's PodDisruptionBudget: %v, want %v wrapping %v", err, releaseapply.ErrConfirmRefused, releaseapply.ErrNotOwned)
 	}
-	f.pass(t, "the first pass after the confirmation")
+	if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
+		t.Fatalf("after the refused confirmation the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
+	}
 	c := meta.FindStatusCondition(read(t, f.key()).Status.Conditions, loopruntimev1.TypeStalled)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != releaseapply.ReasonObjectNotOwned || !strings.Contains(c.Message, "PodDisruptionBudget") {
-		t.Fatalf("Stalled after the confirmation = %+v, want True, %s, naming the PodDisruptionBudget", c, releaseapply.ReasonObjectNotOwned)
+		t.Fatalf("Stalled after the refused confirmation = %+v, want True, %s, naming the PodDisruptionBudget", c, releaseapply.ReasonObjectNotOwned)
+	}
+}
+
+// A Confirm that ends after it wrote the deferred objects and before the record names the
+// revision confirmed leaves the candidate on record with its objects. The next Confirm
+// writes them again, which changes nothing, and confirms; an Abandon instead brings back
+// the confirmed revision's values from its copy.
+func TestAConfirmationThatEndsBeforeTheRecordConverges(t *testing.T) {
+	for _, next := range []string{"confirm", "abandon"} {
+		t.Run(next, func(t *testing.T) {
+			var written, crashed atomic.Bool
+			var f *effectsFixture
+			f = effectsFor(t, faults{
+				snapshot: func(ns string) []byte { return scaledSnapshot(t, ns, 2, false) },
+				refuse: func(req *http.Request) error {
+					if req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/poddisruptionbudgets") {
+						written.Store(true)
+					}
+					if written.Load() && f.isRecordWrite(req) && crashed.CompareAndSwap(false, true) {
+						return errors.New("the operator stopped before the record was written")
+					}
+					return nil
+				},
+			})
+			ctx := context.Background()
+			f.confirmFirst(t)
+			f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+			f.pass(t, "the pass of revision 2")
+			if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err == nil || !crashed.Load() {
+				t.Fatalf("the Confirm that stops before the record: %v, crashed %v; want its error", err, crashed.Load())
+			}
+			if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 2 {
+				t.Fatalf("after the stop the record confirms %d with candidate %d, want 1 and 2", rec.Confirmed, rec.Candidate)
+			}
+			if got := f.replicas(t); got != 3 || !f.pdb(t) {
+				t.Fatalf("after the stop revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
+			}
+			generation := f.deployment(t).Generation
+			switch next {
+			case "confirm":
+				if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+					t.Fatalf("confirm revision 2 again: %v", err)
+				}
+				if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 0 {
+					t.Fatalf("after the second Confirm the record confirms %d with candidate %d, want 2 and none", rec.Confirmed, rec.Candidate)
+				}
+				if got := f.deployment(t).Generation; got != generation || f.replicas(t) != 3 {
+					t.Fatalf("the second Confirm moved the Deployment from generation %d to %d, %d replicas; want it unchanged at 3", generation, got, f.replicas(t))
+				}
+			case "abandon":
+				// The PodDisruptionBudget only revision 2 has stays: the restore cannot delete
+				// it until the barrier fences that DELETE (#1710). The core never abandons a
+				// revision it confirmed, so only a Confirm that stopped reaches this state.
+				if err := f.applier.Abandon(ctx, read(t, f.key()), 2); err != nil {
+					t.Fatalf("abandon revision 2: %v", err)
+				}
+				if got := f.replicas(t); got != 2 {
+					t.Fatalf("after revision 2 is abandoned the workload runs %d replicas, want revision 1's 2", got)
+				}
+				if rec := f.record(t); rec.Confirmed != 1 || rec.Candidate != 0 {
+					t.Fatalf("after the abandon the record confirms %d with candidate %d, want 1 and none", rec.Confirmed, rec.Candidate)
+				}
+			}
+		})
+	}
+}
+
+// The delivery agent writes the next revision right after the outcome of the one it
+// replaces, so the confirmation of a revision whose objects on the shared root were deferred
+// can come with a revision of another workload in the spec. Its pass prepares that revision
+// beside the confirmed one: the confirmed revision's deferred objects are written all the
+// same, since an abandon of the next revision restores nothing on a root it does not share.
+func TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	ctx := context.Background()
+	f.confirmFirst(t)
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 3, true))
+	f.pass(t, "the pass of revision 2")
+	if got := f.replicas(t); got != 2 || f.pdb(t) {
+		t.Fatalf("before its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want revision 1's 2 and none", got, f.pdb(t))
+	}
+	f.deliver(t, 3, scaledSnapshotOf(t, f.release.Namespace, strings.Repeat("f", 64), 7, false))
+	if err := f.applier.Confirm(ctx, read(t, f.key()), 2); err != nil {
+		t.Fatalf("confirm revision 2 with revision 3 in the spec: %v", err)
+	}
+	f.pass(t, "the first pass after the confirmation, of revision 3")
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("after its confirmation revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
+	}
+	if err := f.applier.Abandon(ctx, read(t, f.key()), 3); err != nil {
+		t.Fatalf("abandon revision 3: %v", err)
+	}
+	if got := f.replicas(t); got != 3 || !f.pdb(t) {
+		t.Fatalf("after revision 3 is abandoned revision 2 runs %d replicas with a PodDisruptionBudget %v, want its own 3 and one", got, f.pdb(t))
 	}
 }
 
@@ -412,14 +517,8 @@ func TestASnapshotSlotHoldsAtMostTheLargestSnapshot(t *testing.T) {
 			t.Fatalf("a slot of %d bytes = %v, want Invalid", c.size, err)
 		}
 	}
-	// Anyone else writing a slot could make a restore apply content the core never confirmed.
-	foreign := &loopruntimev1.ReleaseSnapshot{
-		ObjectMeta: metav1.ObjectMeta{Namespace: f.release.Namespace, Name: "foreign"},
-		Spec:       loopruntimev1.ReleaseSnapshotSpec{EnvironmentUID: env, Revision: 9, Snapshot: []byte("x")},
-	}
-	if err := admin.Create(ctx, foreign); !apierrors.IsForbidden(err) {
-		t.Fatalf("a slot written by another user = %v, want Forbidden", err)
-	}
+	// That only the cell operator writes a slot is the admission policy's, which this API
+	// server does not install: deliveryadmission's TestOnlyTheCellOperatorWritesAReleaseSnapshot.
 }
 
 func keys(m map[int64][]byte) []int64 {

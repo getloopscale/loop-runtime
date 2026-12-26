@@ -192,11 +192,11 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
 		Cause:    "want ErrNotHeld"},
 	{Name: "the candidate is abandoned before the restore", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(ctx, release, rec); err != nil {", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(ctx, release, rec); err != nil {"}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif err := a.Roots.Abandon(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
 		CaughtBy: []string{"TestARestoreThatFailsLeavesTheCandidateOnRecord"},
 		Cause:    "after a failed restore the record's candidate is 0"},
 	{Name: "the abandonment restores nothing", Edits: []mutationtest.Edit{
-		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tif err := a.restore(", To: "\tif false {\n\t\tif err := a.restore("}},
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
 		Cause:    "want revision 1's 2"},
 	{Name: "the copy is taken from the spec at the confirmation", Edits: []mutationtest.Edit{
@@ -207,6 +207,22 @@ var mutants = []mutationtest.Mutant{
 		{File: "restore.go", From: "\t\tcase s != nil && rec.Confirmed != 0 && s.Spec.Revision == rec.Confirmed:", To: "\t\tcase false:"}},
 		CaughtBy: []string{"TestAnAbandonedCandidateLetsTheNextRevisionPrepare"},
 		Cause:    "the pass of revision 3: "},
+	{Name: "the confirmation leaves the deferred objects to a pass", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif false {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "after its confirmation revision 2 runs 2 replicas"},
+	{Name: "the confirmation writes from the confirmed copy", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "end, err := a.writeShared(ctx, release, rec, revision)", To: "end, err := a.writeShared(ctx, release, rec, rec.Confirmed)"}},
+		CaughtBy: []string{"TestAConfirmationWritesTheDeferredObjectsWhenTheSpecMovedOn"},
+		Cause:    "after its confirmation revision 2 runs 2 replicas"},
+	{Name: "the record confirms before the deferred objects are written", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)", To: "\tif err := a.Roots.Confirm(ctx, env, a.Generation, revision); err != nil {\n\t\treturn err\n\t}\n\tif rec.Confirmed != 0 {\n\t\tend, err := a.writeShared(ctx, release, rec, revision)"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "after the refused confirmation the record confirms 2"},
+	{Name: "a refused confirmation leaves no stall", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\t\tif _, err := a.stall(ctx, release, end.stall, end.cause); err != nil {", To: "\t\t\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestAConfirmationWhoseDeferredObjectCannotBeWrittenIsRefused"},
+		Cause:    "Stalled after the refused confirmation"},
 	{Name: "a candidate creates an object only it has under a shared root", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif objects, err = a.deferredOnSharedRoots(ctx, release, names, objects); err != nil {", To: "\tif false {"}},
 		CaughtBy: []string{"TestACandidateDefersASharedRootWhereItHasAnObjectOfItsOwn"},
@@ -597,7 +613,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
 		Cause:    "a stalled generation wrote"},
 	{Name: "a field another manager owns is retried", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn a.stall(ctx, release, ReasonFieldOwned, err)\n", To: ""}},
+		{File: "effects.go", From: "\t\tcase errors.Is(err, barrier.ErrFieldOwned):\n\t\t\treturn passEnd{stall: ReasonFieldOwned, cause: err}, nil\n", To: ""}},
 		CaughtBy: []string{"TestAFieldAnotherManagerOwnsStallsTheRevision"},
 		Cause:    "want True with reason FieldOwned"},
 	{Name: "the release finalizer is fenced", Edits: []mutationtest.Edit{
@@ -710,7 +726,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAnObjectTheAPIServerRefusesStallsTheRevision"},
 		Cause:    "PodDisruptionBudget.policy \"web-config\" is invalid"},
 	{Name: "a candidate's objects keep their base names", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tfor _, o := range objects {", To: "\tobjects = snap.Objects\n\tfor _, o := range objects {"}},
+		{File: "effects.go", From: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tif objects, err = a.deferredOnSharedRoots(", To: "\t\treturn a.stall(ctx, release, ReasonSnapshotInvalid, err)\n\t}\n\tobjects = snap.Objects\n\tif objects, err = a.deferredOnSharedRoots("}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "revision 2 stalled"},
 	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},

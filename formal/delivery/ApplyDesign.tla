@@ -41,6 +41,7 @@ CONSTANTS
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
   GAbandonAfterRestore, \* the candidate is dropped only once the confirmed content is back
+  GConfirmDeferred, \* the cell confirms a revision only once it runs its own worker content
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -1329,9 +1330,15 @@ RollForward ==
   /\ UNCHANGED <<auth, core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
+\* The cell's record names the candidate confirmed only once its worker content
+\* runs: a candidate that shares the confirmed revision's workload root defers
+\* its objects there, and the confirmation writes them from the candidate's own
+\* copy before the record (releaseapply.Applier.Confirm). Once the record names it,
+\* no later step of the revision writes them.
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
-  /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
+  /\ cn.stable = SrvOf(dec.candidate)
+  /\ GConfirmDeferred => wk.active = WrkOf(dec.candidate)
   /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
   /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
@@ -1969,6 +1976,10 @@ CompensationRestoresContent ==
   (Open /\ dec.phase \in {"compensated", "abandoned"} /\ dec.known # "confirmed") =>
     /\ cn.stable = SrvOf(dec.confirmed) /\ wk.active = WrkOf(dec.confirmed)
     /\ \A u \in SnapUnits(dec.confirmed) : st[u] = "Retained"
+
+\* At rest, the confirmed revision runs its own worker content.
+ConfirmedServesItsOwn ==
+  (Open /\ dec.phase = "idle" /\ dec.candidate = 0 /\ dec.confirmed # 0) => wk.active = WrkOf(dec.confirmed)
 
 \* Each activation is the current intent, on a certification that answers the
 \* current request, for a cell that served the candidate when it certified.

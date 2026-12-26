@@ -87,6 +87,7 @@ quick apply-design-mutant-requery invariant:NoLiveChildDeleted
 quick apply-design-mutant-requeryoutcome invariant:NoAbandonedActivation
 quick apply-design-mutant-restoreworker invariant:CompensationRestoresContent
 quick apply-design-mutant-abandonafterrestore invariant:CompensationRestoresContent
+quick apply-design-mutant-confirmdeferred invariant:ConfirmedServesItsOwn
 quick apply-design-mutant-statusfenced invariant:NoStaleMutation
 quick apply-design-witness-1 invariant:WitnessUnreached
 quick apply-design-witness-2 invariant:WitnessUnreached
