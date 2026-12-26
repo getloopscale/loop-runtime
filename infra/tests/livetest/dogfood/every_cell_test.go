@@ -59,7 +59,7 @@ func TestPlatformCellsListsEveryCellOfTheClusterCredentialsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []PlatformCell{{ID: "cell-0", Connected: true}, {ID: "cell-1", Connected: false}}
+	want := []PlatformCell{{ID: "cell-0", Connected: true, Delivery: "GitOps"}, {ID: "cell-1", Connected: false, Delivery: "GitOps"}}
 	if !reflect.DeepEqual(cells, want) {
 		t.Fatalf("cells = %+v, want %+v", cells, want)
 	}
@@ -79,6 +79,30 @@ func TestPlatformCellsReportsACellWithOneDisconnectedCredentialAsDisconnected(t 
 	}
 	if len(cells) != 1 || cells[0].Connected {
 		t.Fatalf("cells = %+v, want cell-0 disconnected", cells)
+	}
+}
+
+// The every-cell journey deploys through Argo CD, which a cell the operator delivers refuses:
+// it covers the GitOps cells, and the cell-operator-deploy journey covers the others.
+func TestTheEveryCellJourneyDeploysOnlyOnTheGitOpsCells(t *testing.T) {
+	operator := credential("cell-1", "cell-1", true)
+	operator["spec"].(map[string]any)["delivery"] = "Operator"
+	kubectl := answeringKubectl(map[string]string{credentialsCommand: credentialList(t,
+		credential("cell-0", "cell-0", true), operator)})
+
+	cells, err := PlatformCells(context.Background(), kubectl, "core")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitops, err := GitOpsCells(cells)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []PlatformCell{{ID: "cell-0", Connected: true, Delivery: "GitOps"}}; !reflect.DeepEqual(gitops, want) {
+		t.Fatalf("GitOps cells = %+v, want %+v", gitops, want)
+	}
+	if _, err := GitOpsCells([]PlatformCell{{ID: "cell-1", Connected: true, Delivery: "Operator"}}); err == nil {
+		t.Fatal("no GitOps cell, and no error: the journey would deploy nowhere and pass")
 	}
 }
 
@@ -196,6 +220,44 @@ func TestTenantCellReadsTheTenantResource(t *testing.T) {
 	cell, err := TenantCell(context.Background(), kubectl, "core", "tn-a")
 	if err != nil || cell != "cell-1" {
 		t.Fatalf("cell = %q, err = %v", cell, err)
+	}
+}
+
+// jwtWith is an unsigned token carrying claims, as the journey reads one: it never verifies.
+func jwtWith(t *testing.T, claims map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "e30." + base64.RawURLEncoding.EncodeToString(raw) + ".c2ln"
+}
+
+// The journey pins the new team before it creates a project, so it reads the team from the
+// token the session was exchanged for, either at the top level or under ext.
+func TestTokenTenantReadsTheTeamOfTheToken(t *testing.T) {
+	for name, claims := range map[string]map[string]any{
+		"top level": {"tenant_id": "tn-ana", "sub": "u-1"},
+		"under ext": {"sub": "u-1", "ext": map[string]any{"tenant_id": "tn-ana"}},
+	} {
+		got, err := TokenTenant(jwtWith(t, claims))
+		if err != nil || got != "tn-ana" {
+			t.Errorf("%s: TokenTenant = %q, %v; want tn-ana", name, got, err)
+		}
+	}
+}
+
+// A token that names no team, or is not a JWT, is an error: pinning an empty tenant id would
+// fail later with a reason that hides this one.
+func TestTokenTenantFailsWithoutATeam(t *testing.T) {
+	for name, token := range map[string]string{
+		"no team":        jwtWith(t, map[string]any{"sub": "u-1"}),
+		"not a JWT":      "opaque-token",
+		"claims not b64": "e30.!!!.c2ln",
+	} {
+		if got, err := TokenTenant(token); err == nil {
+			t.Errorf("%s: TokenTenant = %q, want an error", name, got)
+		}
 	}
 }
 

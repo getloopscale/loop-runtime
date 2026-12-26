@@ -263,3 +263,18 @@ type DeliveryCellState struct {
 	// and after an acknowledgement.
 	Status *DeliveryStatus
 }
+
+// CreatedEnvironment is where a new environment was placed: its cell, and its UUID when the
+// cell delivers by operator and the environment was registered in the delivery outbox. An
+// environment of a GitOps cell has no UUID; one of a tenant without a cell has neither.
+type CreatedEnvironment struct {
+	UID    string
+	CellID string
+}
+
+// DeployedApp is an app of a deploy, as its build request names it: its name and its
+// services.json type.
+type DeployedApp struct {
+	Name string
+	Type string
+}

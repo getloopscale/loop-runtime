@@ -12,6 +12,66 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
+		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
+		Cause:    "want the lost one ended first"},
+	{Name: "the hand back writes to a release that replaced the one read", Edits: []mutationtest.Edit{
+		{File: "../barrier/apply.go", From: "if o.follows != nil && live.GetUID() != o.follows.uid {", To: "if false && o.follows != nil && live.GetUID() != o.follows.uid {"}},
+		CaughtBy: []string{"TestAHandBackFollowsTheReleaseItRead"},
+		Cause:    "under a hand back decided on the release it replaced"},
+	{Name: "the recovery does not follow its read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "err = w.HandBack(ctx, obj, FieldManagerStatus, barrier.Status())"}},
+		CaughtBy: []string{"TestARecoveryFollowsTheReleaseItRead"},
+		Cause:    "under a recovery decided on the release it replaced"},
+	{Name: "the recovery drops the answer to its hand back", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if rerr := a.resolve(ctx, Environment(release), err); rerr != nil {", To: "if rerr := error(nil); rerr != nil {"}},
+		CaughtBy: []string{"TestARecoveryEndsItsHandBackOnItsAnswer"},
+		Cause:    "after the denied hand back, want its answer to end it"},
+	{Name: "a stalled release leaves its last status write open", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if _, err := a.endAttempts(ctx, release); errors.Is(err, barrier.ErrAttemptPending) {", To: "if _, err := (*barrier.Writer)(nil), error(nil); errors.Is(err, barrier.ErrAttemptPending) {"}},
+		CaughtBy: []string{"TestAStalledReleaseEndsItsLastStatusWrite"},
+		Cause:    "open on a stalled release after its pass"},
+	{Name: "the reconciler leaves a status held by an attempt", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "if barrier.HeldByAttempts(release, \"status\") {", To: "if false && barrier.HeldByAttempts(release, \"status\") {"}},
+		CaughtBy: []string{"TestTheReconcilerHandsBackAStatusLeftWithAnAttempt"},
+		Cause:    "entries of attempts left on the status after the reconciler's passes"},
+	{Name: "the reconciler's intent goes around the barrier", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "r.Effects.RecordStatus(ctx, release, d.Status)", To: "RecordStatus(ctx, r.Client, release, d.Status)"}},
+		CaughtBy: []string{"TestTheReconcilersStatusWritesGoThroughTheBarrier"},
+		Cause:    "must name its attempt in its field manager"},
+	{Name: "a stall goes around the barrier", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "return reconcile.Result{}, a.RecordStatus(ctx, release, st)", To: "return reconcile.Result{}, RecordStatus(ctx, a.Client, release, st)"}},
+		CaughtBy: []string{"TestAStalledGenerationHasNoFurtherEffect"},
+		Cause:    "must name its attempt in its field manager"},
+	{Name: "the dry run of a status goes to the object", Edits: []mutationtest.Edit{
+		{File: "../barrier/apply.go", From: "err = w.Client.SubResource(subresource).Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)", To: "err = w.Client.Apply(ctx, client.ApplyConfigurationFromUnstructured(dry), client.FieldOwner(stable), client.DryRunAll)"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "want the Stalled condition the write set"},
+	{Name: "the status is not registered with the fence", Edits: []mutationtest.Edit{
+		{File: "../barrier/webhook.go", From: "Resources: []string{\"*\", \"*/\" + statusSubresource}", To: "Resources: []string{\"*\"}"}},
+		CaughtBy: []string{"TestTheOperatorsStatusWritesAreFenced"},
+		Cause:    "status patch without an attempt: <nil>"},
+	{Name: "the status goes around the barrier", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t_, err = w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "\t_, _, _ = barrier.Status, apply, w\n\terr = RecordStatus(ctx, a.Client, release, status)"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "must name its attempt in its field manager"},
+	{Name: "the status write does not follow its read", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(release.UID, release.ResourceVersion))", To: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status())"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "RecordStatus on a read the status moved past"},
+	{Name: "the status is applied to the object", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Status(), barrier.Follows(", To: "w.Apply(ctx, apply, FieldManagerStatus, barrier.Follows("}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "want the Stalled condition the write set"},
+	{Name: "the hand back of the status leaves it on the object", Edits: []mutationtest.Edit{
+		{File: "../barrier/apply.go", From: "\t\tSubresource: subresource, APIVersion: version,", To: "\t\tAPIVersion: version,"}},
+		CaughtBy: []string{"TestTheStatusIsWrittenAsAnAttempt"},
+		Cause:    "on the status in"},
+	{Name: "a stale leader's attempt is admitted", Edits: []mutationtest.Edit{
+		{File: "../barrier/record.go", From: "if !a.Controller && a.Generation != r.Generation {", To: "if false && !a.Controller && a.Generation != r.Generation {"}},
+		CaughtBy: []string{"TestAStaleLeaderWritesNoStatus"},
+		Cause:    "RecordStatus of a leader the record moved past: nil"},
 	{Name: "a new intent starts effects before it is recorded", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "return Decision{Status: st, Persist: true}", To: "return Decision{Status: st, Persist: true, Effects: true}"}},
 		CaughtBy: []string{"TestNoEffectBeforeTheIntentIsRecorded"},
@@ -21,7 +81,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted"},
 		Cause:    "want the finalizer alone"},
 	{Name: "the reconciler starts effects on the read that decided the intent", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
+		{File: "reconciler.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil\n\t}\n\tif !d.Effects {", To: "\t\td.Effects = true\n\t}\n\tif !d.Effects {"}},
 		CaughtBy: []string{"TestEffectsStartOnlyAfterFinalizerAndIntentArePersisted", "TestNewRevisionIsIntendedBeforeItsEffects"},
 		Cause:    "no effect"},
 	{Name: "the intent is written without the resourceVersion of the read", Edits: []mutationtest.Edit{
@@ -32,7 +92,7 @@ var mutants = []mutationtest.Mutant{
 		{File: "reconciler.go", From: "if err := c.Status().Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner(FieldManagerStatus)); err != nil {",
 			To: "release.Status = status\n\t_ = apply\n\tif err := c.Status().Update(ctx, release, client.FieldOwner(FieldManagerStatus)); err != nil {"}},
 		CaughtBy: []string{"TestStatusWriteKeepsWhatOtherWritersOwn"},
-		Cause:    "want the intent recorded and the other writer's condition kept"},
+		Cause:    "the operator's status manager wrote by Update, want apply only"},
 	{Name: "a lower revision replaces the intent", Edits: []mutationtest.Edit{
 		{File: "state.go", From: "case c < 0:", To: "case c < 0 && false:"}},
 		CaughtBy: []string{"TestOlderOrChangedSpecIsRefused"},
@@ -134,7 +194,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestOlderOperatorRefusesVisiblyAndStartsNoEffect"},
 		Cause:    "effects started on a release a newer operator wrote"},
 	{Name: "the status is recorded over a newer status schema", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn fmt.Errorf(\"record the status: %w\", err)"}},
+		{File: "reconciler.go", From: "if err := checkStatusSchema(release); err != nil {\n\t\treturn nil, fmt.Errorf(\"record the status: %w\", err)", To: "if err := checkStatusSchema(release); false && err != nil {\n\t\treturn nil, fmt.Errorf(\"record the status: %w\", err)"}},
 		CaughtBy: []string{"TestOlderOperatorKeepsTheStatusANewerOneWrote", "TestRecordStatusRefusesANewerSchemaBeforeAnyRequest"},
 		Cause:    "want ErrNewerStatusSchema before any"},
 	{Name: "the operator refuses the status of its own schema", Edits: []mutationtest.Edit{
@@ -318,7 +378,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
 		Cause:    "want the stored root's"},
 	{Name: "the effects never end what an earlier pass left open", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = w.ResolvePending"}},
+		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn reconcile.Result{}, err", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\t_ = w.ResolvePending\n\tif err != nil {\n\t\treturn reconcile.Result{}, err"}},
 		CaughtBy: []string{"TestRootStoredWithoutItsUIDIsAdopted"},
 		Cause:    "attempts left open"},
 	{Name: "a root's UID that never reached the record is ignored", Edits: []mutationtest.Edit{
@@ -349,12 +409,56 @@ var mutants = []mutationtest.Mutant{
 		{File: "../barrier/cleanup.go", From: "`object.metadata.finalizers.all(f, f == '", To: "`object.metadata.finalizers.all(f, true || f == '"}},
 		CaughtBy: []string{"TestOtherReleaseWritesOfTheOperatorAreFenced"},
 		Cause:    "finalizer added with another one without an attempt"},
+	{Name: "a status-only update queues the release", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.GenerationChangedPredicate{},\n", To: "\t\tpredicate.ResourceVersionChangedPredicate{},\n"}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "the operator's status write = true, want false"},
+	{Name: "a status write waits for an event the filter drops", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "d.Status); err != nil {\n\t\t\treturn reconcile.Result{}, err\n\t\t}\n\t\treturn reconcile.Result{RequeueAfter: nextStep}, nil", To: "d.Status); err != nil {\n\t\t\treturn reconcile.Result{}, err\n\t\t}\n\t\treturn reconcile.Result{}, nil"}},
+		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
+		Cause:    "want a requeue after"},
+	{Name: "a finalizer change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\treturn !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())", To: "\t\t\t\treturn false"}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "the finalizer = false, want true"},
+	{Name: "a label change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.LabelChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "a label = false, want true"},
+	{Name: "an annotation change is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.AnnotationChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "an annotation = false, want true"},
+	{Name: "the mark of deletion is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\tif e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero() {", To: "\t\t\t\tif false {"}},
+		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
+		Cause:    "the mark of deletion alone = false, want true"},
+	{Name: "the predicate is not registered", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "builder.WithPredicates(ReleaseChanged())", To: "builder.WithPredicates()"}},
+		CaughtBy: []string{"TestTheWatchAddsNoReleaseForAStatusOnlyUpdate"},
+		Cause:    "a status-only update was added"},
+	{Name: "a replacement of the release is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\t\t\tif e.ObjectOld.GetUID() != e.ObjectNew.GetUID() {", To: "\t\t\t\tif false {"}},
+		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
+		Cause:    "another object of the name = false, want true"},
+	{Name: "an open attempt asks for no other pass", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tcomponents", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tcomponents"}},
+		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
+		Cause:    "want a requeue to look for its evidence again"},
+	{Name: "the effects' result is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\treturn r.Effects.Apply(ctx, release)\n", To: "\t_, err := r.Effects.Apply(ctx, release)\n\treturn reconcile.Result{}, err\n"}},
+		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
+		Cause:    "the effects' step: {"},
+	{Name: "a change of the spec is dropped", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "\t\tpredicate.GenerationChangedPredicate{},\n", To: ""}},
+		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
+		Cause:    "a new revision = false, want true"},
 	{Name: "a confirmed revision is prepared again", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\tif rec.Confirmed == revision {", To: "\tif rec.Confirmed == revision && false {"}},
 		CaughtBy: []string{"TestAConfirmedRevisionIsAppliedAgain"},
 		Cause:    "was prepared before"},
 	{Name: "a pass writes while an attempt is open", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tif len(open) > 0 {", To: "\tif len(open) > 0 && false {"}},
+		{File: "effects.go", From: "\tif len(open) > 0 {\n\t\t// An attempt with no evidence", To: "\tif len(open) > 0 && false {\n\t\t// An attempt with no evidence"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "the next pass: create root web-r1"},
 	{Name: "an object of another root of the environment is taken over", Edits: []mutationtest.Edit{

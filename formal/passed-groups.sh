@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Checks that every group of TLA+ models the scripts know left the proof that
 # its CI job ran it to the end: one file per group in the directory given,
-# written by formal.yml after the group's script passed, naming that script. A
-# group the matrix does not run, one whose job stopped early, or one run by
-# another script than its own fails the run.
+# written by formal.yml after the group's script passed, naming that script, the
+# profile quick and the commit the job checked out. A group the matrix does not
+# run, one whose job stopped early, one run by another script than its own, and
+# a proof of another profile or another commit fail the run.
 #
-# Usage: formal/passed-groups.sh <directory of proofs>
+# Usage: formal/passed-groups.sh <directory of proofs> <commit the run checked out>
 set -euo pipefail
 
-passed=${1:?usage: $0 <directory of proofs>}
+usage="usage: $0 <directory of proofs> <commit the run checked out>"
+[ "$#" -eq 2 ] || { echo "$usage" >&2; echo "the commit is not a full commit SHA: none given" >&2; exit 2; }
+passed=$1
+commit=$2
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "$usage" >&2; echo "the commit is not a full commit SHA: '$commit'" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 
 # Each group and the script that checks it: the groups of
@@ -18,17 +23,30 @@ delivery_groups=$(FORMAL_LIST_GROUPS=true "$here/delivery/check.sh" quick | sort
 expected=$( { awk '{ print $0 " formal/delivery/check.sh" }' <<<"$delivery_groups"; echo "sources formal/sources/check.sh"; } | sort)
 
 found=""
+wrong=""
 for proof in "$passed"/*; do
   [ -f "$proof" ] || continue
-  read -r script _ <"$proof"
-  found+="$(basename "$proof") ${script}"$'\n'
+  group=$(basename "$proof")
+  line=$(head -n 1 "$proof")
+  read -r script profile sha rest <<<"$line"
+  [ "$profile" = quick ] || wrong+="  $group: profile ${profile:-(none)}, not quick"$'\n'
+  [ "$sha" = "$commit" ] || wrong+="  $group: commit ${sha:-(none)}, not $commit"$'\n'
+  [ -z "$rest" ] || wrong+="  $group: text after the commit: $rest"$'\n'
+  found+="$group ${script}"$'\n'
 done
 found=$(printf '%s' "$found" | sort)
 
+failed=false
 if [ "$found" != "$expected" ]; then
   echo "the proofs of the groups do not match what the scripts check"
   echo "expected (group script):"; awk '{ print "  " $0 }' <<<"$expected"
   echo "found:"; awk '{ print "  " $0 }' <<<"${found:-(none)}"
-  exit 1
+  failed=true
 fi
-echo "every group passed: $(cut -d' ' -f1 <<<"$expected" | tr '\n' ' ')"
+if [ -n "$wrong" ]; then
+  echo "the proofs must name the profile quick and the commit $commit:"
+  printf '%s' "$wrong"
+  failed=true
+fi
+[ "$failed" = false ] || exit 1
+echo "every group passed on $commit: $(cut -d' ' -f1 <<<"$expected" | tr '\n' ' ')"

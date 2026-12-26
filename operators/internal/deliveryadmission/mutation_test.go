@@ -14,6 +14,8 @@ import (
 const (
 	releasePolicyTemplate = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-delivery.yaml"
 	deliveryRBACTemplate  = "../../../charts/loop-runtime-admission-policies/templates/rbac-cell-delivery.yaml"
+	registryTemplate      = "../../../charts/loop-runtime-admission-policies/templates/vap-cell-registry.yaml"
+	deliveryController    = "../environment/environment_delivery.go"
 )
 
 func TestMutationsAreCaught(t *testing.T) {
@@ -68,5 +70,146 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: deliveryRBACTemplate, From: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\"]", To: "resources: [\"deployments\"]\n    verbs: [\"get\", \"list\", \"watch\", \"update\", \"patch\", \"delete\"]"}},
 			CaughtBy: []string{"TestOperatorRoleIsTheTypeMatrix", "TestOperatorMayWriteWhatItRendersAndNothingAPlatformControllerWrites"},
 			Cause:    "the operator creates deployments.apps (Deployment from renderer)"},
+		{Name: "anyone writes a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"request.userInfo.username in ['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']\"", To: "\"true\""}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "a cluster admin creates a registration"},
+		{Name: "the garbage collector cannot remove a finalizer from a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "['{{ $registry }}', 'system:serviceaccount:kube-system:generic-garbage-collector']", To: "['{{ $registry }}']"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the registration's finalizer"},
+		{Name: "the garbage collector changes a registration's spec", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.spec == oldObject.spec &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and raises the epoch"},
+		{Name: "the garbage collector labels a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and labels the registration"},
+		{Name: "the garbage collector annotates a registration", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&", To: "true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and annotates the registration"},
+		{Name: "the garbage collector gives a registration an owner", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))", To: "true)"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterWritesTheRegistry"},
+			Cause:    "the garbage collector removes the finalizer and gives the registration an owner"},
+		{Name: "anyone creates a delivery namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"request.operation != 'CREATE' || request.userInfo.username == '{{ $registry }}'\"", To: "\"true\""}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the ctrl-runtime identity creates the delivery namespace"},
+		{Name: "a delivery namespace is created without the environment's label", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.labels[?'runtime.getloopscale.com/environment'].orValue('').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')", To: "true"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the registry writer creates a delivery namespace without the environment's label"},
+		{Name: "a delivery namespace is created with the delivery label not true", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(variables.labels['{{ $label }}'] == 'true' &&", To: "(true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "the registry writer creates a namespace with the delivery label not"},
+		{Name: "an update adds the delivery label, empty", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(('{{ $label }}' in variables.oldLabels) == ('{{ $label }}' in variables.labels) &&", To: "(true &&"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "adds the delivery label, empty, to the namespace created first"},
+		{Name: "an update changes the delivery label", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.oldLabels[?'{{ $label }}'].orValue('') == variables.labels[?'{{ $label }}'].orValue('') &&", To: "true &&"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "sets the delivery label to"},
+		{Name: "an update changes the environment's label of a delivery namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.oldLabels[?'runtime.getloopscale.com/environment'].orValue('') == variables.labels[?'runtime.getloopscale.com/environment'].orValue(''))", To: "true)"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "changes the environment's label"},
+		{Name: "an update that removes the delivery label is not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "(request.operation == 'UPDATE' && has(oldObject.metadata.labels) && '{{ $label }}' in oldObject.metadata.labels)", To: "false"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "removes the delivery label"},
+		{Name: "the status of a namespace is not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "resources: [\"namespaces\", \"namespaces/status\", \"namespaces/finalize\"]", To: "resources: [\"namespaces\", \"namespaces/finalize\"]"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "takes the delivery label off through status"},
+		{Name: "the finalizers of a namespace are not matched", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "resources: [\"namespaces\", \"namespaces/status\", \"namespaces/finalize\"]", To: "resources: [\"namespaces\", \"namespaces/status\"]"}},
+			CaughtBy: []string{"TestADeliveryNamespaceKeepsItsLabels"},
+			Cause:    "takes the delivery label off through finalize"},
+		{Name: "the registry writer cannot create a namespace", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"namespaces\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\"]", To: "resources: [\"namespaces\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
+			CaughtBy: []string{"TestOnlyTheRegistryWriterCreatesADeliveryNamespace"},
+			Cause:    "cannot create resource \"namespaces\""},
+		{Name: "a delivery record is followed in a cell that delivers through GitOps", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "case block != nil && !operator:", To: "case false:"}},
+			CaughtBy: []string{"TestDeliveryPathNeedsTheEntryAndTheCellToAgree"},
+			Cause:    "a delivery record for a cell that delivers through GitOps"},
+		{Name: "a cell that delivers by operator takes an environment without a record", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "case block == nil && operator:", To: "case false:"}},
+			CaughtBy: []string{"TestDeliveryPathNeedsTheEntryAndTheCellToAgree"},
+			// The delivery path then runs without a record and dereferences it.
+			Cause: "invalid memory address or nil pointer dereference"},
+		{Name: "a delivery record naming another cell is followed", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "case block != nil && block.CellID != cellID:", To: "case false:"}},
+			CaughtBy: []string{"TestDeliveryPathNeedsTheEntryAndTheCellToAgree"},
+			Cause:    "a delivery record naming another cell"},
+		{Name: "a namespace without the delivery label is adopted", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "range []string{LabelDeliveryNamespace, constants.LabelEnvironment, constants.LabelTenant}", To: "range []string{constants.LabelEnvironment, constants.LabelTenant}"}},
+			CaughtBy: []string{"TestTenantControllerNeverAdoptsATakenNamespace"},
+			Cause:    "the name is taken"},
+		{Name: "a delivery namespace of another environment is adopted", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "range []string{LabelDeliveryNamespace, constants.LabelEnvironment, constants.LabelTenant}", To: "range []string{LabelDeliveryNamespace, constants.LabelTenant}"}},
+			CaughtBy: []string{"TestTenantControllerNeverAdoptsATakenNamespace"},
+			Cause:    "the name is taken"},
+		{Name: "a delivery namespace of another tenant is adopted", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "range []string{LabelDeliveryNamespace, constants.LabelEnvironment, constants.LabelTenant}", To: "range []string{LabelDeliveryNamespace, constants.LabelEnvironment}"}},
+			CaughtBy: []string{"TestTenantControllerNeverAdoptsATakenNamespace"},
+			Cause:    "the name is taken"},
+		{Name: "a namespace created again is taken under the registration's pinned UID", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if pinnedUID != \"\" && string(ns.UID) != pinnedUID {", To: "if false {"}},
+			CaughtBy: []string{"TestTenantControllerNeverAdoptsATakenNamespace"},
+			Cause:    "the namespace is another incarnation"},
+		{Name: "a namespace found under another UID than the pinned one is adopted", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if pinnedUID != \"\" && string(existing.UID) != pinnedUID {", To: "if false {"}},
+			CaughtBy: []string{"TestTenantControllerNeverAdoptsATakenNamespace"},
+			Cause:    "the other incarnation, found on the next reconcile"},
+		{Name: "a record behind the registration takes it back", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if spec.Epoch < reg.Spec.Epoch {", To: "if false {"}},
+			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
+			Cause:    "the record is behind the registration"},
+		{Name: "the update drops what the registry holds beyond the record", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.Tombstone = nil"}},
+			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
+			Cause:    "want the one recorded, up to epoch 1"},
+		{Name: "the delivery namespace is not opted into image signature checks", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "constants.LabelImageSignatureInclude: \"true\",", To: ""}},
+			CaughtBy: []string{"TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
+			Cause:    "is created with the delivery label set to"},
+		{Name: "the delivery namespace carries the project in the environment's label", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "constants.LabelEnvironment:           block.Identity.EnvironmentUID,", To: "constants.LabelEnvironment:           block.Identity.ProjectID,"}},
+			CaughtBy: []string{"TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
+			Cause:    "is created with the delivery label set to"},
+		{Name: "the delivery namespace is registered before its NetworkPolicies exist", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if err := tenantpolicy.ApplyTenantNetworkPolicies(ctx, w, nsName, r.ingressNS(), \"networkpolicy\", constants.ManagedByEnvironmentController, r.Egress); err != nil {", To: "if _, err := tenantpolicy.ParseEgressPolicy(\"\", \"\"); err != nil {"}},
+			CaughtBy: []string{"TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
+			Cause:    "in the delivery namespace: networkpolicies.networking.k8s.io"},
+		{Name: "a delivery namespace's environment label need not be a UID", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: ".orValue('').matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$') &&", To: ".orValue('') != '' &&"}},
+			CaughtBy: []string{"TestADeliveryNamespaceIsCreatedWithTheEnvironmentUIDTheTenantAndTheSignatureOptIn"},
+			Cause:    "the environment's label is its name"},
+		{Name: "a delivery namespace may be created without its tenant", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.labels[?'runtime.getloopscale.com/tenant'].orValue('') != '' &&", To: "true &&"}},
+			CaughtBy: []string{"TestADeliveryNamespaceIsCreatedWithTheEnvironmentUIDTheTenantAndTheSignatureOptIn"},
+			Cause:    "no tenant"},
+		{Name: "a delivery namespace may be created outside image signature checks", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "variables.labels[?'policy.sigstore.dev/include'].orValue('') == 'true')", To: "true)"}},
+			CaughtBy: []string{"TestADeliveryNamespaceIsCreatedWithTheEnvironmentUIDTheTenantAndTheSignatureOptIn"},
+			Cause:    "no image signature opt-in"},
+		{Name: "the registry writer writes NetworkPolicies in any namespace", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"namespaceObject.metadata.?labels.orValue({})[?'{{ $label }}'].orValue('') == 'true'\"", To: "\"true\""}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies"},
+			Cause:    "outside a delivery namespace"},
+		{Name: "the registry writer writes any NetworkPolicy", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "\"object.metadata.name in ['deny-all', 'allow-ingress-traefik', 'allow-egress']\"", To: "\"true\""}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies"},
+			Cause:    "creates another NetworkPolicy in a delivery namespace"},
+		{Name: "the registry writer cannot write NetworkPolicies", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]", To: "resources: [\"networkpolicies\"]\n    verbs: [\"get\", \"list\", \"watch\"]"}},
+			CaughtBy: []string{"TestTheRegistryWriterWritesOnlyTheTenantNetworkPolicies", "TestTenantControllerCreatesTheDeliveryNamespaceAndRegistersIt"},
+			Cause:    "cannot create resource \"networkpolicies\""},
 	})
 }

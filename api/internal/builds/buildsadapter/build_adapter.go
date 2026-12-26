@@ -149,8 +149,11 @@ func (a *BuildOrchestratorAdapter) GetRedeploySource(ctx context.Context, tenant
 			Replicas:   s.Replicas,
 		}
 		if s.Autoscaling != nil {
+			// The stored min was resolved when the build was submitted: a redeploy repeats it,
+			// 0 included.
+			min := s.Autoscaling.MinReplicas
 			ai.Autoscaling = &buildshttp.AppAutoscalingInput{
-				Min:       s.Autoscaling.MinReplicas,
+				Min:       &min,
 				Max:       s.Autoscaling.MaxReplicas,
 				TargetCPU: s.Autoscaling.TargetCPU,
 			}
@@ -207,7 +210,7 @@ func appSpecsFromInput(in []buildshttp.AppInput) []deploycontracts.AppSpec {
 		}
 		if app.Autoscaling != nil {
 			spec.Autoscaling = &deploycontracts.AppAutoscalingSpec{
-				MinReplicas: app.Autoscaling.Min,
+				MinReplicas: app.Autoscaling.MinReplicas(),
 				MaxReplicas: app.Autoscaling.Max,
 				TargetCPU:   app.Autoscaling.TargetCPU,
 			}

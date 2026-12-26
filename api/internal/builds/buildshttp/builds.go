@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/httpio"
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 
 	"github.com/getloopscale/loop-runtime/api/internal/builds"
 	"github.com/getloopscale/loop-runtime/api/internal/events"
@@ -44,10 +45,26 @@ import (
 // AppAutoscalingInput mirrors the CLI autoscaling payload (field names match
 // what the CLI deploy.ts sends — snake_case target_cpu).
 // B15 (CHG-2026-04-23-B15 / MEET-2026-04-23-059).
+//
+// Min is a pointer so a request that leaves it out is told apart from one that asks for
+// scale to zero: a missing min means DefaultAutoscalingMin, and scale to zero is only ever
+// an explicit min of 0 (#1240).
 type AppAutoscalingInput struct {
-	Min       int `json:"min,omitempty"`
-	Max       int `json:"max,omitempty"`
-	TargetCPU int `json:"target_cpu,omitempty"`
+	Min       *int `json:"min,omitempty"`
+	Max       int  `json:"max,omitempty"`
+	TargetCPU int  `json:"target_cpu,omitempty"`
+}
+
+// DefaultAutoscalingMin is the fewest replicas of an autoscaled app whose request leaves
+// min out, the descriptor's default (descriptor.DefaultAutoscalingMin).
+const DefaultAutoscalingMin = 1
+
+// MinReplicas is the request's min, or DefaultAutoscalingMin when it left min out.
+func (a *AppAutoscalingInput) MinReplicas() int {
+	if a.Min == nil {
+		return DefaultAutoscalingMin
+	}
+	return *a.Min
 }
 
 // AppInput describes a single app from the CLI request.
@@ -204,6 +221,24 @@ type BuildHandler struct {
 	releases ReleaseStatusLookup
 	// failures is optional: nil leaves deploy_error out.
 	failures DeployFailureLookup
+	// deliveryHosts authorizes the hosts of a deploy's apps for an environment a cell
+	// delivers by operator. Nil skips it, which a cell that delivers by operator refuses
+	// the routes of.
+	deliveryHosts DeliveryHostAuthorizer
+}
+
+// DeliveryHostAuthorizer adds the hosts the deploy's apps are routed at to the delivery
+// record of the environment (environments.DeliveryRegistration). An environment without a
+// delivery record is left as it is.
+type DeliveryHostAuthorizer interface {
+	AuthorizeAppHosts(ctx context.Context, tenantID, project, envName string, apps []ports.DeployedApp) error
+}
+
+// WithDeliveryHosts authorizes, before each build, the hosts of its apps for the environment
+// a cell delivers by operator.
+func (h *BuildHandler) WithDeliveryHosts(a DeliveryHostAuthorizer) *BuildHandler {
+	h.deliveryHosts = a
+	return h
 }
 
 // EnvironmentEnsurer ensures the requested environment exists (auto-create
@@ -476,6 +511,20 @@ func (h *BuildHandler) prepareEnvironment(ctx context.Context, tenantID string, 
 			return loopruntimeerrors.NewLoopRuntimeError("ENV_PROVISION_FAILED",
 				fmt.Sprintf("Failed to provision environment %q: %s", req.Environment, err.Error()))
 
+		}
+	}
+	// The route and certificate of an app are admitted by a cell that delivers by operator
+	// only for a host of the environment's registration, which the tenant controller projects
+	// from this record. Every deploy adds its apps' hosts, before the build, so a new app is
+	// covered as well as the first.
+	if h.deliveryHosts != nil {
+		apps := make([]ports.DeployedApp, 0, len(req.Apps))
+		for _, app := range req.Apps {
+			apps = append(apps, ports.DeployedApp{Name: app.Name, Type: app.Type})
+		}
+		if err := h.deliveryHosts.AuthorizeAppHosts(ctx, tenantID, req.ProjectID, req.Environment, apps); err != nil {
+			return loopruntimeerrors.NewLoopRuntimeError("ENV_PROVISION_FAILED",
+				fmt.Sprintf("Failed to authorize the hosts of environment %q: %s", req.Environment, err.Error()))
 		}
 	}
 	if h.secretResync != nil {

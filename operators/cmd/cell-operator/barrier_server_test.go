@@ -256,12 +256,88 @@ func TestBarrierServerServesARenewedKeyPair(t *testing.T) {
 	admitted(t, resp, err)
 }
 
+// HTTP/2 frame types and the ACK flag of SETTINGS (RFC 9113, section 6).
+const (
+	h2Settings byte = 0x4
+	h2GoAway   byte = 0x7
+	h2Ack      byte = 0x1
+)
+
+// h2Frame is an HTTP/2 frame with no payload, on stream 0.
+func h2Frame(kind, flags byte) []byte { return []byte{0, 0, 0, kind, flags, 0, 0, 0, 0} }
+
+// awaitGoAway opens an HTTP/2 connection to the webhook port, leaves it idle, and returns a
+// channel that gets nil when the server sends GOAWAY on it, or the error that ended it first.
+// GOAWAY is the one sign of Shutdown a client sees before the requests in flight end: ServeTLS
+// hooks the graceful shutdown of HTTP/2 into Shutdown (RegisterOnShutdown), which runs it once
+// its listeners are closed and then only waits for the connections to finish. Close runs no
+// hook: it cuts every connection, this one with no GOAWAY.
+func awaitGoAway(t *testing.T, addr string, cert *x509.Certificate) <-chan error {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}})
+	if err != nil {
+		t.Fatalf("open an HTTP/2 connection: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if p := conn.ConnectionState().NegotiatedProtocol; p != "h2" {
+		t.Fatalf("the server negotiated %q, want h2", p)
+	}
+	if _, err := conn.Write(append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), h2Frame(h2Settings, 0)...)); err != nil {
+		t.Fatalf("send the HTTP/2 preface: %v", err)
+	}
+	// next reads one frame and acknowledges a SETTINGS frame, as a client must.
+	next := func() (byte, error) {
+		var head [9]byte
+		if _, err := io.ReadFull(conn, head[:]); err != nil {
+			return 0, err
+		}
+		length := int64(head[0])<<16 | int64(head[1])<<8 | int64(head[2])
+		if _, err := io.CopyN(io.Discard, conn, length); err != nil {
+			return 0, err
+		}
+		if head[3] == h2Settings && head[4]&h2Ack == 0 {
+			if _, err := conn.Write(h2Frame(h2Settings, h2Ack)); err != nil {
+				return 0, err
+			}
+		}
+		return head[3], nil
+	}
+	// The server's SETTINGS come first, once it serves the connection: from then on its
+	// shutdown reaches this connection.
+	if kind, err := next(); err != nil || kind != h2Settings {
+		t.Fatalf("the server's first HTTP/2 frame: type %#x, %v; want SETTINGS", kind, err)
+	}
+	goAway := make(chan error, 1)
+	go func() {
+		for {
+			kind, err := next()
+			if err != nil {
+				goAway <- fmt.Errorf("the connection ended with no GOAWAY: %w", err)
+				return
+			}
+			if kind == h2GoAway {
+				// A client with no stream open closes the connection on GOAWAY; the server
+				// would wait a second for it otherwise.
+				_ = conn.Close()
+				goAway <- nil
+				return
+			}
+		}
+	}()
+	return goAway
+}
+
 // A review in flight when the server is told to stop is answered (#1296): the server drains
-// its requests before it returns, and the API server's call does not fail closed.
+// its requests before it returns, and the API server's call does not fail closed. The rest of
+// the review is sent only once the server has sent GOAWAY, so it reaches a server that is past
+// the point where it would have cut the request.
 func TestBarrierServerAnswersTheReviewInFlightWhenItStops(t *testing.T) {
 	dir := t.TempDir()
 	cert := writeKeyPair(t, dir, 1)
 	s := startBarrierServer(t, dir)
+	goAway := awaitGoAway(t, s.cfg.webhookAddr, cert)
 	body := cleanupReview(t)
 	pr, pw := io.Pipe()
 	answer := make(chan struct{})
@@ -289,18 +365,26 @@ func TestBarrierServerAnswersTheReviewInFlightWhenItStops(t *testing.T) {
 	}
 	stopped := make(chan error, 1)
 	go func() { stopped <- s.stop(t) }()
-	// The server is not ready once it is told to stop; the request is still in flight.
-	plain := &http.Client{Timeout: 10 * time.Second}
-	waitUntil(t, "the server to report not ready", func() bool {
-		r, err := plain.Get("http://" + s.cfg.healthProbeAddr + "/readyz")
+	select {
+	case err := <-goAway:
 		if err != nil {
-			return true
+			t.Fatalf("the server stopped without draining its connections: %v", err)
 		}
-		r.Body.Close()
-		return r.StatusCode != http.StatusOK
-	})
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server sent no GOAWAY within 30s of being told to stop")
+	}
+	// The server is not ready once it is told to stop; the request is still in flight.
+	r, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://" + s.cfg.healthProbeAddr + "/readyz")
+	if err != nil {
+		t.Fatalf("the health server stopped while a review was in flight: %v", err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz answered HTTP %d while the server stops, want %d", r.StatusCode, http.StatusServiceUnavailable)
+	}
 	if _, err := pw.Write(body[len(body)/2:]); err != nil {
-		t.Fatal(err)
+		<-answer
+		t.Fatalf("the server cut the review in flight: %v (the rest of its body: %v)", postErr, err)
 	}
 	if err := pw.Close(); err != nil {
 		t.Fatal(err)

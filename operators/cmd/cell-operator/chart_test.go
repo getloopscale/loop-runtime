@@ -435,7 +435,7 @@ func TestChartLetsTheCellsWritersCreate(t *testing.T) {
 		want     bool
 	}{
 		{"system:serviceaccount:loop-runtime-system:loop-runtime-delivery-agent", releases, true},
-		{"system:serviceaccount:loop-runtime-system:loop-runtime-tenant-operator", cells, true},
+		{"system:serviceaccount:loop-runtime-system:loop-runtime-cell-registry-writer", cells, true},
 		{"system:serviceaccount:shop:app", releases, false},
 		// Without the minter, its identity is no writer.
 		{minter, secrets, false},

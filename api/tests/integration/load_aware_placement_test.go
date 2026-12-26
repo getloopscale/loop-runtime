@@ -30,7 +30,7 @@ func (f fixedCellUsage) CellUsage(context.Context) (map[string]placement.CellUsa
 func loadAwareHandler(t *testing.T, usage fixedCellUsage) *tenantprovisioning.Handler {
 	t.Helper()
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}, {CellID: provisioningCellB}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}, {CellID: provisioningCellB, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
@@ -39,7 +39,7 @@ func loadAwareHandler(t *testing.T, usage fixedCellUsage) *tenantprovisioning.Ha
 		WithEntryDemand(placement.Demand{CPUMillis: 500}).
 		WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool))
 	return tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker}, engine,
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // One cell runs a tenant's ten apps and the other two empty tenants: signups go to the

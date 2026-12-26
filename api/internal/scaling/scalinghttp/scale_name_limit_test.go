@@ -45,13 +45,11 @@ func scaleNamedIn(t *testing.T, progressive bool, body string) (*httptest.Respon
 
 // Scaling to zero makes a ScaledObject named "<project>-<app>-scaledobject", and KEDA
 // reconciles at most 63 characters of it. In project "shop" an app of 46 characters gives 64:
-// the request is refused before anything is saved, with how much to shorten. A request
-// without min scales to zero too.
+// the request is refused before anything is saved, with how much to shorten.
 func TestScaleRefusesScaleToZeroWhoseScaledObjectNameKEDACannotReconcile(t *testing.T) {
 	app := strings.Repeat("a", 46)
 	for name, body := range map[string]string{
-		"min 0":      `{"environment":"production","app":"` + app + `","min":0,"max":3}`,
-		"min absent": `{"environment":"production","app":"` + app + `","max":3}`,
+		"min 0": `{"environment":"production","app":"` + app + `","min":0,"max":3}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, applied := scaleNamed(t, body)

@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
 var errBusy = errors.New("placement busy")
@@ -21,6 +23,8 @@ type fakePlacement struct {
 	cell  string
 	err   error
 	asked bool
+	// committed is set once fn returned without error: the placement transaction committed.
+	committed bool
 }
 
 func (f *fakePlacement) AssignAndExecute(ctx context.Context, fn func(context.Context, string) error) error {
@@ -28,8 +32,38 @@ func (f *fakePlacement) AssignAndExecute(ctx context.Context, fn func(context.Co
 	if f.err != nil {
 		return f.err
 	}
-	return fn(ctx, f.cell)
+	if err := fn(ctx, f.cell); err != nil {
+		return err
+	}
+	f.committed = true
+	return nil
 }
+
+// ensuredTenant is one EnsureTenant call, with whether the placement had committed by then.
+type ensuredTenant struct {
+	tenantID       string
+	spec           ports.TenantCRSpec
+	afterPlacement bool
+}
+
+type fakeTenantCRs struct {
+	placement *fakePlacement
+	err       error
+	calls     []ensuredTenant
+}
+
+func (f *fakeTenantCRs) EnsureTenant(_ context.Context, tenantID string, spec ports.TenantCRSpec) error {
+	committed := f.placement != nil && f.placement.committed
+	f.calls = append(f.calls, ensuredTenant{tenantID: tenantID, spec: spec, afterPlacement: committed})
+	return f.err
+}
+
+type fakePlans struct {
+	plan string
+	err  error
+}
+
+func (f fakePlans) GetTenantPlan(context.Context, string) (string, error) { return f.plan, f.err }
 
 type fakeStore struct {
 	tenant Tenant
@@ -45,7 +79,12 @@ func (f *fakeStore) Provision(_ context.Context, cellID string, req Request) (Te
 
 func serve(t *testing.T, store *fakeStore, placement *fakePlacement, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewHandler(store, placement, func(err error) bool { return errors.Is(err, errBusy) },
+	return serveWith(t, store, placement, &fakeTenantCRs{placement: placement}, fakePlans{plan: "starter"}, body)
+}
+
+func serveWith(t *testing.T, store *fakeStore, placement *fakePlacement, crs *fakeTenantCRs, plans fakePlans, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	h := NewHandler(store, placement, crs, plans, func(err error) bool { return errors.Is(err, errBusy) },
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, Route, strings.NewReader(body)))
@@ -129,5 +168,85 @@ func TestHandlerMapsRefusals(t *testing.T) {
 		if c.code == "tenant_limit_reached" && (answer.Limit != 1 || answer.Current != 1) {
 			t.Errorf("limit answer = %+v, want limit 1 current 1", answer)
 		}
+	}
+}
+
+// A tenant gets its Tenant CR when it is created, on the cell the placement picked, so an
+// admin can pin it before its first project: the pin patches that CR. The CR is written
+// once the placement transaction committed, never inside it.
+func TestHandlerCreatesTheTenantCROnThePlacedCell(t *testing.T) {
+	placement := &fakePlacement{cell: "cell-1"}
+	crs := &fakeTenantCRs{placement: placement}
+	store := &fakeStore{tenant: Tenant{TenantID: "tn-0123456789abcdef", CellID: "cell-1", Created: true}}
+
+	rec := serveWith(t, store, placement, crs, fakePlans{plan: "pro"}, validBody)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status %d %s, want 201", rec.Code, rec.Body)
+	}
+	want := ensuredTenant{tenantID: "tn-0123456789abcdef", spec: ports.TenantCRSpec{Plan: "pro", CellID: "cell-1"}, afterPlacement: true}
+	if len(crs.calls) != 1 || crs.calls[0] != want {
+		t.Fatalf("EnsureTenant calls = %+v, want exactly %+v", crs.calls, want)
+	}
+}
+
+// The console retries a 503 with the same tenant id, which resolves to the tenant already
+// written: the retry still ensures the CR, with the cell the tenant has, so a CR that failed
+// the first time is created by the retry.
+func TestHandlerEnsuresTheTenantCRWhenTheTenantAlreadyExists(t *testing.T) {
+	placement := &fakePlacement{cell: "cell-0"}
+	crs := &fakeTenantCRs{placement: placement}
+	store := &fakeStore{tenant: Tenant{TenantID: "tn-0123456789abcdef", CellID: "cell-1", Created: false}}
+
+	rec := serveWith(t, store, placement, crs, fakePlans{plan: "starter"}, validBody)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d %s, want 200", rec.Code, rec.Body)
+	}
+	if len(crs.calls) != 1 || crs.calls[0].spec.CellID != "cell-1" {
+		t.Fatalf("EnsureTenant calls = %+v, want one on the tenant's own cell-1", crs.calls)
+	}
+}
+
+// A tenant whose CR could not be written, or whose plan could not be read, is answered
+// 503, which the console retries with the same request; no tenant is answered as ready.
+func TestHandlerAnswers503WhenTheTenantCRIsNotWritten(t *testing.T) {
+	cases := map[string]struct {
+		crErr     error
+		plans     fakePlans
+		wantCalls int
+	}{
+		"the CR write fails":  {crErr: errors.New("apiserver unavailable"), plans: fakePlans{plan: "starter"}, wantCalls: 1},
+		"the plan is unknown": {plans: fakePlans{plan: "platinum"}, wantCalls: 0},
+		"the plan read fails": {plans: fakePlans{err: errors.New("database down")}, wantCalls: 0},
+	}
+	for name, c := range cases {
+		placement := &fakePlacement{cell: "cell-1"}
+		crs := &fakeTenantCRs{placement: placement, err: c.crErr}
+		store := &fakeStore{tenant: Tenant{TenantID: "tn-0123456789abcdef", CellID: "cell-1", Created: true}}
+
+		rec := serveWith(t, store, placement, crs, c.plans, validBody)
+
+		var answer struct {
+			Code     string `json:"code"`
+			TenantID string `json:"tenant_id"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+		if rec.Code != http.StatusServiceUnavailable || answer.Code != "tenant_resource_unavailable" || answer.TenantID != "" {
+			t.Errorf("%s: %d %s, want 503 tenant_resource_unavailable with no tenant", name, rec.Code, rec.Body)
+		}
+		if len(crs.calls) != c.wantCalls {
+			t.Errorf("%s: EnsureTenant called %d times, want %d", name, len(crs.calls), c.wantCalls)
+		}
+	}
+}
+
+// A refused tenant has no CR to write.
+func TestHandlerWritesNoTenantCRForARefusedTenant(t *testing.T) {
+	placement := &fakePlacement{cell: "cell-1"}
+	crs := &fakeTenantCRs{placement: placement}
+	rec := serveWith(t, &fakeStore{err: ErrSlugTaken}, placement, crs, fakePlans{plan: "starter"}, validBody)
+	if rec.Code != http.StatusConflict || len(crs.calls) != 0 {
+		t.Fatalf("status %d, EnsureTenant calls %+v; want 409 and no call", rec.Code, crs.calls)
 	}
 }

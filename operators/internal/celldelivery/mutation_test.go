@@ -68,5 +68,131 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "an object held twice is read", Edits: []mutationtest.Edit{
 			{File: "snapshot.go", From: "if first, ok := held[id]; ok {", To: "if first, ok := held[id]; ok && false {"}},
 			CaughtBy: []string{"TestSnapshotThatBreaksTheFormatIsRefused"}, Cause: "for an object held twice"},
+		{Name: "a workload's fields are read on another unit", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Unit != loopruntimev1.OwnershipUnitWorkload && workloadFields {", To: "if r.Unit != loopruntimev1.OwnershipUnitWorkload && workloadFields && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "role_on_a_component"},
+		{Name: "steps are read on another unit", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Unit != loopruntimev1.OwnershipUnitCanary && r.Steps != nil {", To: "if r.Unit != loopruntimev1.OwnershipUnitCanary && r.Steps != nil && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "steps_on_a_workload"},
+		{Name: "a workload of any role is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleServer && r.Role != RoleWorker {", To: "if r.Role == \"\" {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "workload_of_another_role"},
+		{Name: "a workload without a floor is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.MinReplicas == nil || *r.MinReplicas < 0 {", To: "if r.MinReplicas != nil && *r.MinReplicas < 0 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "workload_without_a_floor"},
+		{Name: "a negative floor is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.MinReplicas == nil || *r.MinReplicas < 0 {", To: "if r.MinReplicas == nil {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "negative_floor"},
+		{Name: "a server with a floor is delivered directly to scale to zero", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas != 0 {", To: "if r.Role != RoleServer {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "scale_to_zero_with_a_floor"},
+		{Name: "a server is delivered directly as a worker", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleWorker {\n\t\t\t\treturn invalid(\"workload %s: delivered directly as a worker", To: "if false {\n\t\t\t\treturn invalid(\"workload %s: delivered directly as a worker"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_server_delivered_as_a_worker"},
+		{Name: "a workload at zero is progressive", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas < 1 {", To: "if r.Role != RoleServer {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "progressive_at_zero"},
+		{Name: "a worker is progressive", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Role != RoleServer || *r.MinReplicas < 1 {", To: "if *r.MinReplicas < 1 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "progressive_worker"},
+		{Name: "a progressive workload has a direct reason", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.DirectReason != \"\" {\n\t\t\treturn invalid(\"workload %s: a progressive", To: "if false {\n\t\t\treturn invalid(\"workload %s: a progressive"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "progressive_with_a_direct_reason"},
+		{Name: "a progressive workload without a canary is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if _, ok := canaryOf[r.Name]; !ok {", To: "if _, ok := canaryOf[r.Name]; !ok && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "progressive_without_a_canary"},
+		{Name: "a workload of any delivery is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\tdefault:\n\t\treturn invalid(\"workload %s: delivery %q", To: "\tdefault:\n\t\treturn nil\n\t\treturn invalid(\"workload %s: delivery %q"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "workload_without_a_delivery"},
+		{Name: "steps that do not start at 0 are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.Steps) < 2 || r.Steps[0] != 0 || r.Steps[len(r.Steps)-1] != 100 {", To: "if len(r.Steps) < 2 || r.Steps[len(r.Steps)-1] != 100 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "steps_that_do_not_start_at_0"},
+		{Name: "steps that do not end at 100 are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.Steps) < 2 || r.Steps[0] != 0 || r.Steps[len(r.Steps)-1] != 100 {", To: "if len(r.Steps) < 2 || r.Steps[0] != 0 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "steps_that_do_not_end_at_100"},
+		{Name: "steps that are not ascending are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if r.Steps[i] <= r.Steps[i-1] {", To: "if r.Steps[i] < r.Steps[i-1] {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_step_repeated"},
+		{Name: "a canary of another unit is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\tdefault:\n\t\t\treturn \"\", invalid(\"canary %s refers to %s root", To: "\t\tdefault:\n\t\t\tcontinue\n\t\t\treturn \"\", invalid(\"canary %s refers to %s root"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "canary_of_a_component"},
+		{Name: "a canary without routes is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if routes == \"\" {\n\t\treturn \"\", invalid(\"canary %s refers to no routes\"", To: "if false {\n\t\treturn \"\", invalid(\"canary %s refers to no routes\""}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "canary_without_routes"},
+		{Name: "a canary of a direct workload is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if w := known[workloads[0]]; w.Delivery != DeliveryProgressive {", To: "if w := known[workloads[0]]; false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "canary_of_a_direct_workload"},
+		{Name: "two canaries promote one workload", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if other, ok := canaryOf[workload]; ok {", To: "if other, ok := canaryOf[workload]; ok && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "two_canaries_of_one_workload"},
+		{Name: "a floor the objects do not hold is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if *r.MinReplicas != floor {", To: "if *r.MinReplicas != floor && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_floor_the_Deployment_does_not_hold"},
+		{Name: "the floor of a ScaledObject is taken from the Deployment", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(scaled) == 1 {", To: "if false {"}},
+			CaughtBy: []string{"TestWorkloadFloorIsTheScaledObjects"}, Cause: "a floor of 3 under a ScaledObject"},
+		{Name: "a direct workload without a reason is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\tcase DirectEnvironment:\n", To: "\t\tcase DirectEnvironment, \"\":\n"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "direct_without_a_reason"},
+		{Name: "an environment both runs canaries and runs none", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if environment != \"\" && other != \"\" {", To: "if environment != \"\" && other != \"\" && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "no_canary_beside_canaries"},
+		{Name: "a canary that weighs part of its routes is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if !slices.Equal(r.RefersTo, want) {", To: "if !slices.Equal(r.RefersTo, want) && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_that_leaves_a_domain_out"},
+		{Name: "a canary weighs the domains of other routes", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if root.Unit == loopruntimev1.OwnershipUnitDomain && slices.Contains(root.RefersTo, routes) {", To: "if root.Unit == loopruntimev1.OwnershipUnitDomain {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_of_a_domain_of_other_routes"},
+		{Name: "a workload of any number of Deployments and ScaledObjects is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(deployments) != 1 || len(scaled) > 1 {", To: "if len(deployments) == 0 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_workload_of_two_Deployments"},
+		{Name: "a ScaledObject of another Deployment is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if target != deployment.GetName() || (kind != \"\" && kind != \"Deployment\") || (apiVersion", To: "if (kind != \"\" && kind != \"Deployment\") || (apiVersion"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_Deployment"},
+		{Name: "routes of any number of workloads are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitWorkload {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "routes_of_no_workload"},
+		{Name: "a domain of any routes is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(r.RefersTo) != 1 || known[r.RefersTo[0]].Unit != loopruntimev1.OwnershipUnitRoutes {", To: "if false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_domain_of_no_routes"},
+		{Name: "a canary that leaves a route unweighed is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(stable) == 0 || !slices.Equal(stable, weighted) {", To: "if len(stable) == 0 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_that_leaves_a_domain's_route_unweighed"},
+		{Name: "a weighted route to any backend is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(svc) != 2 || svc[\"kind\"] != \"TraefikService\" || svc[\"name\"] != c.Name {", To: "if svc[\"name\"] != c.Name {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_weighted_route_to_a_Service"},
+		{Name: "weighted routes to two TraefikServices are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "|| svc[\"name\"] != c.Name {", To: "|| svc[\"name\"] == \"\" {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "weighted_routes_to_two_TraefikServices"},
+		{Name: "a canary holds any kind", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\t\tcase o.Root == c.Name:\n\t\t\t\treturn invalid(", To: "\t\t\tcase o.Root == c.Name:\n\t\t\t\tcontinue\n\t\t\t\treturn invalid("}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_canary_that_holds_a_Service"},
+		{Name: "a ScaledObject of another API is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: " || (apiVersion != \"\" && apiVersion != \"apps/v1\") {", To: " {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_API"},
+		{Name: "a ScaledObject of any name is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if want := scalebounds.ScaledObjectName(deployment.GetName()); so.GetName() != want {", To: "if want := scalebounds.ScaledObjectName(deployment.GetName()); false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_of_another_name"},
+		{Name: "a canary reads routes of no workload", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\tif len(workloads) != 1 {\n\t\treturn \"\", invalid(\"canary %s weighs the routes", To: "\tif false {\n\t\treturn \"\", invalid(\"canary %s weighs the routes"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "routes_of_no_workload_before_their_canary"},
+		{Name: "two routes of one workload are read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if other, taken := routesOf[r.RefersTo[0]]; taken {", To: "if other, taken := routesOf[r.RefersTo[0]]; taken && false {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_second_routes_of_a_canary's_workload"},
+		{Name: "a weighted route of any priority is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if weightedLow <= stableTop {", To: "if weightedLow < stableTop {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_weighted_route_behind_the_stable_one"},
+		{Name: "only the rules of a weighted route are compared", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\tspec[\"routes\"] = bares\n", To: "\t\tspec = map[string]any{\"routes\": bares}\n"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_weighted_route_on_fewer_entry_points"},
+		{Name: "a canary of no rules is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if len(routes) == 0 {\n\t\t\t\t\treturn invalid(\"canary %s: IngressRoute %s weighs no route\"", To: "if false {\n\t\t\t\t\treturn invalid(\"canary %s: IngressRoute %s weighs no route\""}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "routes_without_rules"},
+		{Name: "a canary of two AnalysisTemplates is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "if templates++; templates > 1 {", To: "if templates++; templates > 2 {"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "two_AnalysisTemplates"},
+		{Name: "a ScaledObject target of any type is read", Edits: []mutationtest.Edit{
+			{File: "snapshot.go", From: "\t\t\t\tif err != nil {\n\t\t\t\t\treturn invalid(\"workload %s: ScaledObject %s: scaleTargetRef", To: "\t\t\t\tif false {\n\t\t\t\t\treturn invalid(\"workload %s: ScaledObject %s: scaleTargetRef"}},
+			CaughtBy: []string{"TestSnapshotUnitFieldsAreChecked"}, Cause: "a_ScaledObject_target_that_is_not_a_string"},
 	})
 }

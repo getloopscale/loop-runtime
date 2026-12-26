@@ -11,9 +11,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode"
 
 	sigsyaml "sigs.k8s.io/yaml"
 )
@@ -28,13 +31,31 @@ import (
 // app of the render is one component with its units:
 //
 //	component  <project>-<app>            no objects; lives as long as the app
-//	workload   <project>-<app>-workload   what the pods run, and the objects that scale them
-//	routes     <project>-<app>-routes     the app's Service and its default route (servers only)
+//	workload   <project>-<app>-workload   what the pods run, the app's Service, and the objects
+//	                                      that scale them
+//	routes     <project>-<app>-routes     the app's default route (servers only)
 //	domain     the custom domain's route  one per custom domain of the app
+//	canary     <project>-<app>-canary     the weighted routes and the analysis of a canary
 //
 // A domain refers to the routes, the routes to the workload and the workload to the
-// component. A root's content is the digest of what the unit runs: the cell reuses a root
-// whose name and content a later revision repeats.
+// component; a canary refers to the routes and the domains of its app. A root's content is
+// the digest of what the unit runs: the cell reuses a root whose name and content a later
+// revision repeats.
+//
+// The objects carry base names: the Deployment and the Service are <project>-<app>, and the
+// routes name that Service. The cell gives each workload instance names of its own and
+// rewrites those references to the instance that serves (#1505), so a candidate is prepared
+// beside the confirmed instance.
+//
+// A canary is the cell's (#1302): two Deployments, the confirmed and the candidate, each with
+// its Service, and a TraefikService that weighs the two, which the operator alone writes and
+// the snapshot does not hold. A stable route of priority 10 goes straight to the confirmed
+// Service, so the served path never depends on the weighted object; the canary unit's
+// weighted route, the stable one with priority 20 and the TraefikService as its backend, wins
+// while it is served. In a progressive environment every server with a positive floor is
+// delivered by canary; a server that scales to zero and a worker are delivered directly, and
+// their workload says why (§6.8 of the plan). Every direct workload says why, so the cell
+// never guesses whether its environment runs canaries.
 
 // SnapshotSchemaVersion is the version of the snapshot this renderer produces.
 const SnapshotSchemaVersion = 1
@@ -56,15 +77,37 @@ const (
 	snapshotUnitWorkload  = "workload"
 	snapshotUnitRoutes    = "routes"
 	snapshotUnitDomain    = "domain"
+	snapshotUnitCanary    = "canary"
 )
+
+// The delivery of a workload: the operator runs a canary for a progressive one only.
+const (
+	snapshotDeliveryDirect      = "direct"
+	snapshotDeliveryProgressive = "progressive"
+	// The reasons a workload is delivered directly: its environment runs no canary, or, in
+	// one that does, the workload scales to zero or is a worker.
+	snapshotDirectEnvironment = "environment"
+	snapshotDirectScaleToZero = "scaleToZero"
+	snapshotDirectWorker      = "worker"
+)
+
+// The priorities of an app's routes. The weighted route of a canary wins over the stable one
+// of the same rule while Traefik serves it, and the stable route serves when it does not.
+const (
+	stableRoutePriority   = 10
+	weightedRoutePriority = 20
+)
+
+// canaryAnalysisArg is the argument of a canary's AnalysisTemplate that names the candidate
+// it measures: the Traefik service of the candidate's Service, <namespace>-<service>-<port>
+// @kubernetescrd. The operator fills it when it creates the AnalysisRun of a step, because
+// only the cell knows the candidate instance's Service.
+const canaryAnalysisArg = "traefik-service"
 
 // customDomainAnnotation marks the objects the renderer makes for a custom domain.
 const customDomainAnnotation = "runtime.getloopscale.com/custom-domain"
 
 var (
-	// ErrSnapshotUnsupported is a render the snapshot cannot carry: a canary renders an Argo
-	// Rollout, which the cell does not deliver.
-	ErrSnapshotUnsupported = errors.New("the render cannot be delivered as a snapshot")
 	// ErrSnapshotInvalid is a render whose snapshot would break the format: a root name that
 	// is not a DNS label, an object of a kind no unit holds, a number that is not an integer.
 	ErrSnapshotInvalid = errors.New("the render does not make a valid snapshot")
@@ -79,7 +122,7 @@ var snapshotUnitOfKind = map[string]string{
 	"Deployment":          snapshotUnitWorkload,
 	"PodDisruptionBudget": snapshotUnitWorkload,
 	"ScaledObject":        snapshotUnitWorkload,
-	"Service":             snapshotUnitRoutes,
+	"Service":             snapshotUnitWorkload,
 	"Certificate":         snapshotUnitRoutes,
 	"Middleware":          snapshotUnitRoutes,
 	"IngressRoute":        snapshotUnitRoutes,
@@ -96,8 +139,8 @@ var snapshotUnitOfKind = map[string]string{
 //     build's first render has none, and a later render of the same build for scale or a
 //     domain names its release.
 //
-// The other objects of the workload (its PodDisruptionBudget and ScaledObject) are not in
-// the digest: they are applied to the instance that runs, whatever their values.
+// The other objects of the workload (its Service, PodDisruptionBudget and ScaledObject) are
+// not in the digest: they are applied to the instance that runs, whatever their values.
 var workloadDigestExcludes = [][]string{
 	{"spec", "replicas"},
 	{"metadata", "annotations", "runtime.getloopscale.com/release-id"},
@@ -111,11 +154,26 @@ type snapshot struct {
 	Objects       []snapshotObject `json:"objects"`
 }
 
+// snapshotRoot is one unit. The fields after refersTo belong to one unit each, and the
+// encoding leaves them out elsewhere: the order of the fields is the order the cell's
+// celldelivery.SnapshotRoot declares, which its canonical encoding follows.
 type snapshotRoot struct {
 	Name     string   `json:"name"`
 	Unit     string   `json:"unit"`
 	Content  string   `json:"content"`
 	RefersTo []string `json:"refersTo"`
+	// Role is a workload's: server or worker.
+	Role string `json:"role,omitempty"`
+	// MinReplicas is a workload's floor, the fewest replicas the scale admission lets it
+	// run: its ScaledObject's minimum when it has one, its replicas otherwise.
+	MinReplicas *int64 `json:"minReplicas,omitempty"`
+	// Delivery is a workload's: direct or progressive.
+	Delivery string `json:"delivery,omitempty"`
+	// DirectReason is why a workload is delivered directly: environment, scaleToZero or
+	// worker.
+	DirectReason string `json:"directReason,omitempty"`
+	// Steps are a canary's: the candidate's weight at each step, from 0 to 100.
+	Steps []int64 `json:"steps,omitempty"`
 }
 
 type snapshotObject struct {
@@ -134,26 +192,36 @@ type componentIdentity struct {
 // bytes the outbox records, whose SHA-256 is the revision's snapshot digest. One input gives
 // one sequence of bytes, whatever the order of its apps and domains.
 func RenderSnapshot(input RenderInput) ([]byte, error) {
-	if input.ProgressiveDelivery {
-		return nil, fmt.Errorf("%w: progressive delivery renders an Argo Rollout", ErrSnapshotUnsupported)
-	}
 	if len(input.Apps) == 0 {
 		return nil, fmt.Errorf("%w: a render without apps has no units", ErrSnapshotInvalid)
 	}
-	perApp, shared, err := renderAppDocs(input)
+	// The workloads, Services and routes are the direct path's in every environment: the
+	// canary is the cell's, not an Argo Rollout. ProgressiveDelivery decides only which
+	// servers get a canary unit.
+	progressive := input.ProgressiveDelivery
+	direct := input
+	direct.ProgressiveDelivery = false
+	perApp, shared, err := renderAppDocs(direct)
 	if err != nil {
 		return nil, err
 	}
+	scope, err := newRenderScope(direct)
+	if err != nil {
+		return nil, err
+	}
+	host := -1
 	if len(shared) > 0 {
-		host := sharedRoutesHost(input)
-		if host < 0 {
+		if host = sharedRoutesHost(input); host < 0 {
 			return nil, fmt.Errorf("%w: the environment's shared routing has no app behind the interceptor", ErrSnapshotInvalid)
 		}
-		perApp[host] = append(slices.Clone(perApp[host]), shared...)
 	}
 	s := snapshot{SchemaVersion: SnapshotSchemaVersion, Roots: []snapshotRoot{}, Objects: []snapshotObject{}}
 	for i, docs := range perApp {
-		roots, objects, err := appSnapshot(input.ProjectID, input.Apps[i], docs)
+		var hosted []K8sDoc
+		if i == host {
+			hosted = shared
+		}
+		roots, objects, err := appSnapshot(scope, progressive, input.Apps[i], docs, hosted)
 		if err != nil {
 			return nil, fmt.Errorf("manifests: app %q: %w", input.Apps[i].Name, err)
 		}
@@ -170,6 +238,19 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		}
 	}
 	slices.SortFunc(s.Objects, compareSnapshotObjects)
+	// The render refuses an object named twice; the canary's objects are named after the
+	// routes of the app, and could take the name of another app's object.
+	held := map[[2]string]bool{}
+	for _, o := range s.Objects {
+		id := [2]string{objectString(o.Manifest, "apiVersion") + "/" + objectString(o.Manifest, "kind"), objectName(o.Manifest)}
+		if held[id] {
+			return nil, fmt.Errorf("%w: two objects are %s %s", ErrSnapshotInvalid, id[0], id[1])
+		}
+		held[id] = true
+	}
+	if err := checkTraefikBackends(s.Objects); err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(s)
 	if err != nil {
 		return nil, fmt.Errorf("manifests: encode the snapshot: %w", err)
@@ -178,6 +259,70 @@ func RenderSnapshot(input RenderInput) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotTooLarge, len(raw), MaxSnapshotBytes)
 	}
 	return raw, nil
+}
+
+// checkTraefikBackends refuses two TraefikService backends of the routes that Traefik takes for
+// one. Traefik's Kubernetes CRD provider names a TraefikService by its namespace and name joined
+// and normalized: every run of characters that are not letters or digits becomes one '-'
+// (provider.Normalize of Traefik v3.8.2, without safeNaming, which the cell's chart leaves off).
+// shop-cart-v2-canary and shop-cart--v2-canary would be one weighted service. A Service backend
+// is named with its port and a digest of its configuration, which keeps two apart.
+func checkTraefikBackends(objects []snapshotObject) error {
+	byKey := map[string]string{}
+	for _, o := range objects {
+		if objectString(o.Manifest, "kind") != "IngressRoute" {
+			continue
+		}
+		meta, _ := o.Manifest["metadata"].(map[string]any)
+		namespace := objectString(meta, "namespace")
+		for _, r := range ingressRoutes(o.Manifest) {
+			services, _ := r["services"].([]any)
+			for _, svc := range services {
+				m, _ := svc.(map[string]any)
+				kind, name := objectString(m, "kind"), objectString(m, "name")
+				if kind != "TraefikService" {
+					continue
+				}
+				ns := objectString(m, "namespace")
+				if ns == "" {
+					ns = namespace
+				}
+				id := kind + " " + ns + "/" + name
+				key := kind + " " + traefikNormalize(ns+"-"+name)
+				if other, ok := byKey[key]; ok && other != id {
+					return fmt.Errorf("%w: Traefik takes %s and %s for one backend", ErrSnapshotInvalid, other, id)
+				}
+				byKey[key] = id
+			}
+		}
+	}
+	return nil
+}
+
+// traefikNormalize is Traefik's provider.Normalize: the runs of letters and digits of name,
+// joined by '-'.
+func traefikNormalize(name string) string {
+	return strings.Join(strings.FieldsFunc(name, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsNumber(c) }), "-")
+}
+
+// SnapshotOperatorLevel is the operator level a snapshot requires, which the API records
+// beside the revision (spec.operatorLevel, formal/delivery/OperatorUpgrade.tla): 2 when a
+// canary unit is in it, which an operator that runs no canary must not act on, 1 otherwise.
+// It reads the bytes alone, so the same snapshot always requires the same level.
+func SnapshotOperatorLevel(raw []byte) (int, error) {
+	var s snapshot
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return 0, fmt.Errorf("%w: %w", ErrSnapshotInvalid, err)
+	}
+	if s.SchemaVersion != SnapshotSchemaVersion {
+		return 0, fmt.Errorf("%w: schema version %d, this renderer writes %d", ErrSnapshotInvalid, s.SchemaVersion, SnapshotSchemaVersion)
+	}
+	for _, r := range s.Roots {
+		if r.Unit == snapshotUnitCanary {
+			return 2, nil
+		}
+	}
+	return 1, nil
 }
 
 // sharedRoutesHost is the index of the app whose routes unit holds the documents the
@@ -194,9 +339,10 @@ func sharedRoutesHost(input RenderInput) int {
 	return host
 }
 
-// appSnapshot is the roots of one app and its objects, each under its unit.
-func appSnapshot(projectID string, app AppManifestInput, docs []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
-	component := resourceName(projectID, app.Name)
+// appSnapshot is the roots of one app and its objects, each under its unit. hosted are the
+// documents the environment's apps share that hang from this app's routes.
+func appSnapshot(ri renderScope, progressive bool, app AppManifestInput, docs, hosted []K8sDoc) ([]snapshotRoot, []snapshotObject, error) {
+	component := resourceName(ri.ProjectID, app.Name)
 	workload, routes := component+"-workload", component+"-routes"
 	appType := ServiceTypeServer
 	if app.Type == ServiceTypeWorker {
@@ -209,6 +355,9 @@ func appSnapshot(projectID string, app AppManifestInput, docs []K8sDoc) ([]snaps
 		m, err := snapshotManifest(doc)
 		if err != nil {
 			return nil, nil, err
+		}
+		if m["kind"] == "IngressRoute" {
+			setRoutePriority(m, stableRoutePriority)
 		}
 		root := ""
 		if domain, ok := customDomainOf(m); ok {
@@ -228,6 +377,14 @@ func appSnapshot(projectID string, app AppManifestInput, docs []K8sDoc) ([]snaps
 		}
 		objects = append(objects, snapshotObject{Root: root, Manifest: m})
 	}
+	for _, doc := range hosted {
+		m, err := snapshotManifest(doc)
+		if err != nil {
+			return nil, nil, err
+		}
+		routeObjects = append(routeObjects, m)
+		objects = append(objects, snapshotObject{Root: routes, Manifest: m})
+	}
 
 	componentContent, err := digestJSON(componentIdentity{App: app.Name, Type: appType})
 	if err != nil {
@@ -237,9 +394,27 @@ func appSnapshot(projectID string, app AppManifestInput, docs []K8sDoc) ([]snaps
 	if err != nil {
 		return nil, nil, err
 	}
+	floor, err := workloadFloor(workloadObjects)
+	if err != nil {
+		return nil, nil, err
+	}
+	delivery, reason := snapshotDeliveryDirect, ""
+	switch {
+	case !progressive:
+		reason = snapshotDirectEnvironment
+	case appType == ServiceTypeWorker:
+		reason = snapshotDirectWorker
+	case isScaleToZero(app.Autoscaling):
+		reason = snapshotDirectScaleToZero
+	default:
+		delivery = snapshotDeliveryProgressive
+	}
 	roots := []snapshotRoot{
 		{Name: component, Unit: snapshotUnitComponent, Content: componentContent, RefersTo: []string{}},
-		{Name: workload, Unit: snapshotUnitWorkload, Content: workloadContent, RefersTo: []string{component}},
+		{
+			Name: workload, Unit: snapshotUnitWorkload, Content: workloadContent, RefersTo: []string{component},
+			Role: appType, MinReplicas: &floor, Delivery: delivery, DirectReason: reason,
+		},
 	}
 	if len(routeObjects) > 0 {
 		content, err := objectsDigest(routeObjects)
@@ -255,12 +430,207 @@ func appSnapshot(projectID string, app AppManifestInput, docs []K8sDoc) ([]snaps
 		}
 		roots = append(roots, snapshotRoot{Name: name, Unit: snapshotUnitDomain, Content: content, RefersTo: []string{routes}})
 	}
+	if delivery == snapshotDeliveryProgressive {
+		root, canaryObjects, err := canaryUnit(ri, app, routes, objects, domains)
+		if err != nil {
+			return nil, nil, err
+		}
+		roots = append(roots, root)
+		objects = append(objects, canaryObjects...)
+	}
 	for _, r := range roots {
 		if len(r.Name) > 63 || !snapshotRootName.MatchString(r.Name) {
 			return nil, nil, fmt.Errorf("%w: unit name %q is not a DNS label of at most 63 characters", ErrSnapshotInvalid, r.Name)
 		}
 	}
 	return roots, objects, nil
+}
+
+// canaryContent is what a canary's content digests: its objects and its steps.
+type canaryContent struct {
+	Objects []map[string]any `json:"objects"`
+	Steps   []int64          `json:"steps"`
+}
+
+// canaryUnit is the canary of a server: a weighted route for each stable route of the app,
+// its default one and one per custom domain, and the analysis when Prometheus is there.
+func canaryUnit(ri renderScope, app AppManifestInput, routes string, objects []snapshotObject, domains map[string][]map[string]any) (snapshotRoot, []snapshotObject, error) {
+	component := resourceName(ri.ProjectID, app.Name)
+	name := component + "-canary"
+	refersTo := []string{routes}
+	for domain := range domains {
+		refersTo = append(refersTo, domain)
+	}
+	slices.Sort(refersTo)
+	var held []map[string]any
+	for _, o := range objects {
+		if o.Manifest["kind"] == "IngressRoute" && (o.Root == routes || domains[o.Root] != nil) {
+			held = append(held, weightedRoute(o.Manifest, name))
+		}
+	}
+	if len(held) == 0 {
+		return snapshotRoot{}, nil, fmt.Errorf("%w: a canary of %s without a route to weigh", ErrSnapshotInvalid, component)
+	}
+	if ri.PrometheusAddress != "" {
+		m, err := snapshotManifestOf(buildCanaryAnalysis(ri, app, name))
+		if err != nil {
+			return snapshotRoot{}, nil, err
+		}
+		held = append(held, m)
+	}
+	steps := canarySnapshotSteps(ri.Plan)
+	sorted := slices.Clone(held)
+	slices.SortFunc(sorted, func(a, b map[string]any) int {
+		return compareSnapshotObjects(snapshotObject{Manifest: a}, snapshotObject{Manifest: b})
+	})
+	content, err := digestJSON(canaryContent{Objects: sorted, Steps: steps})
+	if err != nil {
+		return snapshotRoot{}, nil, err
+	}
+	out := make([]snapshotObject, 0, len(held))
+	for _, m := range held {
+		out = append(out, snapshotObject{Root: name, Manifest: m})
+	}
+	return snapshotRoot{Name: name, Unit: snapshotUnitCanary, Content: content, RefersTo: refersTo, Steps: steps}, out, nil
+}
+
+// weightedRoute is the weighted route of the stable route stable: the same hosts, entry
+// points, middlewares and TLS, named after it with -canary, at the weighted priority, to the
+// TraefikService weighted.
+func weightedRoute(stable map[string]any, weighted string) map[string]any {
+	m := deepCopyJSON(stable).(map[string]any)
+	meta := m["metadata"].(map[string]any)
+	meta["name"] = objectName(stable) + "-canary"
+	// The route is the canary's, not the domain's: the cell must not take it for one.
+	if annotations, ok := meta["annotations"].(map[string]any); ok {
+		delete(annotations, customDomainAnnotation)
+		if len(annotations) == 0 {
+			delete(meta, "annotations")
+		}
+	}
+	setRoutePriority(m, weightedRoutePriority)
+	for _, r := range ingressRoutes(m) {
+		r["services"] = []any{map[string]any{"kind": "TraefikService", "name": weighted}}
+	}
+	return m
+}
+
+func ingressRoutes(m map[string]any) []map[string]any {
+	spec, _ := m["spec"].(map[string]any)
+	list, _ := spec["routes"].([]any)
+	out := make([]map[string]any, 0, len(list))
+	for _, r := range list {
+		if route, ok := r.(map[string]any); ok {
+			out = append(out, route)
+		}
+	}
+	return out
+}
+
+func setRoutePriority(m map[string]any, priority int64) {
+	for _, r := range ingressRoutes(m) {
+		r["priority"] = json.Number(strconv.FormatInt(priority, 10))
+	}
+}
+
+// buildCanaryAnalysis is the AnalysisTemplate of a canary: the success rate of the candidate
+// the operator names in canaryAnalysisArg.
+func buildCanaryAnalysis(ri renderScope, app AppManifestInput, name string) analysisTemplate {
+	return analysisTemplate{
+		APIVersion: "argoproj.io/v1alpha1",
+		Kind:       "AnalysisTemplate",
+		Metadata:   k8sMetadata{Name: name, Namespace: ri.ns, Labels: commonLabels(ri, app)},
+		Spec: analysisTemplateSpec{
+			Args:    []analysisTemplateArg{{Name: canaryAnalysisArg}},
+			Metrics: []analysisTemplateMetric{canarySuccessRate(ri, "{{args."+canaryAnalysisArg+"}}")},
+		},
+	}
+}
+
+// canarySnapshotSteps are the candidate's weights at each step of a canary of plan: 0, the
+// weights of the plan's steps, and 100.
+func canarySnapshotSteps(plan string) []int64 {
+	steps := []int64{0}
+	for _, step := range canaryStepsForPlan(plan, "") {
+		if step.SetWeight != nil {
+			steps = append(steps, int64(*step.SetWeight))
+		}
+	}
+	return append(steps, 100)
+}
+
+// workloadFloor is the fewest replicas the scale admission lets a workload run
+// (operators/internal/scalebounds, BoundsOf): its ScaledObject's minReplicaCount, 0 when it
+// is not set, or else its Deployment's replicas.
+func workloadFloor(objects []map[string]any) (int64, error) {
+	count := func(m map[string]any, field string) (int64, bool, error) {
+		spec, _ := m["spec"].(map[string]any)
+		v, ok := spec[field]
+		if !ok {
+			return 0, false, nil
+		}
+		n, isNumber := v.(json.Number)
+		if !isNumber {
+			return 0, false, fmt.Errorf("%w: %s %s: spec.%s is %v", ErrSnapshotInvalid, m["kind"], objectName(m), field, v)
+		}
+		i, err := n.Int64()
+		if err != nil || i < 0 {
+			return 0, false, fmt.Errorf("%w: %s %s: spec.%s is %v", ErrSnapshotInvalid, m["kind"], objectName(m), field, v)
+		}
+		return i, true, nil
+	}
+	for _, m := range objects {
+		if m["kind"] == "ScaledObject" {
+			// KEDA reconciles a ScaledObject of at most MaxScaledObjectName characters, and the
+			// cell reads its counts as int32 (scalebounds.BoundsOf).
+			if name := objectName(m); len(name) > MaxScaledObjectName {
+				return 0, fmt.Errorf("%w: ScaledObject %s has %d characters, KEDA reconciles at most %d", ErrSnapshotInvalid, name, len(name), MaxScaledObjectName)
+			}
+			for _, field := range []string{"maxReplicaCount", "idleReplicaCount"} {
+				if n, _, err := count(m, field); err != nil || n > math.MaxInt32 {
+					return 0, fmt.Errorf("%w: ScaledObject %s: spec.%s is not a replica count (%d, %v)", ErrSnapshotInvalid, objectName(m), field, n, err)
+				}
+			}
+			n, _, err := count(m, "minReplicaCount")
+			if err == nil && n > math.MaxInt32 {
+				err = fmt.Errorf("%w: ScaledObject %s: spec.minReplicaCount %d is not a replica count", ErrSnapshotInvalid, objectName(m), n)
+			}
+			// KEDA's CRD refuses a minimum above the maximum.
+			if maximum, set, _ := count(m, "maxReplicaCount"); err == nil && set && n > maximum {
+				err = fmt.Errorf("%w: ScaledObject %s: minReplicaCount %d is above maxReplicaCount %d", ErrSnapshotInvalid, objectName(m), n, maximum)
+			}
+			return n, err
+		}
+	}
+	for _, m := range objects {
+		if m["kind"] == "Deployment" {
+			n, ok, err := count(m, "replicas")
+			if err == nil && n > math.MaxInt32 {
+				err = fmt.Errorf("%w: Deployment %s: spec.replicas %d is not a replica count", ErrSnapshotInvalid, objectName(m), n)
+			}
+			if err == nil && !ok {
+				err = fmt.Errorf("%w: Deployment %s has neither replicas nor a ScaledObject", ErrSnapshotInvalid, objectName(m))
+			}
+			return n, err
+		}
+	}
+	return 0, fmt.Errorf("%w: a workload without a Deployment", ErrSnapshotInvalid)
+}
+
+func objectString(m map[string]any, key string) string { s, _ := m[key].(string); return s }
+
+func objectName(m map[string]any) string {
+	meta, _ := m["metadata"].(map[string]any)
+	return objectString(meta, "name")
+}
+
+// snapshotManifestOf is a document the snapshot builds itself, as snapshotManifest reads one.
+func snapshotManifestOf(v any) (map[string]any, error) {
+	raw, err := sigsyaml.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("manifests: marshal %T: %w", v, err)
+	}
+	return snapshotManifest(K8sDoc{YAML: string(raw)})
 }
 
 // snapshotManifest is a rendered document as the snapshot holds it: its JSON, numbers kept

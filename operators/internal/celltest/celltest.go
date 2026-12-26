@@ -44,7 +44,7 @@ const (
 	RouterNamespace = "traefik"
 	AgentSA         = "loop-runtime-delivery-agent"
 	OperatorSA      = "loop-runtime-delivery-operator"
-	RegistrySA      = "loop-runtime-tenant-operator"
+	RegistrySA      = "loop-runtime-cell-registry-writer"
 )
 
 // Cell is one envtest API server with the cell's delivery contract installed.
@@ -160,11 +160,13 @@ func CellCRDs(t testing.TB) []*apiextensionsv1.CustomResourceDefinition {
 	return crds
 }
 
-// DeliveryContract renders the admission policies and RBAC of cell delivery.
+// DeliveryContract renders the admission policies and RBAC of cell delivery, and the policies
+// that hold the cell's registry to its writer.
 func DeliveryContract(t testing.TB) []*unstructured.Unstructured {
 	t.Helper()
 	objs := HelmTemplate(t, "admission-policies", filepath.Join(ChartsDir(), "loop-runtime-admission-policies"),
-		"--show-only", "templates/vap-cell-delivery.yaml", "--show-only", "templates/rbac-cell-delivery.yaml")
+		"--show-only", "templates/vap-cell-delivery.yaml", "--show-only", "templates/vap-cell-registry.yaml",
+		"--show-only", "templates/rbac-cell-delivery.yaml")
 	if len(objs) == 0 {
 		t.Fatal("the chart rendered no delivery contract (vaps.cellDelivery off?)")
 	}

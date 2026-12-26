@@ -727,6 +727,114 @@ func TestHoldTheNamespaceControllerHasNotDeletedIsNoProof(t *testing.T) {
 	}
 }
 
+// foreignHoldFinalizer is a finalizer of someone other than the operator.
+const foreignHoldFinalizer = "example.com/hold"
+
+// addHoldFinalizer adds finalizer to the hold of ns, as a writer with RBAC on RoleBindings in
+// the namespace could.
+func addHoldFinalizer(t *testing.T, ns, finalizer string) {
+	t.Helper()
+	rb := holdOf(t, ns)
+	rb.Finalizers = append(rb.Finalizers, finalizer)
+	if err := admin.Update(context.Background(), rb); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// removeHoldFinalizer takes finalizer off the hold of ns.
+func removeHoldFinalizer(t *testing.T, ns, finalizer string) {
+	t.Helper()
+	rb := holdOf(t, ns)
+	rb.Finalizers = slices.DeleteFunc(rb.Finalizers, func(f string) bool { return f == finalizer })
+	if err := admin.Update(context.Background(), rb); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A hold with a finalizer other than the operator's is not the operator's hold: the operator
+// does not release it, and the environment does not end while it is stored (#1242).
+func TestHoldWithAnotherFinalizerIsNoProof(t *testing.T) {
+	ctx := context.Background()
+	env := environment(t, "foreign")
+	addHoldFinalizer(t, env, foreignHoldFinalizer)
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	controllerDeletesHold(t, env)
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotHeld) {
+		t.Fatalf("the environment ended on a hold with the finalizer %s: %v", foreignHoldFinalizer, err)
+	}
+	if r := record(t, env); r.Phase == barrier.PhaseDeleted || len(r.Released) != 0 {
+		t.Fatalf("the record is %s with %v released, with a foreign finalizer on the hold", r.Phase, r.Released)
+	}
+	if rb := holdOf(t, env); !slices.Contains(rb.Finalizers, barrier.HoldFinalizer) {
+		t.Fatalf("the operator released a hold that is not only its own: %v", rb.Finalizers)
+	}
+	removeHoldFinalizer(t, env, foreignHoldFinalizer)
+	if err := v.Finish(ctx, adminStore(), env); err != nil {
+		t.Fatalf("the environment did not end once the hold was the operator's alone: %v", err)
+	}
+	if !holdGone(t, env) {
+		t.Fatal("the environment ended and its hold is still stored")
+	}
+}
+
+// A finalizer added to the hold after the operator released it keeps the hold stored once the
+// namespace controller deletes it: the deletion timestamp is no proof, and the environment
+// does not end until the hold is gone (#1242).
+func TestHoldKeptByAFinalizerAfterItsReleaseIsNoProof(t *testing.T) {
+	ctx := context.Background()
+	env := environment(t, "kept")
+	if err := adminStore().Close(ctx, env); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: env}}); err != nil {
+		t.Fatal(err)
+	}
+	v := verifier(t)
+	v.Client = operatorClient(t)
+	// The namespace controller has not listed the hold yet: the pass releases it and waits.
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) {
+		t.Fatalf("the environment ended on a hold the namespace controller never deleted: %v", err)
+	}
+	if !holdReleased(t, env) {
+		t.Fatal("the hold was not released")
+	}
+	addHoldFinalizer(t, env, foreignHoldFinalizer)
+	controllerDeletesHold(t, env)
+	if rb := holdOf(t, env); rb.DeletionTimestamp.IsZero() {
+		t.Fatal("the namespace controller's DELETE of the hold was not accepted")
+	}
+	if err := v.Finish(ctx, adminStore(), env); !errors.Is(err, barrier.ErrNotAbsent) || !strings.Contains(err.Error(), foreignHoldFinalizer) {
+		t.Fatalf("the environment ended with its hold stored under %s: %v", foreignHoldFinalizer, err)
+	}
+	if r := record(t, env); r.Phase == barrier.PhaseDeleted {
+		t.Fatal("the record is Deleted with the hold stored")
+	}
+	removeHoldFinalizer(t, env, foreignHoldFinalizer)
+	if err := v.Finish(ctx, adminStore(), env); err != nil {
+		t.Fatalf("the environment did not end once the hold was gone: %v", err)
+	}
+	if r := record(t, env); r.Phase != barrier.PhaseDeleted {
+		t.Fatalf("the record is %s", r.Phase)
+	}
+}
+
+// holdGone reports whether the hold of ns is no longer stored.
+func holdGone(t *testing.T, ns string) bool {
+	t.Helper()
+	err := admin.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: barrier.HoldName}, &rbacv1.RoleBinding{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	return apierrors.IsNotFound(err)
+}
+
 // A CREATE of a gone namespace again for cleanup that is admitted and not yet stored is on
 // record: the environment is not marked deleted while it is in flight, so a namespace it
 // stores late is one a later pass still deletes. A second pass cannot have its own CREATE

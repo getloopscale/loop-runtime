@@ -38,6 +38,8 @@ type PlatformCell struct {
 	ID string
 	// Connected is false when a ClusterCredential of the cell reports the API cannot reach it.
 	Connected bool
+	// Delivery is the cell's spec.delivery: GitOps or Operator.
+	Delivery string
 }
 
 // PlatformCells lists the cells of the ClusterCredentials on the core context, each once, in
@@ -51,7 +53,8 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 	var list struct {
 		Items []struct {
 			Spec struct {
-				CellID string `json:"cellID"`
+				CellID   string `json:"cellID"`
+				Delivery string `json:"delivery"`
 			} `json:"spec"`
 			Status struct {
 				Connected bool `json:"connected"`
@@ -62,6 +65,7 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 		return nil, fmt.Errorf("the ClusterCredentials on %s are not JSON: %w", core, err)
 	}
 	connected := map[string]bool{}
+	delivery := map[string]string{}
 	for _, item := range list.Items {
 		id := item.Spec.CellID
 		if id == "" {
@@ -69,13 +73,22 @@ func PlatformCells(ctx context.Context, kubectl Kubectl, core string) ([]Platfor
 		}
 		before, seen := connected[id]
 		connected[id] = item.Status.Connected && (!seen || before)
+		// The CRD defaults an absent spec.delivery to GitOps. A cell any of whose credentials
+		// says Operator is the operator's: Argo CD writes nothing there.
+		d := item.Spec.Delivery
+		if d == "" {
+			d = "GitOps"
+		}
+		if delivery[id] != "Operator" {
+			delivery[id] = d
+		}
 	}
 	if len(connected) == 0 {
 		return nil, fmt.Errorf("no ClusterCredential on %s names a cell: the API has no cell to deploy to", core)
 	}
 	cells := make([]PlatformCell, 0, len(connected))
 	for id, ok := range connected {
-		cells = append(cells, PlatformCell{ID: id, Connected: ok})
+		cells = append(cells, PlatformCell{ID: id, Connected: ok, Delivery: delivery[id]})
 	}
 	sort.Slice(cells, func(i, j int) bool { return cells[i].ID < cells[j].ID })
 	return cells, nil
@@ -174,6 +187,36 @@ func TenantCell(ctx context.Context, kubectl Kubectl, core, tenantID string) (st
 	return strings.TrimSpace(out), nil
 }
 
+// TokenTenant reads the team a session token names (its tenant_id claim, at the top level or
+// under ext) without verifying the token: the API verifies it, the journey only needs the team
+// to pin it before the first project.
+func TokenTenant(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("the session token is not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("the claims of the session token are not base64url: %w", err)
+	}
+	var claims struct {
+		TenantID string `json:"tenant_id"`
+		Ext      struct {
+			TenantID string `json:"tenant_id"`
+		} `json:"ext"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return "", fmt.Errorf("the claims of the session token are not JSON: %w", err)
+	}
+	if claims.TenantID != "" {
+		return claims.TenantID, nil
+	}
+	if claims.Ext.TenantID != "" {
+		return claims.Ext.TenantID, nil
+	}
+	return "", errors.New("the session token names no team (no tenant_id claim)")
+}
+
 // CellsRunningRollout returns the cells, among contexts, that hold a Rollout. A cell that
 // cannot be read is an error, never a cell without it.
 func CellsRunningRollout(ctx context.Context, kubectl Kubectl, contexts []string, namespace, name string) ([]string, error) {
@@ -205,4 +248,20 @@ func JoinCellFailures(results map[string]error) error {
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// GitOpsCells returns the cells Argo CD delivers. The every-cell journey deploys through Argo
+// CD, which the write barrier of an operator cell refuses; the cell-operator-deploy journey
+// covers those. None at all is an error: the journey would deploy nowhere and pass.
+func GitOpsCells(cells []PlatformCell) ([]PlatformCell, error) {
+	var gitops []PlatformCell
+	for _, c := range cells {
+		if c.Delivery == "GitOps" {
+			gitops = append(gitops, c)
+		}
+	}
+	if len(gitops) == 0 {
+		return nil, fmt.Errorf("none of the %d cells delivers through GitOps: the every-cell journey has no cell to deploy to", len(cells))
+	}
+	return gitops, nil
 }

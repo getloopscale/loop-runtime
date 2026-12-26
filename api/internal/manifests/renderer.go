@@ -230,7 +230,7 @@ func renderAppDocs(input RenderInput) ([][]K8sDoc, []K8sDoc, error) {
 		// removed — the fixed stack is server|worker only (D5). Unknown/empty
 		// types default to server.
 		render := renderServerApp
-		if app.Type == ServiceTypeWorker {
+		if !appIsRouted(app.Type) {
 			render = renderWorkerApp
 		}
 		raw, err := render(scope, app)
@@ -292,6 +292,11 @@ func Render(input RenderInput) (string, error) {
 // (loopsandbox internal/runtime/container/config.go), and the 1Gi limit leaves room for
 // the container's logs beside a full /tmp. The operator's LimitRange gives the same
 // default to any container that does not declare it (TenantLimitDefaultEphemeralStorage).
+// AppServiceAccountName is the ServiceAccount every app pod runs as. A cell that delivers
+// by operator admits only pods that run as the ServiceAccount of the environment's
+// registration, which the API records from this one.
+const AppServiceAccountName = "loop-runtime-app"
+
 const (
 	AppTmpSizeLimit            = "512Mi"
 	AppEphemeralStorageRequest = "64Mi"

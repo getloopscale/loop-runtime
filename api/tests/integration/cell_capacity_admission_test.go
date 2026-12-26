@@ -34,13 +34,13 @@ func TestCellCapacityAdmissionIsSharedAcrossReplicas(t *testing.T) {
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
 	cells := &store.PostgresCellStore{DB: worker}
 
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
 	signups := tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker},
 		placement.NewRoundRobinEngine(router, cells, 0).WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool)),
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, s := range []struct {
 		owner    provisioningOwner
 		id, slug string
@@ -94,13 +94,13 @@ func TestDeletedEnvironmentDoesNotLendItsDemandToARecreatedOne(t *testing.T) {
 	second := provisioningOwnerFixture(t, seed, "itcap-del-2")
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
 	cells := &store.PostgresCellStore{DB: worker}
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
 	signups := tenantprovisioning.NewHandler(&store.PostgresTenantProvisioningStore{DB: worker},
 		placement.NewRoundRobinEngine(router, cells, 0).WithSerializer(placement.NewAdvisoryLockSerializer(worker.Pool)),
-		placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		acceptedTenantCRs{}, nil, placement.IsUnavailable, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	for _, s := range []struct {
 		owner    provisioningOwner
 		id, slug string

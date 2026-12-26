@@ -81,6 +81,12 @@ type EnvironmentManager interface {
 	GetEnvironmentDetail(ctx context.Context, tenantID, project, envName string) (*EnvironmentDetail, error)
 }
 
+// EnvironmentCreator creates an environment on the path its tenant's cell delivers by and
+// reports where it was placed (environments.DeliveryRegistration).
+type EnvironmentCreator interface {
+	CreateEnvironment(ctx context.Context, tenantID, project, envName string) (ports.CreatedEnvironment, error)
+}
+
 // EnvKPILookup enriches the environments list with the dashboard KPI
 // signals (last_deploy timestamp + git commit SHA) that come from the
 // releases table. Implementations resolve "the latest ACTIVE release per
@@ -174,6 +180,7 @@ type EnvActiveReleaseLookup interface {
 // EnvironmentHandler provides HTTP handlers for environment operations.
 type EnvironmentHandler struct {
 	envMgr       EnvironmentManager
+	creator      EnvironmentCreator     // optional: nil creates through envMgr and answers without the cell
 	kpiLookup    EnvKPILookup           // optional — nil means "skip enrichment" (legacy + tests)
 	slotLookup   PreviewSlotLookup      // optional — nil → preview block omitted from List response
 	projectStore EnvProjectLookup       // M2: cross-tenant project gate (EC-1)
@@ -196,6 +203,13 @@ func (h *EnvironmentHandler) WithGitOpsPathPreparer(p GitOpsPathPreparer) *Envir
 }
 
 // NewEnvironmentHandler creates a new EnvironmentHandler.
+// WithEnvironmentCreator creates environments through c, and the creation's answer carries
+// the environment's cell and, when it was registered for delivery by operator, its UUID.
+func (h *EnvironmentHandler) WithEnvironmentCreator(c EnvironmentCreator) *EnvironmentHandler {
+	h.creator = c
+	return h
+}
+
 func NewEnvironmentHandler(envMgr EnvironmentManager) *EnvironmentHandler {
 	return &EnvironmentHandler{envMgr: envMgr}
 }
@@ -550,7 +564,8 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.envMgr.AddEnvironment(ctx, uc.TenantID, req.Project, req.Name); err != nil {
+	created, err := h.createEnvironment(ctx, uc.TenantID, req.Project, req.Name)
+	if err != nil {
 		// M2 v1.2 T4.1 EC-5 — duplicate (project, name) tuple MUST
 		// surface as 409 CONFLICT, not 201 silent. The user needs to
 		// know whether they actually created the env or it already
@@ -571,11 +586,25 @@ func (h *EnvironmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	httpio.WriteJSON(w, http.StatusCreated, map[string]interface{}{
+	body := map[string]interface{}{
 		"name":    req.Name,
 		"project": req.Project,
 		"status":  "active",
-	})
+	}
+	if created.UID != "" {
+		body["id"] = created.UID
+	}
+	if created.CellID != "" {
+		body["cell_id"] = created.CellID
+	}
+	httpio.WriteJSON(w, http.StatusCreated, body)
+}
+
+func (h *EnvironmentHandler) createEnvironment(ctx context.Context, tenantID, project, envName string) (ports.CreatedEnvironment, error) {
+	if h.creator != nil {
+		return h.creator.CreateEnvironment(ctx, tenantID, project, envName)
+	}
+	return ports.CreatedEnvironment{}, h.envMgr.AddEnvironment(ctx, tenantID, project, envName)
 }
 
 // Get handles GET /api/v1/environments/{name}.

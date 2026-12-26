@@ -82,7 +82,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|PendingConfiguration) echo delivery ;;
     StatusVersion)
       case "$2" in
         status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
@@ -92,7 +92,7 @@ group_of() {
     ActivationDecision) echo activation-decision ;;
     CellDeadlines) echo cell-deadlines ;;
     AlternationReach) echo apply-design ;;
-    RestoreRecovery|RestorePerEnvironment|OperatorUpgrade) echo evolution ;;
+    RestoreRecovery|RestorePerEnvironment|RestoreCellFence|OperatorUpgrade) echo evolution ;;
     ApplyDesign)
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
@@ -212,6 +212,19 @@ check status-version-without-observed-generation StatusVersion invariant:Activat
 check status-version-without-fresh-certification StatusVersion invariant:ActivatedOnFreshObservation 10
 check status-version-without-reactivation StatusVersion property:ActivatedEventually 15
 check status-version-without-reactivation-once StatusVersion pass 15
+
+# Configuration requested while an operation runs: folded into a pending deploy, never
+# dropping it (#1628).
+check pending-configuration PendingConfiguration pass 5
+check pending-configuration-liveness PendingConfiguration pass 5
+check pending-configuration-deep PendingConfiguration pass 30 extended
+check pending-configuration-supersedes-deploy PendingConfiguration invariant:NoDeployLost 5
+check pending-configuration-renders-at-request PendingConfiguration invariant:ServesOnlyDeployedReleases 5
+check pending-configuration-without-reconcile PendingConfiguration invariant:ServesTheNewest 5
+check pending-configuration-supersedes-configuration PendingConfiguration invariant:ServesTheNewest 5
+check pending-configuration-without-version PendingConfiguration invariant:SucceededIsServed 5
+check pending-configuration-cross-kind-supersede PendingConfiguration invariant:IndependentKindsSurvive 5
+check pending-configuration-deadline-supersedes-pending PendingConfiguration invariant:NoDeployLost 5
 
 # The one decision that activates or cancels a delivery operation (#1094, part (d)).
 check activation-decision ActivationDecision pass 5
@@ -382,6 +395,30 @@ check restore-per-environment-without-fence RestorePerEnvironment invariant:Comp
 check restore-per-environment-without-evidence RestorePerEnvironment invariant:CompleteCellNotAhead 2
 check restore-per-environment-without-restored RestorePerEnvironment invariant:CompleteCellNotAhead 2
 check restore-per-environment-global RestorePerEnvironment invariant:NothingConfirmedPastIsComplete 2
+# The fence per object of a restore (RestoreCellFence), one environment at one revision and
+# one held command; 2 to 22 seconds each on 2 workers of the test runner host.
+check restore-cell-fence RestoreCellFence pass 2
+check restore-cell-fence-session-only-redundant RestoreCellFence pass 2
+check restore-cell-fence-version-redundant RestoreCellFence pass 2
+check restore-cell-fence-without-fence-only RestoreCellFence pass 2
+check restore-cell-fence-witness RestoreCellFence invariant:MixedVerdictUnreached 2
+check restore-cell-fence-witness-crash RestoreCellFence invariant:AcceptedAfterPartialCrashUnreached 2
+check restore-cell-fence-witness-absent RestoreCellFence invariant:AbsentNeverComplete 2
+check restore-cell-fence-witness-tombstone RestoreCellFence invariant:NewTombstoneUnreached 2
+check restore-cell-fence-witness-orphan RestoreCellFence invariant:OrphanUnreached 2
+check restore-cell-fence-without-release-admission RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-without-registration-admission RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-strict RestoreCellFence invariant:NewGenerationAdmitted 2
+check restore-cell-fence-from-cache RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-serves-fence-only RestoreCellFence invariant:FenceOnlyNeverServed 2
+check restore-cell-fence-without-generations RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-absent-as-fenced RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-without-version-and-spec-rule RestoreCellFence invariant:SentStays 2
+check restore-cell-fence-strict-agree RestoreCellFence invariant:ExactVerdict 2
+check restore-cell-fence-without-epoch RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-registration-deletable RestoreCellFence invariant:CompleteCellNotAhead 2
+check restore-cell-fence-without-release-admission-old-write RestoreCellFence invariant:NoOldWriteAfterFence 2
+check restore-cell-fence-registration-deletable-generation RestoreCellFence property:GenerationNeverDown 2
 check restore-without-mode RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-identity RestoreRecovery invariant:NoResurrection 2
 check rebuild-without-run-lost RestoreRecovery invariant:RunOnce 2
@@ -426,6 +463,15 @@ else
   check status-version-certification-liveness-deep StatusVersion pass 240
   check restore-recovery-deep RestoreRecovery pass 60
   check restore-recovery-deep-runs RestoreRecovery pass 60
+  # The fence per object at larger bounds. Two environments with two commands held each is
+  # in no profile: TLC passed 490 million distinct states in four hours with its queue still
+  # growing. two-environments-held checks that case with one held apply per environment.
+  check restore-cell-fence-wide RestoreCellFence pass 30
+  check restore-cell-fence-epochs RestoreCellFence pass 30
+  check restore-cell-fence-two-environments RestoreCellFence pass 240
+  # One report: with two, TLC did not finish in 60 minutes (see NoNewSessionAfterJudgment).
+  check restore-cell-fence-two-environments-crash RestoreCellFence pass 240
+  check restore-cell-fence-two-environments-held RestoreCellFence pass 30
 fi
 
 check cell-deadlines-two-cells-deep CellDeadlines pass 960 extended
