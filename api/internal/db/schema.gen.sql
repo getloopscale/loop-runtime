@@ -479,6 +479,31 @@ CREATE FUNCTION public.delivery_component_is_whole(c jsonb) RETURNS boolean
             FROM unnest(ARRAY['epoch', 'revision', 'generation']) k)
 $_$;
 
+-- Name: delivery_count_acknowledgement_deadlines(text, bigint, bigint, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_count_acknowledgement_deadlines(p_cell_id text, p_session bigint, p_report_seq bigint, p_at timestamp with time zone) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+    INSERT INTO public.delivery_acknowledgement_deadlines AS d (environment_uid, operation_id, tenant_id, cell_id,
+        consumed, counted_session, counted_seq, counted_at)
+    SELECT e.environment_uid, e.inflight_operation_id, e.tenant_id, p_cell_id, interval '0', p_session, p_report_seq, p_at
+    FROM public.delivery_environments e
+    JOIN public.delivery_operations o
+      ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
+    JOIN public.delivery_revisions r ON r.environment_uid = o.environment_uid AND r.revision = o.revision
+    JOIN public.delivery_commands c
+      ON c.environment_uid = r.environment_uid AND c.cell_id = r.cell_id AND c.placement_epoch = r.placement_epoch
+     AND c.revision = r.revision AND c.kind = 'apply'
+    WHERE e.cell_id = p_cell_id AND r.cell_id = p_cell_id AND c.state <> 'acknowledged'
+    ON CONFLICT (environment_uid, operation_id) DO UPDATE
+    SET consumed = d.consumed + CASE WHEN d.counted_session = EXCLUDED.counted_session
+                                     THEN GREATEST(EXCLUDED.counted_at - d.counted_at, interval '0')
+                                     ELSE interval '0' END,
+        counted_session = EXCLUDED.counted_session, counted_seq = EXCLUDED.counted_seq,
+        counted_at = GREATEST(d.counted_at, EXCLUDED.counted_at)
+$$;
+
 -- Name: delivery_commands; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_commands (
@@ -781,6 +806,105 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_fail_on_delivery_deadline(uuid, uuid, double precision); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_fail_on_delivery_deadline(p_environment_uid uuid, p_operation_id uuid, p_delivery_budget_seconds double precision) RETURNS TABLE(outcome text, operation_id uuid, revision bigint, reason text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+    env public.delivery_environments;
+    op  public.delivery_operations;
+    rev public.delivery_revisions;
+    cmd public.delivery_commands;
+    obs public.delivery_cell_observations;
+    d   public.delivery_acknowledgement_deadlines;
+    now_ TIMESTAMPTZ;
+    budget INTERVAL;
+    why TEXT;
+BEGIN
+    PERFORM public.delivery_worker_call_alone('delivery_fail_on_delivery_deadline');
+    IF num_nulls(p_environment_uid, p_operation_id, p_delivery_budget_seconds) > 0 THEN
+        RAISE EXCEPTION 'delivery_fail_on_delivery_deadline takes no NULL argument' USING ERRCODE = 'LD006';
+    END IF;
+    IF p_delivery_budget_seconds <= 0 OR p_delivery_budget_seconds > 86400 THEN
+        RAISE EXCEPTION 'delivery_fail_on_delivery_deadline: the budget % s must be above 0 and at most a day',
+            p_delivery_budget_seconds USING ERRCODE = 'LD006';
+    END IF;
+    budget := make_interval(secs => p_delivery_budget_seconds);
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'delivery environment % is unknown', p_environment_uid USING ERRCODE = 'LD001';
+    END IF;
+    IF env.recovery_mode <> 'serving' THEN
+        RAISE EXCEPTION 'delivery environment % is in %: no decision until recovery ends', p_environment_uid, env.recovery_mode
+            USING ERRCODE = 'LD020';
+    END IF;
+    SELECT * INTO op FROM public.delivery_operations o
+    WHERE o.environment_uid = p_environment_uid AND o.operation_id = p_operation_id;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'operation % is unknown to environment %', p_operation_id, p_environment_uid
+            USING ERRCODE = 'LD030';
+    END IF;
+    IF op.state <> 'in_flight' THEN
+        RETURN QUERY SELECT 'stale'::text, op.operation_id, op.revision, format('the operation ended as %s', op.state);
+        RETURN;
+    END IF;
+    SELECT * INTO rev FROM public.delivery_revisions r
+    WHERE r.environment_uid = op.environment_uid AND r.revision = op.revision;
+    SELECT * INTO cmd FROM public.delivery_commands c
+    WHERE c.environment_uid = rev.environment_uid AND c.cell_id = rev.cell_id AND c.placement_epoch = rev.placement_epoch
+      AND c.revision = rev.revision AND c.kind = 'apply'
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'revision % of environment % has no apply command for cell %', rev.revision,
+            p_environment_uid, rev.cell_id USING ERRCODE = 'LD035';
+    END IF;
+    IF cmd.state = 'acknowledged' THEN
+        RETURN QUERY SELECT 'acknowledged'::text, op.operation_id, op.revision,
+            format('cell %s acknowledged revision %s', rev.cell_id, rev.revision);
+        RETURN;
+    END IF;
+    -- The cell's row is held while the failure judges it, as in delivery_decide (#1517,
+    -- #1518), and the deadline's row, which only a report of the cell writes under it, is
+    -- read after.
+    SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = rev.cell_id FOR UPDATE;
+    IF FOUND THEN
+        now_ := GREATEST(clock_timestamp(), obs.clock_high_water);
+        UPDATE public.delivery_cell_observations o SET clock_high_water = now_ WHERE o.cell_id = obs.cell_id;
+    END IF;
+    IF obs.cell_id IS NULL OR obs.seen_at < now_ - obs.observation_timeout THEN
+        RETURN QUERY SELECT 'observation_unavailable'::text, op.operation_id, op.revision,
+            format('cell %s is not observed', rev.cell_id);
+        RETURN;
+    END IF;
+    SELECT * INTO d FROM public.delivery_acknowledgement_deadlines a
+    WHERE a.environment_uid = op.environment_uid AND a.operation_id = op.operation_id;
+    -- Every report of the session counts every operation of the cell not acknowledged, so a
+    -- deadline row is of the cell's current session once any report of it was taken.
+    IF d.environment_uid IS NULL THEN
+        RETURN QUERY SELECT 'observation_unavailable'::text, op.operation_id, op.revision,
+            format('no report of observation session %s of cell %s was taken since the command',
+                obs.observation_session, rev.cell_id);
+        RETURN;
+    END IF;
+    IF d.consumed < budget THEN
+        RETURN QUERY SELECT 'within_deadline'::text, op.operation_id, op.revision,
+            format('%s of %s counted', d.consumed, budget);
+        RETURN;
+    END IF;
+    why := format('cell %s did not acknowledge revision %s within %s of observed time', rev.cell_id, rev.revision, budget);
+    UPDATE public.delivery_commands c
+    SET state = 'failed', completed_at = clock_timestamp(), updated_at = clock_timestamp(), last_error = why
+    WHERE c.id = cmd.id AND c.state = 'pending';
+    PERFORM public.delivery_finish_operation(env.tenant_id, env.environment_uid, op.operation_id, op.revision,
+        'failed', 'DELIVERY_TIMEOUT', why);
+    RETURN QUERY SELECT 'failed'::text, op.operation_id, op.revision, why;
+END
+$$;
+
 -- Name: delivery_finish_operation(text, uuid, uuid, bigint, text, text, text); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_finish_operation(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_expected_revision bigint, p_transition text, p_reason_code text, p_reason text) RETURNS TABLE(outcome text, event_id bigint)
@@ -932,6 +1056,7 @@ BEGIN
     IF FOUND THEN
         INSERT INTO public.delivery_cell_observation_sessions (cell_id, session_id, observation_session, opened_at)
         VALUES (p_cell_id, p_session_id, 1, obs.reported_at);
+        PERFORM public.delivery_count_acknowledgement_deadlines(p_cell_id, 1, p_report_seq, now_);
         RETURN 'opened';
     END IF;
     SELECT * INTO obs FROM public.delivery_cell_observations o WHERE o.cell_id = p_cell_id FOR UPDATE;
@@ -954,6 +1079,9 @@ BEGIN
             report_seq = p_report_seq, reported_at = now_, seen_at = now_,
             updated_at = clock_timestamp()
         WHERE o.cell_id = p_cell_id;
+        PERFORM public.delivery_count_acknowledgement_deadlines(p_cell_id,
+            CASE WHEN silent THEN obs.observation_session + 1 ELSE obs.observation_session END,
+            p_report_seq, now_);
         IF silent THEN
             RETURN 'opened';
         END IF;
@@ -972,6 +1100,8 @@ BEGIN
     WHERE o.cell_id = p_cell_id;
     INSERT INTO public.delivery_cell_observation_sessions (cell_id, session_id, observation_session, opened_at)
     VALUES (p_cell_id, p_session_id, obs.observation_session + 1, now_);
+    PERFORM public.delivery_count_acknowledgement_deadlines(p_cell_id, obs.observation_session + 1, p_report_seq,
+        now_);
     RETURN 'opened';
 END
 $$;
@@ -3135,6 +3265,24 @@ CREATE TABLE public.custom_domains (
 
 ALTER TABLE ONLY public.custom_domains FORCE ROW LEVEL SECURITY;
 
+-- Name: delivery_acknowledgement_deadlines; Type: TABLE; Schema: public; Owner: -
+
+CREATE TABLE public.delivery_acknowledgement_deadlines (
+    environment_uid uuid NOT NULL,
+    operation_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    cell_id text NOT NULL,
+    consumed interval DEFAULT '00:00:00'::interval NOT NULL,
+    counted_session bigint NOT NULL,
+    counted_seq bigint NOT NULL,
+    counted_at timestamp with time zone NOT NULL,
+    CONSTRAINT delivery_acknowledgement_deadlines_consumed_check CHECK ((consumed >= '00:00:00'::interval)),
+    CONSTRAINT delivery_acknowledgement_deadlines_counted_seq_check CHECK ((counted_seq >= 1)),
+    CONSTRAINT delivery_acknowledgement_deadlines_counted_session_check CHECK ((counted_session >= 1))
+);
+
+ALTER TABLE ONLY public.delivery_acknowledgement_deadlines FORCE ROW LEVEL SECURITY;
+
 -- Name: delivery_cell_observation_sessions; Type: TABLE; Schema: public; Owner: -
 
 CREATE TABLE public.delivery_cell_observation_sessions (
@@ -4491,6 +4639,11 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_pkey PRIMARY KEY (id);
 
+-- Name: delivery_acknowledgement_deadlines delivery_acknowledgement_deadlines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_acknowledgement_deadlines
+    ADD CONSTRAINT delivery_acknowledgement_deadlines_pkey PRIMARY KEY (environment_uid, operation_id);
+
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_cell_observation_sessions
@@ -4983,6 +5136,10 @@ CREATE UNIQUE INDEX account_members_one_owned_account_per_user ON public.account
 -- Name: account_members_one_owner_per_account; Type: INDEX; Schema: public; Owner: -
 
 CREATE UNIQUE INDEX account_members_one_owner_per_account ON public.account_members USING btree (account_id) WHERE (role = 'owner'::text);
+
+-- Name: delivery_acknowledgement_deadlines_cell; Type: INDEX; Schema: public; Owner: -
+
+CREATE INDEX delivery_acknowledgement_deadlines_cell ON public.delivery_acknowledgement_deadlines USING btree (cell_id);
 
 -- Name: delivery_certification_requests_environment_version; Type: INDEX; Schema: public; Owner: -
 
@@ -5610,6 +5767,16 @@ ALTER TABLE ONLY public.cost_counters
 ALTER TABLE ONLY public.custom_domains
     ADD CONSTRAINT custom_domains_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE RESTRICT;
 
+-- Name: delivery_acknowledgement_deadlines delivery_acknowledgement_deadlines_environment; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_acknowledgement_deadlines
+    ADD CONSTRAINT delivery_acknowledgement_deadlines_environment FOREIGN KEY (environment_uid, tenant_id) REFERENCES public.delivery_environments(environment_uid, tenant_id) ON DELETE RESTRICT;
+
+-- Name: delivery_acknowledgement_deadlines delivery_acknowledgement_deadlines_operation; Type: FK CONSTRAINT; Schema: public; Owner: -
+
+ALTER TABLE ONLY public.delivery_acknowledgement_deadlines
+    ADD CONSTRAINT delivery_acknowledgement_deadlines_operation FOREIGN KEY (environment_uid, operation_id) REFERENCES public.delivery_revisions(environment_uid, operation_id) ON DELETE RESTRICT;
+
 -- Name: delivery_cell_observation_sessions delivery_cell_observation_sessions_cell_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 
 ALTER TABLE ONLY public.delivery_cell_observation_sessions
@@ -6113,6 +6280,18 @@ CREATE POLICY custom_domains_tenant_isolation ON public.custom_domains USING ((t
 -- Name: custom_domains custom_domains_worker_cross_tenant; Type: POLICY; Schema: public; Owner: -
 
 CREATE POLICY custom_domains_worker_cross_tenant ON public.custom_domains TO loop_runtime_worker USING (true) WITH CHECK (true);
+
+-- Name: delivery_acknowledgement_deadlines; Type: ROW SECURITY; Schema: public; Owner: -
+
+ALTER TABLE public.delivery_acknowledgement_deadlines ENABLE ROW LEVEL SECURITY;
+
+-- Name: delivery_acknowledgement_deadlines delivery_acknowledgement_deadlines_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_acknowledgement_deadlines_tenant_isolation ON public.delivery_acknowledgement_deadlines USING ((tenant_id = current_setting('app.tenant_id'::text, true))) WITH CHECK ((tenant_id = current_setting('app.tenant_id'::text, true)));
+
+-- Name: delivery_acknowledgement_deadlines delivery_acknowledgement_deadlines_worker_functions; Type: POLICY; Schema: public; Owner: -
+
+CREATE POLICY delivery_acknowledgement_deadlines_worker_functions ON public.delivery_acknowledgement_deadlines TO loop_runtime USING ((SESSION_USER = 'loop_runtime_worker'::name)) WITH CHECK ((SESSION_USER = 'loop_runtime_worker'::name));
 
 -- Name: delivery_cell_states; Type: ROW SECURITY; Schema: public; Owner: -
 

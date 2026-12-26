@@ -165,6 +165,17 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryAcknowledgementDeadline struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	OperationID    pgtype.UUID        `json:"operation_id"`
+	TenantID       string             `json:"tenant_id"`
+	CellID         string             `json:"cell_id"`
+	Consumed       pgtype.Interval    `json:"consumed"`
+	CountedSession int64              `json:"counted_session"`
+	CountedSeq     int64              `json:"counted_seq"`
+	CountedAt      pgtype.Timestamptz `json:"counted_at"`
+}
+
 type DeliveryCellObservation struct {
 	CellID             string             `json:"cell_id"`
 	SessionID          pgtype.UUID        `json:"session_id"`

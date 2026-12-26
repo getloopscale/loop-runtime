@@ -74,7 +74,8 @@ func init() {
 	for _, o := range []ports.DeliveryDecisionOutcome{
 		ports.DeliveryDecisionActivated, ports.DeliveryDecisionCancelled, ports.DeliveryDecisionExpired,
 		ports.DeliveryDecisionSuperseded, ports.DeliveryDecisionNotReady, ports.DeliveryDecisionNegative,
-		ports.DeliveryDecisionObservationUnavailable, ports.DeliveryDecisionStale,
+		ports.DeliveryDecisionObservationUnavailable, ports.DeliveryDecisionStale, ports.DeliveryDecisionFailed,
+		ports.DeliveryDecisionWithinDeadline, ports.DeliveryDecisionAcknowledged,
 	} {
 		decisionOutcomes[string(o)] = o
 	}

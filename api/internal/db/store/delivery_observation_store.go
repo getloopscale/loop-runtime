@@ -26,6 +26,12 @@ const (
 	// DefaultObservationTimeout is three passes of the reporter's default interval (10s,
 	// #1215): a cell whose latest report is older is unknown.
 	DefaultObservationTimeout = 30 * time.Second
+	// DefaultDeliveryBudget is the observed time a cell has, from the first report after an
+	// operation's command, to acknowledge it. A design value: the agent claims every poll
+	// (the gateway's default claim lease is 60s, config.go), so ten minutes of observed time is
+	// ten leases of a cell seen up without a write; to be measured with the progress
+	// budget (plan section 4.5).
+	DefaultDeliveryBudget = 10 * time.Minute
 	// DefaultProgressBudget is the observed time an operation's components have, from the
 	// acknowledgement, to reach their decision. A design value until the probes derive it
 	// (plan section 4.5).
@@ -49,6 +55,9 @@ type DeliveryDeadlineSettings struct {
 	// session by it.
 	ObservationTimeout time.Duration
 	Progress           time.Duration
+	// Delivery is the delivery deadline's budget (DefaultDeliveryBudget when zero; at most a
+	// day).
+	Delivery time.Duration
 	// CertificationValidity is how long a certification request the outbox issues stays
 	// valid (ports.DefaultCertificationValidity when zero; at most 300 seconds).
 	CertificationValidity time.Duration
@@ -119,9 +128,9 @@ func (o *PostgresDeliveryOutbox) CellObservation(ctx context.Context, cellID str
 }
 
 // DeliveryDeadlines reads the deadlines of the environment's operation in flight, on the
-// request pool, scoped to the tenant of ctx. Only the progress deadline is counted (the
-// delivery deadline is #1481). An environment its cell never acknowledged, or with no
-// operation in flight, has nothing counted.
+// request pool, scoped to the tenant of ctx. The delivery deadline counts until the cell
+// acknowledges the operation's command, the progress deadline from then on. With no
+// operation in flight nothing is counted.
 func (o *PostgresDeliveryOutbox) DeliveryDeadlines(ctx context.Context, environmentUID string) (ports.DeliveryDeadlines, error) {
 	envUID, err := parseDeliveryUUID("environment", environmentUID)
 	if err != nil {
@@ -134,6 +143,9 @@ func (o *PostgresDeliveryOutbox) DeliveryDeadlines(ctx context.Context, environm
 	}
 	out := ports.DeliveryDeadlines{EnvironmentUID: environmentUID}
 	out.Progress.Budget = o.Deadlines.progress()
+	if err := o.readDeliveryDeadline(ctx, tenant, envUID, &out); err != nil {
+		return ports.DeliveryDeadlines{}, err
+	}
 	row, err := generated.New().DeliveryProgressDeadline(ctx, db.Generated(o.DB), generated.DeliveryProgressDeadlineParams{
 		TenantID: tenant, EnvironmentUid: envUID,
 	})
