@@ -65,6 +65,11 @@ func (a *Agent) retire(ctx context.Context, cmd cellapi.Command) outcome {
 	if current != nil && current.Spec.Identity != t.identity {
 		return foreignRelease(current, t)
 	}
+	// The restore fence: a retire from before a restore of the API database never ends what
+	// the restored API delivered since.
+	if current != nil && cmd.RestoreGeneration < generationOf(current) {
+		return giveBack(RetryWrite, "the cell holds restore generation %d, above the retirement's %d", generationOf(current), cmd.RestoreGeneration)
+	}
 	// RetireCoversHeld: a retirement under way at a newer key, the deletion's, is never taken
 	// back to an older one sent before it.
 	under, ok, err := a.cfg.Retirer.Retiring(ctx, cmd.EnvironmentUID)
