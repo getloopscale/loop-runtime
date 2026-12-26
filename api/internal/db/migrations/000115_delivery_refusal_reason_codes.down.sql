@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Takes 000118 back: the failed transition no longer takes ENVIRONMENT_RECOVERING or
+-- Takes 000115 back: the failed transition no longer takes ENVIRONMENT_RECOVERING or
 -- DELIVERY_OPERATION_CONFLICT. It refuses while an operation is recorded with either code,
 -- which the narrower set would leave failing its own constraint.
 
@@ -11,7 +11,7 @@ DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM delivery_operations
                WHERE reason_code IN ('ENVIRONMENT_RECOVERING', 'DELIVERY_OPERATION_CONFLICT')) THEN
-        RAISE EXCEPTION 'delivery operations end with a code of 000118: it cannot be taken back without them'
+        RAISE EXCEPTION 'delivery operations end with a code of 000115: it cannot be taken back without them'
             USING ERRCODE = '55000';
     END IF;
 END
