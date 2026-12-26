@@ -138,22 +138,22 @@ func TestAnswersMustComeInARow(t *testing.T) {
 	}
 }
 
-// An answer counts only when it carries the instance's revision, alone, with a status the app
-// gave: no header, another revision, two values, or a 5xx the router wrote do not.
+// An answer counts only when it carries the instance's revision, alone: no header, another
+// revision or two values do not.
 func TestOnlyTheInstancesOwnAnswerCounts(t *testing.T) {
 	for what, a := range map[string]routerAnswer{
 		"no header":               {status: http.StatusOK},
 		"the old revision":        served(1),
 		"a revision of no number": {status: http.StatusOK, revision: "2x"},
-		"a 502 of the router":     {status: http.StatusBadGateway, revision: "2"},
-		"a 503 of the router":     {status: http.StatusServiceUnavailable, revision: "2"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			notConverged(t, probeOf(t, 1, newRouter(t, a)).Serves(context.Background(), route), what)
 		})
 	}
-	// The app's own 404 or a redirect is still the instance answering.
-	for _, status := range []int{http.StatusNotFound, http.StatusFound} {
+	// The probe proves the route, whatever the instance answers: the app's 404, a redirect, and
+	// the 502 or 503 the router writes on the route that leads to the instance all carry its
+	// revision. The instance's health is the certification's.
+	for _, status := range []int{http.StatusNotFound, http.StatusFound, http.StatusBadGateway, http.StatusServiceUnavailable} {
 		if err := probeOf(t, 2, newRouter(t, routerAnswer{status: status, revision: "2"})).Serves(context.Background(), route); err != nil {
 			t.Fatalf("status %d from revision 2: %v", status, err)
 		}
