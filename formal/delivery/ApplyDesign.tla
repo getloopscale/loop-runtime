@@ -39,6 +39,7 @@ CONSTANTS
   GAnalysisBarrier, GRecoverInitial, GResultBound, GCreatePaused, GScaleObserved,
   GProtectClosure, GProtectedCheck, GDecisionVersion,
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
+  GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -74,6 +75,8 @@ On(m) == m \in Mechanisms
 \* "scale"      KEDA, the HPA and mode changes act on the servers
 \* "pause"      the administrator pauses and resumes
 \* "worker"     the candidate's worker can fail
+\* "deadline"   the core ends an operation in flight without activating it (its
+\*              progress deadline, or a cancellation)
 \* "handoff"    a patch takes three requests through the barrier: a rename of
 \*              the operator's entry in managedFields to the attempt's, the
 \*              apply under the attempt's manager, and a rename back; each is a
@@ -336,9 +339,12 @@ Init ==
 -----------------------------------------------------------------------------
 \* Core API and agent.
 
+\* A newer intent ends the operation of the current one, when it is still in
+\* flight, as superseded: the core runs one operation at a time.
 AgentAdvance ==
   /\ On("revisions") /\ core.desired < NRev /\ ~core.deleting
-  /\ core' = [core EXCEPT !.desired = @ + 1, !.req.valid = FALSE]
+  /\ core' = [core EXCEPT !.desired = @ + 1, !.req.valid = FALSE,
+                          !.terminal[core.desired] = IF @ = "none" THEN "superseded" ELSE @]
   /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
@@ -395,6 +401,19 @@ ApiConfirm ==
 ApiReject ==
   /\ core.cert.on /\ core.answer = "none" /\ ~CertAcceptable
   /\ \E ans \in {"rejected", "lost"} : core' = [core EXCEPT !.answer = ans, !.cert.on = FALSE]
+  /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The core ends the operation in flight without an activation: the user cancelled
+\* it (delivery_finish_operation with cancelled), or its progress deadline ran out.
+\* The API does not end an operation on its deadline yet: until it does, a candidate
+\* whose operation never ends is held, and progress-resolve-without-deadline shows
+\* that the cell then waits for good. It takes the environment's lock as the activation does, so
+\* only one of them ends the operation. No instant is special: it may happen at
+\* any point of the operation, a certification in flight included.
+ApiFail ==
+  /\ On("deadline") /\ core.terminal[core.desired] = "none" /\ core.active # core.desired
+  /\ core' = [core EXCEPT !.terminal[core.desired] = "failed", !.req.valid = FALSE]
   /\ UNCHANGED <<auth, decVars, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
@@ -1147,9 +1166,20 @@ LearnAnswer ==
   /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
+\* The cell asks the core how its candidate's operation ended, at any time, as
+\* the agent does on every report (StatusVersions with the candidate): only a
+\* terminal answers. The operation active confirms the candidate; failed,
+\* compensated or superseded ends it ("ended"). In flight, the cell asks again
+\* later. A rejected certification is no terminal: the operation goes on, and
+\* the cell keeps asking. Reading the ACTIVE pointer instead takes an operation
+\* still in flight for a rejection (GRequeryOutcome = FALSE), and the core may
+\* then activate a candidate the cell gave up.
 Requery ==
-  /\ GRequery /\ core.answer = "lost" /\ dec.known = "none" /\ dec.candidate # 0
-  /\ dec' = [dec EXCEPT !.known = IF core.active = dec.candidate THEN "confirmed" ELSE "rejected"]
+  /\ GRequery /\ dec.known \in {"none", "rejected"} /\ dec.candidate # 0
+  /\ IF GRequeryOutcome
+       THEN /\ core.terminal[dec.candidate] # "none"
+            /\ dec' = [dec EXCEPT !.known = IF core.terminal[dec.candidate] = "active" THEN "confirmed" ELSE "ended"]
+       ELSE dec' = [dec EXCEPT !.known = IF core.active = dec.candidate THEN "confirmed" ELSE "ended"]
   /\ UNCHANGED <<auth, core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
   /\ Mon
 
@@ -1157,6 +1187,15 @@ Requery ==
 \* confirmed Deployment takes the stable route back and the worker returns.
 DetectFailure ==
   /\ Open /\ dec.phase = "promoting" /\ ~Healthy(WrkOf(dec.candidate)) /\ dec.known # "confirmed"
+  /\ dec' = [dec EXCEPT !.phase = "compensating"]
+  /\ auth' = [auth EXCEPT !.ver = @ + 1]
+  /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
+  /\ Mon
+
+\* The core ended the candidate's operation without activating it: the cell
+\* compensates, as for a local failure.
+CompensateEnded ==
+  /\ Open /\ dec.phase \in {"preparing", "promoting"} /\ dec.known = "ended"
   /\ dec' = [dec EXCEPT !.phase = "compensating"]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
@@ -1182,7 +1221,7 @@ RestoreDone ==
 \* certification sent, abandons the candidate by a persisted decision.
 Abandon ==
   /\ dec.phase = "compensated" /\ dec.known # "confirmed"
-  /\ GPreserveBoth => (dec.known = "rejected" \/ core.cert.rev # dec.candidate)
+  /\ GPreserveBoth => (dec.known \in {"rejected", "ended"} \/ core.cert.rev # dec.candidate)
   /\ dec' = [dec EXCEPT !.candidate = 0, !.phase = "abandoned", !.known = "none", !.ab = dec.candidate]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, unitVars, cn, trafVars, scaleVars, barVars, worldVars>>
@@ -1702,7 +1741,7 @@ Acknowledge ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ CertifySend \/ ApiConfirm \/ ApiReject
+  \/ AgentAdvance \/ Deliver \/ IssueRequest \/ Certify \/ CertifySend \/ ApiConfirm \/ ApiReject \/ ApiFail
   \/ RecordCompensation \/ CoreDelete \/ InvalidateRequest
   \/ \E a \in Attempts : Admit(a) \/ Deny(a) \/ Timeout(a) \/ Crash(a) \/ StoreUnit(a)
                          \/ StoreUpdate(a) \/ StoreWeighted(a) \/ StoreSecret(a) \/ Refuse(a)
@@ -1728,7 +1767,7 @@ Next ==
   \/ SwitchServers \/ StartCanary \/ PublishSend \/ PatchLand \/ SecondWeightWriter \/ VerifyEndpoints
   \/ VerifyTraffic \/ StartAnalysis \/ SendAnalysis \/ DeliverAnalysis \/ CommitVerified \/ Lose
   \/ Recreate \/ Resume \/ SwitchStable \/ DropWeighted \/ SwitchWorker \/ WorkerFail
-  \/ LearnAnswer \/ Requery \/ DetectFailure \/ Restore \/ RestoreDone \/ Abandon
+  \/ LearnAnswer \/ Requery \/ DetectFailure \/ CompensateEnded \/ Restore \/ RestoreDone \/ Abandon
   \/ AbandonOnLost \/ RollForward \/ CommitActivation \/ Supersede
   \/ \E x \in Routers : Propagate(x) \/ \E u \in Units : Forward(x, u) \/ Answer(x, u)
   \/ RequestPause \/ ApplyPause \/ CertifyPause \/ Unpause \/ ResumeDone
@@ -1856,6 +1895,17 @@ ActivationSound ==
 \* The core's ACTIVE revision keeps its content in the cell.
 ActiveContentKept == Open => \A u \in SnapUnits(core.active) : st[u] \in {"Preparing", "Retained"}
 
+\* What the cell knows of its candidate is what the core recorded: confirmed
+\* only for an operation that activated it, ended only for one that ended
+\* without activating it.
+KnownIsTheTerminal ==
+  dec.candidate # 0 =>
+    /\ dec.known = "confirmed" => core.terminal[dec.candidate] = "active"
+    /\ dec.known = "ended" => core.terminal[dec.candidate] \notin {"none", "active"}
+
+\* The cell never gives up a candidate the core activated.
+NoAbandonedActivation == dec.phase = "abandoned" => core.terminal[dec.ab] # "active"
+
 -----------------------------------------------------------------------------
 \* Progress (section 11.4). Hypotheses, each explicit: the API server is
 \* eventually healthy (strong fairness on storage of a write admitted again
@@ -1887,11 +1937,14 @@ Fairness ==
   /\ WF_vars(DeleteListed) /\ WF_vars(FinalizeApp) /\ WF_vars(DeleteExecNs)
   /\ WF_vars(VerifyAbsence) /\ WF_vars(MarkDeleted) /\ WF_vars(Acknowledge) /\ WF_vars(GenReady)
   /\ WF_vars(Deliver) /\ WF_vars(IssueRequest) /\ WF_vars(Certify) /\ WF_vars(CertifySend) /\ WF_vars(ApiConfirm \/ ApiReject)
+  \* The progress deadline of an operation whose cell compensated runs out: the
+  \* cell serves the confirmed revision and reports no progress of the candidate.
+  /\ WF_vars(ApiFail /\ dec.phase = "compensated")
   /\ WF_vars(RecordCompensation) /\ WF_vars(Prepare) /\ WF_vars(StartCanary) /\ WF_vars(SwitchServers) /\ WF_vars(PublishSend)
   /\ WF_vars(PatchLand) /\ WF_vars(VerifyEndpoints) /\ WF_vars(VerifyTraffic) /\ WF_vars(StartAnalysis) /\ WF_vars(SendAnalysis)
   /\ WF_vars(DeliverAnalysis) /\ WF_vars(CommitVerified) /\ WF_vars(Recreate) /\ WF_vars(Resume)
   /\ WF_vars(SwitchStable) /\ WF_vars(DropWeighted) /\ WF_vars(SwitchWorker)
-  /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(Restore)
+  /\ WF_vars(LearnAnswer) /\ WF_vars(Requery) /\ WF_vars(DetectFailure) /\ WF_vars(CompensateEnded) /\ WF_vars(Restore)
   /\ WF_vars(RestoreDone) /\ WF_vars(Abandon) /\ WF_vars(RollForward) /\ WF_vars(CommitActivation)
   /\ WF_vars(Supersede) /\ WF_vars(ApplyPause) /\ WF_vars(CertifyPause) /\ WF_vars(ResumeDone)
   /\ \A u \in Units : WF_vars(KedaDecide(u)) /\ WF_vars(RouteToService(u)) /\ WF_vars(DropInterceptorRoute(u)) /\ WF_vars(RaiseFloor(u))
@@ -1918,10 +1971,11 @@ Converges ==
     <>[](/\ core.active = core.desired /\ dec.confirmed = core.desired /\ dec.candidate = 0
          /\ ServesRev(core.desired))
 
-\* Profile 2: an inexecutable intent ends compensated with the confirmed content.
+\* Profile 2: an inexecutable intent ends compensated, or failed by the core,
+\* with the confirmed content.
 CompensationCompletes ==
   (AdminSettles /\ EnvironmentSettles) =>
-    <>[](/\ core.terminal[core.desired] = "compensated" /\ dec.candidate = 0
+    <>[](/\ core.terminal[core.desired] \in {"compensated", "failed"} /\ dec.candidate = 0
          /\ dec.phase = "idle" /\ ServesRev(dec.confirmed))
 
 \* A root no role protects is retired, and its dependents are gone.

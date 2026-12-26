@@ -83,6 +83,7 @@ quick apply-design-mutant-protectedcheck-activecontent invariant:ActiveContentKe
 quick apply-design-mutant-decisionversion invariant:RetirementIsMonotonic
 quick apply-design-mutant-preserveboth invariant:NoLiveChildDeleted
 quick apply-design-mutant-requery invariant:NoLiveChildDeleted
+quick apply-design-mutant-requeryoutcome invariant:NoAbandonedActivation
 quick apply-design-mutant-restoreworker invariant:CompensationRestoresContent
 quick apply-design-mutant-statusfenced invariant:NoStaleMutation
 quick apply-design-witness-1 invariant:WitnessUnreached
@@ -97,6 +98,7 @@ quick apply-design-witness-9 invariant:WitnessUnreached
 quick apply-design-witness-10 invariant:WitnessUnreached
 quick apply-design-progress-converge pass
 quick apply-design-progress-resolve pass
+quick apply-design-progress-resolve-without-deadline property:Resolves
 quick apply-design-progress-compensate pass
 quick apply-design-progress-compensate-without-restore property:CompensationCompletes
 quick apply-design-progress-canary pass

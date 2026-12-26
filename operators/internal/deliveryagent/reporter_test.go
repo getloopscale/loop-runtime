@@ -38,7 +38,11 @@ type statusGateway struct {
 	versionsErr error
 	reportErr   map[string]error
 	asked       [][]string
-	reports     []cellapi.Status
+	// outcomes is the outcome answered for each environment's candidate (none for any
+	// other); candidates records the candidates of each request.
+	outcomes   map[string]string
+	candidates [][]cellapi.CandidateRef
+	reports    []cellapi.Status
 	// observeOutcome answers every Observe (taken when empty), unless observeErr.
 	observeOutcome string
 	observeErr     error
@@ -61,16 +65,22 @@ func (g *statusGateway) Observe(_ context.Context, o cellapi.Observation) (strin
 	return g.observeOutcome, nil
 }
 
-func (g *statusGateway) StatusVersions(_ context.Context, uids []string) ([]int64, error) {
+func (g *statusGateway) StatusVersions(_ context.Context, uids []string, candidates []cellapi.CandidateRef) ([]int64, []cellapi.CandidateOutcome, error) {
 	g.mu.Lock()
 	g.asked = append(g.asked, append([]string(nil), uids...))
+	g.candidates = append(g.candidates, append([]cellapi.CandidateRef(nil), candidates...))
 	if g.versionsErr != nil {
 		g.mu.Unlock()
-		return nil, g.versionsErr
+		return nil, nil, g.versionsErr
 	}
 	out := make([]int64, len(uids))
+	outcomes := make([]cellapi.CandidateOutcome, len(uids))
 	for i, uid := range uids {
 		out[i] = g.versions[uid]
+		outcomes[i] = cellapi.CandidateOutcome{Outcome: cellapi.CandidateNone}
+		if o, ok := g.outcomes[uid]; ok && candidates[i].Revision != 0 {
+			outcomes[i].Outcome = o
+		}
 	}
 	if len(g.next) > 0 {
 		g.versions, g.next = g.next[0], g.next[1:]
@@ -80,7 +90,7 @@ func (g *statusGateway) StatusVersions(_ context.Context, uids []string) ([]int6
 	if hook != nil {
 		hook()
 	}
-	return out, nil
+	return out, outcomes, nil
 }
 
 func (g *statusGateway) ReportStatus(_ context.Context, s cellapi.Status) (bool, error) {
@@ -107,7 +117,7 @@ func (g *statusGateway) reportsOf(uid string) []cellapi.Status {
 func newReporter(t *testing.T, g *statusGateway, mutate func(*deliveryagent.ReporterConfig)) *deliveryagent.Reporter {
 	t.Helper()
 	cfg := deliveryagent.ReporterConfig{
-		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent,
+		CellID: cellID, PlatformNamespace: celltest.PlatformNamespace, Gateway: g, Reader: agent, StatusWriter: agent.Status(),
 		Interval: time.Second, MaxBackoff: time.Minute,
 		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
 		Log:   logr.Discard(),
@@ -182,6 +192,62 @@ func onlyReport(t *testing.T, g *statusGateway, uid string) cellapi.Status {
 		t.Fatalf("reports of %s: %+v, want one", uid, got)
 	}
 	return got[0]
+}
+
+// Each report asks how the operation of the release's revision stands, and puts a terminal
+// outcome on the release once the operator admitted that revision; one in flight is asked
+// again by the next report.
+func TestReporterRecordsTheTerminalOutcomeOfTheRelease(t *testing.T) {
+	e := delivered(t, "snapshot one")
+	e.admit(t)
+	g := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 1}, outcomes: map[string]string{e.id.EnvironmentUID: cellapi.CandidateInFlight}}
+	r := newReporter(t, g, nil)
+	report(t, r)
+	if got := e.release(t).Status.CandidateOutcome; got != nil {
+		t.Fatalf("outcome %+v recorded for an operation in flight", got)
+	}
+	if want := []cellapi.CandidateRef{{PlacementEpoch: 1, Revision: 1}}; len(g.candidates) != 1 || !reflect.DeepEqual(g.candidates[0], want) {
+		t.Fatalf("asked about %+v, want %+v", g.candidates, want)
+	}
+	g.mu.Lock()
+	g.outcomes[e.id.EnvironmentUID] = cellapi.CandidateSucceeded
+	g.mu.Unlock()
+	report(t, r)
+	want := loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 1, Outcome: loopruntimev1.CandidateSucceeded}
+	if got := e.release(t).Status.CandidateOutcome; got == nil || *got != want {
+		t.Fatalf("outcome %+v, want %+v", got, want)
+	}
+	if got := onlyReportOf(t, g, e.id.EnvironmentUID, 2); got.Revision != 1 {
+		t.Fatalf("second report %+v, want the release's revision 1", got)
+	}
+}
+
+// Only a revision the operator admitted may be its candidate: the reporter records nothing
+// for one it did not admit, and records the outcome once it did.
+func TestReporterRecordsOnlyARevisionTheOperatorAdmitted(t *testing.T) {
+	e := delivered(t, "snapshot one")
+	g := &statusGateway{versions: map[string]int64{e.id.EnvironmentUID: 1}, outcomes: map[string]string{e.id.EnvironmentUID: cellapi.CandidateFailed}}
+	r := newReporter(t, g, nil)
+	report(t, r)
+	if got := e.release(t).Status.CandidateOutcome; got != nil {
+		t.Fatalf("outcome %+v recorded for a revision the operator never admitted", got)
+	}
+	e.admit(t)
+	report(t, r)
+	want := loopruntimev1.CandidateOutcome{Epoch: 1, Revision: 1, Outcome: loopruntimev1.CandidateFailed}
+	if got := e.release(t).Status.CandidateOutcome; got == nil || *got != want {
+		t.Fatalf("outcome %+v after the operator admitted the revision, want %+v", got, want)
+	}
+}
+
+// onlyReportOf wants n reports of uid and returns the last.
+func onlyReportOf(t *testing.T, g *statusGateway, uid string, n int) cellapi.Status {
+	t.Helper()
+	got := g.reportsOf(uid)
+	if len(got) != n {
+		t.Fatalf("reports of %s: %+v, want %d", uid, got, n)
+	}
+	return got[n-1]
 }
 
 // The report is the release as the API server holds it, with the version got for it.
@@ -506,19 +572,20 @@ func TestReporterRunsOnlyUnderTheElection(t *testing.T) {
 
 func TestNewReporterRefusesAConfigurationItCannotRun(t *testing.T) {
 	ok := deliveryagent.ReporterConfig{
-		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent,
+		CellID: cellID, PlatformNamespace: "p", Gateway: &statusGateway{}, Reader: agent, StatusWriter: agent.Status(),
 		Interval: time.Second, MaxBackoff: time.Second,
 	}
 	if _, err := deliveryagent.NewReporter(ok); err != nil {
 		t.Fatalf("NewReporter = %v", err)
 	}
 	for name, mutate := range map[string]func(*deliveryagent.ReporterConfig){
-		"no cell":       func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
-		"no namespace":  func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
-		"no gateway":    func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
-		"no reader":     func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
-		"no interval":   func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
-		"short backoff": func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
+		"no cell":          func(c *deliveryagent.ReporterConfig) { c.CellID = "" },
+		"no namespace":     func(c *deliveryagent.ReporterConfig) { c.PlatformNamespace = "" },
+		"no gateway":       func(c *deliveryagent.ReporterConfig) { c.Gateway = nil },
+		"no reader":        func(c *deliveryagent.ReporterConfig) { c.Reader = nil },
+		"no status writer": func(c *deliveryagent.ReporterConfig) { c.StatusWriter = nil },
+		"no interval":      func(c *deliveryagent.ReporterConfig) { c.Interval = 0 },
+		"short backoff":    func(c *deliveryagent.ReporterConfig) { c.MaxBackoff = time.Millisecond },
 	} {
 		cfg := ok
 		mutate(&cfg)

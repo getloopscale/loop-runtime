@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -130,23 +131,41 @@ func (c *Client) Observe(ctx context.Context, o Observation) (string, error) {
 	return c.replyOneOf(ctx, observePath, o, OutcomeOpened, OutcomeTaken, OutcomeUnchanged, OutcomeStale)
 }
 
-// StatusVersions returns the status version of each environment, in the order given.
-func (c *Client) StatusVersions(ctx context.Context, environmentUIDs []string) ([]int64, error) {
+// StatusVersions returns the status version of each environment, in the order given, and
+// the outcome of the operation of the candidate named for it (candidates[i] for
+// environmentUIDs[i]).
+func (c *Client) StatusVersions(ctx context.Context, environmentUIDs []string, candidates []CandidateRef) ([]int64, []CandidateOutcome, error) {
 	if len(environmentUIDs) > MaxVersionsBatch {
-		return nil, fmt.Errorf("cell API client: %d environments, above %d", len(environmentUIDs), MaxVersionsBatch)
+		return nil, nil, fmt.Errorf("cell API client: %d environments, above %d", len(environmentUIDs), MaxVersionsBatch)
+	}
+	if len(candidates) != len(environmentUIDs) {
+		return nil, nil, fmt.Errorf("cell API client: %d candidates for %d environments", len(candidates), len(environmentUIDs))
 	}
 	var out StatusVersionsResponse
-	if err := c.post(ctx, versionsPath, StatusVersionsRequest{EnvironmentUIDs: environmentUIDs}, &out, maxVersionsBytes); err != nil {
-		return nil, err
+	// A request with no environment still carries its candidates, as an empty list: the
+	// gateway refuses a request without them.
+	req := StatusVersionsRequest{EnvironmentUIDs: environmentUIDs, Candidates: append([]CandidateRef{}, candidates...)}
+	if req.EnvironmentUIDs == nil {
+		req.EnvironmentUIDs = []string{}
 	}
-	if len(out.Versions) != len(environmentUIDs) {
-		return nil, fmt.Errorf("%w: %s answered %d versions for %d environments", ErrUnavailable, versionsPath, len(out.Versions), len(environmentUIDs))
+	if err := c.post(ctx, versionsPath, req, &out, maxVersionsBytes); err != nil {
+		return nil, nil, err
 	}
-	return out.Versions, nil
+	if len(out.Versions) != len(environmentUIDs) || len(out.Outcomes) != len(environmentUIDs) {
+		return nil, nil, fmt.Errorf("%w: %s answered %d versions and %d outcomes for %d environments",
+			ErrUnavailable, versionsPath, len(out.Versions), len(out.Outcomes), len(environmentUIDs))
+	}
+	for i, o := range out.Outcomes {
+		if !slices.Contains(CandidateOutcomes, o.Outcome) {
+			return nil, nil, fmt.Errorf("%w: %s answered outcome %q for environment %s", ErrUnavailable, versionsPath, o.Outcome, environmentUIDs[i])
+		}
+	}
+	return out.Versions, out.Outcomes, nil
 }
 
-// maxVersionsBytes bounds the answer of StatusVersions: MaxVersionsBatch numbers.
-const maxVersionsBytes = 64 + MaxVersionsBatch*21
+// maxVersionsBytes bounds the answer of StatusVersions: MaxVersionsBatch numbers and as
+// many outcomes, each with its ACTIVE revision.
+const maxVersionsBytes = 64 + MaxVersionsBatch*(21+64)
 
 func (c *Client) reply(ctx context.Context, path string, body any, want string) error {
 	_, err := c.replyOneOf(ctx, path, body, want)

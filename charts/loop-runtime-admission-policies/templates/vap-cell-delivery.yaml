@@ -66,6 +66,23 @@ spec:
         request.operation == 'UPDATE' &&
         (has(object.metadata.finalizers) ? object.metadata.finalizers : []) !=
         (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+    # status.candidateOutcome is the delivery agent's one status field: the outcome the API
+    # gave the revision the spec names (operators/api/v1 CandidateOutcome).
+    - name: outcomeChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        object.?status.?candidateOutcome != oldObject.?status.?candidateOutcome
+    # Every other status field, which the cell operator and other writers own.
+    - name: otherStatusChanged
+      expression: >-
+        request.operation == 'UPDATE' &&
+        (object.?status.?schemaVersion != oldObject.?status.?schemaVersion ||
+         object.?status.?observedGeneration != oldObject.?status.?observedGeneration ||
+         object.?status.?observedRevision != oldObject.?status.?observedRevision ||
+         object.?status.?intent != oldObject.?status.?intent ||
+         object.?status.?phase != oldObject.?status.?phase ||
+         object.?status.?components != oldObject.?status.?components ||
+         object.?status.?conditions != oldObject.?status.?conditions)
   validations:
     - expression: "params.spec.role == 'App'"
       message: "An EnvironmentRelease belongs in an App namespace of its environment."
@@ -95,6 +112,18 @@ spec:
       reason: Forbidden
     - expression: "request.userInfo.username != '{{ $operator }}' || !variables.specChanged"
       message: "The cell operator does not change a release spec; the delivery agent owns it."
+      reason: Forbidden
+    - expression: "request.userInfo.username == '{{ $agent }}' || !variables.outcomeChanged"
+      message: "Only the delivery agent records the outcome of a release's revision."
+      reason: Forbidden
+    - expression: >-
+        !variables.outcomeChanged || !has(object.status.candidateOutcome) ||
+        (object.status.candidateOutcome.epoch == object.spec.epoch &&
+         object.status.candidateOutcome.revision == object.spec.revision)
+      message: "The outcome a release records is of the epoch and revision its spec names."
+      reason: Invalid
+    - expression: "request.userInfo.username != '{{ $agent }}' || !variables.otherStatusChanged"
+      message: "The delivery agent changes no status field but the outcome of the release's revision."
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

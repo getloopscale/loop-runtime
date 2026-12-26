@@ -31,6 +31,11 @@ func (e noEffects) Apply(context.Context, *loopruntimev1.EnvironmentRelease) (re
 	return reconcile.Result{}, nil
 }
 
+func (e noEffects) Settle(context.Context, *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error) {
+	e.t.Error("a settlement on a release the operator refuses")
+	return reconcile.Result{}, false, nil
+}
+
 func (e noEffects) RecoverStatus(context.Context, *loopruntimev1.EnvironmentRelease) error {
 	e.t.Error("a status recovery on a release the operator refuses")
 	return nil

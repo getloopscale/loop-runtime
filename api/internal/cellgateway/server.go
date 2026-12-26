@@ -28,6 +28,7 @@ type Outbox interface {
 	Fail(ctx context.Context, claim ports.DeliveryClaim, reason string) error
 	ReportStatus(ctx context.Context, status ports.DeliveryStatus) (changed bool, err error)
 	StatusVersions(ctx context.Context, cellID string, environmentUIDs []string) ([]int64, error)
+	CandidateOutcomes(ctx context.Context, cellID string, candidates []ports.DeliveryCandidate) ([]ports.DeliveryCandidateOutcome, error)
 	ObserveCell(ctx context.Context, report ports.CellReport) (ports.CellReportOutcome, error)
 }
 

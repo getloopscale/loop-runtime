@@ -249,6 +249,33 @@ const (
 	DeliveryObservationReadFailed DeliveryObservationReason = "READ_FAILED"
 )
 
+// DeliveryCandidate is the epoch and revision of the release a cell holds for an
+// environment, whose operation's outcome the cell asks for. Revision 0 names none.
+type DeliveryCandidate struct {
+	EnvironmentUID string
+	PlacementEpoch int64
+	Revision       int64
+}
+
+// DeliveryCandidateOutcome is how the operation of a cell's candidate stands
+// (delivery_candidate_outcomes; formal/delivery/ApplyDesign.tla Requery): one of the
+// DeliveryCandidate* outcomes, with the environment's ACTIVE revision beside it, 0 while it
+// has none. Only a terminal outcome decides anything in the cell.
+type DeliveryCandidateOutcome struct {
+	Outcome        string
+	ActiveRevision int64
+}
+
+// The outcomes of a candidate's operation, as the cell's wire names them.
+const (
+	DeliveryCandidateNone       = "none"
+	DeliveryCandidateInFlight   = "in_flight"
+	DeliveryCandidateSucceeded  = "succeeded"
+	DeliveryCandidateFailed     = "failed"
+	DeliveryCandidateCancelled  = "cancelled"
+	DeliveryCandidateSuperseded = "superseded"
+)
+
 // DeliveryCellState is what a cell acknowledged of an environment and last reported.
 type DeliveryCellState struct {
 	EnvironmentUID string

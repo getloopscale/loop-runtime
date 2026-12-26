@@ -78,7 +78,7 @@ listing=${FORMAL_LIST_GROUPS:-false}
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis) echo delivery ;;
+    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|CandidateOutcome) echo delivery ;;
     StatusVersion)
       case "$2" in
         status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
@@ -181,6 +181,12 @@ check child-without-stamp ChildWrites invariant:LiveChildIntact 10
 check child-without-precondition ChildWrites invariant:LiveChildIntact 10
 check child-without-tomb ChildWrites invariant:NoResurrection 10
 check child-without-owner-check ChildWrites invariant:NoForeignTouched 10
+
+# The candidate's outcome: the one slot of the release between the agent and the operator.
+check candidate-outcome CandidateOutcome pass 10
+check candidate-outcome-without-record-first CandidateOutcome property:Resolves 10
+check candidate-outcome-without-admitted-only CandidateOutcome property:Resolves 10
+check candidate-outcome-without-settle-first CandidateOutcome property:Resolves 10
 
 # One outbox delivery attempt: lease, resource UID and manifest digest.
 check ack-attempt AckAttempt pass 10

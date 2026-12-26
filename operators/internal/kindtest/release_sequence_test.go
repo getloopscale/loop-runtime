@@ -47,9 +47,9 @@ import (
 // shows them and as the operator's own writes show (releaseprop.Check).
 //
 // The operator is sequenceOperator: the production releaseapply.Reconciler and Applier up to a
-// revision applied or stalled, and lifecycleStandIn for its confirmation, abandonment and the
-// retirement of its roots, which no production code does yet. The phase 4 criterion is met
-// once lifecycleStandIn gives way to them.
+// revision applied or stalled and its confirmation or abandonment on the outcome the release
+// records, and lifecycleStandIn for the retirement of its roots, which no production code does
+// yet. The phase 4 criterion is met once lifecycleStandIn gives way to it.
 
 // propertySequences is how many sequences TestRandomReleaseSequences runs in CI, from seed
 // firstSeed on. A longer run sets releaseprop.SequencesEnv and releaseprop.FirstSeedEnv (the
