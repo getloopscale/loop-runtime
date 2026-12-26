@@ -74,7 +74,10 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	vars["CLONE_RUNNER_CHANGED"], vars["CLONE_RUNNER"] = "false", "skipped"
 	vars["SOURCE_IMAGES_CHANGED"], vars["SOURCE_IMAGES"] = "false", "skipped"
 	vars["OPERATOR_KIND_CHANGED"], vars["OPERATOR_KIND"] = "false", "skipped"
+	// The changelog check runs on a pull request into develop and nowhere else.
+	vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "true", "success"
 	if env["IS_PR"] == "false" {
+		vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "false", "skipped"
 		vars["CLONE_RUNNER"] = "success"
 		vars["SOURCE_IMAGES"] = "success"
 		vars["OPERATOR_KIND"] = "success"
