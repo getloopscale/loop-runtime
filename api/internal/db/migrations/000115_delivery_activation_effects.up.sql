@@ -72,7 +72,10 @@ CREATE POLICY delivery_activation_effects_tenant_isolation ON delivery_activatio
 CREATE POLICY delivery_activation_effects_worker_cross_tenant ON delivery_activation_effects
     TO loop_runtime_worker USING (true) WITH CHECK (true);
 
+-- The worker's rights are the ones below and no more: a default privilege of the schema would
+-- otherwise give it UPDATE of every column, past the check the trigger runs on INSERT.
 REVOKE ALL ON delivery_activation_effects FROM PUBLIC;
+REVOKE ALL ON delivery_activation_effects FROM loop_runtime_worker;
 GRANT SELECT, INSERT, DELETE ON delivery_activation_effects TO loop_runtime_worker;
 -- A claim writes the lease and nothing else: the trigger that checks a row against its deploy
 -- runs on INSERT only.

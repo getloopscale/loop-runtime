@@ -435,6 +435,93 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	}
 }
 
+// A delete that fails does not stop the others of its claim: the activation whose delete
+// went through leaves the queue, and the pass reports the one that failed.
+func TestAFailedDeleteLeavesTheRestOfItsClaimToRun(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	failing, _, _ := f.certified(t, w, "act-fail-one")
+	wantPass(t, w, failing, ports.DeliveryDecisionActivated)
+	other, _, _ := f.certified(t, w, "act-fail-two")
+	wantPass(t, w, other, ports.DeliveryDecisionActivated)
+	captureReleaseActivated(t)
+	f.failDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+failing.UID+"'::uuid")
+	c := f.effectsConsumer()
+	c.Batch, c.CallbackTimeout, c.Lease = 2, 100*time.Millisecond, time.Second
+	if _, err := c.Pass(context.Background()); err == nil || !strings.Contains(err.Error(), "delete refused by the test") {
+		t.Fatalf("effects pass = %v, want the refused delete", err)
+	}
+	if n := f.queuedEffects(t, other); n != 0 {
+		t.Fatalf("effects of the activation whose delete went through left = %d, want 0", n)
+	}
+	if n := f.queuedEffects(t, failing); n != 1 {
+		t.Fatalf("effects of the activation whose delete failed left = %d, want 1", n)
+	}
+}
+
+// A claim takes at most its batch, oldest first, whatever plan the statistics of the queue
+// lead to: with statistics taken on an almost empty queue, a subquery on the inner side of a
+// nested loop ran again for each row and claimed more.
+func TestAClaimTakesAtMostItsBatchOldestFirst(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	ctx := context.Background()
+	activate := func(name string) ports.DeliveryEnvironment {
+		env, _, _ := f.certified(t, w, name)
+		wantPass(t, w, env, ports.DeliveryDecisionActivated)
+		return env
+	}
+	order := map[string]int{activate("act-batch-0").UID: 0}
+	if _, err := f.admin.Exec(ctx, `ANALYZE delivery_activation_effects`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 40; i++ {
+		order[activate(fmt.Sprintf("act-batch-%d", i)).UID] = i
+	}
+	queue := &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: f.worker}}
+	var ran []int
+	n, err := queue.Consume(ctx, 5, time.Minute, func(e store.DeliveryActivationEffect) {
+		if i, ok := order[e.EnvironmentUID]; ok {
+			ran = append(ran, i)
+		}
+	})
+	if err != nil {
+		t.Fatalf("consume: %v", err)
+	}
+	if n != 5 || len(ran) != 5 {
+		t.Fatalf("a claim of 5 took %d activations and ran %v, want 5", n, ran)
+	}
+	for i, got := range ran {
+		if got != i {
+			t.Fatalf("activations run in the order %v, want the oldest first, 0 to 4", ran)
+		}
+	}
+}
+
+// A consumer stopped while a callback runs still deletes the activation whose effects ran,
+// so they do not run again after the lease.
+func TestAStoppedConsumerDeletesTheActivationWhoseEffectsRan(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "act-stop")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	ran := 0
+	release.RegisterReleaseActivatedCallback(func(context.Context, string, string, string, string) {
+		ran++
+		stop()
+	})
+	t.Cleanup(func() { release.RegisterReleaseActivatedCallback(nil) })
+	_, _ = f.effectsConsumer().Pass(ctx)
+	if ran != 1 {
+		t.Fatalf("callbacks run = %d, want 1", ran)
+	}
+	if n := f.queuedEffects(t, env); n != 0 {
+		t.Fatalf("effects left after a consumer stopped during their callback = %d, want 0", n)
+	}
+}
+
 // leaseEnds waits until the claim on env's activation has ended, by the database's clock.
 func (f decisionFixture) leaseEnds(t *testing.T, env ports.DeliveryEnvironment) {
 	t.Helper()

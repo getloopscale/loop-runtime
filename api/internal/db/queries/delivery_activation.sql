@@ -43,17 +43,20 @@ INSERT INTO delivery_activation_effects (
 -- name: ClaimDeliveryActivationEffects :many
 -- Worker pool, across tenants: claims the oldest activations whose effects have not run and
 -- that no consumer holds, for @lease_seconds. A row another consumer holds, by its lease or by
--- a claim that has not committed yet, is skipped.
-UPDATE delivery_activation_effects e
-SET claimed_until = clock_timestamp() + make_interval(secs => @lease_seconds::float8)
-FROM (
+-- a claim that has not committed yet, is skipped. The candidates are MATERIALIZED, so they are
+-- chosen once: a subquery the planner put on the inner side of a nested loop would run again
+-- for each row and claim more than @batch.
+WITH c AS MATERIALIZED (
   SELECT f.environment_uid, f.operation_id
   FROM delivery_activation_effects f
   WHERE f.claimed_until IS NULL OR f.claimed_until <= clock_timestamp()
   ORDER BY f.activated_at, f.environment_uid, f.operation_id
   LIMIT @batch
   FOR UPDATE SKIP LOCKED
-) c
+)
+UPDATE delivery_activation_effects e
+SET claimed_until = clock_timestamp() + make_interval(secs => @lease_seconds::float8)
+FROM c
 WHERE e.environment_uid = c.environment_uid AND e.operation_id = c.operation_id
 RETURNING e.environment_uid, e.operation_id, e.tenant_id, e.project_id, e.environment,
   e.release_id, e.build_id, e.duration_seconds, e.release_created_at, e.activated_at,
