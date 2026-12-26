@@ -16,7 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
 )
 
-// The failure of an operation whose progress deadline ran out (migration 000115;
+// The failure of an operation whose progress deadline ran out (migration delivery_progress_deadline_fail;
 // formal/delivery/CellDeadlines.tla Fail, ActivationDecision.tla Fail). The function
 // counts what the progress deadline counts (000105) under the decision's locks: only the
 // time of reports of the operation in the cell's current session.

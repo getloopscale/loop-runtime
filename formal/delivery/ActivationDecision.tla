@@ -21,7 +21,7 @@
  DEGRADED and keeps the record of the activation.
 
  The third outcome of the same step is the failure on an exhausted progress
- deadline (migration 000115, delivery_fail_on_progress_deadline): deploy.failed.
+ deadline (migration delivery_progress_deadline_fail, delivery_fail_on_progress_deadline): deploy.failed.
  The deadline counts only time the cell observed for the operation (CellDeadlines,
  000105); here Count marks that it reached the budget, and only while the cell is
  up and its latest accepted status is of the operation in the current session.

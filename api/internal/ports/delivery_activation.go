@@ -23,7 +23,7 @@ import (
 // DeliveryOperationTerminal below. That terminal is the only event of the operation's end
 // (deploy.succeeded, rollback.succeeded or deploy.cancelled); the decision emits no event
 // of its own for it. The failure on an exhausted progress deadline is the third outcome
-// (migration 000115): deploy.failed or rollback.failed.
+// (migration delivery_progress_deadline_fail): deploy.failed or rollback.failed.
 
 // DeliveryDecisionOutcome is what the decision answered.
 type DeliveryDecisionOutcome string

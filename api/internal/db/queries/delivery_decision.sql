@@ -31,7 +31,7 @@ FROM delivery_cancel(@tenant_id::text, @environment_uid::uuid, @operation_id::uu
 -- tenantpredicate:exempt
 -- name: FailDeliveryOnProgressDeadline :one
 -- Worker pool, across tenants: the failure of the environment's operation in flight whose
--- progress deadline ran out (migration 000115). Raises LD001, LD006, LD020 or LD030. A
+-- progress deadline ran out (migration delivery_progress_deadline_fail). Raises LD001, LD006, LD020 or LD030. A
 -- pending operation has no revision: 0.
 SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, COALESCE(f.revision, 0)::bigint AS revision,
     f.reason::text AS reason

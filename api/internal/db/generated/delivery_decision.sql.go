@@ -101,7 +101,7 @@ type FailDeliveryOnProgressDeadlineRow struct {
 
 // tenantpredicate:exempt
 // Worker pool, across tenants: the failure of the environment's operation in flight whose
-// progress deadline ran out (migration 000115). Raises LD001, LD006, LD020 or LD030. A
+// progress deadline ran out (migration delivery_progress_deadline_fail). Raises LD001, LD006, LD020 or LD030. A
 // pending operation has no revision: 0.
 func (q *Queries) FailDeliveryOnProgressDeadline(ctx context.Context, db DBTX, arg FailDeliveryOnProgressDeadlineParams) (FailDeliveryOnProgressDeadlineRow, error) {
 	row := db.QueryRow(ctx, failDeliveryOnProgressDeadline, arg.EnvironmentUid, arg.OperationID, arg.BudgetSeconds)
