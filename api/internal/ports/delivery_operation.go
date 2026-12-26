@@ -33,8 +33,9 @@ var DeliveryTransitions = []DeliveryTransition{
 
 // The cause of a terminal transition other than success is its reason_code, one value of
 // events.FailureReason: a failure takes one of the failure codes, a cancellation
-// CANCELLED_BY_USER, a supersession SUPERSEDED, and a success none. The schema holds the same
-// sets (delivery_reason_code_fits, migration 000106).
+// CANCELLED_BY_USER or, when the environment's deletion ends it, ENVIRONMENT_DELETED, a
+// supersession SUPERSEDED, and a success none. The schema holds the same sets
+// (delivery_reason_code_fits, migrations 000106 and 000116).
 
 // DeliveryOperationRequest starts an operation: the revision it records and what the
 // operation's terminal event says of it.
