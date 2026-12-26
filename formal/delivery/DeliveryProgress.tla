@@ -62,9 +62,9 @@ Converges == <>[](desired.deleting \/ Converged)
 \* A deletion always completes.
 DeletionCompletes == desired.deleting ~> desired.gone
 
-\* Once the deletion ended, every reachable cell closes its registry, loses the namespace
-\* and removes the registration.
-NamespaceRemoved == desired.gone ~> \A c \in Cells : Up(c) => nsState[c] = "Removed"
+\* A cell whose deletion took the namespace removes the registration once the deletion
+\* ended, unless it is down.
+NamespaceRemoved == \A c \in Cells : (nsState[c] = "Gone") ~> (nsState[c] = "Removed" \/ ~Up(c))
 
 \* Every cell ends up confirming the newest command it was sent.
 OutboxConverges ==
