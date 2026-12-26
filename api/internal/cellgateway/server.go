@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -119,12 +120,27 @@ func (cfg Config) withDefaults() Config {
 	return cfg
 }
 
-type connOpenedKey struct{}
+type (
+	connOpenedKey struct{}
+	connLoggedKey struct{}
+)
 
-// ConnContext records when the connection opened, for MaxConnectionAge; NewServer sets
-// it on the server.
+// ConnContext records when the connection opened, for MaxConnectionAge, and whether its
+// cell was logged yet; NewServer sets it on the server.
 func (cfg Config) ConnContext(ctx context.Context, _ net.Conn) context.Context {
+	ctx = context.WithValue(ctx, connLoggedKey{}, new(atomic.Bool))
 	return context.WithValue(ctx, connOpenedKey{}, cfg.withDefaults().Now())
+}
+
+// logConnection logs the cell and the serial of its certificate on the first request of a
+// connection that authenticates, so a rotation shows as a new serial on the next
+// connection. It names nothing else of the certificate. A request without the connection's
+// record, outside NewServer, is logged each time.
+func (cfg Config) logConnection(ctx context.Context, id CellIdentity, cert *x509.Certificate) {
+	if logged, ok := ctx.Value(connLoggedKey{}).(*atomic.Bool); ok && !logged.CompareAndSwap(false, true) {
+		return
+	}
+	cfg.Logger.Info("cell gateway: cell connected", "cell_id", id.CellID, "cert_serial", fmt.Sprintf("%X", cert.SerialNumber))
 }
 
 // authenticate admits a request only from a cell whose certificate is valid now, against
@@ -172,6 +188,7 @@ func (cfg Config) authenticate(next http.Handler) http.Handler {
 			cfg.writeError(w, http.StatusForbidden, cellapi.CodeForbidden, fmt.Sprintf("cell %s is %q, which the gateway does not serve", id.CellID, status))
 			return
 		}
+		cfg.logConnection(r.Context(), id, r.TLS.PeerCertificates[0])
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 	})
 }

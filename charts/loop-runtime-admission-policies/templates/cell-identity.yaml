@@ -1,0 +1,105 @@
+{{- /*
+The cell's delivery identity (#1094): the agent's client certificate, written by cert-manager
+into cellDelivery.agent.credentialsSecret from OpenBao's pki-delivery CA. cert-manager logs in
+on this cell's JWT auth mount (jwt-<cellID>) with a token of the issuer's service account,
+audience vault://loop-runtime-system/<issuer>, which the mount's role binds
+(infra/helm/openbao-init, cellIdentity); the role signs this cell's SPIFFE ID and nothing else.
+*/ -}}
+{{- if and .Values.vaps.cellDelivery .Values.cellDelivery.agent.enabled .Values.cellDelivery.agent.identity.enabled }}
+{{- $agent := .Values.cellDelivery.agent }}
+{{- $id := $agent.identity }}
+{{- $cellID := required "cellDelivery.agent.cellID is required when the agent is enabled" $agent.cellID }}
+{{- $td := required "cellDelivery.agent.identity.trustDomain is required when the identity is enabled" $id.trustDomain }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $id.serviceAccount }}
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-cell-identity
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $id.serviceAccount }}-token
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-cell-identity
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames: [{{ $id.serviceAccount | quote }}]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $id.serviceAccount }}-token
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-cell-identity
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $id.serviceAccount }}-token
+subjects:
+  - kind: ServiceAccount
+    name: {{ $id.certManager.serviceAccount }}
+    namespace: {{ $id.certManager.namespace }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $id.issuer }}
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-cell-identity
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  vault:
+    server: {{ $id.server }}
+    path: pki-delivery/sign/{{ $cellID }}
+    caBundleSecretRef:
+      name: {{ $id.caSecret }}
+      key: ca.crt
+    auth:
+      kubernetes:
+        mountPath: /v1/auth/jwt-{{ $cellID }}
+        role: cell-identity
+        serviceAccountRef:
+          name: {{ $id.serviceAccount }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $agent.credentialsSecret }}
+  namespace: loop-runtime-system
+  labels:
+    app.kubernetes.io/name: loop-runtime-cell-identity
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  secretName: {{ $agent.credentialsSecret }}
+  issuerRef:
+    name: {{ $id.issuer }}
+    kind: Issuer
+  uris:
+    - {{ printf "spiffe://%s/cell/%s" $td $cellID }}
+  usages:
+    - client auth
+    - digital signature
+  duration: {{ $id.duration }}
+  renewBefore: {{ $id.renewBefore }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+{{- end }}

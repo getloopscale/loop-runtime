@@ -44,6 +44,10 @@
     "cells: every-cell": {
       "seconds": 223,
       "measured_on": "32ce93b (rounds compared: 8298630, 32ce93b)"
+    },
+    "cells: cell-identity": {
+      "seconds": 720,
+      "measured_on": "not measured yet: the journey is new and this is its own budget (cellIdentityBudget in infra/tests/livetest/dogfood/journey_cell_identity_live_test.go); replace it with the longest of its first rounds"
     }
   }
 }

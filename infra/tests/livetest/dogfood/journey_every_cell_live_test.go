@@ -15,7 +15,9 @@
 // created at signup, so the pin moves it, and the journey checks it names the cell. It then
 // creates a project, checks the Tenant resource still names the cell, deploys the probe app,
 // and waits for its release to be ACTIVE and the app to answer /health. It then checks the
-// app's Rollout is on that cell and on no other. A cell that cannot do any of this fails the
+// app's Rollout is on that cell and on no other. On a cell that delivers by operator, the app
+// must then time out dialing OpenBao and core's cell gateway, at the Services the cell points
+// at them and at the nodes behind (#1094). A cell that cannot do any of this fails the
 // journey with its own reason; the others still run to the end.
 //
 // At the end of each cell, whatever happened, the journey deletes the project, asks for the
@@ -249,6 +251,7 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 		return fmt.Errorf("build %s ended %s: %s", buildID, ended.Status, ended.Error)
 	}
 
+	var appURL string
 	if err := WaitFor(ctx, cell.ID+": the release of build "+buildID+" is ACTIVE and serves /health", releaseTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 		status, err := engine.Status(ctx, everyCellProject, ProbeEnvironment)
 		if err != nil {
@@ -262,6 +265,7 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 		if err != nil {
 			return false, err.Error()
 		}
+		appURL = status.URL
 		return code == http.StatusOK, fmt.Sprintf("GET %s/health: HTTP %d", status.URL, code)
 	}); err != nil {
 		return err
@@ -277,5 +281,25 @@ func deployOnCell(ctx context.Context, env Env, core, apiBase, operator string, 
 		return fmt.Errorf("the Rollout %s/%s is on %v, want on %s alone", namespace, rollout, holding, cell.ID)
 	}
 	logf("the app of team %s serves from %s", tenantID, cell.ID)
+
+	// A cell that delivers by operator points at OpenBao and at core's cell gateway: its
+	// tenants' egress policy must drop both, at the Services and at the nodes behind them.
+	targets, err := PlatformTargetsOfCell(ctx, HostKubectl, cell.ID, slices.Contains(strings.Fields(os.Getenv(CellIdentityCellsEnv)), cell.ID))
+	if err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		logf("points at neither OpenBao nor the cell gateway")
+	}
+	for _, target := range targets {
+		answer, err := ProbeDial(ctx, env.HTTPClient, appURL, target.Host, target.Port, false)
+		if err != nil {
+			return fmt.Errorf("ask the app to dial %s %s:%d: %w", target.What, target.Host, target.Port, err)
+		}
+		if !answer.TimedOut() {
+			return fmt.Errorf("the tenant egress policy must drop %s %s:%d; the app saw: %s", target.What, target.Host, target.Port, answer)
+		}
+		logf("the app cannot reach %s %s:%d", target.What, target.Host, target.Port)
+	}
 	return nil
 }

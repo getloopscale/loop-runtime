@@ -93,8 +93,10 @@ esac
 
 func runOpenBaoScript(t *testing.T, state map[string]string) (clusterStub, string, error) {
 	t.Helper()
+	// The cells' delivery identity off: infra/staging/cell-identity.sh has tests of its own.
+	state["environment.yaml"] = "cellIdentity:\n  enabled: false\n"
 	s := newClusterStub(t, rollCommands, state)
-	out, err := s.run("openbao.sh", "OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id",
+	out, err := s.run("openbao.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"), "OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id",
 		"OPENBAO_SEAL_SECRET_ACCESS_KEY=secret", "OPENBAO_ROLL_TIMEOUT_SECONDS=2", "OPENBAO_ROLL_POLL_SECONDS=0.1")
 	return s, out, err
 }
@@ -120,6 +122,36 @@ func TestOpenBaoIsLeftRunningWhenNothingChanged(t *testing.T) {
 	}
 	if calls := s.calls(); strings.Contains(calls, "kubectl --context secrets -n secrets-system delete") {
 		t.Errorf("a deploy that changes nothing interrupts OpenBao:\n%s", calls)
+	}
+}
+
+// openbao-init runs on every deploy, not only on a fresh vault, so what it provisions follows
+// the commit deployed. The keys of the JWT mounts it makes come after it (a new cell's mount
+// exists only once it ran), and after core's endpoints, so a cell that does not answer never
+// leaves core's loop-runtime-api at OpenBao's old addresses.
+func TestOpenBaoProvisioningRunsOnARunningVaultBeforeTheCellIdentityKeys(t *testing.T) {
+	commands := map[string]string{}
+	for name, body := range rollCommands {
+		commands[name] = body
+	}
+	commands["helmfile"] = "echo \"stub-helmfile $*\" >&2\n" + rollCommands["helmfile"]
+	state := map[string]string{"claims": "data audit ", "revision": "same", "pod": "same", "sealed": "false",
+		"environment.yaml": "cellIdentity:\n  enabled: false\n"}
+	s := newClusterStub(t, commands, state)
+	out, err := s.run("openbao.sh", "CELL_IDENTITY_ENVIRONMENT_FILE="+filepath.Join(s.dir, "environment.yaml"),
+		"OPENBAO_AWS_KMS_KEY_ID=key", "OPENBAO_SEAL_ACCESS_KEY_ID=id", "OPENBAO_SEAL_SECRET_ACCESS_KEY=secret",
+		"OPENBAO_ROLL_TIMEOUT_SECONDS=2", "OPENBAO_ROLL_POLL_SECONDS=0.1")
+	if err != nil {
+		t.Fatalf("openbao.sh: %v\n%s", err, out)
+	}
+	initSync := strings.Index(out, "--selector name=openbao-init sync")
+	coreEndpoints := strings.Index(out, "core secrets-system/openbao points at")
+	keys := strings.Index(out, "staging-cell-identity: cellIdentity is off")
+	if initSync < 0 || coreEndpoints < 0 || keys < 0 {
+		t.Fatalf("want openbao-init synced, core's endpoints written and cell-identity.sh run; got:\n%s", out)
+	}
+	if !(initSync < keys && coreEndpoints < keys) {
+		t.Errorf("cell-identity.sh runs before openbao-init's sync or before core's endpoints:\n%s", out)
 	}
 }
 
