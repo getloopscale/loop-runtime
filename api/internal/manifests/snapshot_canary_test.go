@@ -104,6 +104,7 @@ func TestCanarySnapshotHoldsTheCanaryUnit(t *testing.T) {
 		"PodDisruptionBudget/shop-api-pdb":       "shop-api-workload",
 		"ScaledObject/shop-api-scaledobject":     "shop-api-workload",
 		"Service/shop-api":                       "shop-api-workload",
+		"Middleware/shop-api-revision":           "shop-api-workload",
 		"Certificate/tls-shop-api":               "shop-api-routes",
 		"Middleware/shop-api-body-limit":         "shop-api-routes",
 		"IngressRoute/shop-api":                  "shop-api-routes",
@@ -138,8 +139,15 @@ func TestCanarySnapshotHoldsTheCanaryUnit(t *testing.T) {
 		if meta := weighted["metadata"].(map[string]any); meta["annotations"] != nil {
 			t.Errorf("the weighted route %s carries annotations %v: it is the canary's, not a domain's", pair[1], meta["annotations"])
 		}
-		// Apart from the backend, the name and the priority, the weighted route is the
-		// stable one: the same hosts, entry points, middlewares and TLS.
+		// Apart from the backend, the name, the priority and the revision Middleware, the
+		// weighted route is the stable one: the same hosts, entry points, other middlewares and
+		// TLS. The stable route ends with the revision Middleware; the weighted route, which
+		// splits the requests between two instances, does not have it.
+		sm := sr["middlewares"].([]any)
+		if last := sm[len(sm)-1].(map[string]any)["name"]; last != "shop-api-revision" {
+			t.Errorf("the stable route %s ends with Middleware %v, want shop-api-revision", pair[0], last)
+		}
+		sr["middlewares"] = sm[:len(sm)-1]
 		for _, m := range []map[string]any{stable, weighted} {
 			r := routeOf(t, m)
 			delete(r, "services")
