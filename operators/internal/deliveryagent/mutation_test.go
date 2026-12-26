@@ -71,6 +71,28 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the agent reads the level of a snapshot as it travels", Edits: []mutationtest.Edit{{File: "agent.go",
 		From: "canonical, err := cellapi.DecodeSnapshot(cmd.SnapshotEncoding, cmd.Snapshot)", To: "canonical, err := cmd.Snapshot, error(nil)"}},
 		CaughtBy: []string{"TestAgentFailsASnapshotAboveItsOperatorLevel"}, Cause: "want one fail"},
+	// The guards of a retirement, each broken alone.
+	{Name: "a retire is taken at a key not newer than the release", Edits: []mutationtest.Edit{{File: "retire.go",
+		From: "if current != nil && !want.newerThan(keyOf(current)) {", To: "if false && current != nil && !want.newerThan(keyOf(current)) {"}},
+		CaughtBy: []string{"TestAgentNeverRetiresAReleaseAtOrAboveTheRetirementsKey"},
+		Cause:    "over a release at revision 3"},
+	{Name: "a retire takes the retirement under way back to an older key", Edits: []mutationtest.Edit{{File: "retire.go",
+		From: "if ok && under.internal().newerThan(want) {", To: "if false && ok && under.internal().newerThan(want) {"}},
+		CaughtBy: []string{"TestAgentNeverRetiresBelowTheRetirementUnderWay"},
+		Cause:    "want only the retirement at epoch 2 revision 3"},
+	{Name: "a retire of an epoch the cell does not authorize is failed", Edits: []mutationtest.Edit{{File: "retire.go",
+		From: "\t\tif why.fail {", To: "\t\tif false && why.fail {"}},
+		CaughtBy: []string{"TestAgentRetiresOnlyInTheEpochTheCellAuthorizes"},
+		Cause:    "want one defer of"},
+	{Name: "a retirement is confirmed before the cell ended it", Edits: []mutationtest.Edit{{File: "retire.go",
+		From: "\tcase !done:\n", To: "\tcase false && !done:\n"}},
+		CaughtBy: []string{"TestAgentConfirmsARetirementOnlyOnceTheCellRetiredTheEnvironment"}},
+	{Name: "a retire is compared with another environment's release", Edits: []mutationtest.Edit{{File: "retire.go",
+		From: "if current != nil && current.Spec.Identity != t.identity {", To: "if false && current != nil && current.Spec.Identity != t.identity {"}},
+		CaughtBy: []string{"TestAgentRetiresOnlyTheEnvironmentsOwnRelease"}},
+	{Name: "a retirement is confirmed on another route", Edits: []mutationtest.Edit{{File: "agent.go",
+		From: "\t\tcase o.retired:\n", To: "\t\tcase false && o.retired:\n"}},
+		CaughtBy: []string{"TestAgentConfirmsTheRetirementOfAnEnvironmentItNeverHeld"}},
 }
 
 func TestMutationsAreCaught(t *testing.T) {
