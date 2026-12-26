@@ -15,6 +15,14 @@
 # that already holds that lock's tools is left alone, without a download: the staging deploy
 # runs this on every commit. The same mark tells the preprod install that its machine image was
 # built from this lock.
+#
+# A tool the pipeline builds from its upstream's source (infra/tools/source-builds.lock) has the url
+# oci://ghcr.io/getloopscale/loopruntime-tools-<name>@sha256:<digest> and the unpack oci:<file>:
+# an OCI artifact that .github/workflows/tool-builds.yml publishes and signs keyless. It is
+# installed only once cosign has verified that signature for tool-builds.yml on develop and
+# GitHub's OIDC issuer, and the file pulled by its digest has the lock's sha256. cosign and oras
+# come from the same lock when it pins them for the platform (verified like any download first),
+# or else from PATH.
 set -euo pipefail
 
 usage="usage: $0 <tools.lock> <destination> [linux/amd64|linux/arm64]"
@@ -47,9 +55,15 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   name="${field[0]}" version="${field[1]}" for="${field[2]}" sum="${field[3]}" url="${field[4]}" unpack="${field[5]}"
   [[ -n "$version" && "$version" != latest ]] || die "$lock:$number: $name has no fixed version"
   [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "$lock:$number: $name $version has no sha256"
-  [[ "$url" == https://* ]] || die "$lock:$number: $name $version is not downloaded over HTTPS"
-  [[ "$unpack" == - || "$unpack" == tar.gz:?* || "$unpack" == zip:awscli ]] ||
-    die "$lock:$number: $name $version: unpack must be -, tar.gz:<path> or zip:awscli, not $unpack"
+  if [[ "$url" == oci://* ]]; then
+    [[ "$url" =~ ^oci://ghcr\.io/getloopscale/loopruntime-tools-[a-z0-9-]+@sha256:[0-9a-f]{64}$ ]] ||
+      die "$lock:$number: $name $version: an OCI artifact must be ghcr.io/getloopscale/loopruntime-tools-<name>@sha256:<digest>, not ${url#oci://}"
+    [[ "$unpack" == oci:?* ]] || die "$lock:$number: $name $version: an OCI artifact's unpack must be oci:<file>, not $unpack"
+  else
+    [[ "$url" == https://* ]] || die "$lock:$number: $name $version is not downloaded over HTTPS"
+    [[ "$unpack" == - || "$unpack" == tar.gz:?* || "$unpack" == zip:awscli ]] ||
+      die "$lock:$number: $name $version: unpack must be -, tar.gz:<path> or zip:awscli, not $unpack"
+  fi
   case "$for" in
     linux/amd64 | linux/arm64) ;;
     *) die "$lock:$number: $name $version: unknown platform $for" ;;
@@ -78,8 +92,15 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The identity tool-builds.yml signs with on develop, and the issuer of GitHub's OIDC tokens.
+oci_identity=https://github.com/getloopscale/loop-runtime/.github/workflows/tool-builds.yml@refs/heads/develop
+oci_issuer=https://token.actions.githubusercontent.com
+oci=false
+for i in "${!names[@]}"; do [[ "${urls[$i]}" != oci://* ]] || oci=true; done
+
 # Every download is checked before the first tool is installed.
 for i in "${!names[@]}"; do
+  [[ "${urls[$i]}" != oci://* ]] || continue
   file="$work/$i.download"
   curl -fsSL --retry 3 --connect-timeout 10 --max-time 600 -o "$file" "${urls[$i]}" ||
     die "${names[$i]} ${versions[$i]}: cannot download ${urls[$i]}"
@@ -88,25 +109,56 @@ for i in "${!names[@]}"; do
     die "${names[$i]} ${versions[$i]}: sha256 of ${urls[$i]} is $got, the lock says ${sums[$i]}"
 done
 
-mkdir -p "$dest"
-for i in "${!names[@]}"; do
-  name="${names[$i]}" file="$work/$i.download" unpack="${unpacks[$i]}"
+# Places tool $1 (checked) into directory $2.
+place() {
+  local i=$1 to=$2 name="${names[$1]}" file="$work/$1.download" unpack="${unpacks[$1]}" member
+  mkdir -p "$to"
   case "$unpack" in
-    -)
-      install -m 0755 "$file" "$dest/$name"
+    - | oci:*)
+      install -m 0755 "$file" "$to/$name"
       ;;
     tar.gz:*)
       member="${unpack#tar.gz:}"
       mkdir -p "$work/$i"
       tar -xzf "$file" -C "$work/$i" "$member" || die "$name ${versions[$i]}: no $member in the archive"
-      install -m 0755 "$work/$i/$member" "$dest/$name"
+      install -m 0755 "$work/$i/$member" "$to/$name"
       ;;
     zip:awscli)
       command -v unzip >/dev/null || die "$name ${versions[$i]}: unzip is required"
       unzip -q "$file" -d "$work/$i"
-      "$work/$i/aws/install" --install-dir "$dest/aws-cli" --bin-dir "$dest" --update >/dev/null
+      "$work/$i/aws/install" --install-dir "$to/aws-cli" --bin-dir "$to" --update >/dev/null
       ;;
   esac
-  printf 'install-tools: %s %s\n' "$name" "${versions[$i]}" >&2
+}
+
+if [[ "$oci" == true ]]; then
+  # cosign and oras of this lock, already checked, go first on PATH for the OCI artifacts.
+  for i in "${!names[@]}"; do
+    case "${names[$i]}" in cosign | oras) place "$i" "$work/oci-bin" ;; esac
+  done
+  PATH="$work/oci-bin:$PATH"
+  for tool in cosign oras; do
+    command -v "$tool" >/dev/null ||
+      die "installing an OCI artifact needs $tool, which neither $lock pins for $platform nor PATH has"
+  done
+  for i in "${!names[@]}"; do
+    [[ "${urls[$i]}" == oci://* ]] || continue
+    ref="${urls[$i]#oci://}" member="${unpacks[$i]#oci:}"
+    cosign verify --certificate-identity "$oci_identity" --certificate-oidc-issuer "$oci_issuer" "$ref" >"$work/$i.verify" 2>&1 ||
+      die "${names[$i]} ${versions[$i]}: the signature of $ref does not verify for $oci_identity: $(tail -n 3 "$work/$i.verify")"
+    oras pull --output "$work/$i.oci" "$ref" >"$work/$i.pull" 2>&1 ||
+      die "${names[$i]} ${versions[$i]}: cannot pull $ref: $(tail -n 3 "$work/$i.pull")"
+    [[ -f "$work/$i.oci/$member" ]] || die "${names[$i]} ${versions[$i]}: $ref has no file $member"
+    got="$(sha256sum "$work/$i.oci/$member" | cut -d' ' -f1)"
+    [[ "$got" == "${sums[$i]}" ]] ||
+      die "${names[$i]} ${versions[$i]}: sha256 of $member in $ref is $got, the lock says ${sums[$i]}"
+    mv "$work/$i.oci/$member" "$work/$i.download"
+  done
+fi
+
+mkdir -p "$dest"
+for i in "${!names[@]}"; do
+  place "$i" "$dest"
+  printf 'install-tools: %s %s\n' "${names[$i]}" "${versions[$i]}" >&2
 done
 printf '%s\n' "$lock_sum" >"$mark"

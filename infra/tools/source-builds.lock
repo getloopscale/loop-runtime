@@ -1,0 +1,17 @@
+# Tools the pipeline builds from their upstream source instead of taking the upstream binary,
+# because every upstream release carries a vulnerability fixed in Go or x/net that it was not
+# rebuilt with yet. .github/workflows/tool-builds.yml builds each line twice and compares the
+# sha256 (build-from-source.sh), then publishes the binary with its licenses to GHCR as an OCI
+# artifact, signed keyless and with its SBOM as a referrer. tools.lock and test-tools.lock pin it
+# by digest. Its scheduled run reports in #1744 when an upstream release is clean again: then the
+# line goes and the upstream binary comes back. One line per tool, fields separated by a TAB:
+#
+#   name  version  repository  tag  commit  tag_signature  package  build_tags  licenses
+#
+# commit is what the tag points to (checked against the repository at build time); tag_signature
+# is `signed` when GitHub must report the tag object verified, `none` for a tag upstream does not
+# sign. build_tags is `-` for none. licenses are the files that go into the artifact with the
+# binary.
+promtool	3.17.0	prometheus/prometheus	v3.17.0	09044a3c117f4690a75518ae0ef591a9c7181939	signed	./cmd/promtool	netgo,builtinassets	LICENSE,NOTICE
+task	3.55.0	go-task/task	v3.55.0	19bf8757e1f557c36fe074eb947b44d443af3016	none	./cmd/task	-	LICENSE
+helmfile	1.9.0	helmfile/helmfile	v1.9.0	5e73b9c886cac5edcf134cedae113b2d0f48689c	none	.	-	LICENSE
