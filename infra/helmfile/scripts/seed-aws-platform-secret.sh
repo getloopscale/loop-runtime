@@ -38,6 +38,11 @@ wanted = {
     "database-api-password": "hex32",
     "database-worker-password": "hex32",
     "database-cloud-password": "hex32",
+    # Kratos, Hydra and Gitea: the role each connects to its own database as, so a rotation
+    # of the RDS master password never reaches their running pods (#807).
+    "kratos-db-password": "hex32",
+    "hydra-db-password": "hex32",
+    "gitea-db-password": "hex32",
     "api-bootstrap-secret": "hex32",
     "api-argo-callback-secret": "hex32",
     "api-secret-encryption-key": "hex32",

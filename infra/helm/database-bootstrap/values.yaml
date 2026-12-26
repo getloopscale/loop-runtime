@@ -2,11 +2,29 @@
 # secret: `uri` (the owner) and the api/worker/cloud role passwords.
 credentialsSecret: loop-runtime-db-credentials
 
-# Databases created next to the platform's own, owned by the master user.
+# Databases created next to the platform's own. The master user creates them; serviceOwners
+# then hands each one to the service's own role.
 databases:
   - kratos
   - hydra
   - gitea
+
+# The login role each service connects as, made the owner of its database and of what the
+# master user created in it, so a rotation of the master password never reaches the running
+# pods (#807). passwordKey is the key of credentialsSecret that holds the role's password.
+serviceOwners:
+  - database: kratos
+    role: ory_kratos
+    passwordKey: kratos-password
+  - database: hydra
+    role: ory_hydra
+    passwordKey: hydra-password
+  - database: gitea
+    role: gitea
+    passwordKey: gitea-password
+
+# infra/scripts/production/provision-service-db-owner.sql, handed in by the helmfile. Required.
+serviceOwnerSql: ""
 
 # The SQL that creates the non-owner roles (infra/scripts/production/provision-db-roles.sql),
 # handed in by the helmfile so there is one copy of it. Required.

@@ -1704,6 +1704,7 @@ releases:
       - external-secrets/aws-secrets-manager
     values:
       - rolesSql: {{ readFile "../scripts/production/provision-db-roles.sql" | toJson }}
+        serviceOwnerSql: {{ readFile "../scripts/production/provision-service-db-owner.sql" | toJson }}
         images:
           migrate: "{{ .Values.platformImages.registry }}loopruntime-api:{{ index .Values.platformImages.tags "loopruntime-api" }}"
 {{- end }}
