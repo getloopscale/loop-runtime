@@ -21,8 +21,16 @@ const DeployEventSource = "loop-runtime-api"
 // ErrUnknownTenant is an event for a tenant that does not exist.
 var ErrUnknownTenant = errors.New("platform event: unknown tenant")
 
+// EventIDField is the field of every platform event's payload that holds the event's own id:
+// the row's id in decimal, as a JSON string. The database writes it when the event is recorded
+// (migration 000113), whoever writes the row, and no writer sets it. The console delivers the
+// payload as the webhook body and sends the same value as the X-LoopScale-Event-Id header, so
+// a receiver counts an event once across retries and across deliveries to several webhooks.
+const EventIDField = "event_id"
+
 // PlatformEvent is one event a platform service posts for a tenant (migration 000083). The
-// console delivers Payload as the webhook body, so it carries customer-safe fields only.
+// console delivers Payload as the webhook body, so it carries customer-safe fields only. The
+// recorded payload also carries EventIDField.
 type PlatformEvent struct {
 	// Source is the service account that posted it.
 	Source string
