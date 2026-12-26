@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -393,7 +395,15 @@ func refusedExternalNames(t *testing.T, c *cell, want *unstructured.Unstructured
 	}
 	const fqdn = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local"
 	const pausedFQDN = "loop-runtime-paused.loop-runtime-system.svc.cluster.local"
-	expectAllowed(t, "operator writes the paused Service", c.operator.Create(context.Background(), external("paused", pausedFQDN), client.DryRunAll))
+	// A render that holds the paused Service already wrote it as the operator; before the
+	// render holds it, the operator writes it here.
+	rendered := &corev1.Service{}
+	switch err := c.operator.Get(context.Background(), client.ObjectKey{Namespace: want.GetNamespace(), Name: "paused"}, rendered); {
+	case apierrors.IsNotFound(err):
+		expectAllowed(t, "operator writes the paused Service", c.operator.Create(context.Background(), external("paused", pausedFQDN), client.DryRunAll))
+	case err != nil:
+		t.Fatal(err)
+	}
 	for what, svc := range map[string]*unstructured.Unstructured{
 		"the paused Service naming a host outside the cell":            external("paused", "attacker.example.com"),
 		"the paused Service naming the interceptor":                    external("paused", fqdn),
