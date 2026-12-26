@@ -72,10 +72,10 @@ assert_memory_proxy_enabled() {
     local logs
     logs="$(kubectl -n "$K8S_NAMESPACE" logs "$pod" --since="$LOG_SINCE" 2>/dev/null || true)"
 
-    if echo "$logs" | grep -q "$NEGATIVE_LINE"; then
+    if grep -q "$NEGATIVE_LINE" <<<"$logs"; then
       log_fatal "FOUND negative signal: '$NEGATIVE_LINE' — Secret resolution likely failed at Pod boot"
     fi
-    if echo "$logs" | grep -q "$EXPECT_LINE"; then
+    if grep -q "$EXPECT_LINE" <<<"$logs"; then
       log_info "FOUND positive signal: '$EXPECT_LINE'"
       return 0
     fi

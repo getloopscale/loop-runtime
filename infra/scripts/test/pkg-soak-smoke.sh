@@ -75,22 +75,22 @@ RESP=$(curl -si -X POST "$API_URL/api/v1/projects" \
 CT=$(echo "$RESP" | grep -i "^Content-Type:" | head -1 | tr -d '\r' | awk -F': ' '{print $2}')
 BODY=$(echo "$RESP" | awk 'BEGIN{p=0} /^\r?$/{p=1; next} p{print}')
 
-if echo "$CT" | grep -qi "application/problem+json"; then
+if grep -qi "application/problem+json" <<<"$CT"; then
   result PASS "Content-Type is application/problem+json"
   for field in type title status detail code; do
-    if echo "$BODY" | grep -q "\"$field\""; then
+    if grep -q "\"$field\"" <<<"$BODY"; then
       result PASS "field '$field' present in body"
     else
       result FAIL "field '$field' missing from body: $BODY"
     fi
   done
   TYPE_URI=$(echo "$BODY" | grep -oE '"type":"[^"]+"' | head -1 | sed 's/"type":"//;s/"$//')
-  if echo "$TYPE_URI" | grep -q "^https://getloopscale.com/errors/"; then
+  if grep -q "^https://getloopscale.com/errors/" <<<"$TYPE_URI"; then
     result PASS "type URI canonical: $TYPE_URI"
   else
     result FAIL "type URI not canonical: $TYPE_URI"
   fi
-elif echo "$CT" | grep -qi "application/json"; then
+elif grep -qi "application/json" <<<"$CT"; then
   result STALE "Content-Type is plain application/json — api binary likely stale (pre-T2.3 Stage C). Rebuild via 'tilt up' to validate post-Stage C shape."
 else
   result FAIL "unexpected Content-Type: $CT"
@@ -131,7 +131,7 @@ else
         NAME="${tn##*/}"
       fi
       CONDS=$(kubectl get tenant "$NAME" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null || true)
-      if echo "$CONDS" | grep -qE "Ready|Reconciling|Stalled"; then
+      if grep -qE "Ready|Reconciling|Stalled" <<<"$CONDS"; then
         result PASS "Tenant '$NAME' has kstatus condition triplet (types: $CONDS)"
         FOUND_KSTATUS=1
         break

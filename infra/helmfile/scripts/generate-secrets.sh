@@ -296,7 +296,7 @@ SERVICE_AUTH_SECRET="${LOOP_RUNTIME_SERVICE_AUTH_SECRET:-$(get_or_generate loop-
 # v1.1 EC-S1 sanity check: emitted value MUST be a printable, single-line
 # token; otherwise downstream envFrom semantics could leak literal newlines
 # into env vars (which would break HTTP header construction in cloud/cmd/main.go).
-if ! printf '%s' "$SERVICE_AUTH_SECRET" | grep -Eq '^[A-Za-z0-9_/+=-]{32,}$'; then
+if [[ ! "$SERVICE_AUTH_SECRET" =~ ^[A-Za-z0-9_/+=-]{32,}$ ]]; then
   log "ERROR: generated LOOP_RUNTIME_SERVICE_AUTH_SECRET fails base64-safe ASCII sanity check"
   log "  value=${SERVICE_AUTH_SECRET:0:8}... (length=${#SERVICE_AUTH_SECRET})"
   exit 1
@@ -614,7 +614,7 @@ KUBECONFIG_EOF
     local existing
     existing=$(kubectl get secret loop-runtime-cluster-kubeconfigs -n loop-runtime-system \
       -o "jsonpath={.data.${key//./\\.}}" 2>/dev/null | base64 -d 2>/dev/null || true)
-    if [[ -n "$existing" ]] && ! printf '%s' "$existing" | grep -q "kubernetes.default.svc"; then
+    if [[ -n "$existing" ]] && ! grep -q "kubernetes.default.svc" <<<"$existing"; then
       log "  preserving existing $key (already patched with real server)"
       printf '%s' "$existing"
     else

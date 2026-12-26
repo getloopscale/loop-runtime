@@ -23,7 +23,7 @@ loop_runtime_safety_check() {
     return 1
   fi
 
-  if echo "$context" | grep -qiE "prod|production"; then
+  if grep -qiE "prod|production" <<<"$context"; then
     echo "╔══════════════════════════════════════════════════════╗" >&2
     echo "║  REFUSING to run tests: context '$context'" >&2
     echo "║  contains 'prod'. Chaos/load experiments are for " >&2

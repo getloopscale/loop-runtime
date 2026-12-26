@@ -132,7 +132,7 @@ tasks:
         set -euo pipefail
         install_binary() { install -m 0755 "$1" "/usr/local/bin/$2"; }
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-        if ! caddy version 2>/dev/null | grep -q "^{{.CADDY_VERSION}}"; then
+        if ! installed="$(caddy version 2>/dev/null)" || ! grep -q "^{{.CADDY_VERSION}}" <<<"$installed"; then
           version={{.CADDY_VERSION}}
           base=https://github.com/caddyserver/caddy/releases/download/$version
           curl -fsSLo "$tmp/caddy.tgz" "$base/caddy_${version#v}_linux_amd64.tar.gz"
@@ -140,26 +140,26 @@ tasks:
           tar -xzf "$tmp/caddy.tgz" -C "$tmp" caddy && install_binary "$tmp/caddy" caddy
         fi
         version={{.LEGO_VERSION}}
-        if ! lego --version 2>/dev/null | grep -q "^lego version ${version#v} "; then
+        if ! installed="$(lego --version 2>/dev/null)" || ! grep -q "^lego version ${version#v} " <<<"$installed"; then
           base=https://github.com/go-acme/lego/releases/download/$version
           curl -fsSLo "$tmp/lego.tgz" "$base/lego_${version}_linux_amd64.tar.gz"
           echo "{{.LEGO_SHA256}}  $tmp/lego.tgz" | sha256sum --check --quiet
           tar -xzf "$tmp/lego.tgz" -C "$tmp" lego && install_binary "$tmp/lego" lego
         fi
-        if ! terraform version 2>/dev/null | grep -q "^Terraform v{{.TERRAFORM_VERSION}}$"; then
+        if ! installed="$(terraform version 2>/dev/null)" || ! grep -q "^Terraform v{{.TERRAFORM_VERSION}}$" <<<"$installed"; then
           base=https://releases.hashicorp.com/terraform/{{.TERRAFORM_VERSION}}
           curl -fsSLo "$tmp/terraform.zip" "$base/terraform_{{.TERRAFORM_VERSION}}_linux_amd64.zip"
           echo "{{.TERRAFORM_SHA256}}  $tmp/terraform.zip" | sha256sum --check --quiet
           unzip -oq "$tmp/terraform.zip" terraform -d "$tmp" && install_binary "$tmp/terraform" terraform
         fi
-        if ! terragrunt --version 2>/dev/null | grep -q "{{.TERRAGRUNT_VERSION}}$"; then
+        if ! installed="$(terragrunt --version 2>/dev/null)" || ! grep -q "{{.TERRAGRUNT_VERSION}}$" <<<"$installed"; then
           base=https://github.com/gruntwork-io/terragrunt/releases/download/{{.TERRAGRUNT_VERSION}}
           curl -fsSLo "$tmp/terragrunt" "$base/terragrunt_linux_amd64"
           echo "{{.TERRAGRUNT_SHA256}}  $tmp/terragrunt" | sha256sum --check --quiet
           install_binary "$tmp/terragrunt" terragrunt
         fi
         # STAGING_KUBECTL_EXCEPTION (#658): kubectl stays the host's own, at KUBECTL_VERSION.
-        if ! kubectl version --client 2>/dev/null | grep -q "{{.KUBECTL_VERSION}}"; then
+        if ! installed="$(kubectl version --client 2>/dev/null)" || ! grep -q "{{.KUBECTL_VERSION}}" <<<"$installed"; then
           curl -fsSLo "$tmp/kubectl" "https://dl.k8s.io/release/{{.KUBECTL_VERSION}}/bin/linux/amd64/kubectl"
           echo "{{.KUBECTL_SHA256}}  $tmp/kubectl" | sha256sum --check --quiet
           install_binary "$tmp/kubectl" kubectl

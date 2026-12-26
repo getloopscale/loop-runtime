@@ -162,9 +162,9 @@ while IFS=$'\t' read -r cr_name cell_id cluster_name _api_server secret_ns secre
   # to find the docker container, per its B81/B82 logic.
   if [[ -n "${RAW_KUBECONFIG_OVERRIDE:-}" ]]; then
     cp "$RAW_KUBECONFIG_OVERRIDE" "$TMP_KC"
-  elif command -v k3d >/dev/null 2>&1 && k3d cluster list 2>/dev/null | grep -q "^${cluster_name} "; then
+  elif command -v k3d >/dev/null 2>&1 && clusters="$(k3d cluster list 2>/dev/null)" && grep -q "^${cluster_name} " <<<"$clusters"; then
     k3d kubeconfig get "${cluster_name}" > "$TMP_KC" 2>/dev/null || true
-  elif command -v k3d >/dev/null 2>&1 && k3d cluster list 2>/dev/null | grep -q "^loop-runtime-${cluster_name} "; then
+  elif command -v k3d >/dev/null 2>&1 && clusters="$(k3d cluster list 2>/dev/null)" && grep -q "^loop-runtime-${cluster_name} " <<<"$clusters"; then
     k3d kubeconfig get "loop-runtime-${cluster_name}" > "$TMP_KC" 2>/dev/null || true
   else
     log "  WARN: no raw kubeconfig source for $cluster_name (tried bare + loop-runtime-prefix; skipping)"

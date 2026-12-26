@@ -196,7 +196,7 @@ trap 'kill $PF_API_PID 2>/dev/null || true; pkill -9 -f "port-forward" 2>/dev/nu
 sleep 5
 
 API_URL="http://localhost:3001"
-curl -sf "$API_URL/api/v1/health" | grep -q '"status":"ok"' \
+{ HEALTH_RESP="$(curl -sf "$API_URL/api/v1/health")" && grep -q '"status":"ok"' <<<"$HEALTH_RESP"; } \
   || fail "API health check failed" 3
 
 # Seed admin via /internal/bootstrap
@@ -204,7 +204,7 @@ BOOTSTRAP_RESP="$(curl -sf -X POST -H "Authorization: Bearer $BOOTSTRAP_SECRET" 
   -H 'Content-Type: application/json' \
   "$API_URL/internal/bootstrap" \
   -d '{"admin_github_id":"1","admin_login":"admin","admin_email":"admin@loop-runtime.local","tenant_slug":"e2e","tenant_display_name":"E2E Test"}')"
-echo "$BOOTSTRAP_RESP" | grep -q '"created":true' \
+grep -q '"created":true' <<<"$BOOTSTRAP_RESP" \
   || fail "bootstrap returned unexpected: $BOOTSTRAP_RESP" 3
 log "  ✓ Admin user + tenant 'e2e' created"
 
@@ -254,7 +254,7 @@ kubectl exec -n loop-runtime-system postgresql-cluster-1 -c postgres -- psql -U 
 log "  ✓ CLI user bound to tenant 'tn-e2e'"
 
 # loop-runtime login
-LOOP_RUNTIME_URL="$API_URL" loop-runtime login --token "$TOKEN" 2>&1 | grep -q "Authenticated" \
+{ LOGIN_OUT="$(LOOP_RUNTIME_URL="$API_URL" loop-runtime login --token "$TOKEN" 2>&1)" && grep -q "Authenticated" <<<"$LOGIN_OUT"; } \
   || fail "loopscale login failed" 3
 log "  ✓ loop-runtime login OK"
 
@@ -279,9 +279,9 @@ PROJECT_RESP="$(curl -sf -X POST -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   "$API_URL/api/v1/projects" \
   -d '{"name":"e2e-project","apps":[{"name":"api","type":"server","framework":"node","port":3000}]}' 2>&1 || true)"
-if echo "$PROJECT_RESP" | grep -qE '"id"|"name"|"team"'; then
+if grep -qE '"id"|"name"|"team"' <<<"$PROJECT_RESP"; then
   log "  ✓ Project 'e2e-project' registered (Tenant CR will be created)"
-elif echo "$PROJECT_RESP" | grep -q "already exists\|conflict"; then
+elif grep -q "already exists\|conflict" <<<"$PROJECT_RESP"; then
   log "  ✓ Project 'e2e-project' already exists (idempotent)"
 else
   log "  ✗ Project registration failed: $PROJECT_RESP"
@@ -381,7 +381,7 @@ else
   else
     log "  ⚠ attestation: signed=$SIGNED (expected True; gap likely Phase 1 CWT outputs not flowing to Phase 5)"
   fi
-  if echo "$IMG_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$'; then
+  if grep -qE '^sha256:[a-f0-9]{64}$' <<<"$IMG_DIGEST"; then
     log "  ✓ image_digest is well-formed sha256: ${IMG_DIGEST:0:30}..."
   else
     log "  ⚠ image_digest not a sha256: '$IMG_DIGEST'"
