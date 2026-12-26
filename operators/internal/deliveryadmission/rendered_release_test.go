@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -140,8 +139,8 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				t.Fatalf("the %s registration authorizes %v, want one App namespace", modality, reg.Spec.Namespaces)
 			}
 			nsName := reg.Spec.Namespaces[0].Name
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName, Labels: map[string]string{deliveryLabel: "true"}}}
-			mustCreate(t, c.admin, ns)
+			ns := deliveryNamespace(nsName, reg.Spec.Identity.EnvironmentUID)
+			mustCreate(t, c.registry, ns)
 			reg.Spec.Namespaces[0].UID = string(ns.UID)
 			expectAllowed(t, "tenant controller writes the "+modality+" registration", c.registry.Create(ctx, reg))
 			p, err := reg.ParameterFor(nsName)

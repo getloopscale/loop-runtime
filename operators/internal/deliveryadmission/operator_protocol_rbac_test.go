@@ -60,8 +60,8 @@ func TestOperatorHoldsWhatTheBarrierAndTheRetirementNeed(t *testing.T) {
 		return review.Status.Allowed
 	}
 
-	delivery := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-production-a", Labels: map[string]string{deliveryLabel: "true"}}}
-	mustCreate(t, c.admin, delivery)
+	delivery := deliveryNamespace("shop-production-a", tenantA.EnvironmentUID)
+	mustCreate(t, c.registry, delivery)
 	// The tenant controller grants nothing: it binds no role.
 	escalation := &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Namespace: delivery.Name, Name: "escalation"},
@@ -209,8 +209,8 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 	c.awaitRefusal(t, "the cleanup namespaces policy", func() error {
 		return c.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cleanup-probe"}}, client.DryRunAll)
 	}, cleanupNamespacesPolicy, "only namespaces marked for cleanup")
-	expectPolicy(t, "the operator creates a delivery namespace", c.operator.Create(ctx, marked("cleanup-delivery", map[string]string{deliveryLabel: "true"})),
-		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
+	expectRefusedBy(t, "the operator creates a delivery namespace", c.operator.Create(ctx, marked("cleanup-delivery", map[string]string{deliveryLabel: "true"})),
+		cleanupNamespacesPolicy, deliveryNamespacesPolicy)
 	expectPolicy(t, "the operator creates a namespace of an environment", c.operator.Create(ctx, marked("cleanup-environment", map[string]string{barrier.EnvironmentLabel: "shop-production"})),
 		cleanupNamespacesPolicy, "only namespaces marked for cleanup")
 	delivery := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
@@ -257,7 +257,7 @@ func TestOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	again.Labels[deliveryLabel] = "true"
-	expectPolicy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, again), cleanupStaysClosedPolicy, "never takes the delivery label")
+	expectRefusedBy(t, "the admin gives a namespace marked for cleanup the delivery label", c.admin.Update(ctx, again), cleanupStaysClosedPolicy, deliveryNamespacesPolicy)
 	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), again); err != nil {
 		t.Fatal(err)
 	}

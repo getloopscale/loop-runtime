@@ -43,6 +43,9 @@
 #                      sharding algorithm decides)
 #   API_SERVER         spec.apiServer (default: clusters[0].cluster.server of
 #                      <kubeconfig-path>). Drill passes its stack's endpoint.
+#   DELIVERY           spec.delivery: "GitOps" (default), a cell Argo CD syncs, or
+#                      "Operator", a cell whose operator applies the revisions its agent
+#                      pulls. The API places new tenants only on GitOps cells.
 #   MGMT_KUBECONFIG    reach MGMT through this kubeconfig file instead of the
 #                      KUBECTL_CONTEXT context (drill: the DOKS mgmt kubeconfig)
 #   DRY_RUN            "true" renders the Secret + ClusterCredential to stdout
@@ -99,6 +102,7 @@ OPERATORS_SCOPE="${OPERATORS_SCOPE:-true}"
 TLS_INSECURE="${TLS_INSECURE:-false}"
 DRY_RUN="${DRY_RUN:-false}"
 ARGOCD_SHARD="${ARGOCD_SHARD:-}"
+DELIVERY="${DELIVERY:-GitOps}"
 
 # Validate the booleans strictly — anything but "true"/"false" is a caller bug we
 # want to surface, not silently coerce.
@@ -111,6 +115,10 @@ case "$DRY_RUN" in
   *) fail "DRY_RUN must be 'true' or 'false' (got: '$DRY_RUN')" 1 ;;
 esac
 
+case "$DELIVERY" in
+  GitOps|Operator) ;;
+  *) fail "DELIVERY must be 'GitOps' or 'Operator' (got: '$DELIVERY')" 1 ;;
+esac
 if [[ -n "$ARGOCD_SHARD" && ! "$ARGOCD_SHARD" =~ ^[0-9]+$ ]]; then
   fail "ARGOCD_SHARD must be a whole number (got: '$ARGOCD_SHARD')" 1
 fi
@@ -207,6 +215,7 @@ spec:
   apiServer: ${APISERVER}
   cellID: ${CELL_ID}${ARGOCD_SHARD:+
   argoCDShard: ${ARGOCD_SHARD}}
+  delivery: ${DELIVERY}
   secretRef:
     name: ${SECRET_NAME}
     namespace: ${LOOP_RUNTIME_NS}

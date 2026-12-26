@@ -73,6 +73,8 @@ var _ = Describe("Every cell deploys", Label("live", "dogfood", "every-cell"), O
 		Expect(err).ToNot(HaveOccurred())
 		Expect(CellsWithoutCredential(cells, CellContexts())).To(BeEmpty(),
 			"cell contexts of the run that no ClusterCredential names; the API cannot place a tenant there")
+		cells, err = GitOpsCells(cells)
+		Expect(err).ToNot(HaveOccurred())
 		operator, err = AdminServiceSecret(ctx, HostKubectl, core)
 		Expect(err).ToNot(HaveOccurred())
 		ids := make([]string, 0, len(cells))

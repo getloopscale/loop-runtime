@@ -30,7 +30,7 @@ func (f fixedCellUsage) CellUsage(context.Context) (map[string]placement.CellUsa
 func loadAwareHandler(t *testing.T, usage fixedCellUsage) *tenantprovisioning.Handler {
 	t.Helper()
 	worker := &db.PgxAdapter{Pool: workerPool(t)}
-	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA}, {CellID: provisioningCellB}})
+	router, err := placement.NewStaticRouter([]placement.CellConfig{{CellID: provisioningCellA, Delivery: placement.DeliveryGitOps}, {CellID: provisioningCellB, Delivery: placement.DeliveryGitOps}})
 	if err != nil {
 		t.Fatalf("static router: %v", err)
 	}
