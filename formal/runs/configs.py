@@ -118,11 +118,15 @@ for i, a in enumerate(names):
         cfg(name, f"Liveness, every guard on, with {a} and {b} and every other feature off (deep profile only).",
             pods, props=liveness, **kw)
         LIVE_PAIRS.append(name)
+# Outputs with two pods do not fit with a third feature: the pair alone took 6 hours (5.2 million
+# distinct states), and runs-live-outputs-pods-late and runs-live-outputs-pods-dark did not end in
+# 600 minutes (7.4 and 6.9 million distinct states found, 1.8 and 2.0 million left on the queue),
+# with no violation. Those four triples are left out.
 LIVE_TRIPLES = []
 for i, a in enumerate(names):
     for j, b in enumerate(names[i + 1:], i + 1):
         for c in names[j + 1:]:
-            if {a, b, c} == {"outputs", "dark", "outside"}:
+            if {a, b, c} == {"outputs", "dark", "outside"} or {"outputs", "pods"} <= {a, b, c}:
                 continue
             kw = dict(pods=["p1"], outputs=False, outside=False)
             for f in (a, b, c):

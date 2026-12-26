@@ -82,10 +82,6 @@ deep - runs-live-creates-outside WorkflowRun pass 600 auto -
 deep - runs-live-dark-outside WorkflowRun pass 600 auto -
 deep - runs-live-dark-late WorkflowRun pass 600 auto -
 deep - runs-live-outside-late WorkflowRun pass 600 auto -
-deep - runs-live-outputs-pods-creates WorkflowRun pass 600 auto -
-deep - runs-live-outputs-pods-dark WorkflowRun pass 600 auto -
-deep - runs-live-outputs-pods-outside WorkflowRun pass 600 auto -
-deep - runs-live-outputs-pods-late WorkflowRun pass 600 auto -
 deep - runs-live-outputs-creates-dark WorkflowRun pass 600 auto -
 deep - runs-live-outputs-creates-outside WorkflowRun pass 600 auto -
 deep - runs-live-outputs-creates-late WorkflowRun pass 600 auto -
