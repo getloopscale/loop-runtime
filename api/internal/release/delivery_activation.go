@@ -80,7 +80,8 @@ const (
 	// DefaultDeliveryEffectsInterval is the pause between two passes of the consumer.
 	DefaultDeliveryEffectsInterval = 2 * time.Second
 	// DefaultDeliveryEffectsBatch is how many activations one transaction of a pass takes.
-	DefaultDeliveryEffectsBatch = 100
+	// The transaction waits for each callback, up to 30 seconds, so it stays small.
+	DefaultDeliveryEffectsBatch = 10
 )
 
 // DeliveryActivationEffects runs the effects of delivery activations outside their
@@ -134,8 +135,10 @@ func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
 }
 
 // runDeliveryEffects is what ActivationKernel.Activate does after the activation commits:
-// the metrics of one succeeded deploy, then the callback.
+// the metrics of one succeeded deploy, then the callback. The callback runs to its end before
+// the activation leaves the queue, so a consumer that stops while it runs leaves the row for
+// the next one.
 func runDeliveryEffects(ctx context.Context, e store.DeliveryActivationEffect) {
 	observeActivation(e.TenantID, e.Environment, e.ActivatedAt.Sub(e.ReleaseCreatedAt), e.DurationSeconds)
-	notifyReleaseActivated(ctx, e.TenantID, e.ProjectID, e.BuildID, e.Environment)
+	callReleaseActivated(ctx, e.TenantID, e.ProjectID, e.BuildID, e.Environment)
 }

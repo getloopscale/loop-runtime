@@ -37,7 +37,7 @@ SELECT r.id, r.build_id, r.tenant_id, r.project_id, r.environment, r.status, r.c
 FROM delivery_operations o
 JOIN releases r ON r.id = o.release_id AND r.tenant_id = o.tenant_id
 WHERE o.environment_uid = $1::uuid AND o.operation_id = $2::uuid
-  AND o.operation_kind = 'deploy'
+  AND o.operation_kind = 'deploy' AND r.status = 'ACTIVE'
 `
 
 type DeliveredDeployReleaseParams struct {
@@ -50,8 +50,9 @@ type DeliveredDeployReleaseParams struct {
 // decision; the effects consumer runs the last two.
 // tenantpredicate:exempt
 // Worker pool, across tenants: the release a deploy names, read in the transaction of the
-// decision that activated it. No row for an operation of another kind: only a deploy moves
-// its release, at the end of its operation.
+// decision that activated it, when the end of the operation made it ACTIVE. No row for an
+// operation of another kind (only a deploy moves its release) nor for a release the end left
+// as it was: one its project's deletion cancelled is not announced.
 func (q *Queries) DeliveredDeployRelease(ctx context.Context, db DBTX, arg DeliveredDeployReleaseParams) (Release, error) {
 	row := db.QueryRow(ctx, deliveredDeployRelease, arg.EnvironmentUid, arg.OperationID)
 	var i Release
@@ -123,9 +124,9 @@ func (q *Queries) RecordDeliveryActivationEffects(ctx context.Context, db DBTX, 
 
 const setDeliveredEnvironmentTarget = `-- name: SetDeliveredEnvironmentTarget :exec
 INSERT INTO environment_targets (
-  tenant_id, project_id, environment, desired_release_id, active_release_id, updated_by, correlation_id
+  tenant_id, project_id, environment, kind, desired_release_id, active_release_id, updated_by, correlation_id
 ) VALUES (
-  $1, $2, $3, $4, $4, $5, $6
+  $1, $2, $3, $4, $5, $5, $6, $7
 )
 ON CONFLICT (tenant_id, project_id, environment)
 DO UPDATE SET desired_release_id = EXCLUDED.desired_release_id, active_release_id = EXCLUDED.active_release_id,
@@ -136,6 +137,7 @@ type SetDeliveredEnvironmentTargetParams struct {
 	TenantID      string `json:"tenant_id"`
 	ProjectID     string `json:"project_id"`
 	Environment   string `json:"environment"`
+	Kind          string `json:"kind"`
 	ReleaseID     string `json:"release_id"`
 	UpdatedBy     string `json:"updated_by"`
 	CorrelationID string `json:"correlation_id"`
@@ -143,12 +145,14 @@ type SetDeliveredEnvironmentTargetParams struct {
 
 // The environment target follows a delivery deploy's activation: the release is the one
 // asked for and the one that runs. A newer deploy that waits behind it is a pending operation
-// of the environment, not a desired release of the target.
+// of the environment, not a desired release of the target. @kind is the target's when it is
+// created, and a target keeps its kind.
 func (q *Queries) SetDeliveredEnvironmentTarget(ctx context.Context, db DBTX, arg SetDeliveredEnvironmentTargetParams) error {
 	_, err := db.Exec(ctx, setDeliveredEnvironmentTarget,
 		arg.TenantID,
 		arg.ProjectID,
 		arg.Environment,
+		arg.Kind,
 		arg.ReleaseID,
 		arg.UpdatedBy,
 		arg.CorrelationID,

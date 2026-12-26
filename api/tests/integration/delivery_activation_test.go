@@ -572,6 +572,121 @@ func TestADeliveredRollbackAnnouncesNoDeploy(t *testing.T) {
 	}
 }
 
+// A deploy whose release left the lifecycle before its decision (its project's deletion
+// cancelled it) still ends, and announces nothing: no target, no event, no effects.
+func TestADeployWhoseReleaseWasCancelledIsNotAnnounced(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, op, _ := f.certified(t, w, "act-cancel")
+	releaseID, buildID := f.releaseOfOperation(t, op)
+	if _, err := f.admin.Exec(context.Background(), `UPDATE releases SET status = 'CANCELLED' WHERE id = $1`, releaseID); err != nil {
+		t.Fatal(err)
+	}
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	f.ended(t, env, op, "succeeded", 1)
+	if got := f.releaseStatus(t, releaseID); got != "CANCELLED" {
+		t.Fatalf("release = %s, want CANCELLED as it was", got)
+	}
+	if got := f.buildEvents(t, buildID); len(got) != 0 {
+		t.Fatalf("events of a cancelled release = %v, want none", eventTypes(got))
+	}
+	if _, _, found := f.target(t, env); found {
+		t.Fatal("a cancelled release was made the environment target")
+	}
+	if n := f.queuedEffects(t, env); n != 0 {
+		t.Fatalf("effects of a cancelled release = %d, want 0", n)
+	}
+}
+
+// A preview environment's target is created of kind preview, as the GitOps path creates it,
+// so the plan's count of environments leaves it out.
+func TestADeliveredPreviewDeployMakesAPreviewTarget(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "preview-pr-7")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	var kind string
+	if err := f.admin.QueryRow(context.Background(), `SELECT t.kind FROM environment_targets t
+		JOIN delivery_environments e ON e.tenant_id = t.tenant_id AND e.project_id = t.project_id AND e.environment = t.environment
+		WHERE e.environment_uid = $1`, env.UID).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "preview" {
+		t.Fatalf("target kind = %s, want preview", kind)
+	}
+	other, _, _ := f.certified(t, w, "act-permanent")
+	wantPass(t, w, other, ports.DeliveryDecisionActivated)
+	if err := f.admin.QueryRow(context.Background(), `SELECT t.kind FROM environment_targets t
+		JOIN delivery_environments e ON e.tenant_id = t.tenant_id AND e.project_id = t.project_id AND e.environment = t.environment
+		WHERE e.environment_uid = $1`, other.UID).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "permanent" {
+		t.Fatalf("target kind = %s, want permanent", kind)
+	}
+}
+
+// The callback runs to its end before the activation leaves the queue: while it runs, the
+// row is still there, so a consumer that stops then leaves it for the next.
+func TestTheEffectsWaitForTheCallbackBeforeLeavingTheQueue(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "act-cbwait")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	release.RegisterReleaseActivatedCallback(func(context.Context, string, string, string, string) {
+		close(entered)
+		<-unblock
+	})
+	t.Cleanup(func() { release.RegisterReleaseActivatedCallback(nil) })
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.effectsConsumer().Pass(context.Background())
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the callback never ran")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the pass returned while its callback still ran: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if n := f.queuedEffects(t, env); n != 1 {
+		t.Fatalf("effects queued while the callback runs = %d, want 1", n)
+	}
+	close(unblock)
+	if err := <-done; err != nil {
+		t.Fatalf("effects pass: %v", err)
+	}
+	if n := f.queuedEffects(t, env); n != 0 {
+		t.Fatalf("effects left after the callback = %d, want 0", n)
+	}
+}
+
+// Only the worker reads, writes and drains the queue. The request role and the console hold
+// no right on it, whatever the schema's default privileges grant them.
+func TestOnlyTheWorkerTouchesTheEffectsQueue(t *testing.T) {
+	f := newDecisionFixture(t)
+	for _, role := range []string{"loop_runtime_api", "loop_console", "public"} {
+		for _, right := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"} {
+			var has bool
+			if err := f.admin.QueryRow(context.Background(),
+				`SELECT has_table_privilege($1, 'delivery_activation_effects', $2)`, role, right).Scan(&has); err != nil {
+				t.Fatalf("%s %s: %v", role, right, err)
+			}
+			if has {
+				t.Errorf("%s holds %s on delivery_activation_effects", role, right)
+			}
+		}
+	}
+	if _, err := f.deliveryOutboxFixture.request.Exec(asTenant(doutTenant), `DELETE FROM delivery_activation_effects`); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("loop_runtime_api deleted effects: %v, want permission denied", err)
+	}
+}
+
 type activatedCall struct{ tenant, project, build, environment string }
 
 type activatedCalls struct {
@@ -614,10 +729,9 @@ func (c *activatedCalls) wait(t *testing.T, n int) []activatedCall {
 	}
 }
 
-// none wants no call past the first n within a second.
+// none wants no call past the first n: the consumer returns after the callbacks it ran.
 func (c *activatedCalls) none(t *testing.T, n int) {
 	t.Helper()
-	time.Sleep(time.Second)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.got) != n {
