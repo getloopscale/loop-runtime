@@ -64,17 +64,25 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestOwnershipRootsAreTheCellOperatorsAlone"},
 			Cause:    "may update the finalizers of a root"},
 		{Name: "an ExternalName Service is admitted under any name", Edits: []mutationtest.Edit{
-			{File: releasePolicyTemplate, From: "(object.metadata.name == 'interceptor') == (has(object.spec.type) && object.spec.type == 'ExternalName') &&", To: "(object.metadata.name != 'interceptor' || (has(object.spec.type) && object.spec.type == 'ExternalName')) &&"}},
+			{File: releasePolicyTemplate, From: "(object.metadata.name in ['interceptor', 'paused']) == (has(object.spec.type) && object.spec.type == 'ExternalName') &&", To: "(!(object.metadata.name in ['interceptor', 'paused']) || (has(object.spec.type) && object.spec.type == 'ExternalName')) &&"}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
 			Cause:    "operator writes an ExternalName Service under another name"},
 		{Name: "the interceptor Service may select pods", Edits: []mutationtest.Edit{
-			{File: releasePolicyTemplate, From: "(object.metadata.name == 'interceptor') == (has(object.spec.type) && object.spec.type == 'ExternalName') &&", To: "(!(has(object.spec.type) && object.spec.type == 'ExternalName') || object.metadata.name == 'interceptor') &&"}},
+			{File: releasePolicyTemplate, From: "(object.metadata.name in ['interceptor', 'paused']) == (has(object.spec.type) && object.spec.type == 'ExternalName') &&", To: "(!(has(object.spec.type) && object.spec.type == 'ExternalName') || object.metadata.name in ['interceptor', 'paused']) &&"}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
 			Cause:    "operator writes an interceptor Service that selects pods"},
 		{Name: "the interceptor Service may name any host", Edits: []mutationtest.Edit{
-			{File: releasePolicyTemplate, From: "(has(object.spec.externalName) && object.spec.externalName == 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local')", To: "true"}},
+			{File: releasePolicyTemplate, From: "(object.metadata.name == 'interceptor' ? 'keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local' :", To: "(object.metadata.name == 'interceptor' ? object.spec.externalName :"}},
 			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
 			Cause:    "operator writes the interceptor Service naming a host outside the cell"},
+		{Name: "the paused Service may name any host", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: ": 'loop-runtime-paused.loop-runtime-system.svc.cluster.local'))))", To: ": object.spec.externalName))))"}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "operator writes the paused Service naming a host outside the cell"},
+		{Name: "the paused Service is not admitted", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: "(object.metadata.name in ['interceptor', 'paused']) == (has(object.spec.type)", To: "(object.metadata.name in ['interceptor']) == (has(object.spec.type)"}},
+			CaughtBy: []string{"TestRenderedReleasesAreAdmittedAfterPreparation"},
+			Cause:    "operator writes the paused Service:"},
 		{Name: "the operator cannot create an event", Edits: []mutationtest.Edit{
 			{File: deliveryRBACTemplate, From: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"create\", \"patch\"]\n", To: "  - apiGroups: [\"events.k8s.io\"]\n    resources: [\"events\"]\n    verbs: [\"patch\"]\n"}},
 			CaughtBy: []string{"TestOperatorReportsANewerStatusSchemaAsItsServiceAccount"},
