@@ -229,7 +229,7 @@ func fileDependencies(chart string) ([]string, error) {
 var repository = regexp.MustCompile(`(?m)^\s*repository:\s*["']?([^"'\s]+)["']?\s*$`)
 
 // skipped is what a chart directory holds that is not a source of the chart: what helm
-// dependency build writes. rel is a directory, relative to the chart.
+// dependency build writes. rel is relative to the chart.
 func skipped(rel string) bool {
 	return rel == "charts" || strings.HasPrefix(rel, "tmpcharts")
 }
@@ -278,12 +278,17 @@ func sourceFiles(dir string) ([]string, error) {
 		}
 		for _, entry := range entries {
 			child := filepath.Join(rel, entry.Name())
+			// Skipped by its name before it is looked at: helm dependency build, run on the chart
+			// by another process, removes its tmpcharts directory at any time, so it may be gone
+			// between the listing and the stat.
+			if skipped(child) {
+				continue
+			}
 			info, err := os.Stat(filepath.Join(dir, child))
 			if err != nil {
 				return err
 			}
 			switch {
-			case info.IsDir() && skipped(child):
 			case info.IsDir():
 				if err := walk(child, open); err != nil {
 					return err
