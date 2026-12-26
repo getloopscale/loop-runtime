@@ -23,7 +23,7 @@ type queuedEffects struct {
 	err     error
 }
 
-func (q *queuedEffects) Consume(_ context.Context, batch int, lease time.Duration, run func(store.DeliveryActivationEffect)) (int, error) {
+func (q *queuedEffects) Consume(_ context.Context, batch int, lease time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error) {
 	q.batches = append(q.batches, batch)
 	q.leases = append(q.leases, lease)
 	if q.err != nil {
@@ -31,8 +31,10 @@ func (q *queuedEffects) Consume(_ context.Context, batch int, lease time.Duratio
 	}
 	n := min(batch, q.left)
 	for range n {
-		run(store.DeliveryActivationEffect{TenantID: "tn-effects", Environment: "effects-env", DurationSeconds: 3,
-			ReleaseCreatedAt: time.Unix(100, 0), ActivatedAt: time.Unix(130, 0)})
+		e := store.DeliveryActivationEffect{TenantID: "tn-effects", Environment: "effects-env", DurationSeconds: 3,
+			ReleaseCreatedAt: time.Unix(100, 0), ActivatedAt: time.Unix(130, 0)}
+		run(e)
+		deleted(e)
 	}
 	q.left -= n
 	return n, nil

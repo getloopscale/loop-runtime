@@ -396,13 +396,16 @@ func TestTheEffectsOfADeliveredActivationRunOnceFromTheQueue(t *testing.T) {
 }
 
 // Effects whose delete fails stay queued, held by their claim until its lease ends, and the
-// first pass after it runs them again: at least once, and never twice under one claim.
+// first pass after it runs them again: the callback at least once, the same call each time,
+// and the deploy counted once, after the delete that commits. A failed delete stands for a
+// consumer that stops between the callback and the delete's commit.
 func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	f := newDecisionFixture(t)
 	w := decisionWorker(f)
-	env, _, _ := f.certified(t, w, "act-fxf")
+	env, op, _ := f.certified(t, w, "act-fxf")
 	wantPass(t, w, env, ports.DeliveryDecisionActivated)
-	captureReleaseActivated(t)
+	_, buildID := f.releaseOfOperation(t, op)
+	calls := captureReleaseActivated(t)
 	deploys := func() float64 {
 		return testutil.ToFloat64(metrics.DeploysTotal.WithLabelValues(doutTenant, "act-fxf", metrics.DeploySucceeded))
 	}
@@ -416,12 +419,15 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	if n := f.queuedEffects(t, env); n != 1 {
 		t.Fatalf("effects queued after a failed pass = %d, want the one still there", n)
 	}
+	if got := deploys(); got != before {
+		t.Fatalf("deploys counted by a pass whose delete failed = %v, want 0", got-before)
+	}
 	drop()
 	if _, err := c.Pass(context.Background()); err != nil {
 		t.Fatalf("effects pass under the claim: %v", err)
 	}
-	if got := deploys(); got != before+1 || f.queuedEffects(t, env) != 1 {
-		t.Fatalf("a pass while the claim holds counted %v deploys and left %d effects, want 1 and 1", got-before, f.queuedEffects(t, env))
+	if got := deploys(); got != before || f.queuedEffects(t, env) != 1 {
+		t.Fatalf("a pass while the claim holds counted %v deploys and left %d effects, want 0 and 1", got-before, f.queuedEffects(t, env))
 	}
 	f.leaseEnds(t, env)
 	if _, err := c.Pass(context.Background()); err != nil {
@@ -430,8 +436,13 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	if n := f.queuedEffects(t, env); n != 0 {
 		t.Fatalf("effects left = %d, want 0", n)
 	}
-	if got := deploys(); got != before+2 {
-		t.Fatalf("deploys counted = %v, want 2: once under the claim whose delete failed, once after its lease", got-before)
+	if got := deploys(); got != before+1 {
+		t.Fatalf("deploys counted = %v, want 1: none under the claim whose delete failed, one after the delete that committed", got-before)
+	}
+	got := calls.wait(t, 2)
+	want := activatedCall{tenant: doutTenant, project: "proj-act-fxf", build: buildID, environment: "act-fxf"}
+	if got[0] != want || got[1] != want {
+		t.Fatalf("callbacks = %+v, want %+v twice: the repeated delivery makes the same call", got, want)
 	}
 }
 
@@ -484,7 +495,7 @@ func TestAClaimTakesAtMostItsBatchOldestFirst(t *testing.T) {
 		if i, ok := order[e.EnvironmentUID]; ok {
 			ran = append(ran, i)
 		}
-	})
+	}, func(store.DeliveryActivationEffect) {})
 	if err != nil {
 		t.Fatalf("consume: %v", err)
 	}
@@ -549,6 +560,10 @@ func TestAConsumerWhoseLeaseEndedLeavesTheNewClaimsActivation(t *testing.T) {
 	w := decisionWorker(f)
 	env, _, _ := f.certified(t, w, "act-lost")
 	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	deploys := func() float64 {
+		return testutil.ToFloat64(metrics.DeploysTotal.WithLabelValues(doutTenant, "act-lost", metrics.DeploySucceeded))
+	}
+	before := deploys()
 	entered, unblock := make(chan struct{}), make(chan struct{})
 	release.RegisterReleaseActivatedCallback(func(context.Context, string, string, string, string) {
 		close(entered)
@@ -576,6 +591,9 @@ func TestAConsumerWhoseLeaseEndedLeavesTheNewClaimsActivation(t *testing.T) {
 	}
 	if n := f.queuedEffects(t, env); n != 1 {
 		t.Fatalf("effects left = %d, want the new claim's 1", n)
+	}
+	if got := deploys(); got != before {
+		t.Fatalf("deploys counted by a consumer whose claim was lost = %v, want 0: the new claim counts it", got-before)
 	}
 }
 

@@ -73,7 +73,7 @@ func (a DeliveryActivation) AnnounceDeliveryActivation(ctx context.Context, tx d
 
 // DeliveryEffectsQueue is the queue DeliveryActivationEffects consumes.
 type DeliveryEffectsQueue interface {
-	Consume(ctx context.Context, batch int, lease time.Duration, run func(store.DeliveryActivationEffect)) (int, error)
+	Consume(ctx context.Context, batch int, lease time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error)
 }
 
 const (
@@ -140,7 +140,8 @@ func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
 	}
 	total := 0
 	for {
-		n, err := c.Queue.Consume(ctx, batch, lease, func(e store.DeliveryActivationEffect) { runDeliveryEffects(ctx, e, timeout) })
+		n, err := c.Queue.Consume(ctx, batch, lease,
+			func(e store.DeliveryActivationEffect) { runDeliveryEffects(ctx, e, timeout) }, countDeliveredDeploy)
 		total += n
 		if err != nil {
 			return total, fmt.Errorf("delivery activation effects: %w", err)
@@ -151,11 +152,18 @@ func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
 	}
 }
 
-// runDeliveryEffects is what ActivationKernel.Activate does after the activation commits:
-// the metrics of one succeeded deploy, then the callback, for at most timeout. The callback
-// runs to its end before the activation leaves the queue, so a consumer that stops while it
-// runs leaves the activation to the next claim.
+// runDeliveryEffects is the callback ActivationKernel.Activate runs after the activation
+// commits, for at most timeout. It runs at least once: to its end before the activation
+// leaves the queue, so a consumer that stops while it runs leaves the activation to the next
+// claim. The callback sets the commit's deploy status on GitHub, keyed by the commit and the
+// status context, so a second delivery writes the same status again.
 func runDeliveryEffects(ctx context.Context, e store.DeliveryActivationEffect, timeout time.Duration) {
-	observeActivation(e.TenantID, e.Environment, e.ActivatedAt.Sub(e.ReleaseCreatedAt), e.DurationSeconds)
 	callReleaseActivated(ctx, timeout, e.TenantID, e.ProjectID, e.BuildID, e.Environment)
+}
+
+// countDeliveredDeploy records the metrics of one succeeded deploy once its activation left
+// the queue. A count runs after the delete commits and never before, so a consumer that
+// stops in between loses a count and never counts one twice.
+func countDeliveredDeploy(e store.DeliveryActivationEffect) {
+	observeActivation(e.TenantID, e.Environment, e.ActivatedAt.Sub(e.ReleaseCreatedAt), e.DurationSeconds)
 }

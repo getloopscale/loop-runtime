@@ -141,12 +141,14 @@ const maxEffectSeconds = 1<<31 - 1
 // Consume claims up to batch activations whose effects have not run and that no consumer
 // holds, oldest first, for lease, in a statement of its own. It then runs run on each in that
 // order, with no transaction open, and deletes each one after run returns, while the claim
-// is still its own. It returns how many it claimed, and the errors of the deletes that
-// failed: one that fails does not stop the others. An activation whose delete fails, or whose
-// consumer stops before it, stays claimed until the lease ends, and the next claim runs it
-// again: run is at least once. run must return before the lease ends: past it, another
-// consumer may claim the activation and run it too.
-func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch int, lease time.Duration, run func(DeliveryActivationEffect)) (int, error) {
+// is still its own. deleted runs after that delete commits, on the activations it removed
+// only. It returns how many it claimed, and the errors of the deletes that failed: one that
+// fails does not stop the others. An activation whose delete fails, or whose consumer stops
+// before it, stays claimed until the lease ends, and the next claim runs it again: run is at
+// least once, and deleted at most once (a consumer that stops between the commit and deleted
+// skips it). run must return before the lease ends: past it, another consumer may claim the
+// activation and run it too.
+func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch int, lease time.Duration, run, deleted func(DeliveryActivationEffect)) (int, error) {
 	if s.DB == nil || s.DB.Pool == nil {
 		return 0, errors.New("delivery activation effects: consume runs only on the worker pool")
 	}
@@ -167,22 +169,28 @@ func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch i
 	sort.Slice(rows, func(i, j int) bool { return claimedBefore(rows[i], rows[j]) })
 	var failed []error
 	for _, r := range rows {
-		run(DeliveryActivationEffect{
+		e := DeliveryActivationEffect{
 			EnvironmentUID: pgtypeUUIDToString(r.EnvironmentUid), OperationID: pgtypeUUIDToString(r.OperationID),
 			TenantID: r.TenantID, ProjectID: r.ProjectID, Environment: r.Environment, ReleaseID: r.ReleaseID,
 			BuildID: r.BuildID, DurationSeconds: int(r.DurationSeconds),
 			ReleaseCreatedAt: r.ReleaseCreatedAt.Time, ActivatedAt: r.ActivatedAt.Time,
-		})
+		}
+		run(e)
 		// The effects ran: their delete goes on through a shutdown, for a bounded time, so
 		// that a stopping consumer does not leave them to run again.
 		// No row: the lease ended and another consumer claimed the activation, and runs it.
 		delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), effectDeleteTimeout)
-		_, err := q.DeleteDeliveryActivationEffects(delCtx, s.DB.Pool, generated.DeleteDeliveryActivationEffectsParams{
+		// The delete is one statement, so it has committed when it returns.
+		n, err := q.DeleteDeliveryActivationEffects(delCtx, s.DB.Pool, generated.DeleteDeliveryActivationEffectsParams{
 			EnvironmentUid: r.EnvironmentUid, OperationID: r.OperationID, ClaimedUntil: r.ClaimedUntil,
 		})
 		cancel()
 		if err != nil {
 			failed = append(failed, fmt.Errorf("delivery activation effects: delete operation %s: %w", pgtypeUUIDToString(r.OperationID), err))
+			continue
+		}
+		if n == 1 {
+			deleted(e)
 		}
 	}
 	return len(rows), errors.Join(failed...)
