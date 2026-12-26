@@ -41,7 +41,7 @@ CONSTANTS
   GPreserveBoth, GRequery, GRestoreWorker, GRestore,
   GRequeryOutcome, \* the cell learns its candidate's end from the operation's terminal, not from ACTIVE
   GAbandonAfterRestore, \* the candidate is dropped only once the confirmed content is back
-  GConfirmDeferred, \* the cell confirms a revision only once it runs its own worker content
+  GConfirmDeferred, \* the confirmation writes the candidate's values on a worker root it reuses
   GScaleAdmit,   \* the admission refuses an autoscaler's /scale write off the paused count
   GAttemptRV,    \* environment: the API server stores a write only on the resourceVersion
   GDeleteAdmit,  \* the admission refuses the deletion of a paused Deployment by name
@@ -342,7 +342,8 @@ Init ==
   /\ rsv = [on |-> FALSE, a |-> 0, ver |-> 0, pend |-> {}]
   /\ secret = [d \in Units |-> IF d = <<1, "srv">> /\ On("issuance") THEN <<1, "srv">> ELSE NoUnit]
   /\ ns = [app |-> "Active", exec |-> "Active", listed |-> {}, verified |-> FALSE, cleaned |-> {}]
-  /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {}]
+  /\ wk = [active |-> <<1, "wrk">>, bad |-> {}, failed |-> {},
+          vals |-> [u \in Units |-> IF u = <<1, "wrk">> THEN 1 ELSE 0]]
   /\ fl = [foreign |-> ~GExclusiveNamespace, foreignHit |-> FALSE, leaked |-> FALSE,
            stale |-> FALSE, ack |-> FALSE, reserve |-> TRUE, tomb |-> FALSE, renewed |-> {}, held |-> {}, fails |-> 0]
   /\ mon = 0
@@ -940,7 +941,10 @@ Prepare ==
                                                 ELSE sc[u]]
                  /\ UNCHANGED att
        /\ urv' = [u \in Units |-> IF st[u] = "none" /\ u \in {s["srv"], s["wrk"]} THEN 1 ELSE urv[u]]
-       /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]}]
+       \* A fresh worker root runs the candidate's values from its first object; one
+       \* the candidate reuses keeps the confirmed revision's until the confirmation.
+       /\ wk' = [wk EXCEPT !.bad = IF Feasible THEN @ ELSE @ \cup {s["wrk"]},
+                           !.vals = IF fresh("wrk") THEN [@ EXCEPT ![s["wrk"]] = d] ELSE @]
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
   /\ UNCHANGED <<core, plan, retired, cn, trafVars, pz, pend, rsv, secret, ns, fl>>
   /\ Mon
@@ -1330,19 +1334,19 @@ RollForward ==
   /\ UNCHANGED <<auth, core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
-\* The cell's record names the candidate confirmed only once its worker content
-\* runs: a candidate that shares the confirmed revision's workload root defers
-\* its objects there, and the confirmation writes them from the candidate's own
-\* copy before the record (releaseapply.Applier.Confirm). Once the record names it,
-\* no later step of the revision writes them.
+\* A candidate that reuses the confirmed revision's worker root defers its
+\* values there: the restore could not take back an object only it has. The
+\* confirmation writes them from the candidate's own copy, in the step that names
+\* it confirmed (releaseapply.Applier.Confirm writes them before the record).
+\* Once the record names it, no later step of the revision writes them.
 CommitActivation ==
   /\ Open /\ dec.phase = "promoting" /\ dec.known = "confirmed"
-  /\ cn.stable = SrvOf(dec.candidate)
-  /\ GConfirmDeferred => wk.active = WrkOf(dec.candidate)
+  /\ cn.stable = SrvOf(dec.candidate) /\ wk.active = WrkOf(dec.candidate)
   /\ dec' = [confirmed |-> dec.candidate, candidate |-> 0, phase |-> "idle", known |-> "none", ab |-> 0]
   /\ cn' = [cn EXCEPT !.phase = "idle", !.from = NoUnit, !.to = NoUnit]
+  /\ wk' = IF GConfirmDeferred THEN [wk EXCEPT !.vals[WrkOf(dec.candidate)] = dec.candidate] ELSE wk
   /\ auth' = [auth EXCEPT !.ver = @ + 1]
-  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, worldVars>>
+  /\ UNCHANGED <<core, plan, unitVars, trafVars, scaleVars, barVars, secret, ns, fl>>
   /\ Mon
 
 \* A candidate superseded by a newer intent before certification is abandoned.
@@ -1897,7 +1901,7 @@ TypeOK ==
   /\ pend \subseteq Attempts /\ \A a \in pend : att[a].st # "free"
   /\ inflight \subseteq Routers \X Units \X {"svc", "icpt"}
   /\ \A d \in Units : secret[d] \in UnitsOrNone
-  /\ wk.active \in Units
+  /\ wk.active \in Units /\ \A u \in Units : wk.vals[u] \in 0..NRev
   /\ fl.held \subseteq Units \X {1, 2} /\ fl.fails \in 0..MaxOpFailures
 
 NoForeignMutation == ~fl.foreignHit
@@ -1977,9 +1981,10 @@ CompensationRestoresContent ==
     /\ cn.stable = SrvOf(dec.confirmed) /\ wk.active = WrkOf(dec.confirmed)
     /\ \A u \in SnapUnits(dec.confirmed) : st[u] = "Retained"
 
-\* At rest, the confirmed revision runs its own worker content.
+\* At rest, the confirmed revision's worker root runs that revision's values.
 ConfirmedServesItsOwn ==
-  (Open /\ dec.phase = "idle" /\ dec.candidate = 0 /\ dec.confirmed # 0) => wk.active = WrkOf(dec.confirmed)
+  (Open /\ dec.phase = "idle" /\ dec.candidate = 0 /\ dec.confirmed # 0) =>
+    wk.vals[WrkOf(dec.confirmed)] = dec.confirmed
 
 \* Each activation is the current intent, on a certification that answers the
 \* current request, for a cell that served the candidate when it certified.
