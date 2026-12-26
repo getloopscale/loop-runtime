@@ -206,6 +206,33 @@ cellBarrier:
       cpu: "1"
       memory: 256Mi
 
+# The paused responder: cell-operator --controller=paused-responder answers every request
+# for a paused app with 503 and X-Loopscale-State: paused. The routers send a paused app's
+# routes to it through the ExternalName Service `paused` of the app's namespace, so no request
+# reaches the app's Service or the HTTP add-on's interceptor, which could wake the workload.
+pausedResponder:
+  enabled: false
+  # Two pods on two nodes; one stays through a voluntary disruption.
+  replicas: 2
+  minAvailable: 1
+  # The namespace and the pod labels of the routers that may reach it.
+  routerNamespace: traefik
+  routerPodLabels:
+    app.kubernetes.io/name: traefik
+  image:
+    registry: ""
+    repository: loopruntime-cell-operator
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 64Mi
+
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:
   # D4 / plan d4-vap-delete-guardrail — protect boundary resources (Application,
