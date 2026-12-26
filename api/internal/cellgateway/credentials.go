@@ -4,6 +4,7 @@
 package cellgateway
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -14,23 +15,21 @@ import (
 )
 
 // FileCredentials are the gateway's key pair and the bundle of CAs that issue cell
-// certificates, read from files. Each handshake checks the files and reloads them when one
-// changed, so the issuer rotates them by replacing the files (atomically, by rename). A
-// file that does not load refuses the handshake: the gateway never serves with
-// credentials it could not read.
+// certificates, read from files. Each handshake and each request reads the files and
+// reloads them when what one holds changed, so the issuer rotates them by replacing the
+// files (atomically, by rename). A file that does not load refuses the handshake: the
+// gateway never serves with credentials it could not read.
 type FileCredentials struct {
 	CertFile     string
 	KeyFile      string
 	ClientCAFile string
 
-	mu     sync.Mutex
-	stamps [3]fileStamp
-	config *tls.Config
-}
-
-type fileStamp struct {
-	modTime time.Time
-	size    int64
+	mu sync.Mutex
+	// digests are the SHA-256 of the files the config was built from. A change is told by
+	// content, never by size and modification time: a rotation can keep both, when it
+	// lands in the same tick of the file clock.
+	digests [3][sha256.Size]byte
+	config  *tls.Config
 }
 
 // TLSConfig is the server configuration: TLS 1.3, and a client certificate that chains to
@@ -54,26 +53,23 @@ func (c *FileCredentials) Load() error {
 func (c *FileCredentials) current() (*tls.Config, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var stamps [3]fileStamp
+	var files [3][]byte
+	var digests [3][sha256.Size]byte
 	for i, name := range []string{c.CertFile, c.KeyFile, c.ClientCAFile} {
-		info, err := os.Stat(name)
+		data, err := os.ReadFile(name)
 		if err != nil {
 			return nil, fmt.Errorf("cell gateway credentials: %w", err)
 		}
-		stamps[i] = fileStamp{modTime: info.ModTime(), size: info.Size()}
+		files[i], digests[i] = data, sha256.Sum256(data)
 	}
-	if c.config != nil && stamps == c.stamps {
+	if c.config != nil && digests == c.digests {
 		return c.config, nil
 	}
-	pair, err := tls.LoadX509KeyPair(c.CertFile, c.KeyFile)
+	certPEM, keyPEM, bundle := files[0], files[1], files[2]
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
 		c.config = nil
 		return nil, fmt.Errorf("cell gateway credentials: key pair %s: %w", c.CertFile, err)
-	}
-	bundle, err := os.ReadFile(c.ClientCAFile)
-	if err != nil {
-		c.config = nil
-		return nil, fmt.Errorf("cell gateway credentials: %w", err)
 	}
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(bundle) {
@@ -94,11 +90,11 @@ func (c *FileCredentials) current() (*tls.Config, error) {
 		// or one that expired since: every connection verifies its certificate anew.
 		SessionTicketsDisabled: true,
 	}
-	c.stamps = stamps
+	c.digests = digests
 	return c.config, nil
 }
 
-// ClientCAs is the bundle on disk now, reloaded when its file changed; the gateway
+// ClientCAs is the bundle on disk now, reloaded when its content changed; the gateway
 // verifies each request's certificate against it.
 func (c *FileCredentials) ClientCAs() (*x509.CertPool, error) {
 	cfg, err := c.current()
