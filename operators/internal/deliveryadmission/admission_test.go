@@ -105,8 +105,8 @@ func mustCreate(t *testing.T, c client.Client, obj client.Object) {
 // tenant controller derives for it.
 func (c *cell) namespace(t *testing.T, name string, id loopruntimev1.EnvironmentIdentity, epoch int64, role loopruntimev1.NamespaceRole) *corev1.Namespace {
 	t.Helper()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{deliveryLabel: "true"}}}
-	mustCreate(t, c.admin, ns)
+	ns := deliveryNamespace(name, id.EnvironmentUID)
+	mustCreate(t, c.registry, ns)
 	if role != "" {
 		mustCreate(t, c.registry, param(name, string(ns.UID), id, epoch, role, nil))
 		c.awaitParameter(t, name, id, epoch)
@@ -215,8 +215,8 @@ func (c *cell) recreateNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Nam
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns.Name, Labels: map[string]string{deliveryLabel: "true"}}}
-	mustCreate(t, c.admin, again)
+	again := deliveryNamespace(ns.Name, ns.Labels[environmentLabel])
+	mustCreate(t, c.registry, again)
 	return again
 }
 
@@ -432,6 +432,9 @@ func TestNoOneWritesAnHTTPScaledObject(t *testing.T) {
 func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	c := startCell(t)
 	c.waitForPolicies(t)
+	// The delivery-namespaces policy refuses the label's removal below; waitForPolicies
+	// probes only the release and operator policies.
+	c.awaitRegistryPolicies(t)
 	ctx := context.Background()
 
 	nsA := c.namespace(t, "shop-production-a", tenantA, 1, loopruntimev1.NamespaceRoleApp)
@@ -473,7 +476,7 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 
 	// The namespace's labels select nothing: changing them changes no check.
 	nsLabels := nsA.DeepCopy()
-	nsLabels.Labels = map[string]string{deliveryLabel: "true", "runtime.getloopscale.com/tenant": "someone-else", "admission": "off"}
+	nsLabels.Labels = map[string]string{deliveryLabel: "true", environmentLabel: tenantA.EnvironmentUID, "runtime.getloopscale.com/tenant": "someone-else", "admission": "off"}
 	if err := c.admin.Update(ctx, nsLabels); err != nil {
 		t.Fatal(err)
 	}
@@ -483,16 +486,11 @@ func TestAdmissionBindsNamespaceOwnerAndEpoch(t *testing.T) {
 	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(nsA), unlabelled); err != nil {
 		t.Fatal(err)
 	}
+	// The delivery label stays as the registry writer set it (vap-cell-registry.yaml): a
+	// namespace never leaves delivery by losing it. The operator's writes into a namespace
+	// without it are refused (waitForPolicies' probe).
 	delete(unlabelled.Labels, deliveryLabel)
-	if err := c.admin.Update(ctx, unlabelled); err != nil {
-		t.Fatal(err)
-	}
-	// The policy reads the namespace's labels from the API server's namespace
-	// cache, which sees the update a moment later.
-	c.awaitRefusal(t, "the operator-namespaces policy on "+nsA.Name, func() error {
-		return c.operator.Create(ctx, deployment(nsA.Name, "label-probe", tenantA, digestImage, nil), client.DryRunAll)
-	}, namespacesPolicy, "writes only into the delivery namespaces")
-	expectPolicy(t, "operator creates tenant A's workload once A's namespace lost its delivery label", c.operator.Create(ctx, deployment(nsA.Name, "unlabelled-ns", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
+	expectPolicy(t, "a cluster admin takes the delivery label off A's namespace", c.admin.Update(ctx, unlabelled), deliveryNamespacesPolicy, "No update adds, removes or changes the delivery label")
 
 	// A namespace deleted and created again under the same name starts with
 	// no parameter, so nothing is admitted until the tenant controller
@@ -786,8 +784,8 @@ func TestNamespaceTeardownNeedsTheParameterHeld(t *testing.T) {
 				expectPolicy(t, what, err, releasePolicy, noParameter)
 			}
 		}
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{deliveryLabel: "true"}}}
-		mustCreate(t, c.admin, ns)
+		ns := deliveryNamespace(name, tenantA.EnvironmentUID)
+		mustCreate(t, c.registry, ns)
 		p := param(name, string(ns.UID), tenantA, 1, loopruntimev1.NamespaceRoleApp, nil)
 		if held {
 			p.Finalizers = []string{paramFinalizer}
