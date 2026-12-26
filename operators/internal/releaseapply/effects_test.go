@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/events"
@@ -317,9 +318,14 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	// The operator keeps its records itself, through the same connection.
 	writes := &barrier.Store{Client: c, Namespace: effectsPlatform, Exempt: barrier.ExemptNamespaces(effectsPlatform)}
 	rs := &roots.Store{Writes: writes}
+	disco, err := discovery.NewDiscoveryClientForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return &effectsFixture{
-		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1},
-		sink:    sink, release: release, writes: writes, roots: rs, operator: c,
+		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1,
+			Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: dyn}},
+		sink: sink, release: release, writes: writes, roots: rs, operator: c,
 	}
 }
 

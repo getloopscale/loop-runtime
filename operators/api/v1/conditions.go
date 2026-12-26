@@ -49,6 +49,14 @@ const (
 	TypeConsumerHealthy      = "ConsumerHealthy"
 )
 
+// --- EnvironmentRelease conditions ---
+const (
+	// TypeRouteConverged: every router of the cell serves the confirmed revision's routes
+	// from the workload instances they lead to. The cell operator retires an instance a
+	// confirmed revision replaced only while it is True.
+	TypeRouteConverged = "RouteConverged"
+)
+
 // --- Environment conditions ---
 const (
 	TypeEnvNamespaceReady     = "NamespaceReady"

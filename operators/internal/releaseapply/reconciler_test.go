@@ -120,8 +120,13 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	// The revision Middleware the workload units hold (celldelivery.RevisionHeader).
+	middlewares, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_middlewares.yaml"))
+	if err != nil {
+		return err
+	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots, snapshots, routes},
+		CRDDirectoryPaths:     []string{crd, roots, snapshots, routes, middlewares},
 		ErrorIfCRDPathMissing: true,
 	}
 	env.ControlPlane.GetAPIServer().Configure().

@@ -15,6 +15,13 @@ import (
 // Each mutant breaks one guard in the production code; the tests named must fail with it.
 // They share the kind cell, so they run one at a time, each against its own webhooks.
 var mutants = []mutationtest.Mutant{
+	// The trace of apply-design-mutant-draininstalled.cfg: no probe, so the operator retires
+	// revision 1's instance while a router replica still sends it the requests.
+	{Name: "the operator retires an instance a router still leads to", Edits: []mutationtest.Edit{
+		{File: "../releaseapply/routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {",
+			To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
+		CaughtBy: []string{"TestTheReplacedInstanceStaysWhileARouterLeadsToIt"},
+		Cause:    "still serves it, want Retained"},
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
 		{File: "../barrier/webhook.go", From: `writes := admissionregistrationv1.Rule{APIGroups: []string{"*"}, APIVersions: []string{"*"}, Resources: []string{"*", "*/" + statusSubresource}, Scope: &namespaced}`,
 			To: `writes := admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"*"}, Resources: []string{"*", "*/" + statusSubresource}, Scope: &namespaced}`}},
