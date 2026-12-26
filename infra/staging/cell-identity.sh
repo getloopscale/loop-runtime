@@ -74,8 +74,11 @@ mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
   -o 'jsonpath={range .items[*]}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')
 [[ ${#node_ips[@]} -gt 0 ]] || die "the secrets cluster has no worker node"
 
+# Read whole, then searched: grep -q on the pipe would close it at the match while kubectl
+# still writes, and pipefail would take kubectl's SIGPIPE for a missing context.
+contexts=$(kubectl config get-contexts -o name) || die "cannot list the kubectl contexts"
 for cluster in "${clusters[@]}"; do
-  kubectl config get-contexts -o name | grep -qxF "$cluster" ||
+  grep -qxF "$cluster" <<<"$contexts" ||
     die "there is no kubectl context $cluster to read the keys of jwt-$cluster from"
   kubectl --context "$cluster" get --raw /openid/v1/jwks > "$work/$cluster.jwks"
   "$OPS" jwks-pem < "$work/$cluster.jwks" > "$work/$cluster.pem" || die "the keys of $cluster are not usable (jwks-pem)"
