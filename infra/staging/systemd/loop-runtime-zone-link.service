@@ -1,0 +1,16 @@
+# Keeps the VXLAN to the other staging host (zone-host.sh) on the bridge of the emulator's VPC
+# network, which every rebuild creates again. Installed on the staging host and on each zone
+# host by infra/staging/zone-host/install.sh.
+[Unit]
+Description=Attach the VPC's VXLAN to the bridge of the VPC's Docker network
+Requires=docker.service wg-quick@wg-hosts.service
+After=docker.service wg-quick@wg-hosts.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/loop-runtime-staging/zone-host.sh watch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
