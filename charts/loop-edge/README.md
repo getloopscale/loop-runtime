@@ -4,20 +4,23 @@ The Caddy fleet that serves tenants' custom domains. The decision behind it is i
 `docs/decisions/2026-11-26-customer-domains-at-the-edge.md`.
 
 A customer points a CNAME at the fleet's load balancer. At the first request for the host,
-Caddy asks loop-runtime-api whether the host is an active custom domain
-(`GET /internal/edge/route?domain=<host>`). If it is, Caddy obtains a certificate for it and
-proxies the request to the cell the answer names. Names under the platform's own domains are
-refused before a certificate is asked for.
+Caddy asks the resolver in its pod which cell serves the host. The resolver
+(`api/cmd/edge-resolver`) answers from its copy of the routes store the API writes, a CloudFront
+KeyValueStore, and rereads the store every 30 seconds. If the host has a cell, Caddy obtains a
+certificate for it and proxies the request to that cell. Names under the platform's own domains
+are refused before a certificate is asked for. The API is not on this path, so the fleet keeps
+serving while the API is down. While the store cannot be read, the last good copy serves for at
+most an hour; after that the resolver refuses every host and the pod is no longer ready.
 
 ## What it needs
 
-- The `loop-edge` image (`infra/images/loop-edge`): Caddy built with the Redis storage module.
-  Stock Caddy refuses the configuration this chart writes.
+- The `loop-edge` image (`infra/images/loop-edge`): Caddy built with the Redis storage module,
+  and the edge resolver. Stock Caddy refuses the configuration this chart writes.
 - A Redis or Valkey every pod reaches. Certificates, ACME accounts and the locks that keep
   two pods from asking for the same certificate live there, so pods hold no state.
   When a private authority signs the store's certificate, `storage.caConfigMap` names it.
-- The Secret with the bearer loop-runtime-api expects on the route lookup
-  (`loop-runtime-edge-route-token` by default).
+- An IAM role the `loop-edge` ServiceAccount assumes (IRSA) that may read the routes store.
+  infra-live's `identity/core-loop-edge` creates it.
 - A load balancer that passes TCP 80 and 443 through. The default Service annotations ask the
   AWS Load Balancer Controller for an internet-facing network load balancer. Port 80 has to be
   public: the ACME HTTP challenge arrives there.
@@ -31,6 +34,8 @@ refused before a certificate is asked for.
 | `acme.email` | The contact of the ACME account (not needed with `acme.issuer: internal`). |
 | `storage.host` | The Redis or Valkey host. |
 | `cells` | Each cell and the host its load balancer answers for. |
+| `resolver.kvsArn` | The routes store, the KeyValueStore the API writes. |
+| `serviceAccount.roleArn` | The IAM role the resolver reads the store as. |
 
 `values.yaml` documents the rest.
 

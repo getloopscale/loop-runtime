@@ -69,27 +69,32 @@
         }
       }
     },
-    "routeLookup": {
+    "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "url": {
-          "type": "string",
-          "minLength": 1
+        "roleArn": {
+          "type": "string"
+        }
+      }
+    },
+    "resolver": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kvsArn": {
+          "type": "string"
         },
-        "tokenSecret": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "name": {
-              "type": "string",
-              "minLength": 1
-            },
-            "key": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
+        "interval": {
+          "type": "string",
+          "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$"
+        },
+        "maxAge": {
+          "type": "string",
+          "pattern": "^([0-9]+(ns|us|ms|s|m|h))+$"
+        },
+        "resources": {
+          "type": "object"
         }
       }
     },
