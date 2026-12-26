@@ -355,21 +355,15 @@ jobs:
       # The chart tests run the cells' recording rules and the canary analysis query through
       # promtool. The canary analysis test fails without it; the recording-rule tests fail
       # without it when CI is set.
-      - name: promtool (pinned, SHA-256 verified)
+      - name: promtool (from infra/tools/test-tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
-        env:
-          PROMETHEUS_VERSION: 2.55.1
-          PROMETHEUS_SHA256: 19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927
+        working-directory: loop-runtime
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/prometheus"
-          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
-          mkdir -p "${dir}"
-          curl -fsSL --retry 3 -o "${dir}/${archive}" \
-            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${archive}"
-          echo "${PROMETHEUS_SHA256}  ${dir}/${archive}" | sha256sum -c -
-          tar -xzf "${dir}/${archive}" -C "${dir}" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
-          sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
+          lock="${RUNNER_TEMP}/promtool.lock"
+          grep -P '^promtool\t' infra/tools/test-tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/promtool"
+          sudo install -m 0755 "${RUNNER_TEMP}/promtool/promtool" /usr/local/bin/promtool
           promtool --version
 
       # The charts' helm-unittest suites (charts/*/tests). They ran in no workflow, and three

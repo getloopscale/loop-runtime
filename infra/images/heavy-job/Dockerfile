@@ -11,7 +11,16 @@
 #     infra/tools/install-tools.sh, the same versions staging and preprod run;
 #   - the envtest binaries of ENVTEST_K8S_VERSION, from the release archive checked against
 #     ENVTEST_ARCHIVE_SHA512 by infra/tools/install-envtest.sh, as the envtest jobs
-#     in ci.yml installs them. KUBEBUILDER_ASSETS points at them.
+#     in ci.yml installs them. KUBEBUILDER_ASSETS points at them;
+#   - what CI's test jobs have besides Go, so a suite that is green in CI is green here: the
+#     hosted runner's jq, yq, node, python3 with PyYAML, unzip and the docker client, helmfile at
+#     the version tools.lock pins, and task, trufflehog and promtool from infra/tools/test-tools.lock,
+#     the file the CI jobs install them from. On 2026-12-26, 254 tests of infra/tests/unit failed
+#     here on develop for want of them alone. jq and yq come from tools.lock, the Debian packages
+#     carry the rest. The docker client finds a daemon only where heavy-run gives the job one;
+#   - /work, where heavy-run mounts the job's tree, in the system gitconfig as a safe directory:
+#     the tree belongs to whoever synced it and the job runs as root, so git refuses it as of
+#     dubious ownership, and a safe.directory in $HOME is gone once a test changes HOME.
 #
 # The envtest values must match the envtest-cache job's env in .github/workflows/ci.yml;
 # the heavy-job-image job there fails when they drift apart.
@@ -39,19 +48,24 @@ ARG OS_PATCH_RUN=local
 RUN echo "patching OS packages for run ${OS_PATCH_RUN}" \
     && apt-get update \
     && apt-get -y upgrade \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends python3 python3-yaml unzip nodejs docker-cli \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory /work
 
-COPY infra/tools/tools.lock infra/tools/install-tools.sh infra/tools/install-envtest.sh /tmp/tools/
+COPY infra/tools/tools.lock infra/tools/test-tools.lock infra/tools/install-tools.sh infra/tools/install-envtest.sh /tmp/tools/
 RUN set -eux; \
-    grep -P '^(helm|kubectl)\t' /tmp/tools/tools.lock > /tmp/tools/job.lock; \
+    grep -P '^(helm|kubectl|helmfile|jq|yq)\t' /tmp/tools/tools.lock > /tmp/tools/job.lock; \
     bash /tmp/tools/install-tools.sh /tmp/tools/job.lock /opt/tools linux/amd64; \
+    bash /tmp/tools/install-tools.sh /tmp/tools/test-tools.lock /opt/test-tools linux/amd64; \
     assets="/opt/envtest/k8s/${ENVTEST_K8S_VERSION}-linux-amd64"; \
     bash /tmp/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" /tmp/tools/envtest.tar.gz "${assets}"; \
     test -x "${assets}/kube-apiserver"; test -x "${assets}/etcd"; test -x "${assets}/kubectl"; \
     rm -rf /tmp/tools; \
     /opt/tools/helm version --short; \
-    /opt/tools/kubectl version --client
+    /opt/tools/kubectl version --client; \
+    /opt/tools/helmfile --version; \
+    /opt/test-tools/task --version
 
-ENV PATH=/opt/tools:${PATH} \
+ENV PATH=/opt/tools:/opt/test-tools:${PATH} \
     KUBEBUILDER_ASSETS=/opt/envtest/k8s/${ENVTEST_K8S_VERSION}-linux-amd64 \
     ENVTEST_K8S_VERSION=${ENVTEST_K8S_VERSION}
