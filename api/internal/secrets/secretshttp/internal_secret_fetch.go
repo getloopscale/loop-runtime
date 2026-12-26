@@ -61,7 +61,7 @@ type SecretFetchHandlerDeps struct {
 	SecretReader InternalSecretReader
 
 	// VersionReader loads one secret of one immutable version of a scope, the
-	// version a delivery revision pins (migration 000114).
+	// version a delivery revision pins (migration 000115).
 	VersionReader InternalSecretVersionReader
 
 	// AuditWriter records both successful secret reads (audit trail) and
