@@ -38,7 +38,7 @@ jobs:
       built_at: ${{ steps.provenance.outputs.built_at }}
       version: ${{ steps.provenance.outputs.version }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; matches build-publish.yml; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin: supply-chain; matches build-publish.yml; issue #233)
         with:
           fetch-depth: 0                 # full history: the base can be several merges back
           persist-credentials: false     # zizmor artipacked: no later step pushes
@@ -202,7 +202,7 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin; issue #233)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0 (SHA-pin; issue #233)
         with:
           persist-credentials: false   # zizmor artipacked: no later step pushes
       # The version every chart of this run is published at. Chart.yaml's `version` never moved,
@@ -303,7 +303,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # images.sh walks develop's commits for the newest build
@@ -317,7 +317,7 @@ jobs:
       - name: Mint the pins token (GitHub App)
         id: app-token
         if: steps.pr-bot.outputs.ready == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.PR_BOT_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_BOT_APP_PRIVATE_KEY }}
