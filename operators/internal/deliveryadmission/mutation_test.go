@@ -20,6 +20,36 @@ const (
 
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the release's restore generation may go down", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `        request.operation != 'UPDATE' ||
+        (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`, To: `        true ||
+        (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`}},
+			CaughtBy: []string{"TestFencedReleaseRefusesAnOlderWrite"},
+			Cause:    "an older agent's apply, without the field, of a newer revision: allowed"},
+		{Name: "the fence must raise the revision", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `"request.operation != 'UPDATE' || !variables.contentChanged || object.spec.revision > oldObject.spec.revision"`, To: `"request.operation != 'UPDATE' || !variables.specChanged || object.spec.revision > oldObject.spec.revision"`}},
+			CaughtBy: []string{"TestFencedReleaseRefusesAnOlderWrite"},
+			Cause:    "the fence raises the generation under the same revision: admission"},
+		{Name: "the registration's restore generation may go down", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `    - expression: >-
+        (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`, To: `    - expression: >-
+        true || (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=`}},
+			CaughtBy: []string{"TestFencedRegistrationRefusesAnOlderWrite"},
+			Cause:    "did not refuse its probe"},
+		{Name: "anyone deletes a release", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `        request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager'] &&
+        has(namespaceObject.metadata.deletionTimestamp)`, To: `        has(namespaceObject.metadata.deletionTimestamp) || true`}},
+			CaughtBy: []string{"TestOnlyTheNamespaceControllerDeletesAReleaseOfANamespaceGoingAway"},
+			Cause:    "did not refuse its probe"},
+		{Name: "the namespace controller deletes a release of a live namespace", Edits: []mutationtest.Edit{
+			{File: releasePolicyTemplate, From: `        request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager'] &&
+        has(namespaceObject.metadata.deletionTimestamp)`, To: `        request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager']`}},
+			CaughtBy: []string{"TestOnlyTheNamespaceControllerDeletesAReleaseOfANamespaceGoingAway"},
+			Cause:    "the namespace controller deletes the release of a live namespace: allowed"},
+		{Name: "the agent may delete a release", Edits: []mutationtest.Edit{
+			{File: deliveryRBACTemplate, From: "resources: [\"environmentreleases\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\"]", To: "resources: [\"environmentreleases\"]\n    verbs: [\"get\", \"list\", \"watch\", \"create\", \"update\", \"patch\", \"delete\"]"}},
+			CaughtBy: []string{"TestOnlyTheNamespaceControllerDeletesAReleaseOfANamespaceGoingAway", "TestDeliveryIdentitiesHoldOnlyTheirAuthority", "TestMissingAdmissionParameterDeniesMutation"},
+			Cause:    "agent deletes the release"},
 		{Name: "the labels and annotations of a release have no byte budget", Edits: []mutationtest.Edit{
 			{File: releasePolicyTemplate, From: `"!variables.metadataChanged || variables.metadataBytes <= 32768"`, To: `"true"`}},
 			CaughtBy: []string{"TestAdmissionBindsNamespaceOwnerAndEpoch"},

@@ -923,3 +923,32 @@ func waitDoneOrBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, don
 		}
 	}
 }
+
+// Each claimed command carries the restore generation of the database that hands it out
+// (migration 000120, #1309): the newest generation a restore recorded, read when the claim
+// is taken. The agent writes it into the release, so a command from before a restore is
+// ordered below the restore's fence in the cell.
+func TestClaimCarriesTheRestoreGenerationOfTheDatabase(t *testing.T) {
+	f := newDeliveryOutboxFixture(t)
+	before := f.nextRestoreGeneration(t) - 1
+	old := f.environment(t, doutTenant, "claim-generation-before", "cell-0")
+	f.record(t, doutTenant, deliveryRequest(doutTenant, old, uuid.NewString(), "a"))
+	held := f.claim(t, "cell-0")
+	if len(held) != 1 || held[0].RestoreGeneration != before {
+		t.Fatalf("claim before the restore = %+v, want one command at restore generation %d", held, before)
+	}
+
+	generation := f.restore(t, true)
+
+	// The environment serves again, as it does once the restore judged it complete.
+	env := f.environment(t, doutTenant, "claim-generation-after", "cell-0")
+	if _, err := f.admin.Exec(context.Background(),
+		`UPDATE delivery_environments SET recovery_mode = 'serving' WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	f.record(t, doutTenant, deliveryRequest(doutTenant, env, uuid.NewString(), "b"))
+	after := f.claim(t, "cell-0")
+	if len(after) != 1 || after[0].EnvironmentUID != env.UID || after[0].RestoreGeneration != generation {
+		t.Fatalf("claim after the restore = %+v, want the new command at restore generation %d", after, generation)
+	}
+}

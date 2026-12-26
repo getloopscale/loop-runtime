@@ -171,6 +171,9 @@ type ClaimedDeliveryCommand struct {
 	ClaimID        string
 	ClaimExpiresAt time.Time
 	Snapshot       []byte
+	// RestoreGeneration is the newest restore generation the database recorded, or 1
+	// when it was never restored, read when the claim was taken.
+	RestoreGeneration int64
 }
 
 // DeliveryClaim names the claim an agent acts under.

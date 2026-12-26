@@ -194,13 +194,13 @@ func (c *cell) removeNamespace(t *testing.T, name string) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	for _, list := range []client.ObjectList{&loopruntimev1.EnvironmentReleaseList{}, &loopruntimev1.CellEnvironmentList{}} {
-		if err := c.admin.DeleteAllOf(ctx, objectOf(t, list), client.InNamespace(name)); err != nil {
-			t.Fatalf("empty namespace %s: %v", name, err)
-		}
-	}
+	// Only the namespace controller deletes a release, once the namespace is going away.
 	if err := c.admin.Delete(ctx, current); err != nil {
 		t.Fatal(err)
+	}
+	c.emptyReleasesAsNamespaceController(t, name)
+	if err := c.admin.DeleteAllOf(ctx, &loopruntimev1.CellEnvironment{}, client.InNamespace(name)); err != nil {
+		t.Fatalf("empty namespace %s: %v", name, err)
 	}
 	if err := c.admin.Get(ctx, client.ObjectKey{Name: name}, current); err != nil {
 		t.Fatal(err)
@@ -230,18 +230,6 @@ func (c *cell) recreateNamespace(t *testing.T, ns *corev1.Namespace) *corev1.Nam
 	again := deliveryNamespace(ns.Name, ns.Labels[environmentLabel])
 	mustCreate(t, c.registry, again)
 	return again
-}
-
-func objectOf(t *testing.T, list client.ObjectList) client.Object {
-	t.Helper()
-	switch list.(type) {
-	case *loopruntimev1.EnvironmentReleaseList:
-		return &loopruntimev1.EnvironmentRelease{}
-	case *loopruntimev1.CellEnvironmentList:
-		return &loopruntimev1.CellEnvironment{}
-	}
-	t.Fatalf("no object for %T", list)
-	return nil
 }
 
 // waitForPolicies blocks until the API server enforces each of the three
@@ -565,7 +553,7 @@ func TestMissingAdmissionParameterDeniesMutation(t *testing.T) {
 	expectPolicy(t, "agent CREATE without the parameter", c.agent.Create(ctx, release(ns.Name, "r2", tenantA, 1, 1)), releasePolicy, noParameter)
 	expectPolicy(t, "agent PATCH without the parameter",
 		c.agent.Patch(ctx, release(ns.Name, "r1", tenantA, 1, 1), client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"revision":2}}`))), releasePolicy, noParameter)
-	expectPolicy(t, "agent DELETE without the parameter", c.agent.Delete(ctx, release(ns.Name, "r1", tenantA, 1, 1)), releasePolicy, noParameter)
+	expectRBAC(t, "agent DELETE without the parameter", c.agent.Delete(ctx, release(ns.Name, "r1", tenantA, 1, 1)))
 	expectPolicy(t, "operator CREATE without the parameter", c.operator.Create(ctx, deployment(ns.Name, "web", tenantA, digestImage, nil)), writesPolicy, noParameter)
 	expectPolicy(t, "operator PATCH without the parameter",
 		c.operator.Patch(ctx, deployment(ns.Name, "api", tenantA, digestImage, nil), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"x":"y"}}}`))), writesPolicy, noParameter)
@@ -767,8 +755,9 @@ func TestDeliveryIdentitiesHoldOnlyTheirAuthority(t *testing.T) {
 	expectAllowed(t, "an admin deletes a Deployment where no environment lives", c.admin.Delete(ctx, deployment(other.Name, "prometheus", tenantA, digestImage, nil)))
 	expectPolicy(t, "operator creates a workload where no environment lives", c.operator.Create(ctx, deployment(other.Name, "op", tenantA, digestImage, nil)), namespacesPolicy, "writes only into the delivery namespaces")
 
-	// The agent deletes a release it wrote.
-	expectAllowed(t, "agent deletes a release", c.agent.Delete(ctx, get("r1")))
+	// The agent never deletes a release, not even one it wrote: an environment's deletion is
+	// its registration's tombstone.
+	expectRBAC(t, "agent deletes a release", c.agent.Delete(ctx, get("r1")))
 }
 
 // A namespace that goes away takes its releases with it, but the API server
@@ -812,13 +801,19 @@ func TestNamespaceTeardownNeedsTheParameterHeld(t *testing.T) {
 		r.Finalizers = []string{finalizer}
 		expectAllowed(t, name+": operator adds its finalizer", c.operator.Update(ctx, r))
 
-		// The namespace controller empties the namespace, the parameter first.
+		// The namespace goes away, and the namespace controller empties it, the parameter
+		// first. While the parameter is there, only the deletion policy judges the namespace
+		// controller, and it admits it once it sees the namespace going away.
+		if err := c.admin.Delete(ctx, ns); err != nil {
+			t.Fatal(err)
+		}
+		c.awaitNamespaceDeletionSeen(t, name, "r1")
 		expectAllowed(t, name+": namespace controller deletes the parameter",
 			namespaceController.Delete(ctx, &loopruntimev1.CellEnvironment{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: loopruntimev1.CellEnvironmentParameterName}}))
-		if held {
-			c.awaitParameter(t, name, tenantA, 1)
-		} else {
-			c.awaitNoParameter(t, name)
+		if !held {
+			c.awaitRefusal(t, name+": the release policy without the parameter", func() error {
+				return namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll)
+			}, releasePolicy, noParameter)
 		}
 		expectTeardown(name+": namespace controller deletes the release", namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1)))
 

@@ -34,10 +34,11 @@ SELECT c.id::uuid AS id, c.tenant_id::text AS tenant_id, c.environment_uid::uuid
     c.cell_id::text AS cell_id, c.placement_epoch::bigint AS placement_epoch, c.revision::bigint AS revision,
     c.kind::text AS kind, c.snapshot_digest::text AS snapshot_digest, c.claim_id::uuid AS claim_id,
     c.claim_expires_at::timestamptz AS claim_expires_at, c.attempts::integer AS attempts,
-    c.operation_id::uuid AS operation_id, c.operation_kind::text AS operation_kind, c.snapshot::bytea AS snapshot
+    c.operation_id::uuid AS operation_id, c.operation_kind::text AS operation_kind, c.snapshot::bytea AS snapshot,
+    c.restore_generation::bigint AS restore_generation
 FROM delivery_claim_commands(@cell_id::text, sqlc.arg(lease_seconds)::float8, sqlc.arg(batch)::integer)
     AS c(id, tenant_id, environment_uid, cell_id, placement_epoch, revision, kind, snapshot_digest,
-         claim_id, claim_expires_at, attempts, operation_id, operation_kind, snapshot);
+         claim_id, claim_expires_at, attempts, operation_id, operation_kind, snapshot, restore_generation);
 
 -- tenantpredicate:exempt
 -- name: DeferDeliveryCommand :one

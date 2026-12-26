@@ -371,7 +371,7 @@ $$;
 
 -- Name: delivery_claim_commands(text, double precision, integer); Type: FUNCTION; Schema: public; Owner: -
 
-CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea)
+CREATE FUNCTION public.delivery_claim_commands(p_cell_id text, p_lease_seconds double precision, p_batch integer) RETURNS TABLE(id uuid, tenant_id text, environment_uid uuid, cell_id text, placement_epoch bigint, revision bigint, kind text, snapshot_digest text, claim_id uuid, claim_expires_at timestamp with time zone, attempts integer, operation_id uuid, operation_kind text, snapshot bytea, restore_generation bigint)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -393,7 +393,8 @@ BEGIN
         attempts = c.attempts + 1,
         updated_at = clock_timestamp()
     FROM public.delivery_revisions r,
-        (SELECT clock_timestamp() + make_interval(secs => p_lease_seconds) AS expires_at) t
+        (SELECT clock_timestamp() + make_interval(secs => p_lease_seconds) AS expires_at) t,
+        (SELECT COALESCE(max(x.restore_generation), 1) AS restore_generation FROM public.delivery_restores x) g
     WHERE r.environment_uid = c.environment_uid AND r.revision = c.revision
       AND c.id = ANY(ARRAY(
         SELECT d.id FROM public.delivery_commands d
@@ -406,7 +407,7 @@ BEGIN
       ))
     RETURNING c.id, c.tenant_id, c.environment_uid, c.cell_id, c.placement_epoch, c.revision,
         c.kind, c.snapshot_digest, c.claim_id, c.claim_expires_at, c.attempts,
-        r.operation_id, r.operation_kind, r.snapshot;
+        r.operation_id, r.operation_kind, r.snapshot, g.restore_generation;
 END
 $$;
 

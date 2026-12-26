@@ -12,11 +12,13 @@
   ],
   "environmentregistrations.runtime.getloopscale.com": [
     "sha256:fcf6dc67cee84aea14a252b5368862c1a955e22db9f3c3500343cefe0559ef71",
-    "sha256:a7f12f9a97ba681121371cec81086b114acf4491397b60e1373bdd03fdee6d90"
+    "sha256:a7f12f9a97ba681121371cec81086b114acf4491397b60e1373bdd03fdee6d90",
+    "sha256:82f32f0a78ec94c5d66d311914f284ed60ee3b2497c5677c8522f16905964a5d"
   ],
   "environmentreleases.runtime.getloopscale.com": [
     "sha256:e8f1729a70e2b3360b1f591285cc160e1884456a92285a74eaec676de367f346",
-    "sha256:88921f2bede1b79fb83d762d287a86126ce1d9f14d6a02e5b8d6906b0998ae8d"
+    "sha256:88921f2bede1b79fb83d762d287a86126ce1d9f14d6a02e5b8d6906b0998ae8d",
+    "sha256:1c01f0d745a2e6cf9db69d0058946f0f89d12f3ccb99cb588303e15563c8dd8a"
   ],
   "environments.runtime.getloopscale.com": [
     "sha256:5d8691d3c1a44fd6d4c5b741b331baefe1ebe6bb2faf9034b26826c9960e5c7e"
