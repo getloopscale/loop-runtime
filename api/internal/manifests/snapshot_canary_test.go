@@ -88,7 +88,7 @@ func routeOf(t *testing.T, m map[string]any) map[string]any {
 // the direct path, with its Service, and a canary unit that holds the weighted routes to the
 // TraefikService the operator alone writes, and the analysis. No Rollout, no TraefikService.
 func TestCanarySnapshotHoldsTheCanaryUnit(t *testing.T) {
-	s := decodeFull(t, mustSnapshot(t, cellDeliveryModalities()["canary-autoscaled"]))
+	s := decodeFull(t, mustSnapshot(t, snapshotInputs()["canary-autoscaled"]))
 	canary := s.root(t, "shop-api-canary")
 	if canary.Unit != "canary" {
 		t.Fatalf("shop-api-canary is unit %q, want canary", canary.Unit)
@@ -100,18 +100,20 @@ func TestCanarySnapshotHoldsTheCanaryUnit(t *testing.T) {
 		t.Fatalf("the canary's steps are %v, want the pro plan's %v", canary.Steps, want)
 	}
 	want := map[string]string{
-		"Deployment/shop-api":                    "shop-api-workload",
-		"PodDisruptionBudget/shop-api-pdb":       "shop-api-workload",
-		"ScaledObject/shop-api-scaledobject":     "shop-api-workload",
-		"Service/shop-api":                       "shop-api-workload",
-		"Certificate/tls-shop-api":               "shop-api-routes",
-		"Middleware/shop-api-body-limit":         "shop-api-routes",
-		"IngressRoute/shop-api":                  "shop-api-routes",
-		"Certificate/tls-cd-api-example-org":     "cd-api-example-org",
-		"IngressRoute/cd-api-example-org":        "cd-api-example-org",
-		"IngressRoute/shop-api-canary":           "shop-api-canary",
-		"IngressRoute/cd-api-example-org-canary": "shop-api-canary",
-		"AnalysisTemplate/shop-api-canary":       "shop-api-canary",
+		"Deployment/shop-api":                                        "shop-api-workload",
+		"PodDisruptionBudget/shop-api-pdb":                           "shop-api-workload",
+		"ScaledObject/shop-api-scaledobject":                         "shop-api-workload",
+		"Service/shop-api":                                           "shop-api-workload",
+		"ExternalSecret/shop-api-secrets-" + fixtureEnvSecretVersion: "shop-api-workload",
+		"ExternalSecret/shop-api-secrets-" + fixtureAppSecretVersion: "shop-api-workload",
+		"Certificate/tls-shop-api":                                   "shop-api-routes",
+		"Middleware/shop-api-body-limit":                             "shop-api-routes",
+		"IngressRoute/shop-api":                                      "shop-api-routes",
+		"Certificate/tls-cd-api-example-org":                         "cd-api-example-org",
+		"IngressRoute/cd-api-example-org":                            "cd-api-example-org",
+		"IngressRoute/shop-api-canary":                               "shop-api-canary",
+		"IngressRoute/cd-api-example-org-canary":                     "shop-api-canary",
+		"AnalysisTemplate/shop-api-canary":                           "shop-api-canary",
 	}
 	if got := s.objects(); len(got) != len(want) {
 		t.Fatalf("objects %v, want %v", got, want)
@@ -177,7 +179,7 @@ func jsonEqual(t *testing.T, a, b any) bool {
 func TestCanaryKeepsTheDirectWorkload(t *testing.T) {
 	for _, name := range []string{"manual", "autoscaled"} {
 		t.Run(name, func(t *testing.T) {
-			canaryIn := cellDeliveryModalities()["canary-"+name]
+			canaryIn := snapshotInputs()["canary-"+name]
 			directIn := canaryIn
 			directIn.ProgressiveDelivery = false
 			c, d := decodeFull(t, mustSnapshot(t, canaryIn)), decodeFull(t, mustSnapshot(t, directIn))
@@ -210,7 +212,7 @@ func TestCanaryStepsFollowThePlan(t *testing.T) {
 		"enterprise": {0, 10, 30, 60, 100},
 	} {
 		t.Run(plan, func(t *testing.T) {
-			in := cellDeliveryModalities()["canary-manual"]
+			in := snapshotInputs()["canary-manual"]
 			in.Plan = plan
 			if got := decodeFull(t, mustSnapshot(t, in)).root(t, "shop-api-canary").Steps; !slices.Equal(got, want) {
 				t.Fatalf("steps %v, want %v", got, want)
@@ -222,7 +224,7 @@ func TestCanaryStepsFollowThePlan(t *testing.T) {
 // A canary of other steps is another canary: its content follows them.
 func TestCanaryContentFollowsTheSteps(t *testing.T) {
 	content := func(plan string) string {
-		in := cellDeliveryModalities()["canary-manual"]
+		in := snapshotInputs()["canary-manual"]
 		in.Plan = plan
 		return decodeFull(t, mustSnapshot(t, in)).root(t, "shop-api-canary").Content
 	}
@@ -234,7 +236,7 @@ func TestCanaryContentFollowsTheSteps(t *testing.T) {
 // Without Prometheus there is nothing to measure: the canary has no analysis, and the rest of
 // it is the same.
 func TestCanaryWithoutPrometheusHasNoAnalysis(t *testing.T) {
-	in := cellDeliveryModalities()["canary-manual"]
+	in := snapshotInputs()["canary-manual"]
 	in.PrometheusAddress = ""
 	s := decodeFull(t, mustSnapshot(t, in))
 	objects := s.objects()
@@ -250,8 +252,8 @@ func TestCanaryWithoutPrometheusHasNoAnalysis(t *testing.T) {
 // environment (§6.8 of the plan): no canary unit, and the workload says why, so the cell does
 // not guess.
 func TestScaleToZeroAndWorkersRenderDirectInAProgressiveEnvironment(t *testing.T) {
-	zero := cellDeliveryModalities()["canary-scale-to-zero"]
-	worker := cellDeliveryModalities()["worker-autoscaled"]
+	zero := snapshotInputs()["canary-scale-to-zero"]
+	worker := snapshotInputs()["worker-autoscaled"]
 	worker.ProgressiveDelivery = true
 	for name, c := range map[string]struct {
 		in       RenderInput
@@ -293,7 +295,7 @@ func TestScaleToZeroAndWorkersRenderDirectInAProgressiveEnvironment(t *testing.T
 // Each workload declares its role and the floor of its replicas, the minimum the scale
 // admission holds it to: the ScaledObject's minimum when it scales, its replicas when not.
 func TestWorkloadRootsDeclareRoleAndFloor(t *testing.T) {
-	m := cellDeliveryModalities()
+	m := snapshotInputs()
 	for name, c := range map[string]struct {
 		in       RenderInput
 		workload string
@@ -324,7 +326,7 @@ func TestWorkloadRootsDeclareRoleAndFloor(t *testing.T) {
 
 // Only the workload carries role, floor and delivery, and only the canary carries steps.
 func TestSnapshotFieldsBelongToTheirUnit(t *testing.T) {
-	s := decodeFull(t, mustSnapshot(t, cellDeliveryModalities()["canary-autoscaled"]))
+	s := decodeFull(t, mustSnapshot(t, snapshotInputs()["canary-autoscaled"]))
 	for _, r := range s.Roots {
 		workloadFields := r.Role != "" || r.MinReplicas != nil || r.Delivery != "" || r.DirectReason != ""
 		if r.Unit != "workload" && workloadFields {
@@ -339,7 +341,7 @@ func TestSnapshotFieldsBelongToTheirUnit(t *testing.T) {
 // The operator level a revision requires is read from its snapshot alone: 2 when a canary
 // runs, which an operator without the canary must not act on, 1 otherwise.
 func TestSnapshotOperatorLevel(t *testing.T) {
-	m := cellDeliveryModalities()
+	m := snapshotInputs()
 	for name, want := range map[string]int{"canary-manual": 2, "canary-autoscaled": 2, "canary-scale-to-zero": 1, "direct-manual": 1, "worker-autoscaled": 1} {
 		t.Run(name, func(t *testing.T) {
 			raw := mustSnapshot(t, m[name])
@@ -364,7 +366,7 @@ func TestSnapshotOperatorLevel(t *testing.T) {
 
 // Two servers in one progressive environment are two canaries, each its own unit.
 func TestEachServerHasItsOwnCanary(t *testing.T) {
-	in := cellDeliveryModalities()["canary-manual"]
+	in := snapshotInputs()["canary-manual"]
 	in.Apps = append(slices.Clone(in.Apps), AppManifestInput{
 		Name: "web", Type: ServiceTypeServer, Port: 3000, ImageRef: "registry.example/web" + fixtureDigest,
 	})
@@ -383,7 +385,7 @@ func TestEachServerHasItsOwnCanary(t *testing.T) {
 // A weighted route is named after its stable route: when that name is another object's, the
 // snapshot is refused rather than hold one object twice.
 func TestCanaryRouteThatTakesAnotherObjectsNameIsRefused(t *testing.T) {
-	in := cellDeliveryModalities()["canary-manual"]
+	in := snapshotInputs()["canary-manual"]
 	in.Apps = slices.Clone(in.Apps)
 	in.Apps[0].CustomDomains = []CustomDomainInput{{Domain: "api.example.org", ID: "d1"}, {Domain: "api.example.org.canary", ID: "d2"}}
 	if _, err := RenderSnapshot(in); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "two objects are") {
@@ -395,7 +397,7 @@ func TestCanaryRouteThatTakesAnotherObjectsNameIsRefused(t *testing.T) {
 // service: Traefik joins a backend's namespace and name, and folds every run of separators
 // into one '-'.
 func TestBackendsTraefikTakesForOneAreRefused(t *testing.T) {
-	in := cellDeliveryModalities()["canary-manual"]
+	in := snapshotInputs()["canary-manual"]
 	in.Apps = []AppManifestInput{
 		{Name: "cart-v2", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/cart" + fixtureDigest},
 		{Name: "cart--v2", Type: ServiceTypeServer, Port: 8080, ImageRef: "registry.example/cart" + fixtureDigest},
@@ -416,7 +418,7 @@ func TestBackendsTraefikTakesForOneAreRefused(t *testing.T) {
 // that are int32. The deploy path checks the name for a Rollout's render, which makes no
 // ScaledObject for a canary; the snapshot makes one.
 func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
-	long := cellDeliveryModalities()["canary-autoscaled"]
+	long := snapshotInputs()["canary-autoscaled"]
 	long.Apps = slices.Clone(long.Apps)
 	long.Apps[0].Name = strings.Repeat("a", 46)
 	long.Apps[0].CustomDomains = nil
@@ -425,7 +427,7 @@ func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
 	}
 	long.Apps[0].Name = strings.Repeat("a", 45)
 	mustSnapshot(t, long)
-	big := cellDeliveryModalities()["canary-autoscaled"]
+	big := snapshotInputs()["canary-autoscaled"]
 	big.Apps = slices.Clone(big.Apps)
 	scaling := *big.Apps[0].Autoscaling
 	scaling.MaxReplicas = 1 << 31
@@ -433,7 +435,7 @@ func TestSnapshotRefusesAScaledObjectTheCellCannotRun(t *testing.T) {
 	if _, err := RenderSnapshot(big); !errors.Is(err, ErrSnapshotInvalid) || !strings.Contains(err.Error(), "maxReplicaCount") {
 		t.Fatalf("a maximum of 2^31 replicas: %v, want ErrSnapshotInvalid", err)
 	}
-	inverted := cellDeliveryModalities()["canary-autoscaled"]
+	inverted := snapshotInputs()["canary-autoscaled"]
 	inverted.Apps = slices.Clone(inverted.Apps)
 	bounds := *inverted.Apps[0].Autoscaling
 	bounds.MinReplicas, bounds.MaxReplicas = 4, 3

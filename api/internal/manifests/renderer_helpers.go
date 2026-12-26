@@ -104,6 +104,8 @@ func intPtr(v int) *int { return &v }
 type renderScope struct {
 	RenderInput
 	ns string
+	// pinSecrets: the pods mount the Secrets of the pinned secret versions (a snapshot).
+	pinSecrets bool
 }
 
 func newRenderScope(ri RenderInput) (renderScope, error) {
