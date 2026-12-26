@@ -149,6 +149,17 @@ func pinTenantToCellTx(ctx context.Context, tx generated.DBTX, tenantID, cellID 
 		return "", fmt.Errorf("cell store: lookup tenant: %w", err)
 	}
 
+	if existingCell != cellID {
+		environments, err := q.CountTenantEnvironmentsForPin(ctx, tx, tenantID)
+		if err != nil {
+			return "", fmt.Errorf("cell store: count tenant environments: %w", err)
+		}
+		if environments > 0 {
+			return "", fmt.Errorf("%w: tenant %s has %d project(s) or live delivery environment(s) on %s",
+				ErrCellPinnerTenantHasEnvironments, tenantID, environments, existingCell)
+		}
+	}
+
 	cell, err := q.LookupCellForPin(ctx, tx, cellID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
