@@ -12,7 +12,7 @@ GResolveCAS GDrainPending GNo5xxProof GVerifyAbsence GExclusiveNamespace GExclus
 GSingleChain GChainTarget GCanonicalChain GScaleOrder GPauseDrain
 GResumeExact GAnalysisCurrent GPublishBeforeAdvance GInvalidateOnLoss GSingleWeightWriter GIndependentPause
 GQueuePause GStableRoute GBackendReady GDrainInflight GDrainInstalled GAdmitLiveOwner GFreshIdentity
-GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GProtectClosure
+GAnalysisBarrier GRecoverInitial GResultBound GCreatePaused GContentProtect GRewriteFirst GStaleRouteFirst GRestoreRoute GConfirmedRewrite
 GProtectedCheck GDecisionVersion GScaleObserved GPreserveBoth GRequery GRestoreWorker GRestore GRequeryOutcome GAbandonAfterRestore GConfirmDeferred GCertifyDeferred GReportHeld GConfirmRefused GRecheckDeferred
 GScaleAdmit GAttemptRV GDeleteAdmit GDeleteCollection GLastFinalizer GScaleBounds GNoWriterExemption
 GRenameBack GRecoverHeld
@@ -41,6 +41,18 @@ SCEN = {
  'compensation-deep': (["revisions", "promote", "worker", "leaders", "deadline"], 3, 1, 0, 1, True, True),
  'traffic':           (["revisions", "promote", "traffic", "routers"], 2, 1, 0, 1, True, True),
  'traffic-deep':      (["revisions", "promote", "traffic", "routers"], 3, 1, 0, 1, True, True),
+ # The stable route moves through a new routes root, whose IngressRoute the cell writes
+ # beside the replaced one; a router that holds both serves the old one (#1719).
+ 'reroute':           (["revisions", "promote", "traffic", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ # A candidate that reuses roots of the confirmed revision and fails: the cell writes them
+ # again from the confirmed revision's content after it gives the candidate up.
+ 'progress-compensate-reuse': (["revisions", "promote", "worker", "deadline"], 3, 1, 0, 1, True, True),
+ 'progress-reroute':  (["revisions", "promote", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ # The same with a compensation (the candidate's worker fails, the core ends the operation)
+ # and with three revisions, where C reuses A's server and B's worker: (a) and (b) together.
+ 'reroute-compensation': (["revisions", "promote", "worker", "deadline", "routers", "reroute"], 2, 1, 0, 1, True, True),
+ 'reroute-reuse':     (["revisions", "promote", "routers", "reroute"], 3, 1, 0, 1, True, True),
+ 'progress-reroute-reuse-deep': (["revisions", "promote", "routers", "reroute"], 3, 1, 0, 1, True, True),
  'barrier':           (["b9", "deletion"], 2, 1, 0, 2, True, True),
  'barrier-deep':      (["b9", "deletion", "leaders", "promote"], 2, 1, 0, 2, True, True),
  'backend':           (["b9", "promote"], 2, 1, 0, 1, True, True),
@@ -185,7 +197,7 @@ MUTANTS = [
  ('GAnalysisBarrier', 'analysis-deletion', 'prop', 'NoLateEffect', 'AnalysisRun created outside the barrier'),
  ('GCreatePaused', 'scale-pause-two', 'inv', 'ScaleTransitionSafe', 'root created with replicas during a certified pause'),
  ('GFreshIdentity', 'activation', 'inv', 'RetirementIsMonotonic', 'reuse of a retiring root'),
- ('GProtectClosure', 'activation', 'inv', 'NoLiveChildDeleted', 'protection without the transitive closure'),
+ ('GRewriteFirst', 'activation', 'inv', 'NoLiveChildDeleted', 'retirement before the confirmed revision wrote again the roots it reuses'),
  ('GProtectedCheck', 'traffic', 'inv', 'NoLiveChildDeleted', 'retirement of a protected root'),
  ('GProtectedCheck', 'traffic', 'inv', 'ActiveContentKept', 'retirement of a protected root', 'activecontent'),
  ('GDecisionVersion', 'activation', 'inv', 'RetirementIsMonotonic', 'retirement written on a stale read'),
@@ -201,6 +213,7 @@ MUTANTS = [
  ('GCertifyDeferred', 'activation', 'prop', 'HeldStaysReported', 'the certification clears a reported deferred conflict', 'stays'),
  ('GRecheckDeferred', 'activation', 'inv', 'HeldIsNeverConfirmed', 'a recertification skips the dry run'),
  ('GConfirmRefused', 'activation', 'prop', 'NoConfirmWhileHeld', 'the confirmation goes over an object taken after the certification'),
+ ('GRestoreRoute', 'reroute-compensation', 'inv', 'CompensationRestoresContent', "a compensation ends while a router serves the candidate's IngressRoute"),
  ('GStatusFenced', 'status', 'inv', 'NoStaleMutation', 'the status write passes the fence without staying pending'),
 ]
 WITNESSES = {1: 'barrier', 2: 'barrier', 3: 'issuance-deletion', 4: 'activation', 5: 'leaders', 6: 'scale',
@@ -216,9 +229,11 @@ def emit_all():
             cfg(f'{s}-safety', s, invs=invs, props=ACTION,
                 comment=f'Every guarantee on, scenario {s}: the safety properties hold.')
     for g, s, k, p, why, *suffix in MUTANTS:
-        cfg(f'mutant-{g[1:].lower()}' + ''.join('-' + x for x in suffix), s, off=(g,), invs=[p] if k == 'inv' else None,
+        # A mutant turns one guard off, or the guards of one mechanism, the first naming it.
+        off = g if isinstance(g, tuple) else (g,)
+        cfg(f'mutant-{off[0][1:].lower()}' + ''.join('-' + x for x in suffix), s, off=off, invs=[p] if k == 'inv' else None,
             props=[p] if k == 'prop' else None,
-            comment=f'Mutant: {why} ({g} = FALSE). Must violate {p}.',
+            comment=f'Mutant: {why} ({" and ".join(off)} = FALSE). Must violate {p}.',
             expect=('invariant:' if k == 'inv' else 'property:') + p)
     for w, s in WITNESSES.items():
         cfg(f'witness-{w}', s, witness=w, invs=['WitnessUnreached'],
@@ -238,6 +253,26 @@ def emit_all():
         comment='Negative control: an owner that never lets go keeps the candidate from converging, so the held case is exercised.')
     cfg('progress-held-deadline', 'progress-held-deadline', spec='FairSpecDeadline', props=['Resolves'],
         comment='An owner that may never let go of an object taken before the certification: the core ends the operation and the cell compensates.')
+    cfg('progress-converge-without-content-protection', 'progress-clean', spec='FairSpec', off=('GContentProtect',),
+        props=['RetirementCompletes'], expect='property:RetirementCompletes',
+        comment='Negative control: protected by the references a root had at its creation, a server a reused worker\n'
+                'no longer refers to is never retired (#1719).')
+    cfg('progress-compensate-reuse', 'progress-compensate-reuse', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
+        comment='A candidate reusing roots of the confirmed revision fails: once it is given up, the confirmed\n'
+                'revision writes them again and what the candidate made is retired (#1719).')
+    cfg('progress-compensate-reuse-without-confirmed-rewrite', 'progress-compensate-reuse', spec='FairSpec', off=('GConfirmedRewrite',),
+        props=['RetirementCompletes'], expect='property:RetirementCompletes',
+        comment='Negative control: a cell that writes only the revision the spec names never writes the confirmed\n'
+                "revision's reused roots again after it gave up the candidate, so nothing is retired (#1719).")
+    cfg('progress-reroute', 'progress-reroute', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
+        comment='The route moves through a new routes root: the replaced IngressRoute goes, every router serves\n'
+                'the confirmed revision, and the instance it replaced is retired.')
+    cfg('progress-reroute-reuse-deep', 'progress-reroute-reuse-deep', spec='FairSpec', props=['Converges', 'RetirementCompletes'],
+        comment='The route moves through new routes roots across three revisions, C reusing roots of A and B.')
+    cfg('progress-reroute-without-stale-route-first', 'progress-reroute', spec='FairSpec', off=('GStaleRouteFirst',),
+        props=['Converges'], expect='property:Converges',
+        comment='Negative control: the replaced IngressRoute waits for the instance it leads to, which a router\n'
+                'that holds both keeps serving, so neither ever goes (#1719).')
     cfg('progress-resolve', 'progress', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
         comment='A transient failure: the intent ends active or compensated, serving its content.')
     cfg('progress-resolve-without-deadline', 'progress-nodeadline', spec='FairSpec', props=['Resolves'],
