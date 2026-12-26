@@ -1,0 +1,1 @@
+Every environment with a server gets an ExternalName Service named `paused` in its namespace, leading to the paused responder of its cell. The renderer writes it once per environment, and in the cell snapshot it hangs from the routes of the server with the smallest name. (#803)
