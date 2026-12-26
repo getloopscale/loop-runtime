@@ -78,6 +78,17 @@ type Applier struct {
 	Roots  *roots.Store
 	// Generation is the leader generation the writes are sent under.
 	Generation int64
+	// Routes tells whether the routers serve a route from the instance it leads to: no root
+	// is retired before they serve the confirmed revision's routes. Nil proves nothing, so
+	// nothing is retired.
+	Routes RouteProbe
+	// Dependents lists the dependents of a root being deleted (barrier.Verifier).
+	Dependents roots.Dependents
+	// RouteDeadline is how long the routers may take before the release says
+	// RouteNotConverged; zero means DefaultRouteDeadline. Now is the clock it is counted on;
+	// nil is time.Now.
+	RouteDeadline time.Duration
+	Now           func() time.Time
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -198,7 +209,9 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}
 	}
-	return reconcile.Result{}, nil
+	// Every object of the revision is applied: once it is the confirmed one, its routes lead
+	// to its instances, and what no revision uses is retired.
+	return a.retire(ctx, release, snap, objects, placement)
 }
 
 // root returns the OwnershipRoot of one root of the snapshot, created if need be, once the
@@ -353,7 +366,7 @@ func (a *Applier) placement(ctx context.Context, env string, snap celldelivery.S
 	if err != nil {
 		return celldelivery.Placement{}, err
 	}
-	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}}
+	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}, Revisions: map[string]int64{}}
 	confirmed := rec.Snapshots[rec.Confirmed]
 	for _, r := range snap.Roots {
 		if r.Unit != loopruntimev1.OwnershipUnitWorkload {
@@ -361,9 +374,12 @@ func (a *Applier) placement(ctx context.Context, env string, snap celldelivery.S
 		}
 		if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {
 			p.Serving[r.Name] = served
-			continue
+		} else {
+			p.Serving[r.Name] = names[r.Name]
 		}
-		p.Serving[r.Name] = names[r.Name]
+		for _, root := range []string{names[r.Name], p.Serving[r.Name]} {
+			p.Revisions[root] = rec.Roots[root].Revision
+		}
 	}
 	return p, nil
 }

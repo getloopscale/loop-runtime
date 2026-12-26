@@ -12,6 +12,38 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "the replaced instance is retired before the routers serve the new one", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
+		Cause:    "want Retained"},
+	{Name: "a route the routers do not serve yet is taken for converged", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif err == nil {\n\t\t\tcontinue\n\t\t}", To: "\t\tif err == nil || true {\n\t\t\tcontinue\n\t\t}"}},
+		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne"},
+		Cause:    "while the routers serve it"},
+	{Name: "the release never says RouteNotConverged", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline() {", To: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline()+1e18 {"}},
+		CaughtBy: []string{"TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance"},
+		Cause:    "want False RouteNotConverged"},
+	{Name: "the deadline counts from nothing", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "a.now().Sub(c.LastTransitionTime.Time) >= a.routeDeadline() {", To: "a.now().Sub(c.LastTransitionTime.Time) >= 0 {"}},
+		CaughtBy: []string{"TestARouteThatDoesNotConvergeInTimeKeepsTheReplacedInstance"},
+		Cause:    "want False RouteConverging"},
+	{Name: "the deadline of an earlier revision counts", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "c != nil && c.ObservedGeneration != release.Generation {\n\t\tmeta.RemoveStatusCondition", To: "c != nil && false {\n\t\tmeta.RemoveStatusCondition"}},
+		CaughtBy: []string{"TestADeadlineOfAnEarlierRevisionDoesNotCount"},
+		Cause:    "want False RouteConverging"},
+	{Name: "a route the probe cannot ask is probed", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\t\tif !hostRule.MatchString(match) {", To: "\t\t\tif !hostRule.MatchString(match) && false {"}},
+		CaughtBy: []string{"TestARouteThatCannotBeProbedRetiresNothing"},
+		Cause:    "a_rule_other_than_hosts"},
+	{Name: "a route without the revision Middleware is probed", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\t\tif !revisionOf[workload][last] {", To: "\t\t\tif !revisionOf[workload][last] && false {"}},
+		CaughtBy: []string{"TestARouteThatCannotBeProbedRetiresNothing"},
+		Cause:    "a_route_without_the_revision_Middleware"},
+	{Name: "no probe proves the route", Edits: []mutationtest.Edit{
+		{File: "routeprobe.go", From: "\t\tif a.Routes == nil {\n\t\t\terr = fmt.Errorf(\"%w: the operator has no route probe\", routes.ErrNotConverged)", To: "\t\tif a.Routes == nil {\n\t\t\terr = nil"}},
+		CaughtBy: []string{"TestNoProbeRetiresNothing"},
+		Cause:    "RouteConverging"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
