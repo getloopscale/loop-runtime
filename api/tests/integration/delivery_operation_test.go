@@ -150,9 +150,14 @@ func releaseOf(env ports.DeliveryEnvironment, content string) string {
 	return "rel-" + env.UID + "-" + content
 }
 
+// namesARelease are the operation kinds whose release is checked to exist (000117).
+var namesARelease = map[ports.DeliveryOperationKind]bool{
+	ports.DeliveryOperationDeploy: true, ports.DeliveryOperationPromote: true, ports.DeliveryOperationRollback: true,
+}
+
 // ensureRelease records, unless it exists, the READY release a deploy through the outbox
 // records with its operation, with the project and build it refers to: a deploy names a
-// release of its environment that exists, and other kinds name none that is checked.
+// release of its environment that exists, and so do a promote and a rollback.
 func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUID, releaseID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -182,10 +187,11 @@ func (f deliveryOutboxFixture) ensureRelease(t *testing.T, tenant, environmentUI
 	}
 }
 
-// withRelease is in, after its release is recorded when it is a deploy.
+// withRelease is in, after its release is recorded, unless one is: every deploy, promote and
+// rollback names a release of its environment that exists (migrations 000114 and 000117).
 func (f deliveryOutboxFixture) withRelease(t *testing.T, in ports.DeliveryOperationRequest) ports.DeliveryOperationRequest {
 	t.Helper()
-	if in.OperationKind == ports.DeliveryOperationDeploy && in.ReleaseID != "" {
+	if namesARelease[in.OperationKind] && in.ReleaseID != "" {
 		f.ensureRelease(t, in.TenantID, in.EnvironmentUID, in.ReleaseID)
 	}
 	return in

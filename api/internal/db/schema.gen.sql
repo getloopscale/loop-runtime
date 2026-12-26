@@ -863,6 +863,47 @@ BEGIN
 END
 $$;
 
+-- Name: delivery_end_rollback(text, uuid, uuid, text, text, text, text); Type: FUNCTION; Schema: public; Owner: -
+
+CREATE FUNCTION public.delivery_end_rollback(p_tenant_id text, p_environment_uid uuid, p_operation_id uuid, p_release_id text, p_transition text, p_reason_code text, p_reason text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+    env        public.delivery_environments;
+    rel_status TEXT;
+    failure    TEXT;
+BEGIN
+    -- The releases this end may change, the target and the environment's ACTIVE one, are
+    -- locked in id order before any is read, as delivery_end_release locks a deploy's.
+    SELECT * INTO env FROM public.delivery_environments e WHERE e.environment_uid = p_environment_uid;
+    PERFORM 1 FROM public.releases r
+    WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id AND r.environment = env.environment
+      AND (r.id = p_release_id OR r.status = 'ACTIVE')
+    ORDER BY r.id
+    FOR UPDATE;
+    rel_status := public.delivery_release_of(p_tenant_id, p_environment_uid, p_operation_id, p_release_id);
+    IF p_transition = 'succeeded' AND rel_status = 'SUPERSEDED' THEN
+        UPDATE public.releases r SET status = 'SUPERSEDED'
+        WHERE r.tenant_id = p_tenant_id AND r.project_id = env.project_id
+          AND r.environment = env.environment AND r.status = 'ACTIVE' AND r.id <> p_release_id;
+        PERFORM public.delivery_step_release(p_release_id, p_tenant_id, 'SUPERSEDED', 'ACTIVE');
+        rel_status := 'ACTIVE';
+    END IF;
+    IF p_transition = 'succeeded' AND rel_status = 'ACTIVE' THEN
+        failure := '';
+    ELSIF p_transition = 'succeeded' THEN
+        failure := format('the target release %s is %s and was not made active', p_release_id, rel_status);
+    ELSE
+        failure := COALESCE(NULLIF(p_reason, ''), NULLIF(p_reason_code, ''), 'the rollback ended ' || p_transition);
+    END IF;
+    UPDATE public.rollbacks b
+    SET status = CASE WHEN failure = '' THEN 'SUCCEEDED' ELSE 'FAILED' END,
+        failure_reason = failure, finished_at = clock_timestamp()
+    WHERE b.tenant_id = p_tenant_id AND b.operation_id = p_operation_id AND b.status = 'IN_PROGRESS';
+END
+$$;
+
 -- Name: delivery_environments_active_guard(); Type: FUNCTION; Schema: public; Owner: -
 
 CREATE FUNCTION public.delivery_environments_active_guard() RETURNS trigger
@@ -1215,10 +1256,13 @@ BEGIN
             'occurred_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))),
         'loop-runtime-api')
     RETURNING id INTO ev;
-    -- releases is scoped the same way: the release moves under the tenant's scope too.
-    IF op.operation_kind = 'deploy' THEN
+    -- releases and rollbacks are scoped the same way: they move under the tenant's scope too.
+    IF op.operation_kind IN ('deploy', 'promote') THEN
         PERFORM public.delivery_end_release(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
             p_transition);
+    ELSIF op.operation_kind = 'rollback' THEN
+        PERFORM public.delivery_end_rollback(p_tenant_id, p_environment_uid, p_operation_id, op.release_id,
+            p_transition, p_reason_code, p_reason);
     END IF;
     PERFORM set_config('app.tenant_id', COALESCE(prev, ''), true);
     UPDATE public.delivery_operations o
@@ -4244,6 +4288,7 @@ CREATE TABLE public.rollbacks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     finished_at timestamp with time zone,
     project_ref text,
+    operation_id uuid,
     CONSTRAINT rollbacks_status_check CHECK ((status = ANY (ARRAY['IN_PROGRESS'::text, 'SUCCEEDED'::text, 'FAILED'::text])))
 );
 
@@ -5388,7 +5433,7 @@ CREATE INDEX delivery_certification_requests_environment_version ON public.deliv
 
 -- Name: delivery_operations_deploy_release; Type: INDEX; Schema: public; Owner: -
 
-CREATE INDEX delivery_operations_deploy_release ON public.delivery_operations USING btree (tenant_id, release_id) WHERE (operation_kind = 'deploy'::text);
+CREATE INDEX delivery_operations_deploy_release ON public.delivery_operations USING btree (tenant_id, release_id) WHERE (operation_kind = ANY (ARRAY['deploy'::text, 'promote'::text]));
 
 -- Name: delivery_operations_one_pending; Type: INDEX; Schema: public; Owner: -
 
@@ -5810,6 +5855,10 @@ CREATE INDEX idx_workspace_webhook_deliveries_webhook ON public.workspace_webhoo
 
 CREATE INDEX idx_workspace_webhooks_owner ON public.workspace_webhooks USING btree (tenant_id, subject) WHERE (revoked_at IS NULL);
 
+-- Name: rollbacks_operation_id; Type: INDEX; Schema: public; Owner: -
+
+CREATE UNIQUE INDEX rollbacks_operation_id ON public.rollbacks USING btree (operation_id) WHERE (operation_id IS NOT NULL);
+
 -- Name: storage_objects_tenant_prefix; Type: INDEX; Schema: public; Owner: -
 
 CREATE INDEX storage_objects_tenant_prefix ON public.storage_objects USING btree (tenant_id, name text_pattern_ops);
@@ -5888,7 +5937,7 @@ CREATE TRIGGER delivery_operations_guard BEFORE UPDATE ON public.delivery_operat
 
 -- Name: delivery_operations delivery_operations_name_a_release; Type: TRIGGER; Schema: public; Owner: -
 
-CREATE CONSTRAINT TRIGGER delivery_operations_name_a_release AFTER INSERT ON public.delivery_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.operation_kind = 'deploy'::text)) EXECUTE FUNCTION public.delivery_operations_name_a_release();
+CREATE CONSTRAINT TRIGGER delivery_operations_name_a_release AFTER INSERT ON public.delivery_operations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((new.operation_kind = ANY (ARRAY['deploy'::text, 'promote'::text, 'rollback'::text]))) EXECUTE FUNCTION public.delivery_operations_name_a_release();
 
 -- Name: delivery_revisions delivery_revisions_operation_guard; Type: TRIGGER; Schema: public; Owner: -
 
