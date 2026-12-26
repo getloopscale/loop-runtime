@@ -50,26 +50,35 @@ jobs:
     name: "operator guards against a kind cell (${{ matrix.shard }})"
     runs-on: ubuntu-latest
     # A long run gets the hosted runner's 360 minutes; the go test timeout below bounds it.
-    timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || 30 }}
-    # Two cells, each with its own share of the tests. `sequences` runs the release sequence
-    # property, ok-fail-fail-ok and their mutants; `cell` skips exactly those, so every test runs
-    # in one shard (releaseprop.TestKindShardsSplitTheTestsOnce).
+    timeout-minutes: ${{ (inputs.sequences || inputs.seed) && 360 || matrix.minutes }}
+    # Three cells, each with its own share of the tests. `sequences` runs the release sequence
+    # property, ok-fail-fail-ok and their mutants; `http0` runs the tests of HTTP at zero and
+    # their mutants; `cell` skips exactly those, so every test runs in one shard
+    # (releaseprop.TestKindShardsSplitTheTestsOnce).
     #
     # `cell`: about twice the longest time its tests took (587 s in run 51763596638).
     # `sequences`: its tests took 68 s in that run, but 14m is the floor, not a margin to trim.
     # TestReleaseSequenceMutationsAreCaught runs its three mutants one after another, each
     # under a MutantTimeout of 4m, so a hung mutant fails alone, as hung, only if the package
     # timeout is above 3 x 4m = 12m. Below that, one hung mutant times the whole package out.
+    # `http0`: TestHTTPAtZeroMutationsAreCaught runs six mutants the same way, so its floor is
+    # 6 x 4m = 24m, with the two tests of HTTP at zero on top.
     strategy:
       fail-fast: false
       matrix:
         include:
           - shard: cell
-            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
+            skip: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught|TestHTTPAddonUsesOperatorScaledObject|TestHTTPAtZeroStepsWaitForTheirConditions|TestHTTPAtZeroMutationsAreCaught)$'
             timeout: 19m
+            minutes: 30
           - shard: sequences
             run: '^(TestRandomReleaseSequencesLeaveNoOrphanAndTouchNoForeignObject|TestOkFailFailOkEndsOnTheFourthRelease|TestReleaseSequenceMutationsAreCaught)$'
             timeout: 14m
+            minutes: 30
+          - shard: http0
+            run: '^(TestHTTPAddonUsesOperatorScaledObject|TestHTTPAtZeroStepsWaitForTheirConditions|TestHTTPAtZeroMutationsAreCaught)$'
+            timeout: 36m
+            minutes: 50
     env:
       GOWORK: "off"
       CLUSTER: operator-apply

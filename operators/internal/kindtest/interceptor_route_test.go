@@ -22,7 +22,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/operators/internal/scaletozero"
 )
+
+// errOrYes says yes for a nil error and the error otherwise.
+func errOrYes(err error) string {
+	if err == nil {
+		return "yes"
+	}
+	return err.Error()
+}
 
 // interceptorRouteGVK is the kind keda-add-ons-http 0.16.1 routes and counts requests by.
 var interceptorRouteGVK = schema.GroupVersionKind{Group: "http.keda.sh", Version: "v1beta1", Kind: "InterceptorRoute"}
@@ -215,7 +224,13 @@ func TestInterceptorRouteWakesTheAppAndForwardsTheRequest(t *testing.T) {
 	// The backend sets X-Proto on every answer of /; the interceptor and Traefik do not.
 	resp, body := throughTraefik(t, appsHost, "/", nil, 3*time.Minute)
 	if resp.StatusCode != http.StatusOK || body != "ok\n" || resp.Header.Get("X-Proto") == "" {
-		t.Fatalf("the request at zero got %d %q (X-Proto %q), want the app's own 200 ok", resp.StatusCode, body, resp.Header.Get("X-Proto"))
+		// A 404 of Traefik and one of the interceptor read the same: ask each hop, right after,
+		// whether it routes the app.
+		routed := operatorRouters(t).ServesService(context.Background(), s.ns, "Host(`"+appsHost+"`)", "websecure", "interceptor")
+		intercepted := interceptorProbe(context.Background(), scaletozero.App{Namespace: s.ns, Name: "web"})
+		t.Fatalf("the request at zero got %d %q (X-Proto %q), want the app's own 200 ok; headers %v; "+
+			"every router routes the host to the interceptor: %v; the interceptor routes the app: %v",
+			resp.StatusCode, body, resp.Header.Get("X-Proto"), resp.Header, errOrYes(routed), errOrYes(intercepted))
 	}
 	if n := replicasOf(t, s.ns, "web"); n < 1 {
 		t.Fatalf("the app answered with %d replicas", n)
