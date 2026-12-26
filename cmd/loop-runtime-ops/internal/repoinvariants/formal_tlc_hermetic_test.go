@@ -96,7 +96,8 @@ func TestFormalScriptsDoNotDownload(t *testing.T) {
 				t.Errorf("%s reaches the network: %q\n"+
 					"    A release asset of a third party can be replaced under the same URL, as the\n"+
 					"    tlaplus v1.8.0 jar was on 2026-12-24. Keep the tool in formal/tools with its\n"+
-					"    SHA-256 and its origin in formal/tools/NOTICE.", rel, line)
+					"    SHA-256 and its origin in formal/tools/NOTICE, or, when it is too large for\n"+
+					"    the repository, copy it out of an image named by digest.", rel, line)
 			}
 		}
 	}
@@ -158,4 +159,80 @@ func anyContains(lines []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// A tool too large for the repository, as Apalache is (192 MB), runs from a
+// container image named by its digest. A digest names the bytes, so the source
+// cannot change under it the way a release asset or an image tag can.
+var (
+	imageAssignPattern = regexp.MustCompile(`^([A-Z][A-Z0-9_]*_IMAGE)=(.*)$`)
+	digestImagePattern = regexp.MustCompile(`^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$`)
+	dockerUsePattern   = regexp.MustCompile(`\bdocker\s+(pull|create|run)\b`)
+)
+
+// unpinnedImageUses returns, for the code lines of one script, each image
+// assignment that is not a digest and each docker pull, create or run that
+// names neither a digest nor a variable assigned one.
+func unpinnedImageUses(lines []string) []string {
+	pinned := map[string]bool{}
+	var bad []string
+	for _, line := range lines {
+		m := imageAssignPattern.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		if digestImagePattern.MatchString(m[2]) {
+			pinned[m[1]] = true
+		} else {
+			bad = append(bad, line)
+		}
+	}
+	for _, line := range lines {
+		if !dockerUsePattern.MatchString(line) || strings.Contains(line, "@sha256:") {
+			continue
+		}
+		named := false
+		for name := range pinned {
+			if strings.Contains(line, "$"+name) || strings.Contains(line, "${"+name+"}") {
+				named = true
+			}
+		}
+		if !named {
+			bad = append(bad, line)
+		}
+	}
+	return bad
+}
+
+func TestUnpinnedImageUses(t *testing.T) {
+	const digest = "@sha256:9ae9b33e01a36c610f2caabc48c10794ad295b0feedebf60dc9f366e1c573199"
+	cases := []struct {
+		name  string
+		lines []string
+		bad   int
+	}{
+		{"digest variable", []string{"TOOL_IMAGE=ghcr.io/org/tool" + digest, `docker create "$TOOL_IMAGE"`}, 0},
+		{"digest variable in braces", []string{"TOOL_IMAGE=ghcr.io/org/tool" + digest, `docker run --rm "${TOOL_IMAGE}"`}, 0},
+		{"literal digest", []string{"docker pull ghcr.io/org/tool" + digest}, 0},
+		{"tag variable", []string{"TOOL_IMAGE=ghcr.io/org/tool:v1", `docker create "$TOOL_IMAGE"`}, 2},
+		{"literal tag", []string{"docker run ghcr.io/org/tool:v1"}, 1},
+		{"variable never assigned", []string{`docker create "$OTHER_IMAGE"`}, 1},
+		{"no image", []string{"java -jar tla2tools.jar"}, 0},
+	}
+	for _, tc := range cases {
+		if got := unpinnedImageUses(tc.lines); len(got) != tc.bad {
+			t.Errorf("%s: %d unpinned uses %q, want %d", tc.name, len(got), got, tc.bad)
+		}
+	}
+}
+
+func TestFormalImagesArePinnedByDigest(t *testing.T) {
+	root, scripts := formalScripts(t)
+	for _, script := range scripts {
+		rel, _ := filepath.Rel(root, script)
+		for _, line := range unpinnedImageUses(codeLines(t, script)) {
+			t.Errorf("%s uses an image without a digest: %q\n"+
+				"    A tag can be moved to other bytes; name the image as <repository>@sha256:<digest>.", rel, line)
+		}
+	}
 }

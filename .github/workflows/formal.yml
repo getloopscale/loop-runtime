@@ -123,7 +123,7 @@ jobs:
           # lemma, and the mutants in three groups. On the EC2 test runner
           # (commit 24d62d030) the groups took 280s, 315s, 343s and 354s. The
           # limits are 1.5 times that scaled by the ratio above, plus two
-          # minutes for the download of Apalache (184 MB), and each job gets
+          # minutes for the pull of the Apalache image (370 MB), and each job gets
           # three more minutes; the first run on a GitHub runner replaces them.
           - group: runs-induction
             script: formal/runs/induction.sh
