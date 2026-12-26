@@ -12,6 +12,7 @@ package environment
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"time"
@@ -21,9 +22,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/cellrouting"
@@ -64,10 +68,14 @@ var environmentSM = statemachine.NewEnvironmentTypedMachine()
 // +kubebuilder:rbac:groups=runtime.getloopscale.com,resources=environments/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=runtime.getloopscale.com,resources=environments/finalizers,verbs=update
 // +kubebuilder:rbac:groups=runtime.getloopscale.com,resources=tenants,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=runtime.getloopscale.com,resources=clustercredentials,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",namespace=loop-runtime-system,resources=secrets,verbs=get;list;watch
 type EnvironmentReconciler struct {
 	client.Client
-	RuntimeFactory   cellrouting.RuntimeClientFactory
+	RuntimeFactory cellrouting.RuntimeClientFactory
+	// RegistryWriters reaches a cell that delivers by operator as its registry writer, the
+	// only identity the cell lets create the environment's namespace and registration.
+	RegistryWriters  cellrouting.RegistryWriterFactory
 	Scheme           *runtime.Scheme
 	IngressNamespace string // Namespace where ingress controller (Traefik) runs. Default: traefik.
 	// Egress is what tenant namespaces may reach beyond DNS, their own pods and the
@@ -80,13 +88,22 @@ type EnvironmentReconciler struct {
 // canonical record of placement (tenants.cell_id mirrors into Spec.CellID), so
 // an unreadable Tenant is an unknown cell, never a default one.
 func (r *EnvironmentReconciler) tenantCell(ctx context.Context, env *loopruntimev1.Environment) (string, error) {
+	tenant, err := r.tenantOf(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	return tenant.Spec.CellID, nil
+}
+
+// tenantOf reads the environment's parent Tenant.
+func (r *EnvironmentReconciler) tenantOf(ctx context.Context, env *loopruntimev1.Environment) (*loopruntimev1.Tenant, error) {
 	var tenant loopruntimev1.Tenant
 	key := client.ObjectKey{Name: env.Spec.TenantRef.Name, Namespace: env.Namespace}
 	if err := r.Get(ctx, key, &tenant); err != nil {
-		return "", fmt.Errorf("environment %s: read tenant %s to resolve its cell: %w",
+		return nil, fmt.Errorf("environment %s: read tenant %s to resolve its cell: %w",
 			env.Name, env.Spec.TenantRef.Name, err)
 	}
-	return tenant.Spec.CellID, nil
+	return &tenant, nil
 }
 
 // runtimeClientForCell resolves the runtime cluster client of a cell.
@@ -246,9 +263,11 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Resolve the cell once for every step below. A failure here is surfaced on
 	// the namespace condition and requeued; nothing is written anywhere until
 	// the tenant's cell answers.
-	cellID, err := r.tenantCell(ctx, &env)
+	tenant, err := r.tenantOf(ctx, &env)
+	var cellID string
 	var runtimeClient client.Client
 	if err == nil {
+		cellID = tenant.Spec.CellID
 		runtimeClient, err = r.runtimeClientForCell(ctx, &env, cellID)
 	}
 	if err != nil {
@@ -258,6 +277,35 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			logger.Error(statusErr, "failed to persist RuntimeClusterUnresolved condition")
 		}
 		return ctrl.Result{}, err
+	}
+
+	// The environment's entry and its cell's record decide together whether the cell's
+	// operator delivers it. When they disagree nothing is written in the cell.
+	entry := deliveryEntry(tenant, &env)
+	delivered := false
+	mode, err := r.cellDelivery(ctx, cellID)
+	if err == nil {
+		delivered, err = deliveryPath(entry, cellID, mode)
+	}
+	if err != nil {
+		reason := "RuntimeClusterUnresolved"
+		if stderrors.Is(err, errDeliveryPath) {
+			reason = ReasonDeliveryPathMismatch
+		}
+		conditions.SetCondition(&env.Status.Conditions, conditions.TypeEnvNamespaceReady,
+			metav1.ConditionFalse, reason, err.Error(), env.Generation)
+		env.Status.ObservedGeneration = env.Generation
+		if statusErr := r.patchStatus(ctx, &env, base); statusErr != nil {
+			logger.Error(statusErr, "failed to persist the delivery path condition")
+			return ctrl.Result{}, statusErr
+		}
+		if reason == ReasonDeliveryPathMismatch {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+	if delivered {
+		return r.reconcileDelivered(ctx, &env, base, cellID, nsName, tenantName, entry.Delivery)
 	}
 
 	steps := []envStep{
@@ -510,6 +558,12 @@ func SetupEnvironmentControllerWithFactory(mgr ctrl.Manager, factory cellrouting
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&loopruntimev1.Environment{}, reconcileloop.ForOption()).
+		// The delivery path is decided by the tenant's entry and the cell's credential: a
+		// change to either reconciles the environments it concerns.
+		Watches(&loopruntimev1.Tenant{}, handler.EnqueueRequestsFromMapFunc(environmentsOfTenant(mgr.GetClient())),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&loopruntimev1.ClusterCredential{}, handler.EnqueueRequestsFromMapFunc(environmentsOfCell(mgr.GetClient())),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("environment").
 		Complete(&EnvironmentReconciler{
 			Client:           mgr.GetClient(),

@@ -71,6 +71,39 @@ func (s *K8sCellStore) LoadCells(ctx context.Context) ([]CellConfig, error) {
 	return cells, nil
 }
 
+// CellDelivery reads how the cell receives its releases from the ClusterCredentials that
+// name it, connected or not: a cell does not change how it delivers by losing its
+// connection. A cell no credential names, or whose credentials disagree, is an error.
+func (s *K8sCellStore) CellDelivery(ctx context.Context, cellID string) (CellDelivery, error) {
+	list, err := s.client.Resource(ClusterCredentialGVR).Namespace(s.namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return "", fmt.Errorf("k8s cell store: list ClusterCredentials for the delivery of %s: %w", cellID, err)
+	}
+	return cellDeliveryOf(list.Items, cellID)
+}
+
+func cellDeliveryOf(items []unstructured.Unstructured, cellID string) (CellDelivery, error) {
+	var found CellDelivery
+	for _, item := range items {
+		id, _, _ := unstructured.NestedString(item.Object, "spec", "cellID")
+		if id != cellID {
+			continue
+		}
+		delivery, _, _ := unstructured.NestedString(item.Object, "spec", "delivery")
+		if delivery == "" {
+			delivery = string(DeliveryGitOps)
+		}
+		if found != "" && CellDelivery(delivery) != found {
+			return "", fmt.Errorf("k8s cell store: the ClusterCredentials of %s disagree on its delivery (%s and %s)", cellID, found, delivery)
+		}
+		found = CellDelivery(delivery)
+	}
+	if found == "" {
+		return "", fmt.Errorf("k8s cell store: no ClusterCredential names the cell %q", cellID)
+	}
+	return found, nil
+}
+
 // publishCredentialStatus records whether a ClusterCredential is connected. LoadCells
 // leaves a disconnected cell out of its result, so the gauge is where it stays visible.
 func publishCredentialStatus(obj unstructured.Unstructured) {
@@ -114,6 +147,13 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 	secretName, _, _ := unstructured.NestedString(obj.Object, "spec", "secretRef", "name")
 	secretNS, _, _ := unstructured.NestedString(obj.Object, "spec", "secretRef", "namespace")
 
+	// The CRD defaults an absent spec.delivery to GitOps; the reader says the same, so a
+	// ClusterCredential read before the CRD carried the field means what it always meant.
+	delivery, _, _ := unstructured.NestedString(obj.Object, "spec", "delivery")
+	if delivery == "" {
+		delivery = string(DeliveryGitOps)
+	}
+
 	// Ingress domain from label (operational metadata, not spec).
 	ingressDomain := obj.GetLabels()["runtime.getloopscale.com/ingress-domain"]
 
@@ -123,5 +163,6 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 		IngressDomain:      ingressDomain,
 		SecretRefName:      secretName,
 		SecretRefNamespace: secretNS,
+		Delivery:           CellDelivery(delivery),
 	}, true
 }

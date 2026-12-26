@@ -28,6 +28,21 @@ func appHostname(tenantID, projectID, appName, environment, baseDomain string) s
 	return naming.AppHostname(tenantID, projectID, appName, environment, baseDomain)
 }
 
+// appIsRouted reports whether the renderer gives an app of this type a public route: every
+// type but a worker, which runs without a Service, route or certificate.
+func appIsRouted(appType string) bool {
+	return appType != ServiceTypeWorker
+}
+
+// AppHost is the hostname the renderer routes an app at, and false for an app it gives no
+// route.
+func AppHost(tenantID, projectID, appName, appType, environment, baseDomain string) (string, bool) {
+	if !appIsRouted(appType) {
+		return "", false
+	}
+	return appHostname(tenantID, projectID, appName, environment, baseDomain), true
+}
+
 // resourceName returns the namespace-unique name to use for K8s resources
 // (Deployment, Service, IngressRoute, Certificate, HPA, ScaledObject, PDB)
 // generated for an app inside a tenant environment namespace.
