@@ -129,7 +129,7 @@ func withEarlierRounds(t *testing.T, h *validateHarness) *earlierRounds {
 	t.Cleanup(server.Close)
 	h.extraEnv = append(h.extraEnv, "LOOP_RUNTIME_DOGFOOD_CLOUD_URL="+server.URL, "VALIDATE_CLEAR_CMD=clear_earlier_rounds",
 		"VALIDATE_PROJECT_DELETION_POLL_SECONDS=0", "VALIDATE_PROJECT_DELETION_WAIT_SECONDS=3")
-	for _, name := range []string{"sample", "cli", "mcp", "webhooks", "pair", "probe", "cells"} {
+	for _, name := range []string{"sample", "cli", "mcp", "webhooks", "pair", "probe", "cells", "rollback"} {
 		dir := filepath.Join(h.state, "validate", "identities", name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
