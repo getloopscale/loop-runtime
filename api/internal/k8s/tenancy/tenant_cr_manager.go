@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -247,6 +248,57 @@ func (m *TenantCRManager) addEnvironmentEntry(ctx context.Context, tenantID, pro
 		})
 		return m.Client.Update(ctx, &t) // RetryOnConflict handles Conflict errors
 	})
+}
+
+// AuthorizeDeliveryHosts adds hosts to the delivery record of the environment's entry, the
+// hosts the tenant controller projects into the cell's registration and that the cell admits
+// routes and certificates for. Hosts already there stay. It reports whether the entry has a
+// delivery record: an environment of a GitOps cell has none, and nothing is written. The
+// entry must exist.
+func (m *TenantCRManager) AuthorizeDeliveryHosts(ctx context.Context, tenantID, project, envName string, hosts []string) (bool, error) {
+	delivered := false
+	err := retry.RetryOnConflict(tenantWriteBackoff, func() error {
+		delivered = false
+		var t apiv1.Tenant
+		if err := m.Client.Get(ctx, tenantKey(tenantID), &t); err != nil {
+			return fmt.Errorf("k8s: get tenant CR %q for AuthorizeDeliveryHosts: %w", tenantID, err)
+		}
+		for i := range t.Spec.Environments {
+			e := &t.Spec.Environments[i]
+			if !isEnvMatch(*e, envName, project) {
+				continue
+			}
+			if e.Delivery == nil {
+				return nil
+			}
+			delivered = true
+			merged := mergeHosts(e.Delivery.Hosts, hosts)
+			if len(merged) == len(e.Delivery.Hosts) {
+				return nil
+			}
+			e.Delivery.Hosts = merged
+			return m.Client.Update(ctx, &t)
+		}
+		return fmt.Errorf("k8s: AuthorizeDeliveryHosts(%q, %q, %q): %w", tenantID, project, envName, ports.ErrEnvironmentNotFound)
+	})
+	return delivered, err
+}
+
+// mergeHosts is have with every host of add it lacks, sorted.
+func mergeHosts(have, add []string) []string {
+	set := make(map[string]struct{}, len(have)+len(add))
+	for _, h := range have {
+		set[h] = struct{}{}
+	}
+	for _, h := range add {
+		set[h] = struct{}{}
+	}
+	merged := make([]string, 0, len(set))
+	for h := range set {
+		merged = append(merged, h)
+	}
+	slices.Sort(merged)
+	return merged
 }
 
 // ErrEnvironmentNotFound is returned by RemoveEnvironment when the named
