@@ -119,6 +119,8 @@ var sequenceMutants = []mutationtest.Mutant{
 	// The operator's roles let it delete a PodDisruptionBudget: the sweep deletes the third
 	// party's, and only the listing of the cell, not the effect log, can tell.
 	{Name: "the stand-in sweeps the budgets no root owns", Edits: []mutationtest.Edit{
+		{File: "release_sequence_lifecycle_test.go", From: "\t\"k8s.io/apimachinery/pkg/runtime/schema\"\n",
+			To: "\tmetav1 \"k8s.io/apimachinery/pkg/apis/meta/v1\"\n\t\"k8s.io/apimachinery/pkg/runtime/schema\"\n"},
 		{File: "release_sequence_lifecycle_test.go", From: "\treturn true, nil\n}\n\n// activeRoots",
 			To: "\tpdbs := l.dyn.Resource(schema.GroupVersionResource{Group: \"policy\", Version: \"v1\", Resource: \"poddisruptionbudgets\"}).Namespace(l.ns)\n" +
 				"\tif list, err := pdbs.List(ctx, metav1.ListOptions{}); err == nil {\n" +
