@@ -79,6 +79,42 @@ func (q *Queries) DecideDelivery(ctx context.Context, db DBTX, arg DecideDeliver
 	return i, err
 }
 
+const failDeliveryOnProgressDeadline = `-- name: FailDeliveryOnProgressDeadline :one
+SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, COALESCE(f.revision, 0)::bigint AS revision,
+    f.reason::text AS reason
+FROM delivery_fail_on_progress_deadline($1::uuid, $2::uuid, $3::float8)
+    AS f(outcome, operation_id, revision, reason)
+`
+
+type FailDeliveryOnProgressDeadlineParams struct {
+	EnvironmentUid pgtype.UUID `json:"environment_uid"`
+	OperationID    pgtype.UUID `json:"operation_id"`
+	BudgetSeconds  float64     `json:"budget_seconds"`
+}
+
+type FailDeliveryOnProgressDeadlineRow struct {
+	Outcome     string      `json:"outcome"`
+	OperationID pgtype.UUID `json:"operation_id"`
+	Revision    int64       `json:"revision"`
+	Reason      string      `json:"reason"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the failure of the environment's operation in flight whose
+// progress deadline ran out (migration delivery_progress_deadline_fail). Raises LD001, LD006, LD020 or LD030. A
+// pending operation has no revision: 0.
+func (q *Queries) FailDeliveryOnProgressDeadline(ctx context.Context, db DBTX, arg FailDeliveryOnProgressDeadlineParams) (FailDeliveryOnProgressDeadlineRow, error) {
+	row := db.QueryRow(ctx, failDeliveryOnProgressDeadline, arg.EnvironmentUid, arg.OperationID, arg.BudgetSeconds)
+	var i FailDeliveryOnProgressDeadlineRow
+	err := row.Scan(
+		&i.Outcome,
+		&i.OperationID,
+		&i.Revision,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const requestDeliveryCertification = `-- name: RequestDeliveryCertification :one
 
 SELECT q.outcome::text AS outcome, q.request_id::uuid AS request_id, q.operation_id::uuid AS operation_id,

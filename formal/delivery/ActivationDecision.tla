@@ -20,6 +20,17 @@
  Later evidence of a component that is not Ready moves an ACTIVE environment to
  DEGRADED and keeps the record of the activation.
 
+ The third outcome of the same step is the failure on an exhausted progress
+ deadline (migration delivery_progress_deadline_fail, delivery_fail_on_progress_deadline): deploy.failed.
+ The deadline counts only time the cell observed for the operation (CellDeadlines,
+ 000105); here Count marks that it reached the budget, and only while the cell is
+ up and its latest accepted status is of the operation in the current session.
+ The failure needs the same: the cell observed now and its latest status of the
+ operation in the current session (the decidable predicate), and that status not
+ showing every component Ready: a revision that came up is the activation's,
+ however long the activator took. It runs under the environment's lock with the
+ other two outcomes.
+
  Abstraction. The order of statuses and their acceptance by version are
  StatusVersion.tla's (checked there, with lost statuses and a flip): here a
  status the cell sends is accepted when its session is the current one, and it
@@ -42,7 +53,11 @@ CONSTANTS
     CheckComponents, \* every required component is present and Ready
     CheckInFlight,   \* the decision needs the operation in flight
     AtomicTerminal,  \* the activation records the terminal in the same step
-    AskAgain         \* the activator asks again when its request is no longer valid
+    AskAgain,        \* the activator asks again when its request is no longer valid
+    Deadline,        \* the progress deadline runs and can fail the operation
+    CheckObserved,   \* the failure needs the deadline's decidable predicate
+    AtomicFail,      \* the failure judges and records under one lock
+    CheckNotReady    \* the failure leaves a revision its latest status shows Ready
 
 States == {"absent", "ready", "not_ready"}
 NoStatus == [present |-> FALSE, intent |-> 0, session |-> 0, base |-> 0,
@@ -51,7 +66,7 @@ NoRequest == [id |-> 0, intent |-> 0, session |-> 0, ver |-> 0, open |-> FALSE]
 
 VARIABLES
     intent,     \* the current operation (revision intent), from 1
-    op,         \* the operation's row: "inflight", "activated", "cancelled"
+    op,         \* the operation's row: "inflight", "activated", "cancelled", "failed"
     finishing,  \* only without AtomicTerminal: activated, terminal not yet recorded
     acked,      \* the current intent's apply is acknowledged
     session,    \* the current observation session
@@ -65,12 +80,17 @@ VARIABLES
     flips, partial,
     terminals,  \* [1..MaxIntents -> terminals recorded for that operation]
     act,        \* the record of the last activation, kept across intents
-    state       \* the environment's operational state: "pending", "active", "degraded"
+    state,      \* the environment's operational state: "pending", "active", "degraded"
+    exhausted,  \* the time counted for the current operation reached the budget
+    failing,    \* only without AtomicFail: judged failed, terminal not yet recorded
+    failed      \* the record of the last failure: its intent and what was observed
 
 vars == <<intent, op, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
-          terminals, act, state>>
+          terminals, act, state, exhausted, failing, failed>>
+deadlineVars == <<exhausted, failing, failed>>
 
 NoAct == [intent |-> 0, req |-> NoRequest, status |-> NoStatus, session |-> 0, valid |-> FALSE]
+NoFail == [intent |-> 0, observed |-> FALSE, exhausted |-> FALSE, ready |-> FALSE]
 
 Init ==
     /\ intent = 1 /\ op = "inflight" /\ finishing = FALSE /\ acked = FALSE
@@ -80,12 +100,14 @@ Init ==
     /\ flips = 0 /\ partial = 0
     /\ terminals = [i \in 1..MaxIntents |-> 0]
     /\ act = NoAct /\ state = "pending"
+    /\ exhausted = FALSE /\ failing = FALSE /\ failed = NoFail
 
 Ack ==
     /\ op = "inflight" /\ ~acked
     /\ acked' = TRUE
     /\ UNCHANGED <<intent, op, finishing, session, up, health, ver, st, req, nreq, expiries, flips, partial,
                    terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* The activator asks for a certification when it holds no request valid for the
 \* current intent and session: a new request, and the version moves, so only a status
@@ -102,6 +124,7 @@ Request ==
     /\ req' = [id |-> nreq + 1, intent |-> intent, session |-> session, ver |-> ver + 1, open |-> TRUE]
     /\ nreq' = nreq + 1 /\ ver' = ver + 1
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, st, expiries, flips, partial, terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* The validity runs out (30 seconds from the issue, by the database clock).
 Expire ==
@@ -109,6 +132,7 @@ Expire ==
     /\ req' = [req EXCEPT !.open = FALSE] /\ expiries' = expiries + 1
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, ver, st, nreq, flips, partial,
                    terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* The cell reports what it observes now. Every component, or (MaxPartial) all but one.
 Comps(left) == [c \in Components |-> IF c = left THEN "absent"
@@ -134,11 +158,13 @@ Report ==
              /\ Accept([present |-> TRUE, intent |-> intent, session |-> session, base |-> ver,
                         comps |-> Comps(left)])
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, req, nreq, expiries, flips, terminals, act>>
+    /\ UNCHANGED deadlineVars
 
 Flip(c) ==
     /\ flips < MaxFlips
     /\ health' = [health EXCEPT ![c] = ~health[c]] /\ flips' = flips + 1
     /\ UNCHANGED <<intent, op, finishing, acked, session, up, ver, st, req, nreq, expiries, partial, terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* The observation session drops; the next one is a new session.
 LoseSession ==
@@ -146,11 +172,13 @@ LoseSession ==
     /\ up' = FALSE
     /\ UNCHANGED <<intent, op, finishing, acked, session, health, ver, st, req, nreq, expiries, flips, partial,
                    terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 Reconnect ==
     /\ ~up
     /\ up' = TRUE /\ session' = session + 1
     /\ UNCHANGED <<intent, op, finishing, acked, health, ver, st, req, nreq, expiries, flips, partial, terminals, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* The guards of the one decision function, by outcome.
 RequestValid ==
@@ -181,29 +209,73 @@ Activate ==
                /\ UNCHANGED finishing
           ELSE /\ finishing' = TRUE /\ UNCHANGED <<op, terminals>>
     /\ UNCHANGED <<intent, acked, session, up, health, ver, st, nreq, expiries, flips, partial>>
+    /\ UNCHANGED deadlineVars
 
 FinishActivation ==
     /\ finishing
     /\ finishing' = FALSE /\ op' = "activated"
     /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
     /\ UNCHANGED <<intent, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* cancelled: the same function, the other outcome. It leaves the request as it is.
 Cancel ==
     /\ Decidable /\ op # "cancelled"
     /\ op' = "cancelled" /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
     /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial, act, state>>
+    /\ UNCHANGED deadlineVars
 
 \* After the terminal, a new operation: requests of the old intent no longer count.
 NewIntent ==
-    /\ op \in {"activated", "cancelled"} /\ ~finishing /\ intent < MaxIntents
+    /\ op \in {"activated", "cancelled", "failed"} /\ ~finishing /\ ~failing /\ intent < MaxIntents
     /\ intent' = intent + 1 /\ op' = "inflight" /\ acked' = FALSE
-    /\ UNCHANGED <<finishing, session, up, health, ver, st, req, nreq, expiries, flips, partial, terminals, act, state>>
+    /\ exhausted' = FALSE
+    /\ UNCHANGED <<finishing, session, up, health, ver, st, req, nreq, expiries, flips, partial, terminals, act, state,
+                   failing, failed>>
+
+\* The cell observes the operation in the current session: what the deadline counts.
+ObservedForOperation == up /\ st.present /\ st.intent = intent /\ st.session = session
+
+\* The time counted for the operation reaches the budget. It runs only on reports of
+\* the operation in the current session (000105), so only while they are the latest.
+Count ==
+    /\ Deadline /\ op = "inflight" /\ acked /\ ~exhausted /\ ObservedForOperation
+    /\ exhausted' = TRUE
+    /\ UNCHANGED <<intent, op, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
+                   terminals, act, state, failing, failed>>
+
+ShowsReady == st.present /\ st.intent = intent /\ \A c \in Components : st.comps[c] = "ready"
+FailRecord == [intent |-> intent, observed |-> ObservedForOperation, exhausted |-> exhausted,
+               ready |-> ShowsReady]
+FailGuard ==
+    /\ Decidable /\ op # "failed" /\ ~finishing /\ ~failing /\ exhausted
+    /\ CheckObserved => ObservedForOperation
+    /\ CheckNotReady => ~ShowsReady
+
+\* failed: deploy.failed, in the step that judges it. Without AtomicFail the judgement
+\* is read outside the lock and recorded later, whatever ended the operation meanwhile.
+Fail ==
+    /\ Deadline /\ FailGuard
+    /\ failed' = FailRecord
+    /\ IF AtomicFail
+          THEN /\ op' = "failed" /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
+               /\ UNCHANGED failing
+          ELSE /\ failing' = TRUE /\ UNCHANGED <<op, terminals>>
+    /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
+                   act, state, exhausted>>
+
+FinishFail ==
+    /\ failing
+    /\ failing' = FALSE /\ op' = "failed"
+    /\ terminals' = [terminals EXCEPT ![intent] = @ + 1]
+    /\ UNCHANGED <<intent, finishing, acked, session, up, health, ver, st, req, nreq, expiries, flips, partial,
+                   act, state, exhausted, failed>>
 
 Next ==
     \/ Ack \/ Request \/ Expire \/ Report \/ LoseSession \/ Reconnect
     \/ \E c \in Components : Flip(c)
     \/ Activate \/ FinishActivation \/ Cancel \/ NewIntent
+    \/ Count \/ Fail \/ FinishFail
 
 SafetySpec == Init /\ [][Next]_vars
 
@@ -212,7 +284,7 @@ SafetySpec == Init /\ [][Next]_vars
 \* enabled again and again is taken). Cancel is a choice, not a duty: no fairness.
 Fairness ==
     /\ WF_vars(Ack) /\ WF_vars(Report) /\ WF_vars(Request) /\ WF_vars(Reconnect)
-    /\ SF_vars(Activate) /\ WF_vars(FinishActivation)
+    /\ SF_vars(Activate) /\ WF_vars(FinishActivation) /\ WF_vars(FinishFail)
 LiveSpec == SafetySpec /\ Fairness
 
 ----------------------------------------------------------------------------------
@@ -227,14 +299,22 @@ ActivatedWithEveryComponentReady ==
 OneTerminal == \A i \in 1..MaxIntents : terminals[i] <= 1
 \* DEGRADED keeps the activation's record.
 DegradedKeepsHistory == state = "degraded" => act.intent # 0
+\* A failure is taken only on a budget counted and a cell observing the operation now.
+FailedOnObservedDeadline == failed.intent # 0 => failed.observed /\ failed.exhausted
+\* A revision its latest status showed Ready was not failed.
+FailedOnlyWhileNotReady == failed.intent # 0 => ~failed.ready
+\* A failed operation activated nothing for its intent.
+FailedActivatesNothing == op = "failed" => act.intent # intent
 
-\* Liveness: a cell that stays up, healthy and reporting gets the revision activated,
-\* unless the operation is cancelled.
-Settles == <>[](up /\ \A c \in Components : health[c]) => <>(op \in {"activated", "cancelled"})
+\* Liveness: a cell that stays up, healthy and reporting gets the operation ended:
+\* activated, cancelled, or failed on a deadline that ran out before a status showed
+\* every component Ready (no fairness on Fail: only Activate is a duty here).
+Settles == <>[](up /\ \A c \in Components : health[c]) => <>(op \in {"activated", "cancelled", "failed"})
 
 TypeOK ==
     /\ intent \in 1..MaxIntents
-    /\ op \in {"inflight", "activated", "cancelled"} /\ finishing \in BOOLEAN
+    /\ op \in {"inflight", "activated", "cancelled", "failed"} /\ finishing \in BOOLEAN
+    /\ exhausted \in BOOLEAN /\ failing \in BOOLEAN
     /\ acked \in BOOLEAN /\ up \in BOOLEAN /\ session \in 1..MaxSessions
     /\ health \in [Components -> BOOLEAN]
     /\ ver \in Nat /\ nreq \in 0..MaxRequests /\ expiries \in 0..MaxExpiries
