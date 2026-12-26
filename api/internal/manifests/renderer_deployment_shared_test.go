@@ -45,7 +45,7 @@ func TestLegacyDeploymentPodIsTheSharedPodSpec(t *testing.T) {
 		t.Errorf("legacy Deployment pod spec diverges from the shared builder:\n got  %+v\n want %+v",
 			d.Spec.Template.Spec, want)
 	}
-	if d.Spec.Replicas != replicasForApp(app) {
-		t.Errorf("replicas = %d, want replicasForApp = %d", d.Spec.Replicas, replicasForApp(app))
+	if d.Spec.Replicas == nil || *d.Spec.Replicas != replicasForApp(app) {
+		t.Errorf("replicas = %v, want replicasForApp = %d", d.Spec.Replicas, replicasForApp(app))
 	}
 }
