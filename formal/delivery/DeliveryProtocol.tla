@@ -695,8 +695,8 @@ RetirementAfterTransfer ==
          routeAck = active.cell /\ edge = active.cell)]_vars
 
 \* A child leaves a cell only when the release no longer needs it (Prune), when a retire
-\* marked the release at a key that covers the one it held, or with the namespace once the
-\* API ended the deletion.
+\* marked the release at a key that covers the one it held, or with the namespace of a
+\* closed registry whose release, if any, a retire marked that way.
 ChildRemovalAllowed(c, o) ==
     \/ cr[c].exists /\ ~cr[c].deleting /\ o \notin NeedRev(AppliedRev(c))
     \/ cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c]))
