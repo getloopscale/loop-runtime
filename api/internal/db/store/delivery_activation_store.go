@@ -4,9 +4,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -136,27 +138,32 @@ func (s *PostgresDeliveryActivationEffects) Record(ctx context.Context, tx db.DB
 // maxEffectSeconds bounds a recorded duration to what the column holds.
 const maxEffectSeconds = 1<<31 - 1
 
-// Consume takes up to batch activations whose effects have not run, oldest first and
-// skipping any another consumer holds, runs run on each in that order, and deletes them, in
-// one transaction. It returns how many it took. An activation whose transaction fails after
-// run ran on it stays, and the next Consume runs it again: run is at least once.
-func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch int, run func(DeliveryActivationEffect)) (int, error) {
+// Consume claims up to batch activations whose effects have not run and that no consumer
+// holds, oldest first, for lease, in a statement of its own. It then runs run on each in that
+// order, with no transaction open, and deletes each one after run returns, while the claim
+// is still its own. It returns how many it claimed. An activation whose delete fails, or whose
+// consumer stops before it, stays claimed until the lease ends, and the next claim runs it
+// again: run is at least once. run must return before the lease ends: past it, another
+// consumer may claim the activation and run it too.
+func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch int, lease time.Duration, run func(DeliveryActivationEffect)) (int, error) {
 	if s.DB == nil || s.DB.Pool == nil {
 		return 0, errors.New("delivery activation effects: consume runs only on the worker pool")
 	}
 	if batch < 1 || batch > 1000 {
 		return 0, fmt.Errorf("delivery activation effects: consume: a batch of %d is not 1 to 1000", batch)
 	}
-	tx, err := s.DB.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return 0, fmt.Errorf("delivery activation effects: begin: %w", err)
+	if lease < time.Second || lease > time.Hour {
+		return 0, fmt.Errorf("delivery activation effects: consume: a lease of %s is not 1s to 1h", lease)
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op after a successful Commit
 	q := generated.New()
-	rows, err := q.TakeDeliveryActivationEffects(ctx, tx, int32(batch)) //nolint:gosec // bounded above
+	rows, err := q.ClaimDeliveryActivationEffects(ctx, s.DB.Pool, generated.ClaimDeliveryActivationEffectsParams{
+		LeaseSeconds: lease.Seconds(), Batch: int32(batch), //nolint:gosec // bounded above
+	})
 	if err != nil {
-		return 0, fmt.Errorf("delivery activation effects: take: %w", err)
+		return 0, fmt.Errorf("delivery activation effects: claim: %w", err)
 	}
+	// RETURNING keeps no order.
+	sort.Slice(rows, func(i, j int) bool { return claimedBefore(rows[i], rows[j]) })
 	for _, r := range rows {
 		run(DeliveryActivationEffect{
 			EnvironmentUID: pgtypeUUIDToString(r.EnvironmentUid), OperationID: pgtypeUUIDToString(r.OperationID),
@@ -164,18 +171,23 @@ func (s *PostgresDeliveryActivationEffects) Consume(ctx context.Context, batch i
 			BuildID: r.BuildID, DurationSeconds: int(r.DurationSeconds),
 			ReleaseCreatedAt: r.ReleaseCreatedAt.Time, ActivatedAt: r.ActivatedAt.Time,
 		})
-		n, err := q.DeleteDeliveryActivationEffects(ctx, tx, generated.DeleteDeliveryActivationEffectsParams{
-			EnvironmentUid: r.EnvironmentUid, OperationID: r.OperationID,
-		})
-		if err != nil {
-			return 0, fmt.Errorf("delivery activation effects: delete operation %s: %w", pgtypeUUIDToString(r.OperationID), err)
+		// No row: the lease ended and another consumer claimed the activation, and runs it.
+		if _, err := q.DeleteDeliveryActivationEffects(ctx, s.DB.Pool, generated.DeleteDeliveryActivationEffectsParams{
+			EnvironmentUid: r.EnvironmentUid, OperationID: r.OperationID, ClaimedUntil: r.ClaimedUntil,
+		}); err != nil {
+			return len(rows), fmt.Errorf("delivery activation effects: delete operation %s: %w", pgtypeUUIDToString(r.OperationID), err)
 		}
-		if n != 1 {
-			return 0, fmt.Errorf("delivery activation effects: delete operation %s removed %d rows, want the one it took", pgtypeUUIDToString(r.OperationID), n)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("delivery activation effects: commit: %w", err)
 	}
 	return len(rows), nil
+}
+
+// claimedBefore orders two claimed activations as the claim took them.
+func claimedBefore(a, b generated.DeliveryActivationEffect) bool {
+	if !a.ActivatedAt.Time.Equal(b.ActivatedAt.Time) {
+		return a.ActivatedAt.Time.Before(b.ActivatedAt.Time)
+	}
+	if c := bytes.Compare(a.EnvironmentUid.Bytes[:], b.EnvironmentUid.Bytes[:]); c != 0 {
+		return c < 0
+	}
+	return bytes.Compare(a.OperationID.Bytes[:], b.OperationID.Bytes[:]) < 0
 }

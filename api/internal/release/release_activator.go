@@ -240,16 +240,20 @@ func notifyReleaseActivated(ctx context.Context, tenantID, projectName, buildID,
 	if onReleaseActivated == nil {
 		return
 	}
-	go callReleaseActivated(ctx, tenantID, projectName, buildID, environment)
+	go callReleaseActivated(ctx, releaseActivatedTimeout, tenantID, projectName, buildID, environment)
 }
 
+// releaseActivatedTimeout bounds one release-activated callback.
+const releaseActivatedTimeout = 30 * time.Second
+
 // callReleaseActivated runs the release-activated callback, if one is set, and returns when
-// it does, at most 30 seconds later.
-func callReleaseActivated(ctx context.Context, tenantID, projectName, buildID, environment string) {
+// it does. The callback's context ends after timeout; a callback that honours it, as the
+// GitHub status notifier does, returns by then.
+func callReleaseActivated(ctx context.Context, timeout time.Duration, tenantID, projectName, buildID, environment string) {
 	if onReleaseActivated == nil {
 		return
 	}
-	cbCtx, cancel := context.WithTimeout(callbackContext(ctx, tenantID), 30*time.Second)
+	cbCtx, cancel := context.WithTimeout(callbackContext(ctx, tenantID), timeout)
 	defer cancel()
 	onReleaseActivated(cbCtx, tenantID, projectName, buildID, environment)
 }

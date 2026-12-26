@@ -395,8 +395,9 @@ func TestTheEffectsOfADeliveredActivationRunOnceFromTheQueue(t *testing.T) {
 	calls.none(t, 1)
 }
 
-// Effects whose transaction fails stay queued and run again on the next pass: at least once.
-func TestTheEffectsOfAnActivationStayQueuedWhenTheirTransactionFails(t *testing.T) {
+// Effects whose delete fails stay queued, held by their claim until its lease ends, and the
+// first pass after it runs them again: at least once, and never twice under one claim.
+func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	f := newDecisionFixture(t)
 	w := decisionWorker(f)
 	env, _, _ := f.certified(t, w, "act-fxf")
@@ -408,6 +409,7 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirTransactionFails(t *testing.
 	before := deploys()
 	drop := f.failDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+env.UID+"'::uuid")
 	c := f.effectsConsumer()
+	c.Batch, c.CallbackTimeout, c.Lease = 1, 100*time.Millisecond, time.Second
 	if _, err := c.Pass(context.Background()); err == nil {
 		t.Fatal("an effects pass whose delete failed reported no error")
 	}
@@ -416,44 +418,121 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirTransactionFails(t *testing.
 	}
 	drop()
 	if _, err := c.Pass(context.Background()); err != nil {
-		t.Fatalf("effects pass: %v", err)
+		t.Fatalf("effects pass under the claim: %v", err)
+	}
+	if got := deploys(); got != before+1 || f.queuedEffects(t, env) != 1 {
+		t.Fatalf("a pass while the claim holds counted %v deploys and left %d effects, want 1 and 1", got-before, f.queuedEffects(t, env))
+	}
+	f.leaseEnds(t, env)
+	if _, err := c.Pass(context.Background()); err != nil {
+		t.Fatalf("effects pass after the lease: %v", err)
 	}
 	if n := f.queuedEffects(t, env); n != 0 {
 		t.Fatalf("effects left = %d, want 0", n)
 	}
 	if got := deploys(); got != before+2 {
-		t.Fatalf("deploys counted = %v, want 2: once in the pass that failed, once in the one that committed", got-before)
+		t.Fatalf("deploys counted = %v, want 2: once under the claim whose delete failed, once after its lease", got-before)
 	}
 }
 
-// An activation another consumer holds is skipped, not waited for, and runs once.
+// leaseEnds waits until the claim on env's activation has ended, by the database's clock.
+func (f decisionFixture) leaseEnds(t *testing.T, env ports.DeliveryEnvironment) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var held bool
+		if err := f.admin.QueryRow(context.Background(), `SELECT EXISTS (SELECT 1 FROM delivery_activation_effects
+			WHERE environment_uid = $1 AND claimed_until > clock_timestamp())`, env.UID).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the claim never ended")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// A consumer whose lease ended while its callback ran, and whose activation another consumer
+// claimed since, leaves the row to that one: its delete names its own claim.
+func TestAConsumerWhoseLeaseEndedLeavesTheNewClaimsActivation(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "act-lost")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	release.RegisterReleaseActivatedCallback(func(context.Context, string, string, string, string) {
+		close(entered)
+		<-unblock
+	})
+	t.Cleanup(func() { release.RegisterReleaseActivatedCallback(nil) })
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.effectsConsumer().Pass(context.Background())
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the callback never ran")
+	}
+	// Another consumer's claim, taken after this one's lease ended.
+	if _, err := f.admin.Exec(context.Background(), `UPDATE delivery_activation_effects
+		SET claimed_until = clock_timestamp() + interval '1 hour' WHERE environment_uid = $1`, env.UID); err != nil {
+		t.Fatal(err)
+	}
+	close(unblock)
+	if err := <-done; err != nil {
+		t.Fatalf("effects pass: %v", err)
+	}
+	if n := f.queuedEffects(t, env); n != 1 {
+		t.Fatalf("effects left = %d, want the new claim's 1", n)
+	}
+}
+
+// An activation another consumer holds, by a live lease or by a claim it has not committed,
+// is skipped, not waited for. One whose lease ended is claimed again.
 func TestAnEffectsConsumerSkipsTheActivationsAnotherHolds(t *testing.T) {
 	f := newDecisionFixture(t)
 	w := decisionWorker(f)
-	held, _, _ := f.certified(t, w, "act-held")
-	wantPass(t, w, held, ports.DeliveryDecisionActivated)
-	free, _, _ := f.certified(t, w, "act-free")
-	wantPass(t, w, free, ports.DeliveryDecisionActivated)
+	var envs []ports.DeliveryEnvironment
+	for _, name := range []string{"act-held", "act-locked", "act-expired", "act-free"} {
+		env, _, _ := f.certified(t, w, name)
+		wantPass(t, w, env, ports.DeliveryDecisionActivated)
+		envs = append(envs, env)
+	}
+	held, locked, expired, free := envs[0], envs[1], envs[2], envs[3]
 	captureReleaseActivated(t)
 	ctx := context.Background()
+	for env, lease := range map[string]string{held.UID: "1 hour", expired.UID: "-1 second"} {
+		if _, err := f.admin.Exec(ctx, `UPDATE delivery_activation_effects
+			SET claimed_until = clock_timestamp() + $2::interval WHERE environment_uid = $1`, env, lease); err != nil {
+			t.Fatal(err)
+		}
+	}
 	tx, err := f.admin.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM delivery_activation_effects WHERE environment_uid = $1 FOR UPDATE`, held.UID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM delivery_activation_effects WHERE environment_uid = $1 FOR UPDATE`, locked.UID); err != nil {
 		t.Fatal(err)
 	}
 	passCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := f.effectsConsumer().Pass(passCtx); err != nil {
-		t.Fatalf("effects pass with one activation held: %v", err)
+		t.Fatalf("effects pass with activations held: %v", err)
 	}
-	if n := f.queuedEffects(t, free); n != 0 {
-		t.Fatalf("effects of the free activation left = %d, want 0", n)
-	}
-	if n := f.queuedEffects(t, held); n != 1 {
-		t.Fatalf("effects of the held activation left = %d, want 1", n)
+	for _, c := range []struct {
+		name string
+		env  ports.DeliveryEnvironment
+		want int
+	}{{"held by a lease", held, 1}, {"locked by a claim in flight", locked, 1}, {"whose lease ended", expired, 0}, {"free", free, 0}} {
+		if n := f.queuedEffects(t, c.env); n != c.want {
+			t.Errorf("effects of the activation %s left = %d, want %d", c.name, n, c.want)
+		}
 	}
 }
 
@@ -684,6 +763,19 @@ func TestOnlyTheWorkerTouchesTheEffectsQueue(t *testing.T) {
 	}
 	if _, err := f.deliveryOutboxFixture.request.Exec(asTenant(doutTenant), `DELETE FROM delivery_activation_effects`); err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("loop_runtime_api deleted effects: %v, want permission denied", err)
+	}
+	// The worker writes a claim's lease and no other column: an UPDATE would move a row to
+	// another deploy past the check its INSERT ran.
+	for _, q := range []string{
+		`UPDATE delivery_activation_effects SET release_id = 'rel-other'`,
+		`UPDATE delivery_activation_effects SET tenant_id = 'tn-other'`,
+	} {
+		if _, err := f.worker.Exec(context.Background(), q); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("loop_runtime_worker ran %q: %v, want permission denied", q, err)
+		}
+	}
+	if _, err := f.worker.Exec(context.Background(), `UPDATE delivery_activation_effects SET claimed_until = NULL WHERE false`); err != nil {
+		t.Errorf("loop_runtime_worker writing a lease: %v", err)
 	}
 }
 

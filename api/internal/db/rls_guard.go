@@ -236,8 +236,10 @@ var backgroundSweptTables = []struct {
 	// one it cannot see would never be decided, with no error.
 	{"delivery_environments", []string{"SELECT"}},
 	{"delivery_operations", []string{"SELECT"}},
-	// The activation effects consumer takes and deletes the activations of every tenant: one
-	// it cannot see would never be counted nor reported, with no error.
+	// The activation effects consumer claims, reads and deletes the activations of every
+	// tenant: one it cannot see would never be counted nor reported, with no error. Its claim
+	// writes one column, granted by column, which has_table_privilege does not report; the
+	// integration tests run it as the worker.
 	{"delivery_activation_effects", []string{"SELECT", "DELETE"}},
 }
 

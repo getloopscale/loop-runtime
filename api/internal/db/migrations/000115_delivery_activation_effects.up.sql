@@ -9,8 +9,10 @@
 -- the release activated callback cannot run in a transaction that may still roll back: the
 -- same transaction records one row here, and a consumer on the background loops runs them
 -- for each row and then deletes it. A row stands for an activation whose effects have not
--- run; the consumer deletes it in the transaction that read it, so an effect runs at least
--- once, and twice only when that transaction fails after it ran.
+-- run. The consumer claims a row for a lease (claimed_until) in a statement of its own, runs
+-- the effects with no transaction open, since the callback calls GitHub, and deletes the row
+-- only while the claim is still its own. A consumer that stops, or whose delete fails, leaves
+-- the row to the next claim once the lease ends: an effect runs at least once.
 --
 -- sse_events itself is not the queue: the stream keeps no record of what a reader took, and
 -- the pruner deletes its rows after a day whether they were read or not.
@@ -28,6 +30,8 @@ CREATE TABLE delivery_activation_effects (
     duration_seconds   INTEGER NOT NULL CHECK (duration_seconds >= 0),
     release_created_at TIMESTAMPTZ NOT NULL,
     activated_at       TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    -- Until when a consumer holds the row; none, or a past one, leaves it to the next claim.
+    claimed_until      TIMESTAMPTZ,
     PRIMARY KEY (environment_uid, operation_id),
     FOREIGN KEY (environment_uid, operation_id) REFERENCES delivery_operations (environment_uid, operation_id)
         ON DELETE CASCADE
@@ -70,6 +74,9 @@ CREATE POLICY delivery_activation_effects_worker_cross_tenant ON delivery_activa
 
 REVOKE ALL ON delivery_activation_effects FROM PUBLIC;
 GRANT SELECT, INSERT, DELETE ON delivery_activation_effects TO loop_runtime_worker;
+-- A claim writes the lease and nothing else: the trigger that checks a row against its deploy
+-- runs on INSERT only.
+GRANT UPDATE (claimed_until) ON delivery_activation_effects TO loop_runtime_worker;
 -- The request role and the console never touch the queue: a default privilege of the schema
 -- would otherwise let a tenant's request delete its effects or write new ones.
 DO $$
