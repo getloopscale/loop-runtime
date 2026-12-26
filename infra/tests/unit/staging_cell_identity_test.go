@@ -21,7 +21,9 @@ var cellIdentityCommands = map[string]string{
 	"kubectl": `echo "kubectl $*" >>"$STUB/calls"
 ctx=""; [[ "$1" == --context ]] && ctx=$2
 case "$*" in
-  *"config get-contexts -o name"*) printf 'core\ncell-0\ncell-1\nsecrets\n' ;;
+  # The named contexts first, then many more: a reader that stops at its match (grep -q) closes
+  # the pipe while kubectl still writes, as a kubeconfig with many contexts does.
+  *"config get-contexts -o name"*) printf 'core\ncell-0\ncell-1\nsecrets\n'; seq -f 'other-%g' 1 200000 ;;
   *"exec -i -c openbao openbao-0"*)
     IFS= read -r token; echo "$token" >>"$STUB/tokens"
     case "$*" in
