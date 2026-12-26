@@ -260,7 +260,7 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the operator writes the newest schema it knows", Edits: []mutationtest.Edit{
 		{File: "../../api/v1/delivery_types.go", From: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = 1\n", To: "const EnvironmentReleaseStatusWritableSchemaVersion int64 = EnvironmentReleaseStatusSchemaVersion + 1\n"}},
 		CaughtBy: []string{"TestStatusSchemaFollowsThePublishedReleases"},
-		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 2, outside 1.."},
+		Cause:    "EnvironmentReleaseStatusWritableSchemaVersion is 3, outside 1.."},
 	{Name: "a patch is no effect", Edits: []mutationtest.Edit{
 		{File: "effectlog.go", From: "\tcase http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:", To: "\tcase http.MethodPost, http.MethodPut, http.MethodDelete:"}},
 		CaughtBy: []string{"TestEveryWriteOfTheOperatorIsAnEffect"},
@@ -418,7 +418,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestEachStepTellsWhatComesNext"},
 		Cause:    "want a requeue after"},
 	{Name: "a finalizer change is dropped", Edits: []mutationtest.Edit{
-		{File: "reconciler.go", From: "\t\t\t\treturn !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers())", To: "\t\t\t\treturn false"}},
+		{File: "reconciler.go", From: "\t\t\t\tif !slices.Equal(e.ObjectOld.GetFinalizers(), e.ObjectNew.GetFinalizers()) {", To: "\t\t\t\tif false {"}},
 		CaughtBy: []string{"TestReleaseChangedLetsThroughOnlyWhatIsNotTheStatus"},
 		Cause:    "the finalizer = false, want true"},
 	{Name: "a label change is dropped", Edits: []mutationtest.Edit{
@@ -442,7 +442,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
 		Cause:    "another object of the name = false, want true"},
 	{Name: "an open attempt asks for no other pass", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tcomponents", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tcomponents"}},
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tif why, err := a.ended(", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tif why, err := a.ended("}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "want a requeue to look for its evidence again"},
 	{Name: "the effects' result is dropped", Edits: []mutationtest.Edit{
@@ -491,6 +491,30 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the routes of a candidate lead to its own instance", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "if served, ok := confirmed[r.Name]; ok && rec.Confirmed != 0 {", To: "if served, ok := confirmed[r.Name]; ok && false {"}},
 		CaughtBy: []string{"TestAChangedWorkloadIsPreparedBesideTheConfirmedOne"}, Cause: "the stable route leads to Service"},
+	{Name: "a candidate is confirmed whatever its outcome", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if out.Outcome == loopruntimev1.CandidateSucceeded {\n\t\t\terr = a.Roots.Confirm(", To: "if out.Outcome != \"\" {\n\t\t\terr = a.Roots.Confirm("}},
+		CaughtBy: []string{"TestAnEndedCandidateIsGivenUpAndItsRevisionStalls"}, Cause: "want nothing confirmed and no candidate"},
+	{Name: "a candidate is settled on the outcome of another revision", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "out != nil && out.Revision == candidate {", To: "out != nil {"}},
+		CaughtBy: []string{"TestASucceededCandidateIsConfirmedAndTakesTheTraffic"}, Cause: "on the outcome of revision 1"},
+	{Name: "a new revision goes on past a candidate without its outcome", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "return reconcile.Result{}, candidate != release.Spec.Revision, nil", To: "return reconcile.Result{}, false, nil"}},
+		CaughtBy: []string{"TestACandidateTheSpecMovedPastHoldsTheRecord"}, Cause: "settle let a new revision go on"},
+	{Name: "the reconciler admits before it settles", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "	if release.DeletionTimestamp == nil {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {", To: "	if release.DeletionTimestamp == nil && release.Status.Intent != nil && release.Status.Intent.Revision == release.Spec.Revision {\n\t\tif res, done, err := r.Effects.Settle(ctx, release); err != nil || done {"}},
+		CaughtBy: []string{"TestTheReconcilerSettlesBeforeItAdmitsTheNextRevision"}, Cause: "want revision 1 given up before revision 2 is admitted"},
+	{Name: "an ended revision is applied", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "	} else if why != \"\" {\n", To: "	} else if why != \"\" && false {\n"}},
+		CaughtBy: []string{"TestAnEndedCandidateIsGivenUpAndItsRevisionStalls", "TestARevisionEndedBeforeItWasPreparedIsNeverPrepared"}, Cause: "RevisionEnded"},
+	{Name: "a revision ended before it was prepared is prepared", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "out.Revision == revision && out.Outcome != loopruntimev1.CandidateSucceeded {", To: "out.Revision == revision && false {"}},
+		CaughtBy: []string{"TestARevisionEndedBeforeItWasPreparedIsNeverPrepared"}, Cause: "RevisionEnded"},
+	{Name: "the operator shares the agent's outcome", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "	status.CandidateOutcome = nil\n", To: "\n"}},
+		CaughtBy: []string{"TestTheOperatorNeverWritesTheAgentsOutcome"}, Cause: "manages candidateOutcome"},
+	{Name: "an outcome the agent records queues nothing", Edits: []mutationtest.Edit{
+		{File: "reconciler.go", From: "				return candidateOutcomeChanged(e.ObjectOld, e.ObjectNew)", To: "				return false"}},
+		CaughtBy: []string{"TestAnOutcomeTheAgentRecordsQueuesTheRelease"}, Cause: "dropped the update"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

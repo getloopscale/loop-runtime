@@ -45,6 +45,50 @@ func (q *Queries) AcknowledgeDeliveryCommand(ctx context.Context, db DBTX, arg A
 	return outcome, err
 }
 
+const deliveryCandidateOutcomes = `-- name: DeliveryCandidateOutcomes :many
+SELECT o.outcome::text AS outcome, o.active_revision::bigint AS active_revision
+FROM delivery_candidate_outcomes($1::text, $2::uuid[], $3::bigint[],
+    $4::bigint[]) AS o
+`
+
+type DeliveryCandidateOutcomesParams struct {
+	CellID          string        `json:"cell_id"`
+	EnvironmentUids []pgtype.UUID `json:"environment_uids"`
+	PlacementEpochs []int64       `json:"placement_epochs"`
+	Revisions       []int64       `json:"revisions"`
+}
+
+type DeliveryCandidateOutcomesRow struct {
+	Outcome        string `json:"outcome"`
+	ActiveRevision int64  `json:"active_revision"`
+}
+
+// tenantpredicate:exempt
+func (q *Queries) DeliveryCandidateOutcomes(ctx context.Context, db DBTX, arg DeliveryCandidateOutcomesParams) ([]DeliveryCandidateOutcomesRow, error) {
+	rows, err := db.Query(ctx, deliveryCandidateOutcomes,
+		arg.CellID,
+		arg.EnvironmentUids,
+		arg.PlacementEpochs,
+		arg.Revisions,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryCandidateOutcomesRow
+	for rows.Next() {
+		var i DeliveryCandidateOutcomesRow
+		if err := rows.Scan(&i.Outcome, &i.ActiveRevision); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryCellObservation = `-- name: DeliveryCellObservation :one
 SELECT o.cell_id, o.observation_session, o.report_seq, o.reported_at,
     (o.seen_at >= GREATEST(clock_timestamp(), o.clock_high_water) - o.observation_timeout)::boolean AS available

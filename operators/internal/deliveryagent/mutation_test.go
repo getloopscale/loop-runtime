@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package deliveryagent_test
+
+import (
+	"testing"
+
+	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
+)
+
+// The negative controls of the outcome the agent records (outcome.go): each mutant breaks
+// one guard and names the tests that must fail with it (see package mutationtest).
+var mutants = []mutationtest.Mutant{
+	{Name: "a newer command replaces an admitted revision without its outcome", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "admitted(current) && !recorded(current) {", To: "admitted(current) && !recorded(current) && false {"}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want one defer"},
+	{Name: "the agent asks about a revision the operator never admitted", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "admitted(current) && !recorded(current) {", To: "!recorded(current) {"}},
+		CaughtBy: []string{"TestAgentReplacesARevisionTheOperatorNeverAdmitted"},
+		Cause:    "want one acknowledgement"},
+	{Name: "the agent records an outcome that is not terminal", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "\tif !terminal {\n\t\to := giveBack(", To: "\tif !terminal && false {\n\t\to := giveBack("}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want it to mention"},
+	{Name: "the agent replaces a release another write moved", Edits: []mutationtest.Edit{
+		{File: "agent.go", From: "case keyOf(again) != replaced || !recorded(again):", To: "case false:"}},
+		CaughtBy: []string{"TestAgentReplacesOnlyTheReleaseWhoseOutcomeItRecorded"},
+		Cause:    "want one defer"},
+	{Name: "an outcome is taken as recorded whatever its revision", Edits: []mutationtest.Edit{
+		{File: "outcome.go", From: "return out != nil && out.Epoch == rel.Spec.Epoch && out.Revision == rel.Spec.Revision", To: "return out != nil"}},
+		CaughtBy: []string{"TestAgentRecordsTheOutcomeOfTheRevisionItReplaces"},
+		Cause:    "want revision 3 and"},
+	{Name: "the reporter records no outcome", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "\t\t\tr.record(ctx, held[i], outcomes[i])\n", To: "\t\t\t_, _ = held[i], outcomes[i]\n"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease", "TestReporterRecordsOnlyARevisionTheOperatorAdmitted"},
+		Cause:    "want"},
+	{Name: "the reporter asks about no candidate", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "held[i], candidates[i] = rel, candidateOf(rel)", To: "held[i] = rel"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease"},
+		Cause:    "asked about"},
+	{Name: "the reporter records an outcome in flight", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: "\tvalue, terminal := terminalOutcome(got.Outcome)\n\tif rel == nil", To: "\tvalue, terminal := terminalOutcome(got.Outcome)\n\tif !terminal {\n\t\tvalue, terminal = loopruntimev1.CandidateFailed, true\n\t}\n\tif rel == nil"}},
+		CaughtBy: []string{"TestReporterRecordsTheTerminalOutcomeOfTheRelease"},
+		Cause:    "recorded for an operation in flight"},
+	{Name: "the reporter records a revision the operator never admitted", Edits: []mutationtest.Edit{
+		{File: "reporter.go", From: " || recorded(rel) || !admitted(rel) {", To: " || recorded(rel) {"}},
+		CaughtBy: []string{"TestReporterRecordsOnlyARevisionTheOperatorAdmitted"},
+		Cause:    "never admitted"},
+	{Name: "an intent of another revision counts as admitted", Edits: []mutationtest.Edit{
+		{File: "outcome.go", From: "return in != nil && in.Epoch == rel.Spec.Epoch && in.Revision == rel.Spec.Revision", To: "_ = in\n\treturn true"}},
+		CaughtBy: []string{"TestReporterRecordsOnlyARevisionTheOperatorAdmitted", "TestAgentReplacesARevisionTheOperatorNeverAdmitted"},
+		Cause:    "never admitted"},
+}
+
+func TestMutationsAreCaught(t *testing.T) {
+	// The agent's tests share one API server per run; one mutant at a time keeps the runs
+	// from competing for the runner's CPUs.
+	mutationtest.RunWith(t, mutationtest.Config{Parallel: 1}, mutants)
+}

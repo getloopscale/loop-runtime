@@ -110,6 +110,31 @@ func (o *recordingOutbox) StatusVersions(_ context.Context, cellID string, uids 
 	return out, nil
 }
 
+type outcomesCall struct {
+	cellID     string
+	candidates []ports.DeliveryCandidate
+}
+
+// CandidateOutcomes answers in_flight for a candidate of revision 1, succeeded with that
+// revision ACTIVE for every other named revision, and none for revision 0.
+func (o *recordingOutbox) CandidateOutcomes(_ context.Context, cellID string, candidates []ports.DeliveryCandidate) ([]ports.DeliveryCandidateOutcome, error) {
+	if err := o.record(outcomesCall{cellID, candidates}); err != nil {
+		return nil, err
+	}
+	out := make([]ports.DeliveryCandidateOutcome, len(candidates))
+	for i, c := range candidates {
+		switch c.Revision {
+		case 0:
+			out[i] = ports.DeliveryCandidateOutcome{Outcome: ports.DeliveryCandidateNone}
+		case 1:
+			out[i] = ports.DeliveryCandidateOutcome{Outcome: ports.DeliveryCandidateInFlight}
+		default:
+			out[i] = ports.DeliveryCandidateOutcome{Outcome: ports.DeliveryCandidateSucceeded, ActiveRevision: c.Revision}
+		}
+	}
+	return out, nil
+}
+
 func (o *recordingOutbox) recorded() []any {
 	o.mu.Lock()
 	defer o.mu.Unlock()
