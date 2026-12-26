@@ -698,6 +698,9 @@ var mutants = []mutationtest.Mutant{
 	{Name: "a revision ended before it was prepared is prepared", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "out.Revision == revision && out.Outcome != loopruntimev1.CandidateSucceeded {", To: "out.Revision == revision && false {"}},
 		CaughtBy: []string{"TestARevisionEndedBeforeItWasPreparedIsNeverPrepared"}, Cause: "RevisionEnded"},
+	{Name: "a settled candidate waits for a resync", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: nextStep}, true, nil\n\t}\n\t// The agent records", To: "\t\treturn reconcile.Result{}, true, nil\n\t}\n\t// The agent records"}},
+		CaughtBy: []string{"TestASettledCandidateQueuesItsReleaseAgain"}, Cause: "asked for no other pass"},
 	{Name: "the operator shares the agent's outcome", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "	status.CandidateOutcome = nil\n", To: "\n"}},
 		CaughtBy: []string{"TestTheOperatorNeverWritesTheAgentsOutcome"}, Cause: "manages candidateOutcome"},

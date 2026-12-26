@@ -183,3 +183,24 @@ func TestTheReconcilerSettlesBeforeItAdmitsTheNextRevision(t *testing.T) {
 		t.Fatalf("record candidate %d confirmed %d, want revision 1 given up and revision 2 the candidate", rec.Candidate, rec.Confirmed)
 	}
 }
+
+// Confirm and Abandon change the roots' record alone, which no watch of the reconciler
+// sees: the pass that settles the candidate asks for the next one itself, so the objects the
+// record held back go out without waiting for another event or a resync.
+func TestASettledCandidateQueuesItsReleaseAgain(t *testing.T) {
+	for _, outcome := range []loopruntimev1.CandidateOutcomeValue{loopruntimev1.CandidateSucceeded, loopruntimev1.CandidateFailed} {
+		t.Run(string(outcome), func(t *testing.T) {
+			f := effectsFor(t, faults{})
+			f.applyRead(t)
+			f.recordOutcome(t, outcome)
+			key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
+			res, done, err := f.applier.Settle(context.Background(), read(t, key))
+			if err != nil || !done {
+				t.Fatalf("settle on %s: done %v, %v; want the step ended", outcome, done, err)
+			}
+			if res.RequeueAfter <= 0 && !res.Requeue {
+				t.Fatalf("settle on %s asked for no other pass (%+v): the release would wait for a resync", outcome, res)
+			}
+		})
+	}
+}
