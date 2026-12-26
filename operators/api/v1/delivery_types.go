@@ -110,7 +110,7 @@ type AuthorizedReferences struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
 type EnvironmentRegistration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -136,6 +136,24 @@ type EnvironmentRegistrationSpec struct {
 	References       AuthorizedReferences `json:"references"`
 	// +optional
 	Tombstone *EnvironmentTombstone `json:"tombstone,omitempty"`
+	// RestoreGeneration is the restore generation of the API database that wrote this spec
+	// (formal/delivery/RestoreCellFence.tla). A restore raises it on every object of the
+	// cell before it reads the cell's evidence, and the admission policy refuses an UPDATE
+	// that lowers it, so a command sent before the restore cannot land after the fence.
+	// Absent reads as 1, the generation of an installation whose API database was never
+	// restored.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	RestoreGeneration int64 `json:"restoreGeneration,omitempty"`
+}
+
+// RestoreGenerationOf is the restore generation a spec field holds: an absent field (0)
+// reads as 1, the generation of an API database never restored.
+func RestoreGenerationOf(field int64) int64 {
+	if field == 0 {
+		return 1
+	}
+	return field
 }
 
 var (
@@ -237,7 +255,7 @@ const EnvironmentReleaseFinalizer = "runtime.getloopscale.com/environment-releas
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Revision",type=integer,JSONPath=`.spec.revision`
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.status) || !has(oldSelf.status.schemaVersion) || (has(self.status) && has(self.status.schemaVersion))",message="status.schemaVersion stays once set: a writer that does not know it may not write or remove the status"
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
 type EnvironmentRelease struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -260,6 +278,12 @@ type EnvironmentReleaseSpec struct {
 	// changed spec without a higher revision.
 	// +kubebuilder:validation:MinLength=1
 	Snapshot []byte `json:"snapshot"`
+	// RestoreGeneration is the restore generation of the command that wrote this spec, or
+	// of the restore's fence (see EnvironmentRegistrationSpec.RestoreGeneration). The
+	// admission policy refuses an UPDATE that lowers it. Absent reads as 1.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	RestoreGeneration int64 `json:"restoreGeneration,omitempty"`
 }
 
 // ReleasePhase is where the cell operator is with the revision of its intent. The

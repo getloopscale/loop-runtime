@@ -231,7 +231,7 @@ func (o *PostgresDeliveryOutbox) Claim(ctx context.Context, cellID string, lease
 			},
 			OperationID: pgtypeUUIDToString(r.OperationID), OperationKind: ports.DeliveryOperationKind(r.OperationKind),
 			ClaimID: pgtypeUUIDToString(r.ClaimID), ClaimExpiresAt: r.ClaimExpiresAt.Time,
-			Snapshot: r.Snapshot,
+			Snapshot: r.Snapshot, RestoreGeneration: r.RestoreGeneration,
 		})
 	}
 	return out, nil

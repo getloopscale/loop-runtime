@@ -48,7 +48,7 @@ func TestCellGatewayHandsEachCellOnlyItsOwnCommands(t *testing.T) {
 	gw := startCellGatewayOn(t, f, "cell-0", "cell-1", retired, "cell-not-registered")
 	// claimAs runs in goroutines too: it reports a failure as a status of 0.
 	claimAs := func(cellID string) (int, []string) {
-		resp, err := gw.client(cellID).Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8}`))
+		resp, err := gw.client(cellID).Post(gw.url+"/v1/cell/commands/claim", "application/json", strings.NewReader(`{"batch":8,"protocol_version":2}`))
 		if err != nil {
 			t.Errorf("claim as %s: %v", cellID, err)
 			return 0, nil

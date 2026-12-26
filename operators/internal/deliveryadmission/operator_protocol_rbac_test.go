@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -316,14 +317,17 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 	if again.UID == "" || again.UID == ns.UID {
 		t.Fatalf("the namespace created again has UID %q, the one gone before %q", again.UID, ns.UID)
 	}
+	// The release binding leaves the namespace out once the API server's namespace cache shows
+	// the cleanup label; until the namespace is deleted, only the deletion policy refuses the
+	// namespace controller.
 	deadline := time.Now().Add(propagationDeadline)
 	for {
-		err := namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll)
-		if err == nil {
+		v := classify(namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1), client.DryRunAll))
+		if v.policy == recordsDeletionPolicy && strings.Contains(v.detail, notBeingDeleted) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the namespace controller cannot delete a release in a namespace marked for cleanup: %v", err)
+			t.Fatalf("the namespace controller's DELETE in a namespace marked for cleanup is refused by another than the deletion policy: %s", v)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -337,6 +341,13 @@ func TestNamespaceControllerDeletesALateReleaseInANamespaceMarkedForCleanup(t *t
 			t.Errorf("deciding the CREATE of %s, the cleanup admission read the namespaces with UIDs %v from the API server, want only the one created again, %s (the one gone before: %s)", key, read, again.UID, ns.UID)
 		}
 	}
+	// The operator deletes the namespace it created for cleanup, and the namespace controller
+	// deletes the late release.
+	if err := c.operator.Delete(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	c.awaitNamespaceDeletionSeen(t, name, "r1")
+	expectAllowed(t, "the namespace controller deletes the late release", namespaceController.Delete(ctx, release(name, "r1", tenantA, 1, 1)))
 }
 
 // cleanupRefusal is how the API server reports the cleanup admission's refusal of a write in
@@ -515,17 +526,15 @@ func (c *cell) serveCleanupWrites(t *testing.T) *sentCreates {
 func (c *cell) leaveUnderName(t *testing.T, ns *corev1.Namespace, lateRelease bool) {
 	t.Helper()
 	ctx := context.Background()
-	gone := []client.Object{&loopruntimev1.CellEnvironment{}}
-	if !lateRelease {
-		gone = append(gone, &loopruntimev1.EnvironmentRelease{})
-	}
-	for _, obj := range gone {
-		if err := c.admin.DeleteAllOf(ctx, obj, client.InNamespace(ns.Name)); err != nil {
-			t.Fatalf("empty namespace %s: %v", ns.Name, err)
-		}
-	}
 	if err := c.admin.Delete(ctx, ns); err != nil {
 		t.Fatal(err)
+	}
+	// Only the namespace controller deletes a release, once the namespace is going away.
+	if !lateRelease {
+		c.emptyReleasesAsNamespaceController(t, ns.Name)
+	}
+	if err := c.admin.DeleteAllOf(ctx, &loopruntimev1.CellEnvironment{}, client.InNamespace(ns.Name)); err != nil {
+		t.Fatalf("empty namespace %s: %v", ns.Name, err)
 	}
 	current := &corev1.Namespace{}
 	if err := c.admin.Get(ctx, client.ObjectKeyFromObject(ns), current); err != nil {

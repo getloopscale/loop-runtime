@@ -51,6 +51,14 @@ spec:
       expression: "request.operation == 'DELETE' ? oldObject : object"
     - name: specChanged
       expression: "request.operation == 'CREATE' || (request.operation == 'UPDATE' && object.spec != oldObject.spec)"
+    # What the release says, without the restore generation: the restore's fence raises the
+    # generation of a release and changes nothing else, under its revision and epoch.
+    - name: contentChanged
+      expression: >-
+        request.operation == 'CREATE' ||
+        (request.operation == 'UPDATE' &&
+          (object.spec.identity != oldObject.spec.identity || object.spec.epoch != oldObject.spec.epoch ||
+           object.spec.revision != oldObject.spec.revision || object.spec.snapshot != oldObject.spec.snapshot))
     - name: metadataBytes
       expression: >-
         (has(object.metadata.labels) ? object.metadata.labels.map(k, size(bytes(k)) + size(bytes(object.metadata.labels[k]))).sum() : 0) +
@@ -73,11 +81,24 @@ spec:
     - expression: "variables.release.spec.identity == params.spec.identity"
       message: "The release names another tenant, project or environment than the namespace's registration."
       reason: Forbidden
-    - expression: "!variables.specChanged || object.spec.epoch == params.spec.epoch"
+    - expression: "!variables.contentChanged || object.spec.epoch == params.spec.epoch"
       messageExpression: "'The release is for epoch ' + string(object.spec.epoch) + ' but the cell authorizes epoch ' + string(params.spec.epoch) + '.'"
       reason: Forbidden
-    - expression: "request.operation != 'UPDATE' || !variables.specChanged || object.spec.revision > oldObject.spec.revision"
+    - expression: "request.operation != 'UPDATE' || !variables.contentChanged || object.spec.revision > oldObject.spec.revision"
       message: "A changed release spec must carry a higher revision."
+      reason: Invalid
+    # The restore fence (formal/delivery/RestoreCellFence.tla): restoreGeneration never goes
+    # down, compared with the stored object the write replaces. A server-side apply by the
+    # agent's field manager that leaves the field out removes it, so an agent built before the
+    # field cannot write over a fenced release. Absent counts as 1.
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=
+        (has(oldObject.spec.restoreGeneration) ? oldObject.spec.restoreGeneration : 1)
+      messageExpression: >-
+        'A release keeps or raises its restore generation: this write takes it from ' +
+        string(has(oldObject.spec.restoreGeneration) ? oldObject.spec.restoreGeneration : 1) + ' to ' +
+        (has(object.spec.restoreGeneration) ? string(object.spec.restoreGeneration) : '1 (absent)') + '.'
       reason: Invalid
     # The status bounds of the release (operators/api/v1, MaxReleaseMetadataBytes) keep the
     # whole object under one etcd request only while its labels and annotations stay within
@@ -706,5 +727,81 @@ metadata:
   name: loop-runtime-no-httpscaledobjects
 spec:
   policyName: loop-runtime-no-httpscaledobjects
+  validationActions: [Deny]
+---
+# No one deletes an EnvironmentRelease or an EnvironmentRegistration but the namespace
+# controller emptying a namespace that is going away (#1309). They are the cell's evidence of
+# what the API database sent and its fence: a restore of that database raises
+# restoreGeneration on both and then reads them to judge each environment
+# (formal/delivery/RestoreCellFence.tla). A deleted release would turn "the cell is ahead"
+# into "the cell holds nothing", and a registration deleted and created again would come back
+# without the fence. An environment's deletion is the tombstone on its registration, which
+# stays; the barrier then deletes the namespace, and the release goes with it. The policy has
+# no parameter, so it still decides once the namespace's CellEnvironment is gone. A release
+# stored under the name of a namespace that no longer exists is answered "namespace not
+# found" before any policy decides; it is removed through a namespace created again for
+# cleanup (#1202), when that namespace is deleted. Kubernetes
+# runs the namespace controller as its own ServiceAccount, or as kube-controller-manager
+# without --use-service-account-credentials (B33).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-delivery-records-deletion
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["environmentreleases", "environmentregistrations"]
+  validations:
+    - expression: >-
+        request.userInfo.username in ['system:serviceaccount:kube-system:namespace-controller', 'system:kube-controller-manager'] &&
+        has(namespaceObject.metadata.deletionTimestamp)
+      messageExpression: >-
+        'Only the namespace controller deletes this ' + request.kind.kind + ', while its namespace goes away; ' +
+        request.userInfo.username + ' asked' +
+        (has(namespaceObject.metadata.deletionTimestamp) ? '.' : ' in a namespace that is not being deleted.')
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-delivery-records-deletion
+spec:
+  policyName: loop-runtime-delivery-records-deletion
+  validationActions: [Deny]
+---
+# restoreGeneration of a registration never goes down (see the release policy). The
+# registration lives in the platform namespace and has no parameter.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-environment-registration-restore-generation
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["environmentregistrations"]
+  validations:
+    - expression: >-
+        (has(object.spec.restoreGeneration) ? object.spec.restoreGeneration : 1) >=
+        (has(oldObject.spec.restoreGeneration) ? oldObject.spec.restoreGeneration : 1)
+      messageExpression: >-
+        'A registration keeps or raises its restore generation: this write takes it from ' +
+        string(has(oldObject.spec.restoreGeneration) ? oldObject.spec.restoreGeneration : 1) + ' to ' +
+        (has(object.spec.restoreGeneration) ? string(object.spec.restoreGeneration) : '1 (absent)') + '.'
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-environment-registration-restore-generation
+spec:
+  policyName: loop-runtime-environment-registration-restore-generation
   validationActions: [Deny]
 {{- end }}
