@@ -29,11 +29,9 @@ chartDigests:
   karpenter-crd:
     "1.15.5": "@sha256:c32b36c06b0e837caf3bf4957400de96a9e60054d682fc0461a37c71d2e511b9"
   keda:
-    "2.16.1": "@sha256:d8a77f4760e56a24bc54501d6e03feeb9dfa534d92299b443a62e4230eb3cb70"
     "2.21.2": "@sha256:99fa304e9c5fac7514db997b8f9a8fba4fd30bedab36d10df92f7125e2bffdb9"
   keda-add-ons-http:
     "0.16.0": "@sha256:65fa55a08c8e4456eb6767809772c6945361c4807f5605dfa71aaa19e3631cd4"
-    "0.8.0": "@sha256:b20675fc2533ee6597fcd73d9406cb01e9d2f986ccf8f71c7c06ecb4d76282f6"
   kratos:
     "0.61.0": "@sha256:a4ac724f678ed1494d79f421e15c23a6a454a46548f7cdc3282fd603f394f468"
   kube-state-metrics:
