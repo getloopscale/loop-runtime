@@ -42,8 +42,14 @@ type vault struct {
 	applied    string
 	deletes    int
 	restoreErr error
+	restores   int
 	// skipUpload makes the CronJob run without uploading anything.
 	skipUpload bool
+	// copyShort and copyExtra are bytes the copy into the scratch server loses or gains;
+	// copyCorrupt makes its SHA256SUMS fail to match.
+	copyShort, copyExtra int64
+	copyCorrupt          bool
+	checkErr             error
 }
 
 func newVault() *vault {
@@ -70,6 +76,7 @@ func (v *vault) Bao(_ context.Context, pod, token string, args ...string) (strin
 		if token != "scratch-token" {
 			return "", errors.New("permission denied")
 		}
+		v.restores++
 		if v.restoreErr != nil {
 			return "", v.restoreErr
 		}
@@ -105,6 +112,26 @@ func (v *vault) CopySnapshot(_ context.Context, key, _, _ string) error {
 	return nil
 }
 
+// CheckCopy reports the copied snapshot: the bucket's size, less what the copy lost and
+// plus what it gained, and sums that match only a copy that lost nothing and is not corrupt.
+func (v *vault) CheckCopy(context.Context, string, string) (CopyCheck, error) {
+	if v.checkErr != nil {
+		return CopyCheck{}, v.checkErr
+	}
+	var size int64
+	for _, o := range v.listing {
+		if o.Key == v.copied {
+			size = o.Size
+		}
+	}
+	sums := v.copyShort == 0 && !v.copyCorrupt
+	check := CopyCheck{Bytes: size - v.copyShort + v.copyExtra, SumsMatch: sums}
+	if !sums {
+		check.Detail = "tar: short read"
+	}
+	return check, nil
+}
+
 func (v *vault) Apply(_ context.Context, m []byte) error { v.applied = string(m); v.scratchUp = true; return nil }
 
 func (v *vault) WaitReady(context.Context, string, time.Duration) error { return nil }
@@ -126,7 +153,7 @@ func TestRunRestoresTheMarkerWrittenBeforeTheSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if !report.MarkerRecovered || report.Snapshot == "" || report.SnapshotBytes != 92888 {
+	if !report.MarkerRecovered || report.Snapshot == "" || report.SnapshotBytes != 92888 || report.CopiedBytes != 92888 {
 		t.Errorf("report = %+v, want the marker recovered from the uploaded snapshot", report)
 	}
 	if v.scratchUp {
@@ -187,6 +214,71 @@ func TestRunRemovesTheScratchServerWhenTheRestoreFails(t *testing.T) {
 	}
 	if v.scratchUp {
 		t.Error("the scratch server is still there after a failed restore")
+	}
+}
+
+func TestRunRefusesACopyShorterThanTheSnapshot(t *testing.T) {
+	v := newVault()
+	v.copyShort = 4000
+	report, err := Run(context.Background(), v, opts(v))
+	if !errors.Is(err, ErrIncompleteCopy) {
+		t.Fatalf("Run = %v, want ErrIncompleteCopy", err)
+	}
+	for _, want := range []string{"88888 bytes", "92888 bytes", "tar: short read"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Run = %v, want it to name %q", err, want)
+		}
+	}
+	if v.restores != 0 {
+		t.Errorf("snapshot restore ran %d times on a copy that does not match the bucket", v.restores)
+	}
+	if report.MarkerRecovered || report.CopiedBytes != 88888 {
+		t.Errorf("report = %+v, want the copied bytes and no marker", report)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after a failed copy")
+	}
+}
+
+func TestRunRefusesACopyOfAnotherSizeEvenWhenItsSumsMatch(t *testing.T) {
+	v := newVault()
+	v.copyExtra = 12
+	_, err := Run(context.Background(), v, opts(v))
+	if !errors.Is(err, ErrIncompleteCopy) || !strings.Contains(err.Error(), "92900 bytes") {
+		t.Fatalf("Run = %v, want ErrIncompleteCopy naming the 92900 bytes that arrived", err)
+	}
+	if v.restores != 0 {
+		t.Errorf("snapshot restore ran %d times on a copy of another size", v.restores)
+	}
+}
+
+func TestRunRefusesACopyWhoseSumsDoNotMatch(t *testing.T) {
+	v := newVault()
+	v.copyCorrupt = true
+	_, err := Run(context.Background(), v, opts(v))
+	if !errors.Is(err, ErrIncompleteCopy) || !strings.Contains(err.Error(), "SHA256SUMS") {
+		t.Fatalf("Run = %v, want ErrIncompleteCopy naming SHA256SUMS", err)
+	}
+	if v.restores != 0 {
+		t.Errorf("snapshot restore ran %d times on a copy whose sums do not match", v.restores)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after a failed copy")
+	}
+}
+
+func TestRunStopsWhenTheCopyCannotBeChecked(t *testing.T) {
+	v := newVault()
+	v.checkErr = errors.New("the copy check gave no size or no sums")
+	_, err := Run(context.Background(), v, opts(v))
+	if err == nil || !strings.Contains(err.Error(), "the copy check gave no size or no sums") {
+		t.Fatalf("Run = %v, want the check's error", err)
+	}
+	if v.restores != 0 {
+		t.Errorf("snapshot restore ran %d times on a copy nobody checked", v.restores)
+	}
+	if v.scratchUp {
+		t.Error("the scratch server is still there after a failed check")
 	}
 }
 
