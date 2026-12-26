@@ -3,7 +3,7 @@
 
 package integration
 
-// The deletion of an environment through the delivery outbox (migration 000116;
+// The deletion of an environment through the delivery outbox (migration delivery_environment_deletion;
 // formal/delivery/DeliveryProtocol.tla Delete and ConfirmDeleted). The worker records the
 // deletion and the cells confirm it, both on the worker pool, as the deletion step of a
 // project and the cell gateway do. What the deletion writes is read back from the tables.
@@ -734,7 +734,7 @@ func TestDeliveryDeletionRollbackRefusesWhileADeletionIsRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, migrationStatements(t, "000116_delivery_environment_deletion.down.sql")); pgCode(err) != "55000" {
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000120_delivery_environment_deletion.down.sql")); pgCode(err) != "55000" {
 		t.Fatalf("the rollback with a deletion recorded: %v, want 55000", err)
 	}
 }

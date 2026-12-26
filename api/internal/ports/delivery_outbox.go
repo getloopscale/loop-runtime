@@ -99,7 +99,7 @@ var (
 	// hex SHA-256 or a negative delay. Sending it again cannot succeed.
 	ErrDeliveryInvalidRequest = errors.New("the delivery request is malformed")
 	// ErrDeliveryEnvironmentDeleting is returned for a revision of an environment whose
-	// deletion is recorded (migration 000116): nothing is delivered to it after its deletion.
+	// deletion is recorded (migration delivery_environment_deletion): nothing is delivered to it after its deletion.
 	ErrDeliveryEnvironmentDeleting = errors.New("the delivery environment is being deleted")
 	// ErrDeliveryWorkerCallNotAlone is returned when the worker calls a delivery function
 	// in a transaction that already wrote or locked a row. Each of the worker's calls runs
@@ -268,7 +268,7 @@ type DeliveryCellState struct {
 }
 
 // DeliveryDeletionRequest asks for the deletion of an environment in every cell that may
-// hold it (migration 000116).
+// hold it (migration delivery_environment_deletion).
 type DeliveryDeletionRequest struct {
 	TenantID       string
 	EnvironmentUID string

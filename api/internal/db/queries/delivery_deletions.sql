@@ -1,5 +1,5 @@
 -- queries/delivery_deletions.sql: the deletion of an environment through the delivery
--- outbox (migration 000116, #1247). The writes are calls to the migration's functions.
+-- outbox (migration delivery_environment_deletion, #1247). The writes are calls to the migration's functions.
 
 -- name: RecordDeliveryDeletion :one
 -- Records the environment's deletion, or returns the one recorded. Raises LD001, LD002,

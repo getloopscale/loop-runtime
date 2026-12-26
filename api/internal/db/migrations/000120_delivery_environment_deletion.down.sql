@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Takes back 000116. It refuses to run while any deletion is recorded: the outbox before
--- 000116 has no way to carry it, and dropping it would let the environment take revisions
+-- Takes this migration back. It refuses to run while any deletion is recorded: the outbox before
+-- this migration has no way to carry it, and dropping it would let the environment take revisions
 -- again after its deletion.
 BEGIN;
 

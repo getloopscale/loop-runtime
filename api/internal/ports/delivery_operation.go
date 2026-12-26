@@ -35,7 +35,7 @@ var DeliveryTransitions = []DeliveryTransition{
 // events.FailureReason: a failure takes one of the failure codes, a cancellation
 // CANCELLED_BY_USER or, when the environment's deletion ends it, ENVIRONMENT_DELETED, a
 // supersession SUPERSEDED, and a success none. The schema holds the same sets
-// (delivery_reason_code_fits, migrations 000106 and 000116).
+// (delivery_reason_code_fits, migrations 000106 and delivery_environment_deletion).
 
 // DeliveryOperationRequest starts an operation: the revision it records and what the
 // operation's terminal event says of it.

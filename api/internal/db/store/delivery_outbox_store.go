@@ -70,7 +70,7 @@ var supportedDeliveryOperations = map[ports.DeliveryOperationKind]bool{
 // LD007 is a worker's call in a transaction that already held another (migration 000098).
 // LD020 is an environment that left Serving after a database restore (migration 000104).
 // LD040 is a revision of an environment whose deletion is recorded, and LD043 the failure
-// of one of its retirements, which end only by their confirmation (migration 000116).
+// of one of its retirements, which end only by their confirmation (migration delivery_environment_deletion).
 var deliveryFunctionErrors = map[string]error{
 	"LD001": ports.ErrDeliveryEnvironmentNotFound,
 	"LD002": ports.ErrDeliveryOperationConflict,

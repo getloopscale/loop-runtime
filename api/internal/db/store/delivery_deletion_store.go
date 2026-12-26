@@ -13,7 +13,7 @@ import (
 )
 
 // RecordDeletion records the deletion of an environment in every cell that may hold it
-// (migration 000116, delivery_record_deletion; formal/delivery/DeliveryProtocol.tla Delete).
+// (migration delivery_environment_deletion, delivery_record_deletion; formal/delivery/DeliveryProtocol.tla Delete).
 // It runs on the worker pool, as one statement the database commits. In it the operation
 // in flight ends as cancelled (ENVIRONMENT_DELETED) with its terminal event, the deletion
 // takes the environment's next revision, every pending command is superseded, and each cell
@@ -57,7 +57,7 @@ func (o *PostgresDeliveryOutbox) RecordDeletion(ctx context.Context, in ports.De
 }
 
 // ConfirmRetirement records that the cell removed what it held of the environment of a
-// claimed retire command (migration 000116, delivery_confirm_retirement;
+// claimed retire command (migration delivery_environment_deletion, delivery_confirm_retirement;
 // DeliveryProtocol.tla ConfirmDeleted). It runs on the worker pool, as one statement. The
 // claim must be the current, unexpired claim of a pending retire command of the cell
 // (ErrDeliveryClaimNotCurrent); an apply is acknowledged with what the agent read back,

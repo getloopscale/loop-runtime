@@ -95,7 +95,7 @@ type RecordDeliveryDeletionRow struct {
 }
 
 // queries/delivery_deletions.sql: the deletion of an environment through the delivery
-// outbox (migration 000116, #1247). The writes are calls to the migration's functions.
+// outbox (migration delivery_environment_deletion, #1247). The writes are calls to the migration's functions.
 // Records the environment's deletion, or returns the one recorded. Raises LD001, LD002,
 // LD006 or LD020.
 func (q *Queries) RecordDeliveryDeletion(ctx context.Context, db DBTX, arg RecordDeliveryDeletionParams) (RecordDeliveryDeletionRow, error) {
