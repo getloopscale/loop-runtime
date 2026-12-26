@@ -1,0 +1,43 @@
+# Cases for `promtool test rules`, run by TestCriticalAlertsFireUnderPromtool: the critical
+# alert on the edge resolver's index age (api/cmd/edge-resolver). One case makes it fire and one
+# keeps it silent.
+rule_files:
+  - rules/edge-resolver.yml
+evaluation_interval: 1m
+tests:
+  # LoopEdgeResolverRefusesEveryHost: an hour without a read, or no read since it started.
+  - interval: 1m
+    input_series:
+      - series: 'loop_edge_resolver_index_age_seconds{job="edge-resolver",instance="127.0.0.1:9182"}'
+        values: '3540+60x5'
+      - series: 'loop_edge_resolver_index_age_seconds{job="edge-resolver",instance="10.0.0.7:9182"}'
+        values: '-1x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LoopEdgeResolverRefusesEveryHost
+        exp_alerts:
+          - exp_labels:
+              job: "edge-resolver"
+              instance: "127.0.0.1:9182"
+              severity: "critical"
+            exp_annotations:
+              summary: "The edge resolver refuses every custom domain"
+              description: "The edge resolver 127.0.0.1:9182 has no read of the routes store younger than an hour, so every custom domain it answers for is refused: no certificate and no traffic."
+              runbook: "Read the resolver's log (journalctl -u loop-runtime-edge-resolver on the staging host, the edge-resolver container of the loop-edge pods): it names the error of each failed read. Check the store answers for its credentials."
+          - exp_labels:
+              job: "edge-resolver"
+              instance: "10.0.0.7:9182"
+              severity: "critical"
+            exp_annotations:
+              summary: "The edge resolver refuses every custom domain"
+              description: "The edge resolver 10.0.0.7:9182 has no read of the routes store younger than an hour, so every custom domain it answers for is refused: no certificate and no traffic."
+              runbook: "Read the resolver's log (journalctl -u loop-runtime-edge-resolver on the staging host, the edge-resolver container of the loop-edge pods): it names the error of each failed read. Check the store answers for its credentials."
+  # LoopEdgeResolverRefusesEveryHost: stays silent at 59 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'loop_edge_resolver_index_age_seconds{job="edge-resolver",instance="127.0.0.1:9182"}'
+        values: '3300+60x4'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LoopEdgeResolverRefusesEveryHost
+        exp_alerts: []

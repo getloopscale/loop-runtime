@@ -12,8 +12,8 @@
 #   EDGE_PLATFORM_DOMAIN  the platform's zone; no name under it gets a certificate on demand
 #   EDGE_CONTENT_DOMAIN   the zone customer content is served from (tenant apps, shared
 #                         artifacts); no name under it gets a certificate on demand either
-#   EDGE_API_HOST       the API's public hostname, where the route lookup is asked
-#   EDGE_ASK_PORT       the loopback port of the site that asks it
+#   EDGE_ASK_PORT       the loopback port of the site that asks which cell serves a host
+#   EDGE_RESOLVER_PORT  the loopback port of the edge resolver, which answers it
 #   EDGE_CELL_ORIGINS   a file with one "<cell> <DNSName of its ALB>" line per cell
 #
 # How a request reaches the right backend. The emulator serves an ALB at its own endpoint
@@ -34,27 +34,25 @@
 }
 
 # Answers whether a host is a tenant's active custom domain: 200 with the cell that serves
-# it in X-Loop-Runtime-Cell, or the API's refusal. Caddy asks it before it issues a certificate
+# it in X-Loop-Runtime-Cell, or a refusal. Caddy asks it before it issues a certificate
 # (?domain=<host>), and the custom domain site asks it for every request.
+#
+# The edge resolver beside Caddy answers (api/cmd/edge-resolver, the unit
+# loop-runtime-edge-resolver.service): it reads the routes store the API publishes to, so a
+# custom domain keeps its certificate and its traffic while the API is down (#1632). Read
+# through an outage, its last good copy serves for at most an hour; past that it refuses
+# every host.
 #
 # The address names no host. forward_auth passes the viewer's Host on, and a request whose
 # Host no site names gets an empty 200 from Caddy: with a host here, every request to the
 # custom domain site passed as allowed and carried no cell.
 http://:{$EDGE_ASK_PORT} {
 	bind 127.0.0.1
-	# The lookup also knows the platform's own hosts. Those have their sites above and
+	# The store also holds the platform's own hosts. Those have their sites above and
 	# below; a name under the zone that reaches this one is not public.
 	@platform expression `{query.domain}.endsWith(".{$EDGE_PLATFORM_DOMAIN}") || {query.domain}.endsWith(".{$EDGE_CONTENT_DOMAIN}")`
 	respond @platform 404
-	rewrite * /internal/edge/route?{query}
-	reverse_proxy {$EDGE_ORIGIN} {
-		header_up Host {$EDGE_ALB_DNS_NAME}
-		header_up X-Forwarded-Host {$EDGE_API_HOST}
-		header_up Authorization "Bearer {file.{$CREDENTIALS_DIRECTORY}/route-token}"
-		transport http {
-			tls_trust_pool file {$EDGE_ORIGIN_CA}
-		}
-	}
+	reverse_proxy 127.0.0.1:{$EDGE_RESOLVER_PORT}
 }
 
 {$EDGE_HOSTS} {

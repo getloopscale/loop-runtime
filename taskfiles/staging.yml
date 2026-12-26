@@ -93,8 +93,12 @@ vars:
   # (tenant apps, shared artifacts) is served from.
   EDGE_PLATFORM_DOMAIN: getloopscale.com
   EDGE_CONTENT_DOMAIN: getloopscale.app
-  EDGE_API_HOST: api.staging.getloopscale.com
   EDGE_ASK_PORT: 9180
+  # The edge resolver beside Caddy (api/cmd/edge-resolver): /ask and /healthz on loopback,
+  # and /metrics where core's Prometheus agent reaches it from the VPC's network. ufw keeps
+  # the metrics port off the internet (host:firewall).
+  EDGE_RESOLVER_PORT: 9181
+  EDGE_RESOLVER_METRICS_PORT: 9182
   # Workspace files: the host the browser reaches the bucket at through presigned URLs, under
   # the content zone, and the one origin allowed to call it. The Caddyfile's S3 site passes
   # nothing else to the emulator.
@@ -769,16 +773,24 @@ tasks:
         install -d -m 0755 /etc/loop-runtime-edge
         EDGE_KVS_ARN="$kvs_arn" EDGE_CLUSTER_PREFIX=loop-runtime-staging- EDGE_ORIGINS_FILE=/etc/loop-runtime-edge/cell-origins \
           /usr/local/lib/loop-runtime-staging/apps-origins.sh
-        # The bearer of the API's route lookup. A rebuild generates a new one, so it is read
-        # on every run; it reaches Caddy as a credential, never through edge.env.
-        kubectl --context core -n loop-runtime-system get secret loop-runtime-edge-route-token \
-          -o jsonpath='{.data.LOOP_RUNTIME_EDGE_ROUTE_TOKEN}' | base64 -d | install -m 0600 /dev/stdin /etc/loop-runtime-edge/route-token
-        [ -s /etc/loop-runtime-edge/route-token ] || { echo "the secret loop-runtime-edge-route-token holds no LOOP_RUNTIME_EDGE_ROUTE_TOKEN" >&2; exit 1; }
         # Caddy opens one site block for `{$EDGE_HOSTS}` and takes ", " between site
         # addresses, not a bare comma.
         hosts=$(echo "{{.EDGE_HOSTS}}" | sed 's/,/, /g')
         install -d -m 0755 /etc/loop-runtime-edge
         install -m 0644 "$AWS_CA_BUNDLE" /etc/loop-runtime-edge/emulator-ca.pem
+        # The edge resolver, which the Caddyfile's ask site sends Caddy's questions to. It reads the
+        # store the API publishes the routes to, with the emulator's keys of this rebuild, so it
+        # is restarted on every run. The Caddyfile that asks it is installed only once it has
+        # read the store: a failure here leaves the edge on its previous configuration.
+        cat >/etc/loop-runtime-edge/resolver.env <<EOF
+        EDGE_RESOLVER_KVS_ARN=$kvs_arn
+        EDGE_RESOLVER_LISTEN=127.0.0.1:{{.EDGE_RESOLVER_PORT}}
+        EDGE_RESOLVER_METRICS_LISTEN=0.0.0.0:{{.EDGE_RESOLVER_METRICS_PORT}}
+        AWS_REGION=us-east-1
+        AWS_ENDPOINT_URL=https://localhost:{{.EMULATOR_PORT}}
+        AWS_CA_BUNDLE=/etc/loop-runtime-edge/emulator-ca.pem
+        EOF
+        EDGE_RESOLVER_RESTART=1 bash infra/staging/edge/resolver.sh "$PWD"
         install -m 0644 infra/staging/edge/Caddyfile /etc/loop-runtime-edge/Caddyfile
         cat >/etc/loop-runtime-edge/edge.env <<EOF
         EDGE_BIND_ADDRESS=$public
@@ -789,8 +801,8 @@ tasks:
         EDGE_APPS_DOMAIN={{.EDGE_APPS_DOMAIN}}
         EDGE_PLATFORM_DOMAIN={{.EDGE_PLATFORM_DOMAIN}}
         EDGE_CONTENT_DOMAIN={{.EDGE_CONTENT_DOMAIN}}
-        EDGE_API_HOST={{.EDGE_API_HOST}}
         EDGE_ASK_PORT={{.EDGE_ASK_PORT}}
+        EDGE_RESOLVER_PORT={{.EDGE_RESOLVER_PORT}}
         EDGE_CELL_ORIGINS=/etc/loop-runtime-edge/cell-origins
         EDGE_S3_HOST={{.EDGE_S3_HOST}}
         EDGE_S3_BUCKET=$s3_bucket
@@ -804,7 +816,6 @@ tasks:
         trap 'rm -rf "$creds"' EXIT
         ln -s /var/lib/loop-runtime-edge-certificate/certificates/_.{{.EDGE_APPS_DOMAIN}}.crt "$creds/apps.crt"
         ln -s /var/lib/loop-runtime-edge-certificate/certificates/_.{{.EDGE_APPS_DOMAIN}}.key "$creds/apps.key"
-        ln -s /etc/loop-runtime-edge/route-token "$creds/route-token"
         (set -a; . /etc/loop-runtime-edge/edge.env; CREDENTIALS_DIRECTORY="$creds" caddy validate --config /etc/loop-runtime-edge/Caddyfile --adapter caddyfile >/dev/null)
         install -m 0644 infra/staging/systemd/loop-runtime-edge.service infra/staging/systemd/loop-runtime-edge-certificate.service \
           infra/staging/systemd/loop-runtime-edge-certificate.timer /etc/systemd/system/

@@ -79,6 +79,11 @@ EDGE_APPLY_CMD="${DEPLOY_EDGE_APPLY_CMD:-}"
 EDGE_ORIGIN_CA="${DEPLOY_EDGE_ORIGIN_CA:-/etc/loop-runtime-edge/emulator-ca.pem}"
 EMULATOR_CA="${DEPLOY_EMULATOR_CA:-/var/lib/aws-emulator/.aws/emulator/9597/ca.pem}"
 EDGE_SETUP_CMD="${DEPLOY_EDGE_SETUP_CMD:-task staging:edge}"
+# The edge resolver's unit, which only `task staging:edge` sets up (with resolver.env), and the
+# command that runs the commit's resolver, given the checkout. Empty: the checkout's
+# infra/staging/edge/resolver.sh.
+EDGE_RESOLVER_UNIT="${DEPLOY_EDGE_RESOLVER_UNIT:-/etc/systemd/system/loop-runtime-edge-resolver.service}"
+EDGE_RESOLVER_CMD="${DEPLOY_EDGE_RESOLVER_CMD:-}"
 DB_ENTRY_DIR="${DEPLOY_DB_ENTRY_DIR:-/usr/local/lib/loop-runtime-staging}"
 DB_ENTRY_APPLY_CMD="${DEPLOY_DB_ENTRY_APPLY_CMD:-task staging:db-entry}"
 # The command that loads the commit's alert rules into the metrics store, run from the checkout.
@@ -333,11 +338,27 @@ if (cd "$CHECKOUT" && STAGING_STATE_VALUES="$STATE_DIR/state-values.json" $PLATF
   # `task staging:edge` after the platform, so a rebuild whose platform failed left the edge on
   # the previous emulator, and every page of staging answered 502 while deploys succeeded
   # (#383). A CA that differs from the emulator's means exactly that: the edge is set up again.
+  # An edge set up before the edge resolver existed has none, and the commit's Caddyfile asks
+  # it: that edge is set up again too.
+  edge_stale=""
   if [[ -f "$EDGE_ORIGIN_CA" && -f "$EMULATOR_CA" ]] && ! cmp -s "$EDGE_ORIGIN_CA" "$EMULATOR_CA"; then
-    log "$short: the edge trusts a previous emulator's CA; setting the edge up again"
+    edge_stale="the edge trusts a previous emulator's CA"
+  elif [[ -f "$CHECKOUT/infra/staging/edge/resolver.sh" && ! -f "$EDGE_RESOLVER_UNIT" ]]; then
+    edge_stale="the edge has no edge resolver"
+  fi
+  if [[ -n "$edge_stale" ]]; then
+    log "$short: $edge_stale; setting the edge up again"
     if ! (cd "$CHECKOUT" && $EDGE_SETUP_CMD) >>"$deploy_log" 2>&1; then
       status "$sha" failure "the edge could not be set up again"
       fail "$short: the edge could not be set up again after a rebuild; see $deploy_log"
+    fi
+  fi
+  # The edge resolver is the commit's: its code may have changed with it. resolver.sh
+  # replaces and restarts it only when it changed, and ends once it has read the routes store.
+  if [[ -f "$CHECKOUT/infra/staging/edge/resolver.sh" ]]; then
+    if ! ${EDGE_RESOLVER_CMD:-bash $CHECKOUT/infra/staging/edge/resolver.sh} "$CHECKOUT" >>"$deploy_log" 2>&1; then
+      status "$sha" failure "the edge resolver did not start"
+      fail "$short: the edge resolver did not start; see $deploy_log"
     fi
   fi
   # The edge runs on this host, outside the clusters, and only `task staging:edge` set it
