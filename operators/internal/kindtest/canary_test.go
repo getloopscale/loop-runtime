@@ -496,7 +496,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	settle(t, s.w)
 
 	pod := schema.GroupVersionKind{Version: "v1", Kind: "Pod"}
-	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80, EntryPoint: "websecure",
+	p := canary.Promotion{Namespace: s.ns, Name: "web", Confirmed: confirmed, Candidate: candidate, Port: 80, EntryPoint: "websecure", Steps: []int64{0, 20, 50, 100},
 		ConfirmedWorkload: canary.Workload{GVK: pod, Name: confirmed}, CandidateWorkload: canary.Workload{GVK: pod, Name: candidate},
 		Rule: "Host(`" + hostOf("web") + "`)"}
 	newCanary := func(r canary.Routers) *canary.Canary {
@@ -563,7 +563,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 		t.Fatal(err)
 	}
 	if st.VerifiedGeneration == st.Generation {
-		t.Fatalf("the recovery certified %d while router %s had not installed the recreated object: %+v", canary.Steps[st.Verified], held.Name, st)
+		t.Fatalf("the recovery certified %d while router %s had not installed the recreated object: %+v", p.Steps[st.Verified], held.Name, st)
 	}
 
 	// The replica catches up; the next verification of 20 passes the routers and is held.
@@ -634,7 +634,7 @@ func TestCanaryRecoversFromMissingWeightedService(t *testing.T) {
 	recovery := append(append(append([]canary.Decision{}, second.taken...), lateTaken...), third.taken...)
 	for _, dec := range recovery {
 		if (dec.Kind == canary.Publish || dec.Kind == canary.Verify) && dec.Step != 1 {
-			t.Fatalf("the recovery published or verified step %d before it resumed: %v", canary.Steps[dec.Step], recovery)
+			t.Fatalf("the recovery published or verified step %d before it resumed: %v", p.Steps[dec.Step], recovery)
 		}
 	}
 	checkShares(t, s, l, candidate, every(20))
@@ -664,7 +664,7 @@ func waitServes(t *testing.T, s *served, p canary.Promotion, step int, generatio
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the routers do not serve step %d within two minutes: %v", canary.Steps[step], err)
+			t.Fatalf("the routers do not serve step %d within two minutes: %v", p.Steps[step], err)
 		}
 		time.Sleep(time.Second)
 	}
