@@ -47,7 +47,7 @@ type trace struct {
 }
 
 func newTrace(t *testing.T) *trace {
-	return &trace{t: t, w: &world{step: -1, served: -1}, s: Started(Identity{})}
+	return &trace{t: t, w: &world{step: -1, served: -1}, s: Started(Identity{}, testLast)}
 }
 
 func (tr *trace) step() Decision {
@@ -111,11 +111,11 @@ func (tr *trace) followsTheModel() {
 		recovering := s.Phase != PhaseProgress
 		switch {
 		case d.Kind == Publish && recovering && d.Step != s.Frozen:
-			tr.t.Fatalf("decision %d published %d from %+v, want only the frozen step: %v", i, Steps[d.Step], s, tr.taken)
+			tr.t.Fatalf("decision %d published %d from %+v, want only the frozen step: %v", i, testSteps[d.Step], s, tr.taken)
 		case d.Kind == Publish && !recovering && (!s.certified(o) || d.Step != o.Step+1):
-			tr.t.Fatalf("decision %d published %d from %+v on %+v, want the step above a certified one: %v", i, Steps[d.Step], s, o, tr.taken)
+			tr.t.Fatalf("decision %d published %d from %+v on %+v, want the step above a certified one: %v", i, testSteps[d.Step], s, o, tr.taken)
 		case d.Kind == Verify && recovering && d.Step != s.Frozen:
-			tr.t.Fatalf("decision %d verified %d from %+v, want only the frozen step: %v", i, Steps[d.Step], s, tr.taken)
+			tr.t.Fatalf("decision %d verified %d from %+v, want only the frozen step: %v", i, testSteps[d.Step], s, tr.taken)
 		case d.Kind == Resume && (o.Step != s.Frozen || !s.certified(o)):
 			tr.t.Fatalf("decision %d resumed on %+v from %+v, want the frozen step certified: %v", i, o, s, tr.taken)
 		}
@@ -208,7 +208,7 @@ func TestRecoveryVerifiesOnlyTheFrozenStep(t *testing.T) {
 }
 
 // Weights that are no step, written by anyone, are a loss: the canary does not know what the
-// routers serve, and recovers from the last certified step.
+// routers serve, and recovers from the testLast certified step.
 func TestWeightsThatAreNoStepAreALoss(t *testing.T) {
 	tr := newTrace(t)
 	tr.until(func(s State, _ Decision) bool { return s.Phase == PhaseProgress && s.Verified == 1 })
@@ -255,7 +255,7 @@ func TestStepTheOperatorDidNotPublishIsALoss(t *testing.T) {
 // created but crashed before binding, a late write of an older generation, or anyone's) is
 // never bound or written to: it is removed, and the operator creates its own.
 func TestUnboundObjectIsRemovedNeverBound(t *testing.T) {
-	for _, s := range []State{Started(Identity{}), Started(Identity{}).Bound("w1").Lost(), Started(Identity{}).Creation()} {
+	for _, s := range []State{Started(Identity{}, testLast), Started(Identity{}, testLast).Bound("w1").Lost(), Started(Identity{}, testLast).Creation()} {
 		for _, o := range []Observation{
 			{Present: true, UID: "orphan", Step: 0},
 			{Present: true, UID: "anyone", Step: 2},
@@ -271,7 +271,7 @@ func TestUnboundObjectIsRemovedNeverBound(t *testing.T) {
 	}
 	// The removal opens a generation, so no binding decided before it lands, and the removal
 	// is carried out again until the object is gone.
-	s := Started(Identity{})
+	s := Started(Identity{}, testLast)
 	gone := s.Discarded("orphan")
 	if gone.Generation != s.Generation+1 || gone.Removing != "orphan" {
 		t.Errorf("the removal of the orphan left %+v, want a new generation removing it", gone)
@@ -285,7 +285,7 @@ func TestUnboundObjectIsRemovedNeverBound(t *testing.T) {
 // been stored and served, so its generation is closed like any other (StoreWeighted then
 // Lose in the model).
 func TestCreationLostBeforeItsBindingIsALoss(t *testing.T) {
-	s := Started(Identity{}).Creation()
+	s := Started(Identity{}, testLast).Creation()
 	if d := Next(s, Observation{Step: -1}); d.Kind != RecordLoss {
 		t.Fatalf("a recorded creation with no object: the canary decided %v, want a loss", d)
 	}
@@ -336,7 +336,7 @@ func TestLossDuringTheStartBringsBackStepZero(t *testing.T) {
 // a step the routers do not serve yet holds the canary where it is.
 func TestEveryStepIsCertifiedBeforeTheNext(t *testing.T) {
 	tr := newTrace(t)
-	tr.until(func(s State, _ Decision) bool { return s.Verified == last && s.VerifiedGeneration == s.Generation })
+	tr.until(func(s State, _ Decision) bool { return s.Verified == testLast && s.VerifiedGeneration == s.Generation })
 	tr.followsTheModel()
 	// A router that has not installed the publication holds the step.
 	tr = newTrace(t)
@@ -351,24 +351,24 @@ func TestEveryStepIsCertifiedBeforeTheNext(t *testing.T) {
 	}
 }
 
-// The last step certified is not the end: until the stable route moves to the candidate (a
+// The testLast step certified is not the end: until the stable route moves to the candidate (a
 // later step of the promotion), the weighted object still carries the traffic, so its loss
-// is recovered like any other, back to the last step.
+// is recovered like any other, back to the testLast step.
 func TestLossAtTheLastStepIsRecovered(t *testing.T) {
 	tr := newTrace(t)
-	tr.until(func(s State, _ Decision) bool { return s.Verified == last && s.VerifiedGeneration == s.Generation })
+	tr.until(func(s State, _ Decision) bool { return s.Verified == testLast && s.VerifiedGeneration == s.Generation })
 	if d := tr.step(); d.Kind != Wait {
-		t.Fatalf("at the last step certified the canary decided %v, want to wait for the stable route", d)
+		t.Fatalf("at the testLast step certified the canary decided %v, want to wait for the stable route", d)
 	}
 	tr.w.lose()
 	if d := tr.step(); d.Kind != RecordLoss {
-		t.Fatalf("the canary decided %v on the loss of the object at the last step, want to record it", d)
+		t.Fatalf("the canary decided %v on the loss of the object at the testLast step, want to record it", d)
 	}
-	if tr.s.Phase != PhaseRecovering || tr.s.Frozen != last {
-		t.Fatalf("after the loss at the last step the state is %+v, want recovering, frozen at 100", tr.s)
+	if tr.s.Phase != PhaseRecovering || tr.s.Frozen != testLast {
+		t.Fatalf("after the loss at the testLast step the state is %+v, want recovering, frozen at 100", tr.s)
 	}
 	tr.until(func(s State, _ Decision) bool { return s.Phase == PhaseProgress })
-	if tr.s.Verified != last || tr.s.VerifiedGeneration != tr.s.Generation || tr.w.step != last {
+	if tr.s.Verified != testLast || tr.s.VerifiedGeneration != tr.s.Generation || tr.w.step != testLast {
 		t.Fatalf("the recovery resumed from %+v with the object at %d, want 100 certified again", tr.s, tr.w.step)
 	}
 	tr.followsTheModel()
@@ -377,7 +377,7 @@ func TestLossAtTheLastStepIsRecovered(t *testing.T) {
 // A verification proves the step the object published when the routers were read; if the
 // object moved since, the evidence certifies nothing.
 func TestCertificationNeedsTheStepThatIsPublished(t *testing.T) {
-	s := Started(Identity{}).Bound("w1")
+	s := Started(Identity{}, testLast).Bound("w1")
 	o := Observation{Present: true, UID: "w1", Version: "3", Step: 1}
 	if _, err := s.Certified(Evidence{Generation: 1, UID: "w1", Version: "3", Step: 0}, o); err == nil {
 		t.Fatalf("evidence of step 0 certified an object that publishes 20")

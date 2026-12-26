@@ -13,13 +13,13 @@ import (
 // that step: anything added, dropped or moved makes its distribution unknown, which Next
 // treats as a loss.
 func TestWeightedObjectPublishesAStepOnlyAsWritten(t *testing.T) {
-	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80}}
+	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80, Steps: testSteps}}
 	written := func(step int) *unstructured.Unstructured {
 		obj := &unstructured.Unstructured{Object: map[string]any{}}
 		c.setWeights(obj, step, 2)
 		return obj
 	}
-	for step := range Steps {
+	for step := range testSteps {
 		if got := c.stepOf(written(step), 2); got != step {
 			t.Errorf("the object written for step %d reads as step %d", step, got)
 		}
@@ -57,10 +57,10 @@ func TestWeightedObjectPublishesAStepOnlyAsWritten(t *testing.T) {
 // every generation, and an object written in another generation, which a lagging router may
 // still serve, never reads as a step of this one.
 func TestWeightsTellTheGenerationsApart(t *testing.T) {
-	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80}}
-	for step := range Steps {
+	c := &Canary{Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80, Steps: testSteps}}
+	for step := range testSteps {
 		w := c.Promotion.Weights(step, 3)
-		if total := w["srv-r1"] + w["srv-r2"]; total != 300 || w["srv-r2"]*100 != Steps[step]*total {
+		if total := w["srv-r1"] + w["srv-r2"]; total != 300 || w["srv-r2"]*100 != testSteps[step]*total {
 			t.Errorf("step %d of generation 3 weighs %v, want the step's split", step, w)
 		}
 		obj := &unstructured.Unstructured{Object: map[string]any{}}
@@ -70,3 +70,9 @@ func TestWeightsTellTheGenerationsApart(t *testing.T) {
 		}
 	}
 }
+
+// testSteps are the steps of the promotions of these tests: the API's default.
+var testSteps = []int64{0, 20, 50, 100}
+
+// testLast is the index of their last step.
+var testLast = len(testSteps) - 1

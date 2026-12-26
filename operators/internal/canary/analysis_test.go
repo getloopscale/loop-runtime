@@ -99,11 +99,12 @@ func TestStepIsCertifiedOnlyOnItsOwnAnalysis(t *testing.T) {
 	}
 }
 
-// An AnalysisRun that does not succeed stops the promotion for good: no write to the weighted
-// object follows, not even the recovery of a loss, and the failure stays in the state for the
-// caller to compensate.
+// An AnalysisRun that fails, or ends in error, stops the promotion for good: no write to the
+// weighted object follows, not even the recovery of a loss, and the failure stays in the state
+// for the caller to compensate. An Inconclusive run holds the promotion instead
+// (TestInconclusiveAnalysisHoldsThePromotion).
 func TestFailedAnalysisStopsThePromotion(t *testing.T) {
-	for _, phase := range []string{"Failed", "Error", "Inconclusive"} {
+	for _, phase := range []string{RunFailed, RunError} {
 		c, f := analyzedCanary(t)
 		run(t, c, f, bound(1))
 		f.judge(boundRun(t, c, f), phase)
@@ -263,7 +264,10 @@ func TestAnalysisRunIsCreatedThroughTheBarrier(t *testing.T) {
 	c := &Canary{Writer: &barrier.Writer{Client: cl, Record: store, Environment: "env", Generation: 3},
 		Promotion: Promotion{Namespace: "app", Name: "web", Analysis: analysisSpec()}}
 	managers = nil
-	r := c.newRun(7)
+	r, err := c.newRun(7)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := (live{c}).createRun(ctx, r); err != nil {
 		t.Fatal(err)
 	}
