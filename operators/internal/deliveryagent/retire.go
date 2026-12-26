@@ -24,6 +24,9 @@ type Retirement struct {
 	Identity   loopruntimev1.EnvironmentIdentity
 	Namespaces []loopruntimev1.AuthorizedNamespace
 	Key        Key
+	// RestoreGeneration is the retire command's: the retirer fences the tombstone it writes
+	// with it.
+	RestoreGeneration int64
 }
 
 // Retirer ends an environment in the cell: the deletion on the write barrier (package
@@ -46,8 +49,8 @@ func (a *Agent) retire(ctx context.Context, cmd cellapi.Command) outcome {
 	t, why := a.target(ctx, cmd)
 	if why != nil {
 		if why.fail {
-			// The registration's epoch or tombstone refuses the command. A deletion supersedes
-			// every older command of the environment in the outbox, so this one is not current.
+			// The registration's epoch refuses the command: the cell authorizes a newer one, so
+			// the outbox holds a newer command and this one is not current.
 			return giveBack(RetryNotRegistered, "%s", why.reason)
 		}
 		return *why
@@ -66,9 +69,13 @@ func (a *Agent) retire(ctx context.Context, cmd cellapi.Command) outcome {
 		return foreignRelease(current, t)
 	}
 	// The restore fence: a retire from before a restore of the API database never ends what
-	// the restored API delivered since.
-	if current != nil && cmd.RestoreGeneration < generationOf(current) {
-		return giveBack(RetryWrite, "the cell holds restore generation %d, above the retirement's %d", generationOf(current), cmd.RestoreGeneration)
+	// the restored API registered or delivered since.
+	fence := t.restoreGeneration
+	if current != nil {
+		fence = max(fence, generationOf(current))
+	}
+	if cmd.RestoreGeneration < fence {
+		return giveBack(RetryWrite, "the cell holds restore generation %d, above the retirement's %d", fence, cmd.RestoreGeneration)
 	}
 	// RetireCoversHeld: a retirement under way at a newer key, the deletion's, is never taken
 	// back to an older one sent before it.
@@ -81,6 +88,7 @@ func (a *Agent) retire(ctx context.Context, cmd cellapi.Command) outcome {
 	}
 	done, reason, err := a.cfg.Retirer.Retire(ctx, Retirement{
 		Identity: t.identity, Namespaces: t.namespaces, Key: Key{Epoch: want.epoch, Revision: want.revision},
+		RestoreGeneration: cmd.RestoreGeneration,
 	})
 	switch {
 	case err != nil:

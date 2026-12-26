@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
@@ -249,5 +250,48 @@ func TestAgentNeverRetiresAcrossTheRestoreFence(t *testing.T) {
 	wantDeferral(t, roundOn(t, a, g, retire), retire, deliveryagent.RetryWrite, "above the retirement's 1")
 	if asked := r.asked(); len(asked) != 0 {
 		t.Fatalf("the cell was asked %+v across the restore fence", asked)
+	}
+}
+
+// The registration's tombstone is the cell's record of the deletion: the deletion's retire
+// claimed again after it was written, its confirmation lost or the namespace still going, is
+// handed to the retirer again and confirmed once it ended.
+func TestAgentRetiresATombstonedEnvironmentAgain(t *testing.T) {
+	e := newEnv(t, 1)
+	e.reg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
+	if err := registry.Update(context.Background(), e.reg); err != nil {
+		t.Fatal(err)
+	}
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	retire := e.retirement(1, 2)
+	wantRetired(t, roundOn(t, a, g, retire), retire)
+	if asked := r.asked(); len(asked) != 1 || asked[0].Key != (deliveryagent.Key{Epoch: 1, Revision: 2}) {
+		t.Fatalf("the cell was asked %+v, want the retirement at epoch 1 revision 2", asked)
+	}
+}
+
+// The restore fence holds with no release in the cell: a retire from before a restore that
+// raised the registration's restore generation never reaches the retirer.
+func TestAgentNeverRetiresBelowTheRegistrationsRestoreGeneration(t *testing.T) {
+	e := newEnv(t, 1)
+	e.reg.Spec.RestoreGeneration = 2
+	if err := registry.Update(context.Background(), e.reg); err != nil {
+		t.Fatal(err)
+	}
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	retire := e.retirement(1, 1)
+	retire.RestoreGeneration = 1
+	wantDeferral(t, roundOn(t, a, g, retire), retire, deliveryagent.RetryWrite, "above the retirement's 1")
+	if asked := r.asked(); len(asked) != 0 {
+		t.Fatalf("the cell was asked %+v across the registration's restore fence", asked)
+	}
+	retire.RestoreGeneration = 2
+	wantRetired(t, roundOn(t, a, g, retire), retire)
+	if asked := r.asked(); len(asked) != 1 || asked[0].RestoreGeneration != 2 {
+		t.Fatalf("the cell was asked %+v, want one retirement at restore generation 2", asked)
 	}
 }
