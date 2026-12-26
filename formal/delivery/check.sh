@@ -97,6 +97,7 @@ group_of() {
       case "$2" in
         apply-design-scale-safety) echo apply-design-scale ;;
         apply-design-scale-pause-two-safety) echo apply-design-scale-pause-two ;;
+        apply-design-progress-*|apply-design-mutant-*) echo apply-design-mutants-progress ;;
         *) echo apply-design ;;
       esac ;;
     *) echo "" ;;
