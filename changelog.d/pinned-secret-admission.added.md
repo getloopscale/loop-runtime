@@ -1,0 +1,1 @@
+The cell operator delivers the ExternalSecret of a pinned secret version, held by admission to its tenant's own path in the secret broker, and a workload may mount the Secret of its own pinned version. (#1568)
