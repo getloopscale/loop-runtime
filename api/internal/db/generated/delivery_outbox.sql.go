@@ -247,7 +247,7 @@ func (q *Queries) RecordDeliveryRevision(ctx context.Context, db DBTX, arg Recor
 
 const registerDeliveryEnvironment = `-- name: RegisterDeliveryEnvironment :one
 
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
 `
 
 type RegisterDeliveryEnvironmentParams struct {
@@ -283,6 +283,7 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 		&i.DeletedAt,
 		&i.RecoveryMode,
 		&i.ActiveRevision,
+		&i.PendingOperationID,
 	)
 	return i, err
 }

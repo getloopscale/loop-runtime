@@ -53,9 +53,10 @@ func TestBuildReturnsEveryLoopEitherBinaryRuns(t *testing.T) {
 	}
 }
 
-// The provisioner is woken by the domain work channel only where there is a database to
-// listen on; a pool is lazy, so building the loops connects nothing.
-func TestBuildAddsTheDomainWorkListenerWithAWorkerPool(t *testing.T) {
+// The provisioner is woken by the domain work channel, and delivery operations end by the
+// decision worker, only where there is a database to work on; a pool is lazy, so building
+// the loops connects nothing.
+func TestBuildAddsTheWorkerPoolLoopsWithAWorkerPool(t *testing.T) {
 	pool, err := pgxpool.New(context.Background(), "postgres://worker@127.0.0.1:1/loop_runtime")
 	if err != nil {
 		t.Fatal(err)
@@ -65,8 +66,10 @@ func TestBuildAddsTheDomainWorkListenerWithAWorkerPool(t *testing.T) {
 	names := loopNames(Build(config.Config{BaseDomain: "example.test"}, Deps{WorkerPool: &db.PgxAdapter{Pool: pool}},
 		slog.New(slog.NewTextHandler(io.Discard, nil))))
 
-	if !slices.Contains(names, "domain-work-listener") {
-		t.Fatalf("loops = %v, want domain-work-listener with a worker pool", names)
+	for _, want := range []string{"domain-work-listener", "delivery-decision"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("loops = %v, want %s with a worker pool", names, want)
+		}
 	}
 }
 

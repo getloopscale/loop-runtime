@@ -12,7 +12,7 @@ import (
 )
 
 const cancelDelivery = `-- name: CancelDelivery :one
-SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, c.revision::bigint AS revision,
+SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, COALESCE(c.revision, 0)::bigint AS revision,
     c.reason::text AS reason
 FROM delivery_cancel($1::text, $2::uuid, $3::uuid)
     AS c(outcome, operation_id, revision, reason)
@@ -32,7 +32,8 @@ type CancelDeliveryRow struct {
 }
 
 // The cancellation of the environment's operation, the other outcome of the decision.
-// Raises LD001, LD006, LD020 or LD030.
+// Raises LD001, LD006, LD020 or LD030. A pending operation (000113) has no revision: 0,
+// which no revision is (revisions start at 1).
 func (q *Queries) CancelDelivery(ctx context.Context, db DBTX, arg CancelDeliveryParams) (CancelDeliveryRow, error) {
 	row := db.QueryRow(ctx, cancelDelivery, arg.TenantID, arg.EnvironmentUid, arg.OperationID)
 	var i CancelDeliveryRow
@@ -76,6 +77,44 @@ func (q *Queries) DecideDelivery(ctx context.Context, db DBTX, arg DecideDeliver
 		&i.Reason,
 	)
 	return i, err
+}
+
+const deliveryEnvironmentsToDecide = `-- name: DeliveryEnvironmentsToDecide :many
+SELECT e.environment_uid::uuid AS environment_uid
+FROM delivery_environments e
+JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
+WHERE e.recovery_mode = 'serving' AND e.environment_uid > $1::uuid
+ORDER BY e.environment_uid
+LIMIT $2::int
+`
+
+type DeliveryEnvironmentsToDecideParams struct {
+	After pgtype.UUID `json:"after"`
+	Batch int32       `json:"batch"`
+}
+
+// tenantpredicate:exempt
+// Worker pool, across tenants: the serving environments whose operation in flight ends by a
+// decision (an operation of 000106; a revision recorded without one ends by its settlement),
+// in UUID order after @after, at most @batch. The decision worker's pass.
+func (q *Queries) DeliveryEnvironmentsToDecide(ctx context.Context, db DBTX, arg DeliveryEnvironmentsToDecideParams) ([]pgtype.UUID, error) {
+	rows, err := db.Query(ctx, deliveryEnvironmentsToDecide, arg.After, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var environment_uid pgtype.UUID
+		if err := rows.Scan(&environment_uid); err != nil {
+			return nil, err
+		}
+		items = append(items, environment_uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const requestDeliveryCertification = `-- name: RequestDeliveryCertification :one

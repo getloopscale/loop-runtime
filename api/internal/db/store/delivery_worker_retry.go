@@ -34,6 +34,12 @@ import (
 // DeliveryWorkerAttempts is the most attempts one worker transaction gets.
 const DeliveryWorkerAttempts = 5
 
+// DeliveryWorkerIdleTimeout is how long the server keeps a worker transaction open while
+// its client sends nothing: the call is one statement, so only a client that went silent
+// between the call and the commit reaches it, and the rows it holds (the environment's,
+// the cell's) are let go then.
+const DeliveryWorkerIdleTimeout = 10 * time.Second
+
 // pendingBehindInFlight is the check of migration 000113 that a pending operation waits
 // behind the operation in flight.
 const pendingBehindInFlight = "delivery_environments_pending_behind_inflight"
@@ -96,19 +102,29 @@ func deliveryWorkerTransactionOnce[T any](ctx context.Context, pool *pgxpool.Poo
 	if err != nil {
 		return zero, err
 	}
+	// SET LOCAL takes no transaction ID, so the delivery functions still run alone.
+	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL idle_in_transaction_session_timeout = %d",
+		DeliveryWorkerIdleTimeout.Milliseconds())); err != nil {
+		return zero, rollbackAfter(ctx, tx, fmt.Errorf("bound the idle time: %w", err))
+	}
 	v, err := call(tx)
 	if err != nil {
-		// The rollback runs even when ctx is done: on a connection the cancellation closed,
-		// it fails at once, and the transaction ends with the connection.
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if rbErr := tx.Rollback(rollback); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
-			return zero, errors.Join(err, fmt.Errorf("rollback: %w", rbErr))
-		}
-		return zero, err
+		return zero, rollbackAfter(ctx, tx, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return zero, fmt.Errorf("commit: %w", err)
 	}
 	return v, nil
+}
+
+// rollbackAfter rolls tx back after err and returns err, joined with the rollback's own
+// error. The rollback runs even when ctx is done: on a connection the cancellation closed,
+// it fails at once, and the transaction ends with the connection.
+func rollbackAfter(ctx context.Context, tx pgx.Tx, err error) error {
+	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if rbErr := tx.Rollback(rollback); rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		return errors.Join(err, fmt.Errorf("rollback: %w", rbErr))
+	}
+	return err
 }

@@ -101,6 +101,9 @@ func newDeliveryOutboxFixture(t *testing.T) deliveryOutboxFixture {
 			`DELETE FROM delivery_commands WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_revisions WHERE tenant_id IN ($1, $2)`,
 			`DELETE FROM delivery_environments WHERE tenant_id IN ($1, $2)`,
+			`DELETE FROM releases WHERE tenant_id IN ($1, $2) AND build_id LIKE 'bld-dout-%'`,
+			`DELETE FROM builds WHERE tenant_id IN ($1, $2) AND id LIKE 'bld-dout-%'`,
+			`DELETE FROM projects WHERE tenant_id IN ($1, $2) AND id LIKE 'prj-dout-%'`,
 		} {
 			if _, err := tx.Exec(ctx, q, doutTenant, doutOther); err != nil {
 				t.Errorf("cleanup %q: %v", q, err)
@@ -292,10 +295,17 @@ func (f deliveryOutboxFixture) record(t *testing.T, tenant string, in ports.Deli
 	return rev
 }
 
+// trySettle settles the operation on the worker, the only serving role that settles one
+// (000113 took it from the request role), in a transaction of its own.
 func (f deliveryOutboxFixture) trySettle(t *testing.T, tenant string, env ports.DeliveryEnvironment, operationID string) error {
 	t.Helper()
-	tx, _ := f.begin(t, tenant)
-	if err := f.outbox.SettleOperation(asTenant(tenant), tx, tenant, env.UID, operationID); err != nil {
+	raw, err := f.worker.BeginTx(context.Background(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the worker's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Rollback(context.Background()) })
+	tx := &db.PgxTxAdapter{Tx: raw}
+	if err := f.dispatch.SettleOperation(asTenant(tenant), tx, tenant, env.UID, operationID); err != nil {
 		_ = tx.Tx.Rollback(context.Background())
 		return err
 	}
@@ -513,7 +523,7 @@ func TestDeliveryRevisionsOfAnEnvironmentAreNumberedInOrder(t *testing.T) {
 	ctx := asTenant(doutTenant)
 
 	firstIn := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
-	first, firstPID := f.begin(t, doutTenant)
+	first, firstPID := f.beginSettler(t)
 	if _, err := f.outbox.RecordRevision(ctx, first, firstIn); err != nil {
 		t.Fatal(err)
 	}

@@ -1033,10 +1033,10 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 	}()
 	decision := f.waitBehind(t, "delivery_decide(", holder)
 	// The next operation's start waits for the decision's hold on the environment's row.
+	next := f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-locks-next"))
+	next.Snapshot = snapshotOf("dec-locks-next", "web")
 	go func() {
 		tx, _ := f.begin(t, doutTenant)
-		next := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-locks-next")
-		next.Snapshot = snapshotOf("dec-locks-next", "web")
 		_, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, next)
 		if err == nil {
 			err = tx.Tx.Commit(asTenant(doutTenant))
