@@ -39,6 +39,9 @@
 #   BUILD_CONTEXT   the build cluster (default: build)
 #   CELL_CONTEXTS   the cells, space-separated (default: "cell-0 cell-1"); each context
 #                   name is the cell id.
+#   OPERATOR_CELLS  the cells among them the cell operator delivers, space-separated
+#                   (default: none). Their ClusterCredentials say `delivery: Operator`, the
+#                   others `GitOps`; the API places new tenants only on GitOps cells.
 #
 # ARGOCD_SECRET_FROM_STORE   true where argocd-secret comes from the secret store
 #                            (aws.argocdSecretFromStore in the helmfile environment).
@@ -50,7 +53,20 @@ PHASE="${1:?usage: $0 <pre-core|post-core|broker-tokens|data-plane-keys>}"
 CORE_CONTEXT="${CORE_CONTEXT:-core}"
 BUILD_CONTEXT="${BUILD_CONTEXT:-build}"
 CELL_CONTEXTS="${CELL_CONTEXTS:-cell-0 cell-1}"
+OPERATOR_CELLS="${OPERATOR_CELLS:-}"
 NS=loop-runtime-system
+
+for operator_cell in $OPERATOR_CELLS; do
+  [[ " $CELL_CONTEXTS " == *" $operator_cell "* ]] || {
+    printf '[bootstrap-aws-clusters] OPERATOR_CELLS names %s, which is not one of the cells (%s)\n' "$operator_cell" "$CELL_CONTEXTS" >&2
+    exit 1
+  }
+done
+
+# cell_delivery <cell>: the delivery its ClusterCredential states.
+cell_delivery() {
+  if [[ " $OPERATOR_CELLS " == *" $1 "* ]]; then echo Operator; else echo GitOps; fi
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -206,7 +222,7 @@ post_core() {
     # The CR loop-runtime-api's DynamicRouter discovers the cell from; the platform operator
     # probes it and sets status.connected. The scoped kubeconfig carries the cluster CA.
     KUBECTL_CONTEXT="$CORE_CONTEXT" LOOP_RUNTIME_NS="$NS" INGRESS_DOMAIN="${LOOP_RUNTIME_INGRESS_DOMAIN:-}" \
-      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false ARGOCD_SHARD=$((index % replicas)) \
+      MANAGED_BY=bootstrap-aws-clusters TLS_INSECURE=false ARGOCD_SHARD=$((index % replicas)) DELIVERY="$(cell_delivery "$cell")" \
       bash "$SCRIPT_DIR/lib/clustercredential-create.sh" "$cell" "$cell" "$cell_kc"
     index=$((index + 1))
     # The clustercredential controller registers the cell in Argo CD from that CR (Secret
