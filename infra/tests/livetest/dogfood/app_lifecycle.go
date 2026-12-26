@@ -171,20 +171,29 @@ func TenantNamespace(tenantID, project, environment string) string {
 // after timeout with the step and the last state check described. Every wait
 // of the journey goes through it, so none is unbounded and each failure says
 // which step stopped and what it last saw.
+//
+// A read still in flight when the deadline passes is cut by it, and the state
+// it reports is the cut rather than what it went to read. Then check runs once
+// more on ctx, which bounds that read, and the error names what it saw.
 func WaitFor(ctx context.Context, step string, timeout, interval time.Duration, check func(context.Context) (bool, string)) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	waiting, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	last := "nothing observed"
 	for {
-		ok, state := check(ctx)
-		if state != "" {
-			last = state
-		}
+		ok, state := check(waiting)
 		if ok {
 			return nil
 		}
+		if waiting.Err() != nil {
+			if _, read := check(ctx); read != "" {
+				state = read
+			}
+		}
+		if state != "" {
+			last = state
+		}
 		select {
-		case <-ctx.Done():
+		case <-waiting.Done():
 			return fmt.Errorf("%s: not within %s; last state: %s", step, timeout, last)
 		case <-time.After(interval):
 		}
