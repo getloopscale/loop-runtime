@@ -23,9 +23,11 @@
 //     key answers the same operation and changes nothing;
 //  6. it resumes. The annotation is gone from the same ScaledObject, the app serves at 2 again,
 //     and a second resume answers 409;
-//  7. it puts the app on HTTP at zero (min 0). Once it is idle at zero, one request to the public
-//     URL gets v1's own answer within coldStartDeadline, with no retry, and the pod that woke
-//     logged that request's marker.
+//  7. it puts the app on HTTP at zero (min 0). The cell certifies the revision of that switch only
+//     with the whole switch in place: the canonical ScaledObject, the same one, at a minimum of 0
+//     with its HTTP trigger, and the InterceptorRoute that trigger counts. Once it is idle at
+//     zero, one request to the public URL gets v1's own answer within coldStartDeadline, with no
+//     retry, and the pod that woke logged that request's marker.
 //
 // From step 2 to step 4 a RouteWatch asks the public URL for its version four times a second,
 // and every request must be answered 200 by the version that is serving: an error or any other
@@ -427,7 +429,34 @@ var _ = Describe("Scale, pause and resume on an operator cell", Label("live", "d
 	})
 
 	It("step 7: wakes the app at zero on its first request", func() {
+		before, err := ReadCellRelease(ctx, kubectl, workload.Cell, workload.Namespace)
+		must("step 7: read the EnvironmentRelease before the switch", err)
 		must("step 7: scale to zero", engine.ScaleToZero(ctx, scalePauseProject, ProbeEnvironment, ProbeApp, persistedScale))
+
+		// The switch is a candidate revision under the workload root it shares with the confirmed
+		// one, and it adds an object the confirmed revision lacks there (the InterceptorRoute). The
+		// candidate is applied in full before it is certified, so the first read that finds its
+		// revision certified must already find the whole switch on the cell, before any Confirm.
+		var certified CellRelease
+		must("step 7", WaitFor(ctx, fmt.Sprintf("the cell certifies a revision above %d", before.Revision), scaleStepTimeout, pollInterval, func(ctx context.Context) (bool, string) {
+			r, err := ReadCellRelease(ctx, kubectl, workload.Cell, workload.Namespace)
+			if err != nil {
+				return false, err.Error()
+			}
+			if r.Revision <= before.Revision || !r.Settled() {
+				return false, fmt.Sprintf("release %+v", r)
+			}
+			certified = r
+			return true, ""
+		}))
+		chain, found, err := CanonicalScaledObject(ctx, kubectl, workload)
+		must("step 7: read the ScaledObject of the certified revision", err)
+		routes, err := InterceptorRoutes(ctx, kubectl, workload)
+		must("step 7: read the InterceptorRoutes of the certified revision", err)
+		switched, state := SwitchedToHTTPAtZero(chain, found, routes)
+		Expect(switched).To(BeTrue(), "step 7: revision %d is certified without the whole switch to HTTP at zero: %s", certified.Revision, state)
+		Expect(chain.UID).To(Equal(chainUID), "step 7: HTTP at zero replaced the ScaledObject instead of keeping the one scale chain")
+
 		must("step 7", WaitFor(ctx, "the app is idle at zero", idleToZeroTimeout, pollInterval, func(ctx context.Context) (bool, string) {
 			ok, state := apiState(ctx, func(s ScalingState) bool { return s.Min == 0 && s.ScaledToZero })
 			if !ok {

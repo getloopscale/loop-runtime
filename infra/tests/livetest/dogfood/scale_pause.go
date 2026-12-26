@@ -179,11 +179,20 @@ type ScaleChain struct {
 }
 
 func (c ScaleChain) String() string {
-	if !c.Paused {
-		return "ScaledObject " + c.Name + " without " + PausedReplicasAnnotation
+	pause := "without " + PausedReplicasAnnotation
+	if c.Paused {
+		pause = fmt.Sprintf("with %s=%q", PausedReplicasAnnotation, c.PausedReplicas)
 	}
-	return fmt.Sprintf("ScaledObject %s with %s=%q", c.Name, PausedReplicasAnnotation, c.PausedReplicas)
+	route := "no HTTP trigger"
+	if c.InterceptorRoute != "" {
+		route = "an HTTP trigger on InterceptorRoute " + c.InterceptorRoute
+	}
+	return fmt.Sprintf("ScaledObject %s %s, minReplicaCount %d, %s", c.Name, pause, c.MinReplicas, route)
 }
+
+// httpTriggerType is the type of the trigger through which the HTTP add-on's scaler counts the
+// requests of an InterceptorRoute (api/internal/manifests/renderer_deployment.go).
+const httpTriggerType = "external-push"
 
 // CanonicalScaledObject reads the ScaledObject of the workload's namespace that targets it.
 // found is false when none does; two that do are an error, since a workload has one scale chain.
@@ -203,6 +212,11 @@ func CanonicalScaledObject(ctx context.Context, kubectl Kubectl, w Workload) (ch
 				ScaleTargetRef struct {
 					Name string `json:"name"`
 				} `json:"scaleTargetRef"`
+				MinReplicaCount int `json:"minReplicaCount"`
+				Triggers        []struct {
+					Type     string            `json:"type"`
+					Metadata map[string]string `json:"metadata"`
+				} `json:"triggers"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
@@ -215,7 +229,13 @@ func CanonicalScaledObject(ctx context.Context, kubectl Kubectl, w Workload) (ch
 			continue
 		}
 		value, paused := item.Metadata.Annotations[PausedReplicasAnnotation]
-		targeting = append(targeting, ScaleChain{Name: item.Metadata.Name, UID: item.Metadata.UID, PausedReplicas: value, Paused: paused})
+		chain := ScaleChain{Name: item.Metadata.Name, UID: item.Metadata.UID, PausedReplicas: value, Paused: paused, MinReplicas: item.Spec.MinReplicaCount}
+		for _, trigger := range item.Spec.Triggers {
+			if trigger.Type == httpTriggerType && trigger.Metadata["interceptorRoute"] != "" {
+				chain.InterceptorRoute = trigger.Metadata["interceptorRoute"]
+			}
+		}
+		targeting = append(targeting, chain)
 	}
 	switch len(targeting) {
 	case 0:
@@ -233,14 +253,46 @@ func CanonicalScaledObject(ctx context.Context, kubectl Kubectl, w Workload) (ch
 
 // InterceptorRoutes lists the names of the InterceptorRoutes of the workload's namespace.
 func InterceptorRoutes(ctx context.Context, kubectl Kubectl, w Workload) ([]string, error) {
-	return nil, nil
+	out, err := kubectl(ctx, "--context", w.Cell, "-n", w.Namespace, "get", "interceptorroutes.http.keda.sh", "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("list the InterceptorRoutes of %s on %s: %w", w.Namespace, w.Cell, err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("the InterceptorRoutes of %s on %s are not JSON: %w", w.Namespace, w.Cell, err)
+	}
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.Metadata.Name)
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // SwitchedToHTTPAtZero reports whether the whole switch of a workload to HTTP at zero is on the
 // cell: its canonical ScaledObject, not paused, with a minimum of 0 and an HTTP trigger, and the
 // InterceptorRoute that trigger names among routes.
 func SwitchedToHTTPAtZero(chain ScaleChain, found bool, routes []string) (bool, string) {
-	return false, ""
+	state := fmt.Sprintf("InterceptorRoutes %v", routes)
+	if !found {
+		return false, "no ScaledObject targets the Deployment; " + state
+	}
+	state = chain.String() + "; " + state
+	if chain.Paused || chain.MinReplicas != 0 {
+		return false, state
+	}
+	for _, route := range routes {
+		if route == chain.InterceptorRoute {
+			return true, state
+		}
+	}
+	return false, state
 }
 
 // ServingAt reports whether the workload runs exactly replicas ready pods, none terminating.

@@ -712,8 +712,11 @@ func TestCanonicalScaledObjectReadsTheMinimumAndTheRouteOfItsHTTPTrigger(t *test
 	}
 	fixed := scaledObjectItem("shop-app-so", "u-so", scaleName, nil)
 	fixed["spec"].(map[string]any)["minReplicaCount"] = 2
+	// A trigger of another type that names a route is not the HTTP trigger: only the add-on's
+	// external-push scaler counts the requests of an InterceptorRoute.
 	fixed["spec"].(map[string]any)["triggers"] = []any{
 		map[string]any{"type": "cpu", "metricType": "Utilization", "metadata": map[string]any{"value": "80"}},
+		map[string]any{"type": "external", "metadata": map[string]any{"scalerAddress": "elsewhere:9090", "interceptorRoute": "shop-app"}},
 	}
 	for name, c := range map[string]struct {
 		item map[string]any
@@ -765,7 +768,7 @@ func TestSwitchedToHTTPAtZeroNeedsTheMinimumTheTriggerAndItsRoute(t *testing.T) 
 		want   bool
 	}{
 		"switched":               {switched, true, []string{"shop-app"}, true},
-		"no ScaledObject":        {ScaleChain{}, false, []string{"shop-app"}, false},
+		"no ScaledObject":        {switched, false, []string{"shop-app"}, false},
 		"still at the old floor": {ScaleChain{Name: "so", MinReplicas: 2, InterceptorRoute: "shop-app"}, true, []string{"shop-app"}, false},
 		"no HTTP trigger":        {ScaleChain{Name: "so"}, true, []string{"shop-app"}, false},
 		"no InterceptorRoute":    {switched, true, nil, false},
