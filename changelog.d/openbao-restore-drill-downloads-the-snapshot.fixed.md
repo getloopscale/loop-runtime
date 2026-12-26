@@ -1,0 +1,1 @@
+The OpenBao restore drill's scratch server downloads the snapshot under test straight from the bucket, as the ServiceAccount `openbao-restore-drill` with a role that only reads the snapshots, instead of receiving it through a kubectl exec stream that sometimes cut it. The `openbao-snapshot-agent` chart (0.3.0) creates the ServiceAccount. (#1691)
