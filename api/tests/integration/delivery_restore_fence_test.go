@@ -925,7 +925,7 @@ func waitDoneOrBlockedBehind(t *testing.T, pool *pgxpool.Pool, holder int32, don
 }
 
 // Each claimed command carries the restore generation of the database that hands it out
-// (migration 000117, #1309): the newest generation a restore recorded, read when the claim
+// (migration 000120, #1309): the newest generation a restore recorded, read when the claim
 // is taken. The agent writes it into the release, so a command from before a restore is
 // ordered below the restore's fence in the cell.
 func TestClaimCarriesTheRestoreGenerationOfTheDatabase(t *testing.T) {

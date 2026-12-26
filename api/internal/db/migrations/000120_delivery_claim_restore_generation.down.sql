@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
 -- Copyright 2025-2026 The LoopRuntime Authors
 
--- Takes back 000117: the claim returns the columns 000098 gave it, without the restore
+-- Takes back 000120: the claim returns the columns 000098 gave it, without the restore
 -- generation.
 
 BEGIN;
