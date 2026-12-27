@@ -86,7 +86,7 @@ func (r *ReleaseConvergenceLoop) probedApps(ctx context.Context, release *db.Rel
 func serverApps(project string, specs []db.BuildAppSpec, known bool) []probedApp {
 	var apps []probedApp
 	for _, spec := range specs {
-		if spec.Rendering == "static" {
+		if spec.Rendering == "static" || spec.IsRun() {
 			continue
 		}
 		app := probedApp{name: spec.Name, workload: fmt.Sprintf("%s-%s", project, spec.Name)}

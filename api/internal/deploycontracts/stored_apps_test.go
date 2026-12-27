@@ -27,8 +27,9 @@ func TestAppSpecFromStored_CarriesEveryPersistedField(t *testing.T) {
 		Name: "api", Type: "server", Rendering: "server", Port: 8080,
 		Start: "node server.js", Path: "apps/api", Build: "dockerfile", Runtime: "node", HealthPath: "/ready",
 		Secrets: []string{"DB_URL"}, Replicas: 2,
-		Autoscaling: &db.BuildAppAutoscaling{MinReplicas: 1, MaxReplicas: 3, TargetCPU: 70, TargetMemory: 60},
-		ReusedImage: &db.ReusedImage{Digest: "sha256:01", Signature: "sig"},
+		Autoscaling:    &db.BuildAppAutoscaling{MinReplicas: 1, MaxReplicas: 3, TargetCPU: 70, TargetMemory: 60},
+		TimeoutSeconds: 900,
+		ReusedImage:    &db.ReusedImage{Digest: "sha256:01", Signature: "sig"},
 	}
 	sv := reflect.ValueOf(stored)
 	for i := 0; i < sv.NumField(); i++ {

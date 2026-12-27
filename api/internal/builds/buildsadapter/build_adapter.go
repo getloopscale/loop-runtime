@@ -145,8 +145,9 @@ func (a *BuildOrchestratorAdapter) GetRedeploySource(ctx context.Context, tenant
 			//                       → "Failed to build manifests with custom domains" → SYNC_FAILED.
 			Rendering:  s.Rendering,
 			HealthPath: s.HealthPath, // #404: a redeploy probes the same path
-			Secrets:    s.Secrets,
-			Replicas:   s.Replicas,
+			Secrets:        s.Secrets,
+			Replicas:       s.Replicas,
+			TimeoutSeconds: s.TimeoutSeconds,
 		}
 		if s.Autoscaling != nil {
 			// The stored min was resolved when the build was submitted: a redeploy repeats it,
@@ -206,7 +207,8 @@ func appSpecsFromInput(in []buildshttp.AppInput) []deploycontracts.AppSpec {
 			Secrets:    app.Secrets,
 			// B15: forward scaling config so plan caps and mutual exclusion
 			// are enforced at the authoritative gate.
-			Replicas: app.Replicas,
+			Replicas:       app.Replicas,
+			TimeoutSeconds: app.TimeoutSeconds,
 		}
 		if app.Autoscaling != nil {
 			spec.Autoscaling = &deploycontracts.AppAutoscalingSpec{

@@ -42,6 +42,14 @@ const (
 	DefaultTargetCPU      = 80
 )
 
+// The app types. A run is a program a workflow starts, once per request; a deploy only
+// makes it available (phase 6.1 of #1062).
+const (
+	TypeServer = "server"
+	TypeWorker = "worker"
+	TypeRun    = "run"
+)
+
 // Descriptor is a descriptor that passed the schema and the rules, with the
 // defaults applied.
 type Descriptor struct {
@@ -56,8 +64,10 @@ type App struct {
 	Start       string `json:"start"`
 	Type        string `json:"type"`
 	Path        string `json:"path"`
-	Port        int    `json:"port"` // 0 for a worker
-	Healthcheck string `json:"healthcheck"`
+	Port        int    `json:"port"` // 0 for a worker and a run
+	Healthcheck string `json:"healthcheck"` // empty for a run, which is not probed
+	// Timeout is the most seconds a run may take; 0 for a server and a worker.
+	Timeout int `json:"timeout"`
 	// Replicas is the fixed count the app declares; 0 when it declares none, and
 	// the platform picks the count, or when it declares autoscaling instead.
 	Replicas    int          `json:"replicas"`
@@ -149,6 +159,7 @@ type rawApp struct {
 	Path        string          `json:"path"`
 	Port        *int            `json:"port"`
 	Healthcheck string          `json:"healthcheck"`
+	Timeout     *int            `json:"timeout"`
 	Replicas    *int            `json:"replicas"`
 	Autoscaling *rawAutoscaling `json:"autoscaling"`
 	Secrets     []string        `json:"secrets"`
@@ -191,7 +202,9 @@ func (r *rawDescriptor) resolve() *Descriptor {
 		if app.Path == "" {
 			app.Path = DefaultPath
 		}
-		if app.Healthcheck == "" {
+		if app.Type == TypeRun {
+			app.Timeout = *a.Timeout // checkRules refused a run without one
+		} else if app.Healthcheck == "" {
 			app.Healthcheck = DefaultHealthcheck
 		}
 		if app.Type == DefaultType {
@@ -229,7 +242,12 @@ func checkRules(r *rawDescriptor) []Problem {
 	for _, name := range sortedKeys(r.Apps) {
 		a := r.Apps[name]
 		at := fieldPath([]string{"apps", name})
-		worker := a.Type == "worker"
+		worker := a.Type == TypeWorker
+		if a.Type == TypeRun {
+			problems = append(problems, runRules(at, a)...)
+		} else if a.Timeout != nil {
+			problems = append(problems, Problem{at + ".timeout", "only a run takes a timeout; remove timeout or set type: run"})
+		}
 		if worker && a.Port != nil {
 			problems = append(problems, Problem{at + ".port", "a worker receives no traffic and takes no port; remove port or set type: server"})
 		}
@@ -250,6 +268,28 @@ func checkRules(r *rawDescriptor) []Problem {
 		if worker && min == 0 {
 			problems = append(problems, Problem{at + ".autoscaling.min", "a worker cannot scale to zero, because no request wakes it; set min to 1 or more"})
 		}
+	}
+	return problems
+}
+
+// runRules are the rules of a run: it stops after its timeout, and it is one program a
+// workflow starts, so it takes no traffic, no probe and no replica count.
+func runRules(at string, a rawApp) []Problem {
+	var problems []Problem
+	if a.Timeout == nil {
+		problems = append(problems, Problem{at + ".timeout", "a run stops after timeout seconds, so it needs one; set timeout from 1 to 86400"})
+	}
+	if a.Port != nil {
+		problems = append(problems, Problem{at + ".port", "a run receives no traffic and takes no port; remove port"})
+	}
+	if a.Healthcheck != "" {
+		problems = append(problems, Problem{at + ".healthcheck", "a run is not probed for readiness; remove healthcheck"})
+	}
+	if a.Replicas != nil {
+		problems = append(problems, Problem{at + ".replicas", "a run starts one pod each time a workflow asks for it, not a count of replicas; remove replicas"})
+	}
+	if a.Autoscaling != nil {
+		problems = append(problems, Problem{at + ".autoscaling", "a run starts one pod each time a workflow asks for it and does not scale; remove autoscaling"})
 	}
 	return problems
 }

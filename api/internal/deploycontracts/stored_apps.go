@@ -24,6 +24,8 @@ func AppSpecFromStored(s db.BuildAppSpec) AppSpec {
 		HealthPath: s.HealthPath,
 		Secrets:    s.Secrets,
 		Replicas:   s.Replicas,
+		// A run keeps its timeout: a rebuilt run without one is refused (CheckRunShape).
+		TimeoutSeconds: s.TimeoutSeconds,
 	}
 	if s.Autoscaling != nil {
 		app.Autoscaling = &AppAutoscalingSpec{

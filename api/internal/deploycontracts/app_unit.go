@@ -68,7 +68,7 @@ import (
 // After AppUnit, everything is deterministic.
 type AppUnit struct {
 	Name string `json:"name"`
-	Type string `json:"type"` // "server", "worker", "frontend"
+	Type string `json:"type"` // "server", "worker", "run"
 	Path string `json:"path"`
 
 	// Runtime is the services.json build-strategy key (`python` | `node`).
@@ -83,6 +83,44 @@ type AppUnit struct {
 	Dockerfile string   `json:"dockerfile,omitempty"` // resolved Dockerfile path (relative to app path)
 	Rendering  string   `json:"rendering,omitempty"`  // always "server": every app is served by its container
 	Secrets    []string `json:"secrets,omitempty"`
+	// TimeoutSeconds is the most seconds a run may take; 0 for a server and a worker.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+// The app types. A run is a program a workflow starts, once per request: a deploy builds
+// its image and makes it available, and renders nothing for it (phase 6.1 of #1062).
+const (
+	AppTypeServer = "server"
+	AppTypeWorker = "worker"
+	AppTypeRun    = "run"
+)
+
+// MaxRunTimeoutSeconds bounds the timeout of a run, as loopscale.yaml does
+// (descriptor, apps.<name>.timeout): a run is one task, not a service.
+const MaxRunTimeoutSeconds = 86400
+
+// CheckRunShape refuses an app whose fields do not fit its type as a run: a run needs a
+// timeout from 1 to MaxRunTimeoutSeconds and takes no port, healthcheck, replicas or
+// autoscaling, and only a run takes a timeout. loopscale.yaml applies the same rules to a
+// deploy from GitHub; this one also covers a request that does not come from a descriptor.
+func CheckRunShape(name string, raw AppSpec) error {
+	if raw.Type != AppTypeRun {
+		if raw.TimeoutSeconds != 0 {
+			return fmt.Errorf("app '%s': only a run takes a timeout; remove timeout or set type: run", name)
+		}
+		return nil
+	}
+	switch {
+	case raw.TimeoutSeconds < 1 || raw.TimeoutSeconds > MaxRunTimeoutSeconds:
+		return fmt.Errorf("app '%s': a run stops after timeout seconds, so it needs one from 1 to %d, got %d", name, MaxRunTimeoutSeconds, raw.TimeoutSeconds)
+	case raw.Port != 0:
+		return fmt.Errorf("app '%s': a run receives no traffic and takes no port; remove port", name)
+	case raw.HealthPath != "":
+		return fmt.Errorf("app '%s': a run is not probed for readiness; remove healthcheck", name)
+	case raw.Replicas != 0 || raw.Autoscaling != nil:
+		return fmt.Errorf("app '%s': a run starts one pod each time a workflow asks for it; remove replicas and autoscaling", name)
+	}
+	return nil
 }
 
 // Plan B v3.1 T-B.1 (2026-06-05) — `frontendFrameworks` map removed post
@@ -100,8 +138,12 @@ func NormalizeApp(name string, raw AppSpec) (AppUnit, error) {
 	if appType == "" {
 		appType = "server"
 	}
-	if appType != "server" && appType != "worker" {
-		return AppUnit{}, fmt.Errorf("app '%s': invalid type '%s' (server|worker only)", name, appType)
+	if appType != AppTypeServer && appType != AppTypeWorker && appType != AppTypeRun {
+		return AppUnit{}, fmt.Errorf("app '%s': invalid type '%s' (server|worker|run only)", name, appType)
+	}
+	raw.Type = appType
+	if err := CheckRunShape(name, raw); err != nil {
+		return AppUnit{}, err
 	}
 	// Static delivery was removed (T3.3): every app is served by its container, so a
 	// declared rendering other than server is refused rather than ignored.
@@ -132,7 +174,7 @@ func NormalizeApp(name string, raw AppSpec) (AppUnit, error) {
 	if appType == "server" && port <= 0 {
 		port = 8080
 	}
-	if appType == "worker" {
+	if appType == AppTypeWorker {
 		port = 0
 	}
 
@@ -163,5 +205,7 @@ func NormalizeApp(name string, raw AppSpec) (AppUnit, error) {
 		Dockerfile: dockerfile,
 		Rendering:  rendering,
 		Secrets:    secrets,
+		// TimeoutSeconds is 0 for a server and a worker: CheckRunShape refused one there.
+		TimeoutSeconds: raw.TimeoutSeconds,
 	}, nil
 }

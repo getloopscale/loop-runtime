@@ -36,7 +36,8 @@ func ConvertDescriptorApps(apps map[string]descriptor.App) []AppSpec {
 			HealthPath: app.Healthcheck,
 			// Replicas 0 leaves the count to the renderer (two, for availability),
 			// as a push did before the descriptor had a schema.
-			Replicas: app.Replicas,
+			Replicas:       app.Replicas,
+			TimeoutSeconds: app.Timeout,
 			// Secrets is not carried: the renderer would then wait for an
 			// app-scoped Secret, and a secret set for the whole environment does
 			// not satisfy it. A push never carried it; loopscale deploy reads it to

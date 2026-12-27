@@ -67,7 +67,7 @@ func (a *AppAutoscalingInput) MinReplicas() int {
 // AppInput describes a single app from the CLI request.
 type AppInput struct {
 	Name    string `json:"name"`
-	Type    string `json:"type,omitempty"` // "server", "worker", "frontend"
+	Type    string `json:"type,omitempty"` // "server", "worker", "run"
 	Port    int    `json:"port,omitempty"`
 	Path    string `json:"path,omitempty"`
 	Runtime string `json:"runtime,omitempty"` // services.json runtime: "python" | "node" — the build-strategy key (T1, F-dom-2)
@@ -82,6 +82,8 @@ type AppInput struct {
 	// Orchestrator enforces plan caps and mutual exclusion.
 	Replicas    int                  `json:"replicas,omitempty"`
 	Autoscaling *AppAutoscalingInput `json:"autoscaling,omitempty"`
+	// TimeoutSeconds is the loopscale.yaml `timeout` of a run: the most seconds it may take.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // SubmitBuildInput contains the inputs for submitting a new build via the route handler.

@@ -40,6 +40,9 @@ func (a StatusScaleAdapter) DesiredScale(ctx context.Context, tenantID, projectI
 	}
 	scales := make([]statushttp.StatusAppScale, 0, len(apps))
 	for _, declared := range apps {
+		if declared.IsRun() {
+			continue // a run has no replica count: a workflow starts one pod of it at a time
+		}
 		app, saved, err := a.Stored.ApplyToApp(ctx, tenantID, projectID, environment, declared)
 		if err != nil {
 			return nil, err

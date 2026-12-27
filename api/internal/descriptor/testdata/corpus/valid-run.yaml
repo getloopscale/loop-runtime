@@ -1,0 +1,8 @@
+project: my-app
+apps:
+  extract:
+    runtime: python
+    start: python extract.py
+    type: run
+    timeout: 900
+    secrets: [OPENAI_API_KEY]

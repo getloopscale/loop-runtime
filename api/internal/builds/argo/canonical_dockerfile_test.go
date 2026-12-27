@@ -187,3 +187,14 @@ func TestBaseImages_AreDigestPinned(t *testing.T) {
 		}
 	}
 }
+
+// A run receives no traffic: its image exposes no port, and runs the declared start.
+func TestCanonicalDockerfile_Run_NoExpose(t *testing.T) {
+	df := mustDockerfile(t, "python", deploycontracts.AppSpec{Name: "extract", Type: "run", Start: "python extract.py", TimeoutSeconds: 900})
+	if strings.Contains(df, "EXPOSE") {
+		t.Errorf("run Dockerfile must NOT contain EXPOSE; got:\n%s", df)
+	}
+	if !strings.Contains(df, "CMD python extract.py") {
+		t.Errorf("run CMD must use the declared start command; got:\n%s", df)
+	}
+}
