@@ -136,10 +136,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	} else if why != "" {
 		return a.stall(ctx, release, ReasonRevisionEnded, errors.New(why))
 	}
-	components := make([]roots.Component, 0, len(snap.Roots))
-	for _, r := range snap.Roots {
-		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
-	}
+	components := componentsOf(snap)
 	names, err := a.rootsOf(ctx, env, release.Spec.Revision, components)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -186,7 +183,21 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	case end.requeue > 0:
 		return reconcile.Result{RequeueAfter: end.requeue}, nil
 	}
+	// Every object of the revision is written: a root it reuses references what its content
+	// refers to, and the record says so before anything is retired on it (roots.Store.Written).
+	if err := a.Roots.Written(ctx, env, a.Generation, release.Spec.Revision, components); err != nil {
+		return reconcile.Result{}, fmt.Errorf("record the pass of revision %d: %w", release.Spec.Revision, err)
+	}
 	return reconcile.Result{}, nil
+}
+
+// componentsOf is the root of each component of a snapshot, as the record keeps them.
+func componentsOf(snap celldelivery.Snapshot) []roots.Component {
+	components := make([]roots.Component, 0, len(snap.Roots))
+	for _, r := range snap.Roots {
+		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
+	}
+	return components
 }
 
 // passEnd is how a write of objects ended short of writing them all: on a stall, with its
