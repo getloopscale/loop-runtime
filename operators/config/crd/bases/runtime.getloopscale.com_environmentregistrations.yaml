@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-    runtime.getloopscale.com/schema-generation: "3"
+    runtime.getloopscale.com/schema-generation: "4"
   name: environmentregistrations.runtime.getloopscale.com
 spec:
   group: runtime.getloopscale.com
@@ -201,6 +201,14 @@ spec:
                   EnvironmentTombstone records that an environment was deleted, so nothing
                   at or below the epoch it names is applied again.
                 properties:
+                  deletedAtRevision:
+                    description: |-
+                      DeletedAtRevision is the deletion's revision at DeletedUpToEpoch: with the epoch it is
+                      the deletion's key, which the cell's retirement records and the agent compares with the
+                      retire command's.
+                    format: int64
+                    minimum: 1
+                    type: integer
                   deletedUpToEpoch:
                     description: DeletedUpToEpoch is the highest epoch the deletion
                       covers.

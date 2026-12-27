@@ -66,6 +66,12 @@ type EnvironmentTombstone struct {
 	// DeletedUpToEpoch is the highest epoch the deletion covers.
 	// +kubebuilder:validation:Minimum=1
 	DeletedUpToEpoch int64 `json:"deletedUpToEpoch"`
+	// DeletedAtRevision is the deletion's revision at DeletedUpToEpoch: with the epoch it is
+	// the deletion's key, which the cell's retirement records and the agent compares with the
+	// retire command's.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	DeletedAtRevision int64 `json:"deletedAtRevision,omitempty"`
 }
 
 // ExecutionProfile is how the environment's pods run on the cell.
@@ -110,7 +116,7 @@ type AuthorizedReferences struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:printcolumn:name="Epoch",type=integer,JSONPath=`.spec.epoch`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=4"
 type EnvironmentRegistration struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

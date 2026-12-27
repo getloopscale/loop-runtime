@@ -8,7 +8,7 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
     controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
-    runtime.getloopscale.com/schema-generation: "3"
+    runtime.getloopscale.com/schema-generation: "4"
 spec:
   group: runtime.getloopscale.com
   names:
@@ -204,6 +204,14 @@ spec:
                   EnvironmentTombstone records that an environment was deleted, so nothing
                   at or below the epoch it names is applied again.
                 properties:
+                  deletedAtRevision:
+                    description: |-
+                      DeletedAtRevision is the deletion's revision at DeletedUpToEpoch: with the epoch it is
+                      the deletion's key, which the cell's retirement records and the agent compares with the
+                      retire command's.
+                    format: int64
+                    minimum: 1
+                    type: integer
                   deletedUpToEpoch:
                     description: DeletedUpToEpoch is the highest epoch the deletion
                       covers.

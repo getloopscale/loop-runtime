@@ -55,13 +55,19 @@ func (a *Agent) retire(ctx context.Context, cmd cellapi.Command) outcome {
 		}
 		return *why
 	}
+	// A1 of the tombstone contract: the cell ends nothing of the environment before core
+	// recorded the deletion in it, a tombstone that covers the command's epoch.
+	if t.tombstone == nil || t.tombstone.DeletedUpToEpoch < cmd.PlacementEpoch {
+		return giveBack(RetryTombstone, "the registration has no tombstone at epoch %d yet", cmd.PlacementEpoch)
+	}
 	want := key{cmd.PlacementEpoch, cmd.Revision}
 	current, err := a.read(ctx, t.namespace)
 	if err != nil {
 		return giveBack(RetryWrite, "read the release before retiring: %v", err)
 	}
-	// CheckRetireKey: a retirement is taken only at a key newer than the release the cell
-	// holds, so a retire sent before a newer revision never ends it.
+	// A retirement is taken only at a key newer than the release the cell holds, so a retire
+	// sent before a newer revision never ends it. Defence in depth: the deletion's retire comes
+	// with a tombstone, and the agent writes nothing for it.
 	if current != nil && !want.newerThan(keyOf(current)) {
 		return giveBack(RetryWrite, "the cell holds %s, not older than the retirement's %s", keyOf(current), want)
 	}
