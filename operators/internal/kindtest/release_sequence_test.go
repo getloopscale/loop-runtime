@@ -405,6 +405,10 @@ func exempt(o releaseprop.Object) string {
 		return "events expire on their own and name no owner"
 	case o.GVR == environmentReleases && o.Name == releaseName:
 		return "the release itself, which the delivery agent writes"
+	case o.GVR.Group == loopruntimev1.GroupVersion.Group && o.GVR.Resource == "releasesnapshots" && slices.Contains(loopruntimev1.ReleaseSnapshotSlots, o.Name):
+		// A slot outlives every root: it keeps the copy of the confirmed revision that a root's
+		// retirement must not take away, so it hangs from no root, like the release.
+		return "the cell's copy of a revision's snapshot, one of the environment's two slots"
 	}
 	return ""
 }
