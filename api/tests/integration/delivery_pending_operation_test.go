@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/getloopscale/loop-runtime/api/internal/events"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -828,8 +829,49 @@ func TestThePendingOperationsMigrationWaitsHoldingNothing(t *testing.T) {
 		{"000113_delivery_pending_operations.down.sql", ""},
 	} {
 		for _, held := range []string{"delivery_operations", "delivery_revisions"} {
-			t.Run(step.file+"/"+held, func(t *testing.T) { migrationWaitsHoldingNothing(t, step.file, step.want, held) })
+			t.Run(step.file+"/"+held, func(t *testing.T) {
+				if step.want == "" {
+					// The rollback runs on the schema 000113 made: a later migration may
+					// replace a function it drops (000115 drops the request it defines).
+					migrationsDownTo(t, newDeliveryOutboxFixture(t).owner(t), 113)
+				}
+				migrationWaitsHoldingNothing(t, step.file, step.want, held)
+			})
 		}
+	}
+}
+
+// migrationsDownTo rolls the schema back to migration n, each rollback committed, and puts
+// the migrations above n back when the test ends.
+func migrationsDownTo(t *testing.T, owner *pgxpool.Pool, n int) {
+	t.Helper()
+	ctx := context.Background()
+	apply := func(file string) error {
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, migrationStatements(t, file)); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	var rolledBack []string
+	t.Cleanup(func() {
+		for i := len(rolledBack) - 1; i >= 0; i-- {
+			up := strings.TrimSuffix(rolledBack[i], ".down.sql") + ".up.sql"
+			if err := apply(up); err != nil {
+				t.Errorf("%s again: %v", up, err)
+				return
+			}
+		}
+	})
+	for _, down := range migrationsDownAbove(t, n) {
+		if err := apply(down); err != nil {
+			t.Fatalf("%s: %v", down, err)
+		}
+		rolledBack = append(rolledBack, down)
 	}
 }
 
