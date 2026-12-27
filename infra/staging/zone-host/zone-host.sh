@@ -222,7 +222,8 @@ verify() {
     master=""
     if [[ -n $found ]]; then
       read -r name bridge mtu <<<"$found"
-      master="$(ip -o link show dev "$VXLAN" 2>/dev/null | sed -nE 's/.* master ([^ ]+) .*/\1/p')"
+      # ip fails while vx-vpc does not exist, which is "on no bridge", not an error of verify.
+      master="$(ip -o link show dev "$VXLAN" 2>/dev/null | sed -nE 's/.* master ([^ ]+) .*/\1/p' || true)"
       [[ $mtu == "$want_mtu" && $master == "$bridge" ]] && break
     fi
     ((SECONDS < deadline)) || break
