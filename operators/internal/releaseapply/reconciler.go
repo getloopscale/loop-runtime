@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -138,6 +139,7 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 	if err != nil {
 		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
 	}
+	projected := withoutProjections(st)
 	required, err := requiredSchema(since, st)
 	if err != nil {
 		return nil, fmt.Errorf("status of release %s/%s: %w", release.Namespace, release.Name, err)
@@ -158,6 +160,7 @@ func statusApply(release *loopruntimev1.EnvironmentRelease, status loopruntimev1
 		}
 	}
 	st["schemaVersion"] = required
+	maps.Copy(st, projected)
 	apply := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
 		"metadata": identity(release), "status": st,

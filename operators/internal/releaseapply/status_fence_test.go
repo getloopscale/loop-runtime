@@ -231,7 +231,13 @@ func TestTheReconcilerHandsBackAStatusLeftWithAnAttempt(t *testing.T) {
 	if !barrier.HeldByAttempts(read(t, key), "status") {
 		t.Fatal("no entry of an attempt on the status after the cut hand back; the test sets up nothing")
 	}
+	before := len(f.sink.all())
 	pass("the pass after the cut hand back")
+	for _, e := range f.inNamespace(before) {
+		if e.Resource.Resource != "environmentreleases" {
+			t.Fatalf("the pass after the cut hand back wrote %s %s %s before it handed the status back", e.Verb, e.Resource.Resource, e.Name)
+		}
+	}
 	got := read(t, key)
 	if barrier.HeldByAttempts(got, "status") {
 		t.Errorf("entries of attempts left on the status after the reconciler's passes: %+v", got.ManagedFields)

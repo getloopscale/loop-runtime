@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: LicenseRef-LoopScale-Proprietary
+// Copyright 2025-2026 The LoopRuntime Authors
+
+package releaseapply_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
+	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+)
+
+// status.confirmedRevision and status.candidateRevision restate the roots' record, so a
+// reader of the release, such as a staging journey, sees which revision the cell confirmed
+// without reading the record.
+
+// revisionsOnTheWire reads the two fields as a client of the API server sees them, by
+// their JSON names: 0 for a field the status does not hold.
+func revisionsOnTheWire(t *testing.T, key types.NamespacedName) (confirmed, candidate int64) {
+	t.Helper()
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(loopruntimev1.GroupVersion.WithKind("EnvironmentRelease"))
+	if err := admin.Get(context.Background(), key, u); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, _, err := unstructured.NestedInt64(u.Object, "status", "confirmedRevision")
+	if err != nil {
+		t.Fatalf("status.confirmedRevision: %v", err)
+	}
+	candidate, _, err = unstructured.NestedInt64(u.Object, "status", "candidateRevision")
+	if err != nil {
+		t.Fatalf("status.candidateRevision: %v", err)
+	}
+	return confirmed, candidate
+}
+
+// passes runs the release's reconciler: pass runs one pass and fails on its error.
+type passes struct {
+	t   *testing.T
+	r   *releaseapply.Reconciler
+	key types.NamespacedName
+}
+
+func reconcilerFor(t *testing.T, f *effectsFixture) passes {
+	t.Helper()
+	r, err := releaseapply.New(releaseapply.Reconciler{Client: f.operator, Reader: admin, Effects: f.applier, Events: events.NewFakeRecorder(100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return passes{t: t, r: r, key: f.key()}
+}
+
+func (p passes) once() error {
+	_, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
+	return err
+}
+
+func (p passes) pass() {
+	p.t.Helper()
+	if err := p.once(); err != nil {
+		p.t.Fatalf("reconcile: %v", err)
+	}
+}
+
+// event runs the passes one watch event starts: the first, then each one the pass before
+// asked for, until a pass asks for none. No pass runs that the reconciler did not ask for,
+// so a pass that leaves the status behind the record and asks for nothing shows.
+func (p passes) event() {
+	p.t.Helper()
+	for range 50 {
+		res, err := p.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: p.key})
+		if err != nil {
+			p.t.Fatalf("reconcile: %v", err)
+		}
+		if res.RequeueAfter <= 0 && !res.Requeue {
+			return
+		}
+	}
+	p.t.Fatal("the reconciler asked for 50 passes in a row on one event")
+}
+
+// created runs the passes of a new release: its creation, then the update of the finalizer
+// the first pass adds, which the watch delivers.
+func (p passes) created() {
+	p.t.Helper()
+	p.event()
+	p.event()
+}
+
+// The status names the record's candidate once the record holds it, and the pass that
+// confirms or gives the candidate up writes the record's new revisions on the status.
+func TestTheStatusRestatesTheRevisionsOfTheRecord(t *testing.T) {
+	imageA, imageB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, imageA) }})
+	p := reconcilerFor(t, f)
+	want := func(step string, confirmed, candidate int64) {
+		t.Helper()
+		rec := f.record(t)
+		if rec.Confirmed != confirmed || rec.Candidate != candidate {
+			t.Fatalf("%s: record confirmed %d candidate %d, want %d and %d", step, rec.Confirmed, rec.Candidate, confirmed, candidate)
+		}
+		if c, k := revisionsOnTheWire(t, p.key); c != confirmed || k != candidate {
+			t.Fatalf("%s: status confirmedRevision %d candidateRevision %d, want the record's %d and %d", step, c, k, confirmed, candidate)
+		}
+	}
+	p.created()
+	want("revision 1 prepared", 0, 1)
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	// One pass: the one that confirms revision 1 also writes it on the status.
+	p.pass()
+	want("revision 1 confirmed", 1, 0)
+	p.event()
+
+	f.deliver(t, 2, imageSnapshot(t, f.release.Namespace, imageB))
+	p.event()
+	want("revision 2 prepared", 1, 2)
+	f.recordOutcome(t, loopruntimev1.CandidateFailed)
+	p.pass()
+	want("revision 2 given up", 1, 0)
+}
+
+// A revision is on the status only once the record holds it: a confirmation the record
+// refuses leaves the status naming the candidate, and no confirmed revision.
+func TestTheStatusNeverNamesARevisionTheRecordDoesNotHold(t *testing.T) {
+	f := effectsFor(t, faults{denyRoots: true})
+	// The roots of revision 1 are refused: the record holds it as the candidate, and its
+	// roots never become retained, so the record refuses to confirm it.
+	if err := f.apply(t); err == nil {
+		t.Fatal("apply wrote the roots the namespace refuses")
+	}
+	if rec := f.record(t); rec.Candidate != 1 {
+		t.Fatalf("record candidate %d, want revision 1", rec.Candidate)
+	}
+	ctx := context.Background()
+	if _, _, err := f.applier.Settle(ctx, read(t, f.key())); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want only the candidate 1 the record holds", c, k)
+	}
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	if _, _, err := f.applier.Settle(ctx, read(t, f.key())); err == nil {
+		t.Fatal("settle confirmed a candidate whose roots are not retained")
+	}
+	if rec := f.record(t); rec.Confirmed != 0 || rec.Candidate != 1 {
+		t.Fatalf("record confirmed %d candidate %d, want the confirmation refused", rec.Confirmed, rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d after the record refused the confirmation, want 0 and 1", c, k)
+	}
+}
+
+// A revision that stalls in the pass that prepared it is named as the candidate by the
+// stall's own write: no other pass follows a stall.
+func TestAStallAfterThePreparationNamesTheCandidate(t *testing.T) {
+	f := effectsFor(t, faults{})
+	foreignConfigMap(t, f, nil)
+	if err := f.apply(t); err != nil {
+		t.Fatal(err)
+	}
+	stalledWith(t, f, releaseapply.ReasonObjectNotOwned)
+	if rec := f.record(t); rec.Candidate != 1 {
+		t.Fatalf("record candidate %d, want revision 1 prepared before the stall", rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, f.key()); c != 0 || k != 1 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d after the stall, want the record's candidate 1", c, k)
+	}
+}
+
+// The status write after a confirmation can fail, or the operator can stop before it. The
+// next pass writes the record's revisions before any effect: no effect the confirmation
+// allowed goes out while the status still names the confirmed revision as the candidate.
+func TestAStatusBehindTheRecordHoldsEveryEffect(t *testing.T) {
+	imageA, imageB := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var refuseStatus atomic.Bool
+	var f *effectsFixture
+	f = effectsFor(t, faults{
+		snapshot: func(ns string) []byte { return imageSnapshot(t, ns, imageA) },
+		refuse: func(req *http.Request) error {
+			if refuseStatus.Load() && req.Method != http.MethodGet && strings.Contains(req.URL.Path, "/environmentreleases/environment") {
+				return errors.New("the release write was refused")
+			}
+			return nil
+		},
+	})
+	p := reconcilerFor(t, f)
+	p.created()
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+	p.event()
+	confirmed := deploymentsByRoot(t, f.release.Namespace)["web-workload-r1"]
+	f.deliver(t, 2, imageSnapshot(t, f.release.Namespace, imageB))
+	p.event()
+	if got := stableBackend(t, f.release.Namespace); got != confirmed.Name {
+		t.Fatalf("the stable route leads to %s while revision 2 is the candidate, want the confirmed %s", got, confirmed.Name)
+	}
+	f.recordOutcome(t, loopruntimev1.CandidateSucceeded)
+
+	refuseStatus.Store(true)
+	if err := p.once(); err == nil {
+		t.Fatal("the pass that confirmed revision 2 wrote its status through a refused connection")
+	}
+	refuseStatus.Store(false)
+	if rec := f.record(t); rec.Confirmed != 2 || rec.Candidate != 0 {
+		t.Fatalf("record confirmed %d candidate %d, want revision 2 confirmed before its status write", rec.Confirmed, rec.Candidate)
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 1 || k != 2 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d, want the refused write to have left 1 and 2", c, k)
+	}
+
+	before := len(f.sink.all())
+	p.pass()
+	for _, e := range f.inNamespace(before) {
+		if e.Resource.Resource != "environmentreleases" {
+			t.Fatalf("the pass that found the status behind the record wrote %s %s %s before the status", e.Verb, e.Resource.Resource, e.Name)
+		}
+	}
+	if c, k := revisionsOnTheWire(t, p.key); c != 2 || k != 0 {
+		t.Fatalf("status confirmedRevision %d candidateRevision %d after the next pass, want the record's 2 and none", c, k)
+	}
+	p.event()
+	promoted := deploymentsByRoot(t, f.release.Namespace)["web-workload-r2"]
+	if got := stableBackend(t, f.release.Namespace); promoted.Name == "" || got != promoted.Name {
+		t.Fatalf("the stable route leads to %s once the status caught up, want revision 2's instance %s", got, promoted.Name)
+	}
+}
+
+// applyCapture is a client that keeps the status apply it is asked for, and sends none.
+type applyCapture struct {
+	client.Client
+	sent map[string]any
+}
+
+func (c *applyCapture) Status() client.SubResourceWriter { return statusApplyCapture{c} }
+
+type statusApplyCapture struct {
+	*applyCapture
+}
+
+func (w statusApplyCapture) Create(context.Context, client.Object, client.Object, ...client.SubResourceCreateOption) error {
+	return errors.New("status create attempted")
+}
+
+func (w statusApplyCapture) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
+	return errors.New("status update attempted")
+}
+
+func (w statusApplyCapture) Patch(context.Context, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+	return errors.New("status patch attempted")
+}
+
+func (w statusApplyCapture) Apply(_ context.Context, obj runtime.ApplyConfiguration, _ ...client.SubResourceApplyOption) error {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, &w.sent)
+}
+
+// The record's revisions count toward no status schema: the release that adds them writes
+// them under schema 1, the newest a published release knows, and stamps schema 1.
+func TestTheRecordsRevisionsCountTowardNoSchema(t *testing.T) {
+	release := &loopruntimev1.EnvironmentRelease{}
+	release.Name, release.Namespace = "environment", "app"
+	status := loopruntimev1.EnvironmentReleaseStatus{Phase: loopruntimev1.ReleaseAccepted, ConfirmedRevision: 1, CandidateRevision: 2}
+	c := &applyCapture{}
+	if err := releaseapply.RecordStatusWith(context.Background(), c, release, status, releaseapply.FieldSince, 1); err != nil {
+		t.Fatalf("record a status with the record's revisions under schema 1: %v", err)
+	}
+	got, _, _ := unstructured.NestedMap(c.sent, "status")
+	if got["schemaVersion"] != float64(1) || got["confirmedRevision"] != float64(1) || got["candidateRevision"] != float64(2) {
+		t.Fatalf("status sent %v, want schemaVersion 1 with confirmedRevision 1 and candidateRevision 2", got)
+	}
+}
