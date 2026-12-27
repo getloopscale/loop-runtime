@@ -447,6 +447,7 @@ check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
 check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
 check without-retire-key DeliveryProtocol invariant:RetireCoversHeld 20
 check without-retire-first DeliveryProtocol property:NoLiveChildDeleted 20
+check without-retire-ahead DeliveryProgress property:DeletionCompletes 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30
@@ -458,6 +459,7 @@ else
   check safety-flapping DeliveryProtocol pass 120
   check safety-deep DeliveryProtocol pass 240
   check progress-deep DeliveryProgress pass 240
+  check progress-move DeliveryProgress pass 60
   check progress-return DeliveryProgress pass 120
   check apply-protocol-protection-deep ApplyProtocol pass 60
   check apply-protocol-pause-deep ApplyProtocol pass 60
