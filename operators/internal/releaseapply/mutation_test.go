@@ -152,6 +152,34 @@ var mutants = []mutationtest.Mutant{
 	{Name: "the release's bytes are read as the identity", Edits: []mutationtest.Edit{
 		{File: "../../../pkg/cellapi/snapshot_encoding.go", From: "if bytes.HasPrefix(raw, gzipMagic) {", To: "if false {"}},
 		CaughtBy: []string{"TestTheIntentHoldsTheCanonicalDigestInEitherEncoding"}, Cause: "want {Epoch:1 Revision:3"},
+	{Name: "the effects write before the environment's namespaces are held", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}", To: "\tif err := error(nil); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}"}},
+		CaughtBy: []string{"TestEveryNamespaceIsHeldBeforeTheFirstWriteInTheEnvironment"},
+		Cause:    "a write was sent while namespaces had no hold"},
+	{Name: "a status write goes before the environment's namespaces are held", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {\n\t\treturn nil, err\n\t}", To: "\tif err := error(nil); err != nil {\n\t\treturn nil, err\n\t}"}},
+		CaughtBy: []string{"TestEveryNamespaceIsHeldBeforeTheFirstWriteInTheEnvironment"},
+		Cause:    "a write was sent while namespaces had no hold"},
+	{Name: "the record opens with the release's namespace alone", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "if err := a.Writes.Open(ctx, env, a.Generation, namespaces...); err != nil {", To: "if err := a.Writes.Open(ctx, env, a.Generation, namespaces[:1]...); err != nil {"}},
+		CaughtBy: []string{"TestEveryNamespaceIsHeldBeforeTheFirstWriteInTheEnvironment"},
+		Cause:    "the record of"},
+	{Name: "a record of other namespaces is used as it is", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "!slices.Equal(got, namespaces) {", To: "false && !slices.Equal(got, namespaces) {"}},
+		CaughtBy: []string{"TestARecordOfOtherNamespacesIsNotWidened"},
+		Cause:    "want ErrRecordNamespaces"},
+	{Name: "a binding without the hold's finalizer passes for a hold", Edits: []mutationtest.Edit{
+		{File: "../barrier/hold.go", From: "\tif err := held(rb); err != nil {\n\t\treturn err\n\t}\n\tif !slices.Equal(rb.Subjects", To: "\tif !slices.Equal(rb.Subjects"}},
+		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
+		Cause:    "want ErrNotHeld"},
+	{Name: "a hold of another subject passes for the operator's", Edits: []mutationtest.Edit{
+		{File: "../barrier/hold.go", From: "if !slices.Equal(rb.Subjects, []rbacv1.Subject{operator}) {", To: "if false && !slices.Equal(rb.Subjects, []rbacv1.Subject{operator}) {"}},
+		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
+		Cause:    "want ErrNotHeld"},
+	{Name: "a hold being released passes for a hold", Edits: []mutationtest.Edit{
+		{File: "../barrier/hold.go", From: "if existing.DeletionTimestamp != nil {", To: "if false && existing.DeletionTimestamp != nil {"}},
+		CaughtBy: []string{"TestABindingThatIsNotTheOperatorsHoldStopsTheEnvironment"},
+		Cause:    "want ErrNotHeld"},
 	{Name: "a status write goes on over an attempt a lost answer left", Edits: []mutationtest.Edit{
 		{File: "effects.go", From: "\topen, err := w.ResolvePending(ctx)\n\tif err != nil {\n\t\treturn nil, err\n\t}", To: "\topen, err := []barrier.OpenAttempt(nil), error(nil)\n\tif err != nil {\n\t\treturn nil, err\n\t}"}},
 		CaughtBy: []string{"TestAStatusWriteAfterALostAnswerEndsItFirst"},
@@ -582,7 +610,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestReleaseChangedTakesAReplacementAndAMarkOfDeletion"},
 		Cause:    "another object of the name = false, want true"},
 	{Name: "an open attempt asks for no other pass", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\tcomponents", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\tcomponents"}},
+		{File: "effects.go", From: "\t\treturn reconcile.Result{RequeueAfter: pendingRetry}, nil\n\t}\n\t// The hold is what", To: "\t\treturn reconcile.Result{}, nil\n\t}\n\t// The hold is what"}},
 		CaughtBy: []string{"TestAnUnansweredRootCreateIsNotSentAgain"},
 		Cause:    "want a requeue to look for its evidence again"},
 	{Name: "the effects' result is dropped", Edits: []mutationtest.Edit{
@@ -613,14 +641,10 @@ var mutants = []mutationtest.Mutant{
 		{File: "effects.go", From: "\tcase rec.Generation > a.Generation:\n", To: "\tcase false:\n"}},
 		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestADeposedLeaderWritesOnlyWhereTheNewLeaderHasNotWritten"},
 		Cause:    "generation 1 is not after 2, want"},
-	{Name: "a pass writes before it fences the record", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tif err := a.fence(ctx, env); err != nil {\n\t\treturn reconcile.Result{}, err\n\t}\n", To: ""}},
-		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing"},
-		Cause:    "the pass of leader generation 2:"},
-	{Name: "a status write goes before it fences the record", Edits: []mutationtest.Edit{
-		{File: "effects.go", From: "\tif err := a.fence(ctx, Environment(release)); err != nil {\n\t\treturn nil, err\n\t}\n", To: ""}},
-		CaughtBy: []string{"TestALaterLeadersStatusWriteAdvancesTheRecord"},
-		Cause:    "the status write of leader generation 2:"},
+	{Name: "a pass or a status write goes before it fences the record", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\treturn a.fence(ctx, env)\n}", To: "\treturn nil\n}"}},
+		CaughtBy: []string{"TestALaterLeaderAdvancesTheRecordAndTheEarlierOneWritesNothing", "TestALaterLeadersStatusWriteAdvancesTheRecord"},
+		AnyCause: []string{"the pass of leader generation 2:", "the status write of leader generation 2:"}},
 	{Name: "a pass prepares a revision at or before the confirmed one", Edits: []mutationtest.Edit{
 		{File: "../roots/lifecycle.go", From: "ok || revision <= r.Confirmed {", To: "ok {"}},
 		CaughtBy: []string{"TestALateEffectIsRefusedOnceTheRecordMovedPastItsRead"},

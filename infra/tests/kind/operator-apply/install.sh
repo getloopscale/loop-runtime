@@ -195,22 +195,25 @@ helm dependency build "$repo/charts/loop-runtime-admission-policies" >/dev/null
 helm template loop-runtime-admission-policies "$repo/charts/loop-runtime-admission-policies" \
   --namespace loop-runtime-system --show-only templates/rbac-cell-delivery.yaml >"$work/rbac-cell-delivery.yaml"
 for role in clusterrole/loop-runtime-delivery-operator clusterrole/loop-runtime-delivery-operator-inventory \
-  role/loop-runtime-delivery-operator-record role/loop-runtime-delivery-operator-routers; do
+  role/loop-runtime-delivery-operator-record role/loop-runtime-delivery-operator-registrations \
+  role/loop-runtime-delivery-operator-routers; do
   grep -q "name: ${role#*/}$" "$work/rbac-cell-delivery.yaml" || { echo "the chart renders no $role" >&2; exit 1; }
 done
 kubectl apply -f "$work/rbac-cell-delivery.yaml"
 
 # The cell's CRDs, from the chart and the values the cell helmfile installs them with: the
-# release sequence tests write EnvironmentReleases and the operator's OwnershipRoots.
+# release sequence tests write EnvironmentReleases, and the EnvironmentRegistrations the
+# operator reads an environment's namespaces from, and the operator's OwnershipRoots.
 helm dependency build "$repo/charts/loop-runtime-crds" >/dev/null
 helm template loop-runtime-crds "$repo/charts/loop-runtime-crds" \
   --values "$repo/charts/loop-runtime-crds/values-cell.yaml" >"$work/loop-runtime-crds.yaml"
-for crd in environmentreleases ownershiproots; do
+for crd in environmentreleases environmentregistrations ownershiproots; do
   grep -q "name: $crd.runtime.getloopscale.com$" "$work/loop-runtime-crds.yaml" || { echo "the cell's CRDs hold no $crd" >&2; exit 1; }
 done
 kubectl apply --server-side -f "$work/loop-runtime-crds.yaml"
 kubectl wait --for condition=Established --timeout=60s \
-  crd/environmentreleases.runtime.getloopscale.com crd/ownershiproots.runtime.getloopscale.com
+  crd/environmentreleases.runtime.getloopscale.com crd/environmentregistrations.runtime.getloopscale.com \
+  crd/ownershiproots.runtime.getloopscale.com
 
 # The in-flight sidecar of the backend pods, pulled by its pinned digest: a pod that prints its
 # version, so the check below sees the digest the node pulled.

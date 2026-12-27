@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/go-logr/logr"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -93,6 +94,10 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	if err != nil {
 		return fmt.Errorf("create the release operator's dynamic client: %w", err)
 	}
+	operator, err := operatorSubject(cfg.operator)
+	if err != nil {
+		return err
+	}
 	// The route probe reads and forwards outside the barrier: it writes nothing an
 	// environment holds.
 	// Each request of its client is bounded like the writes; the port forwards are bounded by
@@ -106,7 +111,7 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: cfg.routerNamespace, Selector: cfg.routerSelector,
 		Config: restCfg, Port: cfg.routerPort, Consecutive: cfg.routeProbeAnswers}}
 	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
-		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober})
+		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober, operator: operator})
 }
 
 // releaseLeader runs on the replica that holds the Lease. It raises the leader generation
@@ -119,6 +124,8 @@ type releaseLeader struct {
 	client    client.Client
 	dynamic   dynamic.Interface
 	namespace string
+	// operator is the subject the holds of the environments' namespaces bind.
+	operator rbacv1.Subject
 	// exempt is the barrier server's list (barrierserver, --startup-namespaces): no record
 	// opens for a namespace the cleanup admission is not sent CREATEs in.
 	exempt []string
@@ -142,7 +149,7 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	writes := &barrier.Store{Client: l.client, Namespace: l.namespace, Exempt: l.exempt}
 	applier := &releaseapply.Applier{
 		Client: l.client, Dynamic: l.dynamic, Reader: l.mgr.GetAPIReader(),
-		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes,
+		Writes: writes, Roots: &roots.Store{Writes: writes}, Generation: generation, Routes: l.routes, Operator: l.operator,
 	}
 	r, err := releaseapply.New(releaseapply.Reconciler{
 		Client: l.client, Reader: l.mgr.GetAPIReader(), Effects: applier, Events: l.mgr.GetEventRecorder(releaseOperatorEvents),

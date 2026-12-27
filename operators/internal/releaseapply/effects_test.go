@@ -21,8 +21,10 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -85,6 +87,9 @@ type faults struct {
 	// denyRoots makes an admission webhook refuse every CREATE of a root in the namespace,
 	// after the barrier admitted it.
 	denyRoots bool
+	// runNamespace makes the registration authorize a second namespace of the environment,
+	// its Run one, next to the release's.
+	runNamespace bool
 }
 
 // effectsFixture is an Applier for a release, the operator's effects, and the records.
@@ -96,10 +101,15 @@ type effectsFixture struct {
 	roots   *roots.Store
 	// operator is the operator's client, through the barrier like its effects.
 	operator client.Client
+	// namespaces are the namespaces the environment's registration authorizes.
+	namespaces []string
 }
 
 // effectsOperator is the user the effects write as, which the barrier fences.
 const effectsOperator = "effects-operator"
+
+// effectsSubject is the effects operator as the holds bind it.
+var effectsSubject = rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: effectsOperator}
 
 var (
 	barrierOnce sync.Once
@@ -283,6 +293,19 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	if err := admin.Create(ctx, release); err != nil {
 		t.Fatal(err)
 	}
+	authorized := []loopruntimev1.AuthorizedNamespace{{Name: ns.Name, UID: string(ns.UID), Role: loopruntimev1.NamespaceRoleApp}}
+	if fault.runNamespace {
+		run := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "effects-run-", Labels: map[string]string{barrier.EnvironmentLabel: envUID}}}
+		if err := admin.Create(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+		authorized = append(authorized, loopruntimev1.AuthorizedNamespace{Name: run.Name, UID: string(run.UID), Role: loopruntimev1.NamespaceRoleRun})
+	}
+	registerEnvironment(t, release.Spec.Identity, authorized)
+	var namespaces []string
+	for _, a := range authorized {
+		namespaces = append(namespaces, a.Name)
+	}
 	cfg := rest.CopyConfig(operatorBase)
 	// Next to the wire, as a connection that drops a request or its answer does.
 	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
@@ -318,8 +341,26 @@ func effectsFor(t *testing.T, fault faults) *effectsFixture {
 	writes := &barrier.Store{Client: c, Namespace: effectsPlatform, Exempt: barrier.ExemptNamespaces(effectsPlatform)}
 	rs := &roots.Store{Writes: writes}
 	return &effectsFixture{
-		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1},
-		sink:    sink, release: release, writes: writes, roots: rs, operator: c,
+		applier: &releaseapply.Applier{Client: c, Dynamic: dyn, Reader: admin, Writes: writes, Roots: rs, Generation: 1, Operator: effectsSubject},
+		sink:    sink, release: release, writes: writes, roots: rs, operator: c, namespaces: namespaces,
+	}
+}
+
+// registerEnvironment writes the cell's registration of the environment of identity, which
+// authorizes namespaces, as the tenant controller writes it.
+func registerEnvironment(t *testing.T, identity loopruntimev1.EnvironmentIdentity, namespaces []loopruntimev1.AuthorizedNamespace) {
+	t.Helper()
+	reg := &loopruntimev1.EnvironmentRegistration{
+		ObjectMeta: metav1.ObjectMeta{Namespace: effectsPlatform, Name: namespaces[0].Name},
+		Spec: loopruntimev1.EnvironmentRegistrationSpec{
+			Identity: identity, CellID: "cell-effects", Epoch: 1, Namespaces: namespaces,
+			ExecutionProfile: loopruntimev1.ExecutionProfile{ServiceAccountName: "loop-runtime-app", PriorityClassName: "tenant-standard"},
+			Limits: loopruntimev1.EnvironmentLimits{MaxReplicas: 3, ContainerCPU: resource.MustParse("1"),
+				ContainerMemory: resource.MustParse("1Gi"), ContainerEphemeralStorage: resource.MustParse("1Gi")},
+		},
+	}
+	if err := admin.Create(context.Background(), reg); err != nil {
+		t.Fatal(err)
 	}
 }
 

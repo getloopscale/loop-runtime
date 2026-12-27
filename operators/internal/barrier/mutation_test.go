@@ -361,7 +361,7 @@ var mutants = []mutant{
 		[]string{"TestUnheldNamespaceIsNoProof"}},
 	{"the release is not put on record", []edit{{"absence.go", "if read, err = writes.markReleasedAt(ctx, environment, name, ns.UID, read); err != nil {", "if err = error(nil); err != nil {"}},
 		[]string{"TestHoldIsReleasedOnlyAfterTheDrainAndAnEmptyListing"}},
-	{"an existing hold of someone else is kept", []edit{{"hold.go", "if !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {", "if false && !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {"}},
+	{"an existing hold of someone else is kept", []edit{{"hold.go", "if !slices.Equal(rb.Subjects, []rbacv1.Subject{operator}) {", "if false && !slices.Equal(rb.Subjects, []rbacv1.Subject{operator}) {"}},
 		[]string{"TestHoldOfSomeoneElseIsNotKept"}},
 	{"the hold is taken for the namespace's without reading the namespace again", []edit{{"absence.go", "if again.UID != ns.UID {", "if false && again.UID != ns.UID {"}},
 		[]string{"TestReleaseIsNotCompletedOnTheHoldOfANamespaceCreatedAgain"}},

@@ -90,10 +90,14 @@ func (f *effectsFixture) deliver(t *testing.T, revision int64, snapshot []byte) 
 }
 
 // inNamespace is the effects of the pass in the environment's namespace, after the first
-// before of them: the roots and objects it wrote, not the record.
+// before of them: the roots and objects it wrote, not the record, nor the namespace's hold,
+// which belongs to no revision and which every pass takes before its first write.
 func (f *effectsFixture) inNamespace(before int) []releaseapply.Effect {
 	var out []releaseapply.Effect
 	for _, e := range f.sink.all()[before:] {
+		if e.Resource.Resource == "rolebindings" && e.Name == barrier.HoldName {
+			continue
+		}
 		if e.Namespace == f.release.Namespace {
 			out = append(out, e)
 		}

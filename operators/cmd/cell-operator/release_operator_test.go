@@ -16,6 +16,7 @@ import (
 	"github.com/go-logr/logr"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -27,17 +28,27 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
+// releaseOperatorUser is the release operator's --operator, the identity the chart runs it as.
+var releaseOperatorUser = "--operator=system:serviceaccount:loop-runtime-system:" + celltest.OperatorSA
+
 func TestLoadConfigReadsTheReleaseOperatorsSettings(t *testing.T) {
-	cfg, err := loadConfig([]string{"--controller=release-operator", "--startup-namespaces=cert-manager,cosign-system"})
+	cfg, err := loadConfig([]string{"--controller=release-operator", releaseOperatorUser, "--startup-namespaces=cert-manager,cosign-system"})
 	if err != nil {
 		t.Fatalf("loadConfig = %v", err)
 	}
 	if cfg.platformNamespace != "loop-runtime-system" || !slices.Equal(cfg.startupNS, []string{"cert-manager", "cosign-system"}) {
 		t.Fatalf("platform namespace %q, startup namespaces %q", cfg.platformNamespace, cfg.startupNS)
 	}
+	subject, err := operatorSubject(cfg.operator)
+	if err != nil || subject != (rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: "loop-runtime-system", Name: celltest.OperatorSA}) {
+		t.Fatalf("operator subject %+v (%v), want ServiceAccount loop-runtime-system/%s", subject, err, celltest.OperatorSA)
+	}
 	for name, args := range map[string][]string{
-		"no namespace":  {"--platform-namespace="},
-		"no time bound": {"--request-timeout=0s"},
+		"no namespace":            {releaseOperatorUser, "--platform-namespace="},
+		"no time bound":           {releaseOperatorUser, "--request-timeout=0s"},
+		"no operator":             {},
+		"operator not an account": {"--operator=effects-operator"},
+		"operator with no name":   {"--operator=system:serviceaccount:loop-runtime-system:"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := loadConfig(append([]string{"--controller=release-operator"}, args...)); !errors.Is(err, errInvalidSetting) {
@@ -50,7 +61,7 @@ func TestLoadConfigReadsTheReleaseOperatorsSettings(t *testing.T) {
 // The release operator elects on a Lease of its own, apart from the delivery agent's, and gives
 // it up when it stops.
 func TestReleaseOperatorElectsOnItsOwnLease(t *testing.T) {
-	cfg, err := loadConfig([]string{"--controller=release-operator"})
+	cfg, err := loadConfig([]string{"--controller=release-operator", releaseOperatorUser})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,6 +120,19 @@ func TestChartRunsTheReleaseOperatorBehindTheBarrier(t *testing.T) {
 	if b := startup(args["loop-runtime-barrier"]); b == "" || startup(op) != b {
 		t.Fatalf("the release operator's startup namespaces %q, the barrier server's %q: they must be the same list", startup(op), b)
 	}
+	// The holds bind the identity the barrier fences: the release operator's --operator is
+	// the barrier server's, and the ServiceAccount the operator runs as.
+	operator := func(a []string) string {
+		for _, s := range a {
+			if v, ok := strings.CutPrefix(s, "--operator="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	if b := operator(args["loop-runtime-barrier"]); b == "" || operator(op) != b || b != "system:serviceaccount:loop-runtime-system:"+serviceAccount {
+		t.Fatalf("the release operator's --operator %q, the barrier server's %q, its ServiceAccount %q: they must name the same identity", operator(op), b, serviceAccount)
+	}
 }
 
 // Each replica that acquires the release operator's Lease raises the leader generation before
@@ -121,6 +145,7 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		controller: ControllerReleaseOperator, platformNamespace: celltest.PlatformNamespace, startupNS: []string{"cert-manager"},
 		requestTimeout: 10 * time.Second, healthProbeAddr: "0", metricsAddr: "0",
 		routerNamespace: "traefik", routerSelector: "app.kubernetes.io/name=traefik", routerPort: "8443", routeProbeAnswers: 3,
+		operator: "system:serviceaccount:" + celltest.PlatformNamespace + ":" + celltest.OperatorSA,
 	}
 	// lead runs one replica's manager as the binary builds it, as the operator's
 	// ServiceAccount, until its reconciler is registered, and stops it.
@@ -169,6 +194,10 @@ func TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration(t *testing.T) {
 		// A router list that never answers holds the release's worker no longer than a write.
 		if rc, ok := prover.Routers.(routes.Prober).Kube.CoreV1().RESTClient().(*rest.RESTClient); !ok || rc.Client.Timeout != cfg.requestTimeout {
 			t.Fatalf("%s: the route probe's requests are not bounded by --request-timeout %s", what, cfg.requestTimeout)
+		}
+		// The holds bind the identity the operator runs as.
+		if want := (rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: celltest.PlatformNamespace, Name: celltest.OperatorSA}); applier.Operator != want {
+			t.Fatalf("%s: the applier holds namespaces for %+v, want %+v", what, applier.Operator, want)
 		}
 		return applier.Generation
 	}
