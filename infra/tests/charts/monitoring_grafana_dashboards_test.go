@@ -412,11 +412,7 @@ func TestHistogramQuantilePanelsShowNoValueInsteadOfNaN(t *testing.T) {
 func TestTenantHealthPodPanelsSelectTheTenantsPods(t *testing.T) {
 	promtool, err := exec.LookPath("promtool")
 	if err != nil {
-		// CI installs promtool; there a skip would leave the panels unevaluated.
-		if os.Getenv("CI") != "" {
-			t.Fatal("promtool is not on PATH, and CI must evaluate the Tenant Health panels")
-		}
-		t.Skip("promtool is not on PATH (https://prometheus.io/download)")
+		t.Fatal("promtool is not on PATH: the Tenant Health panels are evaluated by it (CI installs it; https://prometheus.io/download)")
 	}
 	exprs := dashboardExprs(readDashboard(t, "tenant-health.json").Panels)
 	panel := func(title string) string {
