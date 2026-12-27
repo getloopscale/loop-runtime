@@ -237,6 +237,9 @@ check activation-decision-without-components ActivationDecision invariant:Activa
 check activation-decision-without-in-flight ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-atomic-terminal ActivationDecision invariant:OneTerminal 5
 check activation-decision-without-asking-again ActivationDecision property:Settles 5
+check activation-decision-without-observed-deadline ActivationDecision invariant:FailedOnObservedDeadline 5
+check activation-decision-without-fail-lock ActivationDecision invariant:OneTerminal 5
+check activation-decision-without-ready-guard ActivationDecision invariant:FailedOnlyWhileNotReady 5
 
 # The deadlines of operations under the cells' observation (#1094, part (d)). What each
 # configuration checks, and why safety is checked on one cell and on two, is in the

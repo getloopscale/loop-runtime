@@ -39,3 +39,12 @@ JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operat
 WHERE e.recovery_mode = 'serving' AND e.environment_uid > @after::uuid
 ORDER BY e.environment_uid
 LIMIT @batch::int;
+
+-- name: FailDeliveryOnProgressDeadline :one
+-- Worker pool, across tenants: the failure of the environment's operation in flight whose
+-- progress deadline ran out (migration delivery_progress_deadline_fail). Raises LD001, LD006, LD020 or LD030. A
+-- pending operation has no revision: 0.
+SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, COALESCE(f.revision, 0)::bigint AS revision,
+    f.reason::text AS reason
+FROM delivery_fail_on_progress_deadline(@environment_uid::uuid, @operation_id::uuid, @budget_seconds::float8)
+    AS f(outcome, operation_id, revision, reason);
