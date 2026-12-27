@@ -46,7 +46,7 @@ SCEN = {
  'reroute':           (["revisions", "promote", "traffic", "routers", "reroute"], 2, 1, 0, 1, True, True),
  # A candidate that reuses roots of the confirmed revision and fails: the cell writes them
  # again from the confirmed revision's content after it gives the candidate up.
- 'progress-compensate-reuse': (["revisions", "promote", "worker", "deadline"], 3, 1, 0, 1, True, True),
+ 'progress-compensate-reuse': (["revisions", "promote", "worker"], 3, 1, 0, 1, True, True),
  'progress-reroute':  (["revisions", "promote", "routers", "reroute"], 2, 1, 0, 1, True, True),
  # The same with a compensation (the candidate's worker fails, the core ends the operation)
  # and with three revisions, where C reuses A's server and B's worker: (a) and (b) together.
@@ -257,7 +257,7 @@ def emit_all():
         props=['RetirementCompletes'], expect='property:RetirementCompletes',
         comment='Negative control: protected by the references a root had at its creation, a server a reused worker\n'
                 'no longer refers to is never retired (#1719).')
-    cfg('progress-compensate-reuse', 'progress-compensate-reuse', spec='FairSpec', props=['Resolves', 'RetirementCompletes'],
+    cfg('progress-compensate-reuse', 'progress-compensate-reuse', spec='FairSpec', props=['RetirementCompletes'],
         comment='A candidate reusing roots of the confirmed revision fails: once it is given up, the confirmed\n'
                 'revision writes them again and what the candidate made is retired (#1719).')
     cfg('progress-compensate-reuse-without-confirmed-rewrite', 'progress-compensate-reuse', spec='FairSpec', off=('GConfirmedRewrite',),

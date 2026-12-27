@@ -209,10 +209,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	if err := w.HoldAll(ctx, namespaces, a.Operator); err != nil {
 		return reconcile.Result{}, err
 	}
-	components := make([]roots.Component, 0, len(snap.Roots))
-	for _, r := range snap.Roots {
-		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
-	}
+	components := rootComponentsOf(snap)
 	names, err := a.rootsOf(ctx, env, release.Spec.Revision, components)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -272,6 +269,11 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		applied[o.Root] = append(applied[o.Root], obj)
 	}
+	// Every object of the revision is written: a root it reuses references what its content
+	// refers to, and the record says so before anything is retired on it (roots.Store.Written).
+	if err := a.Roots.Written(ctx, env, a.Generation, release.Spec.Revision, components); err != nil {
+		return reconcile.Result{}, fmt.Errorf("record the pass of revision %d: %w", release.Spec.Revision, err)
+	}
 	// Every object of the revision is applied: its health decides whether it is Ready.
 	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec)
 	if err != nil {
@@ -313,6 +315,15 @@ func (a *Applier) prepared(release *loopruntimev1.EnvironmentRelease, o celldeli
 		return nil, err
 	}
 	return obj, nil
+}
+
+// rootComponentsOf is the root of each component of a snapshot, as the record keeps them.
+func rootComponentsOf(snap celldelivery.Snapshot) []roots.Component {
+	components := make([]roots.Component, 0, len(snap.Roots))
+	for _, r := range snap.Roots {
+		components = append(components, roots.Component{Name: r.Name, Content: r.Content, GVR: ownershipRoots, RefersTo: r.RefersTo})
+	}
+	return components
 }
 
 // passEnd is how a write of objects ended short of writing them all: on a stall, with its

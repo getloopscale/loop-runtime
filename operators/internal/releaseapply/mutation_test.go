@@ -819,6 +819,12 @@ var mutants = []mutationtest.Mutant{
 	{Name: "an outcome the agent records queues nothing", Edits: []mutationtest.Edit{
 		{File: "reconciler.go", From: "				return candidateOutcomeChanged(e.ObjectOld, e.ObjectNew)", To: "				return false"}},
 		CaughtBy: []string{"TestAnOutcomeTheAgentRecordsQueuesTheRelease"}, Cause: "dropped the update"},
+	{Name: "a pass that wrote every object is not recorded", Edits: []mutationtest.Edit{
+		{File: "effects.go", From: "\tif err := a.Roots.Written(ctx, env, a.Generation, release.Spec.Revision, components); err != nil {", To: "\tif err := error(nil); err != nil {"}},
+		CaughtBy: []string{"TestTheRecordFollowsTheRevisionThatWroteASharedRootLast"}, Cause: "after the pass of revision 2 the record says revision 1"},
+	{Name: "the restore of an abandonment is not recorded", Edits: []mutationtest.Edit{
+		{File: "restore.go", From: "\t\tif len(sharedRoots(rec)) > 0 {\n\t\t\tif err := a.restored(", To: "\t\tif false {\n\t\t\tif err := a.restored("}},
+		CaughtBy: []string{"TestTheRecordFollowsTheRevisionThatWroteASharedRootLast"}, Cause: "after the restore of revision 1 the record says revision 2"},
 }
 
 func TestMutationsAreCaught(t *testing.T) {

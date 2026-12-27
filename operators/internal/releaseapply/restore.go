@@ -238,8 +238,34 @@ func (a *Applier) Abandon(ctx context.Context, release *loopruntimev1.Environmen
 		if err != nil {
 			return fmt.Errorf("abandon revision %d: restore revision %d: %w", revision, rec.Confirmed, err)
 		}
+		// The roots the two share reference again what the confirmed revision's content
+		// refers to, and the record says so: nothing is retired before (roots.Store.Written).
+		// The candidate wrote no root of the confirmed revision it does not share.
+		if len(sharedRoots(rec)) > 0 {
+			if err := a.restored(ctx, release, rec.Confirmed); err != nil {
+				return fmt.Errorf("abandon revision %d: %w", revision, err)
+			}
+		}
 	}
 	return a.Roots.Abandon(ctx, env, a.Generation, revision)
+}
+
+// restored records that the confirmed revision's objects are back on every root of its own,
+// from its copy: the restore wrote those it shares with the candidate, and the candidate's
+// passes write no other root of it.
+func (a *Applier) restored(ctx context.Context, release *loopruntimev1.EnvironmentRelease, confirmed int64) error {
+	raw, err := a.snapshotCopy(ctx, release.Namespace, Environment(release), confirmed)
+	if err != nil {
+		return err
+	}
+	snap, err := celldelivery.ParseSnapshot(raw)
+	if err != nil {
+		return err
+	}
+	if err := a.Roots.Written(ctx, Environment(release), a.Generation, confirmed, rootComponentsOf(snap)); err != nil {
+		return fmt.Errorf("record the restore of revision %d: %w", confirmed, err)
+	}
+	return nil
 }
 
 // writeShared applies, from the copy of revision, one of the record's candidate and

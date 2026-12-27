@@ -200,6 +200,34 @@ func TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot(t *testing.
 	}
 }
 
+// The record says which revision wrote a shared root last: the candidate's pass writes the
+// workload root it shares with the confirmed revision, and the restore of its abandonment
+// writes it back. A root of the confirmed revision whose objects another revision wrote last
+// holds every retirement (roots.Store.PlanRetire), since what it leads to may be no protected
+// revision's.
+func TestTheRecordFollowsTheRevisionThatWroteASharedRootLast(t *testing.T) {
+	f := sharedFixture(t, 2, faults{})
+	f.confirmFirst(t)
+	if by := f.record(t).Roots[workloadRoot].WrittenBy(); by != 1 {
+		t.Fatalf("after the pass of revision 1 the record says revision %d wrote %s", by, workloadRoot)
+	}
+	f.deliver(t, 2, scaledSnapshot(t, f.release.Namespace, 5, false))
+	f.pass(t, "the pass of revision 2")
+	if by := f.record(t).Roots[workloadRoot].WrittenBy(); by != 2 {
+		t.Fatalf("after the pass of revision 2 the record says revision %d wrote %s, which it shares with revision 1", by, workloadRoot)
+	}
+	for range 2 {
+		// The second Abandon is a Settle that repeats one whose answer was lost: the record
+		// of the restore changes nothing then.
+		if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil && !strings.Contains(err.Error(), "is not the candidate") {
+			t.Fatalf("abandon revision 2: %v", err)
+		}
+	}
+	if by := f.record(t).Roots[workloadRoot].WrittenBy(); by != 1 {
+		t.Fatalf("after the restore of revision 1 the record says revision %d wrote %s", by, workloadRoot)
+	}
+}
+
 // ApplyDesign.tla, mutant without GAbandonAfterRestore: an Abandon taken while the restore
 // has not written the confirmed content leaves the candidate's values for good, since no
 // later step knows they are the candidate's. Here the restore's write of the Deployment is
