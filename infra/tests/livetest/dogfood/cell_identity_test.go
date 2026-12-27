@@ -13,7 +13,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"net"
 	"net/url"
@@ -233,72 +232,5 @@ func TestServedCertificate_ReadsAndVerifiesTheGatewaysCertificate(t *testing.T) 
 	}
 	if _, err := ServedCertificate(context.Background(), listener.Addr().String(), "loop-runtime-cell-gateway.loop-runtime-system.svc", x509.NewCertPool()); err == nil {
 		t.Error("a certificate of another CA was accepted")
-	}
-}
-
-// On a cell with a delivery identity, OpenBao and the cell gateway are Services with no
-// selector, at the other clusters' nodes: the targets are their addresses and those nodes.
-func TestPlatformTargetsOfACell_AreTheServicesAndTheNodesTheyPointAt(t *testing.T) {
-	kubectl := func(_ context.Context, args ...string) (string, error) {
-		joined := strings.Join(args, " ")
-		switch {
-		case strings.Contains(joined, "-n secrets-system get service openbao"):
-			return "10.100.0.7 8200", nil
-		case strings.Contains(joined, "-n secrets-system get endpointslices"):
-			return "30200 10.40.0.9 10.40.0.10\n", nil
-		case strings.Contains(joined, "-n loop-runtime-system get service loop-runtime-cell-gateway"):
-			return "10.100.0.8 8443", nil
-		case strings.Contains(joined, "-n loop-runtime-system get endpointslices"):
-			return "30843 10.40.1.5\n", nil
-		}
-		t.Fatalf("unexpected kubectl %s", joined)
-		return "", nil
-	}
-	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-1", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"OpenBao's Service 10.100.0.7:8200", "OpenBao at 10.40.0.9:30200", "OpenBao at 10.40.0.10:30200",
-		"the cell gateway's Service 10.100.0.8:8443", "the cell gateway at 10.40.1.5:30843"}
-	var names []string
-	for _, target := range got {
-		names = append(names, fmt.Sprintf("%s %s:%d", target.What, target.Host, target.Port))
-	}
-	if strings.Join(names, ", ") != strings.Join(want, ", ") {
-		t.Errorf("targets\n%v\nwant\n%v", names, want)
-	}
-}
-
-// A cell without the identity has neither Service: no target, and no error.
-func TestPlatformTargetsOfACell_AreNoneWithoutTheServices(t *testing.T) {
-	kubectl := func(_ context.Context, args ...string) (string, error) {
-		if !slices.Contains(args, "--ignore-not-found") {
-			t.Errorf("kubectl %v fails on a cell without the Service", args)
-		}
-		return "", nil
-	}
-	got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-0", false)
-	if err != nil || len(got) != 0 {
-		t.Errorf("PlatformTargetsOfCell = %v, %v", got, err)
-	}
-}
-
-// A cell that must have the identity fails without either Service.
-func TestPlatformTargetsOfACell_FailsWhenAnIdentityCellLacksOne(t *testing.T) {
-	kubectl := func(_ context.Context, args ...string) (string, error) {
-		joined := strings.Join(args, " ")
-		switch {
-		case strings.Contains(joined, "get service openbao"):
-			return "10.100.0.7 8200", nil
-		case strings.Contains(joined, "-n secrets-system get endpointslices"):
-			return "30200 10.40.0.9\n", nil
-		}
-		return "", nil
-	}
-	if _, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-1", true); err == nil || !strings.Contains(err.Error(), CellGatewayService) {
-		t.Errorf("PlatformTargetsOfCell = %v, want an error naming %s", err, CellGatewayService)
-	}
-	if got, err := PlatformTargetsOfCell(context.Background(), kubectl, "cell-0", false); err != nil || len(got) != 2 {
-		t.Errorf("a cell without the identity: %v, %v", got, err)
 	}
 }

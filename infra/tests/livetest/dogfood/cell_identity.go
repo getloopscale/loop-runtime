@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -176,7 +175,7 @@ func RenewCertificate(ctx context.Context, kubectl Kubectl, kubeContext, namespa
 	}
 	conditions = append(conditions, map[string]any{
 		"type": "Issuing", "status": "True", "reason": "ManuallyTriggered",
-		"message": "Certificate re-issuance manually triggered by the cell identity journey",
+		"message":            "Certificate re-issuance manually triggered by the cell identity journey",
 		"lastTransitionTime": now.UTC().Format(time.RFC3339),
 	})
 	patch, err := json.Marshal(map[string]any{
@@ -217,94 +216,4 @@ func ServedCertificate(ctx context.Context, address, serverName string, roots *x
 		err = errors.New("the handshake ended with no certificate")
 	}
 	return nil, fmt.Errorf("the certificate %s serves at %s: %w", serverName, address, err)
-}
-
-// PlatformTarget is an address of the platform a tenant app must not reach.
-type PlatformTarget struct {
-	What string
-	Host string
-	Port int
-}
-
-// PlatformTargetsOfCell lists what a cell with a delivery identity points at outside itself:
-// OpenBao (Service secrets-system/openbao) and core's cell gateway (Service
-// loop-runtime-system/loop-runtime-cell-gateway), each at its Service address and at every
-// address of its EndpointSlices. A cell without them gives none, unless required: a cell that
-// delivers by operator must have both.
-func PlatformTargetsOfCell(ctx context.Context, kubectl Kubectl, cell string, required bool) ([]PlatformTarget, error) {
-	var targets []PlatformTarget
-	for _, svc := range []struct{ what, namespace, name string }{
-		{"OpenBao", "secrets-system", "openbao"},
-		{"the cell gateway", PlatformNamespace, CellGatewayService},
-	} {
-		out, err := kubectl(ctx, "--context", cell, "-n", svc.namespace, "get", "service", svc.name, "--ignore-not-found",
-			"-o", `jsonpath={.spec.clusterIP} {.spec.ports[0].port}`)
-		if err != nil {
-			return nil, fmt.Errorf("%s: read Service %s/%s: %w", cell, svc.namespace, svc.name, err)
-		}
-		if strings.TrimSpace(out) == "" {
-			if required {
-				return nil, fmt.Errorf("%s delivers by operator but has no Service %s/%s", cell, svc.namespace, svc.name)
-			}
-			continue
-		}
-		parsed, err := hostPorts(out)
-		if err != nil || len(parsed) != 1 {
-			return nil, fmt.Errorf("%s: Service %s/%s has no address and port: %q", cell, svc.namespace, svc.name, out)
-		}
-		targets = append(targets, PlatformTarget{svc.what + "'s Service", parsed[0].Host, parsed[0].Port})
-		out, err = kubectl(ctx, "--context", cell, "-n", svc.namespace, "get", "endpointslices", "--ignore-not-found",
-			"-l", "kubernetes.io/service-name="+svc.name,
-			"-o", `jsonpath={range .items[*]}{.ports[0].port}{range .endpoints[*]} {.addresses[0]}{end}{"\n"}{end}`)
-		if err != nil {
-			return nil, fmt.Errorf("%s: read the EndpointSlices of %s/%s: %w", cell, svc.namespace, svc.name, err)
-		}
-		endpoints, err := sliceAddresses(out)
-		if err != nil || len(endpoints) == 0 {
-			return nil, fmt.Errorf("%s: Service %s/%s points at no address: %q", cell, svc.namespace, svc.name, out)
-		}
-		for _, e := range endpoints {
-			targets = append(targets, PlatformTarget{svc.what + " at", e.Host, e.Port})
-		}
-	}
-	return targets, nil
-}
-
-// hostPorts reads lines of "<host> <port>".
-func hostPorts(out string) ([]PlatformTarget, error) {
-	var found []PlatformTarget
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		host, port, ok := strings.Cut(strings.TrimSpace(line), " ")
-		if !ok {
-			return nil, fmt.Errorf("not <host> <port>: %q", line)
-		}
-		n, err := strconv.Atoi(strings.TrimSpace(port))
-		if err != nil || net.ParseIP(host) == nil {
-			return nil, fmt.Errorf("not <host> <port>: %q", line)
-		}
-		found = append(found, PlatformTarget{Host: host, Port: n})
-	}
-	return found, nil
-}
-
-// sliceAddresses reads lines of "<port> <address>...", one per EndpointSlice.
-func sliceAddresses(out string) ([]PlatformTarget, error) {
-	var found []PlatformTarget
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return nil, fmt.Errorf("not <port> <address>...: %q", line)
-		}
-		port, err := strconv.Atoi(fields[0])
-		if err != nil {
-			return nil, fmt.Errorf("not <port> <address>...: %q", line)
-		}
-		for _, host := range fields[1:] {
-			if net.ParseIP(host) == nil {
-				return nil, fmt.Errorf("not an address: %q", host)
-			}
-			found = append(found, PlatformTarget{Host: host, Port: port})
-		}
-	}
-	return found, nil
 }
