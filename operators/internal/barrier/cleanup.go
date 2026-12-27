@@ -16,6 +16,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -85,6 +86,37 @@ type CleanupAdmission struct {
 	Refused func(user, namespace string)
 }
 
+// retiring answers the operator's DELETE of a namespace with the environment's label: the
+// cell's deletion of an environment (package envdeletion, which the cell's retirement runs),
+// the only one that sends it. It is admitted only for the namespace of the name and UID the
+// operator put on record (MarkDeleting) once the record was Closing and drained, and only
+// while it still is: from then on the barrier admits no write for the environment, and every
+// write admitted before has ended. A namespace created again under the name has another UID
+// and is refused. A Deleted record admits no DELETE: its proof saw every namespace of the
+// environment gone, so any namespace with its label is a new one, and the retirement sends
+// none then.
+//
+// The record is read through Record, which barrierserver gives the API server's reader, not
+// a cache. A stale read would still be safe: the phases only move forward (Open, Closing,
+// Deleted; no path writes Open over a record, and the operator may not delete one), and a
+// record's Deleting list only grows while it is Closing, so an older record admits less.
+func (a CleanupAdmission) retiring(ctx context.Context, req *admissionv1.AdmissionRequest, environment string, uid types.UID) *admissionv1.AdmissionResponse {
+	r, err := a.Record.Get(ctx, environment)
+	if err != nil {
+		return deny(req, fmt.Sprintf("the operator deletes a namespace of %s only on its record: %v", environment, err))
+	}
+	if !slices.Contains(r.Namespaces, req.Name) {
+		return deny(req, fmt.Sprintf("namespace %s is not on the record of %s", req.Name, environment))
+	}
+	if !r.Drained() {
+		return deny(req, fmt.Sprintf("the record of %s is %s with %d pending: the operator deletes its namespaces only while it is closed and drained", environment, r.Phase, len(r.Pending)))
+	}
+	if marked, ok := r.DeletingUID(req.Name); !ok || marked != uid {
+		return deny(req, fmt.Sprintf("the record of %s has no deletion of namespace %s of UID %s (on record: %q)", environment, req.Name, uid, marked))
+	}
+	return &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
+}
+
 // Decide answers one admission request.
 func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
 	allow := &admissionv1.AdmissionResponse{UID: req.UID, Allowed: true}
@@ -133,8 +165,11 @@ func (a CleanupAdmission) Decide(ctx context.Context, req *admissionv1.Admission
 	if err := json.Unmarshal(raw, &ns); err != nil {
 		return deny(req, fmt.Sprintf("the namespace is unreadable: %v", err))
 	}
-	if _, ok := ns.Metadata.Labels[EnvironmentLabel]; ok {
-		return deny(req, fmt.Sprintf("the operator never creates or deletes a namespace with %s", EnvironmentLabel))
+	if env, ok := ns.Metadata.Labels[EnvironmentLabel]; ok {
+		if req.Operation == admissionv1.Delete {
+			return a.retiring(ctx, req, env, ns.Metadata.UID)
+		}
+		return deny(req, fmt.Sprintf("the operator never creates a namespace with %s", EnvironmentLabel))
 	}
 	environment := ns.Metadata.Labels[CleanupLabel]
 	if environment == "" {

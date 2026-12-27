@@ -36,6 +36,9 @@ func TestCellOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.
 	both := map[string]any{"barrier.runtime.getloopscale.com/cleanup": "env", "runtime.getloopscale.com/environment": "env"}
 	environment := map[string]any{"runtime.getloopscale.com/environment": "env"}
 	delivery := map[string]any{"barrier.runtime.getloopscale.com/cleanup": "env", "runtime.getloopscale.com/delivery-namespace": "true"}
+	// A delivery namespace of an environment the cell retires: the labels admit its DELETE,
+	// and loop-runtime-cell-operator-retired-namespaces holds it to a tombstone.
+	retired := map[string]any{"runtime.getloopscale.com/environment": "env", "runtime.getloopscale.com/delivery-namespace": "true"}
 	for _, tc := range []struct {
 		name   string
 		op     string
@@ -49,6 +52,8 @@ func TestCellOperatorCreatesAndDeletesOnlyNamespacesMarkedForCleanup(t *testing.
 		{"create with both labels", "CREATE", both, false},
 		{"create with the delivery label", "CREATE", delivery, false},
 		{"delete with the delivery label", "DELETE", delivery, false},
+		{"delete of a delivery namespace of an environment", "DELETE", retired, true},
+		{"create of a delivery namespace of an environment", "CREATE", retired, false},
 		{"create unlabeled", "CREATE", map[string]any{}, false},
 		{"delete unlabeled", "DELETE", map[string]any{}, false},
 	} {

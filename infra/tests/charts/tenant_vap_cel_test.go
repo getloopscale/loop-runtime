@@ -77,7 +77,9 @@ func loadTenantVAP(t *testing.T) (shapeExpr, cellImmutableExpr, systemExcludeExp
 // evalCEL compiles expr with object/oldObject/request vars and evaluates it.
 func evalCEL(t *testing.T, expr string, vars map[string]any) bool {
 	t.Helper()
+	// The API server compiles admission CEL with optional types (a?.b, m[?k]).
 	env, err := cel.NewEnv(
+		cel.OptionalTypes(),
 		cel.Variable("object", cel.DynType),
 		cel.Variable("oldObject", cel.DynType),
 		cel.Variable("request", cel.DynType),

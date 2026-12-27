@@ -12,6 +12,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/deliveryagent"
 	"github.com/getloopscale/loop-runtime/pkg/cellapi"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (g *gateway) Retired(_ context.Context, id string, r cellapi.Retirement) error {
@@ -75,6 +76,18 @@ func (e *env) retirement(epoch, revision int64) cellapi.Command {
 	return cmd
 }
 
+// tombstone records, as core does, the deletion of the environment up to the key (epoch, revision).
+func (e *env) tombstone(t *testing.T, epoch, revision int64) {
+	t.Helper()
+	if err := registry.Get(context.Background(), client.ObjectKeyFromObject(e.reg), e.reg); err != nil {
+		t.Fatal(err)
+	}
+	e.reg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: epoch, DeletedAtRevision: revision}
+	if err := registry.Update(context.Background(), e.reg); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // wantRetired checks that the only reply confirms cmd's retirement under its claim.
 func wantRetired(t *testing.T, got []call, cmd cellapi.Command) {
 	t.Helper()
@@ -95,6 +108,7 @@ func TestAgentConfirmsARetirementOnlyOnceTheCellRetiredTheEnvironment(t *testing
 	a := newAgent(t, g, withRetirer(r))
 	apply := e.command(1, 1, "snapshot one")
 	held := wantAck(t, e, apply, roundOn(t, a, g, apply))
+	e.tombstone(t, 1, 2)
 
 	retire := e.retirement(1, 2)
 	wantDeferral(t, roundOn(t, a, g, retire), retire, deliveryagent.RetryWrite, "namespace is still in the cell")
@@ -115,6 +129,7 @@ func TestAgentConfirmsARetirementOnlyOnceTheCellRetiredTheEnvironment(t *testing
 // A lost confirmation is sent again under the same claim.
 func TestAgentSendsALostConfirmationAgain(t *testing.T) {
 	e := newEnv(t, 1)
+	e.tombstone(t, 1, 1)
 	g := &gateway{answers: []error{errLost}}
 	r := &retirer{done: true}
 	a := newAgent(t, g, withRetirer(r))
@@ -125,9 +140,8 @@ func TestAgentSendsALostConfirmationAgain(t *testing.T) {
 	}
 }
 
-// CheckRetireKey in DeliveryProtocol: a retirement is taken only at a key newer than the
-// release the cell holds. A retire whose key is not newer is given back, and the cell is never
-// asked to retire the newer release.
+// A retirement is taken only at a key newer than the release the cell holds. A retire whose
+// key is not newer is given back, and the cell is never asked to retire the newer release.
 func TestAgentNeverRetiresAReleaseAtOrAboveTheRetirementsKey(t *testing.T) {
 	e := newEnv(t, 1)
 	g := &gateway{}
@@ -135,6 +149,7 @@ func TestAgentNeverRetiresAReleaseAtOrAboveTheRetirementsKey(t *testing.T) {
 	a := newAgent(t, g, withRetirer(r))
 	apply := e.command(1, 3, "snapshot three")
 	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	e.tombstone(t, 1, 9)
 
 	for _, rev := range []int64{2, 3} {
 		retire := e.retirement(1, rev)
@@ -148,9 +163,10 @@ func TestAgentNeverRetiresAReleaseAtOrAboveTheRetirementsKey(t *testing.T) {
 	}
 }
 
-// The trace of without-retire-key (RetireCoversHeld): the cell holds (2,1); the deletion's
-// retire at (2,3) is under way; a retire sent earlier at (2,2) comes again. It is given back
-// and the retirement under way stays at (2,3), so the cell never retires below the deletion.
+// A retirement under way is never taken back to an older key: the cell holds (2,1); the
+// deletion's retire at (2,3) is under way; a retire sent earlier at (2,2) comes again. It is
+// given back and the retirement under way stays at (2,3), so the cell never retires below the
+// deletion.
 func TestAgentNeverRetiresBelowTheRetirementUnderWay(t *testing.T) {
 	e := newEnv(t, 2)
 	g := &gateway{}
@@ -158,6 +174,7 @@ func TestAgentNeverRetiresBelowTheRetirementUnderWay(t *testing.T) {
 	a := newAgent(t, g, withRetirer(r))
 	apply := e.command(2, 1, "snapshot one")
 	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	e.tombstone(t, 2, 3)
 
 	deletion := e.retirement(2, 3)
 	wantDeferral(t, roundOn(t, a, g, deletion), deletion, deliveryagent.RetryWrite, "namespace is still in the cell")
@@ -200,6 +217,7 @@ func TestAgentRetiresACellTheEnvironmentMovedOutOf(t *testing.T) {
 	a := newAgent(t, g, withRetirer(r))
 	apply := e.command(1, 1, "snapshot one")
 	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	e.tombstone(t, 2, 3)
 
 	deletion := e.retirement(2, 3)
 	wantRetired(t, roundOn(t, a, g, deletion), deletion)
@@ -213,6 +231,7 @@ func TestAgentRetiresACellTheEnvironmentMovedOutOf(t *testing.T) {
 // so the registration and namespace go too, and confirms once that is done.
 func TestAgentConfirmsTheRetirementOfAnEnvironmentItNeverHeld(t *testing.T) {
 	e := newEnv(t, 1)
+	e.tombstone(t, 1, 1)
 	g := &gateway{}
 	r := &retirer{done: true}
 	a := newAgent(t, g, withRetirer(r))
@@ -226,6 +245,7 @@ func TestAgentConfirmsTheRetirementOfAnEnvironmentItNeverHeld(t *testing.T) {
 // A retirement the cell fails to take is given back, never confirmed and never failed.
 func TestAgentGivesBackARetirementTheCellCouldNotTake(t *testing.T) {
 	e := newEnv(t, 1)
+	e.tombstone(t, 1, 1)
 	g := &gateway{}
 	r := &retirer{err: errors.New("the record cannot be read")}
 	a := newAgent(t, g, withRetirer(r))
@@ -240,6 +260,7 @@ func TestAgentRetiresOnlyTheEnvironmentsOwnRelease(t *testing.T) {
 	g := &gateway{}
 	apply := e.command(1, 1, "one")
 	wantAck(t, e, apply, roundOn(t, newAgent(t, g, nil), g, apply))
+	e.tombstone(t, 1, 2)
 	other := "0f000000-0000-4000-8000-000000000098"
 	r := &retirer{done: true}
 	a := newAgent(t, g, func(c *deliveryagent.Config) {
@@ -264,6 +285,7 @@ func TestAgentNeverRetiresAcrossTheRestoreFence(t *testing.T) {
 	apply := e.command(1, 1, "restored")
 	apply.RestoreGeneration = 2
 	wantAck(t, e, apply, roundOn(t, a, g, apply))
+	e.tombstone(t, 1, 2)
 	retire := e.retirement(1, 2)
 	retire.RestoreGeneration = 1
 	wantDeferral(t, roundOn(t, a, g, retire), retire, deliveryagent.RetryWrite, "above the retirement's 1")
@@ -295,6 +317,7 @@ func TestAgentRetiresATombstonedEnvironmentAgain(t *testing.T) {
 // raised the registration's restore generation never reaches the retirer.
 func TestAgentNeverRetiresBelowTheRegistrationsRestoreGeneration(t *testing.T) {
 	e := newEnv(t, 1)
+	e.tombstone(t, 1, 1)
 	e.reg.Spec.RestoreGeneration = 2
 	if err := registry.Update(context.Background(), e.reg); err != nil {
 		t.Fatal(err)
@@ -312,5 +335,45 @@ func TestAgentNeverRetiresBelowTheRegistrationsRestoreGeneration(t *testing.T) {
 	wantRetired(t, roundOn(t, a, g, retire), retire)
 	if asked := r.asked(); len(asked) != 1 || asked[0].RestoreGeneration != 2 {
 		t.Fatalf("the cell was asked %+v, want one retirement at restore generation 2", asked)
+	}
+}
+
+// A1 of the tombstone contract: a deletion's retire is taken only once core recorded the
+// deletion in the cell, a tombstone on the registration that covers the command's epoch. Before
+// that it is given back and the cell is not asked, so nothing of the environment ends on a retire
+// core has not made final.
+func TestAgentGivesBackADeletionsRetireUntilTheTombstoneCoversItsEpoch(t *testing.T) {
+	e := newEnv(t, 1)
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	apply := e.command(1, 1, "snapshot one")
+	wantAck(t, e, apply, roundOn(t, a, g, apply))
+
+	deletion := e.retirement(2, 3)
+	wantDeferral(t, roundOn(t, a, g, deletion), deletion, deliveryagent.RetryTombstone, "no tombstone at epoch 2 yet")
+	e.tombstone(t, 1, 2)
+	wantDeferral(t, roundOn(t, a, g, deletion), deletion, deliveryagent.RetryTombstone, "no tombstone at epoch 2 yet")
+	if asked := r.asked(); len(asked) != 0 {
+		t.Fatalf("the cell was asked %+v before the tombstone covered the deletion's epoch", asked)
+	}
+	e.tombstone(t, 2, 3)
+	wantRetired(t, roundOn(t, a, g, deletion), deletion)
+}
+
+// A2 of the tombstone contract: a move's retire is not the deletion's, and this agent carries
+// none yet. It is given back as an operation the cell does not support, and the cell is not
+// asked, whatever the tombstone says.
+func TestAgentGivesBackAMovesRetire(t *testing.T) {
+	e := newEnv(t, 1)
+	e.tombstone(t, 2, 3)
+	g := &gateway{}
+	r := &retirer{done: true}
+	a := newAgent(t, g, withRetirer(r))
+	move := e.retirement(2, 3)
+	move.OperationKind = "move"
+	wantDeferral(t, roundOn(t, a, g, move), move, deliveryagent.RetryUnsupported, "apply commands only")
+	if asked := r.asked(); len(asked) != 0 {
+		t.Fatalf("the cell was asked %+v for a move's retire", asked)
 	}
 }

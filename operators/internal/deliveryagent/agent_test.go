@@ -150,6 +150,18 @@ const namespaceController = "system:serviceaccount:kube-system:namespace-control
 // so the test acts as one.
 func (e *env) recreateNamespace(t *testing.T, epoch int64) {
 	t.Helper()
+	e.removeNamespace(t)
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: e.namespaceLabels()}}
+	mustCreate(t, again)
+	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
+	e.setParameter(t, string(again.UID), epoch)
+	e.awaitAdmission(t, epoch)
+}
+
+// removeNamespace deletes the environment's namespace the way a cluster does, acting as the
+// namespace controller, and waits until it is gone.
+func (e *env) removeNamespace(t *testing.T) {
+	t.Helper()
 	ctx := context.Background()
 	ns := &corev1.Namespace{}
 	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, ns); err != nil {
@@ -198,11 +210,6 @@ func (e *env) recreateNamespace(t *testing.T, epoch int64) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: e.namespaceLabels()}}
-	mustCreate(t, again)
-	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
-	e.setParameter(t, string(again.UID), epoch)
-	e.awaitAdmission(t, epoch)
 }
 
 var (

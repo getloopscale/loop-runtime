@@ -21,6 +21,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
+	"github.com/getloopscale/loop-runtime/operators/internal/cellretirement"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
@@ -95,6 +96,13 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	if err != nil {
 		return fmt.Errorf("create the release operator's dynamic client: %w", err)
 	}
+	// The dependents of a root being retired, and the kinds an environment's retirement lists,
+	// are read through discovery, so a kind the record names but the cell no longer serves
+	// fails the deletion instead of passing it.
+	disc, err := discovery.NewDiscoveryClientForConfig(writes)
+	if err != nil {
+		return fmt.Errorf("create the release operator's discovery client: %w", err)
+	}
 	operator, err := operatorSubject(cfg.operator)
 	if err != nil {
 		return err
@@ -111,15 +119,9 @@ func addReleaseOperator(mgr ctrl.Manager, cfg config, restCfg *rest.Config, log 
 	}
 	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: cfg.routerNamespace, Selector: cfg.routerSelector,
 		Config: restCfg, Port: cfg.routerPort, Consecutive: cfg.routeProbeAnswers}}
-	// The dependents of a root being retired are listed through discovery, so a kind the
-	// record names but the cell no longer serves fails the deletion instead of passing it.
-	disco, err := discovery.NewDiscoveryClientForConfig(writes)
-	if err != nil {
-		return fmt.Errorf("create the release operator's discovery client: %w", err)
-	}
-	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, namespace: cfg.platformNamespace,
+	return mgr.Add(&releaseLeader{mgr: mgr, client: c, dynamic: dyn, discovery: disc, namespace: cfg.platformNamespace,
 		exempt: barrier.ExemptNamespaces(cfg.platformNamespace, cfg.startupNS...), log: log, started: started, routes: prober, operator: operator,
-		dependents:  &barrier.Verifier{Client: c, Discovery: disco, Dynamic: dyn},
+		dependents:  &barrier.Verifier{Client: c, Discovery: disc, Dynamic: dyn},
 		previewPort: cfg.routerPreviewPort, previewTLSOption: cfg.routerPreviewTLSOption, routerNamespace: cfg.routerNamespace})
 }
 
@@ -132,6 +134,7 @@ type releaseLeader struct {
 	mgr       ctrl.Manager
 	client    client.Client
 	dynamic   dynamic.Interface
+	discovery discovery.DiscoveryInterface
 	namespace string
 	// operator is the subject the holds of the environments' namespaces bind.
 	operator rbacv1.Subject
@@ -178,9 +181,25 @@ func (l *releaseLeader) Start(ctx context.Context) error {
 	if err := r.SetupWithManager(l.mgr); err != nil {
 		return fmt.Errorf("register the release reconciler: %w", err)
 	}
+	if err := l.addRetirement(applier); err != nil {
+		return err
+	}
 	if l.started != nil {
 		l.started(applier)
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// addRetirement runs the cell's retirement of the environments core deleted under the
+// generation the reconciler writes with (package cellretirement): a second generation would
+// fence one of the two. Its holds bind the inventory to the operator the applier names.
+func (l *releaseLeader) addRetirement(applier *releaseapply.Applier) error {
+	return l.mgr.Add(&cellretirement.Loop{
+		Reader: l.mgr.GetAPIReader(), Namespace: l.namespace, Log: l.log.WithName("retirement"),
+		Retirer: &cellretirement.Retirer{
+			Client: l.client, Dynamic: l.dynamic, Writes: applier.Writes, Generation: applier.Generation, Operator: applier.Operator,
+			Verifier: &barrier.Verifier{Client: l.client, Discovery: l.discovery, Dynamic: l.dynamic},
+		},
+	})
 }

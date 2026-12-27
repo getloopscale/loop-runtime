@@ -166,6 +166,14 @@ type Record struct {
 	// go, and its 404 is no longer a premature one. A namespace created again under the name
 	// has another UID, and the release is not its own.
 	Released []string
+	// Deleting are the namespaces the operator deletes, each as <name>/<UID>, put on record
+	// once the environment is drained and before the DELETE: the cleanup admission admits the
+	// operator's DELETE of a namespace with the environment's label only for a name and UID
+	// listed here (#1786), so a namespace created again under the name is never taken for it.
+	Deleting []string
+	// AbsenceListing is the live listing of the namespaces with the environment's label that
+	// the proof of absence took, put on record with the move to Deleted.
+	AbsenceListing *AbsenceListing
 	// Cleanup are the namespaces the operator may create again, gone without a release
 	// and still holding what was stored under their name after they went (#1202): only to
 	// delete them, so that the namespace controller collects it.
@@ -212,6 +220,9 @@ var (
 	ErrEvidenceMismatch = errors.New("the evidence is not about this attempt")
 	// ErrNotDrained: the environment still has pending writes, or is not closing.
 	ErrNotDrained = errors.New("the environment is not drained")
+	// ErrNamespaceReplaced: a namespace of another UID holds a name whose deletion is on record:
+	// it was created again under the name and is not the environment's.
+	ErrNamespaceReplaced = errors.New("the namespace was created again under its name")
 	// ErrOutsideEnvironment: the attempt writes outside the namespaces on the record.
 	ErrOutsideEnvironment = errors.New("the attempt writes outside the environment")
 	// ErrStaleProof: the proof of absence is missing, of another environment, or of a record
@@ -231,12 +242,23 @@ const (
 	keyResources  = "resources"
 	keyReleased   = "released"
 	keyCleanup    = "cleanup"
+	keyDeleting   = "deleting"
+	keyAbsence    = "absence-listing"
 	pendingPrefix = "pending."
 	settledPrefix = "settled."
 )
 
+// AbsenceListing is what the proof's live list of the namespaces with the environment's label
+// returned: the resourceVersion the API server answered at and how many namespaces it found,
+// each of them on the environment's record. For a record that names no namespace it is the
+// whole proof, and the count is 0.
+type AbsenceListing struct {
+	ResourceVersion string `json:"resourceVersion"`
+	Namespaces      int    `json:"namespaces"`
+}
+
 func ownKey(k string) bool {
-	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix)
+	return k == keyGeneration || k == keyPhase || k == keyNamespaces || k == keyResources || k == keyReleased || k == keyCleanup || k == keyDeleting || k == keyAbsence || strings.HasPrefix(k, pendingPrefix) || strings.HasPrefix(k, settledPrefix)
 }
 
 // Store keeps the records of the environments as ConfigMaps of one namespace. Reads go to the
@@ -310,8 +332,15 @@ func (s *Store) Open(ctx context.Context, environment string, generation int64, 
 
 // Get reads the record of an environment.
 func (s *Store) Get(ctx context.Context, environment string) (Record, error) {
+	return ReadRecord(ctx, s.Client, s.Namespace, environment)
+}
+
+// ReadRecord reads the record of an environment in namespace with a reader that cannot write
+// it: the delivery agent's, which confirms a retirement on what the operator recorded. A missing
+// record is an error apierrors.IsNotFound recognizes.
+func ReadRecord(ctx context.Context, reader client.Reader, namespace, environment string) (Record, error) {
 	cm := &corev1.ConfigMap{}
-	if err := s.Client.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: Name(environment)}, cm); err != nil {
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: Name(environment)}, cm); err != nil {
 		return Record{}, fmt.Errorf("read the record of %s: %w", environment, err)
 	}
 	return decode(cm)
@@ -324,7 +353,7 @@ func decode(cm *corev1.ConfigMap) (Record, error) {
 	}
 	r := Record{Generation: gen, Phase: Phase(cm.Data[keyPhase]), Pending: map[string]Attempt{}, Settled: map[string]int64{},
 		Extra: map[string]string{}, version: cm.ResourceVersion}
-	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup} {
+	for key, field := range map[string]any{keyNamespaces: &r.Namespaces, keyResources: &r.Resources, keyReleased: &r.Released, keyCleanup: &r.Cleanup, keyDeleting: &r.Deleting, keyAbsence: &r.AbsenceListing} {
 		if v, ok := cm.Data[key]; ok {
 			if err := json.Unmarshal([]byte(v), field); err != nil {
 				return Record{}, fmt.Errorf("record %s: %s: %w", cm.Name, key, err)
@@ -380,8 +409,8 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 		}
 		data[k] = v
 	}
-	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released, keyCleanup: r.Cleanup} {
-		if (key == keyReleased && len(r.Released) == 0) || (key == keyCleanup && len(r.Cleanup) == 0) {
+	for key, field := range map[string]any{keyNamespaces: r.Namespaces, keyResources: r.Resources, keyReleased: r.Released, keyCleanup: r.Cleanup, keyDeleting: r.Deleting} {
+		if (key == keyReleased && len(r.Released) == 0) || (key == keyCleanup && len(r.Cleanup) == 0) || (key == keyDeleting && len(r.Deleting) == 0) {
 			continue
 		}
 		b, err := json.Marshal(field)
@@ -389,6 +418,13 @@ func (s *Store) writeVersion(ctx context.Context, environment string, r Record) 
 			return "", err
 		}
 		data[key] = string(b)
+	}
+	if r.AbsenceListing != nil {
+		b, err := json.Marshal(r.AbsenceListing)
+		if err != nil {
+			return "", err
+		}
+		data[keyAbsence] = string(b)
 	}
 	for id, a := range r.Pending {
 		b, err := json.Marshal(a)
@@ -484,6 +520,11 @@ func (r Record) copy() Record {
 	c.Namespaces = slices.Clone(r.Namespaces)
 	c.Released = slices.Clone(r.Released)
 	c.Cleanup = slices.Clone(r.Cleanup)
+	c.Deleting = slices.Clone(r.Deleting)
+	if r.AbsenceListing != nil {
+		l := *r.AbsenceListing
+		c.AbsenceListing = &l
+	}
 	c.Resources = slices.Clone(r.Resources)
 	c.Extra = maps.Clone(r.Extra)
 	return c
@@ -675,6 +716,44 @@ func release(environment, namespace string, uid types.UID) func(*Record) (bool, 
 	}
 }
 
+// MarkDeleting puts on record that the operator deletes namespace, of UID uid, on condition
+// that the environment is drained and namespace is one of its own: the cleanup admission
+// admits the DELETE only for a name and UID on record. Marking it again changes nothing; a
+// namespace of the same name and another UID is refused, since the one marked may still be
+// terminating and the other is not the environment's.
+func (s *Store) MarkDeleting(ctx context.Context, environment, namespace string, uid types.UID) error {
+	if uid == "" {
+		return errors.New("barrier: a deletion needs the namespace's UID")
+	}
+	return s.change(ctx, environment, func(r *Record) (bool, error) {
+		if !r.Drained() {
+			return false, fmt.Errorf("%w: %s is %s with %d pending", ErrNotDrained, environment, r.Phase, len(r.Pending))
+		}
+		if !slices.Contains(r.Namespaces, namespace) {
+			return false, fmt.Errorf("%w: %s is not a namespace of %s", ErrOutsideEnvironment, namespace, environment)
+		}
+		if marked, ok := r.DeletingUID(namespace); ok {
+			if marked == uid {
+				return false, nil
+			}
+			return false, fmt.Errorf("%w: the deletion of %s is on record for UID %s, not %s", ErrNamespaceReplaced, namespace, marked, uid)
+		}
+		r.Deleting = append(r.Deleting, namespace+"/"+string(uid))
+		sort.Strings(r.Deleting)
+		return true, nil
+	})
+}
+
+// DeletingUID returns the UID the deletion of namespace is on record for.
+func (r Record) DeletingUID(namespace string) (types.UID, bool) {
+	for _, d := range r.Deleting {
+		if name, uid, ok := strings.Cut(d, "/"); ok && name == namespace {
+			return types.UID(uid), true
+		}
+	}
+	return "", false
+}
+
 // markReleasedAt is MarkReleased for a proof pass: on condition that the record is still at
 // version, the one the pass read, and with no retry. It returns the record's version after
 // the release, so the pass goes on knowing that only its own write changed the record.
@@ -720,6 +799,8 @@ func (s *Store) MarkDeleted(ctx context.Context, proof Absence) error {
 		return fmt.Errorf("%w: proof of version %s, the record is at %s", ErrStaleProof, proof.version, r.version)
 	}
 	r.Phase = PhaseDeleted
+	listing := proof.listing
+	r.AbsenceListing = &listing
 	err = s.write(ctx, proof.environment, r)
 	if apierrors.IsConflict(err) {
 		return fmt.Errorf("%w: the record of %s changed during the deletion", ErrStaleProof, proof.environment)

@@ -49,7 +49,14 @@ const (
 	RetryRefused = time.Minute
 	// RetryUnsupported: a kind of command this agent does not carry.
 	RetryUnsupported = cellapi.MaxRetryAfter
+	// RetryTombstone: a deletion's retire whose epoch the registration's tombstone does not
+	// cover yet; core writes it.
+	RetryTombstone = 30 * time.Second
 )
+
+// operationDelete is the operation kind of the deletion's retire. The only retire this agent
+// takes: a move's is given back as a command it does not carry.
+const operationDelete = "delete"
 
 // Gateway is what the agent asks of the API's cell gateway; *cellapi.Client is one.
 type Gateway interface {
@@ -232,7 +239,7 @@ func (k key) String() string { return fmt.Sprintf("epoch %d revision %d", k.epoc
 // ReadBack): the read-back is taken after the claim, so what the reply acknowledges was
 // live after the claim began.
 func (a *Agent) deliver(ctx context.Context, cmd cellapi.Command) outcome {
-	if cmd.Kind == cellapi.CommandRetire && a.cfg.Retirer != nil {
+	if cmd.Kind == cellapi.CommandRetire && cmd.OperationKind == operationDelete && a.cfg.Retirer != nil {
 		return a.retire(ctx, cmd)
 	}
 	if cmd.Kind != cellapi.CommandApply {
@@ -351,6 +358,8 @@ type target struct {
 	namespaces []loopruntimev1.AuthorizedNamespace
 	// restoreGeneration is the registration's restore generation.
 	restoreGeneration int64
+	// tombstone is the registration's, nil when it has none.
+	tombstone *loopruntimev1.EnvironmentTombstone
 }
 
 func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outcome) {
@@ -406,7 +415,7 @@ func (a *Agent) target(ctx context.Context, cmd cellapi.Command) (target, *outco
 		return target{}, &o
 	}
 	return target{namespace: app[0], identity: reg.Spec.Identity, namespaces: reg.Spec.Namespaces,
-		restoreGeneration: loopruntimev1.RestoreGenerationOf(reg.Spec.RestoreGeneration)}, nil
+		restoreGeneration: loopruntimev1.RestoreGenerationOf(reg.Spec.RestoreGeneration), tombstone: reg.Spec.Tombstone}, nil
 }
 
 // read returns the release in ns, or nil when there is none.

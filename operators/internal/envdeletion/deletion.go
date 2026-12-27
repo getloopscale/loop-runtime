@@ -153,6 +153,13 @@ func (d *Deleter) Step(ctx context.Context, environment string, namespaces []loo
 			continue
 		}
 		uid, rv := n.UID, n.ResourceVersion
+		// The cleanup admission admits the DELETE only for this name and UID on record.
+		if err := d.Writes.MarkDeleting(ctx, environment, n.Name, uid); err != nil {
+			if errors.Is(err, barrier.ErrNamespaceReplaced) {
+				return pending(ReasonNamespaceNotExclusive, "%v", err), nil
+			}
+			return Outcome{}, fmt.Errorf("put the deletion of namespace %s of %s on record: %w", n.Name, environment, err)
+		}
 		if err := d.Client.Delete(ctx, n, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
 			if apierrors.IsConflict(err) {
 				return pending(ReasonNamespaceNotExclusive, "namespace %s changed since it was checked: %v", n.Name, err), nil
