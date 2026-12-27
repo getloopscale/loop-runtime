@@ -206,3 +206,11 @@ func TestSyncTimeoutNamesNoPathWhenTheBuildAppsCannotBeRead(t *testing.T) {
 		t.Errorf("the reason names a path the build did not declare: %q", reason)
 	}
 }
+
+// A run runs no pod during a deploy, so the sync timeout probes none of it.
+func TestServerAppsLeaveRunsOut(t *testing.T) {
+	got := serverApps("agents", []db.BuildAppSpec{{Name: "web", Port: 8080}, {Name: "extract", Type: "run", TimeoutSeconds: 900}}, true)
+	if len(got) != 1 || got[0].name != "web" {
+		t.Errorf("probed apps = %+v, want web alone", got)
+	}
+}

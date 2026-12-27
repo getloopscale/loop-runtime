@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:getloopscale:schema:loopscale-yaml:v1",
   "title": "loopscale.yaml",
-  "description": "The deploy descriptor at the root of a project, read by a push or pull request deploy from GitHub and by the loopscale CLI. loopzero.yaml is the same file under another name. Version 1. The loop-runtime repository holds the source of this file (api/internal/descriptor); loop-cli carries a copy that must stay byte for byte the same. Rules between fields (a worker takes no port, replicas and autoscaling exclude each other, autoscaling max is at least min, a worker does not scale to zero) are not expressed here: both sides apply them after this schema, and the shared corpus pins them.",
+  "description": "The deploy descriptor at the root of a project, read by a push or pull request deploy from GitHub and by the loopscale CLI. loopzero.yaml is the same file under another name. Version 1. The loop-runtime repository holds the source of this file (api/internal/descriptor); loop-cli carries a copy that must stay byte for byte the same. Rules between fields (a worker takes no port, replicas and autoscaling exclude each other, autoscaling max is at least min, a worker does not scale to zero, a run takes a timeout and no port, healthcheck, replicas or autoscaling, and only a run takes a timeout) are not expressed here: both sides apply them after this schema, and the shared corpus pins them.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apps"],
@@ -52,9 +52,15 @@
           "x-pattern-hint": "must be a command, not only spaces"
         },
         "type": {
-          "description": "server receives HTTP traffic; worker runs in the background and receives none. Default: server.",
+          "description": "server receives HTTP traffic; worker runs in the background and receives none; run is a program that starts only when a workflow asks for it, runs once and ends. Default: server.",
           "type": "string",
-          "enum": ["server", "worker"]
+          "enum": ["server", "worker", "run"]
+        },
+        "timeout": {
+          "description": "The most seconds a run may take before the platform stops it. Required for a run; a server or a worker takes none.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
         },
         "path": {
           "description": "The directory of the app, relative to the repository root. Default: the root.",

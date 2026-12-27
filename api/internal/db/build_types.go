@@ -104,11 +104,19 @@ type BuildAppSpec struct {
 	Secrets     []string             `json:"secrets,omitempty"`
 	Replicas    int                  `json:"replicas,omitempty"`
 	Autoscaling *BuildAppAutoscaling `json:"autoscaling,omitempty"`
+	// TimeoutSeconds is the most seconds a run may take, stored with the build so a
+	// workflow started from its release runs under the timeout it was deployed with. 0 for a
+	// server and a worker.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 	// ReusedImage is set when an earlier build already built and signed this
 	// app's image for the same commit. The workflow then skips the app's image
 	// build, signing and SBOM, and the reconcile loop delivers this image.
 	ReusedImage *ReusedImage `json:"reused_image,omitempty"`
 }
+
+// IsRun reports whether the app is a run: a definition a workflow starts on request, with
+// no workload, Service, route or replica count of its own (phase 6.1 of #1062).
+func (s BuildAppSpec) IsRun() bool { return s.Type == "run" }
 
 // ReusedImage is the signed image an earlier build produced for one app at a
 // given commit and source archive. The build uses it by digest instead of

@@ -39,6 +39,9 @@ func (l ReleaseAppLookup) DeployedAppNames(ctx context.Context, tenantID, projec
 	}
 	names := make([]string, 0, len(apps))
 	for _, app := range apps {
+		if app.IsRun() {
+			continue // a run has no replicas to scale
+		}
 		names = append(names, app.Name)
 	}
 	return names, nil

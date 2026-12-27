@@ -21,7 +21,7 @@ import (
 // This is the raw input -- use NormalizeApp() to resolve into a fully populated AppUnit.
 type AppSpec struct {
 	Name        string              `json:"name"`
-	Type        string              `json:"type"` // "server", "worker", "frontend"
+	Type        string              `json:"type"` // "server", "worker", "run"
 	Port        int                 `json:"port"`
 	Path        string              `json:"path,omitempty"`
 	Runtime     string              `json:"runtime,omitempty"`     // services.json runtime: "python" | "node" — the build-strategy key (F-dom-2)
@@ -33,6 +33,9 @@ type AppSpec struct {
 	Secrets     []string            `json:"secrets,omitempty"`     // declared secret names from loopzero.yaml
 	Replicas    int                 `json:"replicas,omitempty"`    // desired replica count (default: 1)
 	Autoscaling *AppAutoscalingSpec `json:"autoscaling,omitempty"` // HPA configuration
+	// TimeoutSeconds is the most seconds a run may take (the Job's activeDeadlineSeconds);
+	// 0 for a server and a worker.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
 }
 
 // AppAutoscalingSpec holds HPA configuration from loopzero.yaml.
@@ -49,7 +52,7 @@ type AppRelease struct {
 	Name        string `json:"name"`
 	ImageDigest string `json:"image_digest"` // legacy: this is actually the image TAG (e.g., registry/org/app:commit), NOT the cryptographic digest. See ImageDigestSHA256 below for the real sha256.
 	URL         string `json:"url"`
-	Type        string `json:"type,omitempty"`      // "server", "worker", "frontend"
+	Type        string `json:"type,omitempty"`      // "server", "worker", "run"
 	Rendering   string `json:"rendering,omitempty"` // copied from the stored app spec; every app is a container
 	DurationMs  int    `json:"duration_ms"`
 

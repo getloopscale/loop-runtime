@@ -78,3 +78,18 @@ func TestStatusScaleAdapter_ReportsAReadFailure(t *testing.T) {
 		t.Fatal("a build whose apps cannot be read has no desired scale to report")
 	}
 }
+
+// A run has no replica count, so the status reports no scale for it.
+func TestStatusScaleAdapter_LeavesRunsOut(t *testing.T) {
+	adapter := StatusScaleAdapter{
+		Builds: fakeBuildApps{apps: []db.BuildAppSpec{{Name: "web", Replicas: 1}, {Name: "extract", Type: "run", TimeoutSeconds: 900}}},
+		Stored: savedScale{},
+	}
+	got, err := adapter.DesiredScale(context.Background(), "tn-acme", "shop", "production", "bld-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].App != "web" {
+		t.Errorf("scales = %+v, want web alone", got)
+	}
+}

@@ -72,6 +72,12 @@ func (r *dbScalingResolver) Resolve(
 
 	resolved := make([]deploycontracts.AppSpec, len(fromYAML))
 	for i, app := range fromYAML {
+		if app.Type == deploycontracts.AppTypeRun {
+			// A run does not scale: a row left by an app of the same name that was a
+			// server or a worker is not applied to it.
+			resolved[i] = app
+			continue
+		}
 		row, err := r.store.GetByApp(ctx, tenantID, projectID, environment, app.Name)
 		if err != nil {
 			if errors.Is(err, store.ErrScalingConfigNotFound) {

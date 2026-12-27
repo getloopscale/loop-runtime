@@ -50,8 +50,9 @@ type DescriptorApp struct {
 	Start       string
 	Type        string
 	Path        string
-	Port        int // 0 for a worker
+	Port        int // 0 for a worker and a run
 	Healthcheck string
+	Timeout     int // seconds; 0 for a server and a worker
 	Replicas    int // 0 when the descriptor leaves the count to the platform
 	Autoscaling *DescriptorAutoscaling
 	Secrets     []string

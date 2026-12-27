@@ -45,9 +45,12 @@ func BuildManifestApps(ctx context.Context, input BuildManifestAppsInput) ([]man
 	var result []manifests.AppManifestInput
 
 	for _, app := range input.Apps {
-		// T3.3 (plan simplify-deploy-loopzerokit-only v2.0): the static-frontend
-		// skip predicate is removed — frontend/static delivery no longer exists
-		// (server|worker only). Every app emits K8s manifests.
+		// A run is a definition a workflow starts on request: its presence in a release
+		// starts nothing, so it renders no workload, Service, route or ScaledObject
+		// (phase 6.1 of #1062). Every server and worker emits K8s manifests.
+		if app.IsRun() {
+			continue
+		}
 
 		// CHG-2026-04-29-DOGFOOD iter 8 — supply-chain VAP enforcement.
 		// Mutable tags are rejected by `loop-runtime-require-image-signature` in

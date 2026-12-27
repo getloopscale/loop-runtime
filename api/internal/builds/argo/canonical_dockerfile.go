@@ -108,7 +108,7 @@ func renderDockerfile(base, install, build string, app deploycontracts.AppSpec, 
 	b.WriteString("FROM " + base + " AS runtime\n")
 	b.WriteString("WORKDIR " + runtimeWorkdir + "\n")
 	b.WriteString("COPY --from=build /app /app\n")
-	if app.Type != "worker" { // EC-7: workers receive no traffic — no EXPOSE.
+	if app.Type != "worker" && app.Type != "run" { // EC-7: workers and runs receive no traffic — no EXPOSE.
 		fmt.Fprintf(&b, "EXPOSE %d\n", app.Port)
 	}
 	// Shell-form CMD handles arbitrary declared start strings (e.g. "pnpm start").
