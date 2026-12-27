@@ -64,19 +64,33 @@ jobs:
             script: formal/delivery/check.sh
             minutes: 5
             job-minutes: 8
-          # StatusVersion: safety and liveness took about 6 minutes each on 4
-          # local workers.
+          # StatusVersion, one job per check that takes minutes (formal/delivery/check.sh,
+          # group_of). Each step budget is at least the TLC budget of its longest check.
+          # On run 52126706435: status-version 485s plus the mutants (about 20s),
+          # status-version-liveness 569s.
           - group: status-version
             script: formal/delivery/check.sh
-            minutes: 25
-            job-minutes: 28
-          # The certification of ACTIVE: safety took 10m47s on run 51379563279
-          # (57,695,197 distinct states); the three liveness checks took 2m26s,
-          # 4m30s and 7m25s on the test runner host (4 workers on 2 processors).
+            minutes: 20
+            job-minutes: 23
+          - group: status-version-liveness
+            script: formal/delivery/check.sh
+            minutes: 20
+            job-minutes: 23
+          # The certification of ACTIVE. On run 52126706435: safety 430s (57,695,197
+          # distinct states, 10m47s on run 51379563279), the liveness 136s with the
+          # reactivation mutants 68s and 92s, and the liveness under drops 243s.
           - group: status-version-certification
             script: formal/delivery/check.sh
-            minutes: 40
-            job-minutes: 43
+            minutes: 32
+            job-minutes: 35
+          - group: status-version-certification-liveness
+            script: formal/delivery/check.sh
+            minutes: 16
+            job-minutes: 19
+          - group: status-version-certification-drops
+            script: formal/delivery/check.sh
+            minutes: 16
+            job-minutes: 19
           # The decision that activates or cancels an operation: safety took 9s
           # (450,442 distinct states) and liveness 7s on the test runner host
           # (2 workers).
