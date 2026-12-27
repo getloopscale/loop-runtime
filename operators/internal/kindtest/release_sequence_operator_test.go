@@ -35,6 +35,7 @@ import (
 type sequenceOperator struct {
 	env, ns string
 	rec     *releaseapply.Reconciler
+	applier *releaseapply.Applier
 	reader  client.Client
 	rs      *roots.Store
 	life    *lifecycleStandIn
@@ -61,7 +62,7 @@ func newSequenceOperator(cfg *rest.Config, env, ns string) (*sequenceOperator, e
 	if err != nil {
 		return nil, err
 	}
-	return &sequenceOperator{env: env, ns: ns, rec: rec, reader: c, rs: rs, life: &lifecycleStandIn{
+	return &sequenceOperator{env: env, ns: ns, rec: rec, applier: applier, reader: c, rs: rs, life: &lifecycleStandIn{
 		env: env, ns: ns, rs: rs, dyn: d,
 		del: &roots.Deleter{Store: rs, Dynamic: d, Dependents: &barrier.Verifier{Client: c, Discovery: disco, Dynamic: d}},
 	}}, nil

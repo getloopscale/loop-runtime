@@ -23,6 +23,7 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
+	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
 )
 
@@ -76,6 +77,12 @@ type Applier struct {
 	// Generation is the leader generation the writes are sent under: the one
 	// barrier.Generations.Next gave this leader when it acquired leadership.
 	Generation int64
+	// Rules decide the health of the components of a role, over the replica rule of the roles
+	// health.Evaluate decides. A component of a role with no rule is Unknown, and its release
+	// is never Ready.
+	Rules map[health.Role]ComponentRule
+	// Routes proves the routes of servers (B27). Without it no server is Ready.
+	Routes RouteProver
 }
 
 // Environment is the name of a release's environment in the barrier's record.
@@ -107,6 +114,11 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 	}
 	snap, err := celldelivery.ParseSnapshot(release.Spec.Snapshot)
 	if err != nil {
+		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+	}
+	// Each long-running component is one entry of status.components, which the CRD bounds and
+	// keys by name: a revision that does not fit could never record its health.
+	if err := certifiable(snap); err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}
 	env, ns := Environment(release), release.Namespace
@@ -151,6 +163,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		owners[r.Name] = root
 	}
+	applied := map[string][]*unstructured.Unstructured{}
 	for _, o := range snap.Objects {
 		doc, err := json.Marshal(o.Manifest)
 		if err != nil {
@@ -163,6 +176,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		if err != nil {
 			return a.stall(ctx, release, ReasonObjectInvalid, err)
 		}
+		applied[o.Root] = append(applied[o.Root], obj.DeepCopy())
 		root := owners[o.Root]
 		owned := barrier.Expect(func(live *unstructured.Unstructured) error { return ownedByRoot(live, root) })
 		_, err = w.Apply(ctx, obj, FieldManagerObjects, owned)
@@ -186,7 +200,12 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 			return reconcile.Result{}, fmt.Errorf("apply %s %s/%s: %w", obj.GetKind(), ns, obj.GetName(), err)
 		}
 	}
-	return reconcile.Result{}, nil
+	// Every object of the revision is applied: its health decides whether it is Ready.
+	long, err := componentsOf(release, snap, owners, applied)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	return a.certify(ctx, release, long)
 }
 
 // root returns the OwnershipRoot of one root of the snapshot, created if need be, once the

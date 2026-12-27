@@ -101,6 +101,15 @@ func start() error {
 	if err != nil {
 		return err
 	}
+	// The IngressRoutes and Middlewares of a server's routes, as the cell's Traefik declares them.
+	ingressRoutes, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_ingressroutes.yaml"))
+	if err != nil {
+		return err
+	}
+	middlewares, err := filepath.Abs(filepath.Join("..", "..", "..", "infra", "helm", "traefik-crds", "files", "traefik.io_middlewares.yaml"))
+	if err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "releaseapply-audit-")
 	if err != nil {
 		return err
@@ -111,7 +120,7 @@ func start() error {
 		return err
 	}
 	env := &envtest.Environment{
-		CRDDirectoryPaths:     []string{crd, roots},
+		CRDDirectoryPaths:     []string{crd, roots, ingressRoutes, middlewares},
 		ErrorIfCRDPathMissing: true,
 	}
 	env.ControlPlane.GetAPIServer().Configure().
