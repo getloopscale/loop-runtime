@@ -66,16 +66,18 @@ func MustRegister(code string, status int) {
 // defaultStatusByCode is the status of every code pkg/errors defines.
 func defaultStatusByCode() map[string]int {
 	return map[string]int{
-		"LOCK_TIMEOUT":               http.StatusServiceUnavailable, // 503 with Retry-After: the change was not made (#1441)
-		"INVALID_TRANSITION":         http.StatusConflict,           // 409
-		"DEPLOY_IN_PROGRESS":         http.StatusConflict,           // 409
-		"PROJECT_BEING_DELETED":      http.StatusConflict,           // 409
-		"BUILD_ALREADY_COMPLETED":    http.StatusConflict,           // 409
-		"PROJECT_EXISTS":             http.StatusConflict,           // 409
-		"RELEASE_IMAGE_NOT_RECORDED": http.StatusConflict,           // 409
-		"SYNC_OPERATION_IN_PROGRESS": http.StatusConflict,           // 409
-		"SOURCE_CHANGED":             http.StatusConflict,           // 409
-		"CONCURRENT_ACTIVATION":      http.StatusConflict,           // 409 — partial unique index idx_releases_active_unique (migration 000022)
+		"LOCK_TIMEOUT":                http.StatusServiceUnavailable, // 503 with Retry-After: the change was not made (#1441)
+		"INVALID_TRANSITION":          http.StatusConflict,           // 409
+		"DELIVERY_OPERATION_CONFLICT": http.StatusConflict,           // 409: the operation ID asked for another change
+		"ENVIRONMENT_RECOVERING":      http.StatusServiceUnavailable, // 503 with Retry-After: nothing is delivered during recovery
+		"DEPLOY_IN_PROGRESS":          http.StatusConflict,           // 409
+		"PROJECT_BEING_DELETED":       http.StatusConflict,           // 409
+		"BUILD_ALREADY_COMPLETED":     http.StatusConflict,           // 409
+		"PROJECT_EXISTS":              http.StatusConflict,           // 409
+		"RELEASE_IMAGE_NOT_RECORDED":  http.StatusConflict,           // 409
+		"SYNC_OPERATION_IN_PROGRESS":  http.StatusConflict,           // 409
+		"SOURCE_CHANGED":              http.StatusConflict,           // 409
+		"CONCURRENT_ACTIVATION":       http.StatusConflict,           // 409 — partial unique index idx_releases_active_unique (migration 000022)
 
 		"TENANT_NOT_FOUND":           http.StatusNotFound,   // 404
 		"PROJECT_NOT_FOUND":          http.StatusNotFound,   // 404
@@ -177,9 +179,13 @@ func IsRegistered(code string) bool {
 // retryAfterSecondsByCode names the codes whose refusal did not make the change asked for
 // and may be sent again as it was, with the wait the answer's Retry-After asks for. A lock timeout already
 // waited the lock's whole timeout on the server, so the client may repeat after one
-// second (#1441). A code absent here is never answered with Retry-After.
+// second (#1441). A recovering environment leaves recovery once its cell was observed again,
+// so the client waits one observation timeout of the delivery outbox (30 s,
+// DefaultObservationTimeout of api/internal/db/store). A code absent here is never answered
+// with Retry-After.
 var retryAfterSecondsByCode = map[string]int{
-	"LOCK_TIMEOUT": 1,
+	"LOCK_TIMEOUT":           1,
+	"ENVIRONMENT_RECOVERING": 30,
 }
 
 // RetryAfterSeconds returns the Retry-After of err's answer, and false when the answer

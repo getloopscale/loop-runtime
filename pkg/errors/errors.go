@@ -181,6 +181,22 @@ var (
 		Message: "another change to this environment holds its lock; send the request again in a moment",
 	}
 
+	// ErrDeliveryOperationConflict is returned when an operation ID of the delivery outbox
+	// already asked for something else: another kind, content, release or source. Sending
+	// the same request again gets the same refusal.
+	ErrDeliveryOperationConflict = &LoopRuntimeError{
+		Code:    "DELIVERY_OPERATION_CONFLICT",
+		Message: "this operation already asked for another change to the environment",
+	}
+
+	// ErrEnvironmentRecovering is returned for a change to an environment that left serving
+	// after a database restore: nothing is delivered to it until its cell was compared with
+	// the restored state. The change was not made and may be sent again later.
+	ErrEnvironmentRecovering = &LoopRuntimeError{
+		Code:    "ENVIRONMENT_RECOVERING",
+		Message: "the environment is recovering from a database restore; send the request again in a moment",
+	}
+
 	// ErrInvalidTransition is returned when a state machine transition is
 	// attempted that violates the defined state machine (spec §5).
 	ErrInvalidTransition = &LoopRuntimeError{

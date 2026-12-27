@@ -183,9 +183,13 @@ type BuildOrchestrator struct {
 	// J-16 slice 3 (MEET-2026-07-04-001): stages deploy.failed on the outbox
 	// when the build workflow reports FAILED. Nil-safe (emit skipped).
 	deployEventStore store.DeployEventStore
-	signedImages     SignedImageFinder // nil = every app is built
-	imageRegistry    ImageRegistry     // nil = every recorded image is held
-	sources          sourcearchive.Registry
+	// deliveredReleases tells a release a delivery operation names (deliveredDespiteConflict).
+	// It is the Delivery itself when that reads it (release.DeliveryRouter), so a binary
+	// that delivers through the outbox has it with nothing more to wire.
+	deliveredReleases DeliveredReleases
+	signedImages      SignedImageFinder // nil = every app is built
+	imageRegistry     ImageRegistry     // nil = every recorded image is held
+	sources           sourcearchive.Registry
 }
 
 // defaultArgocdSyncTimeout is used when no timeout is configured.
@@ -202,6 +206,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 	}
 	// config.Validate guarantees a registry: the k3d default exists only in development.
 	registryURL := deps.RegistryURL
+	delivered, _ := deps.Delivery.(DeliveredReleases)
 	return &BuildOrchestrator{
 		deletions:           deps.Deletions,
 		buildStore:          deps.BuildStore,
@@ -223,6 +228,7 @@ func NewBuildOrchestrator(deps BuildOrchestratorDeps) *BuildOrchestrator {
 		auditLogger:         deps.AuditLogger,         // T1.2 mitigation #3: nil = no-op
 		deployTimelineSpawn: deps.DeployTimelineSpawn, // plan T5.1: nil = no-op
 		deployEventStore:    deps.DeployEventStore,    // J-16 slice 3: nil = no emit
+		deliveredReleases:   delivered,
 		signedImages:        deps.SignedImages,
 		imageRegistry:       deps.ImageRegistry,
 		sources:             deps.Sources,

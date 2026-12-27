@@ -51,6 +51,13 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 	r.activationAttempts.Store(build.ID, attempts)
 
 	if attempts > maxActivationAttempts {
+		// The cap counts failed activations; one that committed its deploy through the
+		// outbox on the last attempt, with the reply lost, is not a failure.
+		if r.deliveredReadyRelease(ctx, build) {
+			r.activationAttempts.Delete(build.ID)
+			r.completeBuild(ctx, build)
+			return
+		}
 		r.logger.Error("reconcile loop: activation exceeded max attempts, failing build",
 			"build_id", build.ID, "attempts", attempts, "max", maxActivationAttempts)
 		r.activationAttempts.Delete(build.ID)
@@ -98,8 +105,28 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 				"release_status", existingRelease.Status)
 			r.failBuild(ctx, build, release.FailureReasonOf(existingRelease), release.FormatBuildFailureReason(existingRelease))
 			return
+		case "READY":
+			// A READY release that a delivery operation names was recorded in the
+			// transaction that asked for its deploy: the deploy was asked for, and only
+			// marking the build was lost. A READY release of GitOps waits for its push.
+			delivered, lookupErr := r.releaseDelivered(ctx, existingRelease)
+			if lookupErr != nil {
+				r.logger.Error("reconcile loop: failed to read whether the release was delivered through the outbox",
+					"build_id", build.ID, "release_id", existingRelease.ID, "error", lookupErr)
+				return
+			}
+			if delivered {
+				r.logger.Info("reconcile loop: release delivered through the outbox, completing build",
+					"build_id", build.ID, "release_id", existingRelease.ID)
+				r.completeBuild(ctx, build)
+				return
+			}
+			r.logger.Debug("reconcile loop: release in transient state, skipping",
+				"build_id", build.ID, "release_id", existingRelease.ID,
+				"release_status", existingRelease.Status)
+			return
 		default:
-			// Release in transient state (READY, PENDING) — wait for it to resolve
+			// Release in transient state (PENDING): wait for it to resolve
 			r.logger.Debug("reconcile loop: release in transient state, skipping",
 				"build_id", build.ID, "release_id", existingRelease.ID,
 				"release_status", existingRelease.Status)
@@ -209,6 +236,7 @@ func (r *BuildReconcileLoop) retryReleaseActivation(ctx context.Context, build *
 		Status:    "succeeded",
 		Apps:      buildApps,
 		Manifests: renderedManifests,
+		Render:    &renderInput,
 	}
 
 	if err := r.orch.RetryReleaseActivation(ctx, build, result); err != nil {
@@ -229,4 +257,33 @@ func (r *BuildReconcileLoop) failBuild(ctx context.Context, build *db.Build, cod
 		r.logger.Error("reconcile loop: failed to transition build",
 			"build_id", build.ID, "error", err)
 	}
+}
+
+// releaseDelivered reports whether a delivery operation names the release. Without a
+// DeliveredReleases the loop delivers only through GitOps, and no release is.
+func (r *BuildReconcileLoop) releaseDelivered(ctx context.Context, release *db.Release) (bool, error) {
+	if r.deliveredReleases == nil {
+		return false, nil
+	}
+	return r.deliveredReleases.ReleaseHasDeliveryOperation(ctx, release.TenantID, release.ID)
+}
+
+// deliveredReadyRelease reports whether the build's release is READY and named by a delivery
+// operation. A lookup that fails is logged and answers false.
+func (r *BuildReconcileLoop) deliveredReadyRelease(ctx context.Context, build *db.Build) bool {
+	existing, err := r.orch.FindReleaseForBuild(ctx, build.ID)
+	if err != nil || existing == nil || existing.Status != "READY" {
+		if err != nil {
+			r.logger.Error("reconcile loop: failed to look up the release of a build past the attempt cap",
+				"build_id", build.ID, "error", err)
+		}
+		return false
+	}
+	delivered, err := r.releaseDelivered(ctx, existing)
+	if err != nil {
+		r.logger.Error("reconcile loop: failed to read whether the release was delivered through the outbox",
+			"build_id", build.ID, "release_id", existing.ID, "error", err)
+		return false
+	}
+	return delivered
 }

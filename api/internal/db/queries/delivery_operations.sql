@@ -35,3 +35,10 @@ ORDER BY revision;
 -- The environment's configuration version (migration 000115), under the tenant's scope: what
 -- a request with a snapshot rendered now carries. Raises LD001 or LD006.
 SELECT delivery_configuration_version(@tenant_id::text, @environment_uid::uuid)::bigint AS configuration_version;
+
+-- name: ReleaseHasDeliveryOperation :one
+-- Whether a delivery operation names the release: the release of a deploy asked for through
+-- the outbox, recorded in the transaction that asked for it.
+SELECT EXISTS (
+    SELECT 1 FROM delivery_operations WHERE tenant_id = @tenant_id AND release_id = @release_id
+)::boolean AS named;

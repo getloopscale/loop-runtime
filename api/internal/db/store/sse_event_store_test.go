@@ -327,8 +327,8 @@ func (r *recordingQueryExecutor) QueryRow(_ context.Context, _ string, _ ...any)
 // by the reaper had no deploy_error.
 func TestTheDeployErrorReadsEveryDeployFailure(t *testing.T) {
 	q := &recordingQueryExecutor{}
-	if _, err := NewPostgresEventStore(q, nil).DeployFailureReason(context.Background(), "build-1"); err != nil {
-		t.Fatalf("DeployFailureReason: %v", err)
+	if _, err := NewPostgresEventStore(q, nil).DeployFailure(context.Background(), "build-1"); err != nil {
+		t.Fatalf("DeployFailure: %v", err)
 	}
 	asked := map[string]bool{}
 	for _, arg := range q.args {
