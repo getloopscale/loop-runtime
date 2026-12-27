@@ -96,6 +96,16 @@ func deploymentsByRoot(t *testing.T, namespace string) map[string]appsv1.Deploym
 	return out
 }
 
+// intended reads the release with the intent the reconciler takes from its spec before the
+// effects, which certify the revision's health against it.
+func intended(t *testing.T, key types.NamespacedName) *loopruntimev1.EnvironmentRelease {
+	t.Helper()
+	r := read(t, key)
+	intent := releaseapply.IntentOf(r)
+	r.Status.Intent = &intent
+	return r
+}
+
 // A revision that changes a workload is prepared beside the confirmed one: its Deployment
 // runs under a name of its own, controlled by the revision's root, and the confirmed
 // Deployment keeps its image and its controller until the promotion (#1505).
@@ -104,7 +114,7 @@ func TestAChangedWorkloadIsPreparedBesideTheConfirmedOne(t *testing.T) {
 	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return imageSnapshot(t, ns, imageA) }})
 	ctx, env := context.Background(), releaseapply.Environment(f.release)
 	key := types.NamespacedName{Namespace: f.release.Namespace, Name: f.release.Name}
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, intended(t, key)); err != nil {
 		t.Fatalf("the pass of revision 1: %v", err)
 	}
 	if err := f.roots.Confirm(ctx, env, f.applier.Generation, 1); err != nil {
@@ -116,7 +126,7 @@ func TestAChangedWorkloadIsPreparedBesideTheConfirmedOne(t *testing.T) {
 	}
 
 	f.deliver(t, 2, imageSnapshot(t, f.release.Namespace, imageB))
-	if _, err := f.applier.Apply(ctx, read(t, key)); err != nil {
+	if _, err := f.applier.Apply(ctx, intended(t, key)); err != nil {
 		t.Fatalf("the pass of revision 2: %v", err)
 	}
 	if r := read(t, key); stalled(r) {
