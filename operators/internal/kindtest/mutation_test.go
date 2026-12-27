@@ -19,7 +19,7 @@ var mutants = []mutationtest.Mutant{
 	// revision 1's instance while a router replica still sends it the requests.
 	{Name: "the operator retires an instance a router still leads to", Edits: []mutationtest.Edit{
 		{File: "../releaseapply/routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {",
-			To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
+			To: "if converged, res, err := true, (reconcile.Result{}), error(nil); !converged || err != nil {"}},
 		CaughtBy: []string{"TestTheReplacedInstanceStaysWhileARouterLeadsToIt"},
 		Cause:    "still serves it, want Retained"},
 	{Name: "the barrier is registered for the core group only", Edits: []mutationtest.Edit{
