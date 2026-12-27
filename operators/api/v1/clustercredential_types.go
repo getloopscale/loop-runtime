@@ -16,7 +16,7 @@ import (
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.clusterName`
 // +kubebuilder:printcolumn:name="Connected",type=boolean,JSONPath=`.status.connected`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=3"
 type ClusterCredential struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -26,6 +26,8 @@ type ClusterCredential struct {
 }
 
 // ClusterCredentialSpec defines the desired state of a ClusterCredential.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.delivery) || self.delivery != 'Operator' || has(self.registryWriter)",message="a cell that delivers by operator names its registry writer's kubeconfig in spec.registryWriter.secretRef"
 type ClusterCredentialSpec struct {
 	// ClusterName is the name of the target cluster.
 	// +kubebuilder:validation:MinLength=1
@@ -74,6 +76,21 @@ type ClusterCredentialSpec struct {
 	// +kubebuilder:default=GitOps
 	// +optional
 	Delivery CellDelivery `json:"delivery,omitempty"`
+
+	// RegistryWriter is how the platform reaches the cell as its registry writer, the
+	// identity alone allowed to create the cell's delivery namespaces and write its
+	// EnvironmentRegistrations (loop-runtime-admission-policies, vap-cell-registry.yaml). A
+	// cell that delivers by operator needs one; a GitOps cell has none.
+	// +optional
+	RegistryWriter *ClusterRegistryWriter `json:"registryWriter,omitempty"`
+}
+
+// ClusterRegistryWriter names the credential of a cell's registry writer.
+type ClusterRegistryWriter struct {
+	// SecretRef references the Secret, in the platform namespace, whose kubeconfig key holds
+	// a kubeconfig for the cell's loop-runtime-cell-registry-writer ServiceAccount. Its token
+	// is a bound token the platform renews before it expires.
+	SecretRef SecretReference `json:"secretRef"`
 }
 
 // CellDelivery is how a cell receives its tenants' releases.
