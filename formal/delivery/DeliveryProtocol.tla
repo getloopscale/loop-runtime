@@ -53,7 +53,9 @@ CONSTANTS
     CheckCompensation,    \* a cancellation restores the content that was served
     CheckAckReadBack,     \* a command counts as delivered only from a read-back
     CheckPrepareFirst,    \* a move retires the origin only after the destination serves
-    CheckRouteConfirmed   \* ... and after the edge confirmed the new route
+    CheckRouteConfirmed,  \* ... and after the edge confirmed the new route
+    CheckDeleteEveryCell, \* a deletion is commanded to every cell that may hold the environment
+    CheckConfirmAllCells  \* the environment is gone only once every cell confirmed its deletion
 
 \* A revision is a delivery of a content. Deploys create a new content named after
 \* their revision; moves and compensations reuse one; content 0 is empty (the
@@ -239,7 +241,9 @@ Delete ==
     /\ ~desired.deleting
     /\ LET r == desired.rev + 1
            k == [epoch |-> desired.epoch, rev |-> r]
-           cs == {p.cell : p \in pending} \cup toRetire \cup {desired.cell}
+           cs == IF CheckDeleteEveryCell
+                 THEN {p.cell : p \in pending} \cup toRetire \cup {desired.cell}
+                 ELSE {desired.cell}
        IN /\ desired' = [desired EXCEPT !.rev = r, !.deleting = TRUE]
           /\ toRetire' = {}
           /\ pending' = {[cell |-> c, epoch |-> k.epoch, rev |-> k.rev] : c \in cs}
@@ -300,7 +304,7 @@ ConfirmDeleted(c) ==
     /\ delMsg' = [delMsg EXCEPT ![c] = NoKey]
     /\ IF \E p \in pending : p.cell = c /\ ~Newer(p, delMsg[c])
        THEN LET rest == {p \in pending : p.cell # c}
-                done == desired.deleting /\ rest = {}
+                done == desired.deleting /\ (rest = {} \/ ~CheckConfirmAllCells)
             IN /\ pending' = rest
                /\ desired' = [desired EXCEPT !.gone = done]
                /\ active' = IF done THEN NoActive ELSE active

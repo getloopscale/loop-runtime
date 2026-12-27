@@ -759,7 +759,7 @@ func TestDeliveryReasonCodesMatchTheSchema(t *testing.T) {
 	env := f.environment(t, doutTenant, "op-codes", "cell-0")
 	transitionOf := func(code events.FailureReason) ports.DeliveryTransition {
 		switch code {
-		case events.FailureCancelledByUser:
+		case events.FailureCancelledByUser, events.FailureEnvironmentDeleted:
 			return ports.DeliveryTransitionCancelled
 		case events.FailureSuperseded:
 			return ports.DeliveryTransitionSuperseded
@@ -1059,6 +1059,10 @@ func TestDeliveryOperationsRollbackKeepsTheRestoreFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The deletion's tables refer to a key of 000106: a rollback undoes them first.
+	if _, err := tx.Exec(ctx, migrationStatements(t, "000120_delivery_environment_deletion.down.sql")); err != nil {
+		t.Fatalf("the rollback of the deletion: %v", err)
+	}
 	if _, err := tx.Exec(ctx, migrationStatements(t, "000106_delivery_operations.down.sql")); err != nil {
 		t.Fatalf("the rollback with no operation recorded: %v", err)
 	}
