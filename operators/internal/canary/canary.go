@@ -19,7 +19,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -60,10 +59,18 @@ type Promotion struct {
 	// tenant, project and environment the cell's admission requires on every object the
 	// operator writes.
 	Labels map[string]string
-	// Analysis is the spec of the AnalysisRun that judges each step the candidate takes
-	// traffic in. Nil when the promotion has no analysis: a step is then certified on the
-	// routers' evidence alone.
+	// Steps are the candidate's weight at each step, in percent, strictly ascending from 0
+	// to 100: step 0 sends every request to the confirmed Service, the last step every request
+	// to the candidate (the canary root's steps, FromSnapshot).
+	Steps []int64
+	// Analysis is the spec of the AnalysisTemplate whose run judges each step the candidate
+	// takes traffic in; the operator fills CandidateServiceArg. Nil when the promotion has no
+	// analysis: a step is then certified on the routers' evidence alone.
 	Analysis map[string]any
+	// Continue is the hold an administrator continues with this revision of the promotion,
+	// as the release status showed it; zero for none. Only the hold in force is continued,
+	// once: a hold that came after it is not.
+	Continue Hold
 }
 
 // Weights are the weights of step on each Service, by Service name, in recovery generation
@@ -73,7 +80,7 @@ type Promotion struct {
 // Traefik's runtime configuration does not identify, never shows the weights of the current
 // one.
 func (p Promotion) Weights(step int, generation int64) map[string]int64 {
-	return map[string]int64{p.Confirmed: (100 - Steps[step]) * generation, p.Candidate: Steps[step] * generation}
+	return map[string]int64{p.Confirmed: (100 - p.Steps[step]) * generation, p.Candidate: p.Steps[step] * generation}
 }
 
 // Errors of the canary.
@@ -97,6 +104,9 @@ var (
 	// ErrAnalysisFailed: the AnalysisRun of a step did not succeed. The promotion stops for
 	// good; what replaces it is the caller's decision.
 	ErrAnalysisFailed = errors.New("canary: the analysis of a step did not succeed")
+	// ErrHeld: the AnalysisRun of a step ended Inconclusive and the promotion waits for an
+	// administrator to continue or abort it. Nothing is compensated.
+	ErrHeld = errors.New("canary: the promotion is held")
 )
 
 // Routers tells whether every router serves the weights of a TraefikService.
@@ -190,15 +200,19 @@ func (c *Canary) runName(n int64) string {
 	return "canary-" + hex.EncodeToString(sum[:]) + suffix
 }
 
-// newRun is the promotion's AnalysisRun number n: the promotion's analysis spec, with its
-// labels.
-func (c *Canary) newRun(n int64) *unstructured.Unstructured {
-	r := &unstructured.Unstructured{Object: map[string]any{"spec": runtime.DeepCopyJSON(c.Promotion.Analysis)}}
+// newRun is the promotion's AnalysisRun number n: the promotion's analysis spec, with
+// CandidateServiceArg filled, and its labels.
+func (c *Canary) newRun(n int64) (*unstructured.Unstructured, error) {
+	spec, err := c.Promotion.runSpec()
+	if err != nil {
+		return nil, err
+	}
+	r := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
 	r.SetGroupVersionKind(AnalysisRun)
 	r.SetNamespace(c.Promotion.Namespace)
 	r.SetName(c.runName(n))
 	r.SetLabels(maps.Clone(c.Promotion.Labels))
-	return r
+	return r, nil
 }
 
 func (c *Canary) stateOf(extra map[string]string) (State, bool, error) {
@@ -233,16 +247,20 @@ func (c *Canary) State(ctx context.Context) (State, bool, error) {
 func (c *Canary) Start(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.Promotion.validate(); err != nil {
+		return err
+	}
 	cl := c.on()
 	id, err := cl.identity(ctx)
 	if err != nil {
 		return err
 	}
+	id.Steps = c.Promotion.stepsKey()
 	return cl.change(ctx, func(s State, ok bool) (State, error) {
 		if ok {
 			return s, nil
 		}
-		return Started(id), nil
+		return Started(id, len(c.Promotion.Steps)-1), nil
 	})
 }
 
@@ -280,7 +298,7 @@ func (c *Canary) stepOf(obj *unstructured.Unstructured, generation int64) int {
 		}
 		got[name] = weight
 	}
-	for step := range Steps {
+	for step := range c.Promotion.Steps {
 		if maps.Equal(got, c.Promotion.Weights(step, generation)) {
 			return step
 		}
@@ -356,6 +374,9 @@ func checkIdentity(ctx context.Context, cl cluster, s State) error {
 	if err != nil {
 		return err
 	}
+	// The steps are the promotion's, not the cluster's: Reconcile checks them against the
+	// ones Start recorded.
+	id.Steps = s.Identity.Steps
 	if id != s.Identity {
 		return fmt.Errorf("%w: started with %+v, now %+v", ErrIdentityChanged, s.Identity, id)
 	}
@@ -375,17 +396,31 @@ func (c *Canary) Reconcile(ctx context.Context) (Decision, error) {
 	if err != nil {
 		return Decision{}, c.wrap(Decision{}, err)
 	}
+	// The weights are read and written by the promotion's steps: they must be the ones it
+	// started with.
+	if got := c.Promotion.stepsKey(); got != s.Identity.Steps || s.Last != len(c.Promotion.Steps)-1 {
+		return Decision{}, c.wrap(Decision{}, fmt.Errorf("%w: the promotion started with steps %s, it runs %s", ErrIdentityChanged, s.Identity.Steps, got))
+	}
 	if err := checkIdentity(ctx, cl, s); err != nil {
 		return Decision{}, c.wrap(Decision{}, err)
 	}
 	o := c.observe(obj, s.Generation)
 	o.Run = observeRun(r)
+	o.Continue = c.Promotion.Continue
 	d := Next(s, o)
 	switch d.Kind {
 	case Wait, AwaitAnalysis:
 		return d, nil
 	case Stop:
 		err = fmt.Errorf("%w: the AnalysisRun ended %s", ErrAnalysisFailed, s.Failed)
+	case Held:
+		err = fmt.Errorf("%w: %s at step %d, generation %d, run %d", ErrHeld, s.Held.Reason, s.Held.Step, s.Held.Generation, s.Held.Run)
+	case RecordHold:
+		if err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.HeldOn(), nil }); err == nil {
+			err = fmt.Errorf("%w: %s: AnalysisRun %s of step %d ended %s", ErrHeld, ReasonAnalysisInconclusive, c.runName(s.Analysis.Run), d.Step, o.Run.Phase)
+		}
+	case Continue:
+		err = c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Continued(), nil })
 	case StartAnalysis:
 		err = c.startAnalysis(ctx, cl, s)
 	case RemoveRun:
@@ -488,7 +523,7 @@ func (c *Canary) verify(ctx context.Context, cl cluster, s State, o Observation,
 	if err := checkIdentity(ctx, cl, s); err != nil {
 		return err
 	}
-	if c.Promotion.Analysis == nil || Steps[step] == 0 {
+	if c.Promotion.Analysis == nil || c.Promotion.Steps[step] == 0 {
 		return c.commit(ctx, cl, s, func(cur State) (State, error) { return cur.Certified(e, c.observe(after, s.Generation)) })
 	}
 	// The candidate takes traffic in this step: an AnalysisRun judges it before it is
@@ -500,7 +535,10 @@ func (c *Canary) verify(ctx context.Context, cl cluster, s State, o Observation,
 // the UID the API server gave it. A binding that does not land leaves a run no state binds,
 // which the next reconcile removes.
 func (c *Canary) startAnalysis(ctx context.Context, cl cluster, s State) error {
-	r := c.newRun(s.Analysis.Run)
+	r, err := c.newRun(s.Analysis.Run)
+	if err != nil {
+		return err
+	}
 	if err := cl.createRun(ctx, r); err != nil {
 		return err
 	}

@@ -4,7 +4,7 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.16.5
-    runtime.getloopscale.com/schema-generation: "2"
+    runtime.getloopscale.com/schema-generation: "3"
   name: environmentregistrations.runtime.getloopscale.com
 spec:
   group: runtime.getloopscale.com
@@ -185,6 +185,17 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                 type: object
+              restoreGeneration:
+                description: |-
+                  RestoreGeneration is the restore generation of the API database that wrote this spec
+                  (formal/delivery/RestoreCellFence.tla). A restore raises it on every object of the
+                  cell before it reads the cell's evidence, and the admission policy refuses an UPDATE
+                  that lowers it, so a command sent before the restore cannot land after the fence.
+                  Absent reads as 1, the generation of an installation whose API database was never
+                  restored.
+                format: int64
+                minimum: 1
+                type: integer
               tombstone:
                 description: |-
                   EnvironmentTombstone records that an environment was deleted, so nothing

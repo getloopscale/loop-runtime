@@ -272,11 +272,10 @@ jobs:
 
       - name: envtest archive (from the envtest-cache job)
         if: matrix.shard == 'api'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
         with:
-          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
-          key: ${{ needs.envtest-cache.outputs.key }}
-          fail-on-cache-miss: true
+          name: envtest-archive
+          path: ${{ runner.temp }}/envtest-archive
 
       - name: envtest binaries
         if: matrix.shard == 'api'
@@ -355,21 +354,15 @@ jobs:
       # The chart tests run the cells' recording rules and the canary analysis query through
       # promtool. The canary analysis test fails without it; the recording-rule tests fail
       # without it when CI is set.
-      - name: promtool (pinned, SHA-256 verified)
+      - name: promtool (from infra/tools/test-tools.lock, SHA-256 verified)
         if: matrix.shard == 'infra'
-        env:
-          PROMETHEUS_VERSION: 2.55.1
-          PROMETHEUS_SHA256: 19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927
+        working-directory: loop-runtime
         run: |
           set -euo pipefail
-          dir="${RUNNER_TEMP}/prometheus"
-          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
-          mkdir -p "${dir}"
-          curl -fsSL --retry 3 -o "${dir}/${archive}" \
-            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${archive}"
-          echo "${PROMETHEUS_SHA256}  ${dir}/${archive}" | sha256sum -c -
-          tar -xzf "${dir}/${archive}" -C "${dir}" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
-          sudo install -m 0755 "${dir}/promtool" /usr/local/bin/promtool
+          lock="${RUNNER_TEMP}/promtool.lock"
+          grep -P '^promtool\t' infra/tools/test-tools.lock >"${lock}"
+          bash infra/tools/install-tools.sh "${lock}" "${RUNNER_TEMP}/promtool"
+          sudo install -m 0755 "${RUNNER_TEMP}/promtool/promtool" /usr/local/bin/promtool
           promtool --version
 
       # The charts' helm-unittest suites (charts/*/tests). They ran in no workflow, and three
@@ -413,9 +406,10 @@ jobs:
       # The chart tests render every third-party chart the helmfiles pin, downloaded from its
       # upstream repository (third_party_charts_render_test.go). A version that is already
       # here is not downloaded again.
-      - name: Cache the third-party charts
+      - id: charts
+        name: Cache the third-party charts
         if: matrix.shard == 'infra'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/third-party-charts
           key: third-party-charts-${{ hashFiles('loop-runtime/infra/helmfile/*.helmfile.yaml.gotmpl', 'loop-runtime/infra/helm/*/Chart.lock') }}
@@ -458,10 +452,19 @@ jobs:
           export LOOP_RUNTIME_CHART_CACHE="${HOME}/.cache/third-party-charts"
           go test -count=1 ./charts/ ./unit/ ./testimages/ ./livetest/alertsignals/ ./livetest/dogfood/ ./livetest/platformcapacity/ ./performance/load/ ./performance/capacity/
 
+      - name: Save the third-party charts
+        if: github.event_name != 'merge_group' && matrix.shard == 'infra' && steps.charts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/third-party-charts
+          key: ${{ steps.charts.outputs.cache-primary-key }}
+
       # Saved by the shard that owns the scope, after it compiled what it compiles. A run
-      # that restored the exact key has nothing new to save.
+      # that restored the exact key has nothing new to save, and a merge group saves nothing:
+      # its branch is new for every entry of the queue and no other run reads its caches, so
+      # each group's 2 GB only pushed out what develop and the pull requests read.
       - name: Save the Go cache of this scope
-        if: matrix.cache-save && steps.workspace.outputs.cache-hit != 'true'
+        if: github.event_name != 'merge_group' && matrix.cache-save && steps.workspace.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -508,7 +511,7 @@ jobs:
       # Saved outside pull requests only: the race job runs on a pull request into main,
       # which restores what develop saved.
       - name: Save the Go cache of this scope
-        if: github.event_name != 'pull_request' && steps.workspace.outputs.cache-hit != 'true'
+        if: github.event_name != 'merge_group' && github.event_name != 'pull_request' && steps.workspace.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -812,7 +815,7 @@ jobs:
 
       # Saved only outside pull requests: a pull request restores what develop saved.
       - name: Save the Go cache of this scope
-        if: github.event_name != 'pull_request' && steps.go.outputs.cache-hit != 'true'
+        if: github.event_name != 'merge_group' && github.event_name != 'pull_request' && steps.go.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -870,7 +873,9 @@ jobs:
   # releaseapply grew past them: on 2026-12-25 it took 467s to 578s in workloads-apply and
   # 600s, the limit, on #1566, and 756s on the test VPS. Its mutants are split in four like
   # the barrier's, shard 0 with every other test of the package, so each shard stays under
-  # half of the 600s (#1311).
+  # half of the 600s (#1311). deliveryadmission followed: 401s to 407s in the admission shard on
+  # develop, then 465s to 534s and once past 600s with the delivery namespace controller's
+  # tests (#1062). Its mutants are split in three the same way.
   # The controllers shards run every other package of the operators module that has tests:
   # the controllers' envtest suites (tenant and platform, routes and apps, preview) and the
   # unit tests of the binaries and helpers (#1368). internal/preview took 167s, internal/tenant
@@ -879,10 +884,12 @@ jobs:
   # shard of its mutants, is in no shard, or a shard is missing from CI gate, and
   # ci_coverage_test.go when a test of any package of the module runs in no CI job or in two.
   # No secret: it runs on a fork too.
-  # The envtest archive, downloaded once per cache key and checked against the SHA-512 the
-  # repository pins (#1169). Every job that runs envtest needs this one and restores the
-  # archive with fail-on-cache-miss: a failed download fails this job alone, with the URL
-  # and the status, and the shards never download. The pins below are the one place the
+  # The envtest archive, checked against the SHA-512 the repository pins (#1169), handed to
+  # every job of the run that runs envtest as the artifact envtest-archive: a failed download
+  # fails this job alone, with the URL and the status, and the shards never download. The
+  # Actions cache only spares the download. It is not how the shards get the archive: past the
+  # repository's 10 GB it evicts entries, and #1678's merge group lost the archive between this
+  # job and its shards (run 52126713050). The pins below are the one place the
   # envtest version and hash live in ci.yml; infra/images/heavy-job/Dockerfile pins the
   # same, and heavy-job-image.yml fails when they drift apart. No secret: it runs on a fork.
   envtest-cache:
@@ -921,9 +928,9 @@ jobs:
             echo "key=envtest-${ENVTEST_K8S_VERSION}-linux-amd64-${ENVTEST_ARCHIVE_SHA512}"
           } >>"${GITHUB_OUTPUT}"
 
-      # Saved at the end of the job when the key missed and the archive checked out.
-      - name: envtest archive (cache)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: cache
+        name: envtest archive (cache)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
           key: ${{ steps.pins.outputs.key }}
@@ -932,6 +939,22 @@ jobs:
         run: |
           set -euo pipefail
           bash loop-runtime/infra/tools/install-envtest.sh "${ENVTEST_K8S_VERSION}" "${ENVTEST_ARCHIVE_SHA512}" "${RUNNER_TEMP}/envtest-archive/envtest.tar.gz" "${RUNNER_TEMP}/envtest"
+
+      - name: Hand the archive to the envtest jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 (SHA-pin)
+        with:
+          name: envtest-archive
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+      # Not from a merge group: no later run reads its branch's caches.
+      - name: Save the archive for later runs
+        if: github.event_name != 'merge_group' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
+          key: ${{ steps.pins.outputs.key }}
 
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
@@ -945,6 +968,9 @@ jobs:
     # that did.
     outputs:
       admission: ${{ steps.passed.outputs.admission }}
+      deliveryadmission-0: ${{ steps.passed.outputs.deliveryadmission-0 }}
+      deliveryadmission-1: ${{ steps.passed.outputs.deliveryadmission-1 }}
+      deliveryadmission-2: ${{ steps.passed.outputs.deliveryadmission-2 }}
       barrier-0: ${{ steps.passed.outputs.barrier-0 }}
       barrier-1: ${{ steps.passed.outputs.barrier-1 }}
       barrier-2: ${{ steps.passed.outputs.barrier-2 }}
@@ -963,7 +989,18 @@ jobs:
       matrix:
         include:
           - shard: admission
-            packages: ./internal/deliveryadmission/ ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envdeletion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/ ./internal/releaseprop/
+            packages: ./internal/celldelivery/ ./internal/roots/ ./internal/exclusion/ ./internal/envdeletion/ ./internal/envtestguard/... ./internal/mutationtest/ ./internal/celltest/ ./internal/releaseprop/
+          - shard: deliveryadmission-0
+            packages: ./internal/deliveryadmission/
+            mutants: 0/3
+          - shard: deliveryadmission-1
+            packages: ./internal/deliveryadmission/
+            run: ^TestMutationsAreCaught$
+            mutants: 1/3
+          - shard: deliveryadmission-2
+            packages: ./internal/deliveryadmission/
+            run: ^TestMutationsAreCaught$
+            mutants: 2/3
           - shard: barrier-0
             packages: ./internal/barrier/
             mutants: 0/4
@@ -980,7 +1017,7 @@ jobs:
             run: ^TestMutationsAreCaught$
             mutants: 3/4
           - shard: workloads
-            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./cmd/cell-operator/
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./internal/pausedpage/ ./cmd/cell-operator/
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
           - shard: releaseapply-0
@@ -1039,14 +1076,13 @@ jobs:
           echo "${RUNNER_TEMP}/tools" >>"${GITHUB_PATH}"
           "${RUNNER_TEMP}/tools/helm" version --short
 
-      # The archive envtest-cache saved; install-envtest.sh checks its SHA-512 again and
+      # The archive envtest-cache uploaded; install-envtest.sh checks its SHA-512 again and
       # downloads nothing.
       - name: envtest archive (from the envtest-cache job)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4 (SHA-pin)
         with:
-          path: ${{ runner.temp }}/envtest-archive/envtest.tar.gz
-          key: ${{ needs.envtest-cache.outputs.key }}
-          fail-on-cache-miss: true
+          name: envtest-archive
+          path: ${{ runner.temp }}/envtest-archive
 
       - name: envtest binaries
         env:
@@ -1234,6 +1270,22 @@ jobs:
             exit 1
           fi
           grep -F "kubeconfig" <<<"$out"
+      # The paused responder runs as the chart runs it: read-only, as the image's user, with no
+      # credentials, and answers the paused page.
+      - name: Start the paused responder in the cell operator image
+        run: |
+          set -euo pipefail
+          cid=$(docker run -d --rm --read-only -p 127.0.0.1:18080:8080 loop-runtime-cell-operator:ci \
+            --controller=paused-responder --paused-bind-address=:8080 --health-probe-bind-address=:8081)
+          trap 'docker stop "$cid" >/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            curl -s -o /dev/null http://127.0.0.1:18080/ && break
+            sleep 0.2
+          done
+          headers=$(curl -s -o /dev/null -D - http://127.0.0.1:18080/any/path)
+          grep -E '^HTTP/1.1 503' <<<"$headers"
+          grep -iE '^X-Loopscale-State: paused' <<<"$headers"
+          grep -iE '^Retry-After: 60' <<<"$headers"
       # Each image carries the license texts THIRD_PARTY_NOTICES describes. The operator images
       # are distroless, with no shell to look inside, so the directory is copied out.
       - name: The images carry their license texts
@@ -1369,6 +1421,9 @@ jobs:
           ENVTEST_CACHE: ${{ needs.envtest-cache.result }}
           OPERATOR_ADMISSION: ${{ needs.operator-admission.result }}
           OPERATOR_ADMISSION_ADMISSION: ${{ needs.operator-admission.outputs.admission }}
+          OPERATOR_ADMISSION_DELIVERYADMISSION_0: ${{ needs.operator-admission.outputs.deliveryadmission-0 }}
+          OPERATOR_ADMISSION_DELIVERYADMISSION_1: ${{ needs.operator-admission.outputs.deliveryadmission-1 }}
+          OPERATOR_ADMISSION_DELIVERYADMISSION_2: ${{ needs.operator-admission.outputs.deliveryadmission-2 }}
           OPERATOR_ADMISSION_BARRIER_0: ${{ needs.operator-admission.outputs.barrier-0 }}
           OPERATOR_ADMISSION_BARRIER_1: ${{ needs.operator-admission.outputs.barrier-1 }}
           OPERATOR_ADMISSION_BARRIER_2: ${{ needs.operator-admission.outputs.barrier-2 }}
@@ -1433,6 +1488,9 @@ jobs:
           # Nor does operator-admission.
           [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
           [ "$OPERATOR_ADMISSION_ADMISSION" = passed ] || bad "the admission shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_0" = passed ] || bad "the deliveryadmission-0 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_1" = passed ] || bad "the deliveryadmission-1 shard of operator-admission did not report a pass"
+          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_2" = passed ] || bad "the deliveryadmission-2 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
           [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"

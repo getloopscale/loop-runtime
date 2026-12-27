@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
@@ -38,6 +39,9 @@ const (
 var (
 	cell  *celltest.Cell
 	agent client.Client
+	// registry acts as the cell's registry writer, the only writer of the namespaces,
+	// registrations and parameters of delivery.
+	registry client.Client
 )
 
 func TestMain(m *testing.M) {
@@ -49,6 +53,7 @@ func runMain(m *testing.M) int {
 	defer t.cleanup()
 	cell = celltest.Start(t)
 	agent = cell.As(t, celltest.ServiceAccount(celltest.AgentSA))
+	registry = cell.As(t, celltest.ServiceAccount(celltest.RegistrySA))
 	if t.failed {
 		return 1
 	}
@@ -105,8 +110,10 @@ func newEnv(t *testing.T, epoch int64) *env {
 		id:        loopruntimev1.EnvironmentIdentity{TenantID: fmt.Sprintf("tn-agent-%d", n), ProjectID: fmt.Sprintf("proj-agent-%d", n), EnvironmentUID: uuidFor(0x0c, n)},
 		namespace: fmt.Sprintf("agent-env-%d", n),
 	}
-	ctx := context.Background()
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{deliveryLabel: "true"}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}}}
 	mustCreate(t, ns)
 	e.setParameter(t, string(ns.UID), epoch)
 	e.reg = &loopruntimev1.EnvironmentRegistration{
@@ -117,12 +124,80 @@ func newEnv(t *testing.T, epoch int64) *env {
 			ExecutionProfile: testProfile, Limits: testLimits,
 		},
 	}
+	// The registration stays when the test ends: the cell's admission lets only the
+	// namespace controller delete one, while the platform namespace goes away.
 	mustCreate(t, e.reg)
-	t.Cleanup(func() {
-		_ = cell.Admin.Delete(ctx, e.reg)
-	})
 	e.awaitAdmission(t, epoch)
 	return e
+}
+
+// namespaceController is the namespace controller's user, the one identity the cell's
+// admission lets delete a release, and only in a namespace being deleted.
+const namespaceController = "system:serviceaccount:kube-system:namespace-controller"
+
+// recreateNamespace deletes the environment's namespace the way a cluster does and creates
+// it again under the same name: the namespace controller deletes the release once the
+// namespace is being deleted, the namespace is finalized, and the registration and the
+// parameter then authorize the new namespace's UID. envtest runs no namespace controller,
+// so the test acts as one.
+func (e *env) recreateNamespace(t *testing.T, epoch int64) {
+	t.Helper()
+	ctx := context.Background()
+	ns := &corev1.Namespace{}
+	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, ns); err != nil {
+		t.Fatal(err)
+	}
+	if err := cell.Admin.Delete(ctx, ns); err != nil {
+		t.Fatalf("delete namespace %s: %v", e.namespace, err)
+	}
+	nc := cell.As(t, namespaceController)
+	rel := &loopruntimev1.EnvironmentRelease{ObjectMeta: metav1.ObjectMeta{Namespace: e.namespace, Name: deliveryagent.ReleaseName}}
+	// The policy reads the namespace from the API server's informer, which sees the
+	// deletion a moment after it is written.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := nc.Delete(ctx, rel)
+		if err == nil || apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Now().After(deadline) || !strings.Contains(err.Error(), "in a namespace that is not being deleted") {
+			t.Fatalf("the namespace controller deletes the release of %s: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := cell.Admin.DeleteAllOf(ctx, &loopruntimev1.CellEnvironment{}, client.InNamespace(e.namespace)); err != nil {
+		t.Fatalf("empty namespace %s: %v", e.namespace, err)
+	}
+	if err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, ns); err != nil {
+		t.Fatal(err)
+	}
+	ns.Spec.Finalizers = nil
+	clientset, err := kubernetes.NewForConfig(cell.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientset.CoreV1().Namespaces().Finalize(ctx, ns, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("finalize namespace %s: %v", e.namespace, err)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for {
+		err := cell.Admin.Get(ctx, client.ObjectKey{Name: e.namespace}, &corev1.Namespace{})
+		if apierrors.IsNotFound(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("namespace %s still present after it was finalized: %v", e.namespace, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	again := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.namespace, Labels: map[string]string{
+		deliveryLabel: "true", "runtime.getloopscale.com/environment": e.id.EnvironmentUID,
+		"runtime.getloopscale.com/tenant": e.id.TenantID, "policy.sigstore.dev/include": "true",
+	}}}
+	mustCreate(t, again)
+	updateRegistration(t, e, func(s *loopruntimev1.EnvironmentRegistrationSpec) { s.Namespaces[0].UID = string(again.UID) })
+	e.setParameter(t, string(again.UID), epoch)
+	e.awaitAdmission(t, epoch)
 }
 
 var (
@@ -153,7 +228,7 @@ func (e *env) setParameter(t *testing.T, nsUID string, epoch int64) {
 		t.Fatal(err)
 	default:
 		p.Spec.Epoch = epoch
-		if err := cell.Admin.Update(ctx, p); err != nil {
+		if err := registry.Update(ctx, p); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -204,9 +279,10 @@ func (e *env) awaitParameterGone(t *testing.T) {
 	}
 }
 
+// mustCreate creates an object of the registry as the registry writer.
 func mustCreate(t *testing.T, obj client.Object) {
 	t.Helper()
-	if err := cell.Admin.Create(context.Background(), obj); err != nil {
+	if err := registry.Create(context.Background(), obj); err != nil {
 		t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
 	}
 }

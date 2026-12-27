@@ -28,7 +28,7 @@ func TestOlderOperatorRefusesAPromotionStateItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Canary{Writer: &barrier.Writer{Record: store, Environment: "env", Generation: 1},
-		Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80}}
+		Promotion: Promotion{Namespace: "app", Name: "web", Confirmed: "srv-r1", Candidate: "srv-r2", Port: 80, Steps: testSteps}}
 	if err := store.ChangeExtra(ctx, "env", func(_ barrier.Record, extra map[string]string) (bool, error) {
 		extra[c.key()] = stateOfANewerOperator
 		return true, nil
@@ -59,7 +59,7 @@ func TestOlderOperatorRefusesAPromotionStateItCannotRead(t *testing.T) {
 // (formal/delivery/OperatorUpgrade.tla: CheckPersistFirst, CheckAnalysisWeight and
 // CanaryMonotone).
 func TestNewLeaderGoesOnFromTheStoredStep(t *testing.T) {
-	for handoff := 0; handoff < last; handoff++ {
+	for handoff := 0; handoff < testLast; handoff++ {
 		c, f := fakeCanary(t)
 		run(t, c, f, certified(handoff))
 		// A new process starts by recording the promotion, which leaves a started one as it is.
@@ -68,7 +68,7 @@ func TestNewLeaderGoesOnFromTheStoredStep(t *testing.T) {
 			t.Fatalf("handoff at step %d: start: %v", handoff, err)
 		}
 		published := c.observe(f.obj, f.st.Generation).Step
-		for i := 0; !certified(last)(*f.st); i++ {
+		for i := 0; !certified(testLast)(*f.st); i++ {
 			if i == 40 {
 				t.Fatalf("handoff at step %d: no end after 40 reconciles: %+v", handoff, *f.st)
 			}

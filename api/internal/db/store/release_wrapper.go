@@ -37,6 +37,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/getloopscale/loop-runtime/api/internal/db"
@@ -421,21 +422,21 @@ func (s *ReleaseStoreSqlc) AppendSideEffect(ctx context.Context, tx db.DBTX, id 
 // CancelAllByEnv cancels the releases of a (tenant, project, env) tuple as the
 // project-delete cascade: a release moves to CANCELLED only when the release
 // machine has a ProjectDeleted edge from its status (so ARCHIVED and
-// CANCELLED, both terminal, are left alone). It reads the statuses present,
-// lets the machine choose, and updates only those — the transition table
-// never leaks into SQL. Returns the COUNT of releases cancelled (the
+// CANCELLED, both terminal, are left alone). It locks the releases and reads
+// their statuses, lets the machine choose, and updates only those — the
+// transition table never leaks into SQL. Returns the COUNT of releases cancelled (the
 // ProjectDeleter consumer checks cancelledReleases > 0). Runs on the caller's
 // tx, under the environment lock.
 func (s *ReleaseStoreSqlc) CancelAllByEnv(ctx context.Context, tx db.DBTX, tenantID, projectID, env string) (int, error) {
-	present, err := s.q.ListReleaseStatusesByEnv(ctx, s.gen(tx), generated.ListReleaseStatusesByEnvParams{
+	present, err := s.q.LockReleaseStatusesByEnv(ctx, s.gen(tx), generated.LockReleaseStatusesByEnvParams{
 		TenantID:    tenantID,
 		ProjectID:   projectID,
 		Environment: env,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("sqlc: list release statuses by env: %w", err)
+		return 0, fmt.Errorf("sqlc: lock release statuses by env: %w", err)
 	}
-	from := statusesCancelledOnProjectDelete(present)
+	from := statusesCancelledOnProjectDelete(slices.Compact(slices.Sorted(slices.Values(present))))
 	if len(from) == 0 {
 		return 0, nil
 	}

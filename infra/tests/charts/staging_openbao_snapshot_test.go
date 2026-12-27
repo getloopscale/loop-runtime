@@ -77,3 +77,24 @@ func TestStagingOpenBaoSnapshotsGoToItsBucketUnderItsOwnRole(t *testing.T) {
 		}
 	}
 }
+
+// The restore drill's scratch server (loop-runtime-ops drill openbao-restore) downloads the
+// snapshot under test itself, as a ServiceAccount of its own whose role only reads the
+// snapshots: infra-live's identity/secrets-openbao-restore-drill (#1691). The vault's own
+// openbao ServiceAccount and the CronJob's bao-snapshot, which writes the bucket, stay out of
+// the drill.
+func TestStagingOpenBaoRestoreDrillDownloadsAsItsOwnReadOnlyRole(t *testing.T) {
+	rendered := helmfileTemplate(t, "secrets.helmfile.yaml.gotmpl", "staging", "openbao-snapshot-agent",
+		"infra/helm/openbao-snapshot-agent", "OPENBAO_AWS_KMS_KEY_ID=arn:aws:kms:us-east-1:000000000000:key/unseal")
+
+	sa := renderedObject(t, rendered, "ServiceAccount", "openbao-restore-drill")
+	if sa == nil {
+		t.Fatalf("no ServiceAccount openbao-restore-drill, the one the drill's scratch server runs as; rendered:\n%s", rendered)
+	}
+	if got := dig(sa, "metadata", "namespace"); got != "secrets-system" {
+		t.Errorf("openbao-restore-drill is in %v, want secrets-system, where the drill starts its scratch server", got)
+	}
+	if got := dig(sa, "metadata", "annotations", "eks.amazonaws.com/role-arn"); got != "arn:aws:iam::000000000000:role/loop-runtime-staging-secrets-openbao-restore-drill" {
+		t.Errorf("openbao-restore-drill role = %v, want infra-live's identity/secrets-openbao-restore-drill", got)
+	}
+}

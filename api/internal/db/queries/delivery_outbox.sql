@@ -48,3 +48,13 @@ SELECT delivery_defer_command(@cell_id::text, @id::uuid, @claim_id::uuid, sqlc.a
 -- name: FailDeliveryCommand :one
 -- False when the claim is not the current claim of a pending command of the cell.
 SELECT delivery_fail_command(@cell_id::text, @id::uuid, @claim_id::uuid, @last_error::text)::boolean AS acted;
+
+-- tenantpredicate:exempt
+-- name: ListDeliveryRouteSnapshots :many
+-- Worker pool: the snapshot of the latest revision of every live environment, across tenants,
+-- for the edge's host-to-cell index. Its policy shows the worker every row.
+SELECT e.tenant_id::text AS tenant_id, r.snapshot::bytea AS snapshot
+FROM delivery_environments e
+JOIN delivery_revisions r ON r.environment_uid = e.environment_uid AND r.revision = e.last_revision
+WHERE e.deleted_at IS NULL
+ORDER BY e.tenant_id, e.environment_uid;

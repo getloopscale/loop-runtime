@@ -172,6 +172,25 @@ cellDelivery:
 # The cell's barrier server (cell-operator --controller=barrier-server, #1296) and its
 # webhook registrations (files/cell-barrier-registrations.yaml). Off until the cell
 # operator writes through it: every registration fails closed.
+  # The release operator (cell-release-operator.yaml): applies the releases through the
+  # barrier, which must be enabled too. On in the cells that deliver by the operator.
+  operator:
+    enabled: false
+    replicas: 2
+    image:
+      registry: ""
+      repository: loopruntime-cell-operator
+      tag: ""
+      digest: ""
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        cpu: "1"
+        memory: 256Mi
+
 cellBarrier:
   enabled: false
   # Three pods on three nodes; two stay through a node's loss or a voluntary disruption.
@@ -205,6 +224,33 @@ cellBarrier:
     limits:
       cpu: "1"
       memory: 256Mi
+
+# The paused responder: cell-operator --controller=paused-responder answers every request
+# for a paused app with 503 and X-Loopscale-State: paused. The routers send a paused app's
+# routes to it through the ExternalName Service `paused` of the app's namespace, so no request
+# reaches the app's Service or the HTTP add-on's interceptor, which could wake the workload.
+pausedResponder:
+  enabled: false
+  # Two pods on two nodes; one stays through a voluntary disruption.
+  replicas: 2
+  minAvailable: 1
+  # The namespace and the pod labels of the routers that may reach it.
+  routerNamespace: traefik
+  routerPodLabels:
+    app.kubernetes.io/name: traefik
+  image:
+    registry: ""
+    repository: loopruntime-cell-operator
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      cpu: 500m
+      memory: 64Mi
 
 # Per-policy toggles. All VAP templates read .Values.vaps.<name> (boolean).
 vaps:

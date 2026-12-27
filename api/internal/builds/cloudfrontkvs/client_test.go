@@ -244,3 +244,50 @@ func TestAStoreThatDoesNotExistIsReportedWithItsARN(t *testing.T) {
 		t.Fatalf("error %q does not name the store %s", err, want)
 	}
 }
+
+func TestEntriesReadsEveryKeyWithItsValueAcrossThePages(t *testing.T) {
+	store := newFakeStore()
+	ctx := context.Background()
+	client := New(store, testARN)
+	for _, k := range []string{"route:a.example.com", "route:b.example.com", "origin:cell-1"} {
+		if err := client.Put(ctx, k, map[string]string{"cellId": "cell-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := client.Entries(ctx)
+	if err != nil {
+		t.Fatalf("Entries: %v", err)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("Entries = %v, want the three keys across the pages", entries)
+	}
+	if got := entries["route:b.example.com"]; got != `{"cellId":"cell-1"}` {
+		t.Fatalf("value of route:b.example.com = %q, want the JSON Put stored", got)
+	}
+}
+
+// failingPages answers the first page and fails the next one.
+type failingPages struct{ *fakeStore }
+
+func (f failingPages) ListKeys(ctx context.Context, in *kvs.ListKeysInput, o ...func(*kvs.Options)) (*kvs.ListKeysOutput, error) {
+	if in.NextToken != nil {
+		return nil, errors.New("connection reset")
+	}
+	return f.fakeStore.ListKeys(ctx, in, o...)
+}
+
+// A read that fails on a later page returns no entries at all: half a store would read as
+// keys the store no longer holds.
+func TestEntriesFailsWholeWhenAPageFails(t *testing.T) {
+	store := newFakeStore()
+	for _, k := range []string{"a", "b", "c"} {
+		store.items[k] = "v"
+	}
+	entries, err := New(failingPages{store}, testARN).Entries(context.Background())
+	if err == nil || entries != nil {
+		t.Fatalf("Entries = %v, %v; want no entries and the page's error", entries, err)
+	}
+	if !strings.Contains(err.Error(), testARN) {
+		t.Fatalf("error %q does not name the store", err)
+	}
+}

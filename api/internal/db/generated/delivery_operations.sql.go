@@ -80,7 +80,7 @@ func (q *Queries) BeginDeliveryOperation(ctx context.Context, db DBTX, arg Begin
 }
 
 const deliveryOperationsOfEnvironment = `-- name: DeliveryOperationsOfEnvironment :many
-SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at FROM delivery_operations
+SELECT environment_uid, operation_id, tenant_id, operation_kind, revision, release_id, source_environment_uid, correlation_id, state, reason_code, reason, terminal_event_key, terminal_event_id, created_at, finished_at, request_digest, pending_snapshot, superseded_by FROM delivery_operations
 WHERE tenant_id = $1 AND environment_uid = $2
 ORDER BY revision
 `
@@ -115,6 +115,9 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 			&i.TerminalEventID,
 			&i.CreatedAt,
 			&i.FinishedAt,
+			&i.RequestDigest,
+			&i.PendingSnapshot,
+			&i.SupersededBy,
 		); err != nil {
 			return nil, err
 		}
@@ -124,4 +127,57 @@ func (q *Queries) DeliveryOperationsOfEnvironment(ctx context.Context, db DBTX, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const requestDeliveryOperation = `-- name: RequestDeliveryOperation :one
+SELECT r.outcome::text AS outcome, r.state::text AS state, COALESCE(r.revision, 0)::bigint AS revision,
+    r.superseded_operation_id::uuid AS superseded_operation_id
+FROM delivery_request_operation($1::text, $2::uuid, $3::uuid,
+    $4::text, $5::text, $6::bytea, $7::text,
+    $8::uuid, $9::text)
+    AS r(outcome, state, revision, superseded_operation_id)
+`
+
+type RequestDeliveryOperationParams struct {
+	TenantID             string      `json:"tenant_id"`
+	EnvironmentUid       pgtype.UUID `json:"environment_uid"`
+	OperationID          pgtype.UUID `json:"operation_id"`
+	OperationKind        string      `json:"operation_kind"`
+	RequestDigest        string      `json:"request_digest"`
+	Snapshot             []byte      `json:"snapshot"`
+	ReleaseID            string      `json:"release_id"`
+	SourceEnvironmentUid pgtype.UUID `json:"source_environment_uid"`
+	CorrelationID        string      `json:"correlation_id"`
+}
+
+type RequestDeliveryOperationRow struct {
+	Outcome               string      `json:"outcome"`
+	State                 string      `json:"state"`
+	Revision              int64       `json:"revision"`
+	SupersededOperationID pgtype.UUID `json:"superseded_operation_id"`
+}
+
+// Asks for the operation (migration 000113): started, pending or replayed. Revision is 0 for
+// an operation that has recorded none yet (revisions start at 1). Raises LD001, LD002,
+// LD005, LD006, LD007 or LD020.
+func (q *Queries) RequestDeliveryOperation(ctx context.Context, db DBTX, arg RequestDeliveryOperationParams) (RequestDeliveryOperationRow, error) {
+	row := db.QueryRow(ctx, requestDeliveryOperation,
+		arg.TenantID,
+		arg.EnvironmentUid,
+		arg.OperationID,
+		arg.OperationKind,
+		arg.RequestDigest,
+		arg.Snapshot,
+		arg.ReleaseID,
+		arg.SourceEnvironmentUid,
+		arg.CorrelationID,
+	)
+	var i RequestDeliveryOperationRow
+	err := row.Scan(
+		&i.Outcome,
+		&i.State,
+		&i.Revision,
+		&i.SupersededOperationID,
+	)
+	return i, err
 }

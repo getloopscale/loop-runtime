@@ -1,0 +1,1 @@
+The staging host, the preprod machine image and CI install yq v4.55.1 instead of v4.54.3, whose Go standard library had six HIGH vulnerabilities with fixes released (trivy, 2026-12-26); v4.55.1 has none (#1511)

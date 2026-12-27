@@ -165,6 +165,20 @@ type CustomDomain struct {
 	UpdatedAt                pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DeliveryActivationEffect struct {
+	EnvironmentUid   pgtype.UUID        `json:"environment_uid"`
+	OperationID      pgtype.UUID        `json:"operation_id"`
+	TenantID         string             `json:"tenant_id"`
+	ProjectID        string             `json:"project_id"`
+	Environment      string             `json:"environment"`
+	ReleaseID        string             `json:"release_id"`
+	BuildID          string             `json:"build_id"`
+	DurationSeconds  int32              `json:"duration_seconds"`
+	ReleaseCreatedAt pgtype.Timestamptz `json:"release_created_at"`
+	ActivatedAt      pgtype.Timestamptz `json:"activated_at"`
+	ClaimedUntil     pgtype.Timestamptz `json:"claimed_until"`
+}
+
 type DeliveryCellObservation struct {
 	CellID             string             `json:"cell_id"`
 	SessionID          pgtype.UUID        `json:"session_id"`
@@ -269,6 +283,7 @@ type DeliveryEnvironment struct {
 	DeletedAt             pgtype.Timestamptz `json:"deleted_at"`
 	RecoveryMode          string             `json:"recovery_mode"`
 	ActiveRevision        *int64             `json:"active_revision"`
+	PendingOperationID    pgtype.UUID        `json:"pending_operation_id"`
 }
 
 type DeliveryOperation struct {
@@ -276,7 +291,7 @@ type DeliveryOperation struct {
 	OperationID          pgtype.UUID        `json:"operation_id"`
 	TenantID             string             `json:"tenant_id"`
 	OperationKind        string             `json:"operation_kind"`
-	Revision             int64              `json:"revision"`
+	Revision             *int64             `json:"revision"`
 	ReleaseID            string             `json:"release_id"`
 	SourceEnvironmentUid pgtype.UUID        `json:"source_environment_uid"`
 	CorrelationID        *string            `json:"correlation_id"`
@@ -287,6 +302,9 @@ type DeliveryOperation struct {
 	TerminalEventID      *int64             `json:"terminal_event_id"`
 	CreatedAt            pgtype.Timestamptz `json:"created_at"`
 	FinishedAt           pgtype.Timestamptz `json:"finished_at"`
+	RequestDigest        *string            `json:"request_digest"`
+	PendingSnapshot      []byte             `json:"pending_snapshot"`
+	SupersededBy         pgtype.UUID        `json:"superseded_by"`
 }
 
 type DeliveryRestore struct {

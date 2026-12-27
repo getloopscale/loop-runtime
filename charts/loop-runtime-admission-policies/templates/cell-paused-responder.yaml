@@ -1,0 +1,173 @@
+{{- if .Values.pausedResponder.enabled }}
+{{- $p := .Values.pausedResponder }}
+{{- $ns := "loop-runtime-system" }}
+{{- if ge (int $p.minAvailable) (int $p.replicas) }}
+{{- fail (printf "pausedResponder.minAvailable (%v) is not below pausedResponder.replicas (%v): no pod could ever be evicted" $p.minAvailable $p.replicas) }}
+{{- end }}
+{{- $repository := $p.image.repository }}
+{{- if $p.image.registry }}
+{{- $repository = printf "%s/%s" ($p.image.registry | trimSuffix "/") $p.image.repository }}
+{{- end }}
+{{- $image := "" }}
+{{- if $p.image.digest }}
+{{- $image = printf "%s@%s" $repository $p.image.digest }}
+{{- else }}
+{{- $image = printf "%s:%s" $repository (required "pausedResponder.image.tag (or image.digest) is required when the paused responder is enabled" $p.image.tag) }}
+{{- end }}
+# The paused responder: cell-operator --controller=paused-responder answers every request for
+# a paused app with 503 and X-Loopscale-State: paused (operators/internal/pausedpage). It runs
+# apart from the operator and holds no credentials: the routers' traffic never reaches a
+# process of the control plane.
+apiVersion: v1
+kind: Service
+metadata:
+  name: loop-runtime-paused
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-paused
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  selector:
+    app.kubernetes.io/name: loop-runtime-paused
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+# The platform namespace denies all ingress by default (infra/helm/network-policies): the
+# routers alone reach the paused page.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-loop-runtime-paused
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-paused
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-paused
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $p.routerNamespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $p.routerPodLabels | nindent 14 }}
+      ports:
+        - port: http
+          protocol: TCP
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: loop-runtime-paused
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-paused
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  minAvailable: {{ $p.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-paused
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loop-runtime-paused
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: loop-runtime-paused
+    app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: {{ $p.replicas }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loop-runtime-paused
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loop-runtime-paused
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      # It reads no API: the pods mount no ServiceAccount token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The preStop sleep keeps a terminating pod serving while its endpoint leaves the
+      # Service; the responder then drains within the rest of the grace period.
+      terminationGracePeriodSeconds: 30
+      {{- with $p.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: loop-runtime-paused
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: loop-runtime-paused
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      containers:
+        - name: paused
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ $p.image.pullPolicy | default "IfNotPresent" }}
+          args:
+            - --controller=paused-responder
+            - --paused-bind-address=:8080
+            - --health-probe-bind-address=:8081
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10
+          resources:
+            {{- toYaml $p.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+{{- end }}

@@ -167,20 +167,38 @@ func TestArtifactsPlanBuildsOnlyTheImageWhoseDirectoryChanged(t *testing.T) {
 	expectImages(t, images, charts, []string{"loopruntime-minio"}, "false")
 }
 
-// A filter may name one file: the clone runner is built from the API module, so a
-// change of api/go.mod rebuilds it with the API, and a file that only starts with that
-// name rebuilds the API alone.
+// A filter may name one file: the clone runner and the edge (its resolver) are built from
+// the API module, so a change of api/go.mod rebuilds them with the API, and a file that
+// only starts with that name rebuilds the API alone.
 func TestArtifactsPlanBuildsTheImageOfAChangedFileItNames(t *testing.T) {
 	r := newArtifactsRepo(t, liveWorkflow(t))
 	base := r.git("rev-parse", "HEAD")
 	r.commit(map[string]string{"api/go.mod": "module x"})
 	images, charts := r.selectSince(base)
-	expectImages(t, images, charts, []string{"loopruntime-api", "loopruntime-clone-runner"}, "false")
+	expectImages(t, images, charts, []string{"loopruntime-api", "loopruntime-clone-runner", "loopedge"}, "false")
 
 	base = r.git("rev-parse", "HEAD")
 	r.commit(map[string]string{"api/go.mod.orig": "module x"})
 	images, charts = r.selectSince(base)
 	expectImages(t, images, charts, []string{"loopruntime-api"}, "false")
+}
+
+// The loopedge image carries the edge resolver beside Caddy (#1632). A change of the
+// resolver, or of the store client it reads with, must reach the fleet's image.
+func TestArtifactsPlanRebuildsTheEdgeWhenItsResolverChanges(t *testing.T) {
+	for _, file := range []string{
+		"api/cmd/edge-resolver/main.go",
+		"api/internal/edgeresolver/resolver.go",
+		"api/internal/builds/cloudfrontkvs/client.go",
+	} {
+		t.Run(file, func(t *testing.T) {
+			r := newArtifactsRepo(t, liveWorkflow(t))
+			base := r.git("rev-parse", "HEAD")
+			r.commit(map[string]string{file: "package x"})
+			images, charts := r.selectSince(base)
+			expectImages(t, images, charts, []string{"loopruntime-api", "loopedge"}, "false")
+		})
+	}
 }
 
 func TestArtifactsPlanBuildsAnImageTheBaseRunDidNotHave(t *testing.T) {

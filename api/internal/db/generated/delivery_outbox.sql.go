@@ -187,6 +187,42 @@ func (q *Queries) FailDeliveryCommand(ctx context.Context, db DBTX, arg FailDeli
 	return acted, err
 }
 
+const listDeliveryRouteSnapshots = `-- name: ListDeliveryRouteSnapshots :many
+SELECT e.tenant_id::text AS tenant_id, r.snapshot::bytea AS snapshot
+FROM delivery_environments e
+JOIN delivery_revisions r ON r.environment_uid = e.environment_uid AND r.revision = e.last_revision
+WHERE e.deleted_at IS NULL
+ORDER BY e.tenant_id, e.environment_uid
+`
+
+type ListDeliveryRouteSnapshotsRow struct {
+	TenantID string `json:"tenant_id"`
+	Snapshot []byte `json:"snapshot"`
+}
+
+// tenantpredicate:exempt
+// Worker pool: the snapshot of the latest revision of every live environment, across tenants,
+// for the edge's host-to-cell index. Its policy shows the worker every row.
+func (q *Queries) ListDeliveryRouteSnapshots(ctx context.Context, db DBTX) ([]ListDeliveryRouteSnapshotsRow, error) {
+	rows, err := db.Query(ctx, listDeliveryRouteSnapshots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDeliveryRouteSnapshotsRow
+	for rows.Next() {
+		var i ListDeliveryRouteSnapshotsRow
+		if err := rows.Scan(&i.TenantID, &i.Snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordDeliveryRevision = `-- name: RecordDeliveryRevision :one
 SELECT r.replayed::boolean AS replayed, r.environment_uid::uuid AS environment_uid,
     r.revision::bigint AS revision, r.placement_epoch::bigint AS placement_epoch, r.cell_id::text AS cell_id,
@@ -247,7 +283,7 @@ func (q *Queries) RecordDeliveryRevision(ctx context.Context, db DBTX, arg Recor
 
 const registerDeliveryEnvironment = `-- name: RegisterDeliveryEnvironment :one
 
-SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
+SELECT environment_uid, tenant_id, project_id, environment, cell_id, placement_epoch, last_revision, inflight_operation_id, inflight_operation_kind, created_at, deleted_at, recovery_mode, active_revision, pending_operation_id FROM delivery_register_environment($1::text, $2::text, $3::text, $4::text)
 `
 
 type RegisterDeliveryEnvironmentParams struct {
@@ -283,6 +319,7 @@ func (q *Queries) RegisterDeliveryEnvironment(ctx context.Context, db DBTX, arg 
 		&i.DeletedAt,
 		&i.RecoveryMode,
 		&i.ActiveRevision,
+		&i.PendingOperationID,
 	)
 	return i, err
 }

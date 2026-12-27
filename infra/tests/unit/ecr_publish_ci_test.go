@@ -133,6 +133,11 @@ func TestReleaseMatrixBuildsTheCustomDomainEdge(t *testing.T) {
 		if img.Dockerfile != dockerfile {
 			t.Errorf("%s: %q builds from %q, want %q", releaseArtifactsWorkflow, image, img.Dockerfile, dockerfile)
 		}
+		// The image carries the edge resolver (#1632), built from the API module, so its
+		// context is the repository root.
+		if img.Context != "." {
+			t.Errorf("%s: %q builds in %q, want the repository root: the resolver is built from api/", releaseArtifactsWorkflow, image, img.Context)
+		}
 		data, err := os.ReadFile(filepath.Join(repoRoot(), dockerfile))
 		if err != nil {
 			t.Fatalf("%s: %v", dockerfile, err)
@@ -141,6 +146,10 @@ func TestReleaseMatrixBuildsTheCustomDomainEdge(t *testing.T) {
 		if !strings.Contains(string(data), "github.com/pberkel/caddy-storage-redis@") ||
 			!strings.Contains(string(data), "caddy.storage.redis") {
 			t.Errorf("%s does not build Caddy with the Redis storage module and check that it is there", dockerfile)
+		}
+		// The chart's sidecar runs /usr/bin/edge-resolver from this image.
+		if !strings.Contains(string(data), "./cmd/edge-resolver") || !strings.Contains(string(data), "/usr/bin/edge-resolver") {
+			t.Errorf("%s does not build the edge resolver into /usr/bin/edge-resolver, which the loop-edge chart's sidecar runs", dockerfile)
 		}
 		// The chart runs the container with no capability and no privilege escalation. The
 		// Caddy builder image makes xcaddy give the binary a file capability, and the

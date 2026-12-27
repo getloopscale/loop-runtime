@@ -140,6 +140,7 @@ func (g *electionGateway) counts() (versions, early int) {
 func TestOnlyTheElectedAgentReports(t *testing.T) {
 	cell := celltest.Start(t)
 	ctx := context.Background()
+	registry := cell.As(t, celltest.ServiceAccount(celltest.RegistrySA))
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "election-env"}}
 	if err := cell.Admin.Create(ctx, ns); err != nil {
 		t.Fatal(err)
@@ -161,7 +162,7 @@ func TestOnlyTheElectedAgentReports(t *testing.T) {
 			},
 		},
 	}
-	if err := cell.Admin.Create(ctx, reg); err != nil {
+	if err := registry.Create(ctx, reg); err != nil {
 		t.Fatal(err)
 	}
 

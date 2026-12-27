@@ -1,0 +1,355 @@
+"""Writes the TLC configurations of formal/runs and the list of checks check.sh runs.
+
+WorkflowRun.tla is checked in parts that each fit a CI job, one mutant per guard, and a
+liveness profile; RunDeadline.tla and RunCommands.tla each have their protocol and their
+mutants. Every configuration and every line of runs-checks.txt comes from here: change this
+file and run it, never edit a configuration by hand.
+
+Usage: configs.py          writes the configurations and runs-checks.txt next to this file
+       configs.py --check  fails if what is committed differs from what this file writes
+                           (check.sh runs it first, so a configuration edited by hand,
+                           added or deleted fails the formal job)
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FILES = {}
+CHECKS = []
+
+
+def emit(name, text):
+    FILES[name] = text
+
+guards = """AdoptOnce StopBlocksRelease StartGate GateChecksJob SuccessNeedsComplete SuccessNeedsBound
+SuccessNeedsPod SuccessNeedsIntact SuccessFirstRecorded CancelBlocksSuccess CancelBlocksJobFail
+CancelBlocksDeadline CancelBlocksGrant GrantNeedsAdmitted CancelNeedsStop CancelNeedsNoJob
+CancelNeedsOutcomes ReleaseNeedsStop ReleaseNeedsNoJob ReleaseNeedsOutcomes DeadlineNoEligible
+DeadlineIntents DeadlinePods ResolveOutcomes ResolveIntents ResolveCond SealWaitsDeadline
+CollectNeedsResolved KeyStaysOccupied RetryAfterTerminal RetryAfterRelease KeepWinner
+StopKeepsCond GoneNeedsAdopted EmptyNeedsStop LostIsFinal LossRereadsStatus JobOwnedByRun CollectKeepsCond""".split()
+invariants = """TypeOK OneTerminalEvent OneReleasedJobPerRun AdmittedAreBound RunningIsAdmitted
+WinnerEligible FirstRecordedWins NoDecisionAfterCancel CancelledNoProgram CancelledNoReleasedJob
+NoValidOutputLostToDeadline NoProvableSuccessResolved OneSuccessPerStage SuccessorFromWinner
+ReservationCoversPods AuthorizedIsCovered ReservationCoversJob TerminalRunStoppedOrBound OneAttemptRuns RetryOnlyAfterTerminal NoEarlySeal
+NoStrandedIntent SealHolds FailedOnlyFromObservedFailure LostProducerCannotFailDeadline LossIsFinal""".split()
+actions = "StopPreservesProof StopInUnknownPreservesProof CancelChecksName LostChecksJob LossIsReal CollectPreservesProof".split()  # action properties, checked with the invariants
+liveness = "CancelEnds ReservationReturns IntentsResolve DeadlineEnds ResidualJobGoes".split()
+constrained = set()  # a constraint or reads at one moment remove behaviors, so they may only narrow a search for a violation
+def cfg(name, comment, pods, attempts=1, creates=1, outputs=True, dark=False, outside=True, late=False, off=(),
+        invs=invariants, props=None, constraint=None, acts=actions, split=True):
+    lines = [f"\\* {comment}", "CONSTANTS", f"  Pods = {{{', '.join(pods)}}}", f"  Attempts = {attempts}",
+             f"  MaxCreates = {creates}", f"  Outputs = {'TRUE' if outputs else 'FALSE'}",
+             f"  Dark = {'TRUE' if dark else 'FALSE'}", f"  Outside = {'TRUE' if outside else 'FALSE'}",
+             f"  LateReports = {'TRUE' if late else 'FALSE'}", f"  SplitReads = {'TRUE' if split else 'FALSE'}"]
+    lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in guards]
+    if props:
+        lines += ["SPECIFICATION LiveSpec", "PROPERTIES " + " ".join(props)]
+    else:
+        lines += ["SPECIFICATION Spec"]
+        if len(pods) > 1: lines += ["SYMMETRY PodSymmetry"]
+        lines += ["INVARIANTS " + " ".join(invs)]
+        if acts: lines += ["PROPERTIES " + " ".join(acts)]
+    if constraint:
+        lines += ["CONSTRAINT " + constraint]
+        constrained.add(name)
+    if not split:
+        constrained.add(name)
+    lines += ["CHECK_DEADLOCK FALSE"]
+    emit(name + ".cfg", "\n".join(lines) + "\n")
+# The protocol, in parts that each fit CI. Everything at once has too many states for TLC (#1532):
+# induction.sh checks its safety properties with an inductive invariant instead.
+cfg("runs-outputs", "The protocol, every guard on: two producers of one Job and their outputs, nobody outside.",
+    ["p1", "p2"], outside=False)
+cfg("runs-outside", "The protocol, every guard on: two pods, a create sent twice, outside deletions of the Job and the WorkflowRun; no outputs.",
+    ["p1", "p2"], creates=2, outputs=False)
+cfg("runs-dark", "The protocol, every guard on: one producer with outputs, outside deletions, and its node cut off (or the pod removed by force).",
+    ["p1"], dark=True)
+cfg("runs-retry", "The protocol, every guard on: one pod and a second attempt, its node cut off, nobody outside, no outputs (runs-retry-outputs, deep, adds them).",
+    ["p1"], attempts=2, outputs=False, dark=True, outside=False)
+cfg("runs-retry-outputs", "The protocol, every guard on: one producer with outputs and a second attempt, nobody outside (deep profile only).",
+    ["p1"], attempts=2, outside=False)
+cfg("runs-live-dark", "Liveness, every guard on: one producer with outputs and its node cut off, nobody outside, under fairness of every platform step.",
+    ["p1"], dark=True, outside=False, props=liveness)
+cfg("runs-live-outside", "Liveness, every guard on: one producer with outputs and outside deletions, no node cut off, under fairness of every platform step.",
+    ["p1"], props=liveness)
+cfg("runs-live", "Liveness, every guard on: one producer with outputs, outside deletions and a node cut off (deep profile only).",
+    ["p1"], dark=True, props=liveness)
+# Reports that arrive late, after newer ones and after the cell changed: what the API decides
+# on an absence (the bound Job, a Job at the run's name) rests on what the report says it was
+# made after. No order between reports is assumed.
+cfg("runs-late", "Late reports, every guard on: one pod, a create sent twice, outside deletions, a node cut off; no outputs.",
+    ["p1"], creates=2, outputs=False, dark=True, late=True)
+cfg("runs-late-outputs", "Late reports, every guard on: one producer with outputs and outside deletions.",
+    ["p1"], late=True)
+cfg("runs-live-late", "Liveness with late reports, every guard on: one pod, a create sent twice, nobody outside, no outputs; a Job a late create leaves at an ended run's name goes.",
+    ["p1"], creates=2, outputs=False, outside=False, late=True, props=liveness)
+# One mutant per guard: name -> (guards off, expected, kwargs, comment).
+P1, P2 = ["p1"], ["p1", "p2"]
+mutants = [
+ ("without-adopt-once", ["AdoptOnce"], "invariant:OneReleasedJobPerRun", dict(pods=P1, outputs=False), "The WorkflowRun takes a later Job UID."),
+ ("without-stop-blocks-release", ["StopBlocksRelease"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "The operator unsuspends a Job created after the stop."),
+ ("without-start-gate", ["StartGate"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False), "A pod runs the program without the API's admission."),
+ ("without-gate-checks-job", ["GateChecksJob", "AdoptOnce"], "invariant:AdmittedAreBound", dict(pods=P2, outputs=False), "The gate admits a pod of another Job; with AdoptOnce on there is no other released Job, so both layers go."),
+ ("without-success-needs-bound", ["SuccessNeedsBound", "GateChecksJob", "AdoptOnce"], "invariant:WinnerEligible", dict(pods=P2, constraint="MutantFocus"), "Success from a pod of another Job: the last of three layers, removed with the other two (AdmittedAreBound and OneReleasedJobPerRun check those); under MutantFocus, so the counterexample fits CI time."),
+ ("without-success-needs-complete", ["SuccessNeedsComplete"], "invariant:WinnerEligible", dict(pods=P1), "Success without the Job's Complete."),
+ ("without-success-needs-pod", ["SuccessNeedsPod"], "invariant:WinnerEligible", dict(pods=P2), "Success without the producer's succeeded outcome: one producer uploads and fails, another succeeds."),
+ ("without-success-needs-intact", ["SuccessNeedsIntact"], "invariant:WinnerEligible", dict(pods=P1), "Success from content of another digest."),
+ ("without-success-first-recorded", ["SuccessFirstRecorded"], "invariant:FirstRecordedWins", dict(pods=P2), "A later output wins over an earlier one that can also win."),
+ ("without-cancel-blocks-success", ["CancelBlocksSuccess"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets success through."),
+ ("without-cancel-blocks-job-fail", ["CancelBlocksJobFail"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the Job's failure through."),
+ ("without-cancel-blocks-deadline", ["CancelBlocksDeadline"], "invariant:NoDecisionAfterCancel", dict(pods=P1, outputs=False), "Cancelling lets the deadline's failure through."),
+ ("without-cancel-blocks-grant", ["CancelBlocksGrant"], "invariant:NoDecisionAfterCancel", dict(pods=P1), "Cancelling lets an upload intent through."),
+ ("without-grant-needs-admitted", ["GrantNeedsAdmitted"], "property:IntentsResolve", dict(pods=P1, props=["IntentsResolve"]), "An intent for a pod the API never admitted can never be resolved."),
+ ("without-cancel-needs-stop", ["CancelNeedsStop", "EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, outputs=False), "Cancelled before the agent's stop; EmptyNeedsStop, which takes the name empty only from a report made after the stop, is a second layer and goes with it."),
+ ("without-cancel-needs-no-job", ["CancelNeedsNoJob"], "property:CancelChecksName", dict(pods=P1, outputs=False), "Cancelled with a suspended Job left at the name."),
+ ("without-cancel-needs-outcomes", ["CancelNeedsOutcomes"], "invariant:CancelledNoProgram", dict(pods=P1, outputs=False, dark=True), "Cancelled while an admitted pod's node is cut off."),
+ ("without-cancel-needs-stop-bound", ["CancelNeedsStop", "EmptyNeedsStop"], "invariant:TerminalRunStoppedOrBound", dict(pods=P1, outputs=False), "Cancelled before the agent's stop, with no Job UID taken (EmptyNeedsStop, the second layer, goes with it)."),
+ ("without-release-needs-stop", ["ReleaseNeedsStop", "CancelNeedsStop", "EmptyNeedsStop"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes before the agent's stop: a second layer (TerminalRunStoppedOrBound), removed with CancelNeedsStop, the layer under it, and EmptyNeedsStop, which also needs the stop."),
+ ("without-release-needs-no-job", ["ReleaseNeedsNoJob"], "invariant:ReservationCoversJob", dict(pods=P1, outputs=False), "The reservation goes with a released Job left."),
+ ("without-release-needs-outcomes", ["ReleaseNeedsOutcomes"], "invariant:ReservationCoversPods", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod's node is cut off."),
+ ("without-release-needs-outcomes-authorized", ["ReleaseNeedsOutcomes"], "invariant:AuthorizedIsCovered", dict(pods=P1, outputs=False, dark=True), "The reservation goes while an admitted pod, its node cut off, has not received the answer that starts its program."),
+ ("without-deadline-no-eligible", ["DeadlineNoEligible"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a recorded eligible output."),
+ ("without-deadline-intents", ["DeadlineIntents"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores an output the store accepted and nobody recorded yet."),
+ ("without-deadline-pods", ["DeadlinePods"], "invariant:NoValidOutputLostToDeadline", dict(pods=P1), "The deadline ignores a producer whose success the API did not read yet."),
+ ("without-deadline-pods-lost", ["DeadlinePods"], "invariant:LostProducerCannotFailDeadline", dict(pods=P2, dark=True, outside=False), "The deadline fails a run whose producer was fenced before its outcome was reported, instead of holding it as Unknown."),
+ ("without-resolve-outcomes", ["ResolveOutcomes"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution before an admitted pod's outcome."),
+ ("without-resolve-intents", ["ResolveIntents"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution with an output accepted and not recorded."),
+ ("without-resolve-cond", ["ResolveCond"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "A resolution while the Job's Complete can still be read."),
+ ("without-seal-waits-deadline", ["SealWaitsDeadline"], "invariant:NoEarlySeal", dict(pods=P1), "The key of a producer that succeeded is sealed before its deadline ran out."),
+ ("without-collect-needs-resolved", ["CollectNeedsResolved"], "invariant:NoStrandedIntent", dict(pods=P1), "The collection takes a key whose intent is open."),
+ ("without-key-stays-occupied", ["KeyStaysOccupied"], "invariant:SealHolds", dict(pods=P1), "A sealed key empties and a late PUT lands."),
+ ("without-retry-after-release", ["RetryAfterRelease"], "invariant:OneAttemptRuns", dict(pods=P1, attempts=2, outputs=False, dark=True), "A second attempt while the first one's node is cut off."),
+ ("without-retry-after-terminal", ["RetryAfterTerminal", "RetryAfterRelease"], "invariant:RetryOnlyAfterTerminal", dict(pods=P1, attempts=2, outputs=False), "A second attempt before the first ended: release needs a terminal, so both layers go."),
+ ("without-keep-winner", ["KeepWinner"], "invariant:SuccessorFromWinner", dict(pods=P1), "The collection deletes the winner."),
+ ("without-gone-needs-adopted", ["GoneNeedsAdopted"], "property:LostChecksJob", dict(pods=P1, outputs=False, outside=False, late=True), "A report made before a Job was adopted arrives after the bind and shows the bound Job gone: the run is held as Unknown with its Job running."),
+ ("without-empty-needs-stop", ["EmptyNeedsStop"], "invariant:CancelledNoReleasedJob", dict(pods=P1, creates=2, outputs=False, outside=False, late=True), "A report made before the stop shows the name empty and arrives once a Job was created and released: Cancelled with that Job running."),
+ ("without-lost-is-final", ["LostIsFinal"], "invariant:NoEarlySeal", dict(pods=P1, late=True), "A Complete reported before the Job and the WorkflowRun's copy went arrives after the API recorded the loss and sealed a producer's key: the key may serve the run again."),
+ ("without-lost-is-final-direct", ["LostIsFinal"], "invariant:LossIsFinal", dict(pods=P1, late=True, outputs=False), "A Complete reported before the Job went arrives after the API recorded the loss, and the API takes it."),
+ ("without-loss-rereads-status", ["LossRereadsStatus"], "invariant:NoProvableSuccessResolved", dict(pods=P1), "The agent reads the WorkflowRun before the operator copies the Job's Complete to its status, and the name after someone deletes the Job: without reading the status again it reports the condition lost, and the owner resolves a success that the status still proves."),
+ ("without-loss-rereads-status-direct", ["LossRereadsStatus"], "property:LossIsReal", dict(pods=P1, outputs=False), "The same two reads with no outputs: the API records the loss of a condition the status holds."),
+ ("without-collect-keeps-cond", ["CollectKeepsCond"], "property:CollectPreservesProof", dict(pods=P1), "Someone outside deletes the WorkflowRun of a run whose Job is Complete and whose producer's output is recorded; the collector deletes the Job before the API reads its condition."),
+ ("without-job-owned-by-run", ["JobOwnedByRun"], "property:ResidualJobGoes", dict(pods=P1, creates=2, outputs=False, outside=False, late=True, props=["ResidualJobGoes"]), "A create sent before the stop lands after the reservation went and the reconciliation ended: the Job stays at the name of an ended run."),
+ ("without-stop-keeps-cond", ["StopKeepsCond"], "property:StopInUnknownPreservesProof", dict(pods=P1), "The stop of a run held as Unknown deletes the Job that is the last place its Complete can be read, after the WorkflowRun was deleted."),
+]
+# Guards about the agent's reports keep its reads at two moments; the other mutants read at one
+# moment, a subset of the behaviors, so a violation they find is one of the full model and they
+# fit CI time.
+REPORT_GUARDS = {"GoneNeedsAdopted", "EmptyNeedsStop", "LostIsFinal", "LossRereadsStatus"}
+for name, off, expected, kw, comment in mutants:
+    kind, target = expected.split(":")
+    kw.setdefault("split", bool(REPORT_GUARDS & set(off)))
+    if kind == "invariant": kw.update(invs=["TypeOK", target], acts=())
+    if kind == "property" and "props" not in kw: kw.update(invs=["TypeOK"], acts=[target])
+    cfg(name, comment, off=off, **kw)
+    CHECKS.append(("quick", name, "WorkflowRun", expected, 10))
+
+# The inductive invariant of WorkflowRunInduction.tla, checked by Apalache (induction.sh) for the
+# constants of the deep profile: two pods, two attempts, two creates in flight, outputs, a node
+# cut off, outside deletions and late reports (every behavior of the parts above at once).
+# Each safety mutant above must break the induction: with its guards off, Init => IndInv,
+# IndInv /\ Next => IndInv' or IndInv /\ Next => ActionSafety fails. Mutants of a liveness
+# property have nothing to break here.
+INDUCTION_CONSTANTS = ["Outputs", "Dark", "Outside", "LateReports", "SplitReads"] + guards
+SAFETY_ACTIONS = set(actions)
+
+
+def cinit(op, off):
+    lines = ['    /\\ Pods = {"p1", "p2"}', "    /\\ Attempts = 2", "    /\\ MaxCreates = 2"]
+    lines += [f"    /\\ {c} = {'FALSE' if c in off else 'TRUE'}" for c in INDUCTION_CONSTANTS]
+    return f"{op} ==\n" + "\n".join(lines) + "\n"
+
+
+induction = [("Pass", "pass", "pass")]
+seen_off = set()
+for name, off, expected, kw, comment in mutants:
+    kind, target = expected.split(":")
+    if kind == "property" and target not in SAFETY_ACTIONS:
+        continue
+    if frozenset(off) in seen_off:
+        continue
+    seen_off.add(frozenset(off))
+    induction.append(("".join(w.capitalize() for w in name.split("-")), name, "break"))
+ops = {op: off for name, off, _, _, _ in mutants
+       for op in ["".join(w.capitalize() for w in name.split("-"))]}
+# Each lemma of WorkflowRunInduction.tla and one mutant that breaks it: with that mutant's guards
+# off, IndInv /\ Next => Lemma' fails, so the lemma says something the guard is needed for. The
+# matrix of every lemma against every mutant is in #1532; these are the checks CI keeps. Each
+# lemma is also needed: IndInv without it is not inductive (induction.sh, needed:<Lemma>).
+LEMMA_BREAKERS = {
+    "WinnerFirst": "without-success-first-recorded",
+    "StopEmptied": "without-stop-blocks-release",
+    "LossStaysReal": "without-loss-rereads-status",
+    "AbsentIsEmpty": "without-retry-after-release",
+    "RunRecord": "without-cancel-blocks-success",
+    "JobIdentity": "without-adopt-once",
+    "PodOrder": "without-start-gate",
+    "OutputOrder": "without-key-stays-occupied",
+}
+lemmas_line = re.search(r"^Lemmas == (.*)$", open(os.path.join(HERE, "WorkflowRunInduction.tla")).read(), re.M)
+lemmas = [t.strip() for t in lemmas_line.group(1).split("/\\")]
+if sorted(lemmas) != sorted(LEMMA_BREAKERS):
+    sys.exit(f"configs.py: LEMMA_BREAKERS names {sorted(LEMMA_BREAKERS)}, but Lemmas in WorkflowRunInduction.tla is {lemmas}")
+mutant_ops = {name: op for op, name, e in induction if e == "break"}
+for lemma in lemmas:
+    if LEMMA_BREAKERS[lemma] not in mutant_ops:
+        sys.exit(f"configs.py: the breaker of {lemma}, {LEMMA_BREAKERS[lemma]}, is not a mutant of the induction")
+emit("MCWorkflowRunInduction.tla",
+     "---------------------- MODULE MCWorkflowRunInduction ----------------------\n"
+     "\\* The constants of each Apalache check of WorkflowRunInduction.tla; written by configs.py,\n"
+     "\\* never by hand.\n"
+     "EXTENDS WorkflowRunInduction\n\n"
+     "\\* Every safety property configs.py checks with TLC, and each action property over one step.\n"
+     "Safety ==\n" + "".join(f"    /\\ {n}\n" for n in invariants)
+     + "ActionSafety ==\n" + "".join(f"    /\\ {n}Step\n" for n in actions)
+     + "IndInv == TypeInv /\\ Safety /\\ Lemmas\n"
+     + "\\* IndInv without one lemma, which must not be inductive: each lemma is needed.\n"
+     + "".join(f"IndInvWithout{l} == TypeInv /\\ Safety" + "".join(f" /\\ {o}" for o in lemmas if o != l) + "\n"
+               for l in lemmas)
+     + "\n"
+     + "\n".join(cinit(op, () if op == "Pass" else ops[op]) for op, _, _ in induction)
+     + "=============================================================================\n")
+# The CI group of each check: the protocol with one breaker per lemma, and the mutants in three
+# groups that each fit about fifteen minutes.
+INDUCTION_MUTANT_GROUPS = 3
+emit("induction-checks.txt",
+     "# group constants mutant expected; written by configs.py, never by hand\n"
+     + "".join(f"{'runs-induction' if e == 'pass' else f'runs-induction-mutants-{i % INDUCTION_MUTANT_GROUPS + 1}'} {op} {name} {e}\n"
+               for i, (op, name, e) in enumerate(induction))
+     + "".join(f"runs-induction {mutant_ops[LEMMA_BREAKERS[l]]} {LEMMA_BREAKERS[l]} lemma:{l}\n" for l in lemmas)
+     + "".join(f"runs-induction Pass needs-{l} needed:{l}\n" for l in lemmas))
+
+# RunDeadline.tla.
+def dcfg(name, comment, fresh=True, gap=True, once=True, per_slot=True,
+         invs="TypeOK CreditIsObserved ExpiresOnCredit ReportCountsOnce", props="OneReportPerStamp"):
+    emit(name + ".cfg", "\n".join([
+        f"\\* {comment}", "CONSTANTS", "  MaxSlot = 6", "  Deadline = 2", "  MaxFlips = 2",
+        f"  FreshCheck = {'TRUE' if fresh else 'FALSE'}", f"  GapResets = {'TRUE' if gap else 'FALSE'}", f"  ReportOnce = {'TRUE' if once else 'FALSE'}",
+        f"  OneReportPerSlot = {'TRUE' if per_slot else 'FALSE'}",
+        "SPECIFICATION Spec", "INVARIANTS " + invs] + (["PROPERTIES " + props] if props else [])
+        + ["CHECK_DEADLOCK FALSE", ""]))
+dcfg("runs-deadline", "The deadline clock, every guard on: two outages or recoveries of either service, late and repeated reports, skipped evaluations.")
+dcfg("deadline-without-fresh-check", "A report made before an outage and delivered after it counts.", fresh=False, invs="TypeOK CreditIsObserved", props=None)
+dcfg("deadline-without-gap-resets", "The first slot after a gap counts.", gap=False, invs="TypeOK CreditIsObserved", props=None)
+dcfg("deadline-without-report-once", "A report delivered twice counts for two slots.", once=False, invs="TypeOK ReportCountsOnce", props=None)
+dcfg("deadline-without-one-report-per-slot", "A second report of a slot shares the first one's stamp and is taken for it.", per_slot=False, invs="TypeOK", props="OneReportPerStamp")
+
+# RunCommands.tla.
+cguards = ["ReplayRecheck", "DigestChecked", "RetryKeepsPlacement", "PlacementEpoch", "AheadReReported", "OutboxUntilAck", "StaleIgnored"]
+def ccfg(name, comment, off=(), spec="LiveSpec", invs=None, props=None):
+    lines = [f"\\* {comment}", "CONSTANTS", "  Requests = {q1, q2}"]
+    lines += [f"  {g} = {'FALSE' if g in off else 'TRUE'}" for g in cguards]
+    lines += [f"SPECIFICATION {spec}"]
+    if invs: lines += ["INVARIANTS " + invs]
+    if props: lines += ["PROPERTIES " + props]
+    lines += ["CHECK_DEADLOCK FALSE", ""]
+    emit(name + ".cfg", "\n".join(lines))
+ccfg("runs-commands", "Requests, placement and commands, every guard on: two concurrent requests, a link that loses messages.",
+     invs="TypeOK OneRunPerIdentity ReplayMatchesContent RetryInCurrentPlacement FactIsApplied",
+     props="FactNeverRegresses OldReportKeepsFact CommandsApplied StopFactAccepted")
+ccfg("commands-without-replay-recheck", "Two requests that both read no record both insert.", ["ReplayRecheck"], "Spec", invs="TypeOK OneRunPerIdentity")
+ccfg("commands-without-digest-checked", "A replay with another content gets the run back.", ["DigestChecked"], "Spec", invs="TypeOK ReplayMatchesContent")
+ccfg("commands-without-retry-keeps-placement", "A retry goes to the old cell after a move.", ["RetryKeepsPlacement"], "Spec", invs="TypeOK RetryInCurrentPlacement")
+ccfg("commands-without-placement-epoch", "A retry compares the cell only, and goes to the first attempt's cell after the placement moved away and back.", ["PlacementEpoch"], "Spec", invs="TypeOK RetryInCurrentPlacement")
+ccfg("commands-without-ahead-rereported", "The API keeps the last ahead report to arrive and the agent reports once: an older report replaces a newer one before the acknowledgements.", ["AheadReReported"], props="StopFactAccepted")
+ccfg("commands-without-outbox-until-ack", "A command leaves the outbox when sent, and a lost one is never sent again.", ["OutboxUntilAck"], props="CommandsApplied")
+ccfg("commands-without-stale-ignored", "A repeated old report overwrites a newer one.", ["StaleIgnored"], "Spec", props="OldReportKeepsFact")
+
+CHECKS += [
+    ("quick", "runs-outputs", "WorkflowRun", "pass", 20),
+    ("quick", "runs-outside", "WorkflowRun", "pass", 20),
+    ("quick", "runs-dark", "WorkflowRun", "pass", 20),
+    ("quick", "runs-retry", "WorkflowRun", "pass", 20),
+    ("quick", "runs-late", "WorkflowRun", "pass", 10),
+    ("quick", "runs-late-outputs", "WorkflowRun", "pass", 10),
+    ("quick", "runs-live-dark", "WorkflowRun", "pass", 10),
+    ("quick", "runs-live-outside", "WorkflowRun", "pass", 45),
+    ("quick", "runs-live-late", "WorkflowRun", "pass", 15),
+    ("quick", "deadline-without-fresh-check", "RunDeadline", "invariant:CreditIsObserved", 10),
+    ("quick", "deadline-without-gap-resets", "RunDeadline", "invariant:CreditIsObserved", 10),
+    ("quick", "deadline-without-report-once", "RunDeadline", "invariant:ReportCountsOnce", 10),
+    ("quick", "deadline-without-one-report-per-slot", "RunDeadline", "property:OneReportPerStamp", 10),
+    ("quick", "runs-deadline", "RunDeadline", "pass", 10),
+    ("quick", "commands-without-replay-recheck", "RunCommands", "invariant:OneRunPerIdentity", 10),
+    ("quick", "commands-without-digest-checked", "RunCommands", "invariant:ReplayMatchesContent", 10),
+    ("quick", "commands-without-retry-keeps-placement", "RunCommands", "invariant:RetryInCurrentPlacement", 10),
+    ("quick", "commands-without-placement-epoch", "RunCommands", "invariant:RetryInCurrentPlacement", 10),
+    ("quick", "commands-without-ahead-rereported", "RunCommands", "property:StopFactAccepted", 10),
+    ("quick", "commands-without-outbox-until-ack", "RunCommands", "property:CommandsApplied", 10),
+    ("quick", "commands-without-stale-ignored", "RunCommands", "property:OldReportKeepsFact", 10),
+    ("quick", "runs-commands", "RunCommands", "pass", 10),
+    ("deep", "runs-retry-outputs", "WorkflowRun", "pass", 120),
+    ("deep", "runs-live", "WorkflowRun", "pass", 600),
+]
+for scope, config, module, expected, minutes in CHECKS:
+    if expected == "pass" and config in constrained:
+        sys.exit(f"{config} expects a pass under a state constraint, which would hide behaviors")
+
+
+def group_of(scope, config, module):
+    """The CI job of a quick check: each fits about ten minutes on a GitHub runner, except
+    runs-live-outside, liveness with outside deletions, which takes about half an hour alone."""
+    if scope == "deep":
+        return "-"
+    if module == "RunCommands":
+        return "runs-commands"
+    if module == "RunDeadline" or config == "runs-outputs":
+        return "runs-outputs"
+    if config in ("runs-outside", "runs-dark", "runs-retry"):
+        return "runs-core"
+    if config in ("runs-late", "runs-late-outputs"):
+        return "runs-late"
+    if config.startswith("runs-live-"):
+        return config
+    if config.startswith("without-success-"):
+        return "runs-mutants-success"
+    return "runs-mutants"
+
+
+# Checks that run on one TLC worker: with several workers, a liveness counterexample may
+# interleave other steps differently from run to run, and these traces are quoted in reviews
+# (check.sh also fixes TLC's fingerprint function and seed).
+ONE_WORKER = {"commands-without-ahead-rereported"}
+
+# Steps a mutant's counterexample must take in this order (trace-order.sh), where the trace is
+# the finding a review quotes: the API kept the last ahead report to arrive, so the older one
+# replaced the newer one before both acknowledgements (in either order) and the fact stayed old.
+# A step without arguments matches the action with any arguments.
+TRACES = {"commands-without-ahead-rereported": "ReportArrive(2),ReportArrive(1),AckArrive,AckArrive",
+          # The Complete that becomes a loss: the read of the WorkflowRun comes before the copy of
+          # the condition to its status, and the Job goes before the read of the name.
+          "without-loss-rereads-status": "ReadRun,PersistCond,ExternalDelete,ObserveLost,Resolve"}
+for config in TRACES:
+    if not any(c == config and e != "pass" for _, c, _, e, _ in CHECKS):
+        sys.exit(f"{config} has a trace but no check that expects a violation")
+
+emit("runs-checks.txt",
+     "# scope group config module expected minutes workers trace; written by configs.py, never by hand\n"
+     + "".join(f"{s} {group_of(s, c, m)} {c} {m} {e} {n} {'1' if c in ONE_WORKER else 'auto'} {TRACES.get(c, '-')}\n"
+               for s, c, m, e, n in CHECKS))
+
+
+def committed(directory):
+    names = [n for n in os.listdir(directory)
+             if n.endswith(".cfg") or n in ("runs-checks.txt", "induction-checks.txt", "MCWorkflowRunInduction.tla")]
+    return {n: open(os.path.join(directory, n)).read() for n in names}
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        have = committed(HERE)
+        wrong = sorted(n for n in set(have) | set(FILES) if have.get(n) != FILES.get(n))
+        for n in wrong:
+            state = "missing" if n not in have else "not written by configs.py" if n not in FILES else "differs"
+            print(f"formal/runs/{n}: {state}; run formal/runs/configs.py and commit what it writes",
+                  file=sys.stderr)
+        sys.exit(1 if wrong else 0)
+    if sys.argv[1:]:
+        sys.exit("usage: configs.py [--check]")
+    for n in committed(HERE):
+        if n not in FILES:
+            os.remove(os.path.join(HERE, n))
+    for n, text in FILES.items():
+        with open(os.path.join(HERE, n), "w") as f:
+            f.write(text)

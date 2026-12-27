@@ -114,6 +114,13 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 	secretName, _, _ := unstructured.NestedString(obj.Object, "spec", "secretRef", "name")
 	secretNS, _, _ := unstructured.NestedString(obj.Object, "spec", "secretRef", "namespace")
 
+	// The CRD defaults an absent spec.delivery to GitOps; the reader says the same, so a
+	// ClusterCredential read before the CRD carried the field means what it always meant.
+	delivery, _, _ := unstructured.NestedString(obj.Object, "spec", "delivery")
+	if delivery == "" {
+		delivery = string(DeliveryGitOps)
+	}
+
 	// Ingress domain from label (operational metadata, not spec).
 	ingressDomain := obj.GetLabels()["runtime.getloopscale.com/ingress-domain"]
 
@@ -123,5 +130,6 @@ func extractCellConfig(obj unstructured.Unstructured) (CellConfig, bool) {
 		IngressDomain:      ingressDomain,
 		SecretRefName:      secretName,
 		SecretRefNamespace: secretNS,
+		Delivery:           CellDelivery(delivery),
 	}, true
 }

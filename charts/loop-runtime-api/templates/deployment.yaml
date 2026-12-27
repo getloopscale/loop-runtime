@@ -65,6 +65,11 @@ spec:
             - name: metrics
               containerPort: {{ .Values.service.metricsPort }}
               protocol: TCP
+            {{- if .Values.cellGateway.enabled }}
+            - name: cell-gateway
+              containerPort: {{ .Values.cellGateway.port }}
+              protocol: TCP
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "loop-runtime-common.fullname" . }}
@@ -136,6 +141,12 @@ spec:
               mountPath: /etc/loop-runtime/service-auth-nonce-store-ca
               readOnly: true
             {{- end }}
+            {{- if .Values.cellGateway.enabled }}
+            # No subPath: a renewed certificate reaches the files, which the gateway reads again.
+            - name: cell-gateway-tls
+              mountPath: /etc/loop-runtime/cell-gateway
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "loop-runtime-common.tmpVolume" . | nindent 8 }}
         {{- with .Values.kubeconfig.clusterSecret.name }}
@@ -183,4 +194,9 @@ spec:
         - name: service-auth-nonce-store-ca
           configMap:
             name: {{ .Values.serviceAuthNonceStore.caConfigMap.name }}
+        {{- end }}
+        {{- if .Values.cellGateway.enabled }}
+        - name: cell-gateway-tls
+          secret:
+            secretName: {{ .Values.cellGateway.tls.secretName }}
         {{- end }}

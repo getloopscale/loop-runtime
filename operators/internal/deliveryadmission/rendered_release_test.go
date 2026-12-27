@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -140,8 +141,8 @@ func TestRenderedReleasesAreAdmittedAfterPreparation(t *testing.T) {
 				t.Fatalf("the %s registration authorizes %v, want one App namespace", modality, reg.Spec.Namespaces)
 			}
 			nsName := reg.Spec.Namespaces[0].Name
-			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName, Labels: map[string]string{deliveryLabel: "true"}}}
-			mustCreate(t, c.admin, ns)
+			ns := deliveryNamespace(nsName, reg.Spec.Identity.EnvironmentUID)
+			mustCreate(t, c.registry, ns)
 			reg.Spec.Namespaces[0].UID = string(ns.UID)
 			expectAllowed(t, "tenant controller writes the "+modality+" registration", c.registry.Create(ctx, reg))
 			p, err := reg.ParameterFor(nsName)
@@ -372,13 +373,14 @@ func legacyInterceptorRoutes(t *testing.T, ns string) func() []any {
 }
 
 // refusedExternalNames writes, beside a rendered Service, the Services that would make the cell's
-// Traefik a proxy to a host of the tenant's choosing or pass for the interceptor, and wants each
-// refused by the writes policy: an ExternalName Service is the interceptor Service, named
-// interceptor and naming the KEDA HTTP interceptor, and the interceptor Service is ExternalName.
-// The rendered Services, the interceptor's among them, are the admitted side.
+// Traefik a proxy to a host of the tenant's choosing or pass for the interceptor or the paused
+// responder, and wants each refused by the writes policy: an ExternalName Service is the
+// interceptor Service, named interceptor and naming the KEDA HTTP interceptor, or the paused
+// Service, named paused and naming the paused responder, and both are ExternalName. The
+// rendered Services, the interceptor's among them, and the paused Service are the admitted side.
 func refusedExternalNames(t *testing.T, c *cell, want *unstructured.Unstructured) {
 	t.Helper()
-	const rule = "A Service is ExternalName exactly when it is named interceptor"
+	const rule = "A Service is ExternalName exactly when it is named interceptor or paused"
 	external := func(name, host string) *unstructured.Unstructured {
 		svc := &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "v1", "kind": "Service",
@@ -392,7 +394,21 @@ func refusedExternalNames(t *testing.T, c *cell, want *unstructured.Unstructured
 		return svc
 	}
 	const fqdn = "keda-add-ons-http-interceptor-proxy.keda.svc.cluster.local"
+	const pausedFQDN = "loop-runtime-paused.loop-runtime-system.svc.cluster.local"
+	// A render that holds the paused Service already wrote it as the operator; before the
+	// render holds it, the operator writes it here.
+	rendered := &corev1.Service{}
+	switch err := c.operator.Get(context.Background(), client.ObjectKey{Namespace: want.GetNamespace(), Name: "paused"}, rendered); {
+	case apierrors.IsNotFound(err):
+		expectAllowed(t, "operator writes the paused Service", c.operator.Create(context.Background(), external("paused", pausedFQDN), client.DryRunAll))
+	case err != nil:
+		t.Fatal(err)
+	}
 	for what, svc := range map[string]*unstructured.Unstructured{
+		"the paused Service naming a host outside the cell":            external("paused", "attacker.example.com"),
+		"the paused Service naming the interceptor":                    external("paused", fqdn),
+		"the interceptor Service naming the paused responder":          external("interceptor", pausedFQDN),
+		"an ExternalName Service under another name to the responder":  external("loop-runtime-paused", pausedFQDN),
 		"the interceptor Service naming a host outside the cell":       external("interceptor", "attacker.example.com"),
 		"the interceptor Service naming another environment's app":     external("interceptor", "shop-api.loop-runtime-other-env.svc.cluster.local"),
 		"the interceptor Service naming the interceptor without a dot": external("interceptor", "keda-add-ons-http-interceptor-proxy.keda"),
@@ -411,6 +427,8 @@ func refusedExternalNames(t *testing.T, c *cell, want *unstructured.Unstructured
 	}}
 	selecting.SetLabels(want.GetLabels())
 	expectPolicy(t, "operator writes an interceptor Service that selects pods", c.operator.Create(context.Background(), selecting), writesPolicy, rule)
+	selecting.SetName("paused")
+	expectPolicy(t, "operator writes a paused Service that selects pods", c.operator.Create(context.Background(), selecting), writesPolicy, rule)
 }
 
 // refusedHostsAndServices writes copies of an admitted IngressRoute whose routes claim a host the

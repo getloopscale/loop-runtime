@@ -211,7 +211,6 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 			CorrelationID: req.CorrelationID,
 			CreatedBy:     req.UserID,
 			Apps:          sourceRelease.Apps,
-			Artifacts:     sourceRelease.Artifacts,
 			// What is recorded about the image follows the image. A custom domain
 			// is provisioned from ImageDigest (#622).
 			ImageDigest:              sourceRelease.ImageDigest,
@@ -230,6 +229,13 @@ func (o *PromotionOrchestrator) Promote(ctx context.Context, req PromotionReques
 		if manifests, renderErr = o.deps.Renderer.RenderRelease(ctx, newRelease); renderErr != nil {
 			return fmt.Errorf("promote: render manifests for %s: %w", req.ToEnv, renderErr)
 		}
+		// The release records what it is delivered with, as a deploy's does: the target's
+		// render. The source's artifacts are its own environment's (#1624).
+		artifacts, marshalErr := json.Marshal(map[string]string{"manifests": manifests})
+		if marshalErr != nil {
+			return fmt.Errorf("promote: marshal artifacts for %s: %w", req.ToEnv, marshalErr)
+		}
+		newRelease.Artifacts = artifacts
 
 		if err := o.deps.Releases.Create(ctx, tx, newRelease); err != nil {
 			return fmt.Errorf("promote: create release in %s: %w", req.ToEnv, err)

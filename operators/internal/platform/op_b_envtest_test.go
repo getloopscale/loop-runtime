@@ -23,8 +23,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -121,23 +119,21 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 		}
 	})
 
-	mkOpBCRAndSecret := func(name string) (*loopruntimev1.ClusterCredential, *corev1.Secret, []byte) {
-		secretName := fmt.Sprintf("%s-secret", name)
-		kubeconfigData := buildOpBKubeconfig(cfg.Host, "test-token", snapshotCA)
-		sec := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: "default"},
-			Data:       map[string][]byte{"kubeconfig": kubeconfigData},
-		}
+	// mkOpBCR is a ClusterCredential the specs hand to the reconcile path and never store: the
+	// suite's manager runs the production ClusterCredential controller, with the real CA
+	// fetcher, and a stored CR would have it write the same Argo CD Secret as the spec, before
+	// or after the spec's own write (#1457).
+	mkOpBCR := func(name string) (*loopruntimev1.ClusterCredential, []byte) {
 		cr := &loopruntimev1.ClusterCredential{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
 			Spec: loopruntimev1.ClusterCredentialSpec{
 				ClusterName: name,
 				APIServer:   cfg.Host,
-				SecretRef:   loopruntimev1.SecretReference{Name: secretName, Namespace: "default"},
+				SecretRef:   loopruntimev1.SecretReference{Name: name + "-secret", Namespace: "default"},
 				Scope:       loopruntimev1.CredentialScope{ArgoCD: true},
 			},
 		}
-		return cr, sec, kubeconfigData
+		return cr, buildOpBKubeconfig(cfg.Host, "test-token", snapshotCA)
 	}
 
 	// Spec 1 (EC-17 amendment) — live fetch produces caData distinct from snapshot.
@@ -145,9 +141,7 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 		stub := &platform.StubCAFetcher{ReturnCA: []byte(distinctFakeCAPEM)}
 		r := platform.NewReconcilerForTesting(k8sClient, argoNS, stub)
 
-		cr, sec, kubeconfigData := mkOpBCRAndSecret("op-b-live-fetch")
-		Expect(k8sClient.Create(ctx, sec)).To(Succeed())
-		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		cr, kubeconfigData := mkOpBCR("op-b-live-fetch")
 
 		Expect(platform.RunReconcileArgoCDSecretForTesting(ctx, r, cr, kubeconfigData)).To(Succeed())
 
@@ -170,9 +164,7 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 		failer := &platform.AlwaysFailFetcher{Err: errors.New("simulated RBAC denied")}
 		r := platform.NewReconcilerForTesting(k8sClient, argoNS, failer)
 
-		cr, sec, kubeconfigData := mkOpBCRAndSecret("op-b-fallback")
-		Expect(k8sClient.Create(ctx, sec)).To(Succeed())
-		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		cr, kubeconfigData := mkOpBCR("op-b-fallback")
 
 		Expect(platform.RunReconcileArgoCDSecretForTesting(ctx, r, cr, kubeconfigData)).To(Succeed())
 
@@ -193,10 +185,8 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 		stub := &platform.StubCAFetcher{ReturnCA: []byte(distinctFakeCAPEM)}
 		r := platform.NewReconcilerForTesting(k8sClient, argoNS, stub)
 
-		cr, sec, kubeconfigData := mkOpBCRAndSecret("op-b-insecure-skip")
+		cr, kubeconfigData := mkOpBCR("op-b-insecure-skip")
 		cr.Spec.TLS.Insecure = true
-		Expect(k8sClient.Create(ctx, sec)).To(Succeed())
-		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
 
 		Expect(platform.RunReconcileArgoCDSecretForTesting(ctx, r, cr, kubeconfigData)).To(Succeed())
 
@@ -224,25 +214,12 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 			"D4 short-circuit: CAFetcher must NOT be called when insecure=true")
 	})
 
-	// Spec 4 — repeated reconciles invoke fetcher idempotently (idempotency).
-	//
-	// Note: envtest also runs the production-wired reconciler against any CR
-	// we create — and IT uses the real kubeRootCAFetcher (which fails with
-	// "anonymous user forbidden" on envtest and falls back to snapshot).
-	// That production reconciler may also write to the Secret after our
-	// direct calls, so we cannot Consistently-assert exact Secret content
-	// without race. The IDEMPOTENCY property we CAN deterministically
-	// assert: our stub fetcher was called exactly N times for N direct
-	// reconcile invocations, AND the Secret exists with a non-empty caData
-	// (the writes are idempotent — no panic, no duplicate Secret, no
-	// repeated error in logs).
+	// Spec 4: repeated reconciles invoke the fetcher once per call and leave one Secret.
 	It("repeated direct reconciles invoke fetcher N times (idempotent)", func() {
 		stub := &platform.StubCAFetcher{ReturnCA: []byte(distinctFakeCAPEM)}
 		r := platform.NewReconcilerForTesting(k8sClient, argoNS, stub)
 
-		cr, sec, kubeconfigData := mkOpBCRAndSecret("op-b-idempotent")
-		Expect(k8sClient.Create(ctx, sec)).To(Succeed())
-		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		cr, kubeconfigData := mkOpBCR("op-b-idempotent")
 
 		// Run reconcile 3 times.
 		for i := 0; i < 3; i++ {
@@ -253,16 +230,12 @@ var _ = Describe("Op B: Live CA fetch (issue #67 follow-up)", Ordered, func() {
 		Expect(stub.CallCount()).To(Equal(int64(3)),
 			"fetcher must be invoked once per direct reconcile call")
 
-		// Secret exists and renders successfully (no panic / no duplicate).
-		// Content may race with the production-wired reconciler; we only
-		// assert structural validity, not byte-exact match.
-		Eventually(func(g Gomega) {
-			var argoSecret corev1.Secret
-			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "cluster-op-b-idempotent", Namespace: argoNS,
-			}, &argoSecret)).To(Succeed())
-			g.Expect(argoSecret.Data).To(HaveKey("config"),
-				"rendered Secret must have config key")
-		}, 5*time.Second, 200*time.Millisecond).Should(Succeed())
+		// No other writer sees the CR, so the Secret holds what the last call wrote.
+		var argoSecret corev1.Secret
+		Expect(k8sClient.Get(ctx, types.NamespacedName{
+			Name: "cluster-op-b-idempotent", Namespace: argoNS,
+		}, &argoSecret)).To(Succeed())
+		Expect(decodeOpBSecretCAData(&argoSecret)).To(Equal(distinctFakeCAPEM),
+			"the Secret holds the stub fetcher's CA after three reconciles")
 	})
 })

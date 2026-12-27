@@ -208,7 +208,7 @@ func TestAgentActsOnTheAPIServersRefusal(t *testing.T) {
 	// The registration authorizes epoch 2 before the namespace's parameter does: the
 	// admission policy refuses the release for now.
 	e.reg.Spec.Epoch = 2
-	if err := cell.Admin.Update(context.Background(), e.reg); err != nil {
+	if err := registry.Update(context.Background(), e.reg); err != nil {
 		t.Fatal(err)
 	}
 	cmd := e.command(2, 1, "two")
@@ -258,7 +258,7 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 
 	otherCell := newEnv(t, 1)
 	otherCell.reg.Spec.CellID = "cell-1"
-	if err := cell.Admin.Update(ctx, otherCell.reg); err != nil {
+	if err := registry.Update(ctx, otherCell.reg); err != nil {
 		t.Fatal(err)
 	}
 	cmd := otherCell.command(1, 1, "x")
@@ -274,7 +274,7 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 
 	deleted := newEnv(t, 1)
 	deleted.reg.Spec.Tombstone = &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: 1}
-	if err := cell.Admin.Update(ctx, deleted.reg); err != nil {
+	if err := registry.Update(ctx, deleted.reg); err != nil {
 		t.Fatal(err)
 	}
 	cmd = deleted.command(1, 1, "x")
@@ -282,7 +282,7 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 
 	noApp := newEnv(t, 1)
 	noApp.reg.Spec.Namespaces[0].Role = loopruntimev1.NamespaceRoleRun
-	if err := cell.Admin.Update(ctx, noApp.reg); err != nil {
+	if err := registry.Update(ctx, noApp.reg); err != nil {
 		t.Fatal(err)
 	}
 	cmd = noApp.command(1, 1, "x")
@@ -292,7 +292,6 @@ func TestAgentFollowsTheCellsRegistration(t *testing.T) {
 	copyReg := twice.reg.DeepCopy()
 	copyReg.ObjectMeta = metav1.ObjectMeta{Name: twice.namespace + "-copy", Namespace: twice.reg.Namespace}
 	mustCreate(t, copyReg)
-	t.Cleanup(func() { _ = cell.Admin.Delete(ctx, copyReg) })
 	cmd = twice.command(1, 1, "x")
 	wantDeferral(t, roundOn(t, a, g, cmd), cmd, deliveryagent.RetryNotRegistered, "has 2 registrations in cell cell-0")
 
@@ -471,9 +470,7 @@ func TestAgentReadsTheReleaseBackUnderEachAttempt(t *testing.T) {
 		}
 	}
 	before := calls[0].ack
-	if err := cell.Admin.Delete(context.Background(), e.release(t)); err != nil {
-		t.Fatal(err)
-	}
+	e.recreateNamespace(t, 1)
 	// The same command, claimed again: a new attempt.
 	next := first
 	next.ClaimID = uuidFor(0x1c, commandCounter.Add(1))
@@ -587,7 +584,7 @@ func updateRegistration(t *testing.T, e *env, change func(*loopruntimev1.Environ
 		t.Fatal(err)
 	}
 	change(&reg.Spec)
-	if err := cell.Admin.Update(context.Background(), reg); err != nil {
+	if err := registry.Update(context.Background(), reg); err != nil {
 		t.Fatalf("update the registration of %s: %v", e.namespace, err)
 	}
 }

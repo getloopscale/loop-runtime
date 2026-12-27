@@ -85,7 +85,9 @@ var (
 type DeliveryDecision struct {
 	Outcome     DeliveryDecisionOutcome
 	OperationID string
-	Revision    int64
+	// Revision is the operation's revision, or 0 for an operation cancelled while it was
+	// pending, which never recorded one (revisions start at 1).
+	Revision int64
 	// Reason says, for an outcome that is not terminal, which condition failed (the
 	// component that is not Ready, the session that replaced the request's).
 	Reason string

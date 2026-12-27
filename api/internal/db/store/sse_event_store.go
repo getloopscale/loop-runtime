@@ -53,6 +53,10 @@ func (s *PostgresEventStore) Append(ctx context.Context, buildID string, eventTy
 	defer rows.Close()
 
 	if !rows.Next() {
+		// A refusal by the server (a trigger, a constraint) arrives here, not from Query.
+		if err := rows.Err(); err != nil {
+			return 0, fmt.Errorf("event store: append failed: %w", err)
+		}
 		return 0, fmt.Errorf("event store: append returned no ID")
 	}
 

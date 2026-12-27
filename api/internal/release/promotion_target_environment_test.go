@@ -17,6 +17,9 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/scaling"
 )
 
+// sourceManifests are what the source release recorded when it was delivered to staging.
+const sourceManifests = "kind: Deployment\nmetadata:\n  namespace: loop-runtime-tn-t21-proj-t21-staging\n"
+
 const (
 	webDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	jobDigest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -70,6 +73,7 @@ func promoteWith(t *testing.T, scale savedReplicas, domains activeDomains) (push
 		{Name: "web", Type: "server", ImageDigestSHA256: webDigest},
 		{Name: "jobs", Type: "worker", ImageDigestSHA256: jobDigest},
 	})
+	source.Artifacts, _ = json.Marshal(map[string]string{"manifests": sourceManifests})
 	fixture.orch.deps.GitPusher = pusher
 	fixture.orch.deps.Renderer = &scaling.ReleaseScaler{
 		Builds: promotedBuild{}, Configs: scale, Domains: domains,
@@ -137,5 +141,21 @@ func TestPromote_TheNewReleaseKeepsTheImageDigest(t *testing.T) {
 
 	if created.ImageDigest == nil || *created.ImageDigest != webDigest {
 		t.Errorf("image digest = %v, want %s", created.ImageDigest, webDigest)
+	}
+}
+
+// A release records the manifests it was delivered with, and a retry after a failed push
+// delivers them again (BuildOrchestrator.RetryRelease). A promoted release's are the target's
+// render, never the source's: a retry would otherwise deliver staging to production.
+func TestPromote_RecordsTheTargetRenderInArtifacts(t *testing.T) {
+	pushed, created := promoteWith(t, savedReplicas{}, activeDomains{})
+
+	var artifacts map[string]string
+	if err := json.Unmarshal(created.Artifacts, &artifacts); err != nil {
+		t.Fatalf("decode the promoted release's artifacts %q: %v", created.Artifacts, err)
+	}
+	if artifacts["manifests"] != pushed.Manifests {
+		t.Errorf("the promoted release records manifests that are not the ones pushed to production\n--- recorded\n%s\n--- pushed\n%s",
+			artifacts["manifests"], pushed.Manifests)
 	}
 }

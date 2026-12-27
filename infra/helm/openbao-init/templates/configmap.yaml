@@ -209,6 +209,8 @@ data:
       "{{ .tokenMaxTtl }}"
     {{- end }}
 
+{{ include "openbao-init.cellIdentity" . }}
+
     echo "[INIT] Done. Final state:"
     echo "--- secrets engines ---"
     bao secrets list

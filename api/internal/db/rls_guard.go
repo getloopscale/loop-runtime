@@ -232,6 +232,15 @@ var backgroundSweptTables = []struct {
 	// this pool: a subscription it cannot see reads as an Account without one, in good
 	// standing on the free plan, so a suspended Account would deploy (#1388).
 	{"subscriptions", []string{"SELECT"}},
+	// The delivery decision worker lists the environments with an operation in flight:
+	// one it cannot see would never be decided, with no error.
+	{"delivery_environments", []string{"SELECT"}},
+	{"delivery_operations", []string{"SELECT"}},
+	// The activation effects consumer claims, reads and deletes the activations of every
+	// tenant: one it cannot see would never be counted nor reported, with no error. Its claim
+	// writes one column, granted by column, which has_table_privilege does not report; the
+	// integration tests run it as the worker.
+	{"delivery_activation_effects", []string{"SELECT", "DELETE"}},
 }
 
 // assertCommandReach refuses a pool that cannot run command on every row of

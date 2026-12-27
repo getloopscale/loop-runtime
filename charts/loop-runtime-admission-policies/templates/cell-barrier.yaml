@@ -249,9 +249,9 @@ spec:
       # Service, which the API server learns of asynchronously; the server then drains the
       # requests in flight within the rest of the grace period.
       terminationGracePeriodSeconds: 45
-      {{- with $b.priorityClassName }}
-      priorityClassName: {{ . | quote }}
-      {{- end }}
+      # A system class (values.schema.json): the scheduler does not preempt these pods for a
+      # tenant's, and the chart's priorityClassName, the platform's class, does not replace it.
+      priorityClassName: {{ $b.priorityClassName | quote }}
       securityContext:
         runAsNonRoot: true
         fsGroup: 65532

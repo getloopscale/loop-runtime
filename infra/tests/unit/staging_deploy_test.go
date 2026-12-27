@@ -1261,3 +1261,99 @@ func TestStagingDeployFailsWhenTheStatusesCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// resolverSetup gives the commit an edge resolver script and the host the resolver unit when
+// unitInstalled, and returns the files the fake resolver command and the fake edge setup record
+// their runs in. The resolver command exits resolverExit.
+func (h *deployHarness) resolverSetup(unitInstalled bool, resolverExit string) (string, string) {
+	h.t.Helper()
+	if err := os.MkdirAll(filepath.Join(h.remote, "infra/staging/edge"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.remote, "infra/staging/edge/resolver.sh"), []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	dir := h.t.TempDir()
+	unit := filepath.Join(dir, "loop-runtime-edge-resolver.service")
+	if unitInstalled {
+		if err := os.WriteFile(unit, []byte("[Service]\n"), 0o644); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	resolverRan, setupRan := filepath.Join(dir, "resolver-ran"), filepath.Join(dir, "setup-ran")
+	resolver, setup := filepath.Join(dir, "resolver"), filepath.Join(dir, "setup")
+	if err := os.WriteFile(resolver, []byte(fmt.Sprintf("#!/usr/bin/env bash\necho \"$1\" >> %q\nexit %s\n", resolverRan, resolverExit)), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := os.WriteFile(setup, []byte(fmt.Sprintf("#!/usr/bin/env bash\npwd >> %q\n", setupRan)), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+	h.extraEnv = append(h.extraEnv, "DEPLOY_EDGE_RESOLVER_UNIT="+unit, "DEPLOY_EDGE_RESOLVER_CMD="+resolver, "DEPLOY_EDGE_SETUP_CMD="+setup)
+	return resolverRan, setupRan
+}
+
+// The edge's Caddyfile asks the edge resolver which cell serves a custom domain (#1632), and the
+// resolver's code ships with the commit: every deploy runs the commit's resolver.
+func TestStagingDeployRunsTheCommitsEdgeResolver(t *testing.T) {
+	h := newDeployHarness(t)
+	resolverRan, setupRan := h.resolverSetup(true, "0")
+	sha := h.commit(stagingPins + "# the resolver changed\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, resolverRan); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout") {
+		t.Errorf("ran the resolver with %v, want the checkout once\n%s", got, out)
+	}
+	if got := appliedFiles(t, setupRan); len(got) != 0 {
+		t.Errorf("set the edge up %v, but it has its resolver", got)
+	}
+	if got := h.validatedCommits(); len(got) != 1 || got[0] != sha {
+		t.Errorf("validated %v, want %s", got, sha)
+	}
+}
+
+// Only `task staging:edge` writes the resolver's environment and points Caddy at it. An edge
+// set up before the resolver existed is set up again, as one that trusts a stale CA is.
+func TestStagingDeploySetsUpAnEdgeThatHasNoResolver(t *testing.T) {
+	h := newDeployHarness(t)
+	_, setupRan := h.resolverSetup(false, "0")
+	h.commit(stagingPins + "# the first commit with the resolver\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err != nil {
+		t.Fatalf("deploy failed: %v\n%s", err, out)
+	}
+	if got := appliedFiles(t, setupRan); len(got) != 1 || !strings.HasSuffix(got[0], "/checkout") {
+		t.Errorf("set the edge up from %v, want once from the checkout\n%s", got, out)
+	}
+}
+
+// A resolver that cannot read the routes store refuses every custom domain: the deploy fails
+// and the commit is not validated.
+func TestStagingDeployFailsWhenTheEdgeResolverDoesNotStart(t *testing.T) {
+	h := newDeployHarness(t)
+	h.resolverSetup(true, "1")
+	h.commit(stagingPins + "# a resolver that cannot read the store\n")
+	h.artifactsRun("completed", "success")
+
+	out, err := h.deploy()
+
+	if err == nil {
+		t.Fatalf("a resolver that did not start exited 0\n%s", out)
+	}
+	if !strings.Contains(out, "edge resolver") {
+		t.Errorf("the error does not name the edge resolver: %s", out)
+	}
+	if got := strings.Join(h.github.contexts(), ","); got != "staging/deploy=pending,staging/deploy=failure" {
+		t.Errorf("statuses %s, want pending then failure", got)
+	}
+	if got := h.validatedCommits(); len(got) != 0 {
+		t.Errorf("validated %v with an edge resolver that did not start", got)
+	}
+}

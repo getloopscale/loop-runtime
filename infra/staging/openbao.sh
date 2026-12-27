@@ -29,7 +29,8 @@
 # tenant secret.
 #
 # Steps 2 and 3 run only when the vault is new or core lacks either AppRole half; a
-# deploy of a running staging refreshes the endpoints and nothing else.
+# deploy of a running staging syncs openbao-init, refreshes the endpoints and runs
+# infra/staging/cell-identity.sh (the cells' delivery identity, #1094).
 set -euo pipefail
 
 SECRETS_CONTEXT="${SECRETS_CONTEXT:-secrets}"
@@ -148,6 +149,11 @@ kubectl --context "$SECRETS_CONTEXT" -n secrets-system exec openbao-0 -- \
 unset root_token
 hf --selector name=openbao-snapshot-agent sync
 
+# openbao-init on every run, not only on a fresh vault: what it provisions (the cells'
+# delivery identity among it) follows the values of the commit deployed. Every step of its
+# script is idempotent. The keys of each cluster's JWT mount come at the end (#1094).
+hf --selector name=openbao-init sync
+
 # The secrets cluster's worker nodes; the control-plane node of the emulator's kind
 # cluster is no node of an EKS cluster and is left out.
 mapfile -t node_ips < <(kubectl --context "$SECRETS_CONTEXT" get nodes \
@@ -194,3 +200,8 @@ endpoints:
 $endpoints
 EOF
 log "core secrets-system/openbao points at ${node_ips[*]}:$NODE_PORT"
+
+# Last, so a cell that does not answer fails the deploy with core already at OpenBao's
+# addresses: the keys and issuer of every JWT mount openbao-init made, and each cell's way to
+# OpenBao (infra/staging/cell-identity.sh).
+bash infra/staging/cell-identity.sh

@@ -130,6 +130,7 @@ var allMatrixPattern = regexp.MustCompile(`(?m)^\s*ALL='(\[.*\])'\s*$`)
 type plannedImage struct {
 	Image      string `json:"image"`
 	Dockerfile string `json:"dockerfile"`
+	Context    string `json:"context"`
 }
 
 func planMatrix(t *testing.T, plan releaseArtifactsPlan) []plannedImage {

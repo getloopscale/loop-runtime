@@ -165,3 +165,26 @@ func TestClusterCredentialCreateRendersTheArgoCDShard(t *testing.T) {
 		t.Errorf("ARGOCD_SHARD=two must be refused\n%s", out)
 	}
 }
+
+// DELIVERY says how the cell's releases reach it; the API places new tenants only on GitOps
+// cells. It is always written, so the credential states it rather than leaning on the CRD's
+// default, and a value the CRD would refuse is refused before anything is applied.
+func TestClusterCredentialCreateRendersTheCellDelivery(t *testing.T) {
+	kc := writeKubeconfig(t, "https://cell-1.example.com")
+	for env, want := range map[string]string{"": "GitOps", "DELIVERY=GitOps": "GitOps", "DELIVERY=Operator": "Operator"} {
+		var vars []string
+		if env != "" {
+			vars = []string{env}
+		}
+		docs, out, err := renderCC(t, vars, "cell-1", "cell-1", kc)
+		if err != nil {
+			t.Fatalf("%q: render: %v\n%s", env, err, out)
+		}
+		if got := field(t, docs["ClusterCredential"], "spec", "delivery"); got != want {
+			t.Errorf("%q: spec.delivery = %v, want %s\n%s", env, got, want, out)
+		}
+	}
+	if _, out, err := renderCC(t, []string{"DELIVERY=operator"}, "cell-1", "cell-1", kc); err == nil {
+		t.Errorf("DELIVERY=operator must be refused: the CRD's enum is GitOps or Operator\n%s", out)
+	}
+}

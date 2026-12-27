@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/getloopscale/loop-runtime/api/internal/config"
@@ -127,5 +129,46 @@ func TestEdgeRouteResolvesAnActiveCustomDomain(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Loop-Runtime-Cell") != "cell-1" {
 		t.Errorf("status=%d cell=%q; want 200 and cell-1", rec.Code, rec.Header().Get("X-Loop-Runtime-Cell"))
+	}
+}
+
+type staticRouteSnapshots []ports.DeliveryRouteSnapshot
+
+func (s staticRouteSnapshots) RouteSnapshots(context.Context) ([]ports.DeliveryRouteSnapshot, error) {
+	return s, nil
+}
+
+// An environment the cell operator delivers has no ExposedRoute: the app operator writes
+// those, and it does not run for it. Its hosts come from the snapshot of its latest
+// revision, so the edge sends them to the tenant's cell.
+func TestEdgeRouteResolvesAnEnvironmentTheOperatorDelivers(t *testing.T) {
+	snapshot, err := os.ReadFile("../internal/manifests/testdata/cell-snapshot/direct-manual.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{BaseDomain: "apps.example.com", PublicDomain: "apps.example.com", EdgeRouteToken: "tok"}
+	source := placement.EdgeRouteSources{deliveryRoutes{snapshots: staticRouteSnapshots{{TenantID: "tenant-a", Snapshot: snapshot}}}}
+	h, r := edgeRouteHandler(cfg, source, staticTenantCells{"tenant-a": "cell-1"}, nil, quietLogger())
+	if h == nil || r == nil {
+		t.Fatal("not wired with a token")
+	}
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/internal/edge/route?domain=tenant-a-shop-api-direct-manual.apps.example.com", nil)
+	req.Header.Set("Authorization", "Bearer tok")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-Loop-Runtime-Cell") != "cell-1" {
+		t.Errorf("status=%d cell=%q; want 200 and cell-1", rec.Code, rec.Header().Get("X-Loop-Runtime-Cell"))
+	}
+}
+
+// A snapshot the edge cannot read fails the refresh, naming its tenant, rather than dropping
+// the environment's hosts without a word.
+func TestEdgeRouteRefusesASnapshotItCannotRead(t *testing.T) {
+	_, err := deliveryRoutes{snapshots: staticRouteSnapshots{{TenantID: "tenant-a", Snapshot: []byte("{")}}}.ListEdgeRoutes(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "tenant-a") {
+		t.Fatalf("err = %v, want a refusal naming tenant-a", err)
 	}
 }

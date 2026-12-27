@@ -716,42 +716,6 @@ func (q *Queries) ListLatestReleaseStatusByBuild(ctx context.Context, db DBTX, a
 	return items, nil
 }
 
-const listReleaseStatusesByEnv = `-- name: ListReleaseStatusesByEnv :many
-SELECT DISTINCT status FROM releases
-WHERE tenant_id = $1
-  AND project_id = $2
-  AND environment = $3
-`
-
-type ListReleaseStatusesByEnvParams struct {
-	TenantID    string `json:"tenant_id"`
-	ProjectID   string `json:"project_id"`
-	Environment string `json:"environment"`
-}
-
-// The distinct statuses present for a (tenant, project, env) tuple. The
-// project-delete cascade reads them so the release state machine, not SQL,
-// decides which of them move to CANCELLED.
-func (q *Queries) ListReleaseStatusesByEnv(ctx context.Context, db DBTX, arg ListReleaseStatusesByEnvParams) ([]string, error) {
-	rows, err := db.Query(ctx, listReleaseStatusesByEnv, arg.TenantID, arg.ProjectID, arg.Environment)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var status string
-		if err := rows.Scan(&status); err != nil {
-			return nil, err
-		}
-		items = append(items, status)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listReleasesByEnv = `-- name: ListReleasesByEnv :many
 SELECT id, build_id, tenant_id, project_id, environment, status, correlation_id, created_by, git_commit, git_mirror_status, artifacts, side_effects, apps, cell_id, processing_by, processing_since, image_digest, image_signature, image_signed_at, created_at, image_attestation_rekor_url, project_ref FROM releases
 WHERE releases.tenant_id = $1
@@ -814,6 +778,47 @@ func (q *Queries) ListReleasesByEnv(ctx context.Context, db DBTX, arg ListReleas
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockReleaseStatusesByEnv = `-- name: LockReleaseStatusesByEnv :many
+SELECT status FROM releases
+WHERE tenant_id = $1
+  AND project_id = $2
+  AND environment = $3
+ORDER BY id
+FOR UPDATE
+`
+
+type LockReleaseStatusesByEnvParams struct {
+	TenantID    string `json:"tenant_id"`
+	ProjectID   string `json:"project_id"`
+	Environment string `json:"environment"`
+}
+
+// The statuses of the releases of a (tenant, project, env) tuple, each row
+// locked. The project-delete cascade reads them so the release state machine,
+// not SQL, decides which of them move to CANCELLED. The rows are locked in id
+// order, as the end of a delivery operation locks them: the delivery path does
+// not take the environment lock, and a status read unlocked could change
+// before the cancel, leaving a release of a deleted project ACTIVE.
+func (q *Queries) LockReleaseStatusesByEnv(ctx context.Context, db DBTX, arg LockReleaseStatusesByEnvParams) ([]string, error) {
+	rows, err := db.Query(ctx, lockReleaseStatusesByEnv, arg.TenantID, arg.ProjectID, arg.Environment)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var status string
+		if err := rows.Scan(&status); err != nil {
+			return nil, err
+		}
+		items = append(items, status)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -1233,6 +1233,14 @@ releases:
           tag: {{ required "platformImages.tags.loopedge is not set: pin the image CI published" (index .Values.platformImages.tags "loopedge") | quote }}
         platformDomains:
           {{- toYaml (required "customDomainEdge.platformDomains is not set" (.Values | get "customDomainEdge.platformDomains" list)) | nindent 10 }}
+        # The resolver reads the routes store the API writes (LOOP_RUNTIME_EDGE_KVS_ARN, the
+        # API's edgeKvsArn), as the role infra-live's identity/core-loop-edge creates (#1632).
+        # The chart refuses to render without the store; requiredEnv here would also fail
+        # `helmfile list`, which reads no output.
+        serviceAccount:
+          roleArn: {{ printf "arn:aws:iam::%s:role/%s-core-loop-edge" .Values.aws.accountId .Values.aws.namePrefix | quote }}
+        resolver:
+          kvsArn: {{ env "LOOP_RUNTIME_EDGE_KVS_ARN" | quote }}
         acme:
           issuer: {{ .Values | get "customDomainEdge.issuer" "acme" | quote }}
           email: {{ .Values | get "customDomainEdge.acmeEmail" "" | quote }}

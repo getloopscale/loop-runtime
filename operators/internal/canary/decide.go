@@ -21,9 +21,10 @@
 // on the success of an AnalysisRun created for it once the routers serve it, bound by its UID
 // to that evidence: generation, object, version and step (GAnalysisCurrent, GResultBound). A
 // run of another generation, a run the state does not bind, or a result that arrives after the
-// object moved certifies nothing. A run that ends Failed, Error or Inconclusive stops the
-// promotion for good; the compensation is the caller's. The operator creates each run through
-// the barrier (GAnalysisBarrier).
+// object moved certifies nothing. A run that ends Failed or Error stops the promotion for good;
+// the compensation is the caller's. A run that ends Inconclusive holds the promotion for an
+// administrator (Hold): it neither stops it nor compensates. The operator creates each run
+// through the barrier (GAnalysisBarrier).
 //
 // The last step certified holds until the stable route moves to the candidate, which is not
 // this package's yet; a loss there is recovered like any other.
@@ -38,13 +39,6 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 )
-
-// Steps are the candidate's weight at each step, in percent. Step 0 sends every request to
-// the confirmed Service, the last step every request to the candidate.
-var Steps = []int64{0, 20, 50, 100}
-
-// last is the index of the last step.
-var last = len(Steps) - 1
 
 // Phase is where a promotion is.
 type Phase string
@@ -74,6 +68,9 @@ type Identity struct {
 	Destinations string `json:"destinations"`
 	// Rule is the match rule of the weighted route.
 	Rule string `json:"rule"`
+	// Steps are the promotion's steps, in percent, comma separated: a promotion goes on only
+	// with the steps it started with.
+	Steps string `json:"steps,omitempty"`
 }
 
 // State is what the operator keeps of a promotion.
@@ -103,15 +100,39 @@ type State struct {
 	Frozen int `json:"frozen"`
 	// Losses counts the losses recorded.
 	Losses int `json:"losses,omitempty"`
+	// Last is the index of the promotion's last step, where the candidate takes every
+	// request.
+	Last int `json:"last"`
 	// Analysis is the analysis of the step the routers were last proven to serve, zero when
 	// none is under way. A loss and a certification clear it.
 	Analysis Analysis `json:"analysis,omitzero"`
 	// Runs counts the AnalysisRuns the promotion asked for, so each one has a name of its
 	// own (RunName).
 	Runs int64 `json:"runs,omitempty"`
-	// Failed is the phase of an AnalysisRun that did not succeed: the promotion stops for
-	// good, and what replaces it is the caller's decision.
+	// Failed is the phase of an AnalysisRun that failed: the promotion stops for good, and
+	// what replaces it is the caller's decision.
 	Failed string `json:"failed,omitempty"`
+	// Held is the analysis that ended Inconclusive and holds the promotion for an
+	// administrator, zero when nothing holds it.
+	Held Hold `json:"held,omitzero"`
+}
+
+// ReasonAnalysisInconclusive is the reason of a hold on an AnalysisRun that ended
+// Inconclusive.
+const ReasonAnalysisInconclusive = "AnalysisInconclusive"
+
+// Hold is what holds a promotion for an administrator: the reason, the step whose analysis
+// ended Inconclusive, the recovery generation it ended in, and the number of its run. While a
+// promotion is held the operator asks for no AnalysisRun and publishes no step past the one
+// certified; it only recovers a loss of the weighted object. The administrator either aborts,
+// which is the caller's cancellation and compensates, or continues, with a new revision of the
+// same promotion that names this hold (Promotion.Continue): the hold clears and the held step
+// gets a new run.
+type Hold struct {
+	Reason     string `json:"reason"`
+	Step       int    `json:"step"`
+	Generation int64  `json:"generation"`
+	Run        int64  `json:"run"`
 }
 
 // Analysis is the analysis of one step: the evidence that every router serves it, and the
@@ -127,8 +148,8 @@ type Analysis struct {
 
 // Started is the state of a promotion of the objects id that has not created its weighted
 // object yet.
-func Started(id Identity) State {
-	return State{Phase: PhaseStarting, Identity: id, Generation: 1, Verified: -1, Frozen: 0}
+func Started(id Identity, last int) State {
+	return State{Phase: PhaseStarting, Identity: id, Generation: 1, Verified: -1, Frozen: 0, Last: last}
 }
 
 // Observation is what the operator read of the weighted object.
@@ -143,6 +164,9 @@ type Observation struct {
 	Step int
 	// Run is what the operator read of the AnalysisRun the state's analysis names.
 	Run RunObservation
+	// Continue is the hold the revision the operator applies continues, zero when it
+	// continues none (Promotion.Continue).
+	Continue Hold
 }
 
 // RunObservation is what the operator read of an AnalysisRun.
@@ -197,6 +221,14 @@ const (
 	RecordFailure Kind = "RecordFailure"
 	// Stop: an analysis failed; the operator writes nothing more for this promotion.
 	Stop Kind = "Stop"
+	// RecordHold: the bound run ended Inconclusive; record the hold, which waits for an
+	// administrator.
+	RecordHold Kind = "RecordHold"
+	// Held: the promotion is held; nothing to do until an administrator continues or aborts.
+	Held Kind = "Held"
+	// Continue: the revision continues the hold in force; clear it and ask for a new run of
+	// the held step.
+	Continue Kind = "Continue"
 )
 
 // Decision is what the operator does next.
@@ -208,8 +240,8 @@ type Decision struct {
 
 func (d Decision) String() string {
 	switch d.Kind {
-	case Publish, Verify, StartAnalysis, AwaitAnalysis, RenewRun, Certify, RecordFailure:
-		return fmt.Sprintf("%s(%d)", d.Kind, Steps[d.Step])
+	case Publish, Verify, StartAnalysis, AwaitAnalysis, RenewRun, Certify, RecordFailure, RecordHold, Held:
+		return fmt.Sprintf("%s(step %d)", d.Kind, d.Step)
 	case Remove, RemoveRun:
 		return fmt.Sprintf("%s(%s)", d.Kind, d.UID)
 	}
@@ -237,11 +269,40 @@ func (s State) published(step int) bool {
 // Next decides the operator's next step from its state and what it read of the weighted
 // object, both read at one moment. Each decision is at most one write to the cluster, and the
 // state changes only through Lost, Creation, Bound, Discarded, Certified, Resumed, Analyzing,
-// RunBound, Renewed and FailedWith.
+// RunBound, Renewed, FailedWith, HeldOn and Continued. A held promotion decides Continue
+// only on a revision that continues its hold, and otherwise only the recovery of a loss.
 func Next(s State, o Observation) Decision {
 	if s.Failed != "" {
 		return Decision{Kind: Stop}
 	}
+	if s.Held != (Hold{}) {
+		if o.Continue == s.Held {
+			return Decision{Kind: Continue, Step: s.Held.Step}
+		}
+		// A held promotion still recovers a loss: it brings the weighted object back to the
+		// step certified before the hold. It asks for no run and advances no step.
+		if d := s.next(o); recovers(d) {
+			return d
+		}
+		return Decision{Kind: Held, Step: s.Held.Step}
+	}
+	return s.next(o)
+}
+
+// recovers tells whether d is part of the recovery of a loss: recording it, removing an
+// object no state binds, creating the generation's object, and publishing the frozen step on
+// it. A held promotion publishes nothing else: the held step is not certified, so in progress
+// next never publishes the step above it.
+func recovers(d Decision) bool {
+	switch d.Kind {
+	case RecordLoss, Remove, Create, Publish:
+		return true
+	}
+	return false
+}
+
+// next is Next for a promotion that is neither stopped nor held.
+func (s State) next(o Observation) Decision {
 	if s.WeightedUID == "" {
 		switch {
 		case o.Present:
@@ -270,7 +331,7 @@ func Next(s State, o Observation) Decision {
 		if !s.certified(o) {
 			return s.judge(o)
 		}
-		if o.Step == last {
+		if o.Step == s.Last {
 			return Decision{Kind: Wait}
 		}
 		return Decision{Kind: Publish, Step: o.Step + 1}
@@ -306,8 +367,10 @@ func (s State) judge(o Observation) Decision {
 		return Decision{Kind: RenewRun, Step: o.Step}
 	case r.Phase == RunSuccessful:
 		return Decision{Kind: Certify, Step: o.Step}
-	case r.Phase == RunFailed || r.Phase == RunError || r.Phase == RunInconclusive:
+	case r.Phase == RunFailed || r.Phase == RunError:
 		return Decision{Kind: RecordFailure, Step: o.Step}
+	case r.Phase == RunInconclusive:
+		return Decision{Kind: RecordHold, Step: o.Step}
 	}
 	return Decision{Kind: AwaitAnalysis, Step: o.Step}
 }
@@ -345,6 +408,26 @@ func (s State) Renewed() State {
 func (s State) FailedWith(phase string) State {
 	n := s
 	n.Failed = phase
+	return n
+}
+
+// HeldOn is the state of a promotion held on the run of its analysis, which ended
+// Inconclusive.
+func (s State) HeldOn() State {
+	n := s
+	n.Held = Hold{Reason: ReasonAnalysisInconclusive, Step: s.Analysis.Evidence.Step, Generation: s.Analysis.Evidence.Generation, Run: s.Analysis.Run}
+	return n
+}
+
+// Continued is the state of a held promotion an administrator continued: the hold is
+// cleared, and when the held run is still the analysis in force, another run is asked for
+// the held step. After a loss the analysis was cleared, and the recovery asks for its own.
+func (s State) Continued() State {
+	n := s
+	if s.Analysis.Run == s.Held.Run {
+		n = n.Renewed()
+	}
+	n.Held = Hold{}
 	return n
 }
 

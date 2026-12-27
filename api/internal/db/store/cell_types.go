@@ -35,4 +35,7 @@ var (
 	ErrCellPinnerCellNotFound   = errors.New("cell not found")
 	ErrCellPinnerNotPinnable    = errors.New("cell not pinnable")
 	ErrCellPinnerAtCapacity     = errors.New("cell at capacity")
+	// ErrCellPinnerTenantHasEnvironments refuses to move a tenant that has a project or a
+	// live delivery environment: the environment would stay on the old cell.
+	ErrCellPinnerTenantHasEnvironments = errors.New("tenant has environments on its cell")
 )

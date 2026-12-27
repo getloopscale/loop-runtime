@@ -761,7 +761,8 @@ func TestACertificationIsValidForAtMostFiveMinutes(t *testing.T) {
 	f.observe(t, "cell-0", uuid.NewString(), 1)
 	with := func(d time.Duration) *store.PostgresDeliveryOutbox {
 		return &store.PostgresDeliveryOutbox{DB: f.activator.DB, Deadlines: store.DeliveryDeadlineSettings{
-			ObservationTimeout: observationTimeout, Progress: progressBudget, CertificationValidity: d}}
+			ObservationTimeout: observationTimeout, Progress: progressBudget, CertificationValidity: d},
+			Announcer: f.activator.Announcer}
 	}
 	if _, err := with(301*time.Second).RequestCertification(context.Background(), env.UID); !errors.Is(err, ports.ErrDeliveryInvalidRequest) {
 		t.Fatalf("a validity of 301s: %v, want ErrDeliveryInvalidRequest", err)
@@ -1033,10 +1034,10 @@ func TestTheDecisionAndTheCellsWritersNeverDeadlock(t *testing.T) {
 	}()
 	decision := f.waitBehind(t, "delivery_decide(", holder)
 	// The next operation's start waits for the decision's hold on the environment's row.
+	next := f.withRelease(t, operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-locks-next"))
+	next.Snapshot = snapshotOf("dec-locks-next", "web")
 	go func() {
 		tx, _ := f.begin(t, doutTenant)
-		next := operationRequest(env, ports.DeliveryOperationDeploy, uuid.NewString(), "dec-locks-next")
-		next.Snapshot = snapshotOf("dec-locks-next", "web")
 		_, err := f.outbox.BeginOperation(asTenant(doutTenant), tx, next)
 		if err == nil {
 			err = tx.Tx.Commit(asTenant(doutTenant))

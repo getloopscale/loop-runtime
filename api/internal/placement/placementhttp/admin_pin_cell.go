@@ -137,6 +137,11 @@ func AdminPinCellHandler(pinner CellPinner, audit audit.AuditWriter, apiEnabled 
 			case errors.Is(err, placement.ErrCellAtTenantCapacity):
 				status = http.StatusConflict
 				code = "cell_at_capacity"
+			case errors.Is(err, placement.ErrTenantHasEnvironments):
+				// Its environments would stay on the old cell: pin a tenant before its
+				// first project.
+				status = http.StatusConflict
+				code = "tenant_has_environments"
 			}
 			http.Error(w, `{"code":"`+code+`","message":"`+err.Error()+`"}`, status)
 			return

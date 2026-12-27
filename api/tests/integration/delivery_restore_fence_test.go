@@ -276,7 +276,7 @@ func TestRestoreAndSettlementInBothOrders(t *testing.T) {
 		env := f.environment(t, doutTenant, "settle-then-restore", "cell-0")
 		in := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
 		f.record(t, doutTenant, in)
-		setTx, setPID := f.begin(t, doutTenant)
+		setTx, setPID := f.beginSettler(t)
 		if err := f.outbox.SettleOperation(asTenant(doutTenant), setTx, doutTenant, env.UID, in.OperationID); err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +312,7 @@ func TestRestoreAndSettlementInBothOrders(t *testing.T) {
 		if err := beginRestore(context.Background(), restoreTx, f.nextRestoreGeneration(t), true); err != nil {
 			t.Fatal(err)
 		}
-		setTx, setPID := f.begin(t, doutTenant)
+		setTx, setPID := f.beginSettler(t)
 		done := make(chan struct{})
 		var setErr error
 		go func() {
@@ -646,7 +646,7 @@ func TestSettlementJudgesTheRowItWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
-	setTx, _ := f.begin(t, doutTenant)
+	setTx, _ := f.beginSettler(t)
 	done := make(chan struct{})
 	var setErr error
 	go func() {
@@ -777,7 +777,7 @@ func TestRestoreBehindAReplayThatHoldsTheRow(t *testing.T) {
 	env := f.environment(t, doutTenant, "replay-row", "cell-0")
 	op := deliveryRequest(doutTenant, env, uuid.NewString(), "a")
 	f.record(t, doutTenant, op)
-	tx, pid := f.begin(t, doutTenant)
+	tx, pid := f.beginSettler(t)
 	got, err := f.outbox.RecordRevision(asTenant(doutTenant), tx, op)
 	if err != nil || !got.Replayed {
 		t.Fatalf("replay = %+v, %v; want a replay", got, err)

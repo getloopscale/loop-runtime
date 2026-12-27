@@ -419,3 +419,20 @@ func TestAdminPinCell_ErrorMappingViaErrorsIs(t *testing.T) {
 		})
 	}
 }
+
+// A tenant whose environments already run on its cell is not moved: the environment would
+// stay on the old cell while the next deploy went to the new one. Until the delivery protocol
+// moves environments between cells, the pin is refused with a code a caller can act on.
+func TestAdminPinCell_TenantWithEnvironments_Returns409(t *testing.T) {
+	env := map[string]string{"LOOP_RUNTIME_ADMIN_API": "true", "LOOP_RUNTIME_ADMIN_SERVICE_AUTH_SECRET": "secret"}
+	headers := map[string]string{"X-Service-Auth": "secret"}
+	pinner := &fakePinner{err: fmt.Errorf("pin: %w", placement.ErrTenantHasEnvironments)}
+	rec := doPin(t, AdminPinCellInput{TenantID: "tn-x", CellID: "cell-1"}, pinner, env, headers)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d (body: %s)", rec.Code, rec.Body.String())
+	}
+	var body struct{ Code string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "tenant_has_environments" {
+		t.Fatalf("body %s: want code tenant_has_environments (%v)", rec.Body.String(), err)
+	}
+}

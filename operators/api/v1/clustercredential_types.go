@@ -16,7 +16,7 @@ import (
 // +kubebuilder:printcolumn:name="Cluster",type=string,JSONPath=`.spec.clusterName`
 // +kubebuilder:printcolumn:name="Connected",type=boolean,JSONPath=`.status.connected`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
 type ClusterCredential struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -64,7 +64,27 @@ type ClusterCredentialSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	ArgoCDShard *int32 `json:"argoCDShard,omitempty"`
+
+	// Delivery is how the cell's releases reach it. GitOps: Argo CD syncs each environment
+	// from the tenant's Git repository. Operator: the cell's agent pulls each revision from
+	// the API and the cell operator applies it through the write barrier, which refuses what
+	// Argo CD would write there. The API places new tenants only on GitOps cells; a tenant
+	// reaches an Operator cell by an admin pin.
+	// +kubebuilder:validation:Enum=GitOps;Operator
+	// +kubebuilder:default=GitOps
+	// +optional
+	Delivery CellDelivery `json:"delivery,omitempty"`
 }
+
+// CellDelivery is how a cell receives its tenants' releases.
+type CellDelivery string
+
+const (
+	// CellDeliveryGitOps is a cell Argo CD syncs from the tenants' Git repositories.
+	CellDeliveryGitOps CellDelivery = "GitOps"
+	// CellDeliveryOperator is a cell whose operator applies the revisions its agent pulls.
+	CellDeliveryOperator CellDelivery = "Operator"
+)
 
 // CredentialScope defines which components can use a ClusterCredential.
 type CredentialScope struct {

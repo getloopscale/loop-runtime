@@ -24,6 +24,10 @@ const ControllerDeliveryAgent = "delivery-agent"
 // webhooks (barrierserver, #1296).
 const ControllerBarrierServer = "barrier-server"
 
+// ControllerPausedResponder answers every request the routers send for a paused app
+// (pausedpage). It holds no credentials and reads no API.
+const ControllerPausedResponder = "paused-responder"
+
 // The files of the cell's credentials directory: the cell's key pair, as a
 // kubernetes.io/tls Secret holds it, and the bundle of the CA that issues the gateway's
 // certificate.
@@ -37,6 +41,7 @@ var errInvalidSetting = errors.New("invalid setting")
 
 type config struct {
 	controller        string
+	pausedAddr        string
 	cellID            string
 	gatewayURL        string
 	credentialsDir    string
@@ -94,7 +99,8 @@ func loadConfig(args []string) (config, error) {
 	var cfg config
 	fs := flag.NewFlagSet("cell-operator", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+" or "+ControllerBarrierServer+".")
+	fs.StringVar(&cfg.controller, "controller", "", "The controller this process runs: "+ControllerDeliveryAgent+", "+ControllerBarrierServer+", "+ControllerPausedResponder+" or "+ControllerReleaseOperator+".")
+	fs.StringVar(&cfg.pausedAddr, "paused-bind-address", ":8080", "Paused responder: the address the paused page is served on.")
 	fs.StringVar(&cfg.cellID, "cell-id", "", "The cell this process runs in, as its certificate names it.")
 	fs.StringVar(&cfg.gatewayURL, "gateway-url", "", "The https URL of the API's cell gateway, without a path.")
 	fs.StringVar(&cfg.credentialsDir, "credentials-dir", "", "Directory holding the cell's "+certFileName+" and "+keyFileName+" and the gateway CA bundle "+serverCAFileName+".")
@@ -127,8 +133,16 @@ func loadConfig(args []string) (config, error) {
 	case ControllerDeliveryAgent:
 	case ControllerBarrierServer:
 		return cfg, cfg.validateBarrierServer()
+	case ControllerPausedResponder:
+		if cfg.pausedAddr == "" || cfg.healthProbeAddr == "" {
+			return config{}, fmt.Errorf("%w: --paused-bind-address and --health-probe-bind-address are required", errInvalidSetting)
+		}
+		return cfg, nil
+	case ControllerReleaseOperator:
+		return cfg, cfg.validateReleaseOperator()
 	default:
-		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q and %q", errInvalidSetting, cfg.controller, ControllerDeliveryAgent, ControllerBarrierServer)
+		return config{}, fmt.Errorf("%w: --controller %q: the controllers are %q, %q, %q and %q", errInvalidSetting, cfg.controller,
+			ControllerDeliveryAgent, ControllerBarrierServer, ControllerPausedResponder, ControllerReleaseOperator)
 	}
 	for name, value := range map[string]string{
 		"--cell-id": cfg.cellID, "--gateway-url": cfg.gatewayURL, "--credentials-dir": cfg.credentialsDir, "--platform-namespace": cfg.platformNamespace,
@@ -160,6 +174,16 @@ func (c config) validateBarrierServer() error {
 	}
 	if len(c.systemCreators) == 0 {
 		return fmt.Errorf("%w: --system-creators is required", errInvalidSetting)
+	}
+	return nil
+}
+
+func (c config) validateReleaseOperator() error {
+	if c.platformNamespace == "" {
+		return fmt.Errorf("%w: --platform-namespace is required", errInvalidSetting)
+	}
+	if c.requestTimeout <= 0 {
+		return fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, c.requestTimeout)
 	}
 	return nil
 }

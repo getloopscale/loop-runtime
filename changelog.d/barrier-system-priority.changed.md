@@ -1,0 +1,1 @@
+The admission-policies chart refuses a `cellBarrier.priorityClassName` other than `system-cluster-critical` or `system-node-critical`, and always renders it on the barrier's pods: the barrier's admission fails closed, so its pods must not be preempted for a tenant's (#1296)

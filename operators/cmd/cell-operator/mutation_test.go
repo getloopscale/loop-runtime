@@ -9,12 +9,29 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/mutationtest"
 )
 
-const barrierChart = "../../../charts/loop-runtime-admission-policies/templates/cell-barrier.yaml"
+const (
+	barrierChart         = "../../../charts/loop-runtime-admission-policies/templates/cell-barrier.yaml"
+	barrierSchema        = "../../../charts/loop-runtime-admission-policies/values.schema.json"
+	releaseOperatorChart = "../../../charts/loop-runtime-admission-policies/templates/cell-release-operator.yaml"
+)
 
 // Each part of the barrier server's serving, and each link of the chart from a registration
 // to the server, broken, makes its own test fail (#1296).
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "a leader keeps the generation of the one before it", Edits: []mutationtest.Edit{{File: "release_operator.go",
+			From: "\tgeneration, err := barrier.Generations{Client: l.client, Namespace: l.namespace}.Next(ctx)\n",
+			To:   "\tgeneration, err := int64(1), error(nil)\n\t_ = barrier.Generations{}\n"}},
+			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the second leader's generation is 1, want 2"},
+		{Name: "the release operator runs without the barrier", Edits: []mutationtest.Edit{{File: releaseOperatorChart,
+			From: "{{- if not .Values.cellBarrier.enabled }}", To: "{{- if false }}"}},
+			CaughtBy: []string{"TestChartRunsTheReleaseOperatorBehindTheBarrier"}, Cause: "with the release operator and no barrier = <nil>, want it refused"},
+		{Name: "the release operator opens records for a namespace the barrier exempts", Edits: []mutationtest.Edit{{File: releaseOperatorChart,
+			From: "--startup-namespaces=cert-manager,cosign-system", To: "--startup-namespaces=cert-manager"}},
+			CaughtBy: []string{"TestChartRunsTheReleaseOperatorBehindTheBarrier"}, Cause: "they must be the same list"},
+		{Name: "the release operator runs as another identity", Edits: []mutationtest.Edit{{File: releaseOperatorChart,
+			From: "{{- $sa := .Values.cellDelivery.operatorServiceAccount }}", To: "{{- $sa := .Values.cellDelivery.agentServiceAccount }}"}},
+			CaughtBy: []string{"TestChartRunsTheReleaseOperatorBehindTheBarrier"}, Cause: "want loop-runtime-delivery-operator"},
 		{Name: "the server closes the requests in flight when it stops", Edits: []mutationtest.Edit{{File: "barrier_server.go",
 			From: "if err := s.Shutdown(shutdown); err != nil && stop == nil {", To: "if err := s.Close(); err != nil && stop == nil && shutdown != nil {"}},
 			CaughtBy: []string{"TestBarrierServerAnswersTheReviewInFlightWhenItStops"}},
@@ -55,5 +72,34 @@ func TestMutationsAreCaught(t *testing.T) {
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
 		{Name: "the policy lets in UDP only", Edits: []mutationtest.Edit{{File: barrierChart, From: "        - port: webhook\n          protocol: TCP", To: "        - port: webhook\n          protocol: UDP"}},
 			CaughtBy: []string{"TestChartRegistersWhatTheServerAnswers"}},
+		{Name: "the barrier runs one pod", Edits: []mutationtest.Edit{{File: barrierChart, From: "  replicas: {{ $b.replicas }}", To: "  replicas: 1"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the budget keeps one pod", Edits: []mutationtest.Edit{{File: barrierChart, From: "  minAvailable: {{ $b.minAvailable }}", To: "  minAvailable: 1"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the budget selects no barrier pod", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "  minAvailable: {{ $b.minAvailable }}\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: loop-runtime-barrier\n",
+			To:   "  minAvailable: {{ $b.minAvailable }}\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: loop-runtime-barrier-budget\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "a rollout takes a pod away first", Edits: []mutationtest.Edit{{File: barrierChart, From: "      maxUnavailable: 0\n", To: "      maxUnavailable: 1\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "two pods may share a node", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: DoNotSchedule", To: "          topologyKey: kubernetes.io/hostname\n          whenUnsatisfiable: ScheduleAnyway"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the per node spread counts other pods", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "          nodeTaintsPolicy: Honor\n          labelSelector:\n            matchLabels:\n              app.kubernetes.io/name: loop-runtime-barrier\n",
+			To:   "          nodeTaintsPolicy: Honor\n          labelSelector:\n            matchLabels:\n              app.kubernetes.io/name: loop-runtime-other\n"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the pods take the platform's priority", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "      priorityClassName: {{ $b.priorityClassName | quote }}", To: "      priorityClassName: {{ $.Values.priorityClassName | quote }}"}},
+			CaughtBy: []string{"TestChartKeepsTheBarrierAvailable"}},
+		{Name: "the schema takes any priority class", Edits: []mutationtest.Edit{{File: barrierSchema,
+			From: "          \"enum\": [\n            \"system-cluster-critical\",\n            \"system-node-critical\"\n          ],\n", To: ""}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
+		{Name: "the chart takes a budget above the replicas", Edits: []mutationtest.Edit{{File: barrierChart,
+			From: "{{- if gt (int $b.minAvailable) (int $b.replicas) }}", To: "{{- if false }}"}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
+		{Name: "the schema takes two replicas", Edits: []mutationtest.Edit{{File: barrierSchema,
+			From: "          \"minimum\": 3,\n          \"description\": \"At least three", To: "          \"minimum\": 1,\n          \"description\": \"At least three"}},
+			CaughtBy: []string{"TestChartRefusesABarrierItCannotRun"}},
 	})
 }

@@ -12,16 +12,24 @@
    - a change the plan or the validation refuses (HTTP 402, an invalid value) is
      refused when it is asked for, before any operation exists, so it never joins
      a set of folded changes. This module only sees changes that were accepted;
-   - the API renders a deploy's snapshot before it asks for the operation, outside
-     the environment's lock. The request names the configuration version it
-     rendered, and the database refuses it when the desired configuration moved
-     since (the API renders again);
+   - an operation holds its intent only (kind, release, configuration) until it
+     starts. The operation that becomes the next one to run is starting, with no
+     revision: the API's decision worker renders it under the environment's lock
+     and records its revision. A deploy renders its release with the desired
+     configuration; a configuration set renders the active release with the
+     active values and its own changes. A change asked for while a deploy is
+     starting folds into that deploy, whose render will carry it, even when
+     another deploy waits. The render is idempotent and resumed by the worker's
+     next pass, so a starting operation always ends rendered or failed. A
+     render that fails ends the set as a failure of a deploy's release (its
+     folded changes are handed on) or of a configuration's apply (every member
+     fails) would;
    - an operation and the changes folded into it (folded_into_operation_id) are
      one set, applied as one revision. Inside a set, a change supersedes only a
      change of its own kind: scale supersedes scale, domain supersedes domain.
      Changes of different kinds stay in the set, each with its own operation,
      outcome and event;
-   - a change with a deploy pending folds into it, and the deploy's snapshot takes
+   - a change with a deploy pending folds into it, and the deploy's render takes
      its value. A change with a configuration change pending joins that set, and
      when the pending one is of its own kind it replaces it as the set's carrier;
    - a newer deploy supersedes a pending deploy and takes its folded changes; it
@@ -58,7 +66,9 @@
      runs before the configuration version check, so a repeated deploy answers
      replayed after a later change;
    - the cancellation of an operation in flight (section 4.7, compensation): its
-     folded changes are handed on as on a failure of its release;
+     folded changes are handed on as on a failure of its release. A starting
+     operation has no revision, so its cancellation, a deadline or the generic
+     fail end it as a failed render would, with no command and no compensation;
    - an environment with no ACTIVE release: a change with nothing to start on
      stays desired and its operation waits for the next deploy, which folds it.
 
@@ -69,8 +79,10 @@
      the operation in flight when it is asked for;
    - Reconcile = FALSE: the changes folded into a deploy whose release fails fail
      with it;
-   - CheckVersion = FALSE: a deploy rendered before a configuration change is
-     admitted after it;
+   - RenderEveryKind = FALSE: the worker renders only deploys, and a starting
+     configuration set waits forever;
+   - FoldIntoStartingDeploy = FALSE: a change asked for while a deploy is
+     starting waits outside it, and the deploy's render carries it anyway;
    - SameKindOnly = FALSE: a configuration change supersedes the changes of every
      kind in its set;
    - DeadlineStartsPending = FALSE: a deploy that fails on its deadline supersedes
@@ -86,7 +98,8 @@ CONSTANTS
     FoldIntoNewDeploy,
     RenderAtStart,
     Reconcile,
-    CheckVersion,
+    RenderEveryKind,
+    FoldIntoStartingDeploy,
     SameKindOnly,
     DeadlineStartsPending
 
@@ -96,7 +109,6 @@ AtStart == 0          \* the release of a configuration operation that has not s
 NoCause == "none"
 Terminal == {"succeeded", "failed", "superseded", "cancelled"}
 Base == [k \in Kinds |-> 1]
-NoRender == [rel |-> 0, cfg |-> [k \in Kinds |-> 0]]
 
 VARIABLES
     ops,             \* operation ID -> [kind, rel, cfg, val, state, by, folded, cause]
@@ -105,12 +117,11 @@ VARIABLES
     active,          \* the active revision's [rel, cfg]
     nextRel,         \* the newest release built
     wantCfg,         \* the desired value of each kind
-    render,          \* a deploy snapshot rendered and not asked for yet, or NoRender
     failedRels,      \* releases whose deploy failed because of the release
     failedVals,      \* <<kind, value>> pairs whose apply failed
     cancels
 
-vars == <<ops, inflight, pending, active, nextRel, wantCfg, render, failedRels, failedVals, cancels>>
+vars == <<ops, inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels>>
 
 Ids == DOMAIN ops
 NextId == Cardinality(Ids) + 1
@@ -131,13 +142,8 @@ ValOf(f, S, k, d) ==
     LET V == {f[m].val : m \in {x \in S : f[x].kind = k}}
     IN IF V = {} THEN d ELSE CHOOSE v \in V : \A w \in V : w <= v
 
-\* c starts on the active revision a: a configuration set takes its release and
-\* the values it does not change from a.
-Start(f, c, a) ==
-    [f EXCEPT ![c].state = "in_flight",
-              ![c].rel = IF f[c].rel = AtStart THEN a.rel ELSE f[c].rel,
-              ![c].cfg = IF f[c].kind = "deploy" THEN f[c].cfg
-                         ELSE [k \in Kinds |-> ValOf(f, MembersF(f, c), k, a.cfg[k])]]
+\* c is the next operation to run: it starts, with no revision yet.
+Start(f, c) == [f EXCEPT ![c].state = "starting"]
 
 \* Whether the change m is displaced by a newer change of kind k.
 Displaced(f, m, k) == IsConfig(f, m) /\ (SameKindOnly => f[m].kind = k)
@@ -147,28 +153,18 @@ Init ==
     /\ inflight = None /\ pending = None
     /\ active = [rel |-> 1, cfg |-> Base]
     /\ nextRel = 1 /\ wantCfg = Base
-    /\ render = NoRender
     /\ failedRels = {} /\ failedVals = {}
     /\ cancels = 0
 
-\* The API renders a deploy of a new release with the desired configuration it reads.
-RenderDeploy ==
-    /\ render = NoRender /\ nextRel < MaxReleases
-    /\ nextRel' = nextRel + 1
-    /\ render' = [rel |-> nextRel + 1, cfg |-> wantCfg]
-    /\ UNCHANGED <<ops, inflight, pending, active, wantCfg, failedRels, failedVals, cancels>>
-
-\* The request, refused when the desired configuration moved since the render.
+\* A deploy of a new release is asked for. It is rendered when it starts.
 RequestDeploy ==
-    /\ render # NoRender
-    /\ render' = NoRender
-    /\ IF CheckVersion /\ render.cfg # wantCfg
-       THEN UNCHANGED <<ops, inflight, pending>>
-       ELSE LET id == NextId
-                f == [i \in Ids \cup {id} |-> IF i = id THEN Op("deploy", render.rel, render.cfg, 0) ELSE ops[i]]
-                P == pending
-            IN IF inflight = None
-               THEN /\ ops' = Start(f, id, active)
+    /\ nextRel < MaxReleases
+    /\ nextRel' = nextRel + 1
+    /\ LET id == NextId
+           f == [i \in Ids \cup {id} |-> IF i = id THEN Op("deploy", nextRel + 1, Base, 0) ELSE ops[i]]
+           P == pending
+       IN IF inflight = None
+               THEN /\ ops' = Start(f, id)
                     /\ inflight' = id /\ pending' = None
                ELSE /\ pending' = id /\ inflight' = inflight
                     /\ ops' = [i \in DOMAIN f |->
@@ -180,7 +176,7 @@ RequestDeploy ==
                                  ELSE IF i \in MembersF(f, P)
                                  THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
                                  ELSE f[i]]
-    /\ UNCHANGED <<active, nextRel, wantCfg, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<active, wantCfg, failedRels, failedVals, cancels>>
 
 RequestConfig(k) ==
     /\ wantCfg[k] < MaxConfigs
@@ -191,8 +187,17 @@ RequestConfig(k) ==
            P == pending
        IN /\ wantCfg' = [wantCfg EXCEPT ![k] = c]
           /\ CASE inflight = None ->
-                    /\ ops' = Start(f, id, active)
+                    /\ ops' = Start(f, id)
                     /\ inflight' = id /\ pending' = None
+               [] FoldIntoStartingDeploy /\ f[inflight].state = "starting" /\ f[inflight].kind = "deploy" ->
+                    \* The deploy has no revision yet: the change folds into it, and
+                    \* an older change of its kind folded there is superseded by it.
+                    /\ ops' = [i \in DOMAIN f |->
+                                 IF i = id THEN [f[i] EXCEPT !.folded = inflight]
+                                 ELSE IF i \in FoldedF(f, inflight) /\ Displaced(f, i, k)
+                                 THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
+                                 ELSE f[i]]
+                    /\ UNCHANGED <<inflight, pending>>
                [] P = None ->
                     /\ ops' = f
                     /\ pending' = id /\ inflight' = inflight
@@ -201,7 +206,6 @@ RequestConfig(k) ==
                     \* of its kind folded there is superseded by it.
                     /\ ops' = [i \in DOMAIN f |->
                                  IF i = id THEN [f[i] EXCEPT !.folded = P]
-                                 ELSE IF i = P THEN [f[i] EXCEPT !.cfg[k] = c]
                                  ELSE IF i \in FoldedF(f, P) /\ Displaced(f, i, k)
                                  THEN [f[i] EXCEPT !.state = "superseded", !.by = id, !.folded = None]
                                  ELSE f[i]]
@@ -224,7 +228,7 @@ RequestConfig(k) ==
                                     THEN [f[i] EXCEPT !.folded = id]
                                     ELSE f[i]]
                        /\ pending' = carrier /\ inflight' = inflight
-    /\ UNCHANGED <<active, nextRel, render, failedRels, failedVals, cancels>>
+    /\ UNCHANGED <<active, nextRel, failedRels, failedVals, cancels>>
 
 \* The user cancels the pending deploy. Its folded changes wait as a set of their own.
 CancelPending ==
@@ -239,24 +243,42 @@ CancelPending ==
                        ELSE ops[i]]
           /\ pending' = h
     /\ cancels' = cancels + 1
-    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, render, failedRels, failedVals>>
+    /\ UNCHANGED <<inflight, active, nextRel, wantCfg, failedRels, failedVals>>
 
-Outcomes == {"ok", "release", "deadline"} \cup Kinds
+\* The worker renders the starting operation under the environment's lock: a
+\* deploy with its release and the desired configuration, a configuration set
+\* with the active release, the active values and its own changes.
+RenderStart ==
+    /\ inflight # None /\ ops[inflight].state = "starting"
+    /\ RenderEveryKind \/ ops[inflight].kind = "deploy"
+    /\ LET c == inflight
+           o == ops[c]
+       IN ops' = [ops EXCEPT ![c].state = "in_flight",
+                             ![c].rel = IF o.rel = AtStart THEN active.rel ELSE o.rel,
+                             ![c].cfg = IF o.kind = "deploy" THEN wantCfg
+                                        ELSE [k \in Kinds |-> ValOf(ops, MembersF(ops, c), k, active.cfg[k])]]
+    /\ UNCHANGED <<inflight, pending, active, nextRel, wantCfg, failedRels, failedVals, cancels>>
+
+Outcomes == {"ok", "release", "deadline", "render"} \cup Kinds
 
 \* The set in flight ends with outcome b: success, its release failed, its
 \* progress deadline passed (delivery_fail_on_progress_deadline and the generic
 \* fail), or the apply of a change of kind b it carries failed. A deploy past
 \* its deadline fails as on its release; a configuration set past its deadline
-\* fails whole, as on its apply.
+\* fails whole, as on its apply. A render that fails ends a starting operation the
+\* same way.
 Finish(b) ==
     /\ inflight # None
     /\ LET o == ops[inflight]
            M == FoldedInto(inflight)
            P == pending
            changed == {j \in Kinds : o.cfg[j] # active.cfg[j]}
-           byRelease == b = "release" \/ (b = "deadline" /\ o.kind = "deploy")
-           byApply == b \in Kinds \/ (b = "deadline" /\ o.kind # "deploy")
-       IN /\ (b = "release") => (o.kind = "deploy")
+           byRelease == b = "release" \/ (b \in {"deadline", "render"} /\ o.kind = "deploy")
+           byApply == b \in Kinds \/ (b \in {"deadline", "render"} /\ o.kind # "deploy")
+           members == {m \in MembersF(ops, inflight) : IsConfig(ops, m)}
+       IN /\ (b = "render") = (o.state = "starting")
+          /\ (b = "render") => (RenderEveryKind \/ o.kind = "deploy")
+          /\ (b = "release") => (o.kind = "deploy")
           /\ (b \in Kinds) => (b \in changed)
           /\ LET now == IF b = "ok" THEN [rel |-> o.rel, cfg |-> o.cfg] ELSE active
                  handOff == byRelease /\ Reconcile /\ M # {}
@@ -286,24 +308,27 @@ Finish(b) ==
                  next == IF dropsPending THEN None ELSE IF P # None THEN P ELSE h
              IN /\ active' = now
                 /\ failedRels' = IF byRelease THEN failedRels \cup {o.rel} ELSE failedRels
-                /\ failedVals' = IF byApply THEN failedVals \cup {<<j, o.cfg[j]>> : j \in changed} ELSE failedVals
-                /\ ops' = IF next = None THEN e ELSE Start(e, next, now)
+                /\ failedVals' = IF ~byApply THEN failedVals
+                                 ELSE IF b = "render" THEN failedVals \cup {<<ops[m].kind, ops[m].val>> : m \in members}
+                                 ELSE failedVals \cup {<<j, o.cfg[j]>> : j \in changed}
+                /\ ops' = IF next = None THEN e ELSE Start(e, next)
                 /\ inflight' = next /\ pending' = None
-    /\ UNCHANGED <<nextRel, wantCfg, render, cancels>>
+    /\ UNCHANGED <<nextRel, wantCfg, cancels>>
 
 Next ==
-    \/ RenderDeploy \/ RequestDeploy \/ CancelPending
+    \/ RequestDeploy \/ CancelPending \/ RenderStart
     \/ \E k \in Kinds : RequestConfig(k)
     \/ \E b \in Outcomes : Finish(b)
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(\E b \in Outcomes : Finish(b))
+Spec == Init /\ [][Next]_vars /\ WF_vars(RenderStart \/ \E b \in Outcomes : Finish(b))
 SafetySpec == Init /\ [][Next]_vars
 
 TypeOK ==
     /\ inflight \in Ids \cup {None}
     /\ pending \in Ids \cup {None}
     /\ (inflight = None) => (pending = None)
-    /\ \A i \in Ids : ops[i].state \in Terminal \cup {"pending", "in_flight"}
+    /\ \A i \in Ids : ops[i].state \in Terminal \cup {"pending", "starting", "in_flight"}
+    /\ \A i \in Ids : (ops[i].state = "starting") => (i = inflight)
 
 \* Every operation that has not ended is in flight, pending, or folded into one of
 \* those: none is orphaned.
@@ -324,7 +349,7 @@ NoDeployLost ==
 IndependentKindsSurvive ==
     \A i \in Ids : IsConfig(ops, i) =>
         /\ (ops[i].state = "superseded") => ops[ops[i].by].kind = ops[i].kind
-        /\ (ops[i].state = "failed") => ops[i].cause \in Kinds \cup {"deadline"}
+        /\ (ops[i].state = "failed") => ops[i].cause \in Kinds \cup {"deadline", "render"}
 
 \* A set holds at most one live change of each kind: the newer one superseded the
 \* older.
@@ -352,7 +377,7 @@ ServesTheNewest ==
 ServesOnlyDeployedReleases ==
     LET proven(r) == r = 1 \/ \E i \in Ids : ops[i].kind = "deploy" /\ ops[i].rel = r /\ ops[i].state = "succeeded"
     IN /\ proven(active.rel)
-       /\ ((inflight # None /\ IsConfig(ops, inflight)) => proven(ops[inflight].rel))
+       /\ ((inflight # None /\ IsConfig(ops, inflight) /\ ops[inflight].state = "in_flight") => proven(ops[inflight].rel))
 
 \* The served release and values never go back.
 NeverBack == [][active'.rel >= active.rel /\ \A k \in Kinds : active'.cfg[k] >= active.cfg[k]]_vars
@@ -360,6 +385,18 @@ NeverBack == [][active'.rel >= active.rel /\ \A k \in Kinds : active'.cfg[k] >= 
 \* 3. An operation ends once: a terminal state never changes.
 OneTerminal ==
     [][\A i \in Ids : ops[i].state \in Terminal => ops'[i].state = ops[i].state]_vars
+
+\* The revision in flight carries no change that waits outside its set: every
+\* change outside it is newer than the value the revision renders.
+RenderedOnlyItsSet ==
+    (inflight # None /\ ops[inflight].state = "in_flight") =>
+        \A m \in Ids : (IsConfig(ops, m) /\ Live(m) /\ m \notin MembersF(ops, inflight)) =>
+            ops[m].val > ops[inflight].cfg[ops[m].kind]
+
+\* A starting operation is rendered or fails.
+StartingEnds ==
+    \A i \in 1..(MaxReleases + 2 * MaxConfigs) :
+        (i \in Ids /\ ops[i].state = "starting") ~> (i \in Ids /\ ops[i].state \in {"in_flight", "failed"})
 
 \* Every operation ends.
 EveryOperationEnds ==

@@ -16,6 +16,7 @@ import (
 	"github.com/getloopscale/loop-runtime/api/internal/config"
 	"github.com/getloopscale/loop-runtime/api/internal/db"
 	"github.com/getloopscale/loop-runtime/api/internal/db/store"
+	"github.com/getloopscale/loop-runtime/api/internal/manifests"
 	"github.com/getloopscale/loop-runtime/api/internal/placement"
 	"github.com/getloopscale/loop-runtime/api/internal/placement/placementhttp"
 	"github.com/getloopscale/loop-runtime/api/internal/ports"
@@ -51,6 +52,7 @@ func newEdgeRoute(cfg config.Config, crossTenant *db.PgxAdapter, shutdownCtx con
 	}
 	cells := placement.NewRoundRobinEngine(nil, &store.PostgresCellStore{DB: crossTenant}, cfg.MaxTenantsPerCell)
 	routes := placement.EdgeRouteSources{source, customDomainRoutes{hosts: &store.PostgresDomainStore{DB: crossTenant}},
+		deliveryRoutes{snapshots: &store.PostgresDeliveryOutbox{DB: crossTenant}},
 		placement.CanaryRoutes{Cells: cfg.EdgeCanaryCellIDs(), InternalDomain: cfg.BaseDomain}}
 	handler, router := edgeRouteHandler(cfg, routes, cells, publisher, logger)
 	if router == nil {
@@ -131,4 +133,35 @@ func edgeRouteHandler(cfg config.Config, source placement.EdgeRouteSource, cells
 		return nil, router // an untyped nil: a typed-nil handler would register the route
 	}
 	return placementhttp.NewEdgeRouteHandler(router, cfg.EdgeRouteToken), router
+}
+
+// routeSnapshots lists the snapshot of the latest revision of every live delivery environment.
+type routeSnapshots interface {
+	RouteSnapshots(ctx context.Context) ([]ports.DeliveryRouteSnapshot, error)
+}
+
+// deliveryRoutes is the route source for the environments the cell operator delivers.
+type deliveryRoutes struct {
+	snapshots routeSnapshots
+}
+
+// ListEdgeRoutes returns a route of its tenant for each host the environments' latest
+// snapshots route. A snapshot it cannot read fails the listing: its hosts would leave the
+// index without a word.
+func (d deliveryRoutes) ListEdgeRoutes(ctx context.Context) ([]placement.EdgeRoute, error) {
+	snapshots, err := d.snapshots.RouteSnapshots(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("delivery routes: %w", err)
+	}
+	var routes []placement.EdgeRoute
+	for _, s := range snapshots {
+		hosts, err := manifests.SnapshotRouteHosts(s.Snapshot)
+		if err != nil {
+			return nil, fmt.Errorf("delivery routes: a snapshot of tenant %s: %w", s.TenantID, err)
+		}
+		for _, h := range hosts {
+			routes = append(routes, placement.EdgeRoute{Hostname: h, TenantID: s.TenantID})
+		}
+	}
+	return routes, nil
 }

@@ -42,6 +42,10 @@ type PostgresDeliveryOutbox struct {
 	// Deadlines are the observation timeout and the progress budget; zero values take
 	// the defaults (DefaultObservationTimeout, DefaultProgressBudget).
 	Deadlines DeliveryDeadlineSettings
+	// Announcer writes, in the transaction of a decision that activates a deploy, the
+	// environment target, the deploy's events and its effects (#1664). Activate refuses to
+	// decide without one: an activation it did not announce would leave the CLI waiting.
+	Announcer DeliveryActivationAnnouncer
 }
 
 var (
@@ -417,4 +421,19 @@ func deliveryCommandFromRow(r generated.DeliveryCommand) ports.DeliveryCommand {
 		Kind: ports.DeliveryCommandKind(r.Kind), SnapshotDigest: r.SnapshotDigest,
 		State: ports.DeliveryCommandState(r.State), Attempts: int(r.Attempts), LastError: r.LastError,
 	}
+}
+
+// RouteSnapshots reads the snapshot of the latest revision of every live environment,
+// across tenants, for the edge's host-to-cell index. It runs on the worker pool, whose
+// policy shows it every environment.
+func (o *PostgresDeliveryOutbox) RouteSnapshots(ctx context.Context) ([]ports.DeliveryRouteSnapshot, error) {
+	rows, err := generated.New().ListDeliveryRouteSnapshots(ctx, db.Generated(o.DB))
+	if err != nil {
+		return nil, fmt.Errorf("delivery outbox: route snapshots: %w", err)
+	}
+	out := make([]ports.DeliveryRouteSnapshot, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, ports.DeliveryRouteSnapshot{TenantID: r.TenantID, Snapshot: r.Snapshot})
+	}
+	return out, nil
 }

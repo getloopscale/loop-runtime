@@ -45,7 +45,7 @@ const (
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Plan",type=string,JSONPath=`.spec.plan`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
-// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=1"
+// +kubebuilder:metadata:annotations="runtime.getloopscale.com/schema-generation=2"
 type Tenant struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -143,6 +143,33 @@ type TenantEnvironmentEntry struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Project string `json:"project"`
+
+	// Delivery is the environment's delivery record, when its releases reach a cell through
+	// the cell's operator rather than Argo CD. The API writes it when it registers the
+	// environment for delivery, and only the API: the tenant controller projects it into the
+	// cell's EnvironmentRegistration and creates the environment's namespace there. An entry
+	// without it is delivered through GitOps, as before.
+	// +optional
+	Delivery *EnvironmentDelivery `json:"delivery,omitempty"`
+}
+
+// EnvironmentDelivery is what the API recorded for an environment delivered by a cell's
+// operator: the identity the cell admits its releases under, the cell and the epoch of its
+// placement, and the authority the cell grants its namespace.
+type EnvironmentDelivery struct {
+	Identity EnvironmentIdentity `json:"identity"`
+	// CellID is the cell the environment is placed in.
+	// +kubebuilder:validation:Pattern=`^cell-[a-z0-9-]+$`
+	CellID string `json:"cellID"`
+	// PlacementEpoch is the epoch of the environment's placement in the cell: the API raises
+	// it, and the cell admits only releases of the current one.
+	// +kubebuilder:validation:Minimum=1
+	PlacementEpoch int64 `json:"placementEpoch"`
+	// +optional
+	Hosts            []string             `json:"hosts,omitempty"`
+	ExecutionProfile ExecutionProfile     `json:"executionProfile"`
+	Limits           EnvironmentLimits    `json:"limits"`
+	References       AuthorizedReferences `json:"references"`
 }
 
 // GitOpsSpec configures the tenant's GitOps repository in Gitea.

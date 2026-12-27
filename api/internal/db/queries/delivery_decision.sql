@@ -21,8 +21,21 @@ FROM delivery_decide(@environment_uid::uuid, @request_id::uuid) AS d(outcome, op
 
 -- name: CancelDelivery :one
 -- The cancellation of the environment's operation, the other outcome of the decision.
--- Raises LD001, LD006, LD020 or LD030.
-SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, c.revision::bigint AS revision,
+-- Raises LD001, LD006, LD020 or LD030. A pending operation (000113) has no revision: 0,
+-- which no revision is (revisions start at 1).
+SELECT c.outcome::text AS outcome, c.operation_id::uuid AS operation_id, COALESCE(c.revision, 0)::bigint AS revision,
     c.reason::text AS reason
 FROM delivery_cancel(@tenant_id::text, @environment_uid::uuid, @operation_id::uuid)
     AS c(outcome, operation_id, revision, reason);
+
+-- tenantpredicate:exempt
+-- name: DeliveryEnvironmentsToDecide :many
+-- Worker pool, across tenants: the serving environments whose operation in flight ends by a
+-- decision (an operation of 000106; a revision recorded without one ends by its settlement),
+-- in UUID order after @after, at most @batch. The decision worker's pass.
+SELECT e.environment_uid::uuid AS environment_uid
+FROM delivery_environments e
+JOIN delivery_operations o ON o.environment_uid = e.environment_uid AND o.operation_id = e.inflight_operation_id
+WHERE e.recovery_mode = 'serving' AND e.environment_uid > @after::uuid
+ORDER BY e.environment_uid
+LIMIT @batch::int;

@@ -206,11 +206,7 @@ func (k ActivationKernel) Activate(
 	}
 
 	// Step 4: Emit deploy.live SSE event.
-	liveData := events.SafeJSONMarshal(map[string]interface{}{
-		"deploy_id": deriveDeployID(release.ID),
-		"status":    "live",
-	})
-	if _, err := k.Events.Append(ctx, release.BuildID, "deploy.live", liveData); err != nil {
+	if _, err := k.Events.Append(ctx, release.BuildID, "deploy.live", liveEventData(release)); err != nil {
 		k.Logger.Error("activate release: failed to emit deploy.live", "release_id", release.ID, "error", err)
 	}
 
@@ -231,19 +227,61 @@ func (k ActivationKernel) Activate(
 	recordActivationMetrics(release, durationSecs)
 
 	// Step 7: Notify external systems (GitHub commit status, etc.)
-	// T6.4 of deep-review-remediation-plan (closes find_code_004 / CODE-004 MEDIUM).
-	// context.WithoutCancel preserves trace + correlation ID values but
-	// detaches cancellation so the callback survives request close.
-	if onReleaseActivated != nil {
-		parentCtx := callbackContext(ctx, release.TenantID)
-		go func() {
-			cbCtx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
-			defer cancel()
-			onReleaseActivated(cbCtx, release.TenantID, release.ProjectID, release.BuildID, release.Environment)
-		}()
-	}
+	notifyReleaseActivated(ctx, release.TenantID, release.ProjectID, release.BuildID, release.Environment)
 
 	return nil
+}
+
+// notifyReleaseActivated invokes the release-activated callback, if one is set.
+// T6.4 of deep-review-remediation-plan (closes find_code_004 / CODE-004 MEDIUM).
+// context.WithoutCancel preserves trace + correlation ID values but
+// detaches cancellation so the callback survives request close.
+func notifyReleaseActivated(ctx context.Context, tenantID, projectName, buildID, environment string) {
+	if onReleaseActivated == nil {
+		return
+	}
+	go callReleaseActivated(ctx, releaseActivatedTimeout, tenantID, projectName, buildID, environment)
+}
+
+// releaseActivatedTimeout bounds one release-activated callback.
+const releaseActivatedTimeout = 30 * time.Second
+
+// callReleaseActivated runs the release-activated callback, if one is set, and returns when
+// it does. The callback's context ends after timeout; a callback that honours it, as the
+// GitHub status notifier does, returns by then.
+func callReleaseActivated(ctx context.Context, timeout time.Duration, tenantID, projectName, buildID, environment string) {
+	if onReleaseActivated == nil {
+		return
+	}
+	cbCtx, cancel := context.WithTimeout(callbackContext(ctx, tenantID), timeout)
+	defer cancel()
+	onReleaseActivated(cbCtx, tenantID, projectName, buildID, environment)
+}
+
+// liveEventData is the payload of the deploy.live SSE event.
+func liveEventData(release *db.Release) json.RawMessage {
+	return events.SafeJSONMarshal(map[string]interface{}{
+		"deploy_id": deriveDeployID(release.ID),
+		"status":    "live",
+	})
+}
+
+// completedEventData is the payload of the deploy.completed SSE event the CLI waits on.
+func completedEventData(release *db.Release, apps []ActivationAppInfo, durationSecs int) json.RawMessage {
+	appResults := make([]map[string]interface{}, 0, len(apps))
+	for _, app := range apps {
+		entry := map[string]interface{}{"name": app.Name, "status": app.Status}
+		if app.URL != "" {
+			entry["url"] = app.URL
+		}
+		appResults = append(appResults, entry)
+	}
+	return events.SafeJSONMarshal(map[string]interface{}{
+		"deploy_id":        deriveDeployID(release.ID),
+		"status":           "success",
+		"duration_seconds": durationSecs,
+		"apps":             appResults,
+	})
 }
 
 // supersedePrevious runs steps 1 and 2: find the environment's ACTIVE release
@@ -280,11 +318,16 @@ func (k ActivationKernel) supersedePrevious(ctx context.Context, tx db.DBTX, rel
 // end-to-end deploy duration, which callers compute as time.Since(build.CreatedAt).
 // Deploy lead time is the same value in a separate histogram for SLO tracking.
 func recordActivationMetrics(release *db.Release, durationSecs int) {
-	metrics.DeploysTotal.WithLabelValues(release.TenantID, release.Environment, metrics.DeploySucceeded).Inc()
-	metrics.ReleaseConvergenceDuration.WithLabelValues(release.TenantID, release.Environment).
-		Observe(time.Since(release.CreatedAt).Seconds())
-	metrics.DeployDuration.WithLabelValues(release.TenantID, release.Environment).Observe(float64(durationSecs))
-	metrics.DeployLeadTime.WithLabelValues(release.TenantID, release.Environment).Observe(float64(durationSecs))
+	observeActivation(release.TenantID, release.Environment, time.Since(release.CreatedAt), durationSecs)
+}
+
+// observeActivation records one activation of a release of environment, which converged
+// convergence after the release was recorded, durationSecs after its build started.
+func observeActivation(tenantID, environment string, convergence time.Duration, durationSecs int) {
+	metrics.DeploysTotal.WithLabelValues(tenantID, environment, metrics.DeploySucceeded).Inc()
+	metrics.ReleaseConvergenceDuration.WithLabelValues(tenantID, environment).Observe(convergence.Seconds())
+	metrics.DeployDuration.WithLabelValues(tenantID, environment).Observe(float64(durationSecs))
+	metrics.DeployLeadTime.WithLabelValues(tenantID, environment).Observe(float64(durationSecs))
 }
 
 // stageDeploySucceeded is step 5.5, the transactional outbox (Option C,
@@ -325,20 +368,7 @@ func (k ActivationKernel) stageDeploySucceeded(ctx context.Context, tx db.DBTX, 
 // 100ms backoff. Exhausting the attempts is logged, not returned — the release
 // is already ACTIVE.
 func (k ActivationKernel) emitCompleted(ctx context.Context, release *db.Release, apps []ActivationAppInfo, durationSecs int) error {
-	appResults := make([]map[string]interface{}, 0, len(apps))
-	for _, app := range apps {
-		entry := map[string]interface{}{"name": app.Name, "status": app.Status}
-		if app.URL != "" {
-			entry["url"] = app.URL
-		}
-		appResults = append(appResults, entry)
-	}
-	completedData := events.SafeJSONMarshal(map[string]interface{}{
-		"deploy_id":        deriveDeployID(release.ID),
-		"status":           "success",
-		"duration_seconds": durationSecs,
-		"apps":             appResults,
-	})
+	completedData := completedEventData(release, apps, durationSecs)
 	for attempt := 1; attempt <= 3; attempt++ {
 		_, err := k.Events.Append(ctx, release.BuildID, "deploy.completed", completedData)
 		if err == nil {
