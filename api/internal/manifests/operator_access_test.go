@@ -37,12 +37,14 @@ func TestOperatorAccessIsTheLeastTheContractsNeed(t *testing.T) {
 		{"autoscaling", "horizontalpodautoscalers", all},
 		// A promotion's AnalysisRun is created, never updated nor deleted by the operator.
 		{"argoproj.io", "analysisruns", []string{"get", "list", "watch", "create"}},
+		// The ExternalSecret of a pinned secret version is rendered; the secret sync's are not
+		// the operator's, and the policy loop-runtime-cell-operator-writes holds what it writes.
+		{"external-secrets.io", "externalsecrets", all},
 		{"apps", "replicasets", read},
 		{"", "pods", read},
 		// Written by platform controllers, or derived and not read: no grant.
 		{"", "configmaps", nil},
 		{"networking.k8s.io", "networkpolicies", nil},
-		{"external-secrets.io", "externalsecrets", nil},
 		{"", "secrets", nil},
 		{"cert-manager.io", "certificaterequests", nil},
 	} {

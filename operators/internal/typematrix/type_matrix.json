@@ -258,6 +258,15 @@
       "health": "exists"
     },
     {
+      "group": "external-secrets.io",
+      "kind": "ExternalSecret",
+      "producer": "renderer",
+      "origin": "renderer",
+      "apply": "server-side-apply",
+      "deletion": "background",
+      "health": "exists"
+    },
+    {
       "group": "batch",
       "kind": "Job",
       "producer": "renderer",
@@ -535,6 +544,19 @@
     {
       "group": "batch",
       "resource": "jobs",
+      "verbs": [
+        "get",
+        "list",
+        "watch",
+        "create",
+        "update",
+        "patch",
+        "delete"
+      ]
+    },
+    {
+      "group": "external-secrets.io",
+      "resource": "externalsecrets",
       "verbs": [
         "get",
         "list",

@@ -475,7 +475,7 @@ func TestAStalledReleaseEndsItsLastStatusWrite(t *testing.T) {
 			return patched.Load() && releaseUpdate(req) && lose.CompareAndSwap(true, false)
 		},
 	})
-	foreignConfigMap(t, f, nil)
+	foreignObject(t, f, nil)
 	lose.Store(true)
 	if err := f.apply(t); err == nil {
 		t.Fatal("the pass whose stall lost the answer to its hand back: nil, want the lost answer")
