@@ -324,8 +324,8 @@ func TestPreprodRunsStagingsJourneysLessTheDeclaredOnes(t *testing.T) {
 	if !slices.Equal(got, staging.journeys()) {
 		t.Errorf("preprod runs or declares %v\nstaging runs %v", got, staging.journeys())
 	}
-	if len(leftOut) != 4 {
-		t.Errorf("preprod leaves out %d journeys, want 4: s3-edge, early-access-waves, openbao-provisioning and j13", len(leftOut))
+	if len(leftOut) != 5 {
+		t.Errorf("preprod leaves out %d journeys, want 5: s3-edge, early-access-waves, openbao-provisioning, cell-identity and j13", len(leftOut))
 	}
 	// Customers and the cells' apps reach their databases through the proxy's load balancers
 	// (getloopscale/loop-runtime#732), at names under db.preprod.getloopscale.app.
