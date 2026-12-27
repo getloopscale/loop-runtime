@@ -438,6 +438,37 @@ func (a *Applier) applyObjects(ctx context.Context, w *barrier.Writer, release *
 	return passEnd{}, applied, nil
 }
 
+// restateAfter ends a pass that certifies no component and asks for no other: the pass may
+// have prepared a candidate,
+// which only the record names yet, and no watch event would bring the release back. The
+// record's revisions go on the status, conditional on the pass's read, and the next pass
+// starts at once; a release that moved since is read again by that pass, whose Settle
+// restates the record first.
+func (a *Applier) restateAfter(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, error) {
+	st := *release.Status.DeepCopy()
+	changed, err := a.restate(ctx, release, &st)
+	if err != nil || !changed {
+		return reconcile.Result{}, err
+	}
+	err = a.RecordStatus(ctx, release, st)
+	if err != nil && !errors.Is(err, barrier.ErrApplyConflict) {
+		return reconcile.Result{}, err
+	}
+	return reconcile.Result{RequeueAfter: nextStep}, nil
+}
+
+// restate sets the record's confirmed and candidate revisions on st, and reports whether
+// that changed st. Before the environment has a record, st is left as it is.
+func (a *Applier) restate(ctx context.Context, release *loopruntimev1.EnvironmentRelease, st *loopruntimev1.EnvironmentReleaseStatus) (bool, error) {
+	rec, ok, err := a.Roots.Lookup(ctx, Environment(release))
+	if err != nil || !ok {
+		return false, err
+	}
+	changed := st.ConfirmedRevision != rec.Confirmed || st.CandidateRevision != rec.Candidate
+	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
+	return changed, nil
+}
+
 // root returns the OwnershipRoot of one root of the snapshot, created if need be, once the
 // record holds its UID. The record gets the UID before any object hangs from the root.
 //
@@ -513,17 +544,32 @@ func (a *Applier) root(ctx context.Context, w *barrier.Writer, release *looprunt
 // a terminal outcome of that very revision moves the record; the epoch was matched by the
 // API, and a revision names one operation of the environment.
 //
-// The step ends after the record changed, and while the spec names another revision than
-// the candidate and the candidate's outcome is not recorded: the candidate holds the record
-// until it is, and the agent writes the next revision only after it recorded that outcome.
+// Settle also keeps status.confirmedRevision and status.candidateRevision on the record:
+// the pass that confirms or gives the candidate up writes them as the record holds them
+// after the change, and a pass that finds them behind the record (that status write failed,
+// or the operator stopped before it) writes them before anything else. The step ends after
+// each of those writes, so no effect a confirmation or a give up allowed goes out while the
+// status differs from the record, and the status never names a revision before the record
+// does. A candidate Apply prepares is named at the end of that pass: in the status write of
+// certify, in restateAfter when no component is there to certify, or in the stall's own write.
+//
+// The step also ends while the spec names another revision than the candidate and the
+// candidate's outcome is not recorded: the candidate holds the record until it is, and the
+// agent writes the next revision only after it recorded that outcome.
 func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.EnvironmentRelease) (reconcile.Result, bool, error) {
 	env := Environment(release)
 	rec, ok, err := a.Roots.Lookup(ctx, env)
 	if err != nil {
 		return reconcile.Result{}, true, err
 	}
+	if !ok {
+		return reconcile.Result{}, false, nil
+	}
+	if restatesRecord(release, rec) != nil {
+		return a.publishRevisions(ctx, release, rec)
+	}
 	candidate := rec.Candidate
-	if !ok || candidate == 0 {
+	if candidate == 0 {
 		return reconcile.Result{}, false, nil
 	}
 	if out := release.Status.CandidateOutcome; out != nil && out.Revision == candidate {
@@ -540,11 +586,37 @@ func (a *Applier) Settle(ctx context.Context, release *loopruntimev1.Environment
 		if err != nil {
 			return reconcile.Result{}, true, fmt.Errorf("settle candidate revision %d on its outcome %s: %w", candidate, out.Outcome, err)
 		}
-		return reconcile.Result{RequeueAfter: nextStep}, true, nil
+		// The status restates the record as it is now, never what the pass meant it to be.
+		if rec, err = a.Roots.Get(ctx, env); err != nil {
+			return reconcile.Result{}, true, err
+		}
+		return a.publishRevisions(ctx, release, rec)
 	}
 	// The agent records the outcome of the revision it replaces before it writes the next
 	// one, and the update that records it queues the release again (ReleaseChanged).
 	return reconcile.Result{}, candidate != release.Spec.Revision, nil
+}
+
+// restatesRecord is why the release's status does not restate the revisions of the
+// environment's roots record, or nil.
+func restatesRecord(release *loopruntimev1.EnvironmentRelease, rec roots.Record) error {
+	st := release.Status
+	if st.ConfirmedRevision == rec.Confirmed && st.CandidateRevision == rec.Candidate {
+		return nil
+	}
+	return fmt.Errorf("the status names confirmed revision %d and candidate %d, the record %d and %d",
+		st.ConfirmedRevision, st.CandidateRevision, rec.Confirmed, rec.Candidate)
+}
+
+// publishRevisions writes the record's confirmed and candidate revisions on the release's
+// status, and ends the step: the next one starts from a fresh read.
+func (a *Applier) publishRevisions(ctx context.Context, release *loopruntimev1.EnvironmentRelease, rec roots.Record) (reconcile.Result, bool, error) {
+	st := *release.Status.DeepCopy()
+	st.ConfirmedRevision, st.CandidateRevision = rec.Confirmed, rec.Candidate
+	if err := a.RecordStatus(ctx, release, st); err != nil {
+		return reconcile.Result{}, true, fmt.Errorf("restate the record's revisions on the status (confirmed %d, candidate %d): %w", rec.Confirmed, rec.Candidate, err)
+	}
+	return reconcile.Result{RequeueAfter: nextStep}, true, nil
 }
 
 // ended is why the spec's revision has no further effect, or "": its operation ended
@@ -752,7 +824,13 @@ func pendingNote(env string, waits []string) string {
 
 func (a *Applier) stall(ctx context.Context, release *loopruntimev1.EnvironmentRelease, reason string, cause error) (reconcile.Result, error) {
 	st := *release.Status.DeepCopy()
-	changed := setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error())
+	// The pass may have prepared the stalled revision as the candidate: the same write
+	// names it, since no other pass follows a stall.
+	changed, err := a.restate(ctx, release, &st)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	changed = setCondition(&st, release.Generation, loopruntimev1.TypeStalled, metav1.ConditionTrue, reason, cause.Error()) || changed
 	changed = setCondition(&st, release.Generation, loopruntimev1.TypeReady, metav1.ConditionFalse, reason, cause.Error()) || changed
 	if !changed {
 		return reconcile.Result{}, nil

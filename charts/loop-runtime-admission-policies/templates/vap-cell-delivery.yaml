@@ -94,7 +94,9 @@ spec:
          object.?status.?intent != oldObject.?status.?intent ||
          object.?status.?phase != oldObject.?status.?phase ||
          object.?status.?components != oldObject.?status.?components ||
-         object.?status.?conditions != oldObject.?status.?conditions)
+         object.?status.?conditions != oldObject.?status.?conditions ||
+         object.?status.?confirmedRevision != oldObject.?status.?confirmedRevision ||
+         object.?status.?candidateRevision != oldObject.?status.?candidateRevision)
   validations:
     - expression: "params.spec.role == 'App'"
       message: "An EnvironmentRelease belongs in an App namespace of its environment."
