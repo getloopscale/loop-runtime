@@ -46,10 +46,16 @@
 #   DELIVERY           spec.delivery: "GitOps" (default), a cell Argo CD syncs, or
 #                      "Operator", a cell whose operator applies the revisions its agent
 #                      pulls. The API places new tenants only on GitOps cells.
+#   REGISTRY_WRITER_KUBECONFIG
+#                      kubeconfig of the cell's registry writer (registry-writer-kubeconfig.sh),
+#                      required with DELIVERY=Operator and refused without it. It goes to
+#                      Secret <cell-id>-registry-writer-kubeconfig, named by
+#                      spec.registryWriter.secretRef; the tenant operator renews its token.
 #   MGMT_KUBECONFIG    reach MGMT through this kubeconfig file instead of the
 #                      KUBECTL_CONTEXT context (drill: the DOKS mgmt kubeconfig)
-#   DRY_RUN            "true" renders the Secret + ClusterCredential to stdout
-#                      and touches no cluster (default: false)
+#   DRY_RUN            "true" renders the Secrets + ClusterCredential to stdout and touches
+#                      no cluster (default: false). The Secrets' data is redacted: a dry run
+#                      never prints a credential.
 #
 # This is the ONLY constructor of a cell's ClusterCredential. The local and
 # drill bootstrap libraries (infra/scripts/lib/bootstrap-cell-cc*.sh) call it;
@@ -103,6 +109,7 @@ TLS_INSECURE="${TLS_INSECURE:-false}"
 DRY_RUN="${DRY_RUN:-false}"
 ARGOCD_SHARD="${ARGOCD_SHARD:-}"
 DELIVERY="${DELIVERY:-GitOps}"
+REGISTRY_WRITER_KUBECONFIG="${REGISTRY_WRITER_KUBECONFIG:-}"
 
 # Validate the booleans strictly — anything but "true"/"false" is a caller bug we
 # want to surface, not silently coerce.
@@ -119,6 +126,14 @@ case "$DELIVERY" in
   GitOps|Operator) ;;
   *) fail "DELIVERY must be 'GitOps' or 'Operator' (got: '$DELIVERY')" 1 ;;
 esac
+# A cell that delivers by operator is reached as its registry writer; the CRD refuses its
+# credential without one, so the refusal comes here first, with the fix.
+if [[ "$DELIVERY" == "Operator" && -z "$REGISTRY_WRITER_KUBECONFIG" ]]; then
+  fail "DELIVERY=Operator needs REGISTRY_WRITER_KUBECONFIG, the kubeconfig of the cell's registry writer (registry-writer-kubeconfig.sh)" 1
+fi
+if [[ "$DELIVERY" != "Operator" && -n "$REGISTRY_WRITER_KUBECONFIG" ]]; then
+  fail "REGISTRY_WRITER_KUBECONFIG is set for a cell with DELIVERY=$DELIVERY; only a cell that delivers by operator has a registry writer" 1
+fi
 if [[ -n "$ARGOCD_SHARD" && ! "$ARGOCD_SHARD" =~ ^[0-9]+$ ]]; then
   fail "ARGOCD_SHARD must be a whole number (got: '$ARGOCD_SHARD')" 1
 fi
@@ -136,6 +151,9 @@ fi
 
 # kubeconfig file must exist + be readable.
 [[ -r "$KUBECONFIG_PATH" ]] || fail "kubeconfig not readable: $KUBECONFIG_PATH" 3
+if [[ -n "$REGISTRY_WRITER_KUBECONFIG" ]]; then
+  [[ -r "$REGISTRY_WRITER_KUBECONFIG" ]] || fail "registry writer kubeconfig not readable: $REGISTRY_WRITER_KUBECONFIG" 3
+fi
 
 if [[ "$DRY_RUN" == "false" ]]; then
   command -v kubectl >/dev/null 2>&1 || fail "kubectl not found in PATH" 2
@@ -183,19 +201,32 @@ if [[ -n "$MANAGED_BY" ]]; then
   LABELS+=$'\n'"    app.kubernetes.io/managed-by: ${MANAGED_BY}"
 fi
 
-KUBECONFIG_B64="$(base64 -w0 <"$KUBECONFIG_PATH")" || fail "cannot read $KUBECONFIG_PATH" 3
+# secret_manifest <name> <kubeconfig-path>: a kubeconfig Secret of the cell. A dry run
+# redacts its data, so the rendered manifests never carry a token.
+secret_manifest() {
+  local data
+  if [[ "$DRY_RUN" == "true" ]]; then
+    data="REDACTED"
+  else
+    data="$(base64 -w0 <"$2")" || fail "cannot read $2" 3
+  fi
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\n  labels:\n%s\ntype: Opaque\ndata:\n  kubeconfig: %s\n' \
+    "$1" "$LOOP_RUNTIME_NS" "$LABELS" "$data"
+}
 
 # Step 1: kubeconfig Secret. K8sCellStore reads it via CC.spec.secretRef.
-SECRET_MANIFEST="apiVersion: v1
-kind: Secret
-metadata:
-  name: ${SECRET_NAME}
-  namespace: ${LOOP_RUNTIME_NS}
-  labels:
-${LABELS}
-type: Opaque
-data:
-  kubeconfig: ${KUBECONFIG_B64}"
+SECRET_MANIFEST="$(secret_manifest "$SECRET_NAME" "$KUBECONFIG_PATH")" || exit $?
+WRITER_SECRET_NAME="${CELL_ID}-registry-writer-kubeconfig"
+WRITER_MANIFEST=""
+REGISTRY_WRITER_SPEC=""
+if [[ -n "$REGISTRY_WRITER_KUBECONFIG" ]]; then
+  WRITER_MANIFEST="$(secret_manifest "$WRITER_SECRET_NAME" "$REGISTRY_WRITER_KUBECONFIG")" || exit $?
+  REGISTRY_WRITER_SPEC="
+  registryWriter:
+    secretRef:
+      name: ${WRITER_SECRET_NAME}
+      namespace: ${LOOP_RUNTIME_NS}"
+fi
 
 # Step 2: ClusterCredential CR. The controller then probes the cluster and
 # sets status.connected. We do NOT set status here — that's operator-managed.
@@ -215,7 +246,7 @@ spec:
   apiServer: ${APISERVER}
   cellID: ${CELL_ID}${ARGOCD_SHARD:+
   argoCDShard: ${ARGOCD_SHARD}}
-  delivery: ${DELIVERY}
+  delivery: ${DELIVERY}${REGISTRY_WRITER_SPEC}
   secretRef:
     name: ${SECRET_NAME}
     namespace: ${LOOP_RUNTIME_NS}
@@ -226,13 +257,21 @@ spec:
     insecure: ${TLS_INSECURE}"
 
 if [[ "$DRY_RUN" == "true" ]]; then
-  printf '%s\n---\n%s\n' "$SECRET_MANIFEST" "$CC_MANIFEST"
+  printf '%s\n---\n' "$SECRET_MANIFEST"
+  [[ -z "$WRITER_MANIFEST" ]] || printf '%s\n---\n' "$WRITER_MANIFEST"
+  printf '%s\n' "$CC_MANIFEST"
   exit 0
 fi
 
 log "applying Secret ${LOOP_RUNTIME_NS}/${SECRET_NAME} from ${KUBECONFIG_PATH}"
 printf '%s\n' "$SECRET_MANIFEST" | kubectl apply -f - >/dev/null \
   || fail "failed to apply Secret $SECRET_NAME" 4
+
+if [[ -n "$WRITER_MANIFEST" ]]; then
+  log "applying Secret ${LOOP_RUNTIME_NS}/${WRITER_SECRET_NAME} from ${REGISTRY_WRITER_KUBECONFIG}"
+  printf '%s\n' "$WRITER_MANIFEST" | kubectl apply -f - >/dev/null \
+    || fail "failed to apply Secret $WRITER_SECRET_NAME" 4
+fi
 
 log "applying ClusterCredential ${LOOP_RUNTIME_NS}/${CC_NAME} (cellID=${CELL_ID})"
 printf '%s\n' "$CC_MANIFEST" | kubectl apply -f - >/dev/null \

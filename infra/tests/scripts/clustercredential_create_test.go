@@ -176,6 +176,10 @@ func TestClusterCredentialCreateRendersTheCellDelivery(t *testing.T) {
 		if env != "" {
 			vars = []string{env}
 		}
+		if want == "Operator" {
+			// An Operator cell names its registry writer (TestClusterCredentialCreateNamesTheRegistryWriterOfAnOperatorCell).
+			vars = append(vars, "REGISTRY_WRITER_KUBECONFIG="+kc)
+		}
 		docs, out, err := renderCC(t, vars, "cell-1", "cell-1", kc)
 		if err != nil {
 			t.Fatalf("%q: render: %v\n%s", env, err, out)
@@ -186,5 +190,41 @@ func TestClusterCredentialCreateRendersTheCellDelivery(t *testing.T) {
 	}
 	if _, out, err := renderCC(t, []string{"DELIVERY=operator"}, "cell-1", "cell-1", kc); err == nil {
 		t.Errorf("DELIVERY=operator must be refused: the CRD's enum is GitOps or Operator\n%s", out)
+	}
+}
+
+// A cell that delivers by operator is reached as its registry writer: its credential names
+// the writer's Secret, and the constructor refuses the cell without one, and a writer for a
+// GitOps cell. A dry run prints no credential: both Secrets render with their data redacted.
+func TestClusterCredentialCreateNamesTheRegistryWriterOfAnOperatorCell(t *testing.T) {
+	kc := writeKubeconfig(t, "https://10.0.0.5:6443")
+	writer := filepath.Join(t.TempDir(), "writer.yaml")
+	if err := os.WriteFile(writer, []byte("apiVersion: v1\nkind: Config\nusers:\n- name: w\n  user:\n    token: writer-token-must-not-print\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, out, err := renderCC(t, []string{"DELIVERY=Operator", "REGISTRY_WRITER_KUBECONFIG=" + writer}, "cell-1", "cell-1", kc)
+	if err != nil {
+		t.Fatalf("dry run failed: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "writer-token-must-not-print") || strings.Contains(out, "d3JpdGVyLXRva2Vu") {
+		t.Fatalf("the dry run printed the registry writer's kubeconfig:\n%s", out)
+	}
+	if !strings.Contains(out, "name: cell-1-registry-writer-kubeconfig\n  namespace: loop-runtime-system") {
+		t.Errorf("no Secret cell-1-registry-writer-kubeconfig in loop-runtime-system rendered:\n%s", out)
+	}
+	docs, _, _ := renderCC(t, []string{"DELIVERY=Operator", "REGISTRY_WRITER_KUBECONFIG=" + writer}, "cell-1", "cell-1", kc)
+	ref, _ := field(t, docs["ClusterCredential"], "spec", "registryWriter", "secretRef").(map[string]any)
+	if ref["name"] != "cell-1-registry-writer-kubeconfig" || ref["namespace"] != "loop-runtime-system" {
+		t.Errorf("spec.registryWriter.secretRef is %v, want loop-runtime-system/cell-1-registry-writer-kubeconfig", ref)
+	}
+
+	for name, env := range map[string][]string{
+		"an Operator cell without a writer": {"DELIVERY=Operator"},
+		"a GitOps cell with a writer":       {"DELIVERY=GitOps", "REGISTRY_WRITER_KUBECONFIG=" + writer},
+	} {
+		if _, out, err := renderCC(t, env, "cell-1", "cell-1", kc); err == nil {
+			t.Errorf("%s: the dry run succeeded, want a refusal:\n%s", name, out)
+		}
 	}
 }
