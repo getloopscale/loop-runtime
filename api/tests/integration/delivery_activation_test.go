@@ -486,14 +486,41 @@ func TestAClaimTakesAtMostItsBatchOldestFirst(t *testing.T) {
 		wantPass(t, w, env, ports.DeliveryDecisionActivated)
 		return env
 	}
+	// Statistics taken on a queue of one row and one page, as on a fresh install: earlier
+	// tests leave dead pages that make the planner's estimate realistic, so the queue is
+	// rewritten first. The planner scales the stale row count by the pages it finds, so the
+	// later rows must fit in that page for the estimate to stay at one.
+	if _, err := f.admin.Exec(ctx, `VACUUM FULL delivery_activation_effects`); err != nil {
+		t.Fatal(err)
+	}
 	order := map[string]int{activate("act-batch-0").UID: 0}
 	if _, err := f.admin.Exec(ctx, `ANALYZE delivery_activation_effects`); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 40; i++ {
+	for i := 1; i <= 20; i++ {
 		order[activate(fmt.Sprintf("act-batch-%d", i)).UID] = i
 	}
-	queue := &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: f.worker}}
+	var pages int64
+	if err := f.admin.QueryRow(ctx, `SELECT pg_relation_size('delivery_activation_effects') / current_setting('block_size')::int`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if pages != 1 {
+		t.Fatalf("queue pages = %d, want 1: the claim below runs on a one-row estimate only then", pages)
+	}
+	// Without a Materialize node the planner may run the claim's row source again for each
+	// row it joins, and each run locks rows the last one did not. The claim must hold its
+	// batch under that plan too.
+	cfg := f.worker.Config().Copy()
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["enable_material"] = "off"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	queue := &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: pool}}
 	var ran []int
 	n, err := queue.Consume(ctx, 5, time.Minute, func(e store.DeliveryActivationEffect) {
 		if i, ok := order[e.EnvironmentUID]; ok {
