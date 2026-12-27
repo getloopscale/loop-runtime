@@ -45,6 +45,9 @@ const (
 	// ReasonRenderedByTheCellOperator: on the delivery path the tenant controller provisions
 	// neither RBAC nor quota in the namespace.
 	ReasonRenderedByTheCellOperator = "RenderedByTheCellOperator"
+	// ReasonEnvironmentDeleted: the API recorded the environment's deletion, or the cell's
+	// registration holds a tombstone that covers the record's epoch. Nothing is provisioned.
+	ReasonEnvironmentDeleted = "EnvironmentDeleted"
 )
 
 // errDeliveryPath is a disagreement the reconcile reports in a condition and does not retry:
@@ -135,25 +138,54 @@ func ensureDeliveryNamespace(ctx context.Context, w client.Client, nsName, pinne
 	if err := w.Get(ctx, client.ObjectKey{Name: nsName}, existing); err != nil {
 		return nil, fmt.Errorf("read namespace %s: %w", nsName, err)
 	}
+	if err := ownedNamespace(existing, pinnedUID, labels); err != nil {
+		return nil, err
+	}
+	return existing, nil
+}
+
+// ownedNamespace is errNamespaceTaken unless the namespace carries the labels the registry
+// writer creates it with and, once the registration pins a UID, that UID.
+func ownedNamespace(existing *corev1.Namespace, pinnedUID string, labels map[string]string) error {
 	for _, key := range []string{LabelDeliveryNamespace, constants.LabelEnvironment, constants.LabelTenant} {
 		if got := existing.Labels[key]; got != labels[key] {
-			return nil, fmt.Errorf("%w: %s has %s=%q, want %q", errNamespaceTaken, nsName, key, got, labels[key])
+			return fmt.Errorf("%w: %s has %s=%q, want %q", errNamespaceTaken, existing.Name, key, got, labels[key])
 		}
 	}
 	if pinnedUID != "" && string(existing.UID) != pinnedUID {
-		return nil, fmt.Errorf("%w: %s has UID %s and the registration pins %s", errNamespaceTaken, nsName, existing.UID, pinnedUID)
+		return fmt.Errorf("%w: %s has UID %s and the registration pins %s", errNamespaceTaken, existing.Name, existing.UID, pinnedUID)
 	}
-	return existing, nil
+	return nil
+}
+
+// namespaceNotTaken is errNamespaceTaken when a namespace under the name exists and is not the
+// environment's, read before anything is written in the cell: a taken name leaves no
+// registration behind.
+func namespaceNotTaken(ctx context.Context, w client.Client, nsName, pinnedUID string, labels map[string]string) error {
+	existing := &corev1.Namespace{}
+	err := w.Get(ctx, client.ObjectKey{Name: nsName}, existing)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read namespace %s: %w", nsName, err)
+	}
+	return ownedNamespace(existing, pinnedUID, labels)
 }
 
 // desiredRegistration is the registration the environment's delivery record projects into
 // the cell, authorizing its App namespace under its UID.
 func desiredRegistration(block *loopruntimev1.EnvironmentDelivery, ns *corev1.Namespace) loopruntimev1.EnvironmentRegistrationSpec {
+	return registrationSpec(block, []loopruntimev1.AuthorizedNamespace{{Name: ns.Name, UID: string(ns.UID), Role: loopruntimev1.NamespaceRoleApp}})
+}
+
+// registrationSpec is the registration the delivery record projects, naming namespaces.
+func registrationSpec(block *loopruntimev1.EnvironmentDelivery, namespaces []loopruntimev1.AuthorizedNamespace) loopruntimev1.EnvironmentRegistrationSpec {
 	return loopruntimev1.EnvironmentRegistrationSpec{
 		Identity:         block.Identity,
 		CellID:           block.CellID,
 		Epoch:            block.PlacementEpoch,
-		Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: ns.Name, UID: string(ns.UID), Role: loopruntimev1.NamespaceRoleApp}},
+		Namespaces:       namespaces,
 		Hosts:            block.Hosts,
 		ExecutionProfile: block.ExecutionProfile,
 		Limits:           block.Limits,
@@ -226,23 +258,88 @@ func writeParameter(ctx context.Context, w client.Client, reg *loopruntimev1.Env
 	return nil
 }
 
-// pinnedUID is the UID the cell's registration pins for the namespace, or "" when there is no
-// registration yet.
-func pinnedUID(ctx context.Context, w client.Client, nsName string) (string, error) {
+// currentRegistration is the environment's registration in the cell, or nil when there is none.
+func currentRegistration(ctx context.Context, w client.Client, nsName string) (*loopruntimev1.EnvironmentRegistration, error) {
 	reg := &loopruntimev1.EnvironmentRegistration{}
 	err := w.Get(ctx, client.ObjectKey{Namespace: constants.NamespacePlatformSystem, Name: registrationName(nsName)}, reg)
 	if apierrors.IsNotFound(err) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read registration %s: %w", nsName, err)
+		return nil, fmt.Errorf("read registration %s: %w", nsName, err)
+	}
+	return reg, nil
+}
+
+// pinnedUID is the UID the registration pins for the namespace, or "" when it names none.
+func pinnedUID(reg *loopruntimev1.EnvironmentRegistration, nsName string) string {
+	if reg == nil {
+		return ""
 	}
 	for _, n := range reg.Spec.Namespaces {
 		if n.Name == nsName {
-			return n.UID, nil
+			return n.UID
 		}
 	}
-	return "", nil
+	return ""
+}
+
+// errEnvironmentDeleted is an environment whose deletion the API recorded, or whose
+// registration in the cell holds a tombstone that covers the record's epoch: nothing is
+// provisioned for it again.
+var errEnvironmentDeleted = errors.New("environment deleted")
+
+// tombstoneCells writes the deletion's tombstone on the environment's registration in every
+// cell the deletion names, creating a registration that holds only the tombstone where a cell
+// has none, and raising the one a cell holds. Nothing else of a registration changes, and a
+// tombstone at a newer key stays.
+func (r *EnvironmentReconciler) tombstoneCells(ctx context.Context, nsName string, block *loopruntimev1.EnvironmentDelivery) error {
+	if r.RegistryWriters == nil {
+		return fmt.Errorf("the environment's deletion names cells %v and the tenant controller has no registry writer client", block.Deletion.Cells)
+	}
+	del := block.Deletion
+	tomb := &loopruntimev1.EnvironmentTombstone{DeletedUpToEpoch: del.Epoch, DeletedAtRevision: del.Revision}
+	var errs []error
+	for _, cellID := range del.Cells {
+		if err := r.tombstoneCell(ctx, cellID, nsName, block, tomb); err != nil {
+			errs = append(errs, fmt.Errorf("cell %s: %w", cellID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *EnvironmentReconciler) tombstoneCell(ctx context.Context, cellID, nsName string, block *loopruntimev1.EnvironmentDelivery, tomb *loopruntimev1.EnvironmentTombstone) error {
+	w, err := r.RegistryWriters.RegistryWriterFor(ctx, cellID)
+	if err != nil {
+		return fmt.Errorf("registry writer client: %w", err)
+	}
+	reg, err := currentRegistration(ctx, w, nsName)
+	if err != nil {
+		return err
+	}
+	if reg == nil {
+		reg = &loopruntimev1.EnvironmentRegistration{
+			ObjectMeta: metav1.ObjectMeta{Namespace: constants.NamespacePlatformSystem, Name: registrationName(nsName)},
+			Spec: loopruntimev1.EnvironmentRegistrationSpec{
+				Identity: block.Identity, CellID: cellID, Epoch: tomb.DeletedUpToEpoch,
+				ExecutionProfile: block.ExecutionProfile, Limits: block.Limits, References: block.References,
+				Tombstone: tomb.DeepCopy(),
+			},
+		}
+		if err := w.Create(ctx, reg); err != nil {
+			return fmt.Errorf("create the tombstone registration %s: %w", reg.Name, err)
+		}
+		return nil
+	}
+	if !reg.Spec.Tombstone.Below(tomb.DeletedUpToEpoch, tomb.DeletedAtRevision) {
+		return nil
+	}
+	raised := reg.DeepCopy()
+	raised.Spec.Tombstone = tomb.DeepCopy()
+	if err := w.Update(ctx, raised); err != nil {
+		return fmt.Errorf("write the tombstone on registration %s: %w", reg.Name, err)
+	}
+	return nil
 }
 
 // ensureAppServiceAccount creates the ServiceAccount the environment's pods run as, as the
@@ -289,11 +386,32 @@ func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, n
 	if err != nil {
 		return nil, fmt.Errorf("cell %s: registry writer client: %w", cellID, err)
 	}
-	pinned, err := pinnedUID(ctx, w, nsName)
+	current, err := currentRegistration(ctx, w, nsName)
 	if err != nil {
 		return nil, err
 	}
-	ns, err := ensureDeliveryNamespace(ctx, w, nsName, pinned, deliveryNamespaceLabels(tenantName, block))
+	// A tombstone covering the record's epoch is the environment's deletion: the record read is
+	// stale, and nothing is created again (the cell's admission refuses the namespace too).
+	if current != nil && current.Spec.Tombstone.Covers(block.PlacementEpoch) {
+		return nil, fmt.Errorf("%w: the registration %s in cell %s holds a tombstone up to epoch %d and the record is at epoch %d",
+			errEnvironmentDeleted, current.Name, cellID, current.Spec.Tombstone.DeletedUpToEpoch, block.PlacementEpoch)
+	}
+	// The registration comes before the namespace, so a delivery namespace never exists without
+	// a registration of its environment: the cell's policies decide a write to it against the
+	// registration. Until the namespace exists the registration names the ones it already did,
+	// none on the first pass, and authorizes nothing new.
+	labels := deliveryNamespaceLabels(tenantName, block)
+	if err := namespaceNotTaken(ctx, w, nsName, pinnedUID(current, nsName), labels); err != nil {
+		return nil, err
+	}
+	var named []loopruntimev1.AuthorizedNamespace
+	if current != nil {
+		named = current.Spec.Namespaces
+	}
+	if _, err := writeRegistration(ctx, w, nsName, registrationSpec(block, named)); err != nil {
+		return nil, err
+	}
+	ns, err := ensureDeliveryNamespace(ctx, w, nsName, pinnedUID(current, nsName), labels)
 	if err != nil {
 		return nil, err
 	}
@@ -314,9 +432,24 @@ func (r *EnvironmentReconciler) provisionDelivery(ctx context.Context, cellID, n
 // in its conditions. A namespace taken by another writer and a record behind the cell's
 // registration are reported and not retried: they change only when someone acts on them.
 func (r *EnvironmentReconciler) reconcileDelivered(ctx context.Context, env, base *loopruntimev1.Environment, cellID, nsName, tenantName string, block *loopruntimev1.EnvironmentDelivery) (ctrl.Result, error) {
-	ns, err := r.provisionDelivery(ctx, cellID, nsName, tenantName, block)
 	gen := env.Generation
+	if block.Deletion != nil {
+		err := r.tombstoneCells(ctx, nsName, block)
+		msg := fmt.Sprintf("the API is deleting the environment: tombstone at epoch %d, revision %d, in cells %v", block.Deletion.Epoch, block.Deletion.Revision, block.Deletion.Cells)
+		if err != nil {
+			msg = err.Error()
+		}
+		conditions.SetCondition(&env.Status.Conditions, conditions.TypeEnvNamespaceReady, metav1.ConditionFalse, ReasonEnvironmentDeleted, msg, gen)
+		env.Status.ObservedGeneration = gen
+		if statusErr := r.patchStatus(ctx, env, base); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, err
+	}
+	ns, err := r.provisionDelivery(ctx, cellID, nsName, tenantName, block)
 	switch {
+	case errors.Is(err, errEnvironmentDeleted):
+		conditions.SetCondition(&env.Status.Conditions, conditions.TypeEnvNamespaceReady, metav1.ConditionFalse, ReasonEnvironmentDeleted, err.Error(), gen)
 	case errors.Is(err, errNamespaceTaken):
 		conditions.SetCondition(&env.Status.Conditions, conditions.TypeEnvNamespaceReady, metav1.ConditionFalse, ReasonNamespaceTaken, err.Error(), gen)
 	case errors.Is(err, errEpochBehind):
@@ -346,7 +479,7 @@ func (r *EnvironmentReconciler) reconcileDelivered(ctx context.Context, env, bas
 	if statusErr := r.patchStatus(ctx, env, base); statusErr != nil {
 		return ctrl.Result{}, statusErr
 	}
-	if errors.Is(err, errNamespaceTaken) || errors.Is(err, errEpochBehind) {
+	if errors.Is(err, errNamespaceTaken) || errors.Is(err, errEpochBehind) || errors.Is(err, errEnvironmentDeleted) {
 		return ctrl.Result{}, nil
 	}
 	if err != nil {

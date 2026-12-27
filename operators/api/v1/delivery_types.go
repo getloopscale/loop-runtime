@@ -73,6 +73,20 @@ type EnvironmentTombstone struct {
 	DeletedAtRevision int64 `json:"deletedAtRevision,omitempty"`
 }
 
+// Covers reports whether the tombstone deletes the environment at epoch.
+func (t *EnvironmentTombstone) Covers(epoch int64) bool {
+	return t != nil && t.DeletedUpToEpoch >= epoch
+}
+
+// Below reports whether the tombstone's key is older than (epoch, revision): no tombstone is
+// below every key.
+func (t *EnvironmentTombstone) Below(epoch, revision int64) bool {
+	if t == nil {
+		return true
+	}
+	return t.DeletedUpToEpoch < epoch || (t.DeletedUpToEpoch == epoch && t.DeletedAtRevision < revision)
+}
+
 // ExecutionProfile is how the environment's pods run on the cell.
 type ExecutionProfile struct {
 	// ServiceAccountName is the ServiceAccount every pod of the environment

@@ -42,6 +42,18 @@ spec:
         object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]))
       message: "The garbage collector only removes finalizers from a registration or a parameter."
       reason: Forbidden
+    # A registration's tombstone is the environment's deletion: once written it stays, and its
+    # key (deletedUpToEpoch, then deletedAtRevision) never goes back, so a stale write of the
+    # registry writer cannot bring a deleted environment back.
+    - expression: >-
+        request.operation != 'UPDATE' || request.kind.kind != 'EnvironmentRegistration' ||
+        !has(oldObject.spec.tombstone) ||
+        (has(object.spec.tombstone) &&
+        (object.spec.tombstone.deletedUpToEpoch > oldObject.spec.tombstone.deletedUpToEpoch ||
+        (object.spec.tombstone.deletedUpToEpoch == oldObject.spec.tombstone.deletedUpToEpoch &&
+        object.spec.tombstone.?deletedAtRevision.orValue(0) >= oldObject.spec.tombstone.?deletedAtRevision.orValue(0))))
+      message: "A registration keeps its tombstone, and no write lowers its key."
+      reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -113,6 +125,55 @@ metadata:
   name: loop-runtime-delivery-namespaces
 spec:
   policyName: loop-runtime-delivery-namespaces
+  validationActions: [Deny]
+---
+# No delivery namespace is created for an environment whose registration holds a tombstone that
+# covers the registration's epoch: the environment was deleted in the cell, and a namespace
+# created again would be left behind once the API forgets the environment. The tenant
+# controller reads the tombstone before it creates the namespace; this policy also refuses a
+# stale or concurrent write. The binding takes every registration of the platform namespace as
+# a parameter, and the namespace must pass against each one; only the registration of the
+# namespace's own environment can refuse it. The registry writer writes a registration before
+# its namespace, so a delivery namespace always has one.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-delivery-namespace-tombstone
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: EnvironmentRegistration
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: delivery-namespaces
+      expression: "has(object.metadata.labels) && '{{ $label }}' in object.metadata.labels"
+  validations:
+    - expression: >-
+        params.spec.identity.environmentUID !=
+        object.metadata.?labels.orValue({})[?'runtime.getloopscale.com/environment'].orValue('') ||
+        !has(params.spec.tombstone) || params.spec.tombstone.deletedUpToEpoch < params.spec.epoch
+      messageExpression: >-
+        'The environment ' + params.spec.identity.environmentUID + ' is deleted in this cell (registration ' +
+        params.metadata.name + ' holds a tombstone up to epoch ' + string(params.spec.tombstone.deletedUpToEpoch) +
+        '): no delivery namespace is created for it again.'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-delivery-namespace-tombstone
+spec:
+  policyName: loop-runtime-delivery-namespace-tombstone
+  paramRef:
+    namespace: loop-runtime-system
+    selector: {}
+    parameterNotFoundAction: Allow
   validationActions: [Deny]
 ---
 # The registry writer creates the tenant NetworkPolicies of a delivery namespace

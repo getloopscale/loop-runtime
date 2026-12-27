@@ -304,7 +304,9 @@ func TestMutationsAreCaught(t *testing.T) {
 		{Name: "the update drops what the registry holds beyond the record", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.Tombstone = nil"}},
 			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
-			Cause:    "want the one recorded, up to epoch 1"},
+			// loop-runtime-cell-registry-writes (vap-cell-registry.yaml) refuses every update that
+			// removes a tombstone, so the dropped tombstone never reaches the registration.
+			Cause: "ValidatingAdmissionPolicy 'loop-runtime-cell-registry-writes' with binding 'loop-runtime-cell-registry-writes' denied request: A registration keeps its tombstone, and no write lowers its key."},
 		{Name: "the update drops the restore generation the registry holds", Edits: []mutationtest.Edit{
 			{File: deliveryController, From: "next := reg.DeepCopy()", To: "next := reg.DeepCopy()\n\tnext.Spec.RestoreGeneration = 0"}},
 			CaughtBy: []string{"TestTenantControllerUpdatesTheRegistrationItReads"},
@@ -382,5 +384,29 @@ func TestMutationsAreCaught(t *testing.T) {
 			{File: crdForwardTemplate, From: `operations: ["CREATE", "UPDATE"]`, To: `operations: ["CREATE", "UPDATE", "DELETE"]`}},
 			CaughtBy: []string{"TestPoliciesThatReadObjectAdmitADelete"},
 			Cause:    "no such key: spec"},
+		{Name: "the tenant controller provisions under a tombstone that covers the record", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if current != nil && current.Spec.Tombstone.Covers(block.PlacementEpoch) {", To: "if false {"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "a stale record under the tombstone"},
+		{Name: "a cell that never had the environment gets no tombstone", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "\tif reg == nil {\n\t\treg = &loopruntimev1.EnvironmentRegistration{", To: "\tif reg == nil {\n\t\treturn nil\n\t\treg = &loopruntimev1.EnvironmentRegistration{"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "the registration:"},
+		{Name: "an older deletion marker lowers the tombstone", Edits: []mutationtest.Edit{
+			{File: deliveryController, From: "if !reg.Spec.Tombstone.Below(tomb.DeletedUpToEpoch, tomb.DeletedAtRevision) {\n\t\treturn nil\n\t}", To: ""}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "keeps its tombstone"},
+		{Name: "a delivery namespace is created under its registration's tombstone", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "!has(params.spec.tombstone) || params.spec.tombstone.deletedUpToEpoch < params.spec.epoch", To: "true"}},
+			CaughtBy: []string{"TestADeletionTombstonesACellThatNeverHadTheEnvironment"},
+			Cause:    "want a refusal by loop-runtime-delivery-namespace-tombstone"},
+		{Name: "the registry writer lowers or removes a tombstone", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "        request.operation != 'UPDATE' || request.kind.kind != 'EnvironmentRegistration' ||\n        !has(oldObject.spec.tombstone) ||", To: "        true ||"}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "keeps its tombstone"},
+		{Name: "the registry writer lowers a tombstone's revision", Edits: []mutationtest.Edit{
+			{File: registryTemplate, From: "object.spec.tombstone.?deletedAtRevision.orValue(0) >= oldObject.spec.tombstone.?deletedAtRevision.orValue(0)", To: "true"}},
+			CaughtBy: []string{"TestADeletionTombstonesTheRegistrationTheCellHolds"},
+			Cause:    "lowers the tombstone's revision"},
 	})
 }

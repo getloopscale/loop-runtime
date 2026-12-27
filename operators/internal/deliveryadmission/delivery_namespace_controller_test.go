@@ -455,7 +455,8 @@ func TestTheTenantControllerCreatesTheServiceAccountThePodsRunAs(t *testing.T) {
 }
 
 // A ServiceAccount under the profile's name that mounts a token is not the environment's:
-// the tenant controller does not register the environment over it.
+// the tenant controller does not register the namespace over it. The registration it wrote
+// before the namespace names none, and so authorizes nothing there.
 func TestTheTenantControllerRegistersNoEnvironmentOverAServiceAccountThatMountsAToken(t *testing.T) {
 	c := startCell(t)
 	c.waitForPolicies(t)
@@ -469,8 +470,18 @@ func TestTheTenantControllerRegistersNoEnvironmentOverAServiceAccountThatMountsA
 	if _, err := tc.reconcile(t); err == nil || !strings.Contains(err.Error(), "mounts a token or holds a Secret") {
 		t.Errorf("reconcile over a ServiceAccount that mounts a token: %v, want it refused", err)
 	}
-	if _, err := registrationOf(t, c); !apierrors.IsNotFound(err) {
-		t.Errorf("the registration was read with %v, want it never written over that ServiceAccount", err)
+	reg, err := registrationOf(t, c)
+	if err != nil {
+		t.Fatalf("the registration written before the namespace: %v", err)
+	}
+	if len(reg.Spec.Namespaces) != 0 {
+		t.Errorf("the registration names %v over that ServiceAccount, want no namespace", reg.Spec.Namespaces)
+	}
+	// The cell's policies read what they authorize from the namespace's CellEnvironment, which
+	// the tenant controller derives only from a registration that names the namespace.
+	param := &loopruntimev1.CellEnvironment{}
+	if err := c.admin.Get(context.Background(), client.ObjectKey{Namespace: deliveredNamespace, Name: loopruntimev1.CellEnvironmentParameterName}, param); !apierrors.IsNotFound(err) {
+		t.Errorf("the CellEnvironment of the namespace was read with %v, want none over that ServiceAccount", err)
 	}
 }
 
