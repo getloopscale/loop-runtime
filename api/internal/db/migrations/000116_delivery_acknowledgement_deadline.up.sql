@@ -44,7 +44,7 @@
 -- command still pending and leaves any other as the agent left it.
 --
 -- Errors as in 000092, 000106 and 000107. New:
---   LD035 the operation's revision has no apply command for its cell
+--   LD039 the operation's revision has no apply command for its cell
 
 BEGIN;
 
@@ -256,7 +256,7 @@ BEGIN
     FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'revision % of environment % has no apply command for cell %', rev.revision,
-            p_environment_uid, rev.cell_id USING ERRCODE = 'LD035';
+            p_environment_uid, rev.cell_id USING ERRCODE = 'LD039';
     END IF;
     IF cmd.state = 'acknowledged' THEN
         RETURN QUERY SELECT 'acknowledged'::text, op.operation_id, op.revision,

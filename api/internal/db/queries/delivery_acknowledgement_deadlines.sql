@@ -32,7 +32,8 @@ WHERE e.tenant_id = @tenant_id AND e.environment_uid = @environment_uid;
 -- tenantpredicate:exempt
 -- name: FailDeliveryOnDeliveryDeadline :one
 -- Worker pool, across tenants: ends the operation by its delivery deadline, or says why
--- not. Raises LD001, LD006, LD020, LD030 or LD035.
+-- not. Raises LD001, LD006, LD020, LD030, LD035 (outside READ COMMITTED, 000113), LD036 or
+-- LD037 (the deploy's release, 000114) or LD039.
 SELECT f.outcome::text AS outcome, f.operation_id::uuid AS operation_id, f.revision::bigint AS revision,
     f.reason::text AS reason
 FROM delivery_fail_on_delivery_deadline(@environment_uid::uuid, @operation_id::uuid, @budget_seconds::float8)

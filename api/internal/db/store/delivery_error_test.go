@@ -52,3 +52,17 @@ func TestDeliveryErrorNamesARecoveringEnvironment(t *testing.T) {
 		t.Errorf("LD020 counted as malformed: %v", err)
 	}
 }
+
+// Migration 000113's refusal of a terminal transition outside READ COMMITTED (LD035) is not
+// a revision without an apply command (LD039): a caller that took one for the other would
+// report a missing command for a transaction it should run again.
+func TestDeliveryErrorKeepsTheIsolationRefusalApartFromAMissingApplyCommand(t *testing.T) {
+	isolation := deliveryError("finish", fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "LD035", Message: "m"}))
+	if errors.Is(isolation, ports.ErrDeliveryNoApplyCommand) {
+		t.Errorf("LD035 = %v, taken for a missing apply command", isolation)
+	}
+	missing := deliveryError("fail", fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "LD039", Message: "m"}))
+	if !errors.Is(missing, ports.ErrDeliveryNoApplyCommand) {
+		t.Errorf("LD039 = %v, want ErrDeliveryNoApplyCommand", missing)
+	}
+}

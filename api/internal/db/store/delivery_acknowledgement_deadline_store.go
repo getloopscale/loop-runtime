@@ -56,7 +56,8 @@ func (o *PostgresDeliveryOutbox) readDeliveryDeadline(ctx context.Context, tenan
 }
 
 // FailOnDeliveryDeadline ends the operation as failed when its delivery deadline is spent,
-// on the worker pool, across tenants, in a statement the database commits.
+// on the worker pool, across tenants. The failure is a terminal transition, so it runs and
+// is repeated as InDeliveryWorkerTransaction says.
 func (o *PostgresDeliveryOutbox) FailOnDeliveryDeadline(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error) {
 	envUID, err := parseDeliveryUUID("environment", environmentUID)
 	if err != nil {
@@ -76,8 +77,10 @@ func (o *PostgresDeliveryOutbox) FailOnDeliveryDeadline(ctx context.Context, env
 	if err != nil {
 		return ports.DeliveryDecision{}, err
 	}
-	row, err := generated.New().FailDeliveryOnDeliveryDeadline(ctx, pool, generated.FailDeliveryOnDeliveryDeadlineParams{
-		EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: budget.Seconds(),
+	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.FailDeliveryOnDeliveryDeadlineRow, error) {
+		return generated.New().FailDeliveryOnDeliveryDeadline(ctx, tx, generated.FailDeliveryOnDeliveryDeadlineParams{
+			EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: budget.Seconds(),
+		})
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)

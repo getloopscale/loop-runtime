@@ -201,6 +201,12 @@ func TestAnOperationFailsByItsDeliveryDeadlineOnceItIsSpent(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "deploy.failed" || evs[0].Payload["reason_code"] != "DELIVERY_TIMEOUT" {
 		t.Fatalf("events = %+v, want one deploy.failed with DELIVERY_TIMEOUT", evs)
 	}
+	// The deploy's release fails with it (migration 000114), by way of PENDING.
+	var release string
+	if err := f.admin.QueryRow(context.Background(), `SELECT status FROM releases WHERE id = $1`,
+		releaseOf(env, "ackdl-spent")).Scan(&release); err != nil || release != "SYNC_FAILED" {
+		t.Fatalf("release after the failure = %q, %v; want SYNC_FAILED", release, err)
+	}
 	if c := f.commandState(t, env, claimed[0].ID); c.State != ports.DeliveryCommandFailed {
 		t.Fatalf("command after the failure = %+v, want failed", c)
 	}
@@ -431,4 +437,36 @@ func TestTheDeliveryDeadlineIsWrittenOnlyByTheFunctions(t *testing.T) {
 		t.Errorf("loop_runtime_api failed an operation by the deadline: %v, want permission denied", err)
 	}
 	f.wantDelivery(t, env, 0, 1, true)
+}
+
+// The failure is a terminal transition, which migration 000113 refuses outside READ
+// COMMITTED: it runs in a worker transaction of its own under READ COMMITTED even when the
+// worker's sessions default to REPEATABLE READ.
+func TestTheDeliveryDeadlineFailureRunsUnderReadCommitted(t *testing.T) {
+	f := newAckDeadlineFixture(t)
+	env, op := f.pending(t, "ackdl-isolation", "cell-0")
+	f.claim(t, "cell-0")
+	s := uuid.NewString()
+	f.observe(t, "cell-0", s, 1)
+	f.elapse(t, "cell-0", deliveryBudget+time.Second)
+	f.observe(t, "cell-0", s, 2)
+	ctx := context.Background()
+	if _, err := f.admin.Exec(ctx, `ALTER ROLE loop_runtime_worker SET default_transaction_isolation = 'repeatable read'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := f.admin.Exec(context.Background(), `ALTER ROLE loop_runtime_worker RESET default_transaction_isolation`); err != nil {
+			t.Errorf("reset the worker's isolation: %v", err)
+		}
+	})
+	// The connections opened before the role changed keep the old default.
+	f.worker.Reset()
+	var def string
+	if err := f.worker.QueryRow(ctx, `SHOW default_transaction_isolation`).Scan(&def); err != nil || def != "repeatable read" {
+		t.Fatalf("the worker's default isolation = %q, %v; want repeatable read", def, err)
+	}
+	f.fail(t, env, op, ports.DeliveryDecisionFailed)
+	if state, code := f.operationState(t, env, op); state != "failed" || code != "DELIVERY_TIMEOUT" {
+		t.Fatalf("operation = %s %s, want failed DELIVERY_TIMEOUT", state, code)
+	}
 }

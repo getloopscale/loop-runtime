@@ -93,7 +93,8 @@ type FailDeliveryOnDeliveryDeadlineRow struct {
 
 // tenantpredicate:exempt
 // Worker pool, across tenants: ends the operation by its delivery deadline, or says why
-// not. Raises LD001, LD006, LD020, LD030 or LD035.
+// not. Raises LD001, LD006, LD020, LD030, LD035 (outside READ COMMITTED, 000113), LD036 or
+// LD037 (the deploy's release, 000114) or LD039.
 func (q *Queries) FailDeliveryOnDeliveryDeadline(ctx context.Context, db DBTX, arg FailDeliveryOnDeliveryDeadlineParams) (FailDeliveryOnDeliveryDeadlineRow, error) {
 	row := db.QueryRow(ctx, failDeliveryOnDeliveryDeadline, arg.EnvironmentUid, arg.OperationID, arg.BudgetSeconds)
 	var i FailDeliveryOnDeliveryDeadlineRow

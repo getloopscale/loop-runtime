@@ -981,7 +981,7 @@ BEGIN
     FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'revision % of environment % has no apply command for cell %', rev.revision,
-            p_environment_uid, rev.cell_id USING ERRCODE = 'LD035';
+            p_environment_uid, rev.cell_id USING ERRCODE = 'LD039';
     END IF;
     IF cmd.state = 'acknowledged' THEN
         RETURN QUERY SELECT 'acknowledged'::text, op.operation_id, op.revision,
