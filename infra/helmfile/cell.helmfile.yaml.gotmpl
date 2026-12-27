@@ -528,9 +528,32 @@ releases:
       - cosign-system/policy-controller
       # The cell operator's read of the router replicas is a Role in Traefik's namespace.
       - traefik/traefik
+      # The cell's delivery identity is an Issuer and a Certificate (cellIdentity, #1094).
+      - cert-manager/cert-manager
     values:
       - ../../charts/loop-runtime-admission-policies/values.yaml
       - priorityClassName: {{ $platformPriorityClass }}
+{{- with .Values | get "cellIdentity" dict }}
+{{- $cell := env "LOOP_RUNTIME_CELL_CONTEXT" | regexFind "cell-[0-9]+$" }}
+{{- if and .enabled $cell (has $cell (.cells | default list)) }}
+      # The cell delivers by operator (#1094): its delivery agent claims the cell's commands
+      # from core's cell gateway, with the client certificate cert-manager gets for it from
+      # OpenBao. The gateway's name on the cell is the selectorless Service
+      # infra/staging/cell-identity.sh points at core's nodes, under the name its certificate
+      # carries.
+      - cellDelivery:
+          agent:
+            enabled: true
+            cellID: {{ $cell }}
+            gatewayURL: {{ printf "https://loop-runtime-cell-gateway.loop-runtime-system.svc:%v" (.gatewayPort | default 8443) | quote }}
+            image:
+              registry: {{ required "platformImages.registry is not set" $.Values.platformImages.registry | trimSuffix "/" | quote }}
+              tag: {{ required "platformImages.tags.loopruntime-cell-operator is not set" (index $.Values.platformImages.tags "loopruntime-cell-operator") | quote }}
+            identity:
+              enabled: true
+              trustDomain: {{ required "cellIdentity.trustDomain is not set" .trustDomain | quote }}
+{{- end }}
+{{- end }}
 {{- if eq (.Values | get "clusterTopology" "single-cluster") "multi-cluster" }}
       # B64 (end-to-end-deploy-validation-plan T2.3) — standalone-multi uses
       # prometheus-community/prometheus (no Operator CRDs). Disable PrometheusRule.
