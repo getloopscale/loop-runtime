@@ -46,6 +46,7 @@ LEFT_OUT=(
   "openbao-provisioning: the journey acts as OpenBao's root, and preprod revokes the root token once the initialisation is done (infra/preprod/openbao-init.sh)"
   "cell-identity: preprod's cells get no delivery identity yet: its OpenBao has no cellIdentity until the JWT mounts read the clusters' OIDC discovery (#1641)"
   "cell-barrier: no preprod cell delivers by operator yet, so none serves the write barrier (#1296); the cell helmfile turns it on with cells[].delivery"
+  "cell-operator-deploy: no preprod cell delivers by operator yet, so no environment there is registered for delivery (#1062)"
 )
 BILLING="${VALIDATE_BILLING:-off}"
 ONLY_JOURNEY=""
