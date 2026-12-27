@@ -276,7 +276,7 @@ var mutants = []mutationtest.Mutant{
 		CaughtBy: []string{"TestAnAbandonedCandidateLeavesTheConfirmedReplicasOnASharedRoot"},
 		Cause:    "confirm revision 1"},
 	{Name: "the replaced instance is retired before the routers serve the new one", Edits: []mutationtest.Edit{
-		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, reconcile.Result{}, error(nil); !converged || err != nil {"}},
+		{File: "routeprobe.go", From: "if converged, res, err := a.routesConverged(ctx, release, served, servedErr); !converged || err != nil {", To: "if converged, res, err := true, (reconcile.Result{}), error(nil); !converged || err != nil {"}},
 		CaughtBy: []string{"TestTheReplacedInstanceIsRetiredOnlyOnceTheRouteServesTheNewOne", "TestNoProbeRetiresNothing"},
 		Cause:    "want Retained"},
 	{Name: "a route the routers do not serve yet is taken for converged", Edits: []mutationtest.Edit{

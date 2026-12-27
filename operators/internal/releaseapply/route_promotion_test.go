@@ -281,4 +281,8 @@ func TestADeadlineOfAnEarlierRevisionDoesNotCount(t *testing.T) {
 	}
 	pass("the first pass of the confirmed revision 3")
 	routeConverged(t, read(t, key), metav1.ConditionFalse, releaseapply.ReasonRouteConverging)
+	// The condition the first pass wrote keeps the time revision 2's went False, if it was
+	// not dropped: the next pass would then find the deadline run out at once.
+	pass("a second pass of revision 3 within its deadline")
+	routeConverged(t, read(t, key), metav1.ConditionFalse, releaseapply.ReasonRouteConverging)
 }
