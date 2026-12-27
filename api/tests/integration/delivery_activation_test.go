@@ -416,7 +416,7 @@ func TestTheEffectsOfAnActivationStayQueuedWhenTheirDeleteFails(t *testing.T) {
 	before := deploys()
 	drop := f.failDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+env.UID+"'::uuid")
 	c := f.effectsConsumer()
-	c.Batch, c.CallbackTimeout, c.Lease = 1, 100*time.Millisecond, time.Second
+	c.Batch, c.CallbackTimeout, c.DeleteTimeout, c.Lease = 1, 100*time.Millisecond, 200*time.Millisecond, time.Second
 	if _, err := c.Pass(context.Background()); err == nil {
 		t.Fatal("an effects pass whose delete failed reported no error")
 	}
@@ -462,7 +462,7 @@ func TestAFailedDeleteLeavesTheRestOfItsClaimToRun(t *testing.T) {
 	captureReleaseActivated(t)
 	f.failDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+failing.UID+"'::uuid")
 	c := f.effectsConsumer()
-	c.Batch, c.CallbackTimeout, c.Lease = 2, 100*time.Millisecond, time.Second
+	c.Batch, c.CallbackTimeout, c.DeleteTimeout, c.Lease = 2, 100*time.Millisecond, 200*time.Millisecond, time.Second
 	if _, err := c.Pass(context.Background()); err == nil || !strings.Contains(err.Error(), "delete refused by the test") {
 		t.Fatalf("effects pass = %v, want the refused delete", err)
 	}
@@ -522,7 +522,7 @@ func TestAClaimTakesAtMostItsBatchOldestFirst(t *testing.T) {
 	t.Cleanup(pool.Close)
 	queue := &store.PostgresDeliveryActivationEffects{DB: &db.PgxAdapter{Pool: pool}}
 	var ran []int
-	n, err := queue.Consume(ctx, 5, time.Minute, func(e store.DeliveryActivationEffect) {
+	n, err := queue.Consume(ctx, 5, time.Minute, 10*time.Second, func(e store.DeliveryActivationEffect) {
 		if i, ok := order[e.EnvironmentUID]; ok {
 			ran = append(ran, i)
 		}
@@ -561,6 +561,71 @@ func TestAStoppedConsumerDeletesTheActivationWhoseEffectsRan(t *testing.T) {
 	}
 	if n := f.queuedEffects(t, env); n != 0 {
 		t.Fatalf("effects left after a consumer stopped during their callback = %d, want 0", n)
+	}
+}
+
+// A delete that outruns its timeout gives up: the activation stays claimed for the next
+// claim, and the consumer does not hold the claim past what the lease allows for.
+func TestADeleteThatOutrunsItsTimeoutLeavesTheActivation(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	env, _, _ := f.certified(t, w, "act-slow-del")
+	wantPass(t, w, env, ports.DeliveryDecisionActivated)
+	captureReleaseActivated(t)
+	f.slowDeletes(t, "delivery_activation_effects", "OLD.environment_uid = '"+env.UID+"'::uuid", 3*time.Second)
+	c := f.effectsConsumer()
+	c.Batch, c.CallbackTimeout, c.DeleteTimeout, c.Lease = 1, 100*time.Millisecond, 200*time.Millisecond, time.Second
+	start := time.Now()
+	if _, err := c.Pass(context.Background()); err == nil {
+		t.Fatal("an effects pass whose delete outran its timeout reported no error")
+	}
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("the pass took %s, want it to give up on the delete after its 200ms", took)
+	}
+	if n := f.queuedEffects(t, env); n != 1 {
+		t.Fatalf("effects queued after a delete that outran its timeout = %d, want the one still there", n)
+	}
+}
+
+// A consumer stopped during a callback finishes that activation and runs no other: the rest
+// of its claim waits for the lease to end and the next claim, so a shutdown does not wait
+// for the whole batch.
+func TestAStoppedConsumerLeavesTheRestOfItsClaim(t *testing.T) {
+	f := newDecisionFixture(t)
+	w := decisionWorker(f)
+	envs := map[string]ports.DeliveryEnvironment{}
+	for _, name := range []string{"act-stop-a", "act-stop-b", "act-stop-c"} {
+		env, _, _ := f.certified(t, w, name)
+		wantPass(t, w, env, ports.DeliveryDecisionActivated)
+		envs[name] = env
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	var ran []string
+	release.RegisterReleaseActivatedCallback(func(_ context.Context, _, _, _, environment string) {
+		ran = append(ran, environment)
+		stop()
+	})
+	t.Cleanup(func() { release.RegisterReleaseActivatedCallback(nil) })
+	c := f.effectsConsumer()
+	c.Batch = 5
+	_, _ = c.Pass(ctx)
+	if len(ran) != 1 {
+		t.Fatalf("callbacks run by a consumer stopped during the first = %v, want that one only", ran)
+	}
+	if _, ours := envs[ran[0]]; !ours {
+		t.Fatalf("the first callback ran %s, want one of %v: the queue held an older activation", ran[0], envs)
+	}
+	left := 0
+	for name, env := range envs {
+		n := f.queuedEffects(t, env)
+		if name == ran[0] && n != 0 {
+			t.Fatalf("%s, whose callback ran, is still queued", name)
+		}
+		left += n
+	}
+	if left != len(envs)-1 {
+		t.Fatalf("activations left after a stop between rows = %d, want %d", left, len(envs)-1)
 	}
 }
 
@@ -1010,11 +1075,24 @@ func (c *activatedCalls) none(t *testing.T, n int) {
 // returns drops the trigger.
 func (f decisionFixture) failDeletes(t *testing.T, table, when string) func() {
 	t.Helper()
+	return f.onDelete(t, table, when, `RAISE EXCEPTION 'delete refused by the test' USING ERRCODE = 'XX000';`)
+}
+
+// slowDeletes holds every delete on table where when holds for wait, then lets it through.
+func (f decisionFixture) slowDeletes(t *testing.T, table, when string, wait time.Duration) func() {
+	t.Helper()
+	return f.onDelete(t, table, when, fmt.Sprintf(`PERFORM pg_sleep(%g); RETURN OLD;`, wait.Seconds()))
+}
+
+// onDelete runs body before every delete on table where when holds, until the returned func
+// or the test's end drops it.
+func (f decisionFixture) onDelete(t *testing.T, table, when, body string) func() {
+	t.Helper()
 	ctx := context.Background()
 	name := "act_fail_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	for _, q := range []string{
 		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
-			BEGIN RAISE EXCEPTION 'delete refused by the test' USING ERRCODE = 'XX000'; END $$`, name),
+			BEGIN %s END $$`, name, body),
 		fmt.Sprintf(`CREATE TRIGGER %s BEFORE DELETE ON %s FOR EACH ROW WHEN (%s) EXECUTE FUNCTION %s()`, name, table, when, name),
 	} {
 		if _, err := f.admin.Exec(ctx, q); err != nil {

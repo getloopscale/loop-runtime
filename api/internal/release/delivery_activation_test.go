@@ -23,7 +23,7 @@ type queuedEffects struct {
 	err     error
 }
 
-func (q *queuedEffects) Consume(_ context.Context, batch int, lease time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error) {
+func (q *queuedEffects) Consume(_ context.Context, batch int, lease, _ time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error) {
 	q.batches = append(q.batches, batch)
 	q.leases = append(q.leases, lease)
 	if q.err != nil {
@@ -83,7 +83,23 @@ func TestADeliveryEffectsPassRefusesALeaseShorterThanItsCallbacks(t *testing.T) 
 	if want := []time.Duration{DefaultDeliveryEffectsLease}; len(q.leases) != 1 || q.leases[0] != want[0] {
 		t.Fatalf("leases claimed = %v, want %v", q.leases, want)
 	}
-	if DefaultDeliveryEffectsLease <= time.Duration(DefaultDeliveryEffectsBatch)*DefaultDeliveryEffectsCallbackTimeout {
-		t.Fatalf("the default lease %s does not outlast %d callbacks of %s", DefaultDeliveryEffectsLease, DefaultDeliveryEffectsBatch, DefaultDeliveryEffectsCallbackTimeout)
+	if DefaultDeliveryEffectsLease <= time.Duration(DefaultDeliveryEffectsBatch)*(DefaultDeliveryEffectsCallbackTimeout+DefaultDeliveryEffectsDeleteTimeout) {
+		t.Fatalf("the default lease %s does not outlast %d callbacks of %s and their deletes of %s", DefaultDeliveryEffectsLease, DefaultDeliveryEffectsBatch, DefaultDeliveryEffectsCallbackTimeout, DefaultDeliveryEffectsDeleteTimeout)
+	}
+}
+
+// A claim lasts for its callbacks and for their deletes: a lease that outlasts the callbacks
+// alone ends while the last delete may still run, and another consumer would claim the
+// activation and run its callback again.
+func TestADeliveryEffectsPassRefusesALeaseThatItsDeletesOutlast(t *testing.T) {
+	const batch, timeout = 2, time.Second
+	need := batch * (timeout + DefaultDeliveryEffectsDeleteTimeout)
+	q := &queuedEffects{left: 1}
+	short := batch*timeout + (need-batch*timeout)/2
+	if _, err := (&DeliveryActivationEffects{Queue: q, Batch: batch, CallbackTimeout: timeout, Lease: short}).Pass(context.Background()); err == nil || len(q.batches) != 0 {
+		t.Fatalf("pass with a lease of %s, over %d callbacks of %s but under their deletes = %v after %d claims, want a refusal before any", short, batch, timeout, err, len(q.batches))
+	}
+	if _, err := (&DeliveryActivationEffects{Queue: q, Batch: batch, CallbackTimeout: timeout, Lease: need + time.Second}).Pass(context.Background()); err != nil {
+		t.Fatalf("pass with a lease of %s: %v", need+time.Second, err)
 	}
 }

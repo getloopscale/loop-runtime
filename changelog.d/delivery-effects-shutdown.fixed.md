@@ -1,0 +1,1 @@
+The consumer of a delivered deploy's effects stops between activations when it shuts down, instead of running the rest of its batch, and refuses a lease that its callbacks and their deletes would outlast. A delete that outruns its timeout leaves the activation for the next claim. (#1664)

@@ -73,7 +73,7 @@ func (a DeliveryActivation) AnnounceDeliveryActivation(ctx context.Context, tx d
 
 // DeliveryEffectsQueue is the queue DeliveryActivationEffects consumes.
 type DeliveryEffectsQueue interface {
-	Consume(ctx context.Context, batch int, lease time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error)
+	Consume(ctx context.Context, batch int, lease, deleteTimeout time.Duration, run, deleted func(store.DeliveryActivationEffect)) (int, error)
 }
 
 const (
@@ -84,20 +84,25 @@ const (
 	// DefaultDeliveryEffectsCallbackTimeout bounds one release activated callback, as the
 	// GitOps activation bounds it.
 	DefaultDeliveryEffectsCallbackTimeout = releaseActivatedTimeout
+	// DefaultDeliveryEffectsDeleteTimeout bounds the delete of one activation whose callback
+	// ran; the delete goes on through a shutdown for that long.
+	DefaultDeliveryEffectsDeleteTimeout = 10 * time.Second
 	// DefaultDeliveryEffectsLease is how long a claim holds its activations: the batch's
-	// callbacks, one after the other, end well before it.
+	// callbacks and their deletes, one after the other, end well before it.
 	DefaultDeliveryEffectsLease = 5 * time.Minute
 )
 
 // DeliveryActivationEffects runs the effects of delivery activations outside their
-// transaction: the deploy metrics and the release activated callback, at least once each.
-// Interval, Batch, CallbackTimeout and Lease take their defaults when zero. The lease must
-// outlast a batch of callbacks that each run to their timeout.
+// transaction: the release activated callback at least once, and the deploy metrics at most
+// once, after the activation left the queue. Interval, Batch, CallbackTimeout, DeleteTimeout
+// and Lease take their defaults when zero. The lease must outlast a batch of callbacks that
+// each run to their timeout, each followed by its delete run to its timeout.
 type DeliveryActivationEffects struct {
 	Queue           DeliveryEffectsQueue
 	Interval        time.Duration
 	Batch           int
 	CallbackTimeout time.Duration
+	DeleteTimeout   time.Duration
 	Lease           time.Duration
 	Logger          *slog.Logger
 }
@@ -125,22 +130,26 @@ func (c *DeliveryActivationEffects) Start(ctx context.Context) {
 // Pass runs the effects of every activation queued and not claimed, a batch per claim, and
 // returns how many it ran.
 func (c *DeliveryActivationEffects) Pass(ctx context.Context) (int, error) {
-	batch, timeout, lease := c.Batch, c.CallbackTimeout, c.Lease
+	batch, timeout, deleteTimeout, lease := c.Batch, c.CallbackTimeout, c.DeleteTimeout, c.Lease
 	if batch <= 0 {
 		batch = DefaultDeliveryEffectsBatch
 	}
 	if timeout <= 0 {
 		timeout = DefaultDeliveryEffectsCallbackTimeout
 	}
+	if deleteTimeout <= 0 {
+		deleteTimeout = DefaultDeliveryEffectsDeleteTimeout
+	}
 	if lease <= 0 {
 		lease = DefaultDeliveryEffectsLease
 	}
-	if lease <= time.Duration(batch)*timeout {
-		return 0, fmt.Errorf("delivery activation effects: a lease of %s does not outlast %d callbacks of %s: another consumer would run them again", lease, batch, timeout)
+	if lease <= time.Duration(batch)*(timeout+deleteTimeout) {
+		return 0, fmt.Errorf("delivery activation effects: a lease of %s does not outlast %d callbacks of %s, each with a delete of %s: another consumer would run them again",
+			lease, batch, timeout, deleteTimeout)
 	}
 	total := 0
 	for {
-		n, err := c.Queue.Consume(ctx, batch, lease,
+		n, err := c.Queue.Consume(ctx, batch, lease, deleteTimeout,
 			func(e store.DeliveryActivationEffect) { runDeliveryEffects(ctx, e, timeout) }, countDeliveredDeploy)
 		total += n
 		if err != nil {
