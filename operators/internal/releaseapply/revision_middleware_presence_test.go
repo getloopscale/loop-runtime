@@ -80,7 +80,7 @@ func (m *missingMiddlewares) names() []string {
 func TestNoRouteNamesARevisionMiddlewareTheNamespaceDoesNotHold(t *testing.T) {
 	imageA, imageB := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	for what, first := range map[string]func(t *testing.T, ns string) []byte{
-		"the first deploy of a server":                       func(t *testing.T, ns string) []byte { return servedSnapshot(t, ns, imageA) },
+		"the first deploy of a server":                      func(t *testing.T, ns string) []byte { return servedSnapshot(t, ns, imageA) },
 		"a changed workload beside an instance without one": func(t *testing.T, ns string) []byte { return imageSnapshot(t, ns, imageA) },
 	} {
 		t.Run(what, func(t *testing.T) {
