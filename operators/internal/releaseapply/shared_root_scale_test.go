@@ -216,12 +216,10 @@ func TestTheRecordFollowsTheRevisionThatWroteASharedRootLast(t *testing.T) {
 	if by := f.record(t).Roots[workloadRoot].WrittenBy(); by != 2 {
 		t.Fatalf("after the pass of revision 2 the record says revision %d wrote %s, which it shares with revision 1", by, workloadRoot)
 	}
-	for range 2 {
-		// The second Abandon is a Settle that repeats one whose answer was lost: the record
-		// of the restore changes nothing then.
-		if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil && !strings.Contains(err.Error(), "is not the candidate") {
-			t.Fatalf("abandon revision 2: %v", err)
-		}
+	// An Abandon that fails after the restore is recorded runs again in full, and recording
+	// the same pass twice changes nothing (TestThePassOfARevisionIsRecordedOnlyForTheConfirmedOrTheCandidate).
+	if err := f.applier.Abandon(context.Background(), read(t, f.key()), 2); err != nil {
+		t.Fatalf("abandon revision 2: %v", err)
 	}
 	if by := f.record(t).Roots[workloadRoot].WrittenBy(); by != 1 {
 		t.Fatalf("after the restore of revision 1 the record says revision %d wrote %s", by, workloadRoot)
