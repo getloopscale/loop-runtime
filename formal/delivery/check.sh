@@ -102,9 +102,16 @@ group_of() {
         absence-recreate-*|absence-proof-unstable) echo absence-recreate ;;
         *) echo absence-proof ;;
       esac ;;
+    # The checks of StatusVersion that take minutes each have a job of their own, so the
+    # longest job is one check and not their sum: on run 52126706435 the group of the
+    # certification took 430s, 136s, 243s, 68s and 92s in a row, and status-version 485s
+    # and 569s.
     StatusVersion)
       case "$2" in
-        status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
+        status-version-certification-liveness-drops) echo status-version-certification-drops ;;
+        status-version-certification-liveness|status-version-without-reactivation*) echo status-version-certification-liveness ;;
+        status-version-certification*) echo status-version-certification ;;
+        status-version-liveness) echo status-version-liveness ;;
         *) echo status-version ;;
       esac ;;
     ApplyProtection|ApplyProtocol|FieldOwnership) echo apply-protocol ;;
