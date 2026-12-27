@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -149,33 +150,73 @@ func repeatedVariablesInRender(t *testing.T, rendered string) (repeated []string
 	}
 }
 
-func TestNoContainerDeclaresAVariableTwice(t *testing.T) {
-	environments := map[string][]string{
+// localReleaseEnvironments maps each helmfile to the environments its releases are rendered in.
+func localReleaseEnvironments(t *testing.T) map[string][]string {
+	t.Helper()
+	return map[string][]string{
 		"core.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
 		"build.helmfile.yaml.gotmpl":   helmfileEnvironments(t),
 		"cell.helmfile.yaml.gotmpl":    helmfileEnvironments(t),
 		"secrets.helmfile.yaml.gotmpl": {"preprod", "prod", "staging", "vault-local"},
 	}
-	for helmfile, envs := range environments {
+}
+
+type localReleaseRender struct {
+	names    []string
+	rendered string
+}
+
+var (
+	localReleaseRendersMu sync.Mutex
+	localReleaseRenders   = map[string]localReleaseRender{}
+)
+
+// renderLocalReleases renders, once per test process, every release of helmfile in env that
+// installs a chart of this repository (localReleases), with the environment's own values.
+// Every check that reads those renders shares the one render.
+func renderLocalReleases(t *testing.T, helmfile, env string) (names []string, rendered string) {
+	t.Helper()
+	localReleaseRendersMu.Lock()
+	defer localReleaseRendersMu.Unlock()
+	key := helmfile + "/" + env
+	if cached, ok := localReleaseRenders[key]; ok {
+		return cached.names, cached.rendered
+	}
+	names = localReleases(t, helmfile, env)
+	if len(names) == 0 {
+		t.Fatal("no release of this repository's charts: this test checked nothing")
+	}
+	args := []string{"-f", "infra/helmfile/" + helmfile, "-e", env}
+	for _, name := range names {
+		args = append(args, "--selector", "name="+name)
+	}
+	rendered = helmfileRun(t, uniqueEnvOutputs(env), append(args, "template")...)
+	localReleaseRenders[key] = localReleaseRender{names: names, rendered: rendered}
+	return names, rendered
+}
+
+// forEachLocalReleaseRender runs check, as a subtest per helmfile and environment, on the
+// render of that environment's local releases.
+func forEachLocalReleaseRender(t *testing.T, check func(t *testing.T, names []string, rendered string)) {
+	t.Helper()
+	for helmfile, envs := range localReleaseEnvironments(t) {
 		for _, env := range envs {
 			t.Run(strings.TrimSuffix(helmfile, ".helmfile.yaml.gotmpl")+"/"+env, func(t *testing.T) {
-				names := localReleases(t, helmfile, env)
-				if len(names) == 0 {
-					t.Fatal("no release of this repository's charts: this test checked nothing")
-				}
-				args := []string{"-f", "infra/helmfile/" + helmfile, "-e", env}
-				for _, name := range names {
-					args = append(args, "--selector", "name="+name)
-				}
-				rendered := helmfileRun(t, uniqueEnvOutputs(env), append(args, "template")...)
-				repeated, lists := repeatedVariablesInRender(t, rendered)
-				for _, violation := range repeated {
-					t.Error(violation)
-				}
-				t.Logf("%d releases, %d env lists: %s", len(names), lists, strings.Join(names, " "))
+				names, rendered := renderLocalReleases(t, helmfile, env)
+				check(t, names, rendered)
 			})
 		}
 	}
+}
+
+func TestNoContainerDeclaresAVariableTwice(t *testing.T) {
+	forEachLocalReleaseRender(t, func(t *testing.T, names []string, rendered string) {
+		repeated, lists := repeatedVariablesInRender(t, rendered)
+		for _, violation := range repeated {
+			t.Error(violation)
+		}
+		t.Logf("%d releases, %d env lists: %s", len(names), lists, strings.Join(names, " "))
+	})
 }
 
 func TestRepeatedVariableIsFoundInInitContainers(t *testing.T) {
