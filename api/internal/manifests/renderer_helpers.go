@@ -49,6 +49,38 @@ func resourceName(projectID, appName string) string {
 	return fmt.Sprintf("%s-%s", projectID, appName)
 }
 
+// MaxAppObjectName is the longest name of the 63-character objects the renderer makes for an
+// app: the `app` label value, the Services and the certificate Secret, which
+// naming.AppCertSecretName refuses past it.
+const MaxAppObjectName = 63
+
+// longestAppObjectSuffix is the longest suffix the renderer adds to resourceName in a name of
+// at most MaxAppObjectName characters: the canary Service of a server app under progressive
+// delivery.
+const longestAppObjectSuffix = "-canary"
+
+// MaxProjectName is the longest project name that still leaves room for an app of one
+// character in every name of LongestAppObjectName: <project>-<a>-canary.
+const MaxProjectName = MaxAppObjectName - len("-") - 1 - len(longestAppObjectSuffix)
+
+// LongestAppObjectName returns the longest name of at most MaxAppObjectName characters the
+// renderer makes for an app of appType (empty means server) in a project, with or without
+// progressive delivery: <project>-<app> (the `app` label, and the Service of a server), for a
+// server also its certificate Secret tls-<project>-<app>, and under progressive delivery its
+// stable and canary Services. The API refuses an app whose name it makes longer than
+// MaxAppObjectName before anything is rendered (#1428).
+func LongestAppObjectName(project, app, appType string, progressive bool) string {
+	longest := resourceName(project, app)
+	if appType != "" && appType != ServiceTypeServer {
+		return longest
+	}
+	longest = "tls-" + longest
+	if progressive {
+		longest = resourceName(project, app) + longestAppObjectSuffix
+	}
+	return longest
+}
+
 // MaxScaledObjectName is the longest ScaledObject name KEDA 2.21.2 reconciles: it copies the
 // name into a label value (controllers/keda/scaledobject_controller.go,
 // ensureScaledObjectLabel), and a label value holds 63 characters.
