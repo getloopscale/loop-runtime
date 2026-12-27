@@ -208,13 +208,13 @@ func (f *componentFixture) ready(t *testing.T) (*metav1.Condition, loopruntimev1
 func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	t.Helper()
 	ctx, ns := context.Background(), f.release.Namespace
-	dep := &appsv1.Deployment{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep); err != nil {
-		t.Fatal(err)
-	}
+	dep := deploymentOf(t, ns, "app")
 	const hash = "h1"
 	tmpl := *dep.Spec.Template.DeepCopy()
-	tmpl.Labels = map[string]string{"app": "app", appsv1.DefaultDeploymentUniqueLabelKey: hash}
+	tmpl.Labels = map[string]string{appsv1.DefaultDeploymentUniqueLabelKey: hash}
+	for k, v := range dep.Spec.Template.Labels {
+		tmpl.Labels[k] = v
+	}
 	rs := &appsv1.ReplicaSet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-" + hash, Labels: tmpl.Labels,
 			Annotations:     map[string]string{"deployment.kubernetes.io/revision": "1"},
@@ -254,12 +254,9 @@ func (f *componentFixture) rollOut(t *testing.T, server bool) {
 	if !server {
 		return
 	}
-	svc := &corev1.Service{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, svc); err != nil {
-		t.Fatal(err)
-	}
+	svc := serviceOf(t, ns, "app")
 	slice := &discoveryv1.EndpointSlice{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-x", Labels: map[string]string{discoveryv1.LabelServiceName: "app"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "app-x", Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(svc, corev1.SchemeGroupVersion.WithKind("Service"))}},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Ports:       []discoveryv1.EndpointPort{{Name: ptr.To("http"), Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(int32(8080))}},
@@ -375,12 +372,9 @@ func TestTheProverIsAskedAboutTheServersOwnObjects(t *testing.T) {
 	f.passes(t)
 	f.rollOut(t, true)
 	f.passes(t)
-	ctx, ns := context.Background(), f.release.Namespace
-	dep, svc := &appsv1.Deployment{}, &corev1.Service{}
-	if err := errors.Join(admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, dep), admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "app"}, svc)); err != nil {
-		t.Fatal(err)
-	}
-	if got.DeploymentUID != dep.UID || got.ServiceUID != svc.UID || got.RouteDigest == "" || len(routes) != 1 || routes[0] != "app" {
+	ns := f.release.Namespace
+	dep, svc := deploymentOf(t, ns, "app"), serviceOf(t, ns, "app")
+	if got.DeploymentUID != dep.UID || got.ServiceUID != svc.UID || got.RouteDigest == "" || len(routes) != 1 || !isInstanceOf(routes[0], "app") {
 		t.Fatalf("the prover was asked about %+v and routes %v; want Deployment %s, Service %s and IngressRoute app", got, routes, dep.UID, svc.UID)
 	}
 }
@@ -410,10 +404,7 @@ func TestObjectsItsRootDoesNotControlAreNotTheComponent(t *testing.T) {
 		t.Fatalf("a Deployment another root controls: %+v, %v; want %s", res, err, health.ReasonWorkloadReplaced)
 	}
 	// The Service's controller is another owner, as if another writer replaced it.
-	svc := &corev1.Service{}
-	if err := admin.Get(ctx, client.ObjectKey{Namespace: f.release.Namespace, Name: "app"}, svc); err != nil {
-		t.Fatal(err)
-	}
+	svc := serviceOf(t, f.release.Namespace, "app")
 	svc.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "another-owner", Controller: ptr.To(true)}}
 	if err := admin.Update(ctx, svc); err != nil {
 		t.Fatal(err)
@@ -612,4 +603,42 @@ func TestARevisionWithTwoWorkloadsOfOneComponentStalls(t *testing.T) {
 	if n := f.objectWrites(); n != 0 {
 		t.Fatalf("%d object writes for a revision that cannot be certified, want none", n)
 	}
+}
+
+// isInstanceOf tells whether name is an instance name of base: base and the suffix the cell
+// adds per root of the record (celldelivery.InstanceName).
+func isInstanceOf(name, base string) bool {
+	return strings.HasPrefix(name, base+"-") && len(name) == len(base)+9
+}
+
+// deploymentOf is the one Deployment of namespace the cell applied for base.
+func deploymentOf(t *testing.T, namespace, base string) *appsv1.Deployment {
+	t.Helper()
+	var list appsv1.DeploymentList
+	if err := admin.List(context.Background(), &list, client.InNamespace(namespace)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range list.Items {
+		if isInstanceOf(list.Items[i].Name, base) {
+			return &list.Items[i]
+		}
+	}
+	t.Fatalf("no Deployment of %s in %s", base, namespace)
+	return nil
+}
+
+// serviceOf is the one Service of namespace the cell applied for base.
+func serviceOf(t *testing.T, namespace, base string) *corev1.Service {
+	t.Helper()
+	var list corev1.ServiceList
+	if err := admin.List(context.Background(), &list, client.InNamespace(namespace)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range list.Items {
+		if isInstanceOf(list.Items[i].Name, base) {
+			return &list.Items[i]
+		}
+	}
+	t.Fatalf("no Service of %s in %s", base, namespace)
+	return nil
 }
