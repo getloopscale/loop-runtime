@@ -84,8 +84,11 @@ func TestOperatorAdmissionJobRunsTheEnvtestSuite(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no operator-admission job")
 	}
-	if job.If != "" || !slices.Equal(toStrings(job.Needs), []string{"envtest-cache"}) {
-		t.Errorf("operator-admission must run on every event, after envtest-cache only: if %q, needs %v", job.If, job.Needs)
+	// It runs on every event, after envtest-cache, unless prior-verdict found the tree already
+	// verified (ci_prior_verdict_test.go).
+	wantIf := "!cancelled() && needs.envtest-cache.result == 'success' && needs.prior-verdict.outputs.tree != 'reused'"
+	if job.If != wantIf || !slices.Equal(toStrings(job.Needs), []string{"envtest-cache", "prior-verdict"}) {
+		t.Errorf("operator-admission must run on every event after envtest-cache, unless the tree was verified: if %q, needs %v", job.If, job.Needs)
 	}
 	if job.ContinueOnError != nil {
 		t.Errorf("operator-admission may not continue on error: %v", job.ContinueOnError)

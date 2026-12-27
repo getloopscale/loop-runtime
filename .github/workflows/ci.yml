@@ -15,7 +15,8 @@
 #   - the GOWORK=off build, vet and test run of the independent modules in
 #     public-checks, which on a same-repository pull request repeats what the `build`
 #     and `ops` shards already did.
-# Nothing left the pull request tier without landing here.
+# Nothing left the pull request tier without landing here. A job of this tier whose inputs a
+# green full-tier run already verified is not run again (see prior-verdict).
 #
 # NOT COVERED, on purpose: `task quality:gates` (needs helmfile, kubeconform, actionlint,
 # trivy and golangci-lint, and fails loudly without them) and the operators suite
@@ -124,6 +125,52 @@ jobs:
               - '.github/actions/setup-go-cached/**'
               - '.github/workflows/operator-apply-kind.yml'
               - '.github/workflows/ci.yml'
+
+  # Which results of this run are already known (.github/scripts/ci_prior_verdict.py). A job
+  # is not run again when a commit whose full-tier `CI gate` passed had the same inputs, compared
+  # by git object id:
+  #   tree    the whole tree. The merge queue lands on develop the very commit its merge group
+  #           verified, so the push run that follows has nothing left to prove; measured on
+  #           2026-12-27, 24 of 26 develop pushes in 24 hours were merge-group commits. The jobs
+  #           that save develop's caches (go, race, public-checks, envtest-cache) still run:
+  #           pull requests restore what develop saves.
+  #   formal  formal/, formal.yml and this file. A merge group that does not touch them proves
+  #           what develop's head proved: 44 of 45 merge groups that day, about 22 of the
+  #           run's 52 jobs and half its runner minutes.
+  # Every doubt (an API error, no green full-tier gate on the candidate, one differing object)
+  # answers "run". Not on a pull request, whose tier is narrower and whose head moves.
+  prior-verdict:
+    name: prior verdict
+    if: github.event_name == 'push' || github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tree: ${{ steps.verdict.outputs.tree }}
+      formal: ${{ steps.verdict.outputs.formal }}
+      reference: ${{ steps.verdict.outputs.reference }}
+      reference_run: ${{ steps.verdict.outputs.reference_run }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0 (SHA-pin: supply-chain; issue #233)
+        # A stalled clone fails here, not at the job timeout (#1603).
+        timeout-minutes: 5
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      # A push compares with its own commit, a merge group with its parent and with the head
+      # of the branch it merges into, in that order.
+      - id: verdict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          CANDIDATES: ${{ github.event_name == 'merge_group' && format('{0} {1}', github.event.merge_group.base_sha, github.event.merge_group.base_ref) || github.sha }}
+        run: python3 .github/scripts/ci_prior_verdict.py >> "$GITHUB_OUTPUT"
 
   # A pull request that changes preprod's image pins: each public image exists and this
   # repository's are the newest builds. Only there: a build published after the pins must not
@@ -531,9 +578,9 @@ jobs:
   # Full tier always. Pull request tier only when the code it exercises changed.
   # ---------------------------------------------------------------------------
   tenant-isolation:
-    needs: [changes]
+    needs: [changes, prior-verdict]
     if: >-
-      !cancelled() &&
+      !cancelled() && needs.prior-verdict.outputs.tree != 'reused' &&
       (github.event_name != 'pull_request' ||
        github.event.pull_request.head.repo.full_name == github.repository) &&
       (github.event_name != 'pull_request' || github.base_ref == 'main' ||
@@ -958,7 +1005,10 @@ jobs:
 
   operator-admission:
     name: Operator admission (envtest, ${{ matrix.shard }})
-    needs: [envtest-cache]
+    needs: [envtest-cache, prior-verdict]
+    if: >-
+      !cancelled() && needs.envtest-cache.result == 'success' &&
+      needs.prior-verdict.outputs.tree != 'reused'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1148,6 +1198,8 @@ jobs:
 
   k6-scripts:
     name: k6 scripts (type check and lint)
+    needs: prior-verdict
+    if: "!cancelled() && needs.prior-verdict.outputs.tree != 'reused'"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1172,8 +1224,8 @@ jobs:
   # Go tests compile source-unpack with the whole module at hand; only this
   # build proves the image's offline stage still has every package it needs.
   clone-runner-image:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
+    needs: [changes, prior-verdict]
+    if: always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.clone_runner == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1202,9 +1254,9 @@ jobs:
   # operator starts and answers --help. A fork pull request receives no secret
   # for the private module and skips it.
   source-images:
-    needs: changes
+    needs: [changes, prior-verdict]
     if: >-
-      always() && (github.event_name != 'pull_request' ||
+      always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       needs.changes.result == 'success' && needs.changes.outputs.source_images == 'true'))
     runs-on: ubuntu-latest
@@ -1327,8 +1379,8 @@ jobs:
   # needs more memory and time than a hosted runner has; it runs by hand on a
   # dedicated host, never here.
   formal-models:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
+    needs: [changes, prior-verdict]
+    if: always() && ((github.event_name != 'pull_request' && needs.prior-verdict.outputs.formal != 'reused') || (github.event_name == 'pull_request' && needs.changes.result == 'success' && needs.changes.outputs.formal == 'true'))
     permissions:
       contents: read
     uses: ./.github/workflows/formal.yml
@@ -1338,8 +1390,8 @@ jobs:
   # request that changes the operator or the cell it is tested in, and on every push. They
   # need no secret.
   operator-kind:
-    needs: changes
-    if: always() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
+    needs: [changes, prior-verdict]
+    if: always() && needs.prior-verdict.outputs.tree != 'reused' && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.operator_kind == 'true'))
     permissions:
       contents: read
     uses: ./.github/workflows/operator-apply-kind.yml
@@ -1350,9 +1402,11 @@ jobs:
   # on a fork pull request for the reason go is: the module workspace needs the deploy key.
   matrix-issues:
     name: failure matrix issues are open
+    needs: prior-verdict
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      !cancelled() && needs.prior-verdict.outputs.tree != 'reused' &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1392,7 +1446,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-gate:
     name: CI gate
-    needs: [changes, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
+    needs: [changes, prior-verdict, changelog-fragments, envtest-cache, go, race, tenant-isolation, public-checks, k6-scripts, formal-models, preprod-pins, operator-admission, operator-kind, clone-runner-image, source-images, matrix-issues]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1402,7 +1456,13 @@ jobs:
           FULL_TIER: ${{ github.event_name != 'pull_request' || github.base_ref == 'main' }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           IS_PR: ${{ github.event_name == 'pull_request' }}
+          EVENT: ${{ github.event_name }}
           CHANGES: ${{ needs.changes.result }}
+          PRIOR_VERDICT: ${{ needs.prior-verdict.result }}
+          TREE_REUSED: ${{ needs.prior-verdict.outputs.tree }}
+          FORMAL_REUSED: ${{ needs.prior-verdict.outputs.formal }}
+          PRIOR_REFERENCE: ${{ needs.prior-verdict.outputs.reference }}
+          PRIOR_REFERENCE_RUN: ${{ needs.prior-verdict.outputs.reference_run }}
           CHANGELOG_FRAGMENTS: ${{ needs.changelog-fragments.result }}
           CHANGELOG_FRAGMENTS_REQUIRED: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
           INTEGRATION_CHANGED: ${{ needs.changes.outputs.integration }}
@@ -1446,25 +1506,59 @@ jobs:
           fail=0
           bad() { echo "::error::$*"; fail=1; }
 
+          # prior-verdict runs on every full-tier event but a dispatch, and never on a pull
+          # request. A group it reports "reused" was verified on $PRIOR_REFERENCE, and each job of
+          # that group must then be skipped; any other answer must be "run".
+          if [ "$IS_PR" = true ] || [ "$EVENT" = workflow_dispatch ]; then
+            [ "$PRIOR_VERDICT" = skipped ] || bad "prior-verdict is $PRIOR_VERDICT where it must not run"
+            [ -z "$TREE_REUSED$FORMAL_REUSED" ] || bad "prior-verdict reported a reuse where it must not run"
+            TREE_REUSED=run FORMAL_REUSED=run
+          else
+            [ "$PRIOR_VERDICT" = success ] || bad "prior-verdict is $PRIOR_VERDICT"
+          fi
+          for answer in "tree=$TREE_REUSED" "formal=$FORMAL_REUSED"; do
+            case "${answer#*=}" in
+              reused|run) ;;
+              *) bad "prior-verdict answered '${answer#*=}' for ${answer%%=*}, want reused or run"; TREE_REUSED=run FORMAL_REUSED=run ;;
+            esac
+          done
+          if [ "$TREE_REUSED" = reused ] && [ "$FORMAL_REUSED" != reused ]; then
+            bad "prior-verdict reuses the tree but not the formal models, which it contains"
+          fi
+          if [ "$TREE_REUSED" = reused ] || [ "$FORMAL_REUSED" = reused ]; then
+            [ -n "$PRIOR_REFERENCE" ] && [ -n "$PRIOR_REFERENCE_RUN" ] || bad "prior-verdict reuses a result without naming the commit and the run that verified it"
+            echo "::notice::reused from $PRIOR_REFERENCE_RUN (commit $PRIOR_REFERENCE): tree $TREE_REUSED, formal models $FORMAL_REUSED"
+          fi
+          # A job of a reused group: skipped, or the result is not the one that was verified.
+          reused_skip() { [ "$2" = skipped ] || bad "$1 is $2 where prior-verdict reused its result"; }
+
           # envtest-cache needs no secret either. When it fails, every envtest shard is skipped:
           # name the cause first.
           [ "$ENVTEST_CACHE" = success ] || bad "envtest-cache is $ENVTEST_CACHE: the envtest archive could not be downloaded or checked, see its log"
           # public-checks depends on no secret, so it may never skip.
           [ "$PUBLIC" = success ] || bad "public-checks is $PUBLIC"
           # k6-scripts depends on no secret either.
-          [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip k6-scripts "$K6_SCRIPTS"
+          else
+            [ "$K6_SCRIPTS" = success ] || bad "k6-scripts is $K6_SCRIPTS"
+          fi
           # The delivery protocol models: required where a pull request changes them,
           # skipped where it does not, required on a push. They need no secret.
           if [ "$IS_PR" = true ] && [ "$FORMAL_CHANGED" = true ]; then
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL on a pull request that changes the models"
           elif [ "$IS_PR" = true ]; then
             [ "$FORMAL" = skipped ] || bad "formal-models is $FORMAL where the models did not change"
+          elif [ "$FORMAL_REUSED" = reused ]; then
+            reused_skip formal-models "$FORMAL"
           else
             [ "$FORMAL" = success ] || bad "formal-models is $FORMAL"
           fi
           # The clone-runner image: required where a pull request changes what it is
           # built from, skipped where it does not, required on a push.
-          if [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip clone-runner-image "$CLONE_RUNNER"
+          elif [ "$IS_PR" = true ] && [ "$CLONE_RUNNER_CHANGED" = true ]; then
             [ "$CLONE_RUNNER" = success ] || bad "clone-runner-image is $CLONE_RUNNER on a pull request that changes the image"
           elif [ "$IS_PR" = true ]; then
             [ "$CLONE_RUNNER" = skipped ] || bad "clone-runner-image is $CLONE_RUNNER where the image did not change"
@@ -1474,7 +1568,9 @@ jobs:
           # The final images of the API, the controller and the tenant operator:
           # required where a pull request changes their code, skipped where it does
           # not or on a fork (no secret for the private module), required on a push.
-          if [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip source-images "$SOURCE_IMAGES"
+          elif [ "$IS_PR" = true ] && [ "$SOURCE_IMAGES_CHANGED" = true ]; then
             if [ "$SOURCE_IMAGES" = skipped ] && [ "$IS_FORK" = true ]; then
               echo "::notice::source-images skipped: a fork pull request receives no secret for the private module"
             else
@@ -1486,28 +1582,34 @@ jobs:
             [ "$SOURCE_IMAGES" = success ] || bad "source-images is $SOURCE_IMAGES"
           fi
           # Nor does operator-admission.
-          [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
-          [ "$OPERATOR_ADMISSION_ADMISSION" = passed ] || bad "the admission shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_0" = passed ] || bad "the deliveryadmission-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_1" = passed ] || bad "the deliveryadmission-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_2" = passed ] || bad "the deliveryadmission-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_0" = passed ] || bad "the releaseapply-0 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_1" = passed ] || bad "the releaseapply-1 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_2" = passed ] || bad "the releaseapply-2 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_RELEASEAPPLY_3" = passed ] || bad "the releaseapply-3 shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
-          [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip operator-admission "$OPERATOR_ADMISSION"
+          else
+            [ "$OPERATOR_ADMISSION" = success ] || bad "operator-admission is $OPERATOR_ADMISSION"
+            [ "$OPERATOR_ADMISSION_ADMISSION" = passed ] || bad "the admission shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_0" = passed ] || bad "the deliveryadmission-0 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_1" = passed ] || bad "the deliveryadmission-1 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_DELIVERYADMISSION_2" = passed ] || bad "the deliveryadmission-2 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_BARRIER_0" = passed ] || bad "the barrier-0 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_BARRIER_1" = passed ] || bad "the barrier-1 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_BARRIER_2" = passed ] || bad "the barrier-2 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_BARRIER_3" = passed ] || bad "the barrier-3 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_WORKLOADS" = passed ] || bad "the workloads shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_WORKLOADS_APPLY" = passed ] || bad "the workloads-apply shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_RELEASEAPPLY_0" = passed ] || bad "the releaseapply-0 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_RELEASEAPPLY_1" = passed ] || bad "the releaseapply-1 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_RELEASEAPPLY_2" = passed ] || bad "the releaseapply-2 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_RELEASEAPPLY_3" = passed ] || bad "the releaseapply-3 shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_CONTROLLERS_UNITS" = passed ] || bad "the controllers-units shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_CONTROLLERS_TENANT" = passed ] || bad "the controllers-tenant shard of operator-admission did not report a pass"
+            [ "$OPERATOR_ADMISSION_CONTROLLERS_ROUTES" = passed ] || bad "the controllers-routes shard of operator-admission did not report a pass"
+          fi
           # The operator guards in kind: required where a pull request changes what they
           # cover, skipped where it does not, required on a push. They need no secret.
           # Only an explicit "false" from the classification lets it skip.
-          if [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip operator-kind "$OPERATOR_KIND"
+          elif [ "$IS_PR" = true ] && [ "$OPERATOR_KIND_CHANGED" != false ]; then
             [ "$OPERATOR_KIND" = success ] || bad "operator-kind is $OPERATOR_KIND on a pull request that changes what it covers, or was not classified"
           elif [ "$IS_PR" = true ]; then
             [ "$OPERATOR_KIND" = skipped ] || bad "operator-kind is $OPERATOR_KIND where nothing it covers changed"
@@ -1541,7 +1643,9 @@ jobs:
             fi
           fi
 
-          if [ "$MATRIX_ISSUES" != success ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip matrix-issues "$MATRIX_ISSUES"
+          elif [ "$MATRIX_ISSUES" != success ]; then
             if [ "$MATRIX_ISSUES" = skipped ] && [ "$IS_FORK" = true ]; then
               echo "::notice::matrix-issues skipped: a fork pull request receives no secret for the private module"
             else
@@ -1561,7 +1665,9 @@ jobs:
             bad "race is $RACE on the pull request tier, where it must not run"
           fi
 
-          if [ "$TENANT" != success ]; then
+          if [ "$TREE_REUSED" = reused ]; then
+            reused_skip tenant-isolation "$TENANT"
+          elif [ "$TENANT" != success ]; then
             if [ "$TENANT" = skipped ] && [ "$IS_FORK" = true ]; then
               echo "::notice::tenant-isolation skipped: a fork pull request receives no secret for the private module"
             elif [ "$TENANT" = skipped ] && [ "$FULL_TIER" = false ] && [ "$CHANGES" = success ] && [ "$INTEGRATION_CHANGED" != true ]; then
