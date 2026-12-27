@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
@@ -76,10 +77,9 @@ func autoscaledSnapshot(t *testing.T, namespace string) []byte {
 // conflict on them. A pass that declared spec.replicas would stall the release with
 // FieldOwned for as long as the HPA holds the Deployment above its floor.
 func TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler(t *testing.T) {
-	f := effectsFor(t, faults{snapshot: func(ns string) []byte { return autoscaledSnapshot(t, ns) }})
-	if err := f.apply(t); err != nil {
-		t.Fatalf("first pass: %v", err)
-	}
+	// Through the reconciler, so the passes run under the intent it admits, as in a cell.
+	f := componentOf(t, func(ns string) []byte { return autoscaledSnapshot(t, ns) }, nil)
+	f.passes(t)
 	ctx, ns := context.Background(), f.release.Namespace
 	dep := &appsv1.Deployment{}
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web"}, dep); err != nil {
@@ -95,7 +95,7 @@ func TestAPassLeavesTheReplicasOfAnAutoscaledDeploymentToItsAutoscaler(t *testin
 		t.Fatal(err)
 	}
 
-	if err := f.apply(t); err != nil {
+	if _, err := f.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: f.key}); err != nil {
 		t.Fatalf("the pass after the scale up: %v", err)
 	}
 	got := read(t, types.NamespacedName{Namespace: ns, Name: f.release.Name})
