@@ -51,8 +51,8 @@ func TestACheckNamedAfterTheProfileIsTheOnlyOneSelected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listing one check: %v; stderr: %s", err, stderr)
 	}
-	if len(one) != 1 || one[0] != "delivery" {
-		t.Fatalf("check.sh quick absence-proof selects %q, want exactly the one check, of group delivery", one)
+	if len(one) != 1 || one[0] != "absence-proof" {
+		t.Fatalf("check.sh quick absence-proof selects %q, want exactly the one check, of group absence-proof", one)
 	}
 }
 

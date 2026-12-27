@@ -31,10 +31,39 @@ jobs:
           # ubuntu-latest (4 processors), setup included: 4m21s, 6m53s and 30s
           # on run 51231687979. Sources keeps 5 minutes for the download of TLC
           # and Java. The job has 3 more, to upload the logs of a stuck run.
+          #
+          # The delivery models, split so each group's checks take at most half of
+          # its 5 minute step on the slowest runner seen. One group of 58 checks took
+          # 571s, 585s and 611s on runs 52108081573, 52023916812 and 52104902516
+          # (the last stopped at its 10 minute limit) and 297s on 52025838609. Each
+          # group's sum of its checks' slowest times on seven runs of those commits
+          # (the four above and 52104896068, 52019844951, 52020667430): delivery 116s,
+          # delivery-cell-lost 116s, delivery-progress 120s, delivery-progress-faults
+          # 46s, absence-proof 102s and absence-recreate 150s.
           - group: delivery
             script: formal/delivery/check.sh
-            minutes: 10
-            job-minutes: 13
+            minutes: 5
+            job-minutes: 8
+          - group: delivery-cell-lost
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: delivery-progress
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: delivery-progress-faults
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: absence-proof
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
+          - group: absence-recreate
+            script: formal/delivery/check.sh
+            minutes: 5
+            job-minutes: 8
           # StatusVersion: safety and liveness took about 6 minutes each on 4
           # local workers.
           - group: status-version

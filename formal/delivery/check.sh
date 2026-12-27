@@ -37,8 +37,8 @@
 # FORMAL_GROUP runs only the checks of one group of models (group_of below), so
 # CI runs the groups as parallel jobs. FORMAL_LIST_GROUPS=true runs nothing and
 # prints the group of every check the profile has, one per line, for CI to
-# compare with its jobs. A model without a group fails the run, and so does a
-# group that selects no check.
+# compare with its jobs; FORMAL_LIST_CHECKS=true prints "<group> <check>" instead.
+# A model without a group fails the run, and so does a group that selects no check.
 #
 # FORMAL_WORKERS sets TLC's worker count (default: one per processor); a shared
 # host passes fewer. FORMAL_LOG_DIR keeps every TLC log (default: a temporary directory, removed on
@@ -76,13 +76,32 @@ matched=0
 
 group=${FORMAL_GROUP:-}
 listing=${FORMAL_LIST_GROUPS:-false}
+list_checks=${FORMAL_LIST_CHECKS:-false}
+[ "$list_checks" != true ] || listing=true
 
 # group_of <module> <config> prints the CI job that checks the configuration.
 # The configurations of ApplyDesign that take most of a job's time each have
 # a job of their own.
 group_of() {
   case "$1" in
-    ChildWrites|AckAttempt|DeliveryProtocol|DeliveryProgress|AbsenceProof|RouteHysteresis|PendingConfiguration) echo delivery ;;
+    ChildWrites|AckAttempt|RouteHysteresis|PendingConfiguration) echo delivery ;;
+    # The slowest checks of the delivery models each lead a group of their own, so no job
+    # carries two of them (measured times in formal.yml).
+    DeliveryProtocol)
+      case "$2" in
+        safety-cell-lost) echo delivery-cell-lost ;;
+        *) echo delivery ;;
+      esac ;;
+    DeliveryProgress)
+      case "$2" in
+        progress) echo delivery-progress ;;
+        *) echo delivery-progress-faults ;;
+      esac ;;
+    AbsenceProof)
+      case "$2" in
+        absence-recreate-*|absence-proof-unstable) echo absence-recreate ;;
+        *) echo absence-proof ;;
+      esac ;;
     StatusVersion)
       case "$2" in
         status-version-certification*|status-version-without-reactivation*) echo status-version-certification ;;
@@ -136,7 +155,10 @@ check() {
     failures=$((failures + 1))
     return
   fi
-  if [ "$listing" = true ]; then
+  if [ "$list_checks" = true ]; then
+    echo "$in $config"
+    return
+  elif [ "$listing" = true ]; then
     echo "$in"
     return
   fi
