@@ -294,8 +294,14 @@ tasks:
       - task: down
       - task: emulator
       - task: infrastructure
+      - task: vpc-network-check
       - task: platform
       - task: edge
+
+  vpc-network-check:
+    desc: Fail when the VPC network lacks VPC_NETWORK_MTU or the VXLAN to the zone host
+    cmds:
+      - bash {{.ROOT_DIR}}/infra/staging/zone-host/zone-host.sh verify {{.VPC_CIDR}} {{.VPC_NETWORK_MTU}}
 
   emulator:
     desc: Start the emulator and its EKS provisioner, empty
