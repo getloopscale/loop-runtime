@@ -185,7 +185,8 @@ func (o *PostgresDeliveryOutbox) EnvironmentsToDecide(ctx context.Context, after
 // FailOnProgressDeadline fails the environment's operation in flight when its progress
 // deadline ran out, on the worker pool, in a statement the database commits: the
 // function counts the time under the environment's locks, so a status the cell sent
-// after the caller read the deadline is part of the judgement.
+// after the caller read the deadline is part of the judgement. It runs as
+// InDeliveryWorkerTransaction says.
 func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, environmentUID, operationID string) (ports.DeliveryDecision, error) {
 	envUID, err := parseDeliveryUUID("environment", environmentUID)
 	if err != nil {
@@ -200,8 +201,12 @@ func (o *PostgresDeliveryOutbox) FailOnProgressDeadline(ctx context.Context, env
 	if err != nil {
 		return ports.DeliveryDecision{}, err
 	}
-	row, err := generated.New().FailDeliveryOnProgressDeadline(ctx, pool, generated.FailDeliveryOnProgressDeadlineParams{
-		EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: o.Deadlines.progress().Seconds(),
+	// The failure is a terminal transition, which runs under READ COMMITTED only (000113,
+	// LD035), and is repeated on a refusal the database says is transient.
+	row, err := InDeliveryWorkerTransaction(ctx, pool, func(tx pgx.Tx) (generated.FailDeliveryOnProgressDeadlineRow, error) {
+		return generated.New().FailDeliveryOnProgressDeadline(ctx, tx, generated.FailDeliveryOnProgressDeadlineParams{
+			EnvironmentUid: envUID, OperationID: opID, BudgetSeconds: o.Deadlines.progress().Seconds(),
+		})
 	})
 	if err != nil {
 		return ports.DeliveryDecision{}, deliveryError(what, err)
