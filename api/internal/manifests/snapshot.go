@@ -791,6 +791,9 @@ const (
 	// MaxInstanceBaseName is the longest name of an object the cell names per root, so that
 	// its instance name stays a DNS label.
 	MaxInstanceBaseName = 63 - instanceSuffixLength
+	// maxSubdomainName is the longest DNS subdomain, the name of an ExternalSecret and of
+	// the Secret it writes.
+	maxSubdomainName = 253
 )
 
 // checkInstanceNames refuses a render whose objects the cell could not name per root. A
@@ -807,8 +810,12 @@ func checkInstanceNames(s snapshot) error {
 			continue
 		}
 		limit := MaxInstanceBaseName
-		if kind == "ScaledObject" {
+		switch kind {
+		case "ScaledObject":
 			limit = MaxScaledObjectName - instanceSuffixLength
+		case "ExternalSecret":
+			// It, and the Secret it writes, are DNS subdomains.
+			limit = maxSubdomainName - instanceSuffixLength
 		}
 		if len(name) > limit {
 			return fmt.Errorf("%w: %s %s has %d characters; the cell names it per root, which leaves at most %d", ErrSnapshotInvalid, kind, name, len(name), limit)
