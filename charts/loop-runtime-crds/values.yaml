@@ -28,5 +28,7 @@ crds:
     enabled: true
   ownershiproots:
     enabled: true
+  workflowruns:
+    enabled: true
 
 controllerGenVersion: "v0.17.2"

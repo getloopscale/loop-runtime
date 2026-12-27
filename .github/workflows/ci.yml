@@ -1017,7 +1017,7 @@ jobs:
             run: ^TestMutationsAreCaught$
             mutants: 3/4
           - shard: workloads
-            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./internal/pausedpage/ ./cmd/cell-operator/
+            packages: ./internal/scalebounds/ ./internal/deliveryagent/ ./internal/crdgeneration/ ./internal/barrierserver/ ./internal/pausedpage/ ./cmd/cell-operator/ ./internal/workflowrun/
           - shard: workloads-apply
             packages: ./internal/health/ ./internal/releaseapply/genpublished/ ./internal/typematrix/
           - shard: releaseapply-0

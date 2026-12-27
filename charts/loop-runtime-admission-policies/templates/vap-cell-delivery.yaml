@@ -137,6 +137,72 @@ spec:
     name: environment
     parameterNotFoundAction: Deny
 ---
+# A WorkflowRun is one single execution of a workflow stage (formal/runs/WorkflowRun.tla).
+# The delivery agent writes it from the API's command, in the Run namespace of the run's
+# environment, and holds it with the reservation finalizer until the API holds the run's last
+# fact; the cell operator writes only its status, which RBAC holds it to (it has no write on
+# the run itself). The CRD keeps the spec immutable but for the stop.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: loop-runtime-workflow-run
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: runtime.getloopscale.com/v1
+    kind: CellEnvironment
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["runtime.getloopscale.com"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["workflowruns", "workflowruns/status"]
+  matchConditions:
+    - name: exclude-in-tree-controllers
+      expression: >-
+        !request.userInfo.username.startsWith('system:serviceaccount:kube-system:')
+        && request.userInfo.username != 'system:kube-controller-manager'
+  variables:
+    - name: run
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: finalizers
+      expression: "request.operation == 'DELETE' || !has(object.metadata.finalizers) ? [] : object.metadata.finalizers"
+    - name: oldFinalizers
+      expression: "request.operation != 'UPDATE' || !has(oldObject.metadata.finalizers) ? [] : oldObject.metadata.finalizers"
+  validations:
+    - expression: "params.spec.role == 'Run'"
+      message: "A WorkflowRun belongs in the Run namespace of its environment."
+      reason: Forbidden
+    - expression: "variables.run.spec.identity == params.spec.identity"
+      message: "The run names another tenant, project or environment than the namespace's registration."
+      reason: Forbidden
+    - expression: >-
+        request.userInfo.username != '{{ $agent }}' || request.operation != 'CREATE' ||
+        variables.finalizers == ['runtime.getloopscale.com/run-reservation']
+      message: "The delivery agent creates a WorkflowRun held by the reservation finalizer alone."
+      reason: Forbidden
+    - expression: >-
+        request.userInfo.username != '{{ $agent }}' || request.operation != 'UPDATE' ||
+        variables.finalizers == variables.oldFinalizers || variables.finalizers.size() == 0
+      message: "The delivery agent changes the finalizers of a WorkflowRun only to release it."
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: loop-runtime-workflow-run
+spec:
+  policyName: loop-runtime-workflow-run
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: barrier.runtime.getloopscale.com/cleanup
+          operator: DoesNotExist
+  paramRef:
+    name: environment
+    parameterNotFoundAction: Deny
+---
 # What the cell operator writes into a tenant namespace. Only the operator's own
 # requests match: the controllers that derive objects from these (Rollouts,
 # KEDA, cert-manager) keep their own permissions.

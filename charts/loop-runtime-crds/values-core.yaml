@@ -9,3 +9,5 @@ crds:
     enabled: false
   ownershiproots:
     enabled: false
+  workflowruns:
+    enabled: false

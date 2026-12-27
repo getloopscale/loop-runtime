@@ -1,0 +1,221 @@
+{{- if .Values.crds.workflowruns.enabled }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: workflowruns.runtime.getloopscale.com
+  labels:
+    {{- include "loop-runtime-common.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/resource-policy": keep
+    controller-gen.kubebuilder.io/version: {{ .Values.controllerGenVersion | default "v0.17.2" }}
+    runtime.getloopscale.com/schema-generation: "1"
+spec:
+  group: runtime.getloopscale.com
+  names:
+    kind: WorkflowRun
+    listKind: WorkflowRunList
+    plural: workflowruns
+    singular: workflowrun
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.stage
+      name: Stage
+      type: integer
+    - jsonPath: .spec.stop
+      name: Stop
+      type: boolean
+    - jsonPath: .status.jobUID
+      name: Job
+      type: string
+    name: v1
+    schema:
+      openAPIV3Schema:
+        description: WorkflowRun is one execution of a workflow stage in the cell.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              WorkflowRunSpec is the run as the API's command names it. Everything but the stop is fixed
+              at the create; the stop, once set, stays.
+            properties:
+              activeDeadlineSeconds:
+                description: 'ActiveDeadlineSeconds bounds the program''s execution:
+                  the Job''s activeDeadlineSeconds.'
+                format: int64
+                maximum: 86400
+                minimum: 1
+                type: integer
+              attempt:
+                format: int32
+                minimum: 1
+                type: integer
+              component:
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
+              identity:
+                description: |-
+                  EnvironmentIdentity names an environment by the IDs the platform's API gives it.
+                  Names can repeat across tenants and projects; these cannot. Tenant and project IDs
+                  are the API's own (tenant provisioning names tenants tn-...; projects are lower case
+                  DNS labels), and they go into label values, so they fit in 63 characters. Change the
+                  patterns together with the API's outbox (api/internal/db/store, validateDeliveryIdentity).
+                properties:
+                  environmentUID:
+                    pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                    type: string
+                  projectID:
+                    pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
+                  tenantID:
+                    pattern: ^tn-[a-z0-9]([a-z0-9-]{0,58}[a-z0-9])?$
+                    type: string
+                required:
+                - environmentUID
+                - projectID
+                - tenantID
+                type: object
+              input:
+                description: Input is empty for a first stage.
+                properties:
+                  digest:
+                    description: Digest is the hex SHA-256 of the object.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  objectKey:
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                  objectVersion:
+                    maxLength: 1024
+                    minLength: 1
+                    type: string
+                required:
+                - digest
+                - objectKey
+                - objectVersion
+                type: object
+              runID:
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                type: string
+              snapshot:
+                description: |-
+                  Snapshot is the stage's executable snapshot as the API holds it; SnapshotDigest is its
+                  hex SHA-256.
+                format: byte
+                maxLength: 65536
+                minLength: 1
+                type: string
+              snapshotDigest:
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              stage:
+                format: int32
+                maximum: 16
+                minimum: 1
+                type: integer
+              stop:
+                description: |-
+                  Stop asks the operator to stop the run: no Job is created or released, and the Job at
+                  the run's name is deleted once its terminal condition, if it has one, is in the status.
+                type: boolean
+              workflowID:
+                pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+                type: string
+            required:
+            - activeDeadlineSeconds
+            - attempt
+            - component
+            - identity
+            - runID
+            - snapshot
+            - snapshotDigest
+            - stage
+            - workflowID
+            type: object
+            x-kubernetes-validations:
+            - message: a WorkflowRun keeps the run it was created for; only its stop
+                changes
+              rule: self.runID == oldSelf.runID && self.workflowID == oldSelf.workflowID
+                && self.stage == oldSelf.stage && self.attempt == oldSelf.attempt
+                && self.identity == oldSelf.identity && self.component == oldSelf.component
+                && self.activeDeadlineSeconds == oldSelf.activeDeadlineSeconds &&
+                self.snapshot == oldSelf.snapshot && self.snapshotDigest == oldSelf.snapshotDigest
+                && has(self.input) == has(oldSelf.input) && (!has(self.input) || self.input
+                == oldSelf.input)
+            - message: the stop of a WorkflowRun stays once set
+              rule: '!has(oldSelf.stop) || !oldSelf.stop || (has(self.stop) && self.stop)'
+          status:
+            description: |-
+              WorkflowRunStatus is what the operator did with the run's Job. Each field is written once
+              and never changes after.
+            properties:
+              jobCondition:
+                description: JobCondition is the Job's terminal condition.
+                properties:
+                  jobUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  type:
+                    description: JobTerminalCondition is the terminal condition of
+                      a run's Job.
+                    enum:
+                    - Complete
+                    - Failed
+                    type: string
+                required:
+                - jobUID
+                - type
+                type: object
+              jobUID:
+                description: JobUID is the UID of the Job the operator created for
+                  the run and adopted.
+                maxLength: 128
+                minLength: 1
+                type: string
+              released:
+                description: Released is true once the operator let the Job run.
+                type: boolean
+            type: object
+            x-kubernetes-validations:
+            - message: the Job a WorkflowRun persisted stays its Job
+              rule: '!has(oldSelf.jobUID) || (has(self.jobUID) && self.jobUID == oldSelf.jobUID)'
+            - message: a released Job stays released
+              rule: '!has(oldSelf.released) || !oldSelf.released || (has(self.released)
+                && self.released)'
+            - message: the Job's terminal condition stays once copied
+              rule: '!has(oldSelf.jobCondition) || (has(self.jobCondition) && self.jobCondition
+                == oldSelf.jobCondition)'
+            - message: only a persisted Job is released
+              rule: '!has(self.released) || !self.released || has(self.jobUID)'
+            - message: the condition copied is the persisted Job's
+              rule: '!has(self.jobCondition) || (has(self.jobUID) && self.jobCondition.jobUID
+                == self.jobUID)'
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a WorkflowRun is named run-<runID>
+          rule: self.metadata.name == 'run-' + self.spec.runID
+    served: true
+    storage: true
+    subresources:
+      status: {}
+{{- end }}

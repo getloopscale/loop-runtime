@@ -34,6 +34,11 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["environmentreleases"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # The WorkflowRun of each run command (operators/internal/workflowrun): created, stopped,
+  # released from its reservation finalizer and deleted once the API holds its last fact.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["workflowruns"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -152,6 +157,18 @@ rules:
   - apiGroups: ["runtime.getloopscale.com"]
     resources: ["cellenvironments"]
     verbs: ["get", "list", "watch"]
+  # The Job of each WorkflowRun (operators/internal/workflowrun): the operator reads the run,
+  # writes its status, and owns its Job through it, which with
+  # OwnerReferencesPermissionEnforcement needs update on the run's finalizers.
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["workflowruns"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["workflowruns/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["workflowruns/finalizers"]
+    verbs: ["update"]
   # The ownership roots of an environment's revisions (operators/internal/roots): created,
   # handed back to the stable field manager and deleted in the foreground to retire them.
   - apiGroups: ["runtime.getloopscale.com"]
