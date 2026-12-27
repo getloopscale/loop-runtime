@@ -1,0 +1,1 @@
+The cell operator proves a server's route before its release is Ready: every router of the cell must answer the server's hosts from the server's own instance, as its revision Middleware names it, and a candidate the routes do not lead to yet is never proven through them (#PR)

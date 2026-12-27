@@ -12,6 +12,22 @@ import (
 // The negative controls: each mutant breaks one guard of the production code and names the
 // tests that must fail with it, and what they must say (see package mutationtest).
 var mutants = []mutationtest.Mutant{
+	{Name: "a candidate is proven through the routes of the confirmed instance", Edits: []mutationtest.Edit{
+		{File: "componenthealth.go", From: "\tif p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {\n", To: "\tif false {\n"}},
+		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
+		Cause:    "want none, the confirmed instance serving"},
+	{Name: "a route the routers do not serve from the instance yet fails the read", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\tcase errors.Is(err, routes.ErrNotConverged):\n", To: "\tcase false:\n"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
+		Cause:    "want reason RouteNotProven"},
+	{Name: "a component no route leads to is asked about", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\tif c.Served == nil {\n", To: "\tif c.Served == nil && false {\n"}},
+		CaughtBy: []string{"TestARouteThatLeadsToTheConfirmedInstanceProvesNothingOfTheCandidate"},
+		Cause:    "nil pointer"},
+	{Name: "a proof is given whatever the routers answer", Edits: []mutationtest.Edit{
+		{File: "route_prover.go", From: "\terr := p.Routers.Serves(ctx, *c.Served)\n", To: "\t_ = p.Routers.Serves(ctx, *c.Served)\n\tvar err error\n"}},
+		CaughtBy: []string{"TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance"},
+		Cause:    "want ready false"},
 	{Name: "two workloads of one component are applied", Edits: []mutationtest.Edit{
 		{File: "componenthealth.go", From: "if other, ok := names[name]; ok {", To: "if other, ok := names[name]; ok && false {"}},
 		CaughtBy: []string{"TestARevisionWithTwoWorkloadsOfOneComponentStalls"},

@@ -56,6 +56,13 @@ type config struct {
 	healthProbeAddr   string
 	metricsAddr       string
 
+	// The release operator's route probe (B27): the cell's router pods and how many answers
+	// in a row from an instance prove its route.
+	routerNamespace   string
+	routerSelector    string
+	routerPort        string
+	routeProbeAnswers int
+
 	// The barrier server's settings.
 	operator        string
 	controllers     []string
@@ -114,6 +121,10 @@ func loadConfig(args []string) (config, error) {
 	fs.Int64Var(&cfg.maxClaimBytes, "max-claim-bytes", 32<<20, "Largest answer to a claim the agent reads.")
 	fs.StringVar(&cfg.healthProbeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	fs.StringVar(&cfg.metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to; 0 disables it.")
+	fs.StringVar(&cfg.routerNamespace, "router-namespace", "traefik", "Release operator: namespace of the cell's router pods, which the route probe asks.")
+	fs.StringVar(&cfg.routerSelector, "router-selector", "app.kubernetes.io/name=traefik", "Release operator: label selector of the cell's router pods.")
+	fs.StringVar(&cfg.routerPort, "router-port", "8443", "Release operator: the routers' websecure container port, which the route probe asks through a port forward.")
+	fs.IntVar(&cfg.routeProbeAnswers, "route-probe-answers", 3, "Release operator: answers in a row, per router pod and host, from a server's instance that prove its route.")
 	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
 	fs.StringVar(&cfg.operator, "operator", "", "Barrier server: the username of the cell operator, whose writes the barrier fences.")
 	fs.Var(listFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
@@ -179,8 +190,15 @@ func (c config) validateBarrierServer() error {
 }
 
 func (c config) validateReleaseOperator() error {
-	if c.platformNamespace == "" {
-		return fmt.Errorf("%w: --platform-namespace is required", errInvalidSetting)
+	for name, value := range map[string]string{
+		"--platform-namespace": c.platformNamespace, "--router-namespace": c.routerNamespace, "--router-selector": c.routerSelector, "--router-port": c.routerPort,
+	} {
+		if value == "" {
+			return fmt.Errorf("%w: %s is required", errInvalidSetting, name)
+		}
+	}
+	if c.routeProbeAnswers < 1 {
+		return fmt.Errorf("%w: --route-probe-answers %d is not above 0", errInvalidSetting, c.routeProbeAnswers)
 	}
 	if c.requestTimeout <= 0 {
 		return fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, c.requestTimeout)

@@ -169,7 +169,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		owners[r.Name] = root
 	}
-	placement, err := a.placement(ctx, env, ns, snap, names)
+	placement, rec, err := a.placement(ctx, env, ns, snap, names)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -228,7 +228,7 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 	}
 	// Every object of the revision is applied: its health decides whether it is Ready.
-	long, err := componentsOf(release, snap, owners, applied)
+	long, err := componentsOf(release, snap, owners, applied, objects, placement, rec)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -334,10 +334,10 @@ func (a *Applier) rootsOf(ctx context.Context, env string, revision int64, compo
 // routes (workloadsFirst); another one has it only if the revision it was created for put it
 // there, which a revision the API rendered before the Middleware, or one of a workload that
 // scaled to zero, did not.
-func (a *Applier) placement(ctx context.Context, env, ns string, snap celldelivery.Snapshot, names map[string]string) (celldelivery.Placement, error) {
+func (a *Applier) placement(ctx context.Context, env, ns string, snap celldelivery.Snapshot, names map[string]string) (celldelivery.Placement, roots.Record, error) {
 	rec, err := a.Roots.Get(ctx, env)
 	if err != nil {
-		return celldelivery.Placement{}, err
+		return celldelivery.Placement{}, roots.Record{}, err
 	}
 	p := celldelivery.Placement{Roots: names, Serving: map[string]string{}, Revisions: map[string]int64{},
 		Unrevisioned: map[string]bool{}}
@@ -374,10 +374,10 @@ func (a *Applier) placement(ctx context.Context, env, ns string, snap celldelive
 		case apierrors.IsNotFound(err):
 			p.Unrevisioned[p.Serving[r.Name]] = true
 		case err != nil:
-			return celldelivery.Placement{}, fmt.Errorf("read the revision Middleware of the serving instance of %s: %w", r.Name, err)
+			return celldelivery.Placement{}, roots.Record{}, fmt.Errorf("read the revision Middleware of the serving instance of %s: %w", r.Name, err)
 		}
 	}
-	return p, nil
+	return p, rec, nil
 }
 
 // revisionMiddlewareKind is the kind of a workload's revision Middleware.

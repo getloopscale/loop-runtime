@@ -24,6 +24,8 @@ import (
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
+	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 // Component is one long-running component of the intent's revision, as the pass that
@@ -46,6 +48,12 @@ type Component struct {
 	RouteDigest string
 	// Health is the release the component is certified for.
 	Health health.Release
+	// Served is what the cell's routers must serve for the component's routes to be proven:
+	// every host of its stable routes, answered by its own instance. It is nil when no route
+	// leads to this instance (the confirmed one still serves, or none was declared) or the
+	// routes cannot be probed, and Unserved says why: no prover can then prove its route.
+	Served   *routes.Served
+	Unserved string
 }
 
 // Object returns the object of the component of the kind given, or nil.
@@ -200,7 +208,7 @@ func RouteDigest(routes []*unstructured.Unstructured) (string, error) {
 // componentsOf returns the long-running components of the snapshot, one per workload root,
 // with the objects this pass applied and the routes that lead to each one's Service.
 func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.Snapshot, owners map[string]*loopruntimev1.OwnershipRoot,
-	applied map[string][]*unstructured.Unstructured) ([]Component, error) {
+	applied map[string][]*unstructured.Unstructured, objects []celldelivery.SnapshotObject, p celldelivery.Placement, rec roots.Record) ([]Component, error) {
 	byName := map[string]celldelivery.SnapshotRoot{}
 	for _, r := range snap.Roots {
 		byName[r.Name] = r
@@ -245,9 +253,48 @@ func componentsOf(release *loopruntimev1.EnvironmentRelease, snap celldelivery.S
 			}
 			c.RouteDigest = digest
 		}
+		if err := c.serve(release.Namespace, snap, objects, p, rec, routesOf[r.Name]); err != nil {
+			return nil, err
+		}
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+// serve sets what the routers must serve for c's routes to be proven, from the objects of
+// its workload root and of the routes and domain roots that lead to it, as this pass applies
+// them. Only the instance the routes lead to can be proven through them: while the confirmed
+// instance still serves, an answer through the routes is the confirmed instance's, and says
+// nothing of this one.
+func (c *Component) serve(namespace string, snap celldelivery.Snapshot, objects []celldelivery.SnapshotObject, p celldelivery.Placement,
+	rec roots.Record, routeRoots []string) error {
+	if p.Serving[c.Root.Name] != p.Roots[c.Root.Name] {
+		c.Unserved = "the routes lead to the confirmed instance"
+		return nil
+	}
+	mine := map[string]bool{c.Root.Name: true}
+	for _, r := range routeRoots {
+		mine[r] = true
+	}
+	var own []celldelivery.SnapshotObject
+	for _, o := range objects {
+		if mine[o.Root] {
+			own = append(own, o)
+		}
+	}
+	served, err := ServedRoutes(namespace, snap, own, p, rec)
+	switch {
+	case errors.Is(err, ErrRouteNotProvable):
+		c.Unserved = err.Error()
+		return nil
+	case err != nil:
+		return fmt.Errorf("the routes of component %s: %w", c.Name, err)
+	case len(served) != 1:
+		c.Unserved = fmt.Sprintf("%d routes lead to the instance, want one", len(served))
+		return nil
+	}
+	c.Served = &served[0]
+	return nil
 }
 
 // certifiable says why the long-running components of a snapshot, one per workload root,

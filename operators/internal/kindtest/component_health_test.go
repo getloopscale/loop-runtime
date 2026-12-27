@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -23,12 +26,13 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/releaseapply"
+	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
 
 // The certification of a release in a cell: the Deployment, ReplicaSet and EndpointSlice
 // controllers and the kubelet are the cluster's own, so what the operator reads is what a cell
-// shows. The route proof (B27) is a prover of the test here; the cell's prover is its own
-// test.
+// shows. The route proof (B27) is a prover of the test in the first tests, and the cell's
+// routers themselves in the last.
 
 // healthSnapshot is a snapshot of one component, app: a server delivered directly with its
 // Service and the IngressRoute of host, or a worker, running the cell's backend image.
@@ -76,12 +80,19 @@ func healthSnapshot(t *testing.T, ns, image, host string, server bool) []byte {
 				"spec": map[string]any{"selector": labels, "ports": []any{map[string]any{
 					"name": "http", "port": int64(80), "targetPort": int64(8080), "protocol": "TCP"}}},
 			}},
+			// The revision Middleware, whose header names the instance that answered.
+			celldelivery.SnapshotObject{Root: "app-workload", Manifest: map[string]any{
+				"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+				"metadata": map[string]any{"name": "app-revision", "namespace": ns},
+				"spec":     map[string]any{"headers": map[string]any{"customResponseHeaders": map[string]any{celldelivery.RevisionHeader: ""}}},
+			}},
 			celldelivery.SnapshotObject{Root: "app-routes", Manifest: map[string]any{
 				"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
 				"metadata": map[string]any{"name": "app", "namespace": ns},
 				"spec": map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
 					"kind": "Rule", "match": "Host(`" + host + "`)", "priority": int64(10),
-					"services": []any{map[string]any{"name": "app", "port": int64(80)}},
+					"middlewares": []any{map[string]any{"name": "app-revision", "namespace": ns}},
+					"services":    []any{map[string]any{"name": "app", "port": int64(80)}},
 				}}},
 			}})
 	} else {
@@ -119,8 +130,21 @@ func (p kindProver) Prove(_ context.Context, _ releaseapply.Component, exp healt
 // operator, with routes as its route prover.
 func deliverForHealth(t *testing.T, prefix string, server bool, routes releaseapply.RouteProver) (*sequenceEnv, *sequenceOperator) {
 	t.Helper()
+	return deliverSnapshotForHealth(t, prefix, func(ns, image string) []byte { return healthSnapshot(t, ns, image, prefix+".apps.kind.test", server) }, routes)
+}
+
+// deliverForHealthAt is deliverForHealth for a server of host.
+func deliverForHealthAt(t *testing.T, prefix, host string, routes releaseapply.RouteProver) (*sequenceEnv, *sequenceOperator) {
+	t.Helper()
+	return deliverSnapshotForHealth(t, prefix, func(ns, image string) []byte { return healthSnapshot(t, ns, image, host, true) }, routes)
+}
+
+// deliverSnapshotForHealth writes the release of the snapshot snapshot makes to a new
+// environment and returns its operator, with routes as its route prover.
+func deliverSnapshotForHealth(t *testing.T, prefix string, snapshot func(ns, image string) []byte, routes releaseapply.RouteProver) (*sequenceEnv, *sequenceOperator) {
+	t.Helper()
 	e := newSequenceEnv(t, prefix)
-	raw := healthSnapshot(t, e.ns, e.params.Image, prefix+".apps.kind.test", server)
+	raw := snapshot(e.ns, e.params.Image)
 	releases := adminDyn.Resource(environmentReleases).Namespace(e.ns)
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": loopruntimev1.GroupVersion.String(), "kind": "EnvironmentRelease",
@@ -207,6 +231,60 @@ func TestAServersReleaseIsReadyInTheCellOnlyOnceItsRouteIsProven(t *testing.T) {
 	}
 	proven = true
 	release = reconcileUntil(t, o, time.Minute, readyIn)
+	if c := release.Status.Components[0]; c.State != loopruntimev1.ComponentReady || c.Role != string(health.RoleServerDirect) {
+		t.Fatalf("component %+v, want Ready as %s", c, health.RoleServerDirect)
+	}
+}
+
+// A server's route is proven by the cell's routers themselves: the release is Ready only once
+// every Traefik pod answers the server's host from its instance, as its revision Middleware
+// names it. While another route takes the host first and answers without the header, the
+// route is not proven and the release is not Ready, its replicas ready or not.
+func TestAServersRouteIsProvenByTheCellsRouters(t *testing.T) {
+	ctx := context.Background()
+	// The operator's own identity, as the cell's release operator asks the routers.
+	kube, err := kubernetes.NewForConfig(operatorCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: routerNamespace, Selector: routerSelector,
+		Config: operatorCfg, Port: "8443", Consecutive: 3}}
+	const prefix = "health-routers"
+	host := prefix + "-" + runID + ".apps.kind.test"
+	// A route of the same host, ahead of the release's, in a namespace of its own, to a
+	// Service with no endpoint: the routers answer it without the revision header.
+	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "misroute-" + runID, Labels: map[string]string{runLabel: runID}}}
+	if err := admin.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), other) })
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: other.Name, Name: "nowhere"},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"nothing": "selected"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8080)}}}}
+	if err := admin.Create(ctx, svc); err != nil {
+		t.Fatal(err)
+	}
+	misroute := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
+		"metadata": map[string]any{"name": "misroute", "namespace": other.Name},
+		"spec": map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
+			"kind": "Rule", "match": "Host(`" + host + "`)", "priority": int64(1000),
+			"services": []any{map[string]any{"name": "nowhere", "port": int64(80)}},
+		}}},
+	}}
+	if err := admin.Create(ctx, misroute); err != nil {
+		t.Fatal(err)
+	}
+	_, o := deliverForHealthAt(t, prefix, host, prober)
+	release := reconcileUntil(t, o, 3*time.Minute, func(r *loopruntimev1.EnvironmentRelease) bool {
+		return len(r.Status.Components) == 1 && r.Status.Components[0].Reason == string(health.ReasonRouteNotProven)
+	})
+	if readyIn(release) {
+		t.Fatalf("Ready while another route answers the host: %+v", release.Status)
+	}
+	if err := admin.Delete(ctx, misroute); err != nil {
+		t.Fatal(err)
+	}
+	release = reconcileUntil(t, o, 2*time.Minute, readyIn)
 	if c := release.Status.Components[0]; c.State != loopruntimev1.ComponentReady || c.Role != string(health.RoleServerDirect) {
 		t.Fatalf("component %+v, want Ready as %s", c, health.RoleServerDirect)
 	}
