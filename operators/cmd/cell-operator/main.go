@@ -12,6 +12,7 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -72,9 +73,7 @@ func run(cfg config) error {
 	if err := creds.Load(); err != nil {
 		return fmt.Errorf("load the cell's credentials from %s: %w", cfg.credentialsDir, err)
 	}
-	gateway, err := cellapi.NewClient(cellapi.ClientConfig{
-		BaseURL: cfg.gatewayURL, Transport: creds, Timeout: cfg.requestTimeout, MaxClaimBytes: cfg.maxClaimBytes,
-	})
+	gateway, err := cellapi.NewClient(gatewayClientConfig(cfg, creds))
 	if err != nil {
 		return err
 	}
@@ -183,4 +182,15 @@ func addDelivery(mgr ctrl.Manager, cfg config, gateway cellGateway) (*deliveryag
 		return nil, nil, fmt.Errorf("add the status reporter: %w", err)
 	}
 	return agent, reporter, nil
+}
+
+// gatewayClientConfig is the agent's client of the cell gateway. Its claims name gzip: the
+// agent hashes a snapshot as it decodes and writes it as it came, and the release
+// controller decodes it (cellapi.DecodeSnapshot), so the gateway may send a snapshot whose
+// canonical bytes are past what travels.
+func gatewayClientConfig(cfg config, transport http.RoundTripper) cellapi.ClientConfig {
+	return cellapi.ClientConfig{
+		BaseURL: cfg.gatewayURL, Transport: transport, Timeout: cfg.requestTimeout, MaxClaimBytes: cfg.maxClaimBytes,
+		SnapshotEncodings: []string{cellapi.SnapshotEncodingGzip},
+	}
 }

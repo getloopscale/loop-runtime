@@ -101,7 +101,10 @@ func deploymentsByRoot(t *testing.T, namespace string) map[string]appsv1.Deploym
 func intended(t *testing.T, key types.NamespacedName) *loopruntimev1.EnvironmentRelease {
 	t.Helper()
 	r := read(t, key)
-	intent := releaseapply.IntentOf(r)
+	intent, err := releaseapply.IntentOf(r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.Status.Intent = &intent
 	return r
 }

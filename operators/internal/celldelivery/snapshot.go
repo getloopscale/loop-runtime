@@ -23,6 +23,7 @@ import (
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/scalebounds"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // SnapshotSchemaVersion is the version of the snapshot format this cell reads. The API's
@@ -30,9 +31,10 @@ import (
 // api/internal/manifests/testdata/cell-snapshot are what both sides test against.
 const SnapshotSchemaVersion = 1
 
-// MaxSnapshotBytes bounds a snapshot: the release's spec, which carries it in base64, must
-// stay within the 768 KiB the dispatcher sends (operators/api/v1, the status bounds).
-const MaxSnapshotBytes = 512 << 10
+// MaxCanonicalSnapshotBytes bounds a snapshot's canonical bytes, what ParseSnapshot reads:
+// the release carries them in an encoding within cellapi.MaxSnapshotBytes, and they decode to
+// at most cellapi.MaxDecodedSnapshotBytes, which the cell operator's memory budget sets.
+const MaxCanonicalSnapshotBytes = cellapi.MaxDecodedSnapshotBytes
 
 var (
 	// ErrSnapshotVersion is a snapshot of a schema version this cell does not read. Nothing
@@ -120,13 +122,14 @@ var (
 	}
 )
 
-// ParseSnapshot reads a snapshot. The schema version is read first, and any version but
+// ParseSnapshot reads a snapshot's canonical bytes (cellapi.DecodeSnapshot decodes a
+// release's). The schema version is read first, and any version but
 // SnapshotSchemaVersion is ErrSnapshotVersion. The rest must decode with no unknown field,
 // hold valid roots and objects, and be the canonical encoding of what it holds
 // (EncodeSnapshot), byte for byte.
 func ParseSnapshot(raw []byte) (Snapshot, error) {
-	if len(raw) > MaxSnapshotBytes {
-		return Snapshot{}, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotInvalid, len(raw), MaxSnapshotBytes)
+	if len(raw) > MaxCanonicalSnapshotBytes {
+		return Snapshot{}, fmt.Errorf("%w: %d bytes, at most %d", ErrSnapshotInvalid, len(raw), MaxCanonicalSnapshotBytes)
 	}
 	var head struct {
 		SchemaVersion *int `json:"schemaVersion"`

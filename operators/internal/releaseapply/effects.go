@@ -26,6 +26,7 @@ import (
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/roots"
+	"github.com/getloopscale/loop-runtime/pkg/cellapi"
 )
 
 // Reasons of the Stalled condition the effects record. A stalled revision has no further
@@ -113,7 +114,11 @@ func (a *Applier) Apply(ctx context.Context, release *loopruntimev1.EnvironmentR
 		}
 		return reconcile.Result{}, nil
 	}
-	snap, err := celldelivery.ParseSnapshot(release.Spec.Snapshot)
+	canonical, err := cellapi.DecodeStoredSnapshot(release.Spec.Snapshot)
+	if err != nil {
+		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
+	}
+	snap, err := celldelivery.ParseSnapshot(canonical)
 	if err != nil {
 		return a.stall(ctx, release, ReasonSnapshotInvalid, err)
 	}

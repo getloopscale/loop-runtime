@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -50,6 +51,8 @@ type Client struct {
 	http *http.Client
 	// maxClaimBytes bounds the body of a claim's answer.
 	maxClaimBytes int64
+	// encodings is the value of a claim's SnapshotEncodingsHeader, empty for none.
+	encodings string
 }
 
 // ClientConfig is what a Client needs.
@@ -62,6 +65,10 @@ type ClientConfig struct {
 	Timeout time.Duration
 	// MaxClaimBytes bounds the answer to one claim, which carries the snapshots.
 	MaxClaimBytes int64
+	// SnapshotEncodings are the encodings of a snapshot the caller decodes besides the
+	// identity, which the claims name to the gateway. None, and the gateway sends every
+	// snapshot as it is.
+	SnapshotEncodings []string
 }
 
 // NewClient checks the configuration and returns the client.
@@ -81,6 +88,11 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	case cfg.MaxClaimBytes < MaxRequestBytes:
 		return nil, fmt.Errorf("cell API client: max claim bytes %d is below %d", cfg.MaxClaimBytes, MaxRequestBytes)
 	}
+	for _, e := range cfg.SnapshotEncodings {
+		if e != SnapshotEncodingGzip {
+			return nil, fmt.Errorf("cell API client: snapshot encoding %q is not one the client decodes (%q)", e, SnapshotEncodingGzip)
+		}
+	}
 	base.Path = ""
 	return &Client{
 		base: base,
@@ -91,13 +103,18 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		maxClaimBytes: cfg.MaxClaimBytes,
+		encodings:     strings.Join(cfg.SnapshotEncodings, ","),
 	}, nil
 }
 
 // Claim asks for up to batch due commands of the cell under a new claim.
 func (c *Client) Claim(ctx context.Context, batch int32) ([]Command, error) {
 	var out ClaimResponse
-	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch}, &out, c.maxClaimBytes); err != nil {
+	var header http.Header
+	if c.encodings != "" {
+		header = http.Header{SnapshotEncodingsHeader: {c.encodings}}
+	}
+	if err := c.post(ctx, claimPath, ClaimRequest{Batch: batch}, &out, c.maxClaimBytes, header); err != nil {
 		return nil, err
 	}
 	return out.Commands, nil
@@ -136,7 +153,7 @@ func (c *Client) StatusVersions(ctx context.Context, environmentUIDs []string) (
 		return nil, fmt.Errorf("cell API client: %d environments, above %d", len(environmentUIDs), MaxVersionsBatch)
 	}
 	var out StatusVersionsResponse
-	if err := c.post(ctx, versionsPath, StatusVersionsRequest{EnvironmentUIDs: environmentUIDs}, &out, maxVersionsBytes); err != nil {
+	if err := c.post(ctx, versionsPath, StatusVersionsRequest{EnvironmentUIDs: environmentUIDs}, &out, maxVersionsBytes, nil); err != nil {
 		return nil, err
 	}
 	if len(out.Versions) != len(environmentUIDs) {
@@ -155,7 +172,7 @@ func (c *Client) reply(ctx context.Context, path string, body any, want string) 
 
 func (c *Client) replyOneOf(ctx context.Context, path string, body any, want ...string) (string, error) {
 	var out OutcomeResponse
-	if err := c.post(ctx, path, body, &out, maxErrorBytes); err != nil {
+	if err := c.post(ctx, path, body, &out, maxErrorBytes, nil); err != nil {
 		return "", err
 	}
 	for _, w := range want {
@@ -171,7 +188,7 @@ func (c *Client) replyOneOf(ctx context.Context, path string, body any, want ...
 // An unknown outcome wraps ErrUnavailable only: its cause is kept as text, because the
 // cause can be anything, even a refusal of another request that a shared context was
 // cancelled with, and CodeOf must not find a code this request never got.
-func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer int64) error {
+func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer int64, header http.Header) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("cell API client: encode %s: %w", path, err)
@@ -186,6 +203,9 @@ func (c *Client) post(ctx context.Context, path string, body, out any, maxAnswer
 		return fmt.Errorf("cell API client: %s: %w", path, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	for k, v := range header {
+		req.Header[k] = v
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %s", ErrUnavailable, path, err.Error())
