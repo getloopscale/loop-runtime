@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 
+	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -675,4 +676,64 @@ func OwnedBy(obj *unstructured.Unstructured, root *loopruntimev1.OwnershipRoot) 
 		Name: root.Name, UID: root.UID, Controller: &yes, BlockOwnerDeletion: &yes,
 	}})
 	return nil
+}
+
+// ScaledDeployments names, for each workload root that holds a ScaledObject, the Deployment
+// the ScaledObject scales. ParseSnapshot checked that a workload holds one Deployment and at
+// most one ScaledObject, which scales that Deployment.
+func (s Snapshot) ScaledDeployments() map[string]string {
+	roots := map[string]bool{}
+	for _, r := range s.Roots {
+		if r.Unit == loopruntimev1.OwnershipUnitWorkload {
+			roots[r.Name] = true
+		}
+	}
+	scaled := map[string]string{}
+	for _, o := range s.Objects {
+		if !roots[o.Root] {
+			continue
+		}
+		u, err := typed(o.Manifest)
+		if err != nil || u.GroupVersionKind() != scalebounds.ScaledObjectGVK {
+			continue
+		}
+		if target, _, _ := unstructured.NestedString(u.Object, "spec", "scaleTargetRef", "name"); target != "" {
+			scaled[o.Root] = target
+		}
+	}
+	return scaled
+}
+
+// LeaveReplicasToTheAutoscaler removes spec.replicas from obj, an object of root, when obj is
+// the Deployment a ScaledObject of root scales (ScaledDeployments) and live, the stored
+// Deployment, has replicas another writer set through an update: the HPA KEDA derives, which
+// writes /scale. An apply that declared the field would conflict with that owner, or take the
+// Deployment back to the rendered floor. Until then the apply keeps declaring the floor: a
+// Deployment it creates starts there, and a field the apply owns alone and stops declaring
+// would fall back to the API server's default of one replica.
+func LeaveReplicasToTheAutoscaler(obj *unstructured.Unstructured, root string, scaled map[string]string, live *appsv1.Deployment) {
+	if obj.GroupVersionKind() != deploymentGVK || scaled[root] != obj.GetName() || live == nil {
+		return
+	}
+	for _, e := range live.ManagedFields {
+		if e.Operation == metav1.ManagedFieldsOperationUpdate && ownsReplicas(e) {
+			unstructured.RemoveNestedField(obj.Object, "spec", "replicas")
+			return
+		}
+	}
+}
+
+// ownsReplicas tells whether a managedFields entry holds spec.replicas.
+func ownsReplicas(e metav1.ManagedFieldsEntry) bool {
+	if e.FieldsV1 == nil {
+		return false
+	}
+	// The API server writes FieldsV1; an entry it could not have written holds nothing.
+	var fields map[string]any
+	if err := json.Unmarshal(e.FieldsV1.Raw, &fields); err != nil {
+		return false
+	}
+	spec, _ := fields["f:spec"].(map[string]any)
+	_, ok := spec["f:replicas"]
+	return ok
 }
