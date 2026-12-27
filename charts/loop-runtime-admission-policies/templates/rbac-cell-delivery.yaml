@@ -286,6 +286,33 @@ subjects:
     name: {{ .Values.cellDelivery.operatorServiceAccount }}
     namespace: loop-runtime-system
 ---
+# The operator opens an environment's record with every namespace its registration authorizes,
+# App and Run, and holds each before its first write there (releaseapply): it reads the
+# registrations and writes none.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: loop-runtime-delivery-operator-registrations
+  namespace: loop-runtime-system
+rules:
+  - apiGroups: ["runtime.getloopscale.com"]
+    resources: ["environmentregistrations"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: loop-runtime-delivery-operator-registrations
+  namespace: loop-runtime-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: loop-runtime-delivery-operator-registrations
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.cellDelivery.operatorServiceAccount }}
+    namespace: loop-runtime-system
+---
 # The operator proves that a root has no dependent left, and that an environment's namespace
 # holds no object, from a listing of every resource the API serves in the namespace
 # (barrier.Verifier): a dependent can be of any type, the Secrets and CertificateRequests

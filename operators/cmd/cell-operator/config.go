@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	rbacv1 "k8s.io/api/rbac/v1"
+
 	"github.com/getloopscale/loop-runtime/operators/internal/barrier"
 )
 
@@ -77,6 +79,17 @@ type config struct {
 func (c config) tlsCertFile() string { return filepath.Join(c.tlsDir, certFileName) }
 func (c config) tlsKeyFile() string  { return filepath.Join(c.tlsDir, keyFileName) }
 
+// operatorSubject is the ServiceAccount of a username of the form
+// system:serviceaccount:<namespace>:<name>, as the hold of a namespace binds it.
+func operatorSubject(username string) (rbacv1.Subject, error) {
+	rest, ok := strings.CutPrefix(username, "system:serviceaccount:")
+	ns, name, found := strings.Cut(rest, ":")
+	if !ok || !found || ns == "" || name == "" || strings.Contains(name, ":") {
+		return rbacv1.Subject{}, fmt.Errorf("%w: --operator %q is not a ServiceAccount username (system:serviceaccount:<namespace>:<name>)", errInvalidSetting, username)
+	}
+	return rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: ns}, nil
+}
+
 // listFlag is a comma separated list (usernames, namespaces).
 type listFlag struct{ items *[]string }
 
@@ -126,7 +139,7 @@ func loadConfig(args []string) (config, error) {
 	fs.StringVar(&cfg.routerPort, "router-port", "8443", "Release operator: the routers' websecure container port, which the route probe asks through a port forward.")
 	fs.IntVar(&cfg.routeProbeAnswers, "route-probe-answers", 3, "Release operator: answers in a row, per router pod and host, from a server's instance that prove its route.")
 	cfg.systemCreators = slices.Clone(barrier.SystemCreators)
-	fs.StringVar(&cfg.operator, "operator", "", "Barrier server: the username of the cell operator, whose writes the barrier fences.")
+	fs.StringVar(&cfg.operator, "operator", "", "Barrier server and release operator: the username of the cell operator, whose writes the barrier fences and whom the hold of each namespace of an environment binds.")
 	fs.Var(listFlag{&cfg.controllers}, "fenced-controllers", "Barrier server: comma separated usernames of the controllers fenced like the operator in the environments' namespaces.")
 	fs.Var(listFlag{&cfg.systemCreators}, "system-creators", "Barrier server: comma separated usernames that create in every new namespace with no owner.")
 	fs.Var(listFlag{&cfg.exclusionSystem}, "exclusion-system", "Barrier server: comma separated control plane usernames the namespace exclusion lets create in an environment's namespace.")
@@ -199,6 +212,9 @@ func (c config) validateReleaseOperator() error {
 	}
 	if c.routeProbeAnswers < 1 {
 		return fmt.Errorf("%w: --route-probe-answers %d is not above 0", errInvalidSetting, c.routeProbeAnswers)
+	}
+	if _, err := operatorSubject(c.operator); err != nil {
+		return err
 	}
 	if c.requestTimeout <= 0 {
 		return fmt.Errorf("%w: --request-timeout %s is not above 0", errInvalidSetting, c.requestTimeout)

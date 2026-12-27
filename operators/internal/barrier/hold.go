@@ -47,16 +47,21 @@ func (w *Writer) Hold(ctx context.Context, namespace string, operator rbacv1.Sub
 		if err := w.Client.Get(ctx, client.ObjectKey{Namespace: namespace, Name: HoldName}, existing); err != nil {
 			return fmt.Errorf("read the hold of %s: %w", namespace, err)
 		}
-		if err := held(existing); err != nil {
-			return err
-		}
-		if !slices.Equal(existing.Subjects, []rbacv1.Subject{operator}) {
-			return fmt.Errorf("%w: %s/%s binds %v, not the operator", ErrNotHeld, namespace, HoldName, existing.Subjects)
-		}
-		return nil
+		return heldBy(existing, operator)
 	}
 	if err != nil {
 		return fmt.Errorf("hold namespace %s: %w", namespace, err)
+	}
+	return nil
+}
+
+// heldBy returns nil if rb is a hold that binds the inventory to operator alone.
+func heldBy(rb *rbacv1.RoleBinding, operator rbacv1.Subject) error {
+	if err := held(rb); err != nil {
+		return err
+	}
+	if !slices.Equal(rb.Subjects, []rbacv1.Subject{operator}) {
+		return fmt.Errorf("%w: %s/%s binds %v, not the operator", ErrNotHeld, rb.Namespace, HoldName, rb.Subjects)
 	}
 	return nil
 }
@@ -67,6 +72,37 @@ func (w *Writer) Hold(ctx context.Context, namespace string, operator rbacv1.Sub
 func held(rb *rbacv1.RoleBinding) error {
 	if rb.RoleRef.Kind != "ClusterRole" || rb.RoleRef.Name != InventoryRole || !slices.Equal(rb.Finalizers, []string{HoldFinalizer}) {
 		return fmt.Errorf("%w: %s/%s binds %s %s with finalizers %v", ErrNotHeld, rb.Namespace, rb.Name, rb.RoleRef.Kind, rb.RoleRef.Name, rb.Finalizers)
+	}
+	return nil
+}
+
+// HoldAll holds every namespace of the writer's environment, before any other write the
+// absence proof has to account for: a hold that exists is kept if it is the operator's, and
+// a missing one is created with Hold, a write of the barrier that needs the record open. A
+// RoleBinding under the hold's name that is not the operator's hold, or one being deleted,
+// is ErrNotHeld, and the caller writes nothing else in the environment.
+func (w *Writer) HoldAll(ctx context.Context, namespaces []string, operator rbacv1.Subject) error {
+	if operator.Kind == "" || operator.Name == "" {
+		return errors.New("barrier: a hold needs the operator's subject")
+	}
+	for _, ns := range namespaces {
+		existing := &rbacv1.RoleBinding{}
+		err := w.Client.Get(ctx, client.ObjectKey{Namespace: ns, Name: HoldName}, existing)
+		switch {
+		case apierrors.IsNotFound(err):
+			if err := w.Hold(ctx, ns, operator); err != nil {
+				return err
+			}
+			continue
+		case err != nil:
+			return fmt.Errorf("read the hold of %s: %w", ns, err)
+		}
+		if err := heldBy(existing, operator); err != nil {
+			return err
+		}
+		if existing.DeletionTimestamp != nil {
+			return fmt.Errorf("%w: the hold of %s is being released", ErrNotHeld, ns)
+		}
 	}
 	return nil
 }

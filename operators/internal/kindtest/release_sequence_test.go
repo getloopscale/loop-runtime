@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -99,6 +100,21 @@ func newSequenceEnv(t *testing.T, prefix string) *sequenceEnv {
 	t.Cleanup(func() {
 		_ = admin.Delete(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: e.ns}})
 	})
+	// The cell's registration of the environment, which the operator reads its namespaces from.
+	reg := &loopruntimev1.EnvironmentRegistration{
+		ObjectMeta: metav1.ObjectMeta{Namespace: platformNamespace, Name: e.ns},
+		Spec: loopruntimev1.EnvironmentRegistrationSpec{
+			Identity: e.identity, CellID: "kindtest", Epoch: 1,
+			Namespaces:       []loopruntimev1.AuthorizedNamespace{{Name: e.ns, UID: "kindtest-" + e.ns, Role: loopruntimev1.NamespaceRoleApp}},
+			ExecutionProfile: loopruntimev1.ExecutionProfile{ServiceAccountName: "loop-runtime-app", PriorityClassName: "tenant-standard"},
+			Limits: loopruntimev1.EnvironmentLimits{MaxReplicas: 3, ContainerCPU: resource.MustParse("1"),
+				ContainerMemory: resource.MustParse("1Gi"), ContainerEphemeralStorage: resource.MustParse("1Gi")},
+		},
+	}
+	if err := admin.Create(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), reg) })
 	if err := writes().Open(ctx, e.env, 1, e.ns); err != nil {
 		t.Fatal(err)
 	}
