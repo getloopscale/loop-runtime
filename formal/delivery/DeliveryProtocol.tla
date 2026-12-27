@@ -56,9 +56,10 @@ CONSTANTS
     CheckRouteConfirmed,  \* ... and after the edge confirmed the new route
     CheckDeleteEveryCell, \* a deletion is commanded to every cell that may hold the environment
     CheckConfirmAllCells, \* the environment is gone only once every cell confirmed its deletion
-    CheckRetireKey,       \* a retire marks a release only at a key newer than the one it holds
-    CheckRetireFirst,     \* the cell closes the environment only once it took the deletion's retire
-    CheckRetireAhead      \* a retire is taken at an epoch above the cell's registration
+    CheckRetireAhead,     \* a retire is taken at an epoch above the cell's registration
+    CheckRegTomb,         \* core tombstones the registration of every cell of a deletion
+    CheckTombBeforeNamespace, \* no namespace is created under a registration's tombstone
+    CheckCloseOnTomb      \* the operator closes an environment only on its registration's tombstone
 
 \* A revision is a delivery of a content. Deploys create a new content named after
 \* their revision; moves and compensations reuse one; content 0 is empty (the
@@ -91,8 +92,9 @@ VARIABLES
     routeAck,     \* API: route the edge confirmed, from a read-back
     cr,           \* cell: the EnvironmentRelease
     tomb,         \* cell: newest deletion key (CellEnvironment status)
-    nsState,      \* cell: the environment's namespace and registry: Live, Closed, Gone
+    nsState,      \* cell: the environment's namespace and registry: None, Live, Closed, Gone
     regEpoch,     \* cell: epoch the environment's registration authorizes, 0 for none
+    regTomb,      \* cell: key of the registration's tombstone, NoKey for none (core writes it)
     objs,         \* cell: child object -> revision that last wrote it, 0 if absent
     flaps,        \* cell: health losses so far
     down,         \* cell: unreachable for good
@@ -107,12 +109,12 @@ VARIABLES
     markedOver    \* ghost: key the release held when a retire marked it for deletion
 
 vars == <<desired, src, comp, cancelledSrc, settled, active, toRetire, pending,
-          lastStatus, sent, acked, routeWant, routeAck, cr, tomb, nsState, regEpoch, objs, flaps, down,
+          lastStatus, sent, acked, routeWant, routeAck, cr, tomb, nsState, regEpoch, regTomb, objs, flaps, down,
           ackMsg, delMsg, statusMsgs, edge, everReady, recvLatest, maxSeen, lastActive, markedOver>>
 
 intentVars == <<desired, src, comp, cancelledSrc, settled, active, toRetire, pending, sent>>
 apiVars == <<intentVars, lastStatus, acked, routeWant, routeAck>>
-cellVars == <<cr, tomb, nsState, regEpoch, objs, flaps, down>>
+cellVars == <<cr, tomb, nsState, regEpoch, regTomb, objs, flaps, down>>
 msgVars == <<ackMsg, delMsg, statusMsgs>>
 ghostVars == <<everReady, recvLatest, maxSeen, lastActive, markedOver>>
 
@@ -144,8 +146,9 @@ Init ==
     /\ routeAck = None
     /\ cr = [c \in Cells |-> NoCR]
     /\ tomb = [c \in Cells |-> NoKey]
-    /\ nsState = [c \in Cells |-> "Live"]
+    /\ nsState = [c \in Cells |-> IF c = desired.cell THEN "Live" ELSE "None"]
     /\ regEpoch = [c \in Cells |-> IF c = desired.cell THEN 1 ELSE 0]
+    /\ regTomb = [c \in Cells |-> NoKey]
     /\ objs = [c \in Cells |-> [o \in Objs |-> 0]]
     /\ flaps = [c \in Cells |-> 0]
     /\ down = [c \in Cells |-> FALSE]
@@ -251,7 +254,7 @@ Delete ==
     /\ LET r == desired.rev + 1
            k == [epoch |-> desired.epoch, rev |-> r]
            cs == IF CheckDeleteEveryCell
-                 THEN {p.cell : p \in pending} \cup toRetire \cup {desired.cell}
+                 THEN {cmd.cell : cmd \in sent} \cup {desired.cell}
                  ELSE {desired.cell}
        IN /\ desired' = [desired EXCEPT !.rev = r, !.deleting = TRUE]
           /\ toRetire' = {}
@@ -360,13 +363,21 @@ PublishRoute ==
 -----------------------------------------------------------------------------
 (* Agent in a cell. *)
 
-\* An apply is held to the newest key by CheckRevision and a retire by CheckRetireKey, so
-\* each guard can be taken away alone: a retire admitted under an older key than the
-\* release holds would mark a newer release for deletion.
+\* An apply is held to the newest key by CheckRevision. A retire is held to it too, as the
+\* agent does (TestAgentNeverRetiresBelowTheRetirementUnderWay), with no mutant: a retire
+\* below the key a release holds needed the deletion's retire to mark the release first,
+\* and with the registration's tombstone the agent writes nothing for it. A move's retire
+\* reaches a cell once per transfer, and the cell's tomb refuses it once the transfer ended.
+\* The deletion's commands are the ones at the deletion's revision (in the outbox, the
+\* commands of the revision of kind 'delete').
+IsDeletionKey(k) == desired.deleting /\ k.rev = desired.rev
+
 Admit(c, k, kind) ==
-    /\ (IF kind = "apply" THEN CheckRevision ELSE CheckRetireKey) =>
+    /\ (kind = "apply" => CheckRevision) =>
          (cr[c].exists => Newer(k, KeyOf(cr[c])))
     /\ CheckTomb => Newer(k, tomb[c])
+    \* An apply the registration's tombstone covers is refused.
+    /\ kind = "apply" => Newer(k, regTomb[c])
     /\ regEpoch[c] # 0
     \* An apply is for the epoch the registration authorizes. A retire is also taken above
     \* it: the tenant controller registers only the cell that serves, so the cell a move
@@ -377,6 +388,9 @@ Admit(c, k, kind) ==
 
 WriteCmd(c, cmd) ==
     /\ Up(c) /\ cmd.cell = c
+    \* With the registration's tombstone the agent writes nothing for the deletion's retire: the
+    \* operator retires the environment on the tombstone, and the agent only reports it.
+    /\ ~(CheckRegTomb /\ cmd.kind # "apply" /\ IsDeletionKey(KeyOf(cmd)))
     \* A closed registry admits no write: the write barrier refuses it.
     /\ nsState[c] = "Live"
     /\ Admit(c, KeyOf(cmd), cmd.kind)
@@ -398,7 +412,7 @@ WriteCmd(c, cmd) ==
             ELSE \* Nothing to delete here: record the tomb.
                  /\ tomb' = [tomb EXCEPT ![c] = MaxKey(@, KeyOf(cmd))]
                  /\ UNCHANGED <<cr, markedOver>>
-    /\ UNCHANGED apiVars /\ UNCHANGED <<objs, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<objs, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED <<everReady, recvLatest, lastActive>>
 
 \* Replay: any command ever issued for the cell.
@@ -423,7 +437,7 @@ ReportHeld(c) ==
 \* reported only once the cell's deletion took the namespace.
 ReportDeleted(c) ==
     /\ Up(c) /\ ~cr[c].exists /\ tomb[c] # NoKey /\ \A o \in Objs : objs[c][o] = 0
-    /\ desired.deleting => nsState[c] = "Gone"
+    /\ desired.deleting => nsState[c] \in {"Gone", "None"}
     /\ delMsg[c] # tomb[c]
     /\ delMsg' = [delMsg EXCEPT ![c] = tomb[c]]
     /\ UNCHANGED apiVars /\ UNCHANGED cellVars /\ UNCHANGED <<ackMsg, statusMsgs>>
@@ -434,7 +448,7 @@ LearnSettled(c) ==
     /\ Up(c) /\ cr[c].exists /\ ~cr[c].deleting
     /\ settled.cell = c /\ settled.epoch = cr[c].inc /\ settled.rev > cr[c].keep
     /\ cr' = [cr EXCEPT ![c].keep = settled.rev]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 LoseAck(c) ==
@@ -452,7 +466,7 @@ LoseDel(c) ==
 LoseCell(c) ==
     /\ c \in LosableCells /\ ~down[c]
     /\ down' = [down EXCEPT ![c] = TRUE]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 -----------------------------------------------------------------------------
@@ -472,14 +486,14 @@ StartApply(c) ==
             /\ statusMsgs' = statusMsgs \cup {Msg(c, cr[c].applied, FALSE)}
        ELSE /\ cr' = [cr EXCEPT ![c].applied = KeyOf(cr[c])]
             /\ UNCHANGED statusMsgs
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch>>
+    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch, regTomb>>
     /\ UNCHANGED <<ackMsg, delMsg>> /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 ApplyChild(c, o) ==
     /\ Up(c) /\ cr[c].exists /\ ~cr[c].deleting /\ cr[c].applied # NoKey
     /\ o \in NeedRev(AppliedRev(c)) /\ objs[c][o] # AppliedRev(c)
     /\ objs' = [objs EXCEPT ![c][o] = AppliedRev(c)]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 \* The applied revision is an empty compensation: it is done when no child is left.
@@ -498,7 +512,7 @@ BecomeReady(c) ==
     /\ statusMsgs' = statusMsgs \cup
          {Msg(c, IF CheckObservedGen THEN cr[c].applied ELSE KeyOf(cr[c]), TRUE)}
     /\ everReady' = everReady \cup {<<c, cr[c].applied.epoch, AppliedRev(c)>>}
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch>>
+    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch, regTomb>>
     /\ UNCHANGED <<ackMsg, delMsg>> /\ UNCHANGED edge
     /\ UNCHANGED <<recvLatest, maxSeen, lastActive, markedOver>>
 
@@ -507,7 +521,7 @@ Degrade(c) ==
     /\ cr' = [cr EXCEPT ![c].ready = FALSE, ![c].seq = @ + 1]
     /\ flaps' = [flaps EXCEPT ![c] = @ + 1]
     /\ statusMsgs' = statusMsgs \cup {Msg(c, cr[c].applied, FALSE)}
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, down, nsState, regEpoch>> /\ UNCHANGED <<ackMsg, delMsg>>
+    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, down, nsState, regEpoch, regTomb>> /\ UNCHANGED <<ackMsg, delMsg>>
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 \* Remove a child the applied revision no longer needs. With CheckServingGuard
@@ -521,7 +535,7 @@ Prune(c, o) ==
        THEN active.rev = 0
        ELSE cr[c].ready /\ (CheckServingGuard => cr[c].keep = AppliedRev(c))
     /\ objs' = [objs EXCEPT ![c][o] = 0]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 \* Deletion finalizer, in separate steps: tomb first, then children, then the CR.
@@ -531,57 +545,103 @@ TombWritten(c) == ~Newer(DeletionKey(c), tomb[c])
 WriteTomb(c) ==
     /\ Up(c) /\ cr[c].exists /\ cr[c].deleting /\ ~TombWritten(c)
     /\ tomb' = [tomb EXCEPT ![c] = DeletionKey(c)]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, objs, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, objs, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 DeleteChild(c, o) ==
     /\ Up(c) /\ cr[c].exists /\ cr[c].deleting /\ TombWritten(c)
     /\ objs[c][o] # 0
     /\ objs' = [objs EXCEPT ![c][o] = 0]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 RemoveCR(c) ==
     /\ Up(c) /\ cr[c].exists /\ cr[c].deleting /\ TombWritten(c)
     /\ \A o \in Objs : objs[c][o] = 0
     /\ cr' = [cr EXCEPT ![c] = NoCR]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<tomb, objs, flaps, down, nsState, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
-\* The cell's deletion of an environment (operators/internal/envdeletion), which the
-\* agent runs for the deletion's retire and confirms only once it ended: the registry
-\* closes, its writes drain, the namespace goes with whatever it still holds, and the
-\* deletion's key is recorded (the Deleted phase and the registration's tombstone). The
-\* registration stays, with its tombstone. With CheckRetireFirst the close waits until the
-\* cell took the deletion's retire: its release is marked at the deletion's key, or it
-\* holds none and its tomb is that key.
+\* The cell's deletion of an environment (operators/internal/envdeletion), run by the
+\* operator's retirement controller: the registry closes, its writes drain, the namespace goes
+\* with whatever it still holds, and the deletion's key is recorded in the barrier's record,
+\* which the agent reads to confirm the retirement. The registration stays, with its
+\* tombstone. With the registration's tombstone (CheckRegTomb) the controller runs on the
+\* tombstone, whose key covers every release the cell can hold, since the deletion's revision
+\* is the environment's last. Without it the close waits until the cell took the deletion's
+\* retire: its release is marked at the deletion's key, or it holds none and its tomb is that
+\* key.
 TookDeletion(c) ==
     /\ \E p \in pending : p.cell = c /\ ~Newer(p, CellKey(c))
     /\ (cr[c].exists => cr[c].deleting)
 
+\* The operator's retirement controller runs on the registration's tombstone, which is all it
+\* sees of the deletion; without CheckRegTomb it runs on the deletion itself.
+\* The barrier's record is one per environment and cell, and these steps are atomic here
+\* because the barrier makes them so (formal/delivery/AbsenceProof.tla carries the detail):
+\* - CloseRegistry from "None" is the record opened, held and closed with an empty label list
+\*   (contract A4, A15);
+\* - DeleteNamespace runs on the cell's one record once it is Closing and drained, or Deleted:
+\*   the cleanup admission checks the record by its UID and generation and admits the
+\*   operator's DELETE only of a namespace that record names, so an earlier record never
+\*   deletes a namespace created after it (contract A16 a);
+\* - the tomb DeleteNamespace records is MarkDeleted: absence proven by a live List from the API
+\*   server, never the cache, and for an empty label list the proof that the List returned no
+\*   namespace with the environment's label (contract A16 b).
 CloseRegistry(c) ==
-    /\ Up(c) /\ nsState[c] = "Live" /\ desired.deleting
-    /\ CheckRetireFirst => TookDeletion(c)
+    /\ Up(c) /\ nsState[c] \in {"Live", "None"}
+    /\ IF CheckRegTomb THEN CheckCloseOnTomb => regTomb[c] # NoKey
+       ELSE desired.deleting /\ nsState[c] = "Live" /\ TookDeletion(c)
     /\ nsState' = [nsState EXCEPT ![c] = "Closed"]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, down, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, objs, flaps, down, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 DeleteNamespace(c) ==
     /\ Up(c) /\ nsState[c] = "Closed"
     /\ nsState' = [nsState EXCEPT ![c] = "Gone"]
-    /\ tomb' = [tomb EXCEPT ![c] = CellKey(c)]
+    /\ tomb' = [tomb EXCEPT ![c] = IF CheckRegTomb THEN MaxKey(CellKey(c), regTomb[c]) ELSE CellKey(c)]
     /\ cr' = [cr EXCEPT ![c] = NoCR]
     /\ objs' = [objs EXCEPT ![c] = [o \in Objs |-> 0]]
-    /\ UNCHANGED apiVars /\ UNCHANGED <<flaps, down, regEpoch>> /\ UNCHANGED msgVars
+    /\ UNCHANGED apiVars /\ UNCHANGED <<flaps, down, regEpoch, regTomb>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
 
-\* The tenant controller writes the registration of the cell that serves, at the epoch of
-\* its placement. A cell the environment left keeps the one it had.
+\* The tenant controller provisions the cell that serves: the registration at the epoch of its
+\* placement first (RegisterCell), then the namespace (CreateNamespace). A cell the environment
+\* left keeps the registration it had. The controller may act on a stale read of the
+\* Environment, even after the deletion completed, so the namespace is created again unless the
+\* registration's tombstone refuses it: the controller reads it first, and the cell's admission
+\* refuses the namespace too. Each step is atomic here; in the cluster the admission policy
+\* decides on its cached registrations, so a create that a stale cache admits right after the
+\* tombstone is outside the model.
+CreateNamespace(c) ==
+    /\ Up(c) /\ nsState[c] \in {"None", "Gone"} /\ desired.cell = c
+    \* The registration comes first, so every delivery namespace has one (contract A13).
+    /\ regEpoch[c] # 0
+    /\ CheckTombBeforeNamespace => regTomb[c] = NoKey
+    /\ nsState' = [nsState EXCEPT ![c] = "Live"]
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, regEpoch, regTomb, objs, flaps, down>> /\ UNCHANGED msgVars
+    /\ UNCHANGED edge /\ UNCHANGED ghostVars
+
 RegisterCell(c) ==
-    /\ Up(c) /\ nsState[c] = "Live"
+    \* Redundant with regEpoch[c] < desired.epoch within these bounds, so it has no mutant: a
+    \* tombstone is written only once the deletion fixed the epoch.
+    /\ Up(c) /\ regTomb[c] = NoKey
     /\ desired.cell = c /\ regEpoch[c] < desired.epoch
     /\ regEpoch' = [regEpoch EXCEPT ![c] = desired.epoch]
+    /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, nsState, regTomb, objs, flaps, down>> /\ UNCHANGED msgVars
+    /\ UNCHANGED edge /\ UNCHANGED ghostVars
+
+\* Once the API recorded a deletion, core writes a tombstone at the deletion's epoch on the
+\* registration of every cell the deletion waits for, creating a registration that holds only
+\* the tombstone where the cell has none, at the deletion's epoch; a registration the cell holds
+\* keeps its epoch, and only its tombstone rises. It is never lowered or removed.
+WriteRegTomb(c) ==
+    /\ CheckRegTomb /\ Up(c) /\ desired.deleting
+    /\ \E p \in pending : p.cell = c
+    /\ Newer(DesiredKey, regTomb[c])
+    /\ regTomb' = [regTomb EXCEPT ![c] = DesiredKey]
+    /\ regEpoch' = [regEpoch EXCEPT ![c] = IF @ = 0 THEN desired.epoch ELSE @]
     /\ UNCHANGED apiVars /\ UNCHANGED <<cr, tomb, nsState, objs, flaps, down>> /\ UNCHANGED msgVars
     /\ UNCHANGED edge /\ UNCHANGED ghostVars
 
@@ -590,7 +650,8 @@ CellStep(c) ==
     \/ WriteLatest(c) \/ ReportHeld(c) \/ StartApply(c) \/ BecomeReady(c)
     \/ LearnSettled(c) \/ WriteTomb(c) \/ RemoveCR(c) \/ ReportDeleted(c)
     \/ \E o \in Objs : ApplyChild(c, o) \/ Prune(c, o) \/ DeleteChild(c, o)
-    \/ CloseRegistry(c) \/ DeleteNamespace(c) \/ RegisterCell(c)
+    \/ CloseRegistry(c) \/ DeleteNamespace(c) \/ CreateNamespace(c) \/ RegisterCell(c)
+    \/ WriteRegTomb(c)
 
 Next ==
     \/ Deploy \/ Cancel \/ Move \/ Retire \/ Delete
@@ -674,7 +735,7 @@ NoForgottenCell ==
         (c = desired.cell \/ c \in toRetire \/ \E p \in pending : p.cell = c)
 
 \* Once the environment is gone, nothing of it is left in any cell.
-NoLeftoverAfterDelete == desired.gone => \A c \in Cells : ~Holds(c)
+NoLeftoverAfterDelete == desired.gone => \A c \in Cells : ~Holds(c) /\ nsState[c] # "Live"
 
 \* An empty compensation settles with nothing serving and no child left.
 EmptySettlementClean ==
@@ -714,7 +775,9 @@ RetirementAfterTransfer ==
 ChildRemovalAllowed(c, o) ==
     \/ cr[c].exists /\ ~cr[c].deleting /\ o \notin NeedRev(AppliedRev(c))
     \/ cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c]))
-    \/ nsState[c] = "Closed" /\ (cr[c].exists => cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c])))
+    \/ nsState[c] = "Closed" /\ (cr[c].exists =>
+          IF CheckRegTomb THEN ~Newer(KeyOf(cr[c]), regTomb[c])
+          ELSE cr[c].deleting /\ ~Newer(markedOver[c], KeyOf(cr[c])))
 
 NoLiveChildDeleted ==
     [][\A c \in Cells : \A o \in Objs :
@@ -736,8 +799,8 @@ TypeOK ==
          /\ flaps[c] \in 0..MaxFlaps
          /\ cr[c].keep \in 0..RevLimit /\ cr[c].seq \in Nat
          /\ \A o \in Objs : objs[c][o] \in 0..RevLimit
-         /\ nsState[c] \in {"Live", "Closed", "Gone"}
-         /\ regEpoch[c] \in 0..MaxEpoch
+         /\ nsState[c] \in {"None", "Live", "Closed", "Gone"}
+         /\ regEpoch[c] \in 0..MaxEpoch /\ regTomb[c].epoch \in 0..MaxEpoch
     /\ \A p \in pending : p.cell \in Cells
     /\ \A m \in statusMsgs : m.cell \in Cells /\ m.ready \in BOOLEAN
 =============================================================================

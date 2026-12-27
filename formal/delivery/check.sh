@@ -544,7 +544,7 @@ check operator-upgrade-without-analysis-weight OperatorUpgrade invariant:Analyze
 
 # The delivery protocol, one mutant per guard.
 check without-revision-check DeliveryProtocol invariant:NoRegressiveWrite 20
-check without-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-tomb DeliveryProtocol invariant:NoForgottenCell 20
 check without-observed-generation DeliveryProtocol invariant:NoFalseActivation 20
 check without-status-sequence DeliveryProtocol property:ActivationOnLatestHealth 20
 check without-current-revision DeliveryProtocol property:ActivationOfDesired 20
@@ -555,9 +555,10 @@ check without-prepare-first DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-route-confirmation DeliveryProtocol invariant:TrafficTargetIntact 20
 check without-delete-every-cell DeliveryProtocol invariant:NoForgottenCell 20
 check without-confirm-all-cells DeliveryProtocol invariant:NoLeftoverAfterDelete 20
-check without-retire-key DeliveryProtocol invariant:RetireCoversHeld 20
-check without-retire-first DeliveryProtocol property:NoLiveChildDeleted 20
-check without-retire-ahead DeliveryProgress property:DeletionCompletes 20
+check without-retire-ahead DeliveryProgress property:Converges 20
+check without-reg-tomb DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-tomb-before-namespace DeliveryProtocol invariant:NoLeftoverAfterDelete 20
+check without-close-on-tomb DeliveryProtocol property:NoLiveChildDeleted 20
 
 if [ "$profile" = quick ]; then
   check safety DeliveryProtocol pass 30
