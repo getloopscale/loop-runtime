@@ -64,6 +64,8 @@ const (
 	FailurePlatform FailureReason = "PLATFORM_ERROR"
 	// A user cancelled the operation before it became ACTIVE.
 	FailureCancelledByUser FailureReason = "CANCELLED_BY_USER"
+	// The environment was deleted before the operation became ACTIVE.
+	FailureEnvironmentDeleted FailureReason = "ENVIRONMENT_DELETED"
 )
 
 // FailureReasons is every code, in a fixed order.
@@ -74,6 +76,7 @@ var FailureReasons = []FailureReason{
 	FailureProgressDeadline, FailureBuild, FailureBuildTimeout, FailureSourceUnavailable,
 	FailureAppSpecInvalid, FailureBuildSubmit, FailureBuildLost, FailureImageSize,
 	FailureCellCapacity, FailureManifest, FailurePlatform, FailureCancelledByUser,
+	FailureEnvironmentDeleted,
 }
 
 // Valid reports whether r is one of FailureReasons.

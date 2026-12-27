@@ -255,6 +255,26 @@ type DeliveryCommand struct {
 	AckedSnapshotDigest *string            `json:"acked_snapshot_digest"`
 }
 
+type DeliveryDeletion struct {
+	EnvironmentUid  pgtype.UUID        `json:"environment_uid"`
+	TenantID        string             `json:"tenant_id"`
+	OperationID     pgtype.UUID        `json:"operation_id"`
+	Revision        int64              `json:"revision"`
+	PlacementEpoch  int64              `json:"placement_epoch"`
+	RequestedAt     pgtype.Timestamptz `json:"requested_at"`
+	CompletedAt     pgtype.Timestamptz `json:"completed_at"`
+	TerminalEventID *int64             `json:"terminal_event_id"`
+}
+
+type DeliveryDeletionCell struct {
+	EnvironmentUid pgtype.UUID        `json:"environment_uid"`
+	CellID         string             `json:"cell_id"`
+	TenantID       string             `json:"tenant_id"`
+	PlacementEpoch int64              `json:"placement_epoch"`
+	Revision       int64              `json:"revision"`
+	ConfirmedAt    pgtype.Timestamptz `json:"confirmed_at"`
+}
+
 type DeliveryEnvironment struct {
 	EnvironmentUid        pgtype.UUID        `json:"environment_uid"`
 	TenantID              string             `json:"tenant_id"`
