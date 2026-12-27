@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
 	"github.com/getloopscale/loop-runtime/operators/internal/health"
 	"github.com/getloopscale/loop-runtime/operators/internal/routes"
 )
@@ -34,6 +36,10 @@ func (p RouterProver) Prove(ctx context.Context, c Component, exp health.Expecta
 	}
 	err := p.Routers.Serves(ctx, *c.Served)
 	switch {
+	// The probe takes a refusal of the API server for a route not served yet: a refusal never
+	// goes away by waiting, and the operator is told so.
+	case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):
+		return health.RouteProof{}, fmt.Errorf("the routers of component %s cannot be asked: %w", c.Name, err)
 	case errors.Is(err, routes.ErrNotConverged):
 		return health.RouteProof{}, fmt.Errorf("%w: %w", ErrRouteNotProven, err)
 	case err != nil:

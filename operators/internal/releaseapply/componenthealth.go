@@ -153,6 +153,9 @@ func (r replicaRule) Evaluate(ctx context.Context, c Component) (health.Result, 
 	proof, err := r.applier.Routes.Prove(ctx, c, exp)
 	switch {
 	case errors.Is(err, ErrRouteNotProven):
+		// Why the route is not proven: the status keeps only the reason, which every pass
+		// would otherwise rewrite with the probe's last answer.
+		log.FromContext(ctx).V(1).Info("the route of a server is not proven", "component", c.Name, "why", err.Error())
 		return res, nil
 	case err != nil:
 		return health.Result{}, fmt.Errorf("prove the route of component %s: %w", c.Name, err)

@@ -238,8 +238,8 @@ func TestAServersReleaseIsReadyInTheCellOnlyOnceItsRouteIsProven(t *testing.T) {
 
 // A server's route is proven by the cell's routers themselves: the release is Ready only once
 // every Traefik pod answers the server's host from its instance, as its revision Middleware
-// names it. While another route takes the host first and answers without the header, the
-// route is not proven and the release is not Ready, its replicas ready or not.
+// names it. While another environment's route takes the host first, answering from an
+// instance of its own, the route is not proven and the release is not Ready.
 func TestAServersRouteIsProvenByTheCellsRouters(t *testing.T) {
 	ctx := context.Background()
 	// The operator's own identity, as the cell's release operator asks the routers.
@@ -247,39 +247,63 @@ func TestAServersRouteIsProvenByTheCellsRouters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prober := releaseapply.RouterProver{Routers: routes.Prober{Kube: kube, Namespace: routerNamespace, Selector: routerSelector,
-		Config: operatorCfg, Port: "8443", Consecutive: 3}}
+	probe := routes.Prober{Kube: kube, Namespace: routerNamespace, Selector: routerSelector, Config: operatorCfg, Port: "8443", Consecutive: 3}
 	const prefix = "health-routers"
 	host := prefix + "-" + runID + ".apps.kind.test"
-	// A route of the same host, ahead of the release's, in a namespace of its own, to a
-	// Service with no endpoint: the routers answer it without the revision header.
+	// The other route: a backend in a namespace of its own, behind a revision Middleware of
+	// revision 99, ahead of the release's route for the same host.
 	other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "misroute-" + runID, Labels: map[string]string{runLabel: runID}}}
 	if err := admin.Create(ctx, other); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Delete(context.Background(), other) })
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: other.Name, Name: "nowhere"},
-		Spec: corev1.ServiceSpec{Selector: map[string]string{"nothing": "selected"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8080)}}}}
-	if err := admin.Create(ctx, svc); err != nil {
-		t.Fatal(err)
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: other.Name, Name: "misroute", Labels: map[string]string{"misroute": "yes"}},
+		Spec: corev1.PodSpec{TerminationGracePeriodSeconds: new(int64), Containers: []corev1.Container{{
+			Name: "app", Image: backendImage(t), ImagePullPolicy: corev1.PullNever, Args: []string{"-listen=0.0.0.0:8080"},
+			Ports: []corev1.ContainerPort{{ContainerPort: 8080}},
+		}}},
 	}
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: other.Name, Name: "misroute"},
+		Spec: corev1.ServiceSpec{Selector: map[string]string{"misroute": "yes"}, Ports: []corev1.ServicePort{{Port: 80, TargetPort: intstr.FromInt32(8080)}}}}
+	middleware := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+		"metadata": map[string]any{"name": "misroute-revision", "namespace": other.Name},
+		"spec":     map[string]any{"headers": map[string]any{"customResponseHeaders": map[string]any{celldelivery.RevisionHeader: "99"}}},
+	}}
 	misroute := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute",
 		"metadata": map[string]any{"name": "misroute", "namespace": other.Name},
 		"spec": map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
 			"kind": "Rule", "match": "Host(`" + host + "`)", "priority": int64(1000),
-			"services": []any{map[string]any{"name": "nowhere", "port": int64(80)}},
+			"middlewares": []any{map[string]any{"name": "misroute-revision"}},
+			"services":    []any{map[string]any{"name": "misroute", "port": int64(80)}},
 		}}},
 	}}
-	if err := admin.Create(ctx, misroute); err != nil {
-		t.Fatal(err)
+	for _, o := range []client.Object{pod, svc, middleware, misroute} {
+		if err := admin.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, o := deliverForHealthAt(t, prefix, host, prober)
+	misrouted := routes.Served{Namespace: other.Name, Hosts: []string{host}, Revision: 99}
+	holds := func() error { return probe.Serves(ctx, misrouted) }
+	deadline := time.Now().Add(3 * time.Minute)
+	for err := holds(); err != nil; err = holds() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the routers never served the other route: %v", err)
+		}
+		time.Sleep(2 * time.Second)
+	}
+	_, o := deliverForHealthAt(t, prefix, host, releaseapply.RouterProver{Routers: probe})
 	release := reconcileUntil(t, o, 3*time.Minute, func(r *loopruntimev1.EnvironmentRelease) bool {
 		return len(r.Status.Components) == 1 && r.Status.Components[0].Reason == string(health.ReasonRouteNotProven)
 	})
 	if readyIn(release) {
 		t.Fatalf("Ready while another route answers the host: %+v", release.Status)
+	}
+	// The release waited on the other route, which still takes the host.
+	if err := holds(); err != nil {
+		t.Fatalf("the other route no longer takes the host, so it proves nothing: %v", err)
 	}
 	if err := admin.Delete(ctx, misroute); err != nil {
 		t.Fatal(err)

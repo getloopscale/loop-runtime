@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	loopruntimev1 "github.com/getloopscale/loop-runtime/operators/api/v1"
 	"github.com/getloopscale/loop-runtime/operators/internal/celldelivery"
@@ -60,8 +62,14 @@ func TestAServerIsReadyOnceTheRoutersServeItsHostFromItsInstance(t *testing.T) {
 	}{
 		{name: "they serve it from the instance", routers: serving("app.apps.example.com", 1), ready: true},
 		{name: "they serve it from another instance", routers: serving("app.apps.example.com", 2), reason: string(health.ReasonRouteNotProven)},
-		{name: "they cannot be asked", routers: &routers{answer: func(routes.Served) error { return errors.New("list the router pods: forbidden") }},
+		{name: "they cannot be asked", routers: &routers{answer: func(routes.Served) error { return errors.New("the port forward broke") }},
 			reason: releaseapply.ReasonHealthUnreadable},
+		// The probe wraps every failure to list or reach the routers in ErrNotConverged, a
+		// refusal of the API server too.
+		{name: "the operator may not ask them", routers: &routers{answer: func(routes.Served) error {
+			return fmt.Errorf("%w: the router pods cannot be listed: %w", routes.ErrNotConverged,
+				apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("no list in traefik")))
+		}}, reason: releaseapply.ReasonHealthUnreadable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := componentFor(t, true, releaseapply.RouterProver{Routers: tc.routers})

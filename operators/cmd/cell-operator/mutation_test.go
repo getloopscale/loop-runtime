@@ -19,6 +19,9 @@ const (
 // to the server, broken, makes its own test fail (#1296).
 func TestMutationsAreCaught(t *testing.T) {
 	mutationtest.Run(t, []mutationtest.Mutant{
+		{Name: "the route probe's requests are unbounded", Edits: []mutationtest.Edit{{File: "release_operator.go",
+			From: "probeCfg.Timeout = cfg.requestTimeout", To: "probeCfg.Timeout = 0"}},
+			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the route probe's requests are not bounded"},
 		{Name: "the release operator proves no route", Edits: []mutationtest.Edit{{File: "release_operator.go",
 			From: "Generation: generation, Routes: l.routes,", To: "Generation: generation,"}},
 			CaughtBy: []string{"TestEachLeaderOfTheReleaseOperatorRaisesTheGeneration"}, Cause: "the release operator proves no route"},
