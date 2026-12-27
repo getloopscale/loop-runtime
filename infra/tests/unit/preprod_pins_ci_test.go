@@ -77,7 +77,12 @@ func runCIGate(t *testing.T, env map[string]string) (string, error) {
 	vars["OPERATOR_KIND_CHANGED"], vars["OPERATOR_KIND"] = "false", "skipped"
 	// The changelog check runs on a pull request into develop and nowhere else.
 	vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "true", "success"
+	// prior-verdict runs on a push and a merge group only; on a pull request it is skipped and
+	// reports nothing.
+	vars["PRIOR_VERDICT"] = "skipped"
 	if env["IS_PR"] == "false" {
+		vars["EVENT"], vars["PRIOR_VERDICT"] = "push", "success"
+		vars["TREE_REUSED"], vars["FORMAL_REUSED"] = "run", "run"
 		vars["CHANGELOG_FRAGMENTS_REQUIRED"], vars["CHANGELOG_FRAGMENTS"] = "false", "skipped"
 		vars["CLONE_RUNNER"] = "success"
 		vars["SOURCE_IMAGES"] = "success"
